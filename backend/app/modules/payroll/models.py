@@ -1606,6 +1606,54 @@ class PayrollRun(Base):
         return f"<PayrollRun id={self.id} period={self.period_label} status={self.status}>"
 
 
+class PayrollRunStatusEvent(Base):
+    """One payroll-run status change (migration f6a9c4a63f0d) — the approval
+    history the Payslips module's Review & Approval shows. Written in the same
+    transaction as the change: action "advance" (each forward step) or
+    "return" (Review -> Draft, with the mandatory reason). Append-only."""
+    __tablename__ = "payroll_run_status_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    payroll_run_id = Column(Integer, ForeignKey("payroll_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    from_status = Column(String(20), nullable=False)
+    to_status = Column(String(20), nullable=False)
+    action = Column(String(10), nullable=False)          # advance | return
+    reason = Column(Text, nullable=True)
+    actor_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("action IN ('advance', 'return')", name="ck_payroll_run_status_event_action"),
+        Index("ix_payroll_run_status_events_run_created", "payroll_run_id", "created_at"),
+    )
+
+
+class PayslipDistribution(Base):
+    """One attempt to deliver a payslip (migration 3c8e1a5f7b20) — Payslips ›
+    Distribution & Email History. Each attempt has its own idempotency key,
+    and the delivery outcome is NOT copied here: it is read from the central
+    email log (communication_events) by that key, so there is one source of
+    truth. trigger: auto (run marked Paid) | manual | bulk | retry."""
+    __tablename__ = "payslip_distributions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    payslip_id = Column(Integer, ForeignKey("payslip_items.id", ondelete="CASCADE"), nullable=False, index=True)
+    channel = Column(String(20), nullable=False, default="email")
+    recipient_email = Column(String(255), nullable=False)
+    idempotency_key = Column(String(255), nullable=False, unique=True)
+    trigger = Column(String(10), nullable=False)
+    retry_of_id = Column(Integer, ForeignKey("payslip_distributions.id", ondelete="SET NULL"), nullable=True)
+    actor_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("trigger IN ('auto', 'manual', 'bulk', 'retry')", name="ck_payslip_distribution_trigger"),
+        Index("ix_payslip_distributions_org_created", "organization_id", "created_at"),
+    )
+
+
 # ── Payslip Item ───────────────────────────────────────────────────────
 
 class PayslipItem(Base):

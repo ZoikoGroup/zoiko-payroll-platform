@@ -775,8 +775,12 @@ def delete_organization(
         "payroll_ch_family_allowance_entitlements",
         "payroll_ch_elm_submissions",
         "payroll_ch_entity_profiles",
+        # Payslip email history (3c8e1a5f7b20): before the payslips it points at.
+        "payslip_distributions",
         "payslip_items",
         "payroll_attendance_records",
+        # Approval history (f6a9c4a63f0d): before the runs it belongs to.
+        "payroll_run_status_events",
         "payroll_runs",
         "payroll_employees",
         # Payslip templates (f3a9c1d7e2b4): after payslip_items (which point at

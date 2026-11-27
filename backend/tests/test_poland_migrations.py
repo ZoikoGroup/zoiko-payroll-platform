@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._mx_lifecycle_pending import CERT_RUN_PACK_COLUMNS, MX_LIFECYCLE_COLUMNS, MX_LIFECYCLE_TABLES
+from tests._mx_lifecycle_pending import CERT_RUN_PACK_COLUMNS, MX_LIFECYCLE_COLUMNS, MX_LIFECYCLE_TABLES, PAYSLIPS_MODULE_TABLES
 import sqlalchemy as sa
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
@@ -209,7 +209,7 @@ def test_deploy_drift_filter_explains_every_pl_object():
     finally:
         os.chdir(here)
     # Poland P6 (e11c2c36df17) is pending on the same chain.
-    assert tables - MX_LIFECYCLE_TABLES == set(NEW_TABLES) | {"payroll_pl_incapacity_episodes", "payroll_pl_filings",  # P6, P8
+    assert tables - MX_LIFECYCLE_TABLES - PAYSLIPS_MODULE_TABLES == set(NEW_TABLES) | {"payroll_pl_incapacity_episodes", "payroll_pl_filings",  # P6, P8
                                         "payroll_pl_settlements", "payroll_pl_reconciliation_variances",
                                         "payroll_pl_parallel_imports", "payroll_pl_parallel_differences",  # P9
                                         "payroll_my_identifier_vault", "payroll_my_identifier_access_events",

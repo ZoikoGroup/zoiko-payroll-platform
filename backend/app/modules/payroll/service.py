@@ -39,7 +39,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.modules.payroll.models import (
     PayrollEmployee, EmploymentType, EmployeeStatus,
-    PayrollRun, PayslipItem, PayslipAllowanceItem, PayrollAttendanceRecord, PayrollLeaveAllocation,
+    PayrollRun, PayrollRunStatusEvent, PayslipDistribution, PayslipItem, PayslipAllowanceItem, PayrollAttendanceRecord, PayrollLeaveAllocation,
     PayrollLeaveRequest,
     ContributionRate, TaxSlab, CompanyComplianceDetails, ComplianceDocument, PayrollActivityLog,
     JurisdictionPack, PayrollHoliday, TaxConfigurationAudit,
@@ -33344,10 +33344,17 @@ def _notify_payslips_ready(db: Session, run: "PayrollRun", organization_id: int)
             except Exception as exc:
                 logger.warning(f"[payroll-mail] payslip PDF generation failed for payslip {item_id}: {exc}")
                 pdf_bytes = None
+            auto_key = idempotency_key(organization_id, "payroll.payslip_ready", email, None, f"payslip:{item_id}")
+            try:
+                # Email history: the automatic send is one delivery attempt.
+                with db.begin_nested():
+                    _record_distribution(db, organization_id, item_id, email, auto_key, "auto")
+            except Exception as exc:
+                logger.warning(f"[payroll-mail] could not record payslip distribution for {item_id}: {type(exc).__name__}")
             try:
                 queue_email(
                     "payroll", "payroll.payslip_ready", None, email,
-                    idempotency_key(organization_id, "payroll.payslip_ready", email, None, f"payslip:{item_id}"),
+                    auto_key,
                     send_payslip_ready_email, email, name, period_label,
                     send_kwargs={
                         "organization_id": organization_id,
@@ -33784,6 +33791,12 @@ def advance_payroll_run_status(
     for country in jurisdiction_hooks.countries():
         if _run_has_country_payslips(db, run, country):
             jurisdiction_hooks.call(country, "before_run_transition", db, run, next_status, approver_id)
+    # Approval history (Payslips › Review & Approval): written in the same
+    # transaction as the change, so a status and its event never diverge.
+    db.add(PayrollRunStatusEvent(
+        organization_id=run.organization_id, payroll_run_id=run.id, from_status=_status_value(run.status),
+        to_status=_status_value(next_status), action="advance", actor_id=approver_id,
+    ))
     run.status = next_status
     if next_status == PayrollStatus.APPROVED:
         run.approved_by = approver_id
@@ -33828,6 +33841,311 @@ def advance_payroll_run_status(
             _notify_payslips_ready(db, run, organization_id)
 
     return run
+
+
+RUN_RETURN_MIN_REASON = 10
+
+
+def return_payroll_run_to_draft(db: Session, run_id: int, actor_id: int, organization_id: int,
+                                reason: str) -> PayrollRun:
+    """Send a run under Review back to Draft with a mandatory reason (the
+    "reject" of the Payslips module's Review & Approval). Only from Review:
+    approval freezes payslip templates and runs country checks, so an
+    approved run is never silently un-approved here. Payslips are left as
+    they are; in Draft they can be recalculated or regenerated again."""
+    reason = (reason or "").strip()
+    if len(reason) < RUN_RETURN_MIN_REASON:
+        raise BadRequestException(f"Give a reason of at least {RUN_RETURN_MIN_REASON} characters.")
+    run = get_payroll_run_by_id(db, run_id, organization_id)
+    if _sg_run_has_payslips(db, run):
+        _sg_lock_run(db, run)
+        db.refresh(run)
+    if _status_value(run.status) != PayrollStatus.REVIEW.value:
+        raise HTTPException(http_status.HTTP_409_CONFLICT,
+                            detail=f"Only a run in Review can be returned to Draft (this run is {_status_value(run.status)}).")
+    db.add(PayrollRunStatusEvent(
+        organization_id=run.organization_id, payroll_run_id=run.id, from_status=PayrollStatus.REVIEW.value,
+        to_status=PayrollStatus.DRAFT.value, action="return", reason=reason[:2000], actor_id=actor_id,
+    ))
+    run.status = PayrollStatus.DRAFT
+    db.commit()
+    db.refresh(run)
+    log_activity(db, organization_id, f"Payroll run '{run.period_label}' returned to Draft: {reason[:200]}",
+                 ActivityStatus.INFO, actor_id=actor_id)
+    return run
+
+
+def payroll_run_status_history(db: Session, run_id: int, organization_id: int) -> List[dict]:
+    """The run's status changes, oldest first, with who made them."""
+    from app.modules.auth.models import User
+
+    run = get_payroll_run_by_id(db, run_id, organization_id)
+    rows = (db.query(PayrollRunStatusEvent, User)
+            .outerjoin(User, User.id == PayrollRunStatusEvent.actor_id)
+            .filter(PayrollRunStatusEvent.payroll_run_id == run.id,
+                    PayrollRunStatusEvent.organization_id == organization_id)
+            .order_by(PayrollRunStatusEvent.created_at, PayrollRunStatusEvent.id).all())
+    out = []
+    for event, user in rows:
+        name = None
+        if user is not None:
+            name = " ".join(p for p in (getattr(user, "first_name", None), getattr(user, "last_name", None)) if p) \
+                or getattr(user, "email", None)
+        out.append({
+            "id": event.id, "fromStatus": event.from_status, "toStatus": event.to_status, "action": event.action,
+            "reason": event.reason, "actorId": event.actor_id, "actorName": name,
+            "at": event.created_at.isoformat() if event.created_at else None,
+        })
+    return out
+
+
+def payslip_comparison(db: Session, payslip_id: int, organization_id: int) -> dict:
+    """This payslip next to the same employee's previous payslip (the latest
+    earlier run by pay date; failed calculations skipped), line by line by
+    stable line code — stored figures only, nothing recalculated."""
+    data, item, run = get_payslip_by_id(db, payslip_id, organization_id)
+    previous = (db.query(PayslipItem, PayrollRun)
+                .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+                .filter(PayslipItem.organization_id == organization_id,
+                        PayslipItem.employee_id == item.employee_id,
+                        PayslipItem.id != item.id,
+                        PayslipItem.status.notin_(["Failed"]),
+                        PayrollRun.pay_date < run.pay_date)
+                .order_by(PayrollRun.pay_date.desc(), PayslipItem.id.desc()).first())
+
+    def figures(d: dict) -> dict:
+        country = _normalize_country(d.get("country") or "IN")
+        earnings, deductions = payslip_line_items_coded(dict(d), country)
+        return {
+            "payslipId": d["id"], "period": d.get("period"), "payDate": d.get("payDate"),
+            "gross": float(d.get("salary") or 0), "totalDeductions": float(d.get("totalDeductions") or 0),
+            "netPay": float(d.get("netPay") or 0),
+            "lines": {f"{kind}:{code}": {"kind": kind, "code": code, "label": label, "amount": float(amount or 0)}
+                      for kind, rows in (("earning", earnings), ("deduction", deductions))
+                      for code, label, amount in rows},
+        }
+
+    current = figures(data)
+    if previous is None:
+        return {"current": {k: v for k, v in current.items() if k != "lines"}, "previous": None, "lines": []}
+    prev_item, prev_run = previous
+    org_country = _resolve_org_country(db, organization_id)
+    prev = figures(_serialize_payslip(prev_item, prev_run, country=prev_item.country_code or org_country))
+    lines = []
+    for key in list(current["lines"]) + [k for k in prev["lines"] if k not in current["lines"]]:
+        c, p = current["lines"].get(key), prev["lines"].get(key)
+        ref = c or p
+        lines.append({"kind": ref["kind"], "code": ref["code"], "label": ref["label"],
+                      "current": c["amount"] if c else 0.0, "previous": p["amount"] if p else 0.0,
+                      "difference": round((c["amount"] if c else 0.0) - (p["amount"] if p else 0.0), 2)})
+    strip = lambda f: {k: v for k, v in f.items() if k != "lines"}  # noqa: E731
+    return {
+        "current": strip(current), "previous": strip(prev), "lines": lines,
+        "difference": {"gross": round(current["gross"] - prev["gross"], 2),
+                       "totalDeductions": round(current["totalDeductions"] - prev["totalDeductions"], 2),
+                       "netPay": round(current["netPay"] - prev["netPay"], 2)},
+    }
+
+
+# ── Payslip distribution (Payslips › Distribution & Email History) ────────
+# Every delivery attempt is a PayslipDistribution with its own idempotency
+# key; the outcome is read from the central email log (communication_events)
+# by that key — never copied. Only PUBLISHED payslips (run Paid / Closed)
+# are ever emailed, so an unapproved payslip can never leave the platform.
+
+PAYSLIP_BULK_SEND_MAX = 500
+_mail_log = __import__("logging").getLogger("zoiko")
+_DISTRIBUTION_STATUS = {None: "queued", "pending": "sending", "sent": "sent", "failed": "failed",
+                        "skipped_duplicate": "skipped"}
+
+
+def _payslip_email_key(organization_id: int, email: str, payslip_id: int, trigger: str) -> str:
+    import uuid as _uuid
+    from app.modules.communications.service import idempotency_key
+    # A fresh key per attempt: a manual send / retry is never mistaken for the
+    # automatic email (key "payslip:<id>") or an earlier attempt.
+    return idempotency_key(organization_id, "payroll.payslip_ready", email, None,
+                           f"payslip:{payslip_id}:{trigger}:{_uuid.uuid4().hex[:12]}")
+
+
+def _record_distribution(db: Session, organization_id: int, payslip_id: int, email: str, key: str, trigger: str,
+                         actor_id: Optional[int] = None, retry_of_id: Optional[int] = None) -> "PayslipDistribution":
+    existing = db.query(PayslipDistribution).filter(PayslipDistribution.idempotency_key == key).first()
+    if existing is not None:
+        return existing
+    row = PayslipDistribution(organization_id=organization_id, payslip_id=payslip_id, channel="email",
+                              recipient_email=email, idempotency_key=key, trigger=trigger,
+                              retry_of_id=retry_of_id, actor_id=actor_id)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _sendable_payslip(db: Session, organization_id: int, payslip_id: int):
+    """(item, run, employee) for a payslip that may be emailed, else a clear
+    refusal: unknown -> 404; not published / not calculated / no email -> 409."""
+    row = (db.query(PayslipItem, PayrollRun)
+           .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+           .filter(PayslipItem.id == payslip_id, PayslipItem.organization_id == organization_id).first())
+    if row is None:
+        raise NotFoundException("Payslip", payslip_id)
+    item, run = row
+    if _status_value(run.status) not in _LIFECYCLE_RUN_STATUSES[LIFECYCLE_PUBLISHED]:
+        raise HTTPException(http_status.HTTP_409_CONFLICT,
+                            detail="Only published payslips (payroll run Paid or Closed) can be emailed.")
+    if _status_value(item.status) in ("Failed", "Partial"):
+        raise HTTPException(http_status.HTTP_409_CONFLICT, detail="This payslip was not fully calculated and cannot be emailed.")
+    employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == item.employee_id,
+                                                PayrollEmployee.organization_id == organization_id).first()
+    if employee is None or not (employee.email or "").strip():
+        raise HTTPException(http_status.HTTP_409_CONFLICT, detail="The employee has no email address on file.")
+    return item, run, employee
+
+
+def send_payslip_email(db: Session, organization_id: int, payslip_id: int, actor_id: Optional[int],
+                       trigger: str = "manual", retry_of_id: Optional[int] = None) -> dict:
+    """Email one published payslip (PDF attached) through the central email
+    service. The send runs after the response when there is a request; the
+    outcome appears in the email history by the attempt's key."""
+    from app.modules.communications.service import queue_email
+    from app.services.email_service import send_payslip_ready_email
+
+    item, run, employee = _sendable_payslip(db, organization_id, payslip_id)
+    email = employee.email.strip()
+    key = _payslip_email_key(organization_id, email, item.id, trigger)
+    row = _record_distribution(db, organization_id, item.id, email, key, trigger, actor_id, retry_of_id)
+    db.commit()
+    try:
+        pdf_bytes = generate_payslip_pdf_bytes(db, item.id, organization_id)
+    except Exception:  # noqa: BLE001 — the email still goes, without the attachment
+        _mail_log.warning("[payroll-mail] payslip PDF generation failed for payslip %s", item.id)
+        pdf_bytes = None
+    queue_email(
+        "payroll", "payroll.payslip_ready", None, email, key,
+        send_payslip_ready_email, email, item.employee_name or employee.name, run.period_label,
+        send_kwargs={"organization_id": organization_id, "pdf_bytes": pdf_bytes,
+                     "pdf_filename": f"{item.payslip_number or 'payslip'}.pdf" if pdf_bytes else None},
+        organization_id=organization_id, actor_user_id=actor_id, db=db,
+    )
+    return {"distributionId": row.id, "payslipId": item.id, "recipient": email, "trigger": trigger}
+
+
+def retry_payslip_distribution(db: Session, organization_id: int, distribution_id: int, actor_id: Optional[int]) -> dict:
+    """Send again after a failed (or skipped) delivery — a new attempt linked
+    to the one it retries."""
+    from app.modules.communications.models import CommunicationEvent
+
+    row = db.query(PayslipDistribution).filter(PayslipDistribution.id == distribution_id,
+                                               PayslipDistribution.organization_id == organization_id).first()
+    if row is None:
+        raise NotFoundException("Payslip distribution", distribution_id)
+    outcome = db.query(CommunicationEvent.outcome).filter(
+        CommunicationEvent.idempotency_key == row.idempotency_key).scalar()
+    if outcome not in ("failed", "skipped_duplicate"):
+        raise HTTPException(http_status.HTTP_409_CONFLICT,
+                            detail="Only a failed or skipped delivery can be retried.")
+    if db.query(PayslipDistribution.id).filter(PayslipDistribution.retry_of_id == row.id).first():
+        raise HTTPException(http_status.HTTP_409_CONFLICT,
+                            detail="This delivery was already retried — retry the newest attempt instead.")
+    return send_payslip_email(db, organization_id, row.payslip_id, actor_id, trigger="retry", retry_of_id=row.id)
+
+
+def bulk_send_check(db: Session, organization_id: int, payslip_ids: List[int]) -> dict:
+    """Which of these payslips can be emailed, and why the others cannot."""
+    ids = list(dict.fromkeys(int(i) for i in payslip_ids))
+    if not ids:
+        raise BadRequestException("Choose at least one payslip.")
+    if len(ids) > PAYSLIP_BULK_SEND_MAX:
+        raise BadRequestException(f"Send at most {PAYSLIP_BULK_SEND_MAX} payslips at a time.")
+    sendable, skipped = [], []
+    for pid in ids:
+        try:
+            _sendable_payslip(db, organization_id, pid)
+            sendable.append(pid)
+        except HTTPException as exc:
+            skipped.append({"payslipId": pid, "reason": exc.detail if isinstance(exc.detail, str) else str(exc.detail)})
+        except NotFoundException:
+            skipped.append({"payslipId": pid, "reason": "Payslip not found."})
+    return {"sendable": sendable, "skipped": skipped}
+
+
+def send_payslip_emails_in_background(organization_id: int, payslip_ids: List[int], trigger: str,
+                                      job_ctx: Optional[dict] = None) -> None:
+    """BackgroundTasks entry point for bulk sends: re-authorizes the
+    requester and binds the tenant context (same as the run notifications),
+    then sends each payslip inline; one failure never stops the others."""
+    from app.core.job_auth import JobAuthorizationError, authorized_job
+    from app.database import SessionLocal
+    from app.modules.communications.service import dispatch_inline
+
+    db = SessionLocal()
+    try:
+        # Not org-wide: a scoped payroll admin's bulk send stays within the
+        # employees they may see (re-checked here, after the response).
+        with authorized_job(db, job_ctx, task_name="payslip_bulk_email",
+                            organization_id=organization_id, org_wide=False):
+            actor_id = (job_ctx or {}).get("principal_user_id")
+            with dispatch_inline():
+                for pid in payslip_ids:
+                    try:
+                        send_payslip_email(db, organization_id, pid, actor_id, trigger=trigger)
+                    except Exception as exc:  # noqa: BLE001
+                        db.rollback()
+                        _mail_log.warning("[payroll-mail] bulk send skipped payslip %s: %s", pid, type(exc).__name__)
+    except JobAuthorizationError:
+        _mail_log.warning("[payroll-mail] bulk payslip email refused: requester no longer authorized")
+    finally:
+        db.close()
+
+
+def list_payslip_distributions(db: Session, organization_id: int, *, page: int = 1, page_size: int = 25,
+                               status: Optional[str] = None, payslip_id: Optional[int] = None,
+                               search: Optional[str] = None, trigger: Optional[str] = None) -> dict:
+    """Email history: newest first, with the delivery outcome from the
+    central email log."""
+    from app.modules.communications.models import CommunicationEvent as CE
+
+    page = max(1, int(page or 1))
+    page_size = max(1, min(PAYSLIP_PAGE_MAX, int(page_size or 25)))
+    query = (db.query(PayslipDistribution, PayslipItem, PayrollRun, CE)
+             .join(PayslipItem, PayslipItem.id == PayslipDistribution.payslip_id)
+             .join(PayrollRun, PayrollRun.id == PayslipItem.payroll_run_id)
+             .outerjoin(CE, CE.idempotency_key == PayslipDistribution.idempotency_key)
+             .filter(PayslipDistribution.organization_id == organization_id))
+    if payslip_id:
+        query = query.filter(PayslipDistribution.payslip_id == payslip_id)
+    if trigger:
+        if trigger not in ("auto", "manual", "bulk", "retry"):
+            raise BadRequestException("trigger must be auto, manual, bulk or retry.")
+        query = query.filter(PayslipDistribution.trigger == trigger)
+    if search:
+        like = f"%{search.strip()}%"
+        query = query.filter(or_(PayslipItem.employee_name.ilike(like), PayslipItem.payslip_number.ilike(like),
+                                 PayslipDistribution.recipient_email.ilike(like)))
+    if status:
+        wanted = {"queued": CE.id.is_(None), "sending": CE.outcome == "pending", "sent": CE.outcome == "sent",
+                  "failed": CE.outcome == "failed", "skipped": CE.outcome == "skipped_duplicate"}
+        if status not in wanted:
+            raise BadRequestException(f"status must be one of {sorted(wanted)}.")
+        query = query.filter(wanted[status])
+    total = query.order_by(None).count()
+    rows = (query.order_by(PayslipDistribution.created_at.desc(), PayslipDistribution.id.desc())
+            .offset((page - 1) * page_size).limit(page_size).all())
+    items = []
+    for dist, item, run, event in rows:
+        outcome = event.outcome if event is not None else None
+        items.append({
+            "id": dist.id, "payslipId": item.id, "payslipNumber": item.payslip_number,
+            "employee": item.employee_name, "period": run.period_label, "recipient": dist.recipient_email,
+            "trigger": dist.trigger, "retryOfId": dist.retry_of_id,
+            "status": _DISTRIBUTION_STATUS.get(outcome, outcome),
+            "failureReason": event.provider_response if event is not None and outcome == "failed" else None,
+            "attempts": event.attempt_count if event is not None else 0,
+            "requestedAt": dist.created_at.isoformat() if dist.created_at else None,
+            "sentAt": event.created_at.isoformat() if event is not None and outcome == "sent" and event.created_at else None,
+            "canRetry": outcome in ("failed", "skipped_duplicate"),
+        })
+    return {"items": items, "total": total, "page": page, "pageSize": page_size}
 
 
 def _reverse_run_ytd_postings(db: Session, run: PayrollRun) -> None:
@@ -34887,6 +35205,40 @@ def _resolve_org_country(db: Session, organization_id: int = None, *, required: 
 
 
 
+# ── Payslip lifecycle (Payslips module) ───────────────────────────────────
+# A payslip is approved and published by its payroll run; its own status only
+# says whether its calculation succeeded. The lifecycle shown to operators is
+# therefore DERIVED — there is no second approval layer.
+LIFECYCLE_GENERATED, LIFECYCLE_UNDER_REVIEW = "Generated", "Under Review"
+LIFECYCLE_APPROVED, LIFECYCLE_PUBLISHED = "Approved", "Published"
+LIFECYCLE_FAILED, LIFECYCLE_PARTIAL = "Failed", "Partial"
+PAYSLIP_LIFECYCLES = (LIFECYCLE_GENERATED, LIFECYCLE_UNDER_REVIEW, LIFECYCLE_APPROVED, LIFECYCLE_PUBLISHED,
+                      LIFECYCLE_FAILED, LIFECYCLE_PARTIAL)
+_LIFECYCLE_RUN_STATUSES = {
+    LIFECYCLE_GENERATED: ("Draft",),
+    LIFECYCLE_UNDER_REVIEW: ("Review",),
+    LIFECYCLE_APPROVED: ("Approved", "Authorized"),
+    LIFECYCLE_PUBLISHED: ("Paid", "Closed"),
+}
+
+
+def _status_value(status) -> Optional[str]:
+    return None if status is None else str(getattr(status, "value", status))
+
+
+def payslip_lifecycle_status(payslip_status, run_status) -> str:
+    status = _status_value(payslip_status)
+    if status == "Failed":
+        return LIFECYCLE_FAILED
+    if status == "Partial":
+        return LIFECYCLE_PARTIAL
+    run_status = _status_value(run_status)
+    for lifecycle, run_statuses in _LIFECYCLE_RUN_STATUSES.items():
+        if run_status in run_statuses:
+            return lifecycle
+    return LIFECYCLE_PUBLISHED if status == "Paid" else LIFECYCLE_GENERATED
+
+
 def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) -> dict:
     # additional_compensation (and, defensively, the other money columns) can
     # be NULL on rows created before that column existed — the model's
@@ -34895,9 +35247,12 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
     # was taking down the *entire* payslip list/detail response with a 500,
     # not just the affected row. Coalesce to 0 so old rows still serialize.
     z = Decimal("0")
+    run_status = _status_value(run.status) if run is not None else None
     return {
         "id": item.id,
         "runId": item.payroll_run_id,
+        "runStatus": run_status,
+        "lifecycleStatus": payslip_lifecycle_status(item.status, run_status),
         "payslipNumber": item.payslip_number,
         "employee": item.employee_name,
         "employeeId": item.employee_id,
@@ -35130,6 +35485,209 @@ def list_payslips(db: Session, organization_id: int = None, search: str = None,
     # default only for rows generated before that column existed.
     org_country = _resolve_org_country(db, organization_id)
     return [_serialize_payslip(item, run, country=item.country_code or org_country) for item, run in rows]
+
+
+# ── Payslips module: paged list + summary ─────────────────────────────────
+
+PAYSLIP_PAGE_MAX = 200
+_PAYSLIP_SORTS = {
+    "payDate": lambda: PayrollRun.pay_date, "period": lambda: PayrollRun.period_start,
+    "employee": lambda: PayslipItem.employee_name, "employeeId": lambda: PayslipItem.employee_id,
+    "department": lambda: PayslipItem.department, "number": lambda: PayslipItem.payslip_number,
+    "gross": lambda: PayslipItem.gross_pay, "deductions": lambda: PayslipItem.total_deductions,
+    "net": lambda: PayslipItem.net_pay, "status": lambda: PayslipItem.status,
+}
+
+
+def _financial_year_range(label: str):
+    """'FY 2025-26' (April–March, India) or 'FY 2026' (calendar year) -> (start, end)."""
+    m = re.fullmatch(r"FY\s*(\d{4})(?:-(\d{2}))?", (label or "").strip())
+    if not m:
+        raise BadRequestException("financialYear must look like 'FY 2026' or 'FY 2025-26'.")
+    start = int(m.group(1))
+    if m.group(2):
+        return date(start, 4, 1), date(start + 1, 3, 31)
+    return date(start, 1, 1), date(start, 12, 31)
+
+
+def _month_range(month: str):
+    m = re.fullmatch(r"(\d{4})-(\d{2})", (month or "").strip())
+    if not m or not 1 <= int(m.group(2)) <= 12:
+        raise BadRequestException("month must look like '2026-06'.")
+    import calendar as _calendar
+
+    y, mo = int(m.group(1)), int(m.group(2))
+    return date(y, mo, 1), date(y, mo, _calendar.monthrange(y, mo)[1])
+
+
+def _filtered_payslip_query(db: Session, organization_id: int, *, search=None, period=None, employee_id=None,
+                            department=None, country=None, statuses=None, run_status=None, month=None,
+                            financial_year=None, run_id=None):
+    """(PayslipItem, PayrollRun, employee_code) rows of this organisation,
+    filtered in SQL. `statuses` are payslip lifecycle names (see
+    payslip_lifecycle_status)."""
+    query = (db.query(PayslipItem, PayrollRun, PayrollEmployee.employee_code)
+             .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+             .outerjoin(PayrollEmployee, PayrollEmployee.id == PayslipItem.employee_id)
+             .filter(PayslipItem.organization_id == organization_id))
+    if search:
+        like = f"%{search.strip()}%"
+        query = query.filter(or_(PayslipItem.employee_name.ilike(like), PayslipItem.payslip_number.ilike(like),
+                                 PayrollEmployee.employee_code.ilike(like)))
+    if period:
+        query = query.filter(PayrollRun.period_label == period)
+    if employee_id:
+        query = query.filter(PayslipItem.employee_id == employee_id)
+    if department:
+        query = query.filter(PayslipItem.department == department)
+    if country:
+        code = _normalize_country(country)
+        org_country = _resolve_org_country(db, organization_id)
+        # Rows from before country_code existed belong to the org's country.
+        cond = sa_func.upper(PayslipItem.country_code) == code
+        query = query.filter(or_(cond, PayslipItem.country_code.is_(None)) if code == org_country else cond)
+    if run_status:
+        query = query.filter(PayrollRun.status == run_status)
+    if run_id:
+        query = query.filter(PayslipItem.payroll_run_id == run_id)
+    if month:
+        start, end = _month_range(month)
+        query = query.filter(PayrollRun.pay_date >= start, PayrollRun.pay_date <= end)
+    if financial_year:
+        start, end = _financial_year_range(financial_year)
+        query = query.filter(PayrollRun.pay_date >= start, PayrollRun.pay_date <= end)
+    if statuses:
+        unknown = [s for s in statuses if s not in PAYSLIP_LIFECYCLES]
+        if unknown:
+            raise BadRequestException(f"Unknown payslip status(es): {unknown}. Use {list(PAYSLIP_LIFECYCLES)}.")
+        ok = PayslipItem.status.notin_(["Failed", "Partial"])
+        conds = []
+        for s in statuses:
+            if s == LIFECYCLE_FAILED:
+                conds.append(PayslipItem.status == "Failed")
+            elif s == LIFECYCLE_PARTIAL:
+                conds.append(PayslipItem.status == "Partial")
+            else:
+                conds.append(and_(ok, PayrollRun.status.in_(_LIFECYCLE_RUN_STATUSES[s])))
+        query = query.filter(or_(*conds))
+    return query
+
+
+def list_payslips_page(db: Session, organization_id: int, *, page: int = 1, page_size: int = 25,
+                       sort: str = "payDate", direction: str = "desc", **filters) -> dict:
+    """One page of the organisation's payslips, filtered and sorted in SQL."""
+    if sort not in _PAYSLIP_SORTS:
+        raise BadRequestException(f"sort must be one of {sorted(_PAYSLIP_SORTS)}.")
+    page = max(1, int(page or 1))
+    page_size = max(1, min(PAYSLIP_PAGE_MAX, int(page_size or 25)))
+    query = _filtered_payslip_query(db, organization_id, **filters)
+    total = query.order_by(None).count()
+    column = _PAYSLIP_SORTS[sort]()
+    order = column.asc() if direction == "asc" else column.desc()
+    rows = (query.options(selectinload(PayslipItem.allowance_items))
+            .order_by(order, PayslipItem.id.desc())
+            .offset((page - 1) * page_size).limit(page_size).all())
+    org_country = _resolve_org_country(db, organization_id)
+    items = []
+    for item, run, employee_code in rows:
+        data = _serialize_payslip(item, run, country=item.country_code or org_country)
+        data["employeeCode"] = employee_code
+        items.append(data)
+    return {"items": items, "total": total, "page": page, "pageSize": page_size}
+
+
+def _financial_year_label(pay_date, country: str) -> Optional[str]:
+    if not pay_date:
+        return None
+    if (country or "").upper() == "IN":
+        start = pay_date.year if pay_date.month >= 4 else pay_date.year - 1
+        return f"FY {start}-{(start + 1) % 100:02d}"
+    return f"FY {pay_date.year}"
+
+
+def _distribution_counts(db: Session, organization_id: int, filters: dict) -> dict:
+    """distributed = payslips with at least one sent email; deliveryFailed =
+    payslips whose latest attempt failed (from the central email log)."""
+    from app.modules.communications.models import CommunicationEvent as CE
+
+    ids = _filtered_payslip_query(db, organization_id, **filters).with_entities(PayslipItem.id).subquery()
+    attempts = (db.query(PayslipDistribution.payslip_id, PayslipDistribution.id, CE.outcome)
+                .outerjoin(CE, CE.idempotency_key == PayslipDistribution.idempotency_key)
+                .filter(PayslipDistribution.organization_id == organization_id,
+                        PayslipDistribution.payslip_id.in_(db.query(ids.c.id)))
+                .order_by(PayslipDistribution.payslip_id, PayslipDistribution.id).all())
+    sent, latest = set(), {}
+    for payslip_id, _id, outcome in attempts:
+        if outcome == "sent":
+            sent.add(payslip_id)
+        latest[payslip_id] = outcome
+    return {"distributed": len(sent), "deliveryFailed": sum(1 for o in latest.values() if o == "failed")}
+
+
+def payslip_summary(db: Session, organization_id: int, **filters) -> dict:
+    """Counts and totals for the Payslips dashboard. Money is grouped by
+    country — each country is one currency — and never summed across
+    countries. Viewed is not tracked yet (None, not 0)."""
+    org_country = _resolve_org_country(db, organization_id)
+    columns = (PayslipItem.status, PayrollRun.status, PayrollRun.pay_date, PayrollRun.period_label,
+               PayslipItem.country_code, PayslipItem.department, PayslipItem.gross_pay, PayslipItem.net_pay)
+    rows = _filtered_payslip_query(db, organization_id, **filters).with_entities(*columns).all()
+
+    by_status = {s: 0 for s in PAYSLIP_LIFECYCLES}
+    by_month: Dict[str, dict] = {}
+    by_department: Dict[str, dict] = {}
+    by_country: Dict[str, dict] = {}
+    z = Decimal("0")
+    for status, run_status, pay_date, _period, country_code, department, gross, net in rows:
+        lifecycle = payslip_lifecycle_status(status, run_status)
+        by_status[lifecycle] += 1
+        country = (country_code or org_country or "").upper() or None
+        gross, net = Decimal(str(gross or 0)), Decimal(str(net or 0))
+        if pay_date:
+            key = pay_date.strftime("%Y-%m")
+            month = by_month.setdefault(key, {"month": key, "payslips": 0, "byCountry": {}})
+            month["payslips"] += 1
+            money = month["byCountry"].setdefault(country or "—", {"gross": z, "net": z})
+            money["gross"] += gross
+            money["net"] += net
+        dept = by_department.setdefault(department or "—", {"department": department or "—", "payslips": 0, "published": 0})
+        dept["payslips"] += 1
+        c = by_country.setdefault(country or "—", {"country": country or "—", "payslips": 0, "published": 0,
+                                                     "gross": z, "net": z})
+        c["payslips"] += 1
+        c["gross"] += gross
+        c["net"] += net
+        if lifecycle == LIFECYCLE_PUBLISHED:
+            dept["published"] += 1
+            c["published"] += 1
+
+    def money(d):
+        return {k: (float(v) if isinstance(v, Decimal) else v) for k, v in d.items()}
+
+    # Filter choices come from the whole organisation, not the filtered set.
+    facet_rows = (_filtered_payslip_query(db, organization_id)
+                  .with_entities(PayrollRun.period_label, PayrollRun.pay_date, PayslipItem.department,
+                                 PayslipItem.country_code).distinct().all())
+    return {
+        "total": len(rows),
+        "byStatus": by_status,
+        **_distribution_counts(db, organization_id, filters),
+        "viewed": None,
+        "byMonth": [{"month": m["month"], "payslips": m["payslips"],
+                     "byCountry": {k: money(v) for k, v in m["byCountry"].items()}}
+                    for m in sorted(by_month.values(), key=lambda m: m["month"])],
+        "byDepartment": sorted(by_department.values(), key=lambda d: -d["payslips"]),
+        "byCountry": [money(c) for c in sorted(by_country.values(), key=lambda c: c["country"])],
+        "facets": {
+            "periods": sorted({r[0] for r in facet_rows if r[0]}, key=lambda p: max(
+                (r[1] for r in facet_rows if r[0] == p and r[1]), default=date.min), reverse=True),
+            "months": sorted({r[1].strftime("%Y-%m") for r in facet_rows if r[1]}, reverse=True),
+            "financialYears": sorted({_financial_year_label(r[1], (r[3] or org_country or ""))
+                                      for r in facet_rows if r[1]}, reverse=True),
+            "departments": sorted({r[2] for r in facet_rows if r[2]}),
+            "countries": sorted({(r[3] or org_country or "").upper() for r in facet_rows if (r[3] or org_country)}),
+        },
+    }
 
 
 def _be_snapshot_view(snapshot):

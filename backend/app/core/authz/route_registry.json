@@ -2702,6 +2702,7 @@
     "payroll_super_guarantee_liabilities",
     "payroll_update_form_sends",
     "payroll_ytd_accumulators",
+    "payslip_distributions",
     "payslip_items"
    ],
    "overridden": true
@@ -7750,6 +7751,7 @@
     "payroll_salary_tds_declarations",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
+    "payslip_distributions",
     "payslip_items",
     "sgp_ir21_cases"
    ],
@@ -15963,6 +15965,7 @@
     "payroll_salary_tds_declarations",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
+    "payslip_distributions",
     "payslip_items",
     "sgp_ir21_cases"
    ],
@@ -17614,6 +17617,50 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/payslip-distributions",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "payslip-distributions",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payslip_distributions",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/payslip-distributions/{distribution_id}/retry",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "retry",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_cfdi_documents",
+    "payroll_mx_payment_items",
+    "payslip_distributions",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/payslip-templates",
    "data_class": "tenant_config",
    "action": "read",
@@ -17860,6 +17907,69 @@
    "overridden": false
   },
   {
+   "method": "GET",
+   "path": "/api/payroll/payslips/page",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "page",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/payslips/send",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "send",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/payslips/summary",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "summary",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_distributions",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
    "method": "DELETE",
    "path": "/api/payroll/payslips/{payslip_id}",
    "data_class": "worker",
@@ -17907,6 +18017,26 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/payslips/{payslip_id}/comparison",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "comparison",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/payslips/{payslip_id}/download",
    "data_class": "worker",
    "action": "export",
@@ -17946,6 +18076,29 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_employees",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/payslips/{payslip_id}/send",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "send",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_cfdi_documents",
+    "payroll_mx_payment_items",
+    "payslip_distributions",
     "payslip_items"
    ],
    "overridden": false
@@ -19604,6 +19757,7 @@
     "payroll_salary_tds_declarations",
     "payroll_ytd_accumulators",
     "payslip_allowance_items",
+    "payslip_distributions",
     "payslip_items",
     "sgp_ir21_cases"
    ],
@@ -19840,6 +19994,43 @@
     "payroll_attendance_records",
     "payslip_items"
    ],
+   "overridden": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/payroll/runs/{run_id}/return",
+   "data_class": "worker",
+   "action": "update",
+   "resource": "return",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/runs/{run_id}/status-history",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "status-history",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
    "overridden": false
   },
   {

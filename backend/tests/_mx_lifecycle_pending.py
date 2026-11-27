@@ -13,3 +13,7 @@ MX_LIFECYCLE_COLUMNS = {
 # Migration e4b7c2a9d1f3 (certification runs tied to a pack): the pack a run
 # certified and its content fingerprint - pending on top of every earlier stamp.
 CERT_RUN_PACK_COLUMNS = {"payroll_test_certification_runs": {"jurisdiction_pack_id", "content_fingerprint"}}
+
+# Payslips module: run approval history (f6a9c4a63f0d) and payslip email
+# delivery attempts (3c8e1a5f7b20) - new tables pending on top of every earlier stamp.
+PAYSLIPS_MODULE_TABLES = {"payroll_run_status_events", "payslip_distributions"}

@@ -120,9 +120,9 @@ def test_deploy_drift_filter_explains_the_column():
         tables, columns = pending_objects(PARENT)
     finally:
         os.chdir(here)
-    from tests._mx_lifecycle_pending import CERT_RUN_PACK_COLUMNS
+    from tests._mx_lifecycle_pending import CERT_RUN_PACK_COLUMNS, PAYSLIPS_MODULE_TABLES
 
-    assert tables == set()
+    assert tables == PAYSLIPS_MODULE_TABLES   # Payslips module tables, pending on top
     # e4b7c2a9d1f3 (certification runs tied to a pack) is also pending on PARENT (sibling branch, merge c8d2f6a4e1b9).
     assert {t: columns.pop(t, None) for t in CERT_RUN_PACK_COLUMNS} == CERT_RUN_PACK_COLUMNS
     assert columns == {"payslip_items": {COLUMN}}
@@ -140,7 +140,7 @@ def test_revision_is_the_single_child_of_the_previous_head_and_the_head():
     assert sorted(children) == sorted([FILENAME, "e4b7c2a9d1f3_tie_certification_runs_to_a_pack.py"])
     script = ScriptDirectory.from_config(Config(str(BACKEND / "alembic.ini")))
     # e4b7c2a9d1f3 (certification runs tied to a pack) also grows from b5f3e8a1c6d9; merge c8d2f6a4e1b9 joins them.
-    assert list(script.get_heads()) == ["9ffb5ff78e85"]
+    assert list(script.get_heads()) == ["3c8e1a5f7b20"]
     assert REVISION in script.get_revision("c8d2f6a4e1b9").down_revision
     assert set(script.get_revision(PARENT).down_revision) == {"ad01fc67ce44", "d7a3f1c9e5b2"}
 

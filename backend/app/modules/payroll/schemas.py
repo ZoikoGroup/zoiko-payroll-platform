@@ -1422,6 +1422,15 @@ class PayslipItemCreate(BaseModel):
 
 class PayslipItemResponse(BaseModel):
     id:                 int
+    # The payslip's payroll run and where it stands (Payslips module): the
+    # payslip lifecycle is derived from its run — Draft -> Generated, Review
+    # -> Under Review, Approved/Authorized -> Approved, Paid/Closed ->
+    # Published — or Failed/Partial from the payslip's own status. runId was
+    # serialized all along but missing here, so response_model dropped it.
+    runId:              Optional[int] = None
+    runStatus:          Optional[str] = None
+    lifecycleStatus:    Optional[str] = None
+    employeeCode:       Optional[str] = None
     payslipNumber:      Optional[str] = Field(None, validation_alias="payslip_number", serialization_alias="payslipNumber")
     employee:           str
     employeeId:         int
@@ -1635,6 +1644,15 @@ class PayslipItemResponse(BaseModel):
     @classmethod
     def _mask_routing_account_identifiers(cls, value):
         return mask_routing(value)
+
+
+class PayslipPageResponse(BaseModel):
+    """One page of GET /payslips/page (Payslips module). Items go through
+    PayslipItemResponse, so the same masking applies as everywhere else."""
+    items: List[PayslipItemResponse] = Field(default_factory=list)
+    total: int = 0
+    page: int = 1
+    pageSize: int = 25
 
 
 # ── UK Statutory Pay Calculator (ZP-TAX-UK-2026-27-001 §11/§12 gap-────────

@@ -709,6 +709,14 @@ export const createRun = async (payload) => {
   return await api.post("/api/payroll/runs", payload);
 };
 
+// Payslips › Review & Approval: send a run under Review back to Draft (the
+// reason, >= 10 characters, is recorded in the approval history).
+export const returnRunToDraft = async (id, reason) => api.put(`/api/payroll/runs/${id}/return`, { reason });
+// A run's status changes, oldest first: [{fromStatus, toStatus, action, reason, actorName, at}].
+export const getRunStatusHistory = async (id) => api.get(`/api/payroll/runs/${id}/status-history`);
+// A payslip next to the employee's previous payslip, line by line.
+export const getPayslipComparison = async (payslipId) => api.get(`/api/payroll/payslips/${payslipId}/comparison`);
+
 export const approveRun = async (id) => {
   return await api.put(`/api/payroll/runs/${id}/approve`);
 };
@@ -770,8 +778,51 @@ export const getPayslips = async (params) => {
   }
 };
 
+// Same list, but a failure is reported (getPayslips above returns [] on any
+// error, so a page could never tell "no payslips" from "could not load").
+export const listPayslips = async (params) => {
+  const res = await api.get("/api/payroll/payslips", { params });
+  return Array.isArray(res) ? res : res?.data || res?.items || [];
+};
+
+// Payslips module: one page of payslips, filtered and sorted on the server.
+// params: page, pageSize, sort, direction, search, period, employeeId,
+// department, country, status (comma-separated lifecycle), runStatus,
+// month (YYYY-MM), financialYear. Returns {items, total, page, pageSize}.
+export const getPayslipsPage = async (params = {}) => api.get("/api/payroll/payslips/page", { params });
+
+// Payslips dashboard: counts by lifecycle status, by month / department /
+// country (money per country, never summed across currencies) + facets.
+export const getPayslipSummary = async (params = {}) => api.get("/api/payroll/payslips/summary", { params });
+
+// Payslip distribution (phase 4): only published payslips (run Paid /
+// Closed) can be emailed; the server refuses anything else (409).
+export const sendPayslipEmail = async (payslipId) => api.post(`/api/payroll/payslips/${payslipId}/send`);
+export const sendPayslipEmails = async (payslipIds) => api.post("/api/payroll/payslips/send", { payslipIds });
+export const getPayslipDistributions = async (params = {}) => api.get("/api/payroll/payslip-distributions", { params });
+export const retryPayslipDistribution = async (distributionId) =>
+  api.post(`/api/payroll/payslip-distributions/${distributionId}/retry`);
+
 export const getPayslipById = async (id) => {
   return await api.get(`/api/payroll/payslips/${id}`);
+};
+
+// Opens the payslip PDF in a new tab (the browser's own viewer prints it).
+export const openPayslipPdf = async (payslip) => {
+  const token = getAccessToken();
+  const res = await fetch(`${API_BASE_URL}/api/payroll/payslips/${payslip.id}/download`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error("Failed to open the payslip PDF");
+  const url = URL.createObjectURL(await res.blob());
+  // ("noopener" would make window.open return null, hiding a blocked pop-up.)
+  const win = window.open(url, "_blank");
+  if (!win) {
+    URL.revokeObjectURL(url);
+    throw new Error("The browser blocked the new tab — allow pop-ups for this site to print.");
+  }
+  win.opener = null;
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
 
 export const downloadPayslip = async (payslip) => {
