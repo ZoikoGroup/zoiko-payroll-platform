@@ -186,6 +186,43 @@ def _singapore(db, author, approver) -> None:
     print(f"  SG registry -> {row.availability}")
 
 
+INDIA_FORMS = ("IN-FORM-123", "IN-FORM-130", "IN-FORM-138")
+
+
+def _publish_india_forms(db, author, approver) -> None:
+    """Publish India's three statutory form templates (seeded as Draft by
+    scripts/seed_statutory_report_templates.py) through the Super Admin
+    template lifecycle: Draft -> Review -> Approved (second person) -> Published.
+    The Reports page lists only Published/Active forms."""
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+    from app.modules.payroll.models import ReportTemplate
+
+    for key in INDIA_FORMS:
+        row = (db.query(ReportTemplate).filter(ReportTemplate.template_key == key)
+               .order_by(ReportTemplate.id.desc()).first())
+        if row is None:
+            print(f"  {key} not found - run `python -m scripts.seed_statutory_report_templates` first")
+            continue
+        if row.status in ("Published", "Active"):
+            print(f"  {key} v{row.version} already {row.status}")
+            continue
+        try:
+            if row.status == "Draft":
+                row = service.set_report_template_status(db, row.id, "Review", actor_id=author.id,
+                                                         reason="dev seed: local review step")
+            row = service.set_report_template_approver(db, row.id, actor_id=approver.id)
+            if row.status != "Approved":
+                row = service.set_report_template_status(db, row.id, "Approved", actor_id=approver.id,
+                                                         reason="dev seed: approve for local testing")
+            row = service.set_report_template_status(db, row.id, "Published", actor_id=author.id,
+                                                     reason="dev seed: publish for local testing")
+            print(f"  {key} v{row.version} -> {row.status}")
+        except BadRequestException as exc:
+            db.rollback()
+            print(f"  {key} NOT published - a governance check refused it (nothing forced):\n    {exc.message}")
+
+
 def main() -> None:
     _refuse_unless_local()
     from app.database import SessionLocal
@@ -202,6 +239,8 @@ def main() -> None:
         print("Singapore:")
         _singapore(db, author, approver)
         print("Switzerland: skipped (not past gate G1).")
+        print("India statutory forms:")
+        _publish_india_forms(db, author, approver)
     finally:
         db.close()
 
