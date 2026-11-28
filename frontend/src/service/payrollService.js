@@ -14,7 +14,7 @@ export const getCompanyProfile = async () => {
     const currencyInfo = getCurrencyForCountry(jurisdiction);
     return {
       ...company,
-      currency: currencyInfo?.code || "USD",
+      currency: currencyInfo?.code || null,  // unknown country: no currency, never a guessed USD
     };
   } catch {
     return null;
@@ -241,15 +241,20 @@ export const getDashboardSummary = async ({ year, month } = {}) => {
     if (month) params.month = month;
     return await api.get("/api/payroll/dashboard/summary", { params });
   } catch {
-    return { totalPayrollCost: 0, headcount: 0, activeCount: 0, pendingApprovals: 0, totalGross: 0, totalTaxes: 0, totalNet: 0 };
+    // `unavailable` lets the cards say the figures could not be loaded instead
+    // of presenting zeros as real totals.
+    return { totalPayrollCost: 0, headcount: 0, activeCount: 0, pendingApprovals: 0, totalGross: 0, totalTaxes: 0, totalNet: 0, unavailable: true };
   }
 };
 
-export const getDashboardTrend = async ({ months = 6, year, month } = {}) => {
+// country (ISO code): that country's payslips only, every point in its
+// currency (points then carry `currency`). Omitted: whole runs, all currencies.
+export const getDashboardTrend = async ({ months = 6, year, month, country } = {}) => {
   try {
     const params = { months };
     if (year) params.year = year;
     if (month) params.month = month;
+    if (country) params.country = country;
     const res = await api.get("/api/payroll/dashboard/trend", { params });
     return Array.isArray(res) ? res : [];
   } catch {
@@ -1473,9 +1478,9 @@ export const submitPublicForm = async (token, values) => {
 // — the org only ever selects a jurisdiction/year/period/run/report and
 // generates; it never authors template structure (that's superAdminService.js).
 
-// Mirrors backend PAYROLL_STATUS_ORDER (models.py) — kept as its own local
-// copy, same convention RunStatusTimeline.jsx already uses, rather than
-// importing across files for a single constant.
+// Mirrors backend PAYROLL_STATUS_ORDER (models.py). The frontend's ONE copy:
+// the payroll-run workflow UI (PayRollRuns/runWorkflow.js) imports it, and
+// scripts/run-workflow-validation.mjs fails if it drifts from the backend.
 export const PAYROLL_STATUS_ORDER = ["Draft", "Review", "Approved", "Authorized", "Paid", "Closed"];
 
 export const isRunFinalized = (run) => PAYROLL_STATUS_ORDER.indexOf(run?.status) >= PAYROLL_STATUS_ORDER.indexOf("Approved");
@@ -1498,6 +1503,26 @@ export const getApplicableReportTemplate = async (params = {}) => {
   // (backend defaults to the org's default country when omitted).
   // validation is only populated when payrollRunId is passed.
   return await api.get("/api/payroll/report-templates/applicable", { params });
+};
+
+// Per payroll country: every Published/Active statutory form Super Admin
+// configured (payroll_report_templates), with reporting years, generator and
+// Active filing-calendar due dates. Drives /payroll/reports' country tabs.
+// -> { defaultCountry, countries: [{ country, forms: [{ reportType, name, templateKey,
+//      description, regulatoryAuthority, documentScope, generator, years: [{ reportingYear,
+//      templateId, version, status, state }], filingCalendar: [{ reportingYear, periodKey,
+//      periodLabel, dueDate, paymentDueDate }] }] }] }
+export const getReportCatalog = async () => {
+  const res = await api.get("/api/payroll/report-templates/catalog");
+  return { defaultCountry: res?.defaultCountry || null, countries: Array.isArray(res?.countries) ? res.countries : [] };
+};
+
+// Australia SuperStream contribution message for one finalized run.
+export const generateAuSuperstream = async ({ reportTemplateId, payrollRunId }) => {
+  return await api.post("/api/payroll/au/reports/superstream", {
+    report_template_id: reportTemplateId,
+    payroll_run_id: payrollRunId,
+  });
 };
 
 export const generateReport = async (payload) => {
@@ -2821,7 +2846,7 @@ export async function uploadBrCertificate(credentialId, file) {
 
 // ── South Africa (ZP-ZA-ENG-001; "ZA" — "SA" above is Saudi Arabia) ────────
 // Tenant routes in tenant_statutory_router.py. Every rule (four-eyes approval,
-// evidence, dormancy while ZA_TENANT_ONBOARDING_ENABLED is off) is enforced
+// evidence) is enforced
 // server-side; these calls only fetch or submit operator input. Rows come back
 // with snake_case keys, exactly as the router serialises them.
 const ZA = "/api/payroll/south-africa";
@@ -2884,7 +2909,7 @@ export const acceptZaParallelDifference = (diffId) => api.post(`${ZA}/parallel-d
 
 // Japan (ZP-JP-ENG-001) — routes in backend/app/modules/payroll/japan_org_router.py,
 // mounted under /api/payroll/japan. Every route acts on the caller's own
-// organisation and answers 404 while JP_TENANT_ONBOARDING_ENABLED is off.
+// organisation and answers 404 unless its payroll jurisdiction is Japan.
 // Four-eyes rules (creator != approver, requester != revealer's approver) are
 // enforced server-side; these calls only submit the operator's decision.
 // Payload keys are the backend's snake_case field names.
@@ -2974,7 +2999,6 @@ export const getJpSalaryPaymentReports = async (taxYear) =>
 export const getJpBonusReport = async (paidOn) => jpOne(await api.get(`${JP}/filings/bonus-report/${paidOn}`));
 export const getJpAnnualDetermination = async (year) => jpOne(await api.get(`${JP}/filings/annual-determination/${year}`));
 // Japan Phase 9 — release gates and parallel cycles (G7).
-export const getJpReadiness = async () => jpOne(await api.get(`${JP}/readiness`));
 export const listJpParallelImports = async () => jpList(await api.get(`${JP}/parallel-imports`));
 export const createJpParallelImport = (payload) => api.post(`${JP}/parallel-imports`, payload);
 export const getJpParallelImport = async (id) => jpOne(await api.get(`${JP}/parallel-imports/${id}`));
@@ -2986,7 +3010,7 @@ export const acceptJpParallelDifference = (id) => api.post(`${JP}/parallel-diffe
 
 // New Zealand (ZP-NZ-ENG-001) — routes in backend/app/modules/payroll/nz_org_router.py,
 // mounted under /api/payroll/new-zealand. Every route acts on the caller's own
-// organisation and answers 404 while NZ_TENANT_ONBOARDING_ENABLED is off.
+// organisation and answers 404 unless its payroll jurisdiction is New Zealand.
 // Writes carry a `reason` (NZ-024); four-eyes approvals are enforced
 // server-side. The IRD number is only ever sent on create; responses are
 // masked except the single-use reveal. Payload keys are the backend's
@@ -2995,7 +3019,6 @@ const NZ = "/api/payroll/new-zealand";
 const nzList = (res) => (Array.isArray(res) ? res : res?.data || []);
 const nzOne = (res) => res?.data ?? res;
 export const getNzSummary = async () => nzOne(await api.get(`${NZ}/summary`));
-export const getNzReadiness = async () => nzOne(await api.get(`${NZ}/readiness`));
 export const listNzEmployerProfiles = async () => nzList(await api.get(`${NZ}/employer-profiles`));
 export const createNzEmployerProfile = (body) => api.post(`${NZ}/employer-profiles`, body);
 export const approveNzEmployerProfile = (id) => api.post(`${NZ}/employer-profiles/${id}/approve`, {});
@@ -3142,8 +3165,7 @@ const mxPdf = async (path, filename) => {
 };
 // Belgium (ZP-BE-ENG-001 Block A4) — routes in backend/app/modules/payroll/be_org_router.py,
 // mounted under /api/payroll/belgium. Every route acts on the caller's own
-// organisation and answers 404 while Belgium is dormant (BE_TENANT_ONBOARDING_ENABLED
-// off and the org not on the canary list). Versioned writes carry a `reason`;
+// organisation and answers 404 unless its payroll jurisdiction is Belgium. Versioned writes carry a `reason`;
 // four-eyes approvals and the single-use identifier reveal are enforced
 // server-side. NISS / BIS / the ONSS number are only ever sent on create;
 // responses are masked except the reveal. Payload keys are the backend's
@@ -3274,7 +3296,7 @@ export const acceptBeParallelDifference = (id) => api.post(`${BE}/parallel-diffe
 
 // Poland (ZP-PL-ENG-001) — routes in backend/app/modules/payroll/pl_org_router.py,
 // mounted under /api/payroll/poland. Every route acts on the caller's own
-// organisation and answers 404 while PL_TENANT_ONBOARDING_ENABLED is off.
+// organisation and answers 404 unless its payroll jurisdiction is Poland.
 // Versioned writes carry a `reason`; four-eyes approvals and the single-use
 // identifier reveal are enforced server-side. PESEL / NIP / NRS are only ever
 // sent on create; responses are masked except the reveal. Payload keys are the
@@ -3394,8 +3416,8 @@ export const analyzePayslipPdf = (formData) => api.post(`${PST}/import-pdf/analy
 export const createPayslipTemplateFromPdf = (payload) => api.post(`${PST}/import-pdf/create`, payload);
 
 // ── Malaysia (ZP-MY-ENG-001 Phase 8b) — organisation statutory setup ──────
-// Every route lives in my_org_router (/api/payroll/malaysia), dormant (404)
-// until Malaysia onboarding is enabled. Versioned records are captured as
+// Every route lives in my_org_router (/api/payroll/malaysia); 404 unless the
+// organisation's payroll jurisdiction is Malaysia. Versioned records are captured as
 // DRAFT and count only after a second user approves them; identifiers go to
 // the encrypted vault and come back masked.
 const MYP = "/api/payroll/malaysia";

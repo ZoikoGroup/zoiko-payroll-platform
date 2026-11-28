@@ -36,6 +36,8 @@ import {
   PLCompliancePage,
   MYCompliancePage,
   BECompliancePage,
+  AECompliancePage,
+  ESCompliancePage,
 } from "./pages/JurisdictionCompliance";
 import CaribbeanCompliancePage from "./pages/CaribbeanCompliancePage";
 import StatutoryRatesPage from "./pages/StatutoryRatesPage";
@@ -46,7 +48,6 @@ import {
   GYStatutoryPage, JMStatutoryPage, BSStatutoryPage, TTStatutoryPage, SGStatutoryPage,
   PRStatutoryPage, IEStatutoryPage, SEStatutoryPage, HKStatutoryPage, NLStatutoryPage, MXStatutoryPage, BRStatutoryPage,
 } from "./pages/JurisdictionStatutory";
-import GermanyStatutoryRegistriesPage from "./pages/JurisdictionCompliance/GermanyStatutoryRegistriesPage";
 import ReportTemplatesPage from "./pages/ReportTemplatesPage";
 import {
   INReportTemplatesPage, UKReportTemplatesPage, USAReportTemplatesPage, CAReportTemplatesPage, AUReportTemplatesPage,
@@ -56,6 +57,10 @@ import {
   PRReportTemplatesPage,
   IEReportTemplatesPage, SEReportTemplatesPage, HKReportTemplatesPage,
   CHReportTemplatesPage,
+  BEReportTemplatesPage, FRReportTemplatesPage, ITReportTemplatesPage, JPReportTemplatesPage, MYReportTemplatesPage,
+  NZReportTemplatesPage, PLReportTemplatesPage, SAReportTemplatesPage, ZAReportTemplatesPage,
+  AEReportTemplatesPage,
+  ESReportTemplatesPage,
 } from "./pages/ReportTemplates";
 import FundingPaymentsPage from "./pages/SuperAdmin/FundingPaymentsPage";
 import ReportsPage from "./pages/ReportsPage";
@@ -122,6 +127,7 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/auth/google/callback" element={<GoogleCallbackPage />} />
+        <Route path="/auth/social/callback" element={<GoogleCallbackPage />} />
       <Route path="/register" element={<RegisterPage />} />
       <Route path="/trial-register" element={<TrialSignupPage />} />
       <Route path="/register/success" element={<RegistrationSuccessPage />} />
@@ -224,7 +230,8 @@ export default function App() {
         <Route path="/super-admin/compliance/canada" element={<SuperAdminShell><CACompliancePage /></SuperAdminShell>} />
         <Route path="/super-admin/compliance/canada/:jurisdiction" element={<SuperAdminShell><CACompliancePage /></SuperAdminShell>} />
         <Route path="/super-admin/compliance/germany" element={<SuperAdminShell><DECompliancePage /></SuperAdminShell>} />
-        <Route path="/super-admin/compliance/germany/registries" element={<SuperAdminShell><GermanyStatutoryRegistriesPage /></SuperAdminShell>} />
+        {/* The former registries page (default tab: PAP) now lives in the Germany page's tabs. */}
+        <Route path="/super-admin/compliance/germany/registries" element={<Navigate replace to="/super-admin/compliance/germany?tab=de-slabs" />} />
         <Route path="/super-admin/compliance/germany/:jurisdiction" element={<SuperAdminShell><DECompliancePage /></SuperAdminShell>} />
             <Route path="/super-admin/compliance/france" element={<SuperAdminShell><FRCompliancePage /></SuperAdminShell>} />
         <Route path="/super-admin/compliance/france/:jurisdiction" element={<SuperAdminShell><FRCompliancePage /></SuperAdminShell>} />
@@ -254,6 +261,8 @@ export default function App() {
       <Route path="/super-admin/compliance/malaysia/:state" element={<SuperAdminShell><MYCompliancePage /></SuperAdminShell>} />
       <Route path="/super-admin/compliance/belgium" element={<SuperAdminShell><BECompliancePage /></SuperAdminShell>} />
       <Route path="/super-admin/compliance/belgium/:state" element={<SuperAdminShell><BECompliancePage /></SuperAdminShell>} />
+      <Route path="/super-admin/compliance/united-arab-emirates" element={<SuperAdminShell><AECompliancePage /></SuperAdminShell>} />
+      <Route path="/super-admin/compliance/spain" element={<SuperAdminShell><ESCompliancePage /></SuperAdminShell>} />
         {/* Caribbean production jurisdictions (2026-09-21) — each is
             country-level only, so no :jurisdiction sub-route is needed. */}
         <Route path="/super-admin/compliance/barbados" element={<SuperAdminShell><BBCompliancePage /></SuperAdminShell>} />
@@ -368,6 +377,28 @@ export default function App() {
       <Route path="/super-admin/report-templates/sweden/:jurisdiction" element={<SuperAdminShell><SEReportTemplatesPage /></SuperAdminShell>} />
       <Route path="/super-admin/report-templates/switzerland" element={<SuperAdminShell><CHReportTemplatesPage /></SuperAdminShell>} />
       <Route path="/super-admin/report-templates/switzerland/:jurisdiction" element={<SuperAdminShell><CHReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/belgium" element={<SuperAdminShell><BEReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/belgium/:jurisdiction" element={<SuperAdminShell><BEReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/france" element={<SuperAdminShell><FRReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/france/:jurisdiction" element={<SuperAdminShell><FRReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/italy" element={<SuperAdminShell><ITReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/italy/:jurisdiction" element={<SuperAdminShell><ITReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/japan" element={<SuperAdminShell><JPReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/japan/:jurisdiction" element={<SuperAdminShell><JPReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/malaysia" element={<SuperAdminShell><MYReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/malaysia/:jurisdiction" element={<SuperAdminShell><MYReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/new-zealand" element={<SuperAdminShell><NZReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/new-zealand/:jurisdiction" element={<SuperAdminShell><NZReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/poland" element={<SuperAdminShell><PLReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/poland/:jurisdiction" element={<SuperAdminShell><PLReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/saudi-arabia" element={<SuperAdminShell><SAReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/saudi-arabia/:jurisdiction" element={<SuperAdminShell><SAReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/south-africa" element={<SuperAdminShell><ZAReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/south-africa/:jurisdiction" element={<SuperAdminShell><ZAReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/united-arab-emirates" element={<SuperAdminShell><AEReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/united-arab-emirates/:jurisdiction" element={<SuperAdminShell><AEReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/spain" element={<SuperAdminShell><ESReportTemplatesPage /></SuperAdminShell>} />
+      <Route path="/super-admin/report-templates/spain/:jurisdiction" element={<SuperAdminShell><ESReportTemplatesPage /></SuperAdminShell>} />
         <Route
           path="/super-admin/finance"
           element={

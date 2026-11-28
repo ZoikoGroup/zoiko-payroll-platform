@@ -1323,6 +1323,10 @@ class PayrollRunResponse(BaseModel):
     id:                    int
     runCode:               Optional[str] = Field(None, validation_alias="run_code", serialization_alias="runCode")
     period:                str     = Field(validation_alias="period_label", serialization_alias="period")
+    # The pay period itself (read-only, display): lets the Payroll Runs page
+    # find "this month's run" without parsing the human-readable label.
+    periodStart:           Optional[date] = Field(None, validation_alias="period_start", serialization_alias="periodStart")
+    periodEnd:             Optional[date] = Field(None, validation_alias="period_end", serialization_alias="periodEnd")
     payDate:               date    = Field(validation_alias="pay_date", serialization_alias="payDate")
     status:                PayrollStatus
     employees:             int     = Field(validation_alias="employee_count", serialization_alias="employees")
@@ -2783,10 +2787,16 @@ class ReportTemplateResponse(BaseModel):
     approvedById:        Optional[int] = Field(None, validation_alias="approved_by_id", serialization_alias="approvedById")
     createdById:         Optional[int] = Field(None, validation_alias="created_by_id", serialization_alias="createdById")
     updatedById:         Optional[int] = Field(None, validation_alias="updated_by_id", serialization_alias="updatedById")
+    contentEditorId:     Optional[int] = Field(None, validation_alias="content_editor_id", serialization_alias="contentEditorId")  # last CONTENT editor (four-eyes)
     previousVersionId:   Optional[int] = Field(None, validation_alias="previous_version_id", serialization_alias="previousVersionId")
     createdAt:           Optional[datetime] = Field(None, validation_alias="created_at", serialization_alias="createdAt")
     updatedAt:           Optional[datetime] = Field(None, validation_alias="updated_at", serialization_alias="updatedAt")
     components:          List[ReportTemplateComponentResponse] = []
+    # Computed per request for the calling Super Admin (never stored / cached):
+    # service.report_template_activation_readiness. None on responses that do
+    # not compute it (create / status change / approve).
+    activationReadiness: Optional[dict] = Field(None, validation_alias="activation_readiness",
+                                                serialization_alias="activationReadiness")
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
@@ -3453,6 +3463,10 @@ class ActiveTaxConfigurationResponse(BaseModel):
 class TaxConfigurationAuditResponse(BaseModel):
     id: int
     actorId: Optional[int] = Field(None, validation_alias="actor_id", serialization_alias="actorId")
+    # Display name of the actor — first + last name only (never the email). Set
+    # by endpoints that resolve it (report-template audit); None elsewhere and
+    # for a system process.
+    actorName: Optional[str] = Field(None, validation_alias="actor_name", serialization_alias="actorName")
     action: str
     entityType: str = Field(validation_alias="entity_type", serialization_alias="entityType")
     entityId: int = Field(validation_alias="entity_id", serialization_alias="entityId")
@@ -4436,6 +4450,10 @@ class DashboardSummaryResponse(BaseModel):
     # Per-country totals for the same period, each in its own currency
     # (service._dashboard_country_breakdown).
     byCountry:                   List[dict] = []
+    # Primary country + its currency (org override included); never USD by default.
+    defaultCountry:              Optional[str] = None
+    currency:                    Optional[str] = None
+    mixedCurrencies:             bool = False
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -4445,6 +4463,9 @@ class DashboardTrendPoint(BaseModel):
     gross: Optional[Decimal] = None
     net:   Optional[Decimal] = None
     cost:  Optional[Decimal] = None
+    # Set when the trend was asked for one country (?country=IN).
+    currency: Optional[str] = None
+    country:  Optional[str] = None
 
 
 class RecentActivityItem(BaseModel):

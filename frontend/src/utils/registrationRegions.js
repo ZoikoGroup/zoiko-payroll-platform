@@ -38,6 +38,16 @@ export const REGISTRATION_COUNTRIES = [
   "Brazil", "Hong Kong", "Italy", "Netherlands", "Saudi Arabia", "Singapore", "Switzerland",
   // Owner decision 2026-11-11 — Mexico, same gate bypass (mirrors backend).
   "Mexico",
+  // United Arab Emirates (ZP-AE-ENG-001) — registration opens like Jamaica:
+  // once an Active AE canonical pack with rates exists. DIFC / ADGM are
+  // selectable as regions but the calculator blocks them with a named reason.
+  "United Arab Emirates",
+  // Spain (ZP-ES-ENG-001, docs/spain) — registration opens once an Active ES
+  // canonical pack with rates exists (mirrors backend REGISTRATION_COUNTRIES).
+  "Spain",
+  // Gate removal (2026-11-25): ordinary countries like Spain - registration
+  // opens once an Active canonical pack with rates exists.
+  "Japan", "New Zealand", "Poland", "Malaysia", "South Africa", "Belgium",
 ];
 
 const STATES_BY_COUNTRY = {
@@ -65,7 +75,7 @@ const STATES_BY_COUNTRY = {
   "United Kingdom": ["England", "Scotland", "Wales", "Northern Ireland"],
   "United Arab Emirates": [
     "Abu Dhabi", "Dubai", "Sharjah", "Ajman", "Umm Al-Quwain",
-    "Ras Al Khaimah", "Fujairah",
+    "Ras Al Khaimah", "Fujairah", "Dubai – DIFC", "Abu Dhabi – ADGM",
   ],
   "Australia": [
     "New South Wales", "Victoria", "Queensland", "Western Australia",
@@ -311,6 +321,7 @@ const TIMEZONES_BY_COUNTRY = {
   "Italy": ["Europe/Rome"],
   "Spain": ["Europe/Madrid", "Atlantic/Canary"],
   "Belgium": ["Europe/Brussels"],
+  "Poland": ["Europe/Warsaw"],
   "Austria": ["Europe/Vienna"],
   "Finland": ["Europe/Helsinki"],
   "Portugal": ["Europe/Lisbon", "Atlantic/Azores", "Atlantic/Madeira"],

@@ -1,22 +1,23 @@
 import { useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { ShieldAlert, ShieldCheck } from "lucide-react";
 import {
-  addBeAuthorityExample, getBeGoldenCheck, getBeSigningStatus, getBeSummary, runBeGoldenCertification, seedBeDraftPack,
+  addBeAuthorityExample, getBeGoldenCheck, getBeSummary, runBeGoldenCertification, seedBeDraftPack,
 } from "../../../service/superAdminService";
 import { inputClass, labelClass } from "../constants";
 import { card, useLoad } from "../japan/jpFormat";
 import { ErrorNote } from "../new_zealand/nzShared";
-import BEGateEvidencePanel from "./BEGateEvidencePanel";
+import PackOverviewSummary from "../PackOverviewSummary";
+import { beOverviewCounts, loadConfiguration, rowsHint } from "./beShared";
 
-// Belgium pack overview (ZP-BE-ENG-001 §14 "Belgium readiness"): pack status,
-// the release gates G1–G7 exactly as the backend computes them from evidence
-// (Block C2, belgium_readiness) with every failing check, the golden
-// certification (authority examples replayed exactly; the shared certification
-// run the activation reads) and the signing counts. With no Belgian pack yet,
-// offers the governed "create the Draft pack" action. No "ready" status is ever
-// shown while a gate is NOT MET.
+// Belgium pack Overview: the same summary every country shows
+// (PackOverviewSummary — status chips, counts, effective dates, regions, needs
+// attention) plus one chip with the engine certification and how many release
+// gates are met, which opens the Release Readiness tab. The gates, their
+// evidence and the golden certification live on that tab
+// (BEReleaseReadinessTab, "Pack status"). With no Belgian pack yet, BECompliancePage offers the
+// governed "create the Draft pack" action (SeedDraftPanel below).
 
-function SeedDraftPanel({ onDone }) {
+export function SeedDraftPanel({ onDone }) {
   const [reason, setReason] = useState("");
   const [state, setState] = useState({ busy: false, error: null });
   const submit = async (e) => {
@@ -34,7 +35,7 @@ function SeedDraftPanel({ onDone }) {
     <form onSubmit={submit} className={`${card} space-y-2`} data-testid="be-seed-draft">
       <h3 className="text-[14px] font-semibold text-foreground">No Belgium pack yet</h3>
       <p className="text-[12px] text-foreground-secondary">
-        Creates the Draft pack from the content catalogue: every row PENDING G1 with no value. Nothing becomes Active here.
+        Creates the Draft pack from the content catalogue, with the approved specification values filled in. Nothing becomes Active here.
       </p>
       <label className={labelClass} htmlFor="be-seed-reason">Reason *</label>
       <input id="be-seed-reason" className={inputClass} value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -47,36 +48,7 @@ function SeedDraftPanel({ onDone }) {
   );
 }
 
-function SigningCounts({ pack }) {
-  const [status, error] = useLoad(() => getBeSigningStatus(pack.id));
-  if (error) return <ErrorNote message={error} />;
-  if (!status) return null;
-  const items = [
-    ["Pending (unsigned) rows", status.pendingRates.length],
-    ["Rows without a value", status.emptyValues.length],
-    ["Rows without a source", status.unsourced.length],
-    ["Signed NOT_SUPPORTED", status.notSupported.length],
-    ["Earning classes still REVIEW", status.reviewClasses],
-  ];
-  return (
-    <div className={card} data-testid="be-signing-counts">
-      <h3 className="mb-2 text-[14px] font-semibold text-foreground">Signing — {status.packId} v{status.version} ({status.status})</h3>
-      <dl className="grid grid-cols-2 gap-2 text-[12px] md:grid-cols-5">
-        {items.map(([label, value]) => (
-          <div key={label} className="rounded-lg bg-surface-muted p-2">
-            <dt className="text-foreground-muted">{label}</dt>
-            <dd className="text-[16px] font-semibold text-foreground">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {status.activationRefusal && (
-        <p className="mt-3 flex items-start gap-2 text-[12px] text-warning"><AlertTriangle size={14} /> {status.activationRefusal}</p>
-      )}
-    </div>
-  );
-}
-
-function GoldenCertification({ pack }) {
+export function GoldenCertification({ pack }) {
   const [check, error, loading, reload] = useLoad(() => getBeGoldenCheck(pack.id));
   const [form, setForm] = useState({ name: "", description: "", case: "", sourceDocumentId: "", reason: "" });
   const [state, setState] = useState({ busy: false, error: null, notice: null });
@@ -140,43 +112,54 @@ function GoldenCertification({ pack }) {
   );
 }
 
-function GateDetails({ details }) {
-  const red = (details || []).filter((g) => !g.passed);
-  if (!red.length) return null;
+function EngineChip({ onOpen }) {
+  const [summary, error] = useLoad(getBeSummary);
+  if (error || !summary) return null;
+  const ok = Boolean(summary.available);
+  const Icon = ok ? ShieldCheck : ShieldAlert;
   return (
-    <ul className="mt-2 space-y-1 text-[12px]" data-testid="be-gate-details">
-      {red.map((g) => (
-        <li key={g.gate} className="text-foreground-secondary">
-          <strong className="text-foreground">{g.gate} — {g.label}</strong>: {g.checks.filter((c) => !c.ok).map((c) => c.detail).join("; ")}
-        </li>
-      ))}
-    </ul>
+    <button type="button" onClick={onOpen} data-testid="be-engine-chip"
+      title="Open Pack status"
+      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold underline-offset-2 hover:underline ${
+        ok ? "bg-success/10 text-success" : "bg-warning/10 text-warning"
+      }`}>
+      <Icon size={12} aria-hidden="true" />
+      Onboarding: {ok ? "open" : "closed until a pack is Active"}
+    </button>
   );
 }
 
-export default function BEOverviewDashboard({ pack }) {
-  const [summary, error, , reload] = useLoad(getBeSummary);
-  if (error) return <ErrorNote message={error} />;
-  if (!summary) return <p className="text-[12px] text-foreground-muted">Loading…</p>;
+// The four summary cards counted from Belgium's own configuration data (the
+// generic counter only sees rows with a stored rate; every unsigned Belgian
+// row is empty until it is signed). Falls back to the generic cards while the
+// configuration loads or if it cannot be read.
+function useBeStats(pack) {
+  const [config] = useLoad(() => loadConfiguration(pack));
+  if (!config) return null;
+  const c = beOverviewCounts(config);
+  return [
+    { label: "Employee deductions", value: c.employee.rows, hint: `ONSS employee · ${rowsHint(c.employee)}` },
+    { label: "Employer contributions", value: c.employer.rows, hint: `ONSS employer & reductions · ${rowsHint(c.employer)}` },
+    { label: "Parameters & thresholds", value: c.parameters.rows, hint: rowsHint(c.parameters) },
+    { label: "Tax slabs / bands", value: c.slabs.rows,
+      hint: `${rowsHint(c.slabs)}${c.slabs.keysWithoutRows ? ` · ${c.slabs.keysWithoutRows} of ${c.slabs.keys} band / formula keys have none yet` : ""}` },
+  ];
+}
+
+function Summary({ pack, refreshKey, onNavigateTab }) {
+  const stats = useBeStats(pack);
   return (
-    <div className="space-y-4" data-testid="be-overview">
-      <div className={card}>
-        <h3 className="mb-1 text-[14px] font-semibold text-foreground">Belgium — {summary.spec}</h3>
-        <p className="text-[12px] text-foreground-secondary">
-          Engine status: <strong>{summary.status}</strong> · available for onboarding: <strong>{summary.available ? "yes" : "no"}</strong>
-        </p>
-        <h4 className="mt-3 mb-1 text-[12px] font-semibold text-foreground">Release gates</h4>
-        <ul className="grid grid-cols-2 gap-1 text-[12px] md:grid-cols-7" data-testid="be-gates">
-          {Object.entries(summary.gates || {}).map(([gate, state]) => (
-            <li key={gate} className={state === "MET" ? "rounded border border-success/30 bg-success/5 px-2 py-1 text-success"
-              : "rounded border border-error/30 bg-error/5 px-2 py-1 text-error"}>{gate}: {state}</li>
-          ))}
-        </ul>
-        <GateDetails details={summary.gateDetails} />
-      </div>
-      <BEGateEvidencePanel onChange={reload} />
-      {(summary.packs || []).length === 0 ? <SeedDraftPanel onDone={reload} /> : pack && <SigningCounts key={pack.id} pack={pack} />}
-      {pack && <GoldenCertification key={`g${pack.id}`} pack={pack} />}
+    <PackOverviewSummary
+      pack={pack} refreshKey={refreshKey} stats={stats}
+      extraFlags={<EngineChip onOpen={() => onNavigateTab?.("be-release")} />}
+    />
+  );
+}
+
+export default function BEOverviewDashboard({ pack, refreshKey, onNavigateTab }) {
+  return (
+    <div data-testid="be-overview">
+      <Summary key={pack?.id} pack={pack} refreshKey={refreshKey} onNavigateTab={onNavigateTab} />
     </div>
   );
 }

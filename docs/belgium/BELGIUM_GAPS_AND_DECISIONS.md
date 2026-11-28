@@ -1,5 +1,19 @@
 # Belgium (BE) — Gaps and Decisions Register
 
+## Gate removal (2026-11-25)
+
+| ID | Status | Description |
+|---|---|---|
+| GR-1 | DECIDED | **Go-live like Spain.** No dormancy switch, canary list, release gates (G0–G8), gate evidence, sign-offs, owner-decision records or parallel-run requirement. Registration opens once an Active `BE-PAYROLL-2026` pack with content exists and no PLANNED registry row blocks it. |
+| GR-2 | DECIDED | **No signing.** The `[PENDING G1]` label marker no longer blocks and is never written. A saved value is in force. A source document is optional provenance; a change reason is required. |
+| GR-3 | DECIDED | **Missing values.** A value no document gives is never invented. It blocks only the calculation that needs it, with a named reason, until a Super Admin enters it. |
+| GR-4 | DECIDED | **Approval.** Only the platform-wide rules apply: approver ≠ the pack's last editor; no overlapping Active packs. |
+| GR-5 | DECIDED | **Proposed values.** The owner approved every proposed policy value (P) and statutory value not stated by the spec (S) in `GATE_REMOVAL_INVENTORY.md`. |
+
+**Values written:** the 25 single-value spec figures (`belgium_content.VALUES`), e.g. ONSS employee 13.07%, manual-worker uplift 8% (108%), special 1.60%, pension special 8.86%, RMMMG EUR 2,233.61 from 2026-07-01, index threshold EUR 4,000 from 2026-06-01, OT 50% / 100%, guaranteed salary 30 days at 100%.
+
+**Still blocked:** Annex III withholding scales; employer ONSS bands; `be_onss_manual_base_categories` and `be_abs_wc_min_contract_months` (owner to confirm `MANUAL` and 3 months); maternity multiple-birth weeks; public holidays; DmfA schema versions; the 46 keys with no spec value; and the ONSS rate-table four-eyes (`BE_ONSS_RATE_UNSIGNED`, kept — open question). Gate rows G-01…G-34 below remain as content gaps only, not go-live gates.
+
 Spec: docs/belgium/Zoiko_Payroll_Belgium_Engineering_Implementation_Wireframe_v1.0.docx (ZP-BE-ENG-001 v1.0, authoritative; file name kept as-is)
 Plan: docs/belgium/BELGIUM_IMPLEMENTATION_PLAN.md
 Created: Phase 0, 2026-11-11, against commit 1af3d44 (branch nikhil). Alembic head: efc56f3235e2.
@@ -43,6 +57,7 @@ This register is authoritative for open gaps and approved decisions. A gap is cl
 | G-31 | OPEN (content, Block C1) | Authority schema registry: be_filing_dimona / dmfa / finprof / belcotax_schema_versions (new slab kind "schema-version": one signed row per version, window = SUBMISSION dates). Seeded pending; the DmfA spec proposal (2026/2 to 30 Sep, 2026/3 from 1 Oct) is shown in the label only. A schema is "archived" only when the signed row's reviewed source artifact holds the XSD file with a matching SHA-256. No mapping of the canonical payload onto any official schema exists (belgium_filing.RENDERERS is empty): every filing stays DRAFT ("no mapping") until the specialist supplies the mapping and codes (part of G-08). |
 | G-32 | OPEN (content, Block C1) | Authority calendar rows (BE-035) are NOT seeded: payroll_statutory_filing_calendar.due_date cannot hold a pending value, so a seeded row would put a statutory date in code. The Super Admin enters each row (report types BE_DMFA, BE_FINPROF, BE_BELCOTAX, BE_ONSS_ADVANCE, BE_HOLIDAY_FUND; period keys YYYYQn / YYYY-MM / YYYY) with a source and activates it; the spec's 2026/Q3 operational date (30 Oct 2026) is entered that way. Without an Active, sourced row a due date stays "not sourced" (exception queue). |
 | G-33 | OPEN (content, Block C1) | DmfA worker / remuneration / contribution codes, FinProf nature-of-income codes and Belcotax box codes: payloads carry "coding": "PENDING_CONTENT"; part of G-08. |
+| G-34 | OPEN — **blocking for G1** (2026-11-16) | Golden certification source for withholding — need either FPS Finance's official online calculator cross-checked against test cases, or a certified Belgian payroll provider to independently generate verification figures. The 10 manually-derived examples (reviewer guide §3) cannot serve this purpose: they test the engine against our own reading of B10 / B11. B11's five annexes are tables, not worked examples. |
 
 ## Decisions
 
@@ -63,6 +78,21 @@ This register is authoritative for open gaps and approved decisions. A gap is cl
 | D13 | DECIDED | payroll_be_payment_batches / _items mirroring the Netherlands tables, using bank_export/sepa_pain001.py unchanged. |
 | D14 | DECIDED | be_identifiers.py with its own BE_IDENTIFIER_KEYRING / BE_IDENTIFIER_FINGERPRINT_KEY settings. |
 | D15 | DECIDED | Employer substitute holidays stored in payroll_holidays with category "Substitute", audited via payroll_tax_configuration_audit. |
+
+## Block M — engine changes found by the source parse run (2026-11-16)
+
+Content is sourced (HIGH, archived ONSS 2026/3) but cannot be imported or used until the engine changes; each
+blocked catalogue key keeps blocking (fail closed) until its sub-item lands. Build only on the owner's instruction.
+
+| Sub-item | Engine gap | Blocked catalogue key(s) | Content waiting on |
+|----------|------------|--------------------------|--------------------|
+| M-BSSC | BSSC scale representation: `be_bssc_pending` is a text placeholder; the engine never computes BSSC (D7). Needs a band key with a household dimension (individual / joint with a working spouse / joint without), the monthly advance and the quarterly settlement, and a household status per worker (G-06 / G-17). | `be_bssc_pending` (to be replaced by a BSSC band key) | Workbook sheet 'BSSC scale 2026-3 (proposal)' (B3) |
+| M-WORKBONUS | Social work bonus 100 % / 108 % split: one band key without a worker-category dimension, evaluated on the 108 % base for manual workers; the source has separate employé / ouvrier tables, components A + B (capping B first), S at 100 % for both, proration J/D or H/U and an annual cap. | `be_red_social_work_bonus` | Workbook sheet 'Work bonus 2026-3 (proposal)' (B5; Jul-Aug and from 1 Sep 2026) |
+| M-ECWC | **STRUCTURE BUILT 2026-11-16** (migration `e9c4b7a2d6f3`; owner decisions: dedicated tables, hybrid signing — file attested + row signed, full file as REFERENCE only, employer facts with evidence; content still to enter and sign; Decision 1, 2026-11-16: the rate table versions independently of the pack lifecycle — new quarters are added, attested and signed on an Active pack, no new pack version). Was: employer category x worker code banding: the band rows exist only as proposals because rows can be added only after the code lists are signed, there is one row set per quarter, and the rate file's ContributionType per worker code (015 = type 1, 495 = type 0) is not modelled. Code lists must keep leading zeros (importer fixed 2026-11-16). | `be_onss_employer_base_rate`, `be_onss_fund_contributions` (and their prerequisites `be_onss_supported_employer_categories`, `be_onss_supported_worker_codes`) | Workbook sheet 'Band proposals (post code list)' (B2 Q1-Q4) |
+
+| M-WHT | Professional withholding (Annex III, B10 / B11): the engine applies one band to the monthly taxable pay; the law annualises (x 12), deducts flat-rate professional expenses (30 %, max 6,070), applies the annual scale, subtracts the exempt-amount tax 2,987.98 (3,089.63 from 1 Nov 2026, A3) or the marital quotient (from 1 Nov its cap depends on both spouses' age — a NEW input, SQ-WHT-4), the annual family reductions, divides by 12, then the other reductions (overtime 57.75 / 66.81 %, fiscal work bonus 33.14 % A + 52.54 % B, B 63 % from 1 Aug 2026 (A2) — needs the A / B split from M-WORKBONUS; overtime limit 180 h from 1 Jan 2026, A2 retroactive, SQ-WHT-3), never negative. Exceptional / holiday pay by annual normal gross (n° 53-57). | `be_wht_annex3_regular_scale`, `be_wht_family_reductions`, `be_wht_fiscal_work_bonus`, `be_wht_exceptional_rule`, `be_wht_holiday_pay_rule`, `be_wht_overtime_rule`; `be_wht_period_strategy` / `be_wht_taxable_basis_rule` need a vocabulary | Workbook sheet 'Annex III 2026 (proposal)' (dated rows: 1 Jan B10 / B11, 1 Aug A2 = B12, 1 Nov A3 = B13); the engine must pick the row set by payment date |
+Also found (not one of the three, recorded for completeness): the engine applies no wage moderation on the 1.60 %
+special contribution (B2 code 855: 1.60 % + 0.09 %) — key `be_onss_special_160`.
 
 ## Notes
 
@@ -96,3 +126,18 @@ This register is authoritative for open gaps and approved decisions. A gap is cl
   additional_compensation) and POLICY_ALLOWANCE (allowance key) to the BE component vocabulary.
 - (Block B) G-22: no salaried-vs-hourly field exists on payroll_employees (only HK's hk_pay_basis), so
   pay_basis was added to payroll_be_worker_profiles.
+
+## Future items (recorded 2026-11-24, not built)
+
+- **BE-SIGNED-STATUS — signed state as a real field.** A Belgian row's signed / unsigned state is stored
+  as the `[PENDING G1]` marker inside its label (`ContributionRate.label`, `TaxSlab.rate_label`; present =
+  unsigned). Every reader relies on it: the signing console, the activation gate, readiness G1, the
+  new-version clone (which re-adds the marker to copied rows) and the Overview counts. It should become a
+  real status field (e.g. `signed_by_id`, `signed_at`, `status`) with a migration that converts the
+  marker. Tagged `TODO(BE-SIGNED-STATUS)` in `belgium_content.py`. Not changed now.
+- **Copy rows from a previous pack.** "New Version" copies rows only within the same pack ID
+  (BE-PAYROLL-2026 v1.0 -> v1.1). Creating a new pack ID (e.g. a 2027 pack) starts empty; copying from a
+  previous pack (as unsigned rows, like a new version) is a future item.
+- **Read-only inventory.** `scripts/readonly/be_pack_inventory.sql` (SELECTs only) lists what each
+  Belgian pack holds: rows per catalogue group, signed vs pending, with a value / source, slab rows per key.
+

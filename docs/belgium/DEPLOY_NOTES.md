@@ -14,11 +14,11 @@ Belgium is **dormant** after this deploy. No customer sees or uses it until the 
 | # | Check | How |
 |---|-------|-----|
 | 1 | CI green on the PR | `test` (full suite, Python 3.12), `privacy-isolation` (PostgreSQL 15: RLS + the 3 Belgian migration round trips, last step), frontend build |
-| 2 | Single Alembic head = `b7e4c2a9d5f1` (Belgium Block K, on main's merge `cf348b09db2b`) | `cd backend && alembic heads` → exactly one line, `b7e4c2a9d5f1 (head)`. If `main` gained another migration since the PR was opened, there are two heads: stop and re-chain before merging (see `MERGE_PLAN.md`) |
+| 2 | Single Alembic head = `e9c4b7a2d6f3` (Belgium Block M-ECWC, on Block K `b7e4c2a9d5f1`, on main's merge `cf348b09db2b`) | `cd backend && alembic heads` → exactly one line, `e9c4b7a2d6f3 (head)`. If `main` gained another migration since the PR was opened, there are two heads: stop and re-chain before merging (see `MERGE_PLAN.md`) |
 | 3 | `main` has not moved past the PR base | GitHub shows "This branch has no conflicts"; otherwise merge `main` into `nikhil` again and re-run CI |
 | 4 | Database backup | Take a production backup with the standard procedure **immediately before** merging, and note its name and time. Example: `pg_dump -Fc -f zoiko_pre_be_$(date +%Y%m%d%H%M).dump "$DATABASE_URL"`, then confirm the file size is non-zero |
 | 5 | Deploy window | Low-traffic window; someone who can SSH to the backend host is available for 30 min after the merge |
-| 6 | Environment unchanged | Production must **not** set `BE_TENANT_ONBOARDING_ENABLED`, `BE_CANARY_ORG_IDS`, `BE_DEMO_PACKS_ENABLED`, `BE_DEMO_ORG_IDS`. `BE_IDENTIFIER_KEYRING` / `BE_IDENTIFIER_FINGERPRINT_KEY` stay unset until activation (`tests/test_belgium_production_startup.py` proves the app starts and Belgium stays dormant with none of them set) |
+| 6 | Environment unchanged | At deploy time production must **not** set `BE_TENANT_ONBOARDING_ENABLED`, `BE_CANARY_ORG_IDS` (opened later only by the owner, per §6), `BE_DEMO_PACKS_ENABLED`, `BE_DEMO_ORG_IDS`. `BE_IDENTIFIER_KEYRING` / `BE_IDENTIFIER_FINGERPRINT_KEY` stay unset until activation (`tests/test_belgium_production_startup.py` proves the app starts and Belgium stays dormant with none of them set) |
 
 ## 2. What the deploy changes
 
@@ -28,6 +28,13 @@ Three additive migrations, applied in order by `alembic upgrade head` (`f3a9c1d7
 Block K adds a fourth, `b7e4c2a9d5f1` (after main's merge revision `cf348b09db2b`), with **2 platform tables**:
 `payroll_be_gate_evidence` and `payroll_be_decisions` (Super Admin records, no organisation, so no RLS policy —
 like `payroll_source_artifacts`).
+
+Block M-ECWC adds a fifth, `e9c4b7a2d6f3` (after `b7e4c2a9d5f1`), with **4 more platform tables** — the ONSS rate
+table: `payroll_be_onss_rate_files`, `payroll_be_onss_rates`, `payroll_be_onss_code_combinations`,
+`payroll_be_onss_type_rules` (pack content, no organisation, no RLS) — and **6 columns** on
+`payroll_be_employer_registrations` (`closure_fund_sector`, `workforce_class`, `wage_moderation_status`, each
+`NOT NULL DEFAULT 'UNKNOWN'` with a CHECK, plus their nullable `*_evidence_ref`). The tables are empty; existing
+registrations read UNKNOWN, which only matters once a pack signs its ONSS keys `RATE_TABLE`.
 
 - **19 new tenant / worker tables**, all empty, each with row-level security ENABLED + FORCED and the tenant policy:
   `payroll_be_identifier_vault`, `payroll_be_identifier_access_events`, `payroll_be_employer_registrations`,
@@ -47,7 +54,7 @@ payslip templates refuse a BE scope (Block H1).
 
 Rehearsed locally: `python -m scripts.be_deploy_rehearsal /tmp/be_rehearsal.db` (from `backend/`) replays the
 deploy from `f3a9c1d7e2b4` on a throwaway SQLite file:
-- the drift filter explains all 21 Belgian objects;
+- the drift filter explains all 25 Belgian tables and the added columns;
 - a second upgrade is a no-op;
 - the orphan-path stamp walk never skips pending migrations;
 - the three downgrades work on empty tables.
@@ -58,19 +65,20 @@ Run as a read-only role (or in a transaction you roll back). Every query only re
 
 ```sql
 -- 3.1 Alembic is at the single head
-SELECT version_num FROM alembic_version;                       -- expect exactly: b7e4c2a9d5f1
+SELECT version_num FROM alembic_version;                       -- expect exactly: e9c4b7a2d6f3
 
--- 3.2 The 21 Belgian tables exist (19 tenant / worker + 2 platform)
+-- 3.2 The 25 Belgian tables exist (19 tenant / worker + 6 platform)
 SELECT count(*) FROM information_schema.tables
- WHERE table_schema = 'public' AND table_name LIKE 'payroll\_be\_%';                   -- expect 21
+ WHERE table_schema = 'public' AND table_name LIKE 'payroll\_be\_%';                   -- expect 25
 
 -- 3.3 Row-level security is enabled AND forced on every one, each with a policy
 SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
        (SELECT count(*) FROM pg_policies p WHERE p.tablename = c.relname) AS policies
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname LIKE 'payroll\_be\_%'
- ORDER BY c.relname;     -- expect t | t | >= 1 on the 19 tenant / worker tables; payroll_be_gate_evidence and
-                         -- payroll_be_decisions are platform tables: f | f | 0 (no organisation, by design)
+ ORDER BY c.relname;     -- expect t | t | >= 1 on the 19 tenant / worker tables; payroll_be_gate_evidence,
+                         -- payroll_be_decisions and the four payroll_be_onss_* tables are platform tables:
+                         -- f | f | 0 (no organisation, by design)
 
 -- 3.4 The two shared columns exist and are unused
 SELECT table_name, column_name, is_nullable FROM information_schema.columns
@@ -116,6 +124,24 @@ stay deployable, as the recorded evidence below shows. Rolling back therefore ne
 
 Nothing else is needed. The Belgian tables and the two nullable columns stay, as they are additive and read only by
 Belgian code. Existing Belgian data stays intact and auditable.
+
+**The rollback guarantee is `tests/test_belgium_dormancy_proof.py`**, run by CI as the last step of the
+`privacy-isolation` job ("Belgium rollback proof (dormancy)") in both deploy workflows. It uses the full schema
+(25 tables) with Belgium switched off by every setting, and proves:
+- every `/api/payroll/belgium` route answers 404;
+- the Belgian calculation is blocked in every mode, and a Belgian preview is refused;
+- the Super Admin console loads read-only, with no write;
+- Australia, Poland and Malaysia calculate identically whether the Belgian tables are empty or full;
+- the app starts with no Belgian setting.
+
+A change that breaks switching Belgium off fails CI before it can deploy.
+
+**Known intermittent failure (observed 2026-11-25, not yet explained).** In the full local backend run on the
+`origin/main` merge commit (c225fd27), `tests/test_belgium_dormancy_proof.py` reported `1 failed, 4 passed` once. Run on
+its own on the same commit right after, it passed (`5 passed`), and no code changed in between. Which of its five tests
+failed was not captured (the run kept only each file's summary line). The test itself is unchanged. If it fails in CI,
+re-run the job once; if it fails again, or the same test keeps failing, treat it as a real rollback-proof failure and
+investigate before deploying. Next time, capture the full output (`pytest -rA tests/test_belgium_dormancy_proof.py`).
 
 ### 4.2 Fix forward
 
@@ -164,10 +190,50 @@ decides to start content work:
    → reason → **Create the Draft pack**. This one does not register the sources separately; the pack seed does.
 2. **Verify:** the setup's own output (§3.5 `PLANNED`, §3.6 no Active pack). Re-running it is safe and reports
    "nothing to do".
-3. **Import the AI-drafted content, unsigned.** Console → Belgium → **Signing status** tab → "Content workbook (specialist intake)" → choose
-   `docs/belgium/content/BE_2026_AI_DRAFT.xlsx` → **Dry run** → review the report → **Confirm import**. Rows
-   arrive UNSIGNED with their sources. Signing is the Belgian specialist's job (four-eyes, per row,
+   Needs migration `c3e8a1d5f7b2` (payroll_tax_slabs.tax_regime VARCHAR(40)): before it, the seed fails on
+   PostgreSQL with a 500 and rolls back (2026-11-18 production defect; nothing is written).
+3. **Import the AI-drafted content, unsigned.** `BE_2026_AI_DRAFT.xlsx` holds the row ids of the LOCAL pack it was
+   exported from, so importing it as-is into the production pack fails ("rowId is not a row of this pack"). First:
+   1. Console → Belgium → **Signing status** → "Content workbook (specialist intake)" → **Export** the production
+      pack's own workbook;
+   2. offline (no database): `python -m scripts.be_rebase_content_workbook docs/belgium/content/BE_2026_AI_DRAFT.xlsx
+      <the export> <rebased.xlsx>` — replaces only the row ids, matched by key / component + obligation; refuses on
+      any unmatched row;
+   3. same panel → choose `<rebased.xlsx>` → **Dry run** (expected: 265 changes, 0 errors) → review → **Confirm
+      import**.
+
+   Rehearsed 2026-11-18 on PostgreSQL 17 at production-like ids (seed, export, rebase, dry run 265 / 0, import,
+   every row still PENDING, readiness 83 / 83 blocking). Rows arrive UNSIGNED with their sources. Signing is the Belgian specialist's job (four-eyes, per row,
    `BELGIUM_REVIEWER_GUIDE.md`). Nothing becomes Active.
 
 Never on production: `scripts/seed_belgium_demo.py`, `BE_DEMO_PACKS_ENABLED` or `BE_DEMO_ORG_IDS`. The demo is
 refused in a production environment anyway (`STAGING_REHEARSAL.md`).
+
+## 6. Canary setup before G1 (Option 2; owner decision 2026-11-16: staging first, then production)
+
+One named organisation prepares its Belgian **setup** while Belgium stays PLANNED for everyone else. Payroll stays
+blocked: every BE-PAYROLL-2026 row is `[PENDING G1]` and no Belgian pack is Active, so preview, calculation, approval,
+payslips, payments and filings refuse.
+
+What opens for the canary only (`belgium_dormancy.be_canary_may_enter_planned`, tests in
+`tests/test_belgium_canary_onboarding.py`): an EXISTING organisation on `BE_CANARY_ORG_IDS` may change its country to
+Belgium while the Belgian registry row is **PLANNED**. Still refused: new registration or checkout into Belgium, any
+organisation off the list, `BE_TENANT_ONBOARDING_ENABLED` on its own, a missing or NOT_AVAILABLE registry row, and every
+other country.
+
+1. **Seed** (if not done): §5 step 1, `belgium_post_deploy_setup --confirm`. The registry row must exist as PLANNED.
+2. **Create the test organisation** through the normal Super Admin administration, with a **non-Belgian** country
+   (Belgium is refused at creation), as an EVALUATION workspace, and assign it two existing, different admin users
+   (four-eyes on registrations / profiles / schedules). Do not save its Compliance page yet. Note its id.
+3. **Allow-list it** on the backend host: `BE_CANARY_ORG_IDS=<id>` (leave `BE_TENANT_ONBOARDING_ENABLED` unset, keep
+   `BE_IDENTIFIER_KEYRING` / `BE_IDENTIFIER_FINGERPRINT_KEY` unset, never set the DEMO settings), then restart.
+4. **Move it into Belgium:** Super Admin → the organisation → country **Belgium** → save. Its Compliance country
+   follows automatically (the page back-fills from the organisation).
+5. **Setup work** (organisation admins, Belgium screens): employer registration, worker profiles, work schedules,
+   classifications, holiday certificates. National numbers cannot be entered while the vault keys are unset (by
+   decision); everything else can.
+6. **Verify:** another organisation's admin still gets 404 on `/api/payroll/belgium/...`; a payroll preview for the
+   canary is refused; the registry row is still PLANNED; no Belgian pack is Active.
+
+**Switch off:** empty `BE_CANARY_ORG_IDS` and restart: the Belgian screens answer 404 again for the canary (§4.1). Its
+setup rows stay in place, owned by that organisation only.

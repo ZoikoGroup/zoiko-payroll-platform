@@ -10,6 +10,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hasBundledFlag } from "./country-flag-check.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(__dirname, "..", "src");
@@ -55,7 +56,6 @@ const JAPAN_FILES = [
   "modules/payroll/Compliances/JPYearEndPanel.jsx",
   "modules/payroll/Compliances/JPObligationsPanel.jsx",
   "modules/payroll/Compliances/JPParallelCyclesSection.jsx",
-  "components/jurisdiction/japan/JPReadinessTab.jsx",
 ];
 const files = Object.fromEntries(JAPAN_FILES.map((f) => [f, read(f)]));
 const service = read("service/payrollService.js");
@@ -139,7 +139,7 @@ check("Super Admin route, export, slug and flag exist", () => {
   const index = read("pages/JurisdictionCompliance/index.js");
   return app.includes('path="/super-admin/compliance/japan"') && app.includes("<JPCompliancePage />")
     && index.includes('export { default as JPCompliancePage }') && /JP: "japan"/.test(index)
-    && /JP: Japan/.test(read("components/jurisdiction/CountryFlag.jsx"));
+    && hasBundledFlag("JP");
 });
 check("The Compliance Centre tab is mounted for Japan organisations", () =>
   /currentTab === JP_TAB && <JPComplianceCentreTab \/>/.test(read("modules/payroll/Compliances/CompliancePage.jsx")));
@@ -160,11 +160,9 @@ check("Year-end declarations and filing previews never carry a My Number", () =>
 check("Every submission is recorded as made elsewhere: no Japan panel builds a filing file", () =>
   !/download|Blob\(|createObjectURL|\.xml|\.csv/i.test(files["modules/payroll/Compliances/JPObligationsPanel.jsx"]
     + files["modules/payroll/Compliances/JPYearEndPanel.jsx"]));
-check("The Readiness tab and the parallel-cycles section are mounted", () =>
-  /tab\("jp-readiness", "Readiness"/.test(files["config/jurisdictions/japanComplianceConfig.jsx"])
+check("No release-gate tab since the gate removal (2026-11-25); the parallel-cycles section is mounted", () =>
+  !/jp-readiness/.test(files["config/jurisdictions/japanComplianceConfig.jsx"])
   && files["modules/payroll/Compliances/JPComplianceCentreTab.jsx"].includes("<JPParallelCyclesSection />"));
-check("Gate state is shown as the server derives it — nothing is ticked in the browser", () =>
-  !/onClick|setState|post\(/.test(files["components/jurisdiction/japan/JPReadinessTab.jsx"]));
 check("A parallel cycle is accepted only when the server says it is clean", () =>
   files["modules/payroll/Compliances/JPParallelCyclesSection.jsx"].includes("disabled={state.busy || !data.clean}"));
 check("The employee detail opens the Japan statutory records for JP employees", () => {

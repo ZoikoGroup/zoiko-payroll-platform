@@ -5,7 +5,7 @@
 
 Steps (each create-only, nothing existing is ever changed):
   1. the jurisdiction_service_registry row for BE exists as PLANNED (an existing row is left exactly as it is);
-  2. the Draft pack BE-PAYROLL-2026 is seeded if NO Belgian pack exists (every row [PENDING G1], audited);
+  2. the Draft pack BE-PAYROLL-2026 is seeded if NO Belgian pack exists (approved spec values, other rows empty; audited);
   3. the evidence register S1-S24 is registered as source artifacts (title + URL, not archived);
   4. the read-only verification of DEPLOY_NOTES.md §3 is printed (exit 1 when a check fails).
 
@@ -26,8 +26,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 PRODUCTION_NAMES = ("production", "prod", "live")
 SHARED_COLUMNS = (("payslip_items", "be_calculation_snapshot"), ("payroll_runs", "be_approval_fingerprint"))
-EXPECTED_BE_TABLES = 21          # 19 tenant / worker tables (RLS) + 2 platform tables (Block K, no RLS)
-PLATFORM_BE_TABLES = ("payroll_be_gate_evidence", "payroll_be_decisions")   # Super Admin records, no organisation
+EXPECTED_BE_TABLES = 25          # 19 tenant / worker tables (RLS) + 6 platform tables (Blocks K, M-ECWC; no RLS)
+PLATFORM_BE_TABLES = ("payroll_be_gate_evidence", "payroll_be_decisions",   # Super Admin records, no organisation
+                      "payroll_be_onss_rate_files", "payroll_be_onss_rates", "payroll_be_onss_code_combinations",
+                      "payroll_be_onss_type_rules")                       # M-ECWC: pack content, no organisation
 
 
 class Refused(SystemExit):
@@ -85,7 +87,7 @@ def apply(db, actor_id=None) -> list:
                          jurisdiction_pack_id=pack.id, tax_version=pack.version, legal_reference=be.SPEC,
                          old_value=None, new_value={"status": pack.status},
                          reason=f"Canonical {pack.pack_id} seeded as Draft by scripts/belgium_post_deploy_setup.py "
-                                "(every row [PENDING G1]).", auto_commit=False)
+                                "(approved spec values seeded, other rows empty).", auto_commit=False)
         done.append(f"pack: seeded {pack.pack_id} v{pack.version} as {pack.status}")
     else:
         done.append("pack: a Belgian pack exists — not seeded")

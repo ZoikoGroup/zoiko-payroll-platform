@@ -76,7 +76,8 @@ def calc_inputs(db: Session, run=None, employee=None, resolved_pack=None, as_of=
                if pack is not None else None)
     run_period = (getattr(run, "period_start", None), getattr(run, "period_end", None)) if run is not None else period
     return resolve_be_calc_inputs(db, employee.organization_id, employee, _as_date(pay_date, "payDate"),
-                                  pack_version=version, period=run_period)
+                                  pack_version=version, period=run_period,
+                                  pack_row_id=getattr(pack, "id", None) if pack is not None else None)
 
 
 # ── 2. before_run_transition: Block B3 (see before_run_transition below) ────
@@ -117,14 +118,12 @@ def _row_empty(row, kind: str) -> bool:
 
 
 def be_pack_activation_refusal(db: Session, pack, actor_id=None) -> Optional[str]:
-    """Why a Belgian pack must NOT be activated, or None (ZP-BE-ENG-001 §17 G1).
+    """Why a Belgian pack must NOT be activated, or None.
 
-    Refused while ANY required catalogue row is missing, empty, unsourced or
-    unsigned ("[PENDING G1]"). A row signed NOT_SUPPORTED is a decided, signed
-    row (the feature stays blocked at calculation time), as in Poland. A band /
-    formula / table key signed SLAB_ROWS needs at least one signed slab row of
-    its rule type; every earning-classification row must be signed. Four-eyes
-    approval is enforced separately by the shared approval lists."""
+    Structural checks only (gate removal, owner decision 2026-11-25): a DEMO pack is never activated
+    through the governed path, and a pack must hold content. No signing,
+    sourcing, catalogue-completeness, golden-certification or editor gate: a
+    row without a value blocks only the calculation that needs it."""
     from app.modules.payroll.models import ContributionRate, TaxSlab
 
     if (getattr(pack, "jurisdiction_country", None) or "").upper() != BE:
@@ -134,54 +133,102 @@ def be_pack_activation_refusal(db: Session, pack, actor_id=None) -> Optional[str
     if belgium_demo.be_is_demo_pack(pack):
         return (f"{pack.pack_id} is a {belgium_demo.DEMO_LABEL} pack: it is activated only by the demo seed in a "
                 "non-production environment, never through the governed activation.")
-    if actor_id is not None:
-        # Four-eyes, completing the shared rules (editors never approve; the
-        # approver never activates; the LAST editor never activates): nobody who
-        # edited or signed a row of this version may activate it.
-        from app.modules.payroll import be_super_admin
-
-        if actor_id in be_super_admin.statutory_editors(db, pack):
-            return (f"Belgium pack {pack.pack_id}: a Super Admin who edited or signed a row of this version cannot "
-                    "also activate it (four-eyes).")
-    content = _content()
-    rates = {r.component_key: r for r in db.query(ContributionRate).filter(
-        ContributionRate.jurisdiction_pack_id == pack.id, ContributionRate.organization_id.is_(None))}
+    rates = (db.query(ContributionRate).filter(ContributionRate.jurisdiction_pack_id == pack.id,
+                                               ContributionRate.organization_id.is_(None)).count())
     slabs = (db.query(TaxSlab).filter(TaxSlab.jurisdiction_pack_id == pack.id,
-                                      TaxSlab.organization_id.is_(None)).all())
-    if not rates:
-        return "Belgium pack has no statutory content — seed it from belgium_content.py first."
-    problems = []
-    for key, (_group, kind, _ref, _label) in content.KEYS.items():
-        row = rates.get(key)
-        if row is None:
-            problems.append(f"{key} (missing)")
-        elif content.PENDING_MARK in (row.label or ""):
-            problems.append(f"{key} (unsigned)")
-        elif _row_empty(row, kind):
-            problems.append(f"{key} (empty)")
-        elif row.source_document_id is None:
-            problems.append(f"{key} (unsourced)")
-        elif kind in content.SLAB_KINDS and (row.text_value or "").upper() == content.SLAB_ROWS:
-            rule = content.RULE_TYPES[key]
-            mine = [s for s in slabs if s.rule_type == rule]
-            if not mine or any(content.PENDING_MARK in (s.rate_label or "") for s in mine):
-                problems.append(f"{key} (slab rows missing or unsigned)")
-    classes = [s for s in slabs if s.rule_type == content.EARNING_CLASS_RULE]
-    if not classes or any(content.PENDING_MARK in (s.rate_label or "") for s in classes):
-        problems.append(f"{content.EARNING_CLASS_RULE} (missing or unsigned)")
-    if problems:
-        shown = ", ".join(problems[:8]) + (f" (+{len(problems) - 8} more)" if len(problems) > 8 else "")
-        return (f"Belgium pack {pack.pack_id} cannot be activated: {len(problems)} required row(s) are missing, "
-                f"empty, unsourced or unsigned: {shown}. Gate G1 must sign them (ZP-BE-ENG-001 §17).")
-    # Block C2: the authority examples replay exactly and the shared BE golden-
-    # vector certification run passed (belgium_golden).
-    from app.modules.payroll import belgium_golden
-
-    return belgium_golden.be_golden_refusal(db, pack)
+                                      TaxSlab.organization_id.is_(None)).count())
+    if not rates and not slabs:
+        return BE_NO_CATALOGUE
+    return None
 
 
 def _be_pack_activation_refusal(db: Session, pack, actor_id=None) -> Optional[str]:
     return be_pack_activation_refusal(db, pack, actor_id)
+
+
+# ── 5b. review / approval refusals (2026-11-25, owner decision) ──────────────
+# A Belgian pack may not move to QA, In Review or Approved while any catalogue
+# key is missing (structural). Since the gate removal (owner decision
+# 2026-11-25) rows need not be valued, sourced or signed to be approved: a row
+# without a value blocks only the calculation that needs it.
+BE_REVIEW_STATUSES = ("QA", "In Review", "Approved")
+BE_NO_CATALOGUE = "This pack has no Belgian statutory rows yet. Set up the catalogue and load values first."
+
+
+def be_catalogue_refusal(db: Session, pack) -> Optional[str]:
+    """Why the pack's catalogue is not complete (any catalogue key absent), or None.
+    `pack` None (a pack being created) has no rows."""
+    from app.modules.payroll.models import ContributionRate
+
+    content = _content()
+    have = set() if pack is None or getattr(pack, "id", None) is None else {
+        k for (k,) in db.query(ContributionRate.component_key).filter(
+            ContributionRate.jurisdiction_pack_id == pack.id, ContributionRate.organization_id.is_(None))}
+    missing = [k for k in content.KEYS if k not in have]
+    if not missing:
+        return None
+    if len(missing) == len(content.KEYS):
+        return BE_NO_CATALOGUE
+    return (f"This pack is missing {len(missing)} of {len(content.KEYS)} Belgian statutory rows. "
+            "Set up the catalogue and load values first.")
+
+
+def be_approval_content_refusal(db: Session, pack) -> Optional[str]:
+    """Why the pack cannot be approved yet, or None: the catalogue must be
+    complete (every catalogue key present). Since the gate removal (owner
+    decision 2026-11-25) rows are NOT required to be valued, sourced or signed
+    before approval: a row without a value blocks only the calculation that
+    needs it, as in Spain."""
+    return be_catalogue_refusal(db, pack)
+
+
+def be_pack_status_refusal(db: Session, pack, status: str) -> Optional[str]:
+    """The Belgian check for a move to `status` (QA / In Review / Approved), or None."""
+    if status not in BE_REVIEW_STATUSES:
+        return None
+    if status == "Approved":
+        return be_approval_content_refusal(db, pack)
+    return be_catalogue_refusal(db, pack)
+
+
+def _be_tax_pack(pack) -> bool:
+    return (getattr(pack, "jurisdiction_country", None) or "").upper() == BE and getattr(pack, "pack_type", None) == "tax"
+
+
+def _be_before_pack_status(db: Session, pack, status: str, actor_id: Optional[int] = None) -> None:
+    """Status list (PUT .../status): refuse QA / In Review / Approved per be_pack_status_refusal.
+    The shared wrapper audits the refusal."""
+    if _be_tax_pack(pack) and status != pack.status:
+        refusal = be_pack_status_refusal(db, pack, status)
+        if refusal:
+            raise BadRequestException(refusal)
+
+
+def _be_pack_approval_refusal(db: Session, pack, actor_id: Optional[int] = None) -> Optional[str]:
+    """Approve action (PUT .../approve): the catalogue must be complete (no signing since 2026-11-25)."""
+    return be_approval_content_refusal(db, pack) if _be_tax_pack(pack) else None
+
+
+def _be_pack_upsert_status_refusal(db: Session, pack, status: str) -> Optional[str]:
+    """Create / edit setting a review status (QA / In Review): the same catalogue check.
+    `pack` is None for a pack being created."""
+    return be_pack_status_refusal(db, pack, status)
+
+
+def _with_pending_mark(label: Optional[str], width: int) -> str:
+    """`label` ending in the "[PENDING G1]" marker, the marker never truncated."""
+    mark = _content().PENDING_MARK
+    text = (label or "").strip()
+    if mark in text:
+        return text
+    return f"{text[: width - len(mark) - 1].rstrip()} {mark}".strip()
+
+
+def be_mark_version_rows_unsigned(db: Session, pack, actor_id=None) -> int:
+    """Kept for the shared new-version path (service.py). There is no signing
+    step since the gate removal, owner decision 2026-11-25: the copied rows stay in force as copied, so nothing
+    is marked. Returns 0."""
+    return 0
 
 
 # ── 6. retention_settings (type b + a) ──────────────────────────────────────
@@ -236,20 +283,13 @@ def _be_retention_settings():
 
 
 # ── 7. service_registry_transition (type a) ─────────────────────────────────
-def be_unmet_requirements(db: Session) -> list:
-    """Block C2: every red release gate (G1-G7, computed from real evidence by
-    belgium_readiness) and every open launch-blocking owner decision. PLANNED ->
-    AVAILABLE is refused while this list is not empty."""
-    from app.modules.payroll import belgium_readiness
-
-    return belgium_readiness.be_unmet(db)
-
-
 def _be_service_registry_transition(db: Session, target: str, reason: str, actor_id=None, as_of=None):
     from app.modules.payroll import service
 
     def readiness():
-        return be_unmet_requirements(db), {}
+        # No release gates, evidence or owner decisions (gate removal, owner
+        # decision 2026-11-25): only the reason and a named Super Admin remain.
+        return [], None
 
     return service.transition_service_registry(
         db, BE, target, reason, actor_id, label="Belgium", readiness=readiness,
@@ -279,9 +319,9 @@ RELEASE_GATES = ("G1", "G2", "G3", "G4", "G5", "G6", "G7")
 
 
 def be_statutory_summary(db: Session) -> dict:
-    """Pack + signing status and the REAL release-gate states (Block C2,
-    belgium_readiness): MET only when every check of the gate passes."""
-    from app.modules.payroll import belgium_readiness
+    """Pack + row status. No release gates since the gate removal (owner
+    decision 2026-11-25): Belgium opens like Spain once an Active pack exists."""
+    from app.modules.payroll.engine.tax_resolver import get_jurisdiction_onboarding_block_reason
     from app.modules.payroll.models import ContributionRate, JurisdictionPack
 
     content = _content()
@@ -297,12 +337,8 @@ def be_statutory_summary(db: Session) -> dict:
                     "rows": len(rates),
                     "pendingRows": sum(1 for r in rates if content.PENDING_MARK in (r.label or "")),
                     "activationRefusal": be_pack_activation_refusal(db, p)})
-    readiness = belgium_readiness.be_readiness(db)
-    gates = {g["gate"]: "MET" if g["passed"] else "NOT MET" for g in readiness["gates"]}
     return {"country": BE, "jurisdiction": BE, "spec": SPEC,
-            "status": "CERTIFIED" if readiness["allPassed"] else "NOT_CERTIFIED", "available": False,
-            "packs": out, "gates": gates, "gateDetails": readiness["gates"],
-            "launchEmployers": readiness["launchEmployers"]}
+            "available": get_jurisdiction_onboarding_block_reason(db, BE) is None, "packs": out}
 
 
 def _evidence(db: Session, tag: str):
@@ -317,30 +353,23 @@ def _evidence(db: Session, tag: str):
 
 def owner_decisions(db: Session) -> list:
     """Owner / specialist decisions (gaps register): OPEN until reviewed
-    evidence tagged BE-DECISION-<key> exists (uploader != reviewer)."""
-    from app.modules.payroll import belgium_governance as gov
-
+    evidence tagged BE-DECISION-<key> exists (uploader != reviewer). Not a
+    go-live gate since 2026-11-25; still read by the retention rule."""
     out = []
     for key, label, blocks in _content().OWNER_DECISIONS:
         tag = f"BE-DECISION-{key}"
         accepted, submitted = _evidence(db, tag)
-        decided = gov.be_current_decision(db, key)              # K3: a DECIDED record (proposer != decider)
-        proposed = db.query(gov._models().PayrollBeDecision.id).filter_by(gap_key=key, status="PROPOSED").first()
         out.append({"key": key, "label": label, "blocksLaunch": blocks, "evidenceTag": tag,
-                    "state": "RECORDED" if (accepted or decided) else
-                    ("SUBMITTED" if (submitted or proposed) else "OPEN"),
-                    "artifactId": accepted.id if accepted else None,
-                    "decisionId": decided.id if decided else None})
+                    "state": "RECORDED" if accepted else ("SUBMITTED" if submitted else "OPEN"),
+                    "artifactId": accepted.id if accepted else None})
     return out
 
 
 # ── 9. statutory_editors (type a) ───────────────────────────────────────────
 def _be_statutory_editors(db: Session, pack) -> set:
-    """Super Admins who edited or signed a BE row of this pack version: the
-    shared pack approval refuses every one of them (four-eyes)."""
-    from app.modules.payroll import be_super_admin
-
-    return be_super_admin.statutory_editors(db, pack)
+    """No extra editor exclusion (gate removal, owner decision 2026-11-25): the platform-wide rule that the
+    approver is not the pack's last editor still applies."""
+    return set()
 
 
 # ── Draft pack seed (scripts/seed_belgium_canonical_packs.py, Super Admin) ──
@@ -363,22 +392,56 @@ def be_register_evidence_sources(db: Session) -> dict:
     return sources
 
 
+def _be_seed_value_columns(key: str) -> dict:
+    """The value / display columns of the seeded row of `key`: its
+    belgium_content.VALUES entry in the field its kind uses (and its
+    effective_from), or every value field empty ("NOT CONFIGURED")."""
+    from datetime import date
+    from decimal import Decimal
+
+    content = _content()
+    out = {"employee_share": "—", "employer_share": "—", "total": "NOT CONFIGURED", "employee_rate_pct": None,
+           "employer_rate_pct": None, "flat_amount": None, "text_value": None}
+    entry = content.VALUES.get(key)
+    if entry is None:
+        return out
+    name, value, effective_from = entry
+    if name not in content.VALUE_FIELDS.get(content.KEYS[key][1], ()):
+        raise ValueError(f"belgium_content.VALUES[{key!r}] uses {name}, not a field of its kind")
+    if name == "text_value":
+        out["text_value"] = value
+        out["total"] = value
+    else:
+        out[name] = Decimal(value)
+        shown = f"{value}%" if name.endswith("_rate_pct") else value
+        out["total"] = shown
+        if name == "employee_rate_pct":
+            out["employee_share"] = shown
+        elif name == "employer_rate_pct":
+            out["employer_share"] = shown
+    if effective_from:
+        out["effective_from"] = date.fromisoformat(effective_from)
+    return out
+
+
 def seed_belgium_pack(db: Session):
     """Write the belgium_content catalogue into the Draft BE-PAYROLL-2026 pack.
 
       * one SourceArtifact per evidence-register entry (S1-S24) with its title
         and URL and NO checksum (not archived), reused when present;
-      * one canonical ContributionRate row per catalogue key with EVERY value
-        field empty and the label "<label> (spec-proposed: ...) [PENDING G1]"
-        — a spec figure is display text only, never a value;
-      * one BE_EARNING_CLASS row per (obligation, component), REVIEW, pending.
+      * one canonical ContributionRate row per catalogue key, labelled
+        "<label> (spec: ...)" (no "[PENDING G1]" marker since the gate removal
+        of 2026-11-25). A key in belgium_content.VALUES (owner-approved spec
+        figures) gets that value in its kind's field and its effective_from;
+        every other key stays EMPTY, so the engine blocks on it
+        (BE_CONTENT_PENDING: value not yet provided);
+      * one BE_EARNING_CLASS row per (obligation, component), REVIEW (a
+        non-zero REVIEW component blocks in the engine).
 
     Idempotent and create-only: an existing Draft pack only gains the rows it
     lacks (a row edited in the console is never overwritten); a pack that has
     left Draft is refused. Creates no Joint Committee pack."""
-    from decimal import Decimal
-
-    from app.modules.payroll.models import ContributionRate, JurisdictionPack, SourceArtifact, TaxSlab
+    from app.modules.payroll.models import JurisdictionPack
 
     content = _content()
     pack_id, window_from, window_to = content.BE_2026
@@ -397,6 +460,26 @@ def seed_belgium_pack(db: Session):
         db.add(pack)
         db.flush()
 
+    be_write_catalogue_rows(db, pack, sources)
+    return pack
+
+
+def be_write_catalogue_rows(db: Session, pack, sources: dict) -> dict:
+    """Write the belgium_content catalogue into `pack` (any Belgian pack id): one
+    canonical ContributionRate row per catalogue key, labelled "<label> (spec:
+    ...)" with the approved spec value where one exists (belgium_content.VALUES)
+    and every other value field empty (gate removal, owner decision 2026-11-25:
+    no "[PENDING G1]" marker), and one BE_EARNING_CLASS row per (obligation,
+    component), REVIEW. Create-only: a key or class
+    the pack already holds is skipped, never overwritten. `sources` maps the
+    evidence-register codes to their SourceArtifact ids. Returns the counts
+    written. Shared by seed_belgium_pack and be_set_up_catalogue."""
+    from decimal import Decimal
+
+    from app.modules.payroll.models import ContributionRate, TaxSlab
+
+    content = _content()
+    added_rows = added_classes = 0
     existing = {r.component_key for r in db.query(ContributionRate.component_key).filter(
         ContributionRate.jurisdiction_pack_id == pack.id, ContributionRate.organization_id.is_(None))}
     for order, (key, (_group, _kind, ref, _label)) in enumerate(content.KEYS.items()):
@@ -405,9 +488,9 @@ def seed_belgium_pack(db: Session):
         cited = [s.strip() for s in ref.replace(",", " ").split() if s.strip() in sources]
         db.add(ContributionRate(
             organization_id=None, jurisdiction_country=BE, jurisdiction_pack_id=pack.id, component_key=key,
-            label=f"{content.key_label(key)} {content.PENDING_MARK}"[:100], employee_share="—", employer_share="—",
-            total="PENDING G1", employee_rate_pct=None, employer_rate_pct=None, flat_amount=None, text_value=None,
-            source_document_id=sources[cited[0]] if cited else None, sort_order=order))
+            label=content.key_label(key)[:100], source_document_id=sources[cited[0]] if cited else None,
+            sort_order=order, **_be_seed_value_columns(key)))
+        added_rows += 1
 
     have_classes = {(s.tax_regime, s.filing_status) for s in db.query(TaxSlab).filter(
         TaxSlab.jurisdiction_pack_id == pack.id, TaxSlab.organization_id.is_(None),
@@ -424,10 +507,47 @@ def seed_belgium_pack(db: Session):
                            rule_type=content.EARNING_CLASS_RULE, min_amount=Decimal("0"), max_amount=None,
                            rate_pct=Decimal("0"), tax_regime=obligation, filing_status=component,
                            assessment_basis="REVIEW", tax_formula="",
-                           rate_label=f"{obligation}: {component} — REVIEW {content.PENDING_MARK}"[:150],
+                           rate_label=f"{obligation}: {component} — REVIEW"[:150],
                            sort_order=order))
+            added_classes += 1
     db.flush()
-    return pack
+    return {"rows": added_rows, "earningClasses": added_classes}
+
+
+def be_set_up_catalogue(db: Session, pack_row_id: int, actor_id, reason) -> dict:
+    """"Set up Belgian catalogue" (Super Admin, 2026-11-25): write the standard
+    catalogue into a Draft Belgian pack that lacks it — the same rows as the seed
+    (be_write_catalogue_rows: approved spec values, every other value empty, no marker), nothing copied
+    from another pack, no value invented. Create-only (rows the pack holds are
+    never touched), Draft only, reason required, audited (who, when, reason,
+    counts). Flushes; the caller commits."""
+    from app.modules.payroll.models import ContributionRate, JurisdictionPack
+    from app.modules.payroll.service import record_tax_audit
+
+    pack = db.get(JurisdictionPack, pack_row_id)
+    if pack is None or not _be_tax_pack(pack):
+        raise NotFoundException("Belgian pack", pack_row_id)
+    if pack.status != "Draft":
+        raise BadRequestException(f"{pack.pack_id} v{pack.version} is {pack.status}: the catalogue is set up in a "
+                                  "Draft pack only.")
+    reason = (reason or "").strip()
+    if not reason:
+        raise BadRequestException("A reason is required to set up the catalogue.")
+    if be_catalogue_refusal(db, pack) is None:
+        raise BadRequestException(f"{pack.pack_id} v{pack.version} already holds the full Belgian catalogue.")
+    before = db.query(ContributionRate).filter(ContributionRate.jurisdiction_pack_id == pack.id,
+                                               ContributionRate.organization_id.is_(None)).count()
+    added = be_write_catalogue_rows(db, pack, be_register_evidence_sources(db))
+    record_tax_audit(
+        db, actor_id=actor_id, action="catalogue_setup", entity_type="jurisdiction_pack", entity_id=pack.id,
+        jurisdiction_pack_id=pack.id, tax_version=pack.version, legal_reference=SPEC,
+        old_value={"catalogueRows": before},
+        new_value={"catalogueRowsAdded": added["rows"], "earningClassesAdded": added["earningClasses"],
+                   "values": "approved spec values only (belgium_content.VALUES); every other row empty"},
+        reason=reason, auto_commit=False,
+    )
+    db.flush()
+    return {"packRowId": pack.id, "packId": pack.pack_id, "version": pack.version, **added}
 
 
 # ── shared-flow guards (BE-guarded branches call these) ─────────────────────
@@ -460,8 +580,9 @@ def be_pack_assignment_refusal(pack, organization_ids=None) -> Optional[str]:
 
 # ── 10. template_activation_refusal (type a) ────────────────────────────────
 def _be_template_activation_refusal(db: Session, template, actor_id=None) -> Optional[str]:
-    return ("Belgium form templates (Dimona, DmfA, 281.10, payslip) stay inactive until the authority schemas are "
-            "archived and the filing path is certified (gate G3).")
+    """Report templates follow the normal template governance, like every other
+    country (gate removal, owner decision 2026-11-25): no jurisdiction gate refuses them."""
+    return None
 
 
 # ── 11. pack_holidays (type a) ──────────────────────────────────────────────
@@ -499,6 +620,9 @@ JURISDICTION_HOOKS = {
     "statutory_profile_errors": "_be_statutory_profile_errors",
     "statutory_profile_values": "_be_profile_values",
     "pack_activation_refusal": "_be_pack_activation_refusal",
+    "pack_approval_refusal": "_be_pack_approval_refusal",
+    "before_pack_status": "_be_before_pack_status",
+    "pack_upsert_status_refusal": "_be_pack_upsert_status_refusal",
     "retention_settings": "_be_retention_settings",
     "service_registry_transition": "_be_service_registry_transition",
     "statutory_summary": "be_statutory_summary",       # be_-unique: the callgraph links by simple name
@@ -634,7 +758,14 @@ def _enum(data: dict, key: str, allowed) -> None:
 BE_REGISTRATION_FIELDS = (
     "effective_from", "effective_to", "legal_entity_id", "legal_name", "enterprise_number", "employer_category_code",
     "withholding_declaration_frequency", "holiday_fund_ref", "legal_language", "mandate_refs",
-    "filing_credential_ref", "source_document_id", "evidence_ref", "onss_special_160_status", "special_160_evidence_ref")
+    "filing_credential_ref", "source_document_id", "evidence_ref", "onss_special_160_status", "special_160_evidence_ref",
+    # Block M-ECWC: facts selecting the ONSS ContributionType, each with its evidence reference
+    "closure_fund_sector", "closure_fund_sector_evidence_ref", "workforce_class", "workforce_class_evidence_ref",
+    "wage_moderation_status", "wage_moderation_evidence_ref")
+# (fact column, its evidence column, vocabulary name in belgium_content)
+BE_ONSS_EMPLOYER_FACTS = (("closure_fund_sector", "closure_fund_sector_evidence_ref", "CLOSURE_FUND_SECTORS"),
+                          ("workforce_class", "workforce_class_evidence_ref", "WORKFORCE_CLASSES"),
+                          ("wage_moderation_status", "wage_moderation_evidence_ref", "WAGE_MODERATION_STATUSES"))
 BE_UNIT_FIELDS = ("registration_id", "unit_number", "name", "address", "region", "effective_from", "effective_to",
                   "legal_entity_id", "evidence_ref")
 BE_PROFILE_FIELDS = ("effective_from", "effective_to", "legal_entity_id", "worker_category", "onss_worker_code",
@@ -784,6 +915,10 @@ def record_be_employer_registration(db: Session, organization_id: int, payload: 
     _enum(data, "onss_special_160_status", _content().SPECIAL_160_STATUSES)                    # G-25
     if data.get("onss_special_160_status") in ("APPLIES", "NOT_APPLICABLE") and not data.get("special_160_evidence_ref"):
         raise BadRequestException("The special-contribution status needs its evidence (special_160_evidence_ref).")
+    for fact, evidence, vocabulary in BE_ONSS_EMPLOYER_FACTS:                                   # M-ECWC
+        _enum(data, fact, getattr(_content(), vocabulary))
+        if data.get(fact) not in (None, "UNKNOWN") and not data.get(evidence):
+            raise BadRequestException(f"{fact} needs its evidence reference ({evidence}).")
     if data.get("employer_category_code") is not None:
         data["employer_category_code"] = data["employer_category_code"].upper()
         if not _CODE.fullmatch(data["employer_category_code"]):
@@ -1510,7 +1645,7 @@ def _be_holiday_absence_inputs(db: Session, organization_id: int, employee, pay_
 
 
 def resolve_be_calc_inputs(db: Session, organization_id: int, employee, pay_date: date, pack_version=None,
-                           period=None) -> dict:
+                           period=None, pack_row_id=None) -> dict:
     """Every Belgian input in force ON THE PAY DATE. Nothing is inferred: a
     missing record stays None and the engine refuses with its own reason. Pay
     basis (G-22) and contract (G-23) come from the worker profile and the
@@ -1529,6 +1664,8 @@ def resolve_be_calc_inputs(db: Session, organization_id: int, employee, pay_date
         **_be_working_time_inputs(db, organization_id, employee, period),
         **_be_holiday_absence_inputs(db, organization_id, employee, pay_date),
         "be_identifier_masked": _be_identifier_masked(db, organization_id, employee.id),
+        # M-ECWC: the quarter of the ONSS rate table in force (None when no file: the table path then blocks)
+        "be_onss_rate_table": _be_onss_rate_table(db, pack_row_id, pay_date),
         "be_ytd": be_ytd_snapshot(db, organization_id, employee.id, entity, pay_date),
         "be_pack_version": pack_version, "be_organization_id": organization_id, "be_legal_entity_id": entity,
         "be_employee_id": employee.id,
@@ -1540,7 +1677,8 @@ _BE_CTX_DECIMALS = ("gross", "basic", "hra", "special_allowance", "overtime", "a
                     "be_daily_rate")
 _BE_CTX_PLAIN = ("pay_frequency", "be_components", "be_source_periods", "be_pay_frequency", "be_pack_version",
                  "be_organization_id", "be_legal_entity_id", "be_employee_id", "trace_id", "be_component_mappings",
-                 "be_allowance_items", "be_working_time", "be_indexation", "be_holiday", "be_identifier_masked")
+                 "be_allowance_items", "be_working_time", "be_indexation", "be_holiday", "be_identifier_masked",
+                 "be_onss_rate_table")
 _BE_CTX_DATES = ("pay_date", "be_pay_date", "period_start", "period_end", "be_date_of_birth")
 _BE_RECORD_KEYS = ("be_registration", "be_profile")
 _BE_LIST_KEYS = ("be_classifications", "be_schedules", "be_declarations", "be_absence_episodes",
@@ -1551,6 +1689,15 @@ _BE_RATE_FIELDS = ("component_key", "label", "employee_rate_pct", "employer_rate
 _BE_SLAB_FIELDS = ("id", "rule_type", "filing_status", "tax_regime", "assessment_basis", "rate_label", "rate_pct",
                    "min_amount", "max_amount", "flat_amount", "tax_formula", "formula_expression", "sort_order",
                    "effective_from", "effective_to")
+
+
+def _be_onss_rate_table(db: Session, pack_row_id, pay_date: date):
+    """The ONSS rate-table input for the engine (Block M-ECWC); None without a pack or a file for the quarter."""
+    if pack_row_id is None:
+        return None
+    from app.modules.payroll import belgium_onss_rates
+
+    return belgium_onss_rates.be_onss_rate_table_input(db, pack_row_id, pay_date)
 
 
 # Block J2: snapshot data-shape versions (JSON only, no migration).
@@ -1838,7 +1985,7 @@ def post_be_accumulators(db: Session, run, actor_id=None) -> int:
 
 # ── B3: run preflight, approval fingerprint, four-eyes (G-18) ───────────────
 BLOCKING_EXCEPTION_PREFIXES = ()        # every engine exception stops approval (spec §12)
-PREFLIGHT_PENDING = "PENDING"           # a placeholder that does not block (Block C items)
+PREFLIGHT_PENDING = "PENDING"           # a notice that does not block (today: the DEMO pack notice)
 
 
 class _BeItemFacts(dict):

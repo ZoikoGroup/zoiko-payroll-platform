@@ -80,7 +80,28 @@ export const COUNTRIES = [
   // (Phase 4) and is never an employee field; worker category, Joint Committee
   // and every statutory fact live on the Belgian worker profile, never here.
   { code: "BE", name: "Belgium" },
+  // United Arab Emirates (docs/uae Phase 1) — mirrors employee_validation.py's
+  // AEEmployeeValidation: the UAE IBAN only. The Emirates ID, nationality
+  // category and pension fund arrive with the UAE employee record (Phase 5).
+  { code: "AE", name: "United Arab Emirates" },
+  // Spain (docs/spain Phase 6) — mirrors employee_validation.py's ESEmployeeValidation.
+  { code: "ES", name: "Spain" },
+  // Japan and New Zealand (gate removal P4b, 2026-11-25) — mirror
+  // JPEmployeeValidation / NZEmployeeValidation: no plain employee field. The
+  // My Number / IRD number live only in their encrypted vaults and every
+  // statutory fact lives on the country's statutory records (employee detail).
+  { code: "JP", name: "Japan" },
+  { code: "NZ", name: "New Zealand" },
 ];
+
+// Spanish NIF / NIE check letter (mirrors ESEmployeeValidation.nif_nie_check_letter_ok):
+// the 8-digit number (NIE: X/Y/Z -> 0/1/2) mod 23 indexes the official letter table.
+function nifNieCheckLetterOk(value) {
+  const v = String(value || "").toUpperCase();
+  if (!/^([0-9]{8}|[XYZ][0-9]{7})[A-Z]$/.test(v)) return false;
+  const number = ({ X: "0", Y: "1", Z: "2" }[v[0]] ?? v[0]) + v.slice(1, -1);
+  return "TRWAGMYFPDXBNJZSQVHLCKE"[Number(number) % 23] === v[v.length - 1];
+}
 
 // ISO 13616 IBAN check digits (mirrors employee_validation.py's
 // iban_checksum_ok): move the first 4 characters to the end, letters -> 10..35,
@@ -571,6 +592,100 @@ export const COUNTRY_FIELD_SPECS = {
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.BE).
     { key: "iban", label: "IBAN", type: "text", placeholder: "BE + 14 digits", upper: true, strip: " ", pattern: /^BE\d{14}$/, check: ibanPassesMod97, error: "Belgian IBAN must be BE followed by 14 digits with a valid check digit." },
   ],
+  // United Arab Emirates — mirrors backend AEEmployeeValidation exactly.
+  // Statutory values live in the AE pack; these are the routing facts only.
+  AE: [
+    { key: "nationality_category", label: "Nationality category", type: "select", required: true, upper: true,
+      choices: ["EXPATRIATE", "UAE_NATIONAL", "GCC_NATIONAL"],
+      aliases: { expat: "EXPATRIATE", emirati: "UAE_NATIONAL", national: "UAE_NATIONAL", gcc: "GCC_NATIONAL" },
+      error: "Nationality category must be EXPATRIATE, UAE_NATIONAL or GCC_NATIONAL." },
+    { key: "gcc_country", label: "GCC home country", type: "select", upper: true, choices: ["SA", "KW", "OM", "BH", "QA"],
+      showWhen: (cf) => cf?.nationality_category === "GCC_NATIONAL",
+      error: "GCC home country must be SA, KW, OM, BH or QA." },
+    { key: "pension_scheme", label: "Pension scheme", type: "select", upper: true,
+      choices: ["GPSSA_LAW_7_1999", "GPSSA_LAW_57_2023", "ADPF_IN_SERVICE", "ADPF_NEW_MEMBER", "GCC_EXTENSION", "NONE"],
+      showWhen: (cf) => cf?.nationality_category === "UAE_NATIONAL" || cf?.nationality_category === "GCC_NATIONAL",
+      // No bare "gpssa" / "adpf" shorthand: the cohort is authority-driven and
+      // must be chosen explicitly (AE-017, AE-022), never guessed.
+      aliases: { "law 7": "GPSSA_LAW_7_1999", "law 57": "GPSSA_LAW_57_2023", none: "NONE", "n-a": "NONE" },
+      error: "Pension scheme must be a GPSSA, ADPF, GCC_EXTENSION or NONE value." },
+    { key: "pension_contribution_salary", label: "Pension contribution salary (AED)", type: "text",
+      placeholder: "15000.00", strip: ", ", pattern: /^\d{1,9}(\.\d{1,2})?$/,
+      showWhen: (cf) => Boolean(cf?.pension_scheme) && cf.pension_scheme !== "NONE",
+      error: "Pension contribution salary must be an amount in AED (up to 2 decimals)." },
+    { key: "government_support_eligible", label: "Government support eligible", type: "select", upper: true,
+      choices: ["YES", "NO"],
+      showWhen: (cf) => ["GPSSA_LAW_7_1999", "GPSSA_LAW_57_2023"].includes(cf?.pension_scheme),
+      error: "Government support eligible must be YES or NO." },
+    { key: "eos_regime", label: "End-of-service regime", type: "select", upper: true,
+      choices: ["TRADITIONAL", "SAVINGS_SCHEME"],
+      showWhen: (cf) => cf?.nationality_category === "EXPATRIATE",
+      aliases: { traditional: "TRADITIONAL", savings: "SAVINGS_SCHEME" },
+      error: "End-of-service regime must be TRADITIONAL or SAVINGS_SCHEME." },
+    { key: "savings_enrollment_date", label: "Savings scheme enrollment date", type: "date",
+      showWhen: (cf) => cf?.eos_regime === "SAVINGS_SCHEME",
+      error: "Savings enrollment date must be YYYY-MM-DD." },
+    { key: "savings_enrollment_basic_wage", label: "Basic Wage at enrollment (AED)", type: "text",
+      placeholder: "10000.00", strip: ", ", pattern: /^\d{1,9}(\.\d{1,2})?$/,
+      showWhen: (cf) => cf?.eos_regime === "SAVINGS_SCHEME",
+      error: "Basic Wage at enrollment must be an amount in AED (up to 2 decimals)." },
+    { key: "work_pattern", label: "Work pattern", type: "select", upper: true, choices: ["FULL_TIME", "PART_TIME"],
+      aliases: { full: "FULL_TIME", part: "PART_TIME" },
+      error: "Work pattern must be FULL_TIME or PART_TIME." },
+    { key: "emirates_id", label: "Emirates ID", type: "text", placeholder: "784199012345671", strip: "- ",
+      pattern: /^784\d{12}$/, error: "Emirates ID must be 15 digits starting with 784." },
+    // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.AE).
+    { key: "iban", label: "IBAN", type: "text", placeholder: "AE + 21 digits", upper: true, strip: " ", pattern: /^AE\d{21}$/, check: ibanPassesMod97, error: "UAE IBAN must be AE followed by 21 digits with a valid check digit." },
+  ],
+  // Spain — mirrors backend ESEmployeeValidation exactly (the server also
+  // checks the NIF/NIE mod-23 check letter). Statutory values live in the ES
+  // pack; these are the routing facts and Modelo 145 facts only.
+  ES: [
+    { key: "nif_nie", label: "NIF / NIE", type: "text", placeholder: "12345678Z or X1234567L", upper: true, strip: "- ",
+      pattern: /^([0-9]{8}|[XYZ][0-9]{7})[A-Z]$/i, check: nifNieCheckLetterOk,
+      error: "NIF/NIE must be 8 digits + letter (DNI) or X/Y/Z + 7 digits + letter (NIE) with a valid check letter." },
+    { key: "naf_nuss", label: "Social Security number (NAF / NUSS)", type: "text", placeholder: "12 digits", strip: "/- ",
+      pattern: /^\d{12}$/, error: "The Social Security number (NAF/NUSS) must be 12 digits." },
+    { key: "contract_type", label: "Contract type", type: "select", required: true, upper: true,
+      choices: ["INDEFINITE", "TEMPORARY"], aliases: { indefinido: "INDEFINITE", temporal: "TEMPORARY" },
+      error: "Contract type must be INDEFINITE or TEMPORARY." },
+    { key: "contract_end_date", label: "Contract end date", type: "date",
+      showWhen: (cf) => cf?.contract_type === "TEMPORARY", error: "Contract end date must be YYYY-MM-DD." },
+    { key: "short_contract_exception", label: "Short-contract surcharge exception", type: "select", upper: true,
+      choices: ["YES", "NO"], showWhen: (cf) => cf?.contract_type === "TEMPORARY",
+      error: "Short-contract exception must be YES or NO." },
+    { key: "contribution_group", label: "Contribution group (1–11)", type: "select", required: true,
+      choices: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"],
+      error: "Contribution group must be 1 to 11." },
+    { key: "work_pattern", label: "Work pattern", type: "select", upper: true, choices: ["FULL_TIME", "PART_TIME"],
+      aliases: { full: "FULL_TIME", part: "PART_TIME" }, error: "Work pattern must be FULL_TIME or PART_TIME." },
+    { key: "extra_pay_policy", label: "Extra payments (pagas extra)", type: "select", required: true, upper: true,
+      choices: ["PRORATED_12", "SEPARATE_14"], error: "Extra payments must be PRORATED_12 or SEPARATE_14." },
+    { key: "extra_pay_annual_amount", label: "Extra payments per year (EUR)", type: "text", placeholder: "4000.00",
+      strip: ", ", pattern: /^\d{1,9}(\.\d{1,2})?$/, showWhen: (cf) => cf?.extra_pay_policy === "SEPARATE_14",
+      error: "Extra payments per year must be an amount in EUR (up to 2 decimals)." },
+    { key: "extra_pay_months", label: "Extra payment months", type: "text", placeholder: "6,12", strip: " ",
+      pattern: /^\d{1,2}(,\d{1,2})*$/, showWhen: (cf) => cf?.extra_pay_policy === "SEPARATE_14",
+      error: "Extra payment months must be month numbers such as 6,12." },
+    { key: "overtime_kind", label: "Overtime kind", type: "select", upper: true, choices: ["OTHER", "FORCE_MAJEURE"],
+      error: "Overtime kind must be OTHER or FORCE_MAJEURE." },
+    { key: "at_ep_rate", label: "AT/EP premium rate (fraction, e.g. 0.015)", type: "text", placeholder: "0.015",
+      pattern: /^0(\.\d{1,6})?$/, error: "AT/EP rate must be a fraction such as 0.015 (1.5%)." },
+    { key: "family_situation", label: "Family situation (Modelo 145)", type: "select", choices: ["1", "2", "3"],
+      error: "Family situation must be 1, 2 or 3." },
+    { key: "children_count", label: "Children (Modelo 145)", type: "text", placeholder: "0", pattern: /^\d{1,2}$/,
+      error: "Children must be a whole number." },
+    { key: "children_under_3", label: "Children under 3", type: "text", placeholder: "0", pattern: /^\d{1,2}$/,
+      error: "Children under 3 must be a whole number." },
+    { key: "ascendants_count", label: "Ascendants (Modelo 145)", type: "text", placeholder: "0", pattern: /^\d{1,2}$/,
+      error: "Ascendants must be a whole number." },
+    { key: "disability_degree", label: "Disability degree", type: "select", upper: true,
+      choices: ["NONE", "33_TO_64", "65_PLUS"], error: "Disability degree must be NONE, 33_TO_64 or 65_PLUS." },
+    { key: "irpf_voluntary_rate", label: "Voluntary higher IRPF rate (%)", type: "text", placeholder: "15",
+      pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "Voluntary IRPF rate must be a percentage such as 15 or 15.5." },
+    // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.ES).
+    { key: "iban", label: "IBAN", type: "text", placeholder: "ES + 22 digits", upper: true, strip: " ", pattern: /^ES\d{22}$/, check: ibanPassesMod97, error: "Spanish IBAN must be ES followed by 22 digits with a valid check digit." },
+  ],
   // Hong Kong — mirrors backend HKEmployeeValidation (the server also checks
   // the HKID check digit). Collected only for IR56 forms / eMPF (HK-022).
   HK: [
@@ -582,6 +697,9 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "bank_code", label: "Bank (clearing) code", type: "text", placeholder: "004", pattern: /^\d{3}$/, error: "Hong Kong bank code must be 3 digits." },
     { key: "branch_code", label: "Branch code", type: "text", placeholder: "123", pattern: /^\d{3}$/, error: "Hong Kong branch code must be 3 digits." },
   ],
+  // Japan / New Zealand — vault-only identifiers; no plain employee field.
+  JP: [],
+  NZ: [],
 };
 
 // The one identifier per country that must be unique across employees —
@@ -590,7 +708,7 @@ export const COUNTRY_FIELD_SPECS = {
 export const DUPLICATE_ID_FIELDS = {
   US: "ssn", UK: "nino", AU: "tfn", CA: "sin", DE: "steuer_id", IE: "ppsn", SG: "nric_fin",
   HK: "hkid", SE: "swedish_id_number", IT: "codice_fiscale", CH: "ahv_number", SA: "national_id_iqama",
-  NL: "bsn", MX: "curp", BR: "cpf", PL: "passport_number", MY: "passport_number",
+  NL: "bsn", MX: "curp", BR: "cpf", PL: "passport_number", MY: "passport_number", ES: "nif_nie",
 };
 
 // Every jurisdiction's compliance field, flattened into one list — used to
@@ -664,6 +782,70 @@ export function normalizeComplianceFields(countryCode, complianceFields) {
   return out;
 }
 
+// Spain — mirrors ESEmployeeValidation._validate_combination (the identifier
+// shapes and check letter are in the field specs above).
+function validateSpainCombinations(complianceFields) {
+  const v = normalizeComplianceFields("ES", complianceFields);
+  const errors = [];
+  if (v.contract_type === "TEMPORARY" && !v.contract_end_date) {
+    errors.push("contract_end_date is required for a TEMPORARY contract.");
+  }
+  if (v.short_contract_exception && v.contract_type !== "TEMPORARY") {
+    errors.push("short_contract_exception applies only to TEMPORARY contracts.");
+  }
+  if (v.extra_pay_policy === "SEPARATE_14") {
+    if (!v.extra_pay_annual_amount) errors.push("extra_pay_annual_amount is required when extra payments are paid separately.");
+    if (!v.extra_pay_months) errors.push("extra_pay_months (for example 6,12) is required when extra payments are paid separately.");
+  }
+  const months = String(v.extra_pay_months || "").replace(/\s/g, "");
+  if (months && /^\d{1,2}(,\d{1,2})*$/.test(months) && months.split(",").some((m) => Number(m) < 1 || Number(m) > 12)) {
+    errors.push("extra_pay_months must be between 1 and 12.");
+  }
+  if (v.children_under_3 && Number(v.children_under_3) > Number(v.children_count || 0)) {
+    errors.push("children_under_3 cannot exceed children_count.");
+  }
+  return errors;
+}
+
+export function validateComplianceCombinations(countryCode, complianceFields) {
+  if (countryCode === "ES") return validateSpainCombinations(complianceFields);
+  if (countryCode !== "AE") return [];
+  const v = normalizeComplianceFields("AE", complianceFields);
+  const errors = [];
+  const nationality = v.nationality_category;
+  const scheme = v.pension_scheme;
+  const uaeSchemes = ["GPSSA_LAW_7_1999", "GPSSA_LAW_57_2023", "ADPF_IN_SERVICE", "ADPF_NEW_MEMBER"];
+  const gpssaSchemes = ["GPSSA_LAW_7_1999", "GPSSA_LAW_57_2023"];
+  if (nationality === "GCC_NATIONAL") {
+    if (!v.gcc_country) errors.push("gcc_country is required for a GCC national.");
+    if (scheme && scheme !== "GCC_EXTENSION") errors.push("A GCC national's pension_scheme is GCC_EXTENSION.");
+  } else if (v.gcc_country) {
+    errors.push("gcc_country applies only to GCC nationals.");
+  }
+  if (nationality === "UAE_NATIONAL" && !uaeSchemes.includes(scheme)) {
+    errors.push("A UAE national needs a GPSSA or ADPF pension_scheme.");
+  }
+  if (nationality === "EXPATRIATE" && scheme && scheme !== "NONE") {
+    errors.push("An expatriate has no pension_scheme (end-of-service benefit applies instead).");
+  }
+  if (scheme && scheme !== "NONE" && !v.pension_contribution_salary) {
+    errors.push("pension_contribution_salary is required when a pension scheme applies.");
+  }
+  if (v.government_support_eligible && !gpssaSchemes.includes(scheme)) {
+    errors.push("government_support_eligible applies only to GPSSA schemes.");
+  }
+  if (nationality === "EXPATRIATE" && !v.eos_regime) {
+    errors.push("eos_regime (TRADITIONAL or SAVINGS_SCHEME) is required for an expatriate.");
+  }
+  if (["UAE_NATIONAL", "GCC_NATIONAL"].includes(nationality) && v.eos_regime) {
+    errors.push("eos_regime applies only to expatriates (nationals are covered by their pension scheme).");
+  }
+  if (v.eos_regime === "SAVINGS_SCHEME" && !(v.savings_enrollment_date && v.savings_enrollment_basic_wage)) {
+    errors.push("savings_enrollment_date and savings_enrollment_basic_wage are required on the savings scheme.");
+  }
+  return errors;
+}
+
 export function validateComplianceFields(countryCode, complianceFields) {
   const countryName = COUNTRIES.find((c) => c.code === countryCode)?.name || countryCode;
   const errors = [];
@@ -687,5 +869,6 @@ export function validateComplianceFields(countryCode, complianceFields) {
       errors.push(`${spec.error} (got "${raw}")`);
     }
   }
+  errors.push(...validateComplianceCombinations(countryCode, complianceFields));
   return errors;
 }

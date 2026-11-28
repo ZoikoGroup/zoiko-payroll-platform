@@ -14,7 +14,7 @@ from datetime import date
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query, Body, File, Form, Request, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core import object_storage
@@ -1283,6 +1283,33 @@ def upsert_compliance_policy(
 
 
 @router.get(
+    "/compliance/pack-health",
+    summary="Read-only health check of every tax pack: Active pack per country, overlaps, exact-copy rows",
+)
+def get_compliance_pack_health(
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    from app.modules.payroll import service as payroll_service
+
+    return payroll_service.get_compliance_pack_health(db)
+
+
+@router.get(
+    "/compliance/policies/{id}/overview",
+    summary="Overview summary of one pack: lifecycle, configuration counts, regions, missing metadata",
+)
+def get_compliance_policy_overview(
+    id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    from app.modules.payroll import service as payroll_service
+
+    return payroll_service.get_jurisdiction_pack_overview(db, id)
+
+
+@router.get(
     "/compliance/policies/{pack_id}/versions", response_model=List[JurisdictionPackResponse], response_model_by_alias=True,
     summary="Full version history for one policy, oldest first",
 )
@@ -1563,15 +1590,23 @@ def list_report_templates(
     reportType: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    includeStates: bool = Query(False, description="With a country and no state, also return its state-level templates"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
     from app.modules.payroll import service as payroll_service
 
-    return payroll_service.list_report_templates(
+    rows = payroll_service.list_report_templates(
         db, country=country, state=state, reporting_year=reportingYear, report_type=reportType,
-        status=status, search=search,
+        status=status, search=search, include_states=includeStates,
     )
+    # Per request, for the calling Super Admin; a transient attribute, never stored.
+    # No user (a direct call, e.g. a test) = no actor: the actor-dependent
+    # four-eyes rule then simply does not apply to the dry run.
+    actor_id = getattr(current_user, "id", None)
+    for row in rows:
+        row.activation_readiness = payroll_service.report_template_list_readiness(db, row, actor_id)
+    return rows
 
 
 @router.get(
@@ -1641,7 +1676,12 @@ def get_report_template_detail(
 ):
     from app.modules.payroll import service as payroll_service
 
-    return payroll_service.get_report_template_detail(db, id)
+    detail = payroll_service.get_report_template_detail(db, id)
+    # Full readiness (a pure dry run of the status change's checks), computed
+    # per request for the calling Super Admin — never cached across users.
+    detail["activation_readiness"] = payroll_service.report_template_activation_readiness(
+        db, payroll_service.get_report_template(db, id), getattr(current_user, "id", None))
+    return detail
 
 
 @router.put(
@@ -1713,7 +1753,11 @@ def get_report_template_audit(
 ):
     from app.modules.payroll import service as payroll_service
 
-    return payroll_service.get_report_template_audit(db, id)
+    rows = payroll_service.get_report_template_audit(db, id)
+    names = payroll_service.audit_actor_names(db, (r.actor_id for r in rows))
+    for row in rows:                       # transient display attribute, never stored
+        row.actor_name = names.get(row.actor_id)
+    return rows
 
 
 @router.delete(
@@ -3714,6 +3758,53 @@ def get_germany_pack_completeness(
     return result
 
 
+# ── Germany: read-only views for the shared pack layout ─────────────────────
+# The Contributions rows (registries + the engine's fallback constants, read
+# from the constants themselves) and the section 32a tariff zones read from
+# engine/jurisdictions/germany/tax.py. Read-only (payroll/germany_overview.py).
+
+@router.get(
+    "/compliance/germany/compliance-pack/{pack_id}/contributions", response_model=dict,
+    summary="Germany pack Contributions view: registry rows and engine fallback constants (read-only)",
+)
+def get_germany_pack_contributions(
+    pack_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    from fastapi import HTTPException
+
+    from app.modules.payroll import germany_overview
+    from app.modules.payroll.models import JurisdictionPack
+
+    pack = db.query(JurisdictionPack).filter(JurisdictionPack.id == pack_id).first()
+    if pack is None or (pack.jurisdiction_country or "").upper() != "DE":
+        raise HTTPException(status_code=404, detail="No German pack with that id.")
+    return germany_overview.germany_contribution_rows(db, pack)
+
+
+@router.get(
+    "/compliance/germany/wage-tax-tariff", response_model=dict,
+    summary="Germany section 32a wage-tax tariff zones built into the engine (read-only, not BMF-certified)",
+)
+def get_germany_wage_tax_tariff(
+    pack_id: Optional[int] = Query(None, description="Mark the tariff that applies to this German pack (by its tax year)"),
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    from fastapi import HTTPException
+
+    from app.modules.payroll import germany_overview
+    from app.modules.payroll.models import JurisdictionPack
+
+    pack = None
+    if pack_id is not None:
+        pack = db.query(JurisdictionPack).filter(JurisdictionPack.id == pack_id).first()
+        if pack is None or (pack.jurisdiction_country or "").upper() != "DE":
+            raise HTTPException(status_code=404, detail="No German pack with that id.")
+    return germany_overview.germany_wage_tax_tariff(pack=pack)
+
+
 @router.get(
     "/compliance/germany/contribution-ceilings/{id}", response_model=GermanyContributionCeilingResponse,
     response_model_by_alias=True, summary="Get a single Germany contribution ceiling record",
@@ -4743,13 +4834,6 @@ def new_zealand_seed_draft(payload: dict = Body(...), current_user=Depends(get_c
     return result
 
 
-@router.get("/compliance/new-zealand/decisions", summary="New Zealand owner decisions D-1 to D-7")
-def new_zealand_decisions(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    from app.modules.payroll import nz_super_admin
-
-    return nz_super_admin.decisions(db)
-
-
 # ── Poland signing console (ZP-PL-ENG-001 Phase 7a; spec §12 statutory content console) ──
 # Same governance as New Zealand: governed edit / sign with a source and a
 # reason, a distinct approver (editors refused), activation still refused while
@@ -4799,13 +4883,6 @@ def poland_seed_draft(payload: dict = Body(...), current_user=Depends(get_curren
     result = pl_super_admin.seed_draft(db, payload, current_user.id)
     db.commit()
     return result
-
-
-@router.get("/compliance/poland/decisions", summary="Poland owner decisions D-1 to D-7")
-def poland_decisions(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    from app.modules.payroll import poland_service
-
-    return poland_service.owner_decisions(db)
 
 
 @router.post("/compliance/poland/packs/{pack_row_id}/authority-examples",
@@ -4864,18 +4941,6 @@ def malaysia_configuration_update_row(kind: str, row_id: int, payload: dict = Bo
     from app.modules.payroll import my_super_admin
 
     result = my_super_admin.update_row(db, kind, row_id, payload, current_user.id)
-    db.commit()
-    return result
-
-
-@router.post("/compliance/malaysia/configuration/sign",
-             summary="Sign many Malaysia rows at once (all or nothing; reviewed source; audited)")
-def malaysia_configuration_sign(payload: dict = Body(...), current_user=Depends(get_current_super_admin),
-                                db: Session = Depends(get_db)):
-    from app.modules.payroll import my_super_admin
-
-    result = my_super_admin.sign_rows(db, payload.get("refs") or [], current_user.id, payload.get("reason"),
-                                      payload.get("sourceDocumentId"))
     db.commit()
     return result
 
@@ -4941,13 +5006,6 @@ def malaysia_golden_check(pack_row_id: int, current_user=Depends(get_current_sup
     from app.modules.payroll import my_super_admin
 
     return my_super_admin.golden_check(db, pack_row_id)
-
-
-@router.get("/compliance/malaysia/decisions", summary="Malaysia owner decisions D-1 to D-8")
-def malaysia_decisions(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    from app.modules.payroll import malaysia_service
-
-    return malaysia_service.owner_decisions(db)
 
 
 @router.get("/compliance/malaysia/packs/{pack_row_id}/workbook/export",
@@ -5042,72 +5100,110 @@ def belgium_seed_report_templates(payload: dict = Body(...), current_user=Depend
 
 
 # ── Block K2: release-gate evidence (four-eyes; never marks a gate met by itself) ──
-@router.get("/compliance/belgium/gate-evidence", summary="Belgium gate evidence per gate (required tags + history)")
-def belgium_gate_evidence_list(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    from app.modules.payroll import belgium_governance
-
-    return belgium_governance.be_list_gate_evidence(db)
-
-
-@router.post("/compliance/belgium/gate-evidence", summary="Record evidence for a Belgian release gate (PENDING)")
-def belgium_gate_evidence_record(payload: dict = Body(...), current_user=Depends(get_current_super_admin),
-                                 db: Session = Depends(get_db)):
-    from app.modules.payroll import belgium_governance
-
-    row = belgium_governance.be_record_gate_evidence(db, payload, current_user.id)
-    db.commit()
-    return belgium_governance.be_gate_evidence_view(row)
-
-
-@router.post("/compliance/belgium/gate-evidence/{evidence_id}/decide",
-             summary="Accept or reject gate evidence (a Super Admin other than the recorder)")
-def belgium_gate_evidence_decide(evidence_id: int, payload: dict = Body(...),
-                                 current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    from app.modules.payroll import belgium_governance
-
-    row = belgium_governance.be_decide_gate_evidence(db, evidence_id, (payload or {}).get("outcome"),
-                                                     (payload or {}).get("reason"), current_user.id)
-    db.commit()
-    return belgium_governance.be_gate_evidence_view(row)
-
-
 # ── Block K3: owner / specialist decision records (proposer != decider; superseded, never overwritten) ──
-@router.get("/compliance/belgium/decision-records", summary="Belgium decision records per gap (current + history)")
-def belgium_decision_records(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    from app.modules.payroll import belgium_governance
+# ── Block M-ECWC: the ONSS rate table (file attested + rows signed, each four-eyes) ──────────────────────────
+@router.get("/compliance/belgium/packs/{pack_row_id}/onss-rate-files", summary="Belgium ONSS rate files of a pack")
+def belgium_onss_rate_files_list(pack_row_id: int, current_user=Depends(get_current_super_admin),
+                                 db: Session = Depends(get_db)):
+    from app.modules.payroll import belgium_onss_rates
 
-    return belgium_governance.be_list_decisions(db)
+    return belgium_onss_rates.be_onss_list_rate_files(db, pack_row_id)
 
 
-@router.post("/compliance/belgium/decision-records", summary="Propose a decision for a Belgian gap (PROPOSED)")
-def belgium_decision_propose(payload: dict = Body(...), current_user=Depends(get_current_super_admin),
-                             db: Session = Depends(get_db)):
-    from app.modules.payroll import belgium_governance
+@router.post("/compliance/belgium/packs/{pack_row_id}/onss-rate-files",
+             summary="Register an archived quarterly ONSS rate file (every record loaded as REFERENCE)")
+def belgium_onss_rate_file_register(pack_row_id: int, payload: dict = Body(...),
+                                    current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import belgium_onss_rates
 
-    row = belgium_governance.be_propose_decision(db, payload, current_user.id)
+    row = belgium_onss_rates.be_onss_register_rate_file(db, pack_row_id, payload, current_user.id)
     db.commit()
-    return belgium_governance.be_decision_view(db, row)
+    return belgium_onss_rates.be_onss_rate_file_view(row)
 
 
-@router.post("/compliance/belgium/decision-records/import-proposals",
-             summary="Create PROPOSED records from the drafted decision proposals (nothing is decided)")
-def belgium_decision_import(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    from app.modules.payroll import belgium_governance
+@router.post("/compliance/belgium/onss-rate-files/{file_id}/attest",
+             summary="Attest the archived file is the genuine ONSS publication (not the registrar)")
+def belgium_onss_rate_file_attest(file_id: int, payload: dict = Body(...),
+                                  current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import belgium_onss_rates
 
-    rows = belgium_governance.be_import_decision_proposals(db, current_user.id)
+    row = belgium_onss_rates.be_onss_attest_rate_file(db, file_id, (payload or {}).get("reason"), current_user.id)
     db.commit()
-    return {"created": [r.gap_key for r in rows]}
+    return belgium_onss_rates.be_onss_rate_file_view(row)
 
 
-@router.post("/compliance/belgium/decision-records/{decision_id}/decide",
-             summary="Decide a proposal (a Super Admin other than the proposer; supersedes the previous decision)")
-def belgium_decision_decide(decision_id: int, payload: dict = Body(...), current_user=Depends(get_current_super_admin),
-                            db: Session = Depends(get_db)):
-    from app.modules.payroll import belgium_governance
+@router.post("/compliance/belgium/onss-rate-files/{file_id}/mark-live",
+             summary="Make the supported subset of a rate file signable (PENDING)")
+def belgium_onss_rate_file_mark_live(file_id: int, payload: dict = Body(...),
+                                     current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import belgium_onss_rates
 
-    row = belgium_governance.be_decide(db, decision_id, payload, current_user.id)
+    out = belgium_onss_rates.be_onss_mark_live(db, file_id, payload, current_user.id)
     db.commit()
-    return belgium_governance.be_decision_view(db, row)
+    return out
+
+
+@router.get("/compliance/belgium/onss-rate-files/{file_id}/live-rows",
+            summary="The rows and combinations of a rate file in active use (PENDING / SIGNED)")
+def belgium_onss_rate_file_live_rows(file_id: int, current_user=Depends(get_current_super_admin),
+                                     db: Session = Depends(get_db)):
+    from app.modules.payroll import belgium_onss_rates
+
+    return belgium_onss_rates.be_onss_live_rows(db, file_id)
+
+
+@router.post("/compliance/belgium/onss-rates/{rate_id}/sign",
+             summary="Sign one live ONSS rate row (not the registrar, not who made it live)")
+def belgium_onss_rate_sign(rate_id: int, payload: dict = Body(...), current_user=Depends(get_current_super_admin),
+                           db: Session = Depends(get_db)):
+    from app.modules.payroll import belgium_onss_rates
+
+    row = belgium_onss_rates.be_onss_sign_rate(db, rate_id, (payload or {}).get("reason"), current_user.id)
+    db.commit()
+    return {"id": row.id, "status": row.status}
+
+
+@router.post("/compliance/belgium/onss-combinations/{combination_id}/sign",
+             summary="Sign one live ONSS code combination (not the registrar, not who made it live)")
+def belgium_onss_combination_sign(combination_id: int, payload: dict = Body(...),
+                                  current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import belgium_onss_rates
+
+    row = belgium_onss_rates.be_onss_sign_combination(db, combination_id, (payload or {}).get("reason"),
+                                                      current_user.id)
+    db.commit()
+    return {"id": row.id, "status": row.status}
+
+
+@router.get("/compliance/belgium/packs/{pack_row_id}/onss-type-rules",
+            summary="Belgium ONSS ContributionType rules of a pack")
+def belgium_onss_type_rules_list(pack_row_id: int, current_user=Depends(get_current_super_admin),
+                                 db: Session = Depends(get_db)):
+    from app.modules.payroll import belgium_onss_rates
+
+    return belgium_onss_rates.be_onss_list_type_rules(db, pack_row_id)
+
+
+@router.post("/compliance/belgium/packs/{pack_row_id}/onss-type-rules",
+             summary="Add an ONSS ContributionType rule (PENDING until another Super Admin signs it)")
+def belgium_onss_type_rule_add(pack_row_id: int, payload: dict = Body(...),
+                               current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import belgium_onss_rates
+
+    rule = belgium_onss_rates.be_onss_add_type_rule(db, pack_row_id, payload, current_user.id)
+    db.commit()
+    return {"id": rule.id, "status": rule.status}
+
+
+@router.post("/compliance/belgium/onss-type-rules/{rule_id}/sign",
+             summary="Sign an ONSS ContributionType rule (not its author)")
+def belgium_onss_type_rule_sign(rule_id: int, payload: dict = Body(...),
+                                current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import belgium_onss_rates
+
+    rule = belgium_onss_rates.be_onss_sign_type_rule(db, rule_id, (payload or {}).get("reason"), current_user.id)
+    db.commit()
+    return {"id": rule.id, "status": rule.status}
 
 
 @router.post("/compliance/belgium/seed-draft",
@@ -5121,11 +5217,16 @@ def belgium_seed_draft(payload: dict = Body(...), current_user=Depends(get_curre
     return result
 
 
-@router.get("/compliance/belgium/decisions", summary="Belgium owner / specialist decisions (gaps register)")
-def belgium_decisions(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+@router.post("/compliance/belgium/packs/{pack_row_id}/catalogue-setup",
+             summary="Set up the standard Belgian catalogue in a Draft pack that lacks it (approved spec "
+                     "values, other rows empty; reason; audited)")
+def belgium_catalogue_setup(pack_row_id: int, payload: dict = Body(...), current_user=Depends(get_current_super_admin),
+                            db: Session = Depends(get_db)):
     from app.modules.payroll import belgium_service
 
-    return belgium_service.owner_decisions(db)
+    result = belgium_service.be_set_up_catalogue(db, pack_row_id, current_user.id, (payload or {}).get("reason"))
+    db.commit()
+    return result
 
 
 @router.post("/compliance/belgium/packs/{pack_row_id}/authority-examples",
@@ -5202,13 +5303,6 @@ def belgium_golden_certification(pack_row_id: int, current_user=Depends(get_curr
     return {"runId": run.id, "status": run.status, "check": check}
 
 
-@router.get("/compliance/belgium/readiness", summary="Belgium release gates G1-G7 computed from evidence")
-def belgium_readiness_view(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    from app.modules.payroll import belgium_readiness
-
-    return belgium_readiness.be_readiness(db)
-
-
 # ── Belgium Block D3: content intake workbook and bulk signing ──────────────
 @router.get("/compliance/belgium/packs/{pack_row_id}/content-workbook",
             summary="Export the Belgium content workbook (XLSX; content only, no personal data)")
@@ -5224,8 +5318,18 @@ def belgium_content_workbook(pack_row_id: int, current_user=Depends(get_current_
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+@router.get("/compliance/belgium/content-import-template",
+            summary="The CSV / JSON template for importing Belgian rate / slab rows (fake example values only)")
+def belgium_content_import_template(format: str = Query("csv", pattern="^(csv|json)$"),
+                                    current_user=Depends(get_current_super_admin)):
+    from app.modules.payroll import be_content_workbook
+
+    name, data, media = be_content_workbook.be_content_import_template(format)
+    return Response(content=data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @router.post("/compliance/belgium/packs/{pack_row_id}/content-workbook/import",
-             summary="Import the Belgium content workbook into a Draft pack (dry run by default; never signs)")
+             summary="Import Belgian content (XLSX workbook, CSV or JSON) into a Draft pack (dry run by default; never signs)")
 async def belgium_content_workbook_import(pack_row_id: int, file: UploadFile = File(...), reason: str = Form(...),
                                           dry_run: bool = Query(True), current_user=Depends(get_current_super_admin),
                                           db: Session = Depends(get_db)):
@@ -5233,20 +5337,9 @@ async def belgium_content_workbook_import(pack_row_id: int, file: UploadFile = F
 
     data = await file.read()
     out = be_content_workbook.be_content_workbook_import(db, pack_row_id, data, getattr(current_user, "id", None),
-                                                         reason=reason, dry_run=dry_run)
+                                                         reason=reason, dry_run=dry_run, filename=file.filename)
     if out["written"]:
         db.commit()
-    return out
-
-
-@router.post("/compliance/belgium/packs/{pack_row_id}/bulk-sign",
-             summary="Sign selected Belgium rows in one action (not the importer / editor; each row audited)")
-def belgium_bulk_sign(pack_row_id: int, payload: dict = Body(...), current_user=Depends(get_current_super_admin),
-                      db: Session = Depends(get_db)):
-    from app.modules.payroll import be_content_workbook
-
-    out = be_content_workbook.be_bulk_sign_rows(db, pack_row_id, payload, getattr(current_user, "id", None))
-    db.commit()
     return out
 
 
@@ -5708,26 +5801,3 @@ def south_africa_compliance_summary(current_user=Depends(get_current_super_admin
     return south_africa_service.statutory_summary(db)
 
 
-@router.get("/compliance/south-africa/readiness",
-            summary="South Africa release gates G0-G7 (read-only)")
-def south_africa_compliance_readiness(current_user=Depends(get_current_super_admin),
-                                      db: Session = Depends(get_db)):
-    from app.modules.payroll import south_africa_readiness, south_africa_service
-
-    return {
-        "gates": south_africa_readiness.gate_states(db),
-        "codeChecks": south_africa_readiness.code_check_rows(db),
-        "gaPreconditions": south_africa_readiness.ga_preconditions(db),
-        "decisions": south_africa_service.owner_decisions(db),
-        "noGo": list(south_africa_readiness.NO_GO),
-        "openPoints": south_africa_readiness.open_points(),
-    }
-
-
-@router.get("/compliance/south-africa/readiness/gate-checklists",
-            summary="South Africa gate checklists (read-only)")
-def south_africa_compliance_gate_checklists(current_user=Depends(get_current_super_admin),
-                                            db: Session = Depends(get_db)):
-    from app.modules.payroll import south_africa_readiness
-
-    return south_africa_readiness.gate_checklists(db)

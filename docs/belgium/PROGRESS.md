@@ -927,3 +927,257 @@ value) → one migration on main's head cf348b09db2b.
 - Routes: 7 new Super Admin platform routes; registry: no existing route changed.
 - Tests: test_belgium_governance.py (8). Re-pins (separate commit): alembic head b7e4c2a9d5f1 / count 269, deploy
   drift sets, NZ x5, PL, ZA pending sets gain the two tables.
+
+## Block L1 — the new rollback proof (dormancy)
+
+- tests/test_belgium_dormancy_proof.py (5): full schema (21 payroll_be_* tables) + Belgium off by every setting
+  (onboarding unset, canary empty, demo off, identifier keys unset, no Active pack): every /api/payroll/belgium route
+  404 (with the Draft pack and Belgian records present); calculate_payroll for BE blocked in standard and simple
+  mode and a Belgian preview refused (a refusal type, not a crash); Super Admin console (packs, decisions, joint
+  committees, readiness, gate evidence, decision records) 200 with zero INSERT / UPDATE / DELETE; Australia (DB:
+  add_payslip_item), Poland and Malaysia (engine dispatcher; Malaysia with its tests' PCB stand-in, PCB not built)
+  identical with the Belgian tables empty and full (>= 8 tables holding rows); app startup with no Belgian setting
+  (runs tests/test_belgium_production_startup.py). Local: 5 passed.
+- CI: "Belgium rollback proof (dormancy)" as the last step of privacy-isolation in both deploy workflows (the only
+  rollback proof). DEPLOY_NOTES §4.1 names it as the guarantee; belgium_rollback_shim.py header marked HISTORICAL
+  (Malaysia's migrations build on the Belgian ones).
+- Limit: Poland / Malaysia are compared through the engine dispatcher, not a full database run (their DB runs need
+  their full content fixtures); Australia covers the shared database path.
+
+## Block L2 — payslip label keys; marker rescan (04b30d0, 1bdf227)
+
+- Item 12 closed: `BE_PAYSLIP_LABELS` (frontend bePayslipLines.js) and `BE_PAYSLIP_LABEL_KEYS` (belgium_payslip_pdf.py)
+  share one key set — `be.payslip.header`, `be.payslip.net`, `be.payslip.section.{bases,employee,employer,obligations}`;
+  the on-screen breakdown renders `data-content-key` on each label. PAYSLIP_EXPLAINER.md no longer says "proposed".
+  Pinned by tests/test_belgium_payslip_labels.py (3).
+- Rescan (TODO / FIXME / XXX / "not yet" / stub / placeholder / NotImplemented over belgium*.py, be_*.py,
+  engine BE files, components/jurisdiction/belgium/, docs/belgium/*.md): one stale comment fixed
+  (PREFLIGHT_PENDING). Every other hit is by design or classified content: DEMO placeholders (E4), HTML input
+  placeholders, structural NOT NULL placeholder columns, `[PENDING G1]` seed rows, the abstract
+  TransmissionAdapter (authority, G3 / D9), BSSC G-17 (specialist, G-06), sector agreement content (specialist),
+  and dated historical log lines later resolved (Phase 2 PG RLS — runs in CI; Phase 3A slab entry — add_slab_row
+  in 3B). **No further engineering blocks identified.**
+
+## Block L3 — source inbox
+
+docs/belgium/sources/inbox/ holds README.md only — nothing to register; skipped.
+
+## Block L4 — final state
+
+- Alembic: single head `b7e4c2a9d5f1` (`alembic heads` → one line); manifest test passes (chunk 0).
+- Route registry: a fresh generation equals the committed registry (0 added / 0 removed / 0 changed, comparing
+  without the 4 health routes of the uncommitted main.py — the same 3 known privacy-registry failures below).
+- Frontend: `npm test` all scripts pass (be-console 19, be-scaffold 9 checks); `npm run build` passes; the
+  Belgian files and every file changed in Block L lint clean. `npm run lint` over the whole repo reports 169 errors
+  in 95 files, none Belgian and none touched by Block L (pre-existing elsewhere in the repo).
+- Full backend suite, 13 chunks of 40 files (+ the test sub-directories in the last chunk), each chunk on a fresh
+  temporary SQLite (PAYROLL_DATABASE_URL from scratchpad safe_env.sh; ZP_TEST_POSTGRES_URL unset, so the
+  Postgres-gated tests skip): **10,627 collected = 10,627 executed** (per-chunk collect-only matches every chunk) —
+  **10,479 passed, 10 failed, 136 skipped, 2 xfailed.**
+- The 10 failures are all known and pre-existing: 5 test_engine_jurisdiction_db_integration (ordering),
+  1 test_hong_kong_configuration (configuration CSV), 3 privacy/test_route_registry (health routes of the
+  uncommitted main.py), and 1 timing flake, test_communications_dispatch::test_deactivate_organization_response_
+  precedes_email_send (passes 3/3 alone and on a full rerun of its chunk; its own comment notes the middleware
+  ordering race). The 5 germany_full_business ordering failures of D1 did not occur. Nothing new.
+
+### Closing summary — every phase and block
+
+| Phase / block | Final commit(s) | Delivered |
+|---|---|---|
+| Phase 0 | 114c2cd, d46478d | Implementation plan, gaps / decisions register, spec + plan errata |
+| Phase 1 | 63feb4b, 922491a | Fail-closed scaffold: BE registration, routes 404 unless enabled, calculation blocked |
+| Phase 2 | 1215a56, abd5b22 | Database foundation (migration be_foundation, RLS on every tenant table) |
+| Phase 3A | 01795d0 | Content model, BE pack reader, Super Admin governance (sign / four-eyes) |
+| Phase 3B | 0696bb4 | Governed slab rows (add / retire) and the Super Admin console |
+| Phase 4 (in Block A) | 02f4891, 720d74b | A1 identifier vault + statutory setup; A2 applicability resolver and endpoint |
+| Phase 5 (in Block A) | 800c464, 8abb230, dab42ae | A3 core engine (bases, ONSS, withholding); A4 organisation / employee screens |
+| Phase 6 (in Block B) | 8432510, 23c02ac | B0 decisions G-22..G-29 + migration; B1 sector wages, indexation, working time |
+| Phase 7 (in Block B) | 6933789 | B2 holiday pay and absence engines |
+| Phase 8 (in Block B) | ed734a1, 38e07bc | B3 run lifecycle, payslip, corrections, SEPA payment |
+| Phase 9 (in Block C) | 952284b, 1403aa5, 143175c | C0 migration; C1 Dimona / DmfA / withholding / Belcotax builders, obligations (transmission behind G3) |
+| Phase 10 (in Block C) | 77de922, 9f18e28, b97c366 | C2 parallel run, golden checks, readiness gates G1–G7, release |
+| Block A | 02f4891 … dab42ae | Phases 4–5 (above) + full-suite reconciliation |
+| Block B | 8432510 … 38e07bc | Phases 6–8 (above) |
+| Block C | 952284b … b97c366 | Phases 9–10 (above) |
+| Block D | 0299909, 1300f95, b9d270f, b2d2858 | Complete verification, hardening review, content intake workbook + bulk signing, handover |
+| Block E | 405b93d, ae49748, 5064d57, 1c8fd7a, 92ec1df | AI-drafted content workbook (unsigned), import as Draft rows, reviewer guide, DEMO pack (non-production), authority onboarding drafts |
+| Block F | 53b77a8, 1cf3a65, 46fb0f4, fa800d0, 42ac810 | Per-row four-eyes fix, source download list + inbox register, reviewer efficiency, merge plan |
+| Block G | — | Not issued (the sequence went from F5 to the main merge a1e4914, then H) |
+| Block H | a1e4914, 845dd99, 472e150, a2d31ed, e6ea0b3, d5bf560 | Main merge; Belgian payslip PDF on every render path; deploy rehearsal, production startup test, deploy notes; CI PG teardown fix; staging rehearsal |
+| Block I | a5809df, d5369cb, 609ace2, a3e4912, 9351222, e6478fe | Rollback study (shim, later superseded); scale fixes + harness; structured events + ops runbook; user guides; post-deploy setup command |
+| Block J | f11b6c2, a267d70, 970ae0d | Rollback proof in CI (later retired); snapshot v2 (pack by reference); bulk acknowledge |
+| Block K | b88340e, 6684da5, ddeb2e2, f5fe44d, 38e8ac6, 7e4de5f, 874647a | Merge with Malaysia; rollback = dormancy + fix-forward; self-audit; employee document templates; gate evidence + decision records (b7e4c2a9d5f1); 21 tables |
+| Block L | 6be331f, 04b30d0, 1bdf227 and the commit adding this entry | Dormancy rollback proof in CI; payslip label keys; marker rescan; final state |
+
+Engineering is complete. What remains is not engineering: specialist content signing (G1), authority
+access and transmission certification (G3), owner decisions recorded through the decision records, and the
+release gates G1–G7 met by real evidence.
+
+## 2026-11-16 — source parse run: B1, B2, B3, B5 (ONSS 2026/3)
+
+- Fetched by GET from socialsecurity.be and archived in docs/belgium/sources/inbox/ with a `.meta.txt` each
+  (URL, HTTP 200, retrieval date): B1 contributions, B3 BSSC, B5 work bonus (HTML, 2026/3 edition) and B2 the
+  official DmfA rate files 2026 Q1-Q4 (ZIP: XML + XSD; plus the .xlsm workbooks). A1-A3 (FPS Finance, Moniteur
+  belge) NOT fetched: both sites answer automated requests with a human-verification (CAPTCHA) page.
+- `scripts/be_source_inbox.py`: manifest regenerated (11 documents). B1 / B3 / B5 and the four ZIPs ARCHIVED; the
+  .xlsm files UNVERIFIED by the owner's rule (only the extraction source is archived). B2 extracted from the ZIP
+  XML in memory (no unpacking, lxml without entities / network); cross-checked read-only against the .xlsm sheet
+  TB1 (no macro run): 0 differences in every common record, all four quarters.
+- Workbook BE_2026_AI_DRAFT.xlsx: confidence HIGH 9 → 20, NOT FOUND 71 → 63 (305 importable rows). New dated
+  proposal sheets (not imported): employer base 19.88 % + two fund contributions per quarter, the BSSC 2026/3
+  scale, the work-bonus tables (1 Jul / 1 Sep 2026). Engine gaps recorded: BSSC never computed (no key), work
+  bonus needs a category dimension and S at 100 %, no wage moderation on the 1.60 %.
+- D3 dry run on a fresh LOCAL SQLite copy (canonical seed + registered sources): 264 changes, 0 errors; import
+  written, every row still [PENDING G1], pack Draft; nothing signed, no account. Defect found (not fixed, code):
+  be_content_workbook._norm stores the code `000` as `0`.
+- BELGIUM_REVIEWER_GUIDE.md: counts before / after, sources, conflicts, the 10 examples recomputed to 'net
+  before withholding' with sourced ONSS / work bonus / BSSC / employer lines — all 10 still stop at withholding
+  (A1-A3). Tests: workbook + content + inbox 35 passed; privacy scan 0 new findings.
+
+## 2026-11-16 — importer fix: leading-zero codes
+
+- be_content_workbook: text columns (textValue, dimension, name, formulaText, version, treatment) are compared and
+  written as the exact string, never through Decimal (`000` stayed `0` before); a numeric cell for a code-list key
+  is an ERROR ("enter the codes as TEXT"); a stored `0` vs a `000` cell is now a change, so a re-import repairs it.
+  Number columns are still normalised.
+- Tests (test_belgium_content_workbook.py, +7): leading-zero round trip through import, storage, export and
+  re-import for 000, 000,001,010, 015 and 010,015,027,046 (real code shapes from the B2 rate file: 83 of 232
+  employer categories, 23 of 117 worker codes start with 0); repair; numeric-cell refusal; numbers still
+  normalised. Against the old importer 4 of them fail; with the fix 17 / 17 pass.
+- Fresh LOCAL copy re-run: dry run 264 changes, 0 errors; stored be_onss_supported_employer_categories = '000'
+  (text). Nothing signed, pack Draft, no account; the real pack untouched.
+- Reviewer guide + workbook Instructions carry the employer-base-rate conflict note (24.92 % vs 19.88 %).
+  BELGIUM_GAPS_AND_DECISIONS.md gains Block M: M-BSSC, M-WORKBONUS, M-ECWC with their blocked keys.
+
+## Block M-ECWC — the ONSS rate table (structure only; owner decisions 2026-11-16)
+
+- Source B9 archived: ONSS DmfA glossary 2026/3 (complete PDF, sha256 b8d7f2b2…, reference ZP-BE-SRC-b8d7f2b2b985).
+  Zone 00083 "type de cotisation" (p. 38): with the contribution worker code it identifies the contribution, whether
+  it is due and its rate; the allowed values per code are in annex 3 (p. 292).
+- Migration `e9c4b7a2d6f3` (single head, additive): four platform tables (`payroll_be_onss_rate_files`,
+  `payroll_be_onss_rates`, `payroll_be_onss_code_combinations`, `payroll_be_onss_type_rules`; codes TEXT, four-eyes
+  CHECKs) and six columns on `payroll_be_employer_registrations` (closure-fund sector, workforce class, wage-moderation
+  status — UNKNOWN by default — each with an evidence reference). 25 Belgian tables (19 tenant + 6 platform).
+- belgium_onss_rates.py: register an ARCHIVED quarterly rate ZIP (checksum verified; every record loaded as
+  REFERENCE) → attest authenticity (another Super Admin; checksum re-verified) → mark the supported subset live
+  (codes must be in the pack's code lists) → sign each row / combination (not the registrar, not who made it live).
+  Type rules: add → sign (another person). Draft packs only. 10 Super Admin routes (platform, super_admin only).
+- Engine (engine/jurisdictions/belgium/onss_table.py): `be_onss_employer_base_rate` and `be_onss_fund_contributions`
+  signed `RATE_TABLE` read the table by (employer category, worker code, ContributionType, quarter); SLAB_ROWS keeps
+  the EC x WC band path; a mix blocks. A row is used only when the file is ATTESTED and the row SIGNED. Every type
+  comes from a signed rule over the worker's PAY_100 / PAY_108 basis and the employer facts (UNKNOWN or missing
+  evidence blocks); none / ambiguous / pending rules block; NOT_DUE skips a combined code. Flat amounts, quarterly
+  minimums and personal shares on combined codes block (not built). The table is frozen with the payslip.
+- Tests: test_belgium_onss_rate_table.py (25: unsigned row in a signed file blocks; missing fact / evidence blocks;
+  809 across sector x workforce x moderation -> 0 / 2 / 4 / 5 / NOT_DUE; four-eyes; text codes; REFERENCE never
+  reaches the engine) and test_belgium_block_m_migration.py (6). SYNTHETIC rates only — the real B2 rates are NOT
+  imported as live content (reference-only decision).
+- Found while testing: the pushed parse-run commit 78a8fd5 broke the DEMO seed (2 demo tests, 1 observability
+  test fail on 884f656): sourced rows with only a proposed text were taken as drafted values, and the dated band
+  proposals were read without their windows. Fixed in belgium_demo.py (separate commit).
+
+## Block M-ECWC follow-up — Decision 1: rate-table versioning independent of the pack lifecycle (2026-11-16)
+
+- Owner decision: a new quarter's ONSS rate file is registered, attested and signed even when the pack is Active;
+  no new pack version. belgium_onss_rates no longer refuses non-Draft packs (rate files, live subset, type rules);
+  the pack must still be Belgian. The only gates stay the file attestation and the row / combination / rule
+  signing (four-eyes each).
+- Because several quarters now coexist on one pack: a file's window must lie inside its own published quarter
+  (header <Quarter>, e.g. 20271 -> 2027-01-01 .. 2027-03-31) and windows on one pack never overlap, so the pay date
+  picks exactly one file (one file per pack and quarter was already unique).
+- Tests (+3, SYNTHETIC rates): Q3 2026 and Q1 2027 files registered, attested and signed while the pack is Active;
+  the engine lookup picks the quarter of the pay date (BASE 33.30 at 3.33 % in August 2026, 77.70 at 7.77 % in
+  February 2027; no file for November 2026 -> no table, the engine blocks); attestation / signing four-eyes still
+  refuse on an Active pack; a window outside its own quarter is refused. Against the previous service the new
+  tests fail ("BE-PAYROLL-2026 is Active: … Draft pack only", window not refused).
+- Production verified by the owner before this change (main 9735dca deployed): RLS on the 19 organisation tables,
+  none on the platform ONSS tables; 0 rows in every payroll_be_* table in system mode (orgs_visible = 49); no Active
+  Belgian pack; no Belgian registry row. The skipped "Post-deploy privacy smoke" is the configured HP-10 condition
+  (secret ZP_SMOKE_BASE_URL unset) — an open control owned by the repository admin / ZP-PRIV owner, not Belgian.
+
+## 2026-11-16 — A1 parse run: withholding from 1 January 2026 (B10 + B11)
+
+- Inbox: two documents downloaded by the owner from finances.belgium.be — B10, the official Annex III to the Royal
+  Decree of 11 December 2025 (rules for income paid from 1 Jan 2026, 44 p.), and B11, the FPS Finance Formule-clé
+  ESS-SR/2025-0928 (from 1 Jan 2026, 31 p.). Archived unchanged (sha256 b7c7d3af… / fca89350…). All 35 regular-pay
+  figures are identical in both. No 2026 amendment in either; B11 n° 2 warns the formula may be adapted during 2026.
+  A2 (from 1 Aug) and A3 (from 1 Nov) remain NOT FOUND.
+- Workbook: withholding NOT FOUND 19 -> HIGH 8 / NOT FOUND 11. be_rounding_withholding = CENT_HALF_UP (importable,
+  n° 12). Scale (n° 28, 31-34), family reductions (n° 38-41), fiscal work bonus (n° 46), exceptional / holiday pay
+  (n° 53-57) and overtime (n° 45) on the new proposal sheet — engine gap M-WHT (the engine applies one band to the
+  monthly pay; the law annualises and applies the annual scale). Period strategy and taxable basis as proposed text
+  (no vocabulary).
+- Fresh LOCAL copy: dry run 265 changes, 0 errors; import written; every row still [PENDING G1]; pack Draft.
+- The 10 worked examples now reach FULL NET PAY for July 2026 (the month every archived source applies); August 2026
+  onwards still stops at withholding.
+
+## 2026-11-17 — A2 / A3 parse run: the 2026 amendments to Annex III (B12 + B13)
+
+- Inbox: two decrees saved by the owner from the official gazette site (ejustice.just.fgov.be; NL browser prints) —
+  B12 = A2, Royal Decree 24 Jul 2026 (numac 2026005690, published 30 Jul 2026, sha256 49b8cd3a…), B13 = A3, Royal
+  Decree 27 Sep 2026 (numac 2026007167, published 2 Oct 2026, sha256 f8947967…). Meta files written (official: yes);
+  manifest regenerated (16 documents). Saved unchanged under their downloaded names.
+- Findings: fiscal work bonus component B **63 %** from 1 Aug 2026 (A2 art. 4; component A unchanged). The scale
+  (n° 31) is **not** amended; A3 sets new values from 1 Nov 2026 (exempt amount 11,550 / 3,089.63, marital-quotient
+  cap 11,780 or 12,790, 6,179.26, children table, 648 / 636, n° 54 limits, n° 4.2 threshold). Method steps unchanged;
+  two NEW conditions in A3 (spouses' age for the cap; spouse's study-grant income). A2 art. 2 (overtime 180 h) is
+  **retroactive to 1 Jan 2026**; art. 3 from 1 Apr 2026.
+- Workbook: proposal sheet renamed 'Annex III 2026 (proposal)' with effectiveFrom / effectiveTo / status columns;
+  B10 rows dated (29 in force all year, 27 superseded from 1 Nov, 1 from 1 Aug, 1 retroactively); 35 new A2 / A3 rows
+  (29 from 1 Nov). Withholding HIGH 8 / NOT FOUND 11 -> **HIGH 9 / NOT FOUND 10** (be_wht_annex3_amendment_2026).
+  Secondary-source notes replaced by the decree text. Not archived: the FPS Finance key formulas for 1 Aug / 1 Nov.
+- The 10 July 2026 examples: **figures unchanged** (A2 art. 4 and A3 start after July); Assumption 4 now reads 180 h
+  and the 29°/1 exception. Decree-only sensitivity added (reviewer guide §3.0a).
+- Readiness report: the 'SOURCE_NOT_ARCHIVED' blocker for A2 / A3 replaced by KEY_FORMULA_NOT_ARCHIVED (owner) and
+  the new specialist questions SQ-WHT-3 (retroactive overtime limit, 29°/1) and SQ-WHT-4 (age-based cap, study grant).
+- Fresh LOCAL copy: dry run 265 changes, 0 errors; B12 / B13 registered ARCHIVED; every row still [PENDING G1]; pack
+  Draft. Registry diff 0 changed. Engine work (M-WHT / M-WORKBONUS / M-BSSC) still ON HOLD.
+
+## 2026-11-17 — Phase closing: production deploy of PR #168 verified
+
+Belgium deploy PR #168 (merge 2e45e202) confirmed green and verified dormant in production, 2026-11-17. Checks:
+(1) Super Admin console loads correctly, shows expected empty state — no Belgian pack exists; (2) system-mode
+row-count query confirms 0 rows across all checked payroll_be_* tables, verified under genuine full visibility
+(orgs_visible=49); (3) no stray/misspelled Belgian pack exists under any country/pack_id variant. Privacy smoke step
+skip confirmed as the known HP-10 gap, unrelated to this change.
+
+Evidence:
+- GitHub Actions on 2e45e202: "Build Zoiko Payroll Frontend" 44014178210 success (04:03 UTC); "Deploy Zoiko Payroll
+  Backend" 44014178197 success (04:39 UTC) — test, privacy-isolation (incl. Belgium PostgreSQL RLS round trip and
+  rollback/dormancy proof) and deploy jobs green; single Alembic head e9c4b7a2d6f3 (no migration in this PR).
+- Console (owner, production): /super-admin/compliance/belgium is BECompliancePage — the shared JurisdictionLayout
+  with the Belgium tabs, which appear only once a pack is selected; with no BE pack the page correctly shows "No tax
+  packs for this jurisdiction yet". The live bundle /assets/index-Dal7WkNG.js contains the Belgium console
+  (including "Activation readiness" and be-readiness-verdict).
+- Pack query (owner, production): 0 rows in payroll_jurisdiction_packs matching pack_id 'BE-%' or jurisdiction_country
+  'BE%' / 'Belg%'. Nothing seeds a Belgian pack in production (seed_belgium_canonical_packs refuses non-local
+  databases); creating the real Draft pack there is a governed owner decision, not part of this phase.
+- Privacy smoke: step "Post-deploy privacy smoke" skipped because HAS_SMOKE is false (secret ZP_SMOKE_BASE_URL unset,
+  backend-deploy.yml lines 106 / 202), identical to the previous deploy (e3c2c722, run 43872507564); workflow file
+  unchanged since 6be331fc. Open control HP-10, owned by the repository admin / ZP-PRIV owner.
+- Still open after this phase: specialist answers SQ-WHT-1..4 (all blocking, G1); FPS Finance key formulas for
+  1 Aug / 1 Nov 2026; golden source G-34; engine items M-WHT / M-WORKBONUS / M-BSSC on hold until the specialist and
+  Venu respond.
+
+## 2026-11-18 — Production 500 on "Create the Draft pack" fixed (migration c3e8a1d5f7b2) + workbook rebase
+
+- Defect: in production, Super Admin > Belgium > **Create the Draft pack** returned 500. The seed writes the 180
+  earning-class rows with the obligation code in payroll_tax_slabs.tax_regime (VARCHAR(20)); WITHHOLDING_EXCEPTIONAL is
+  23 characters, so PostgreSQL raised StringDataRightTruncation and the whole seed rolled back (nothing written).
+  SQLite ignores VARCHAR length and the CI PostgreSQL job never ran the seed, so no test saw it. Reproduced locally on
+  PostgreSQL 17 with the real `be_super_admin.seed_draft`.
+- Fix: migration `c3e8a1d5f7b2` on `a4c7e1f9b3d8` widens tax_regime to VARCHAR(40) (PostgreSQL only, idempotent;
+  downgrade refuses to truncate); model String(40). Single head c3e8a1d5f7b2, 277 revisions; main has no newer
+  migration.
+- Tests: tests/test_belgium_seed_postgres.py — every string the seed writes fits its DECLARED column (SQLite, catches
+  the whole class; proven to fail at width 20), and on PostgreSQL (added to the CI "Belgium migrations on PostgreSQL"
+  step in both deploy workflows): the 500 reproduced at width 20, migration + replay, the real seed completes (180
+  earning-class rows, all PENDING), a second seed refused, downgrade refuses while 23-character rows exist.
+- Second blocker found by rehearsing the next step: BE_2026_AI_DRAFT.xlsx carries LOCAL row ids, so it cannot be
+  imported into the production pack as-is (156 errors). New offline tool scripts/be_rebase_content_workbook.py moves
+  the ids onto the production pack's own export by natural key (tests/test_belgium_rebase_workbook.py).
+  DEPLOY_NOTES §5 step 3 updated.
+- Full rehearsal on PostgreSQL at production-like ids (sequences at 70000): seed Draft v1.0 + PLANNED; 12 archived
+  sources registered; rebase 77 + 6 + 180 ids; dry run 265 changes / 0 errors; import written; every row still
+  [PENDING G1]; pack Draft; activation readiness 83 / 83 rows blocking. Registry diff 0. Nothing signed or activated;
+  nothing touched in production.

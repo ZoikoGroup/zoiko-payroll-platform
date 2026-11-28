@@ -539,12 +539,15 @@ def _mx_activation_platform_reasons(db: Session, template) -> Optional[list]:
     return reasons
 
 
-def mx_report_activation_refusal(db: Session, template) -> Optional[str]:
+def mx_report_activation_refusal(db: Session, template, tenant_proof: bool = True) -> Optional[str]:
+    """The Mexico activation gate. `tenant_proof=False` (the readiness dry run
+    only) leaves out the one check that reads committed tenant payslips; the
+    status change always runs it."""
     reasons = _mx_activation_platform_reasons(db, template)
     if reasons is None:
         return (f"Mexico report-template activation is refused: {getattr(template, 'report_type', None)!r} is not a "
                 f"Mexico report type this release can activate.")
-    if (template.report_type not in MX_REPORT_SPECS and template.report_type != "MX_CFDI_RECEIPT"
+    if (tenant_proof and template.report_type not in MX_REPORT_SPECS and template.report_type != "MX_CFDI_RECEIPT"
             and _mx_report_fields(db, template)):
         proof = _mx_report_fields_proven(db, template)        # reads committed payslips (tenant data)
         if proof:
@@ -555,6 +558,14 @@ def mx_report_activation_refusal(db: Session, template) -> Optional[str]:
 
 
 # ═══ Final mile X3b: the Mexico template library tools ═══════════════════════
+
+def mx_report_deferred_checks(db: Session, template) -> list:
+    """What the readiness dry run leaves to the real activation (it reads tenant data)."""
+    if (template.report_type not in MX_REPORT_SPECS and template.report_type != "MX_CFDI_RECEIPT"
+            and _mx_report_fields(db, template)):
+        return ["Each field must resolve on a committed Mexican payslip — checked when the template is activated."]
+    return []
+
 
 def _kind(template) -> str:
     if template.report_type == "MX_CFDI_RECEIPT":
@@ -677,7 +688,8 @@ def mx_compare_templates(db: Session, from_id: int, to_id: int) -> dict:
 # rollback path). The shared upsert_report_template pre-populates a new version
 # from the template's LATEST version, so a rollback to an older version needs
 # this copy. Activation stays the shared lifecycle behind mx_report_activation_refusal.
-_TEMPLATE_COPY_SKIP = {"id", "version", "status", "approved_by_id", "created_by_id", "updated_by_id", "created_at",
+_TEMPLATE_COPY_SKIP = {"id", "version", "status", "approved_by_id", "created_by_id", "updated_by_id", "content_editor_id",
+                       "created_at",
                        "updated_at", "previous_version_id", "change_summary"}
 
 
@@ -705,7 +717,11 @@ def _mx_platform_gate_text(db: Session, template) -> Optional[str]:
     if reasons is None:
         return "not a Mexico report type this release can activate"
     if reasons:
-        return "; ".join(reasons) + " (and the payslip field proof at activation)"
+        # The payslip field proof runs only for a snapshot-field template
+        # (mx_report_activation_refusal); a dedicated generator / the CFDI
+        # receipt is never asked for it, so its text does not mention it.
+        proof = " (and the payslip field proof at activation)" if _kind(template) == "TEMPLATE_ENGINE" else ""
+        return "; ".join(reasons) + proof
     return None
 
 

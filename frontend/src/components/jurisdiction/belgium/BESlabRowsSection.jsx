@@ -7,6 +7,7 @@ import { Table } from "../japan/jpShared";
 import { EditButton } from "../new_zealand/NZPackRowsTab";
 import { governanceError, governancePayload, useSources } from "../new_zealand/nzForm";
 import { ErrorNote, GovernanceFields, SignedPill } from "../new_zealand/nzShared";
+import BEEmptyRows from "./BEEmptyRows";
 import BERowEditor from "./BERowEditor";
 import { cleanLabel, isDraftPack, isEditablePack, slabRowsFor } from "./beShared";
 
@@ -22,7 +23,7 @@ const FIELD_LABELS = { minAmount: "From", maxAmount: "To (empty = open)", ratePc
   effectiveFrom: "Row effective from", effectiveTo: "Row effective to" };
 const DATE_FIELDS = new Set(["date", "effectiveFrom", "effectiveTo"]);
 
-function AddRowForm({ pack, rowKey, spec, onClose, onSaved }) {
+export function AddRowForm({ pack, rowKey, spec, onClose, onSaved }) {
   const sources = useSources();
   const fields = [...spec.fields, ...(OPTIONAL[spec.kind] || [])];
   const [values, setValues] = useState({});
@@ -41,8 +42,7 @@ function AddRowForm({ pack, rowKey, spec, onClose, onSaved }) {
     setSaving(true);
     setError(null);
     try {
-      // F-G12-1 (Block F1): a new row is always added PENDING; another Super Admin signs it.
-      await addBeSlabRow(pack.id, rowKey, { ...payload, ...governancePayload(governance), specialistVerified: false });
+      await addBeSlabRow(pack.id, rowKey, { ...payload, ...governancePayload(governance) });
       onSaved();
     } catch (err) {
       setError(err.message || "The row was refused.");
@@ -76,14 +76,14 @@ function AddRowForm({ pack, rowKey, spec, onClose, onSaved }) {
           className="rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-foreground-secondary">Cancel</button>
         <button type="button" onClick={save} disabled={saving}
           className="rounded-lg bg-primary px-3 py-1.5 text-[12px] font-semibold text-white disabled:opacity-50">
-          {saving ? "Saving…" : "Add (stays pending — another Super Admin signs it)"}
+          {saving ? "Saving…" : "Add"}
         </button>
       </div>
     </div>
   );
 }
 
-export default function BESlabRowsSection({ pack, config, rowKey, title, onReload }) {
+export default function BESlabRowsSection({ pack, config, rowKey, title, onReload, onImport }) {
   const spec = config?.slabSpecs?.[rowKey];
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -108,14 +108,16 @@ export default function BESlabRowsSection({ pack, config, rowKey, title, onReloa
     <div className={card} data-testid={`be-slab-${spec.ruleType}`}>
       <div className="mb-2 flex items-center justify-between">
         <h4 className="text-[13px] font-semibold text-foreground">{title} — rows ({spec.ruleType})</h4>
-        {editable && !adding && (
+        {editable && !adding && rows.length > 0 && (
           <button type="button" onClick={() => setAdding(true)}
             className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px] font-semibold text-foreground-secondary hover:bg-surface-muted">
             <Plus size={11} /> Add row
           </button>
         )}
       </div>
-      <Table rows={rows} empty="No rows yet — the key blocks until rows are added and signed (or the key is signed NOT_SUPPORTED)."
+      {rows.length === 0 ? (
+        <BEEmptyRows title={title} pack={pack} editable={editable} onAdd={() => setAdding(true)} onImport={onImport} />
+      ) : <Table rows={rows} empty=""
         columns={[
           ...(spec.dimensions.length ? [{ label: "Dimension", render: (row) => row.component || "—" }] : []),
           { label: "Row", render: (row) => cleanLabel(row.label) },
@@ -134,7 +136,7 @@ export default function BESlabRowsSection({ pack, config, rowKey, title, onReloa
               )}
             </span>
           ) }] : []),
-        ]} />
+        ]} />}
       <ErrorNote message={error} />
       {adding && (
         <AddRowForm pack={pack} rowKey={rowKey} spec={spec} onClose={() => setAdding(false)}

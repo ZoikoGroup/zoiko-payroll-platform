@@ -307,7 +307,16 @@ def test_alembic_heads_is_single_head():
     # 3880223bfaa0, re-parented (never applied) onto e7ec6c1933b4.
     # rugvedh's Mexico + Malaysia merge (d6b2e8f4a1c9) and main's Belgium Block K
     # (b7e4c2a9d5f1, on merge cf348b09db2b) are joined by the final no-op merge e3f9a7c1b5d2.
-    assert heads == ["e3f9a7c1b5d2"]
+    # a4c7e1f9b3d8 (2026-11-17) widens report-field source_column to VARCHAR(100) on e9c4b7a2d6f3.
+    # c3e8a1d5f7b2 (2026-11-18) widens payroll_tax_slabs.tax_regime to VARCHAR(40) on a4c7e1f9b3d8 (Belgian seed).
+    # d7a3f1c9e5b2 (2026-11-18) adds payroll_report_templates.content_editor_id on c3e8a1d5f7b2 (four-eyes).
+    # UAE (ZP-AE-ENG-001) ad01fc67ce44 adds payslip_items.ae_calculation_snapshot on c3e8a1d5f7b2.
+    # Both grow from c3e8a1d5f7b2; the no-op merge b5f3e8a1c6d9 joins them (PR #179 two-heads deploy failure).
+    # Spain (ZP-ES-ENG-001) 86f1ec062709 (payslip_items.es_calculation_snapshot) and e4b7c2a9d1f3
+    # (certification runs tied to a pack) both grow from merge b5f3e8a1c6d9; the no-op merge
+    # c8d2f6a4e1b9 joins them. d3f5a7c9e2b1 (Microsoft / Apple sign-in and Company SSO domain
+    # tables) grows from that merge and is the single head.
+    assert heads == ["d3f5a7c9e2b1"]   # social sign-in tables on merge c8d2f6a4e1b9
 
 
 def test_real_alembic_script_directory_loads_single_head():
@@ -319,7 +328,17 @@ def test_real_alembic_script_directory_loads_single_head():
     cfg = Config(str(_BACKEND_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(_BACKEND_ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert list(script.get_heads()) == ["e3f9a7c1b5d2"]
+    assert list(script.get_heads()) == ["d3f5a7c9e2b1"]   # social sign-in tables
+    assert script.get_revision("d3f5a7c9e2b1").down_revision == "c8d2f6a4e1b9"
+    assert script.get_revision("c8d2f6a4e1b9").down_revision == ("86f1ec062709", "e4b7c2a9d1f3")
+    assert script.get_revision("e4b7c2a9d1f3").down_revision == "b5f3e8a1c6d9"
+    assert script.get_revision("86f1ec062709").down_revision == "b5f3e8a1c6d9"
+    assert script.get_revision("b5f3e8a1c6d9").down_revision == ("ad01fc67ce44", "d7a3f1c9e5b2")
+    assert script.get_revision("d7a3f1c9e5b2").down_revision == "c3e8a1d5f7b2"
+    assert script.get_revision("ad01fc67ce44").down_revision == "c3e8a1d5f7b2"
+    assert script.get_revision("c3e8a1d5f7b2").down_revision == "a4c7e1f9b3d8"
+    assert script.get_revision("a4c7e1f9b3d8").down_revision == "e9c4b7a2d6f3"
+    assert script.get_revision("e9c4b7a2d6f3").down_revision == "e3f9a7c1b5d2"   # Belgium Block M-ECWC on the merge
 
 
 def test_alembic_branchpoints_are_only_the_known_existing_ones():
@@ -353,6 +372,9 @@ def test_alembic_branchpoints_are_only_the_known_existing_ones():
         # a8cde2482ef0: rugvedh's Mexico CFDI lifecycle (b5e1c7d9a3f2) and main's Poland
         # chain (1ee3bbde33bb) both grow from it; rejoined by merge 2defe5c4edd6.
         "a8cde2482ef0",
+        # b5f3e8a1c6d9: Spain foundation 86f1ec062709 (main) and certification runs tied to a pack
+        # e4b7c2a9d1f3 (nikhil) both grow from it; rejoined by merge c8d2f6a4e1b9.
+        "b5f3e8a1c6d9",
         "b6c7d8e9f0a1",
         # b8bd939fffca: Google OAuth and New Zealand leave-pay both descend
         # from Japan P9; merge 5739c5ccf50c rejoins their heads.
@@ -360,6 +382,9 @@ def test_alembic_branchpoints_are_only_the_known_existing_ones():
         # Country entitlement and main's M9 both branch from the prior merge;
         # d4c8f1a7b2e9 reunites them.
         "c3e5a7b9d1f4",
+        # c3e8a1d5f7b2: UAE ad01fc67ce44 and the report-template content editor d7a3f1c9e5b2 both
+        # grow from it; rejoined by merge b5f3e8a1c6d9.
+        "c3e8a1d5f7b2",
         # c7d2e9a4f1b6: Mexico's final mile (d3f8b2a6c1e9) and South Africa's
         # 447f57564983 both grow from it; rejoined by merge 92c67cab49fc.
         "c7d2e9a4f1b6",
@@ -386,8 +411,14 @@ def test_alembic_branchpoints_are_only_the_known_existing_ones():
 def test_no_duplicate_revision_ids_in_versions_directory():
     revs = _parse_revisions()
     assert len(revs) == len(set(revs))
-    assert len(revs) == 274   # rugvedh's 272 (Mexico lifecycle + Belgium + Malaysia + merges)
-                              # + Belgium Block K b7e4c2a9d5f1 + merge e3f9a7c1b5d2
+    assert len(revs) == 284   # + certification runs e4b7c2a9d1f3 + merge c8d2f6a4e1b9 + social sign-in d3f5a7c9e2b1
+                              # + Spain es_foundation 86f1ec062709; rugvedh's 272 (Mexico lifecycle + Belgium + Malaysia + merges) + UAE ad01fc67ce44
+                              # + Belgium Block K b7e4c2a9d5f1 + merge e3f9a7c1b5d2 + Belgium M-ECWC e9c4b7a2d6f3
+                              # + report-field source_column widening a4c7e1f9b3d8
+                              # + tax_slabs.tax_regime widening c3e8a1d5f7b2
+                              # + report-template content editor d7a3f1c9e5b2
+                              # + merge b5f3e8a1c6d9 (UAE + content editor)
+                              # + certification runs tied to a pack e4b7c2a9d1f3
 
 
 def test_germany_head_chain_wiring_is_intact():

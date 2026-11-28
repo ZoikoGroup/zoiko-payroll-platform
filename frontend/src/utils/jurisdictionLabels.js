@@ -58,6 +58,8 @@ const INCOME_TAX_LABELS = {
   // Belgium — professional withholding (Annex III), ZP-BE-ENG-001 §5. Never a
   // flat rate and never derived from the annual income-tax brackets.
   BE: "Professional withholding (précompte professionnel / bedrijfsvoorheffing)",
+  // Spain — IRPF withholding on employment income (AEAT algorithm), ZP-ES-ENG-001 §6.
+  ES: "IRPF (retención)",
 };
 
 // Jurisdictions with NO payroll income-tax withholding at all — the payslip
@@ -66,7 +68,9 @@ const INCOME_TAX_LABELS = {
 // has no monthly income-tax withholding: its statutory payroll liability is
 // GOSI (pension/SANED/occupational hazard), never a `tds` line
 // (ZP-SA-ENG-001 — the engine NEVER returns a `tds` key and tds stays 0.00).
-const NO_PAYROLL_INCOME_TAX = new Set(["HK", "SA"]);
+// United Arab Emirates (docs/uae): no income tax on employment income; the
+// statutory payroll lines are pension contributions and gratuity accrual.
+const NO_PAYROLL_INCOME_TAX = new Set(["HK", "SA", "AE"]);
 
 // South Africa (ZP-ZA-ENG-001) maps onto the generic fields exactly as
 // countries/south_africa.py returns them: PAYE -> tds, employee UIF -> esi,

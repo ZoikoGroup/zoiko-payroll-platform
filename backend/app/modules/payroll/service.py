@@ -620,7 +620,9 @@ def list_jurisdiction_packs(db: Session, country: str, state: str = None) -> Lis
         query = query.filter(JurisdictionPack.jurisdiction_state == state)
     else:
         query = query.filter(JurisdictionPack.jurisdiction_state.is_(None))
-    return query.order_by(JurisdictionPack.version.desc()).all()
+    # Newest first by creation, not by the version string: as text, "10.0"
+    # sorted before "2.0".
+    return query.order_by(JurisdictionPack.created_at.desc(), JurisdictionPack.id.desc()).all()
 
 
 def find_jurisdiction_pack_upsert_target(db: Session, data: "JurisdictionPackUpsert") -> Optional[JurisdictionPack]:
@@ -637,6 +639,47 @@ def find_jurisdiction_pack_upsert_target(db: Session, data: "JurisdictionPackUps
             .first()
         )
     return existing
+
+
+# JurisdictionPack column -> JurisdictionPackUpsert field it is written from.
+_PACK_UPSERT_SOURCE = {
+    "pack_id": "packId", "version": "version", "jurisdiction_country": "jurisdictionCountry",
+    "jurisdiction_state": "jurisdictionState", "jurisdiction_locality": "jurisdictionLocality",
+    "pack_type": "packType", "status": "status", "effective_from": "effectiveFrom",
+    "effective_to": "effectiveTo", "compliance_owner": "complianceOwner",
+    "engineering_owner": "engineeringOwner", "source_references": "sourceReferences",
+    "regulatory_authority": "regulatoryAuthority", "compliance_category": "complianceCategory",
+    "change_summary": "changeSummary", "next_review_date": "nextReviewDate",
+    "policy_defaults": "policyDefaults", "tax_year": "taxYear", "tax_regime": "taxRegime",
+    "default_tax_regime": "defaultTaxRegime", "currency": "currency",
+    "source_document_id": "sourceDocumentId",
+}
+
+# Pack metadata a new version inherits from the version it is based on when
+# the request leaves it blank. Never status, dates, version or change summary,
+# which describe the new version itself.
+_PACK_INHERITED_FIELDS = (
+    "compliance_owner", "engineering_owner", "source_references", "regulatory_authority",
+    "compliance_category", "next_review_date", "policy_defaults", "tax_regime",
+    "default_tax_regime", "currency", "source_document_id", "jurisdiction_locality",
+)
+
+
+def _pack_version_in_force(db: Session, pack_id: str) -> Optional[JurisdictionPack]:
+    """The Active version of `pack_id` whose effective window covers today
+    (newest first), or None."""
+    today = date.today()
+    return (
+        db.query(JurisdictionPack)
+        .filter(
+            JurisdictionPack.pack_id == pack_id,
+            JurisdictionPack.status == "Active",
+            or_(JurisdictionPack.effective_from.is_(None), JurisdictionPack.effective_from <= today),
+            or_(JurisdictionPack.effective_to.is_(None), JurisdictionPack.effective_to >= today),
+        )
+        .order_by(JurisdictionPack.created_at.desc())
+        .first()
+    )
 
 
 def upsert_jurisdiction_pack(db: Session, data: "JurisdictionPackUpsert", actor_id: Optional[int] = None) -> JurisdictionPack:
@@ -670,6 +713,11 @@ def upsert_jurisdiction_pack(db: Session, data: "JurisdictionPackUpsert", actor_
             f"Pack {existing.pack_id} v{existing.version} is a {existing.pack_type} pack — its type cannot be "
             f"changed to {data.packType!r}."
         )
+    # Edit Overview now links Source Evidence: refuse an id that is not a
+    # recorded artifact instead of failing on the foreign key at commit.
+    if data.sourceDocumentId and not db.query(SourceArtifact.id).filter(
+            SourceArtifact.id == data.sourceDocumentId).first():
+        raise BadRequestException(f"Source document #{data.sourceDocumentId} does not exist.")
     fields = dict(
         pack_id=data.packId,
         version=data.version,
@@ -722,10 +770,37 @@ def upsert_jurisdiction_pack(db: Session, data: "JurisdictionPackUpsert", actor_
     # defect class silently broke India's canonical sync until caught and
     # fixed by hand; validating it here closes the gap at the source
     # instead of relying on someone noticing later.
-    if data.effectiveFrom and data.effectiveTo and data.effectiveTo < data.effectiveFrom:
+    if existing:
+        # Update only what the caller sent. Every edit form sends a subset of
+        # the pack (EditOverviewModal has no sourceDocumentId, defaultTaxRegime,
+        # jurisdictionLocality or policyDefaults); overwriting every column
+        # from the payload set those to NULL on each edit - and losing
+        # source_document_id then blocked activation for the source-locked
+        # countries. A field sent explicitly as null still clears it.
+        sent = data.model_fields_set
+        fields = {k: v for k, v in fields.items() if _PACK_UPSERT_SOURCE.get(k, k) in sent}
+    eff_from = (data.effectiveFrom if not existing or "effectiveFrom" in data.model_fields_set
+                else existing.effective_from)
+    eff_to = (data.effectiveTo if not existing or "effectiveTo" in data.model_fields_set
+              else existing.effective_to)
+    if eff_from and eff_to and eff_to < eff_from:
         raise BadRequestException(
             "Effective To date cannot be before Effective From date — this pack would never resolve for any calculation."
         )
+    # Tax year vs. dates (tax_year_rules, generic and date-based): checked on
+    # create, and on an edit only when the tax year or a date changes — an
+    # existing record is never refused for a value it already holds.
+    from app.modules.payroll import tax_year_rules
+
+    sent_fields = data.model_fields_set
+    tax_year = data.taxYear if not existing or "taxYear" in sent_fields else existing.tax_year
+    if not existing or any(
+            name in sent_fields and getattr(data, name) != getattr(existing, column)
+            for name, column in (("taxYear", "tax_year"), ("effectiveFrom", "effective_from"),
+                                 ("effectiveTo", "effective_to"))):
+        refusal = tax_year_rules.tax_year_date_refusal(tax_year, eff_from, eff_to)
+        if refusal:
+            raise BadRequestException(refusal)
     # Real bypass this closes: set_jurisdiction_pack_status's overlap
     # guard, inverted-date guard, and distinct-approver maker-checker gate
     # (below) only ever run when THAT function is the one making a pack
@@ -742,6 +817,27 @@ def upsert_jurisdiction_pack(db: Session, data: "JurisdictionPackUpsert", actor_
             "Activate action, which enforces the overlap/date/maker-checker checks "
             "set_jurisdiction_pack_status requires before any pack goes live."
         )
+    # Every country (2026-11-25): nor approved through a plain create / edit. A
+    # pack becomes Approved only through the Approve action (recorded approver,
+    # four-eyes, country checks); an edit that keeps an Approved pack's status
+    # unchanged is still allowed (and clears the approval, below).
+    if (data.packType == "tax" and data.status == "Approved"
+            and (existing is None or ("status" in data.model_fields_set and existing.status != "Approved"))):
+        raise BadRequestException(
+            "A tax pack cannot be set to Approved through create or edit — use the Approve button: approval "
+            "records the approver and runs the four-eyes and country checks."
+        )
+    # Optional per-country check of a review status set through create / edit
+    # (Belgium: QA / In Review need the full catalogue). Only a country that
+    # declares the hook is checked; every other country is unchanged.
+    if (data.packType == "tax" and jurisdiction_hooks.declares(data.jurisdictionCountry, "pack_upsert_status_refusal")
+            and (existing is None or ("status" in data.model_fields_set and data.status != existing.status))):
+        refusal = jurisdiction_hooks.call(data.jurisdictionCountry, "pack_upsert_status_refusal", db, existing,
+                                          data.status)
+        if refusal:
+            if existing is not None:
+                _audit_refusal(db, JurisdictionPack, "jurisdiction_pack", existing.id, data.status, actor_id, refusal)
+            raise BadRequestException(refusal)
     if existing:
         # A tax pack's own metadata (effective_from/to, tax_year, ...) is
         # part of what makes a published release resolvable for a given
@@ -809,6 +905,18 @@ def upsert_jurisdiction_pack(db: Session, data: "JurisdictionPackUpsert", actor_
         .order_by(JurisdictionPack.created_at.desc())
         .first()
     )
+    # The version a new one is based on: the Active version in force when
+    # there is one (a correction to what is live), else the latest - the
+    # same choice list_all_jurisdiction_packs shows. Cloning the newest row
+    # copied an unfinished Draft's rates instead of the live pack's.
+    base = _pack_version_in_force(db, data.packId) or previous
+    if base is not None:
+        # Metadata the request leaves blank carries over from the base
+        # version instead of starting empty (owners, authority, sources,
+        # currency, regime, source document ...).
+        for key in _PACK_INHERITED_FIELDS:
+            if fields.get(key) in (None, "") and getattr(base, key, None) not in (None, ""):
+                fields[key] = getattr(base, key)
     row = JurisdictionPack(
         previous_version_id=previous.id if previous else None,
         created_by_id=actor_id, updated_by_id=actor_id,
@@ -824,7 +932,14 @@ def upsert_jurisdiction_pack(db: Session, data: "JurisdictionPackUpsert", actor_
         # one-line correction prohibitively tedious (retyping every rate),
         # which would just push Super Admins back toward editing Active
         # packs in place — defeating the guard's purpose.
-        _clone_pack_rates(db, source_pack_id=previous.id, target_pack_id=row.id)
+        _clone_pack_rates(db, source_pack_id=(base or previous).id, target_pack_id=row.id)
+        if row.jurisdiction_country == "BE":
+            # Belgium's signed state lives in the row label ("[PENDING G1]"), which
+            # the clone copies: a new version's rows start UNSIGNED and are signed
+            # again through the governed console (ZP-BE-ENG-001 §17).
+            from app.modules.payroll import belgium_service
+
+            belgium_service.be_mark_version_rows_unsigned(db, row, actor_id)
     record_tax_audit(
         db, actor_id=actor_id, action="create", entity_type="jurisdiction_pack", entity_id=row.id,
         jurisdiction_pack_id=row.id, tax_version=row.version, legal_reference=row.source_references,
@@ -1049,11 +1164,23 @@ def _clone_pack_rates(db: Session, source_pack_id: int, target_pack_id: int) -> 
     (e.g. both LQS windows in force at once), lost their source, and every
     Singapore CPF band lost its FULL / PHASE_IN basis (all payroll under the
     new version BLOCKED). Only the identity, the pack link and the
-    bookkeeping timestamps differ from the source row."""
+    bookkeeping timestamps differ from the source row.
+
+    A row identical in every copied value column (sort_order and who created
+    or edited it aside) to one already
+    copied is skipped (production audit 2026-11-14: UK #24 held 47 such
+    copies, US #32 two). Published packs are never edited in place, so a new
+    version is how those copies get cleared."""
     for model in (ContributionRate, TaxSlab):
         columns = [c.name for c in model.__table__.columns if c.name not in _PACK_ROW_CLONE_SKIP]
+        identity = [c for c in columns if c not in ("sort_order", "created_by_id", "updated_by_id")]
+        seen = set()
         for row in db.query(model).filter(model.jurisdiction_pack_id == source_pack_id,
-                                          model.organization_id.is_(None)).all():
+                                          model.organization_id.is_(None)).order_by(model.id).all():
+            key = tuple(getattr(row, c) for c in identity)
+            if key in seen:
+                continue
+            seen.add(key)
             db.add(model(jurisdiction_pack_id=target_pack_id, **{c: getattr(row, c) for c in columns}))
     db.commit()
 
@@ -1545,7 +1672,7 @@ def check_jurisdiction_readiness(
 # Mexico (ZP-MX-ENG-001): MX-003 — only the signed, effective-dated canonical
 # pack; an org-synced copy would drop the row-level dates that separate the
 # January and February UMA rows (MX-004).
-_CANONICAL_PACK_ONLY_COUNTRIES = ("SG", "HK", "SA", "NL", "MX", "BR", "ZA", "PL", "MY", "BE")
+_CANONICAL_PACK_ONLY_COUNTRIES = ("SG", "HK", "SA", "NL", "MX", "BR", "ZA", "PL", "MY", "BE", "AE", "ES")
 # Countries whose payroll refuses an AMBIGUOUS resolution: more than one Active
 # canonical tax pack covering the payroll date (activation already forbids the
 # overlap; this keeps a corrupted / manually edited database from silently
@@ -7898,6 +8025,17 @@ def resolve_uk_configuration(
     )
 
 
+# Every TaxSlab column the sync below copies or the engine reads (sort_order
+# and the pack id excepted): two canonical rows equal in all of them are the
+# same bracket stored twice.
+_SYNC_SLAB_IDENTITY_FIELDS = (
+    "rule_type", "min_amount", "max_amount", "rate_pct", "rate_label", "tax_formula",
+    "formula_expression", "flat_amount", "adjustment_amount", "ni_category", "employer_rate_pct",
+    "filing_status", "tax_table_number", "tax_column", "assessment_basis", "effective_from",
+    "effective_to", "tax_regime", "jurisdiction_state", "jurisdiction_locality",
+)
+
+
 def sync_org_rates_from_canonical(
     db: Session, organization_id: int, country: str, state: Optional[str] = None,
     tax_regime: Optional[str] = None, payroll_date=None,
@@ -8068,7 +8206,15 @@ def sync_org_rates_from_canonical(
         db.query(TaxSlab).filter(
             TaxSlab.organization_id == organization_id, TaxSlab.jurisdiction_country == country,
         ).delete()
+        # An exact copy of a canonical row (production audit 2026-11-14: UK
+        # pack #24 held 47) is copied once, not once per copy - bracket and
+        # band sums add every row in, so a copy would be charged twice.
+        seen_slabs: set = set()
         for ts in canonical_slabs:
+            slab_key = tuple(getattr(ts, f, None) for f in _SYNC_SLAB_IDENTITY_FIELDS)
+            if slab_key in seen_slabs:
+                continue
+            seen_slabs.add(slab_key)
             db.add(TaxSlab(
                 organization_id=organization_id, jurisdiction_country=country,
                 min_amount=ts.min_amount, max_amount=ts.max_amount, rate_pct=ts.rate_pct,
@@ -8576,11 +8722,26 @@ def list_all_jurisdiction_packs(
         )
     rows = query.order_by(JurisdictionPack.pack_id, JurisdictionPack.created_at.desc()).all()
 
-    latest_by_pack_id = {}
-    for row in rows:
-        if row.pack_id not in latest_by_pack_id:
-            latest_by_pack_id[row.pack_id] = row
-    return list(latest_by_pack_id.values())
+    # One row per policy - but the version that matters, not merely the
+    # newest: the Active version in force today, else any Active version,
+    # else the latest created. Picking "latest created" hid a pack's Active
+    # version as soon as a new Draft version was started, so Super Admin (and
+    # every auto-select of the Active pack) saw no Active pack at all. Draft
+    # versions stay reachable through get_jurisdiction_pack_versions().
+    today = date.today()
+
+    def _rank(row) -> tuple:
+        active = (row.status or "") == "Active"
+        in_force = active and (row.effective_from is None or row.effective_from <= today) and (
+            row.effective_to is None or row.effective_to >= today)
+        return (in_force, active)
+
+    chosen = {}
+    for row in rows:  # newest first within each pack_id
+        current = chosen.get(row.pack_id)
+        if current is None or _rank(row) > _rank(current):
+            chosen[row.pack_id] = row
+    return list(chosen.values())
 
 
 def get_jurisdiction_pack_versions(db: Session, pack_id: str) -> List[JurisdictionPack]:
@@ -8593,6 +8754,247 @@ def get_jurisdiction_pack_versions(db: Session, pack_id: str) -> List[Jurisdicti
         .order_by(JurisdictionPack.created_at.asc())
         .all()
     )
+
+
+# Pack metadata shown on the Overview tab; listed as missing when empty.
+_PACK_OVERVIEW_METADATA = (
+    ("regulatory_authority", "Regulatory authority"), ("compliance_category", "Compliance category"),
+    ("compliance_owner", "Compliance owner"), ("engineering_owner", "Engineering owner"),
+    ("currency", "Currency"), ("next_review_date", "Next review date"),
+    ("source_references", "Source references"), ("change_summary", "Change summary"),
+)
+_PENDING_MARKERS = ("PENDING", "NOT CONFIGURED")
+
+
+_NO_SHARE_TEXT = {"N/A", "NA", "NIL", "NONE"}
+
+
+def _has_share(value) -> bool:
+    text = str(value or "").strip().rstrip("%").strip()
+    # "—" / "-" / "N/A": a placeholder for "no share on this side" (the
+    # Caribbean seed writes "—"), not a share. Counting it made every
+    # Jamaica row an employee AND employer row (2026-11-17).
+    if not any(ch.isalnum() for ch in text) or text.upper() in _NO_SHARE_TEXT:
+        return False
+    try:
+        return Decimal(text) != 0
+    except Exception:
+        return True
+
+
+def get_jurisdiction_pack_overview(db: Session, pack_db_id: int) -> dict:
+    """Read-only Overview summary of one pack, for every country (the
+    generic Overview tab showed only free-text metadata, never the
+    configuration the pack actually holds).
+
+    Counts the pack's own canonical rows (organization_id IS NULL), groups
+    contribution rows by side and tax slabs by rule_type, lists the regions
+    covered, counts placeholder values still awaiting sign-off, and names the
+    empty metadata fields. Never fills in or guesses a value."""
+    pack = db.query(JurisdictionPack).filter(JurisdictionPack.id == pack_db_id).first()
+    if pack is None:
+        raise NotFoundException(f"Pack {pack_db_id} not found.")
+    today = date.today()
+    active = (pack.status or "") == "Active"
+    in_force = active and (pack.effective_from is None or pack.effective_from <= today) and (
+        pack.effective_to is None or pack.effective_to >= today)
+
+    rates = db.query(ContributionRate).filter(
+        ContributionRate.jurisdiction_pack_id == pack.id, ContributionRate.organization_id.is_(None),
+    ).all()
+    slabs = db.query(TaxSlab).filter(
+        TaxSlab.jurisdiction_pack_id == pack.id, TaxSlab.organization_id.is_(None),
+    ).all()
+
+    def _pending(*values) -> bool:
+        return any(m in str(v or "").upper() for v in values for m in _PENDING_MARKERS)
+
+    def _side(row, text, pct) -> bool:
+        # The numeric column is what the engine reads; the text column is
+        # display only, used when no number is stored. A flat-amount row with
+        # no rate (an allowance, a threshold) is a parameter even when its
+        # amount is echoed into the employee_share display text.
+        if pct is not None:
+            return _has_share(pct)
+        if row.flat_amount is not None and row.employee_rate_pct is None and row.employer_rate_pct is None:
+            return False
+        return _has_share(text)
+
+    employee_side = [r for r in rates if _side(r, r.employee_share, r.employee_rate_pct)]
+    employer_side = [r for r in rates if _side(r, r.employer_share, r.employer_rate_pct)]
+    parameters = [r for r in rates if r not in employee_side and r not in employer_side]
+
+    by_rule_type = {}
+    for slab in slabs:
+        key = slab.rule_type or "MARGINAL_RATE"
+        group = by_rule_type.setdefault(key, {"ruleType": key, "count": 0, "regimes": set(), "regions": set()})
+        group["count"] += 1
+        if slab.tax_regime:
+            group["regimes"].add(slab.tax_regime)
+        if slab.jurisdiction_state:
+            group["regions"].add(slab.jurisdiction_state)
+
+    row_dates = [r.effective_from for r in list(rates) + list(slabs) if r.effective_from]
+    regions = sorted({r.jurisdiction_state for r in list(rates) + list(slabs) if r.jurisdiction_state})
+    version_count = db.query(JurisdictionPack).filter(JurisdictionPack.pack_id == pack.pack_id).count()
+
+    registration_block = None
+    if pack.pack_type == "tax" and not pack.jurisdiction_state:
+        from app.modules.payroll.engine.tax_resolver import get_jurisdiction_onboarding_block_reason
+
+        registration_block = get_jurisdiction_onboarding_block_reason(db, pack.jurisdiction_country)
+
+    return {
+        "id": pack.id, "packId": pack.pack_id, "version": pack.version, "status": pack.status,
+        "packType": pack.pack_type, "jurisdictionCountry": pack.jurisdiction_country,
+        "jurisdictionState": pack.jurisdiction_state, "taxYear": pack.tax_year,
+        "effectiveFrom": pack.effective_from, "effectiveTo": pack.effective_to,
+        "lifecycle": {
+            "isActive": active,
+            "inForceToday": in_force,
+            "approved": pack.approved_by_id is not None,
+            "sourceDocumentAttached": pack.source_document_id is not None,
+            "versionCount": version_count,
+            "previousVersionId": pack.previous_version_id,
+        },
+        "contributions": {
+            "total": len(rates),
+            "employeeSide": len(employee_side),
+            "employerSide": len(employer_side),
+            "parameters": len(parameters),
+            "pendingSignOff": sum(1 for r in rates if _pending(r.label, r.total, r.text_value)),
+        },
+        "taxSlabs": {
+            "total": len(slabs),
+            "byRuleType": [
+                {**g, "regimes": sorted(g["regimes"]), "regions": sorted(g["regions"])}
+                for g in sorted(by_rule_type.values(), key=lambda g: g["ruleType"])
+            ],
+            "pendingSignOff": sum(1 for s_ in slabs if _pending(s_.rate_label)),
+        },
+        "regions": regions,
+        "rowsEffectiveFrom": min(row_dates) if row_dates else None,
+        "missingMetadata": [label for attr, label in _PACK_OVERVIEW_METADATA
+                            if getattr(pack, attr, None) in (None, "")],
+        "registrationBlockedReason": registration_block,
+    }
+
+
+# Columns that do not make two canonical rows different values: identity,
+# audit stamps and display order. Every other column counts.
+_HEALTH_IGNORED_COLUMNS = {"id", "created_at", "updated_at", "created_by_id", "updated_by_id", "sort_order"}
+
+
+def _exact_copy_counts(rows, model) -> dict:
+    """{pack row id: number of extra rows that are exact copies of another row
+    of the same pack}."""
+    columns = [c.name for c in model.__table__.columns if c.name not in _HEALTH_IGNORED_COLUMNS]
+    seen, extra = set(), {}
+    for r in rows:
+        key = tuple(getattr(r, c, None) for c in columns)
+        if key in seen:
+            extra[r.jurisdiction_pack_id] = extra.get(r.jurisdiction_pack_id, 0) + 1
+        else:
+            seen.add(key)
+    return extra
+
+
+def get_compliance_pack_health(db: Session) -> dict:
+    """Read-only health check of every tax pack (P3a; the same checks as the
+    read-only production audit of 2026-11-14): per country, the Active tax
+    pack in force today and what it holds, plus three problem lists -
+    overlapping Active packs for one scope, exact-copy canonical rows (copied
+    slab rows are charged once per copy by bracket/band sums), and countries
+    with packs but no Active country-level tax pack. Reports only; changes
+    nothing."""
+    today = date.today()
+    packs = db.query(JurisdictionPack).filter(JurisdictionPack.pack_type == "tax").all()
+    rates = db.query(ContributionRate).filter(
+        ContributionRate.organization_id.is_(None), ContributionRate.jurisdiction_pack_id.isnot(None)).all()
+    slabs = db.query(TaxSlab).filter(
+        TaxSlab.organization_id.is_(None), TaxSlab.jurisdiction_pack_id.isnot(None)).all()
+
+    rate_count, slab_count, pending = {}, {}, {}
+    for r in rates:
+        rate_count[r.jurisdiction_pack_id] = rate_count.get(r.jurisdiction_pack_id, 0) + 1
+        if any(m in str(v or "").upper() for v in (r.label, r.total, r.text_value) for m in _PENDING_MARKERS):
+            pending[r.jurisdiction_pack_id] = pending.get(r.jurisdiction_pack_id, 0) + 1
+    for s_ in slabs:
+        slab_count[s_.jurisdiction_pack_id] = slab_count.get(s_.jurisdiction_pack_id, 0) + 1
+        if any(m in str(s_.rate_label or "").upper() for m in _PENDING_MARKERS):
+            pending[s_.jurisdiction_pack_id] = pending.get(s_.jurisdiction_pack_id, 0) + 1
+
+    def ref(p):
+        return {"id": p.id, "packId": p.pack_id, "version": p.version, "status": p.status,
+                "jurisdictionState": p.jurisdiction_state or None,
+                "effectiveFrom": p.effective_from, "effectiveTo": p.effective_to}
+
+    def in_force(p):
+        return (p.effective_from is None or p.effective_from <= today) and (
+            p.effective_to is None or p.effective_to >= today)
+
+    countries = {}
+    for p in packs:
+        c = countries.setdefault(p.jurisdiction_country, {
+            "country": p.jurisdiction_country, "packCount": 0, "statusCounts": {}, "activePack": None})
+        c["packCount"] += 1
+        c["statusCounts"][p.status] = c["statusCounts"].get(p.status, 0) + 1
+        if p.status == "Active" and not p.jurisdiction_state and not p.jurisdiction_locality:
+            current = c["activePack"]
+            # Prefer the version in force today; otherwise keep the first seen.
+            if current is None or (in_force(p) and not current["inForceToday"]):
+                c["activePack"] = {
+                    **ref(p), "inForceToday": in_force(p), "approved": p.approved_by_id is not None,
+                    "sourceDocumentAttached": p.source_document_id is not None,
+                    "rates": rate_count.get(p.id, 0), "slabs": slab_count.get(p.id, 0),
+                    "pendingSignOff": pending.get(p.id, 0),
+                }
+
+    # Overlapping Active packs: same country / state / locality / regime with
+    # overlapping effective dates (back-to-back periods are not overlaps).
+    lo, hi = date(1, 1, 1), date(9999, 12, 31)
+    scopes = {}
+    for p in packs:
+        if p.status == "Active":
+            key = (p.jurisdiction_country, p.jurisdiction_state or "", p.jurisdiction_locality or "", p.tax_regime or "")
+            scopes.setdefault(key, []).append(p)
+    content = {}
+    for r in rates:
+        content.setdefault(r.jurisdiction_pack_id, set()).add(("rate", r.component_key))
+    for s_ in slabs:
+        content.setdefault(s_.jurisdiction_pack_id, set()).add(("slab", s_.rule_type or "MARGINAL_RATE"))
+    overlaps = []
+    for (country, state, locality, regime), group in sorted(scopes.items()):
+        group.sort(key=lambda p: p.id)
+        for i, a in enumerate(group):
+            for b in group[i + 1:]:
+                if not _packs_share_content(content.get(a.id, set()), content.get(b.id, set())):
+                    continue  # complementary packs (e.g. a programme pack and a tax pack)
+                if (a.effective_from or lo) <= (b.effective_to or hi) and (b.effective_from or lo) <= (a.effective_to or hi):
+                    overlaps.append({"country": country, "state": state or None, "locality": locality or None,
+                                     "taxRegime": regime or None, "packs": [ref(a), ref(b)],
+                                     "bothInForce": in_force(a) and in_force(b)})
+
+    by_id = {p.id: p for p in packs}
+    rate_copies = _exact_copy_counts(rates, ContributionRate)
+    slab_copies = _exact_copy_counts(slabs, TaxSlab)
+    duplicates = [
+        {**ref(by_id[pid]), "country": by_id[pid].jurisdiction_country,
+         "extraRateRows": rate_copies.get(pid, 0), "extraSlabRows": slab_copies.get(pid, 0)}
+        for pid in sorted(set(rate_copies) | set(slab_copies)) if pid in by_id
+    ]
+    duplicates.sort(key=lambda d: -(d["extraSlabRows"] * 1000 + d["extraRateRows"]))
+
+    country_rows = sorted(countries.values(), key=lambda c: c["country"])
+    return {
+        "generatedOn": today,
+        "countries": country_rows,
+        "issues": {
+            "overlappingActive": overlaps,
+            "duplicateRows": duplicates,
+            "noActivePack": [c["country"] for c in country_rows if c["activePack"] is None],
+        },
+    }
 
 
 def se_activation_blockers(db: Session, pack) -> list:
@@ -8630,25 +9032,26 @@ def se_activation_blockers(db: Session, pack) -> list:
 
 # Display names for the per-country opt-in activation gates below.
 _GATED_PACK_COUNTRY_NAMES = {"US": "United States", "DE": "Germany", "SG": "Singapore", "SE": "Sweden", "HK": "Hong Kong",
-                             "CH": "Switzerland", "SA": "Saudi Arabia", "NL": "Netherlands", "MX": "Mexico", "BR": "Brazil",
-                             "ZA": "South Africa", "PL": "Poland", "MY": "Malaysia",
-                             "BE": "Belgium"}
+                             "CH": "Switzerland", "SA": "Saudi Arabia", "NL": "Netherlands", "MX": "Mexico", "BR": "Brazil"}
+# ZA, PL, MY and BE left the opt-in lists below with the gate removal (owner
+# decision 2026-11-25): like Spain, they keep only the platform-wide rules
+# (approver != last editor, no overlapping Active packs).
 # Phase 6.0 F2: countries whose pack approver may never be its activator.
-_APPROVER_NOT_ACTIVATOR_COUNTRIES = ("SG", "SE", "HK", "CH", "SA", "NL", "MX", "BR", "ZA", "PL", "MY", "BE")  # MX: ZP-MX-ENG-001 Phase 2 four-eyes; SE: ZP-SE-ENG-001 §14/§16 four-eyes, same opt-in as SG; CH: CH Step 12; SA: ZP-SA-ENG-001 §30 four-eyes, same opt-in; NL: ZP-NL-ENG-001 fail-closed
+_APPROVER_NOT_ACTIVATOR_COUNTRIES = ("SG", "SE", "HK", "CH", "SA", "NL", "MX", "BR", "DE")  # DE: owner decision 2026-11-25 (four-eyes, stricter only); MX: ZP-MX-ENG-001 Phase 2 four-eyes; SE: ZP-SE-ENG-001 §14/§16 four-eyes, same opt-in as SG; CH: CH Step 12; SA: ZP-SA-ENG-001 §30 four-eyes, same opt-in; NL: ZP-NL-ENG-001 fail-closed
 # Phase 6.5: countries whose pack approver may never be the Super Admin who
 # last edited / submitted the pack (refused at the Approve step itself).
-_SELF_APPROVAL_REFUSED_COUNTRIES = ("SG", "SE", "HK", "CH", "SA", "NL", "MX", "BR", "ZA", "PL", "MY", "BE")  # MX: ZP-MX-ENG-001 Phase 2; SE: ZP-SE-ENG-001 §14/§16 four-eyes, same opt-in as SG; CH: CH Step 12; SA: ZP-SA-ENG-001 §30 four-eyes, same opt-in; NL: ZP-NL-ENG-001 fail-closed
+_SELF_APPROVAL_REFUSED_COUNTRIES = ("SG", "SE", "HK", "CH", "SA", "NL", "MX", "BR", "DE")  # DE: owner decision 2026-11-25 (four-eyes, stricter only); MX: ZP-MX-ENG-001 Phase 2; SE: ZP-SE-ENG-001 §14/§16 four-eyes, same opt-in as SG; CH: CH Step 12; SA: ZP-SA-ENG-001 §30 four-eyes, same opt-in; NL: ZP-NL-ENG-001 fail-closed
 # Phase 6.5: countries whose REFUSED pack / report-template governance
 # actions are themselves audited (action "refused"). Same per-country opt-in
 # pattern as F2; other countries keep their existing, unaudited refusals.
-_REFUSAL_AUDIT_COUNTRIES = ("SG", "SE", "HK", "CH", "SA", "NL", "MX", "BR", "ZA", "PL", "MY", "BE")  # MX: ZP-MX-ENG-001 Phase 2; SE: ZP-SE-ENG-001 §14/§16 four-eyes, same opt-in as SG; CH: CH Step 12; SA: ZP-SA-ENG-001 §30; NL: ZP-NL-ENG-001 fail-closed
+_REFUSAL_AUDIT_COUNTRIES = ("SG", "SE", "HK", "CH", "SA", "NL", "MX", "BR")  # MX: ZP-MX-ENG-001 Phase 2; SE: ZP-SE-ENG-001 §14/§16 four-eyes, same opt-in as SG; CH: CH Step 12; SA: ZP-SA-ENG-001 §30; NL: ZP-NL-ENG-001 fail-closed
 # Singapore completion programme (2026-09-29): countries whose TAX packs follow
 # an explicit transition graph. Before this, only the Active-downgrade guard
 # applied, so a Superseded / Retired Singapore pack could be moved back to
 # Draft, edited through upsert and re-activated, and any string was accepted
 # as a status. Same per-country opt-in pattern as the constants above; other
 # countries keep their existing free lifecycle (DE keeps its downgrade guard).
-_PACK_TRANSITION_GRAPH_COUNTRIES = ("SG", "SE", "HK", "CH", "SA", "NL", "MX", "BR", "ZA", "PL", "MY", "BE")  # MX: ZP-MX-ENG-001 Phase 2; SE: ZP-SE-ENG-001 §14/§16 four-eyes, same opt-in as SG; CH: CH Step 12; SA: ZP-SA-ENG-001 §30; NL: ZP-NL-ENG-001 fail-closed
+_PACK_TRANSITION_GRAPH_COUNTRIES = ("SG", "SE", "HK", "CH", "SA", "NL", "MX", "BR")  # MX: ZP-MX-ENG-001 Phase 2; SE: ZP-SE-ENG-001 §14/§16 four-eyes, same opt-in as SG; CH: CH Step 12; SA: ZP-SA-ENG-001 §30; NL: ZP-NL-ENG-001 fail-closed
 TAX_PACK_TRANSITIONS = {
     "Draft": ("In Review", "QA", "Approved", "Active"),
     "In Review": ("Draft", "QA", "Approved", "Active"),
@@ -8682,6 +9085,70 @@ def _audit_refusal(db: Session, model, entity_type: str, entity_id: int, attempt
         new_value={"attempted": attempted, "result": "REFUSED", **({"path": path} if path else {})},
         reason=message,
     )
+
+
+def _overlapping_active_tax_pack(db: Session, row: JurisdictionPack, target_from: date, target_to: date):
+    """Another Active tax pack for the same country / state / locality /
+    regime whose effective dates overlap [target_from, target_to].
+
+    Read-only production audit 2026-11-14 found two Active, in-force US Maine
+    packs. The earlier check missed such pairs: an Active pack with no
+    Effective From never matched `effective_from <= ...`, "" and NULL counted
+    as different states / regimes, and locality was ignored (so a city pack
+    clashed with its own state's pack while two packs for one city were never
+    compared as a pair). Blank state / locality / regime now compare equal, a
+    missing Effective From is open-ended, and locality is part of the scope.
+
+    Two packs for one scope that hold DIFFERENT content are not a conflict:
+    state rows resolve per component_key / rule_type, so Maine's paid-leave
+    programme pack (#56, rates only) and its income-tax pack (#118, brackets
+    only) are both used. A conflict needs a shared component or bracket type,
+    or a pack with no rows yet (nothing shows it is complementary)."""
+    def same(column, value):
+        return sa_func.coalesce(column, "") == (value or "")
+
+    candidates = (
+        db.query(JurisdictionPack)
+        .filter(
+            JurisdictionPack.id != row.id,
+            JurisdictionPack.pack_type == "tax",
+            JurisdictionPack.status == "Active",
+            JurisdictionPack.jurisdiction_country == row.jurisdiction_country,
+            same(JurisdictionPack.jurisdiction_state, row.jurisdiction_state),
+            same(JurisdictionPack.jurisdiction_locality, row.jurisdiction_locality),
+            same(JurisdictionPack.tax_regime, row.tax_regime),
+            or_(JurisdictionPack.effective_from.is_(None), JurisdictionPack.effective_from <= target_to),
+            or_(JurisdictionPack.effective_to.is_(None), JurisdictionPack.effective_to >= target_from),
+        )
+        .order_by(JurisdictionPack.id)
+        .all()
+    )
+    if not candidates:
+        return None
+    mine = _pack_content_keys(db, [row.id]).get(row.id, set())
+    theirs = _pack_content_keys(db, [c.id for c in candidates])
+    return next((c for c in candidates if _packs_share_content(mine, theirs.get(c.id, set()))), None)
+
+
+def _pack_content_keys(db: Session, pack_ids) -> dict:
+    """{pack id: {("rate", component_key) | ("slab", rule_type), ...}} from
+    the packs' canonical rows."""
+    keys = {pid: set() for pid in pack_ids}
+    if not keys:
+        return keys
+    for pid, key in db.query(ContributionRate.jurisdiction_pack_id, ContributionRate.component_key).filter(
+            ContributionRate.jurisdiction_pack_id.in_(list(keys)), ContributionRate.organization_id.is_(None)):
+        keys[pid].add(("rate", key))
+    for pid, rule in db.query(TaxSlab.jurisdiction_pack_id, TaxSlab.rule_type).filter(
+            TaxSlab.jurisdiction_pack_id.in_(list(keys)), TaxSlab.organization_id.is_(None)):
+        keys[pid].add(("slab", rule or "MARGINAL_RATE"))
+    return keys
+
+
+def _packs_share_content(a: set, b: set) -> bool:
+    """Two overlapping Active packs conflict unless both hold rows and none of
+    those rows share a component key or bracket type."""
+    return not a or not b or bool(a & b)
 
 
 def set_jurisdiction_pack_status(
@@ -8774,6 +9241,18 @@ def _set_jurisdiction_pack_status(
                 + (f"allowed: {', '.join(allowed)}." if allowed else
                    f"{row.status} is final; create a new pack version instead.")
             )
+
+    # Every country (2026-11-25): a tax pack becomes Approved only through the
+    # Approve action (set_jurisdiction_pack_approver), which records the approver
+    # and runs self-approval / four-eyes / the country's own approval checks.
+    # The status dropdown used to set "Approved" with no approver and none of
+    # those checks. A pack whose approver is already recorded may still move to
+    # Approved here (e.g. In Review -> Approve -> Approved).
+    if status == "Approved" and row.pack_type == "tax" and row.status != "Approved" and row.approved_by_id is None:
+        raise BadRequestException(
+            f"Pack {row.pack_id} v{row.version} cannot be set to Approved from the status list — use the Approve "
+            "button: approval records the approver and runs the four-eyes and country checks."
+        )
 
     if status == "Active" and row.pack_type == "tax":
         # No source artifact / no effective date -> cannot publish
@@ -8879,20 +9358,7 @@ def _set_jurisdiction_pack_status(
             db.query(JurisdictionPack).filter(
                 JurisdictionPack.jurisdiction_country == "HK", JurisdictionPack.pack_type == "tax",
             ).order_by(JurisdictionPack.id).with_for_update().all()
-        conflict = (
-            db.query(JurisdictionPack)
-            .filter(
-                JurisdictionPack.id != row.id,
-                JurisdictionPack.pack_type == "tax",
-                JurisdictionPack.status == "Active",
-                JurisdictionPack.jurisdiction_country == row.jurisdiction_country,
-                JurisdictionPack.jurisdiction_state == row.jurisdiction_state,
-                JurisdictionPack.tax_regime == row.tax_regime,
-                JurisdictionPack.effective_from <= target_to,
-                or_(JurisdictionPack.effective_to.is_(None), JurisdictionPack.effective_to >= target_from),
-            )
-            .first()
-        )
+        conflict = _overlapping_active_tax_pack(db, row, target_from, target_to)
         if conflict:
             raise BadRequestException(
                 f"Pack {conflict.pack_id} v{conflict.version} is already Active for this "
@@ -9890,6 +10356,317 @@ _PAYSLIP_ITEM_JSON_FIELD_CATALOG["MX"] = {
        for part, name in (("gross", "Gross"), ("isr_exempt", "ISR Exempt"), ("isr_taxable", "ISR Taxable"))},
 }
 
+# BE / FR / IT / JP / NZ / PL / SA (report templates for the previously "Coming
+# soon" jurisdictions). Every path below is a key the country's engine result
+# dict / *_payslip_snapshot() actually writes, and every full path fits
+# report_template_component_fields.source_column (String(100) since migration
+# a4c7e1f9b3d8 — production already had it). Amounts are decimal strings in every one of
+# these snapshots; _report_json_number converts them. Employer-side amounts
+# are labelled "(Employer)" and must never be placed in a deduction component.
+
+# Belgium (ZP-BE-ENG-001): engine/countries/belgium.py be_result. be_employee_total
+# is the employee ONSS net of the social work bonus (withholding excluded). The
+# ONSS fund lines (be_funds) are keyed by pack-defined fund codes, so no fixed
+# path exists for them; be_employer_total includes them.
+_BE_SNAP = "be_calculation_snapshot."
+_PAYSLIP_ITEM_JSON_FIELD_CATALOG["BE"] = {
+    _BE_SNAP + "be_withholding": ("Withholding Tax (Bedrijfsvoorheffing / Précompte)", "currency", True),
+    _BE_SNAP + "be_withholding_regular": ("Withholding Tax — Regular Pay", "currency", True),
+    _BE_SNAP + "be_fiscal_work_bonus": ("Fiscal Work Bonus", "currency", True),
+    _BE_SNAP + "be_onss_employee": ("ONSS (Employee, before work bonus)", "currency", True),
+    _BE_SNAP + "be_social_work_bonus": ("Social Work Bonus", "currency", True),
+    _BE_SNAP + "be_employee_total": ("ONSS (Employee, net of work bonus)", "currency", True),
+    _BE_SNAP + "be_onss_employer.BASE": ("ONSS Basic Contribution (Employer)", "currency", True),
+    _BE_SNAP + "be_onss_employer.WAGE_MODERATION": ("ONSS Wage-Moderation Contribution (Employer)", "currency", True),
+    _BE_SNAP + "be_onss_employer.SPECIAL_160": ("ONSS Special Contribution 1.60 % (Employer)", "currency", True),
+    _BE_SNAP + "be_pension_special": ("Special Pension Contribution (Employer)", "currency", True),
+    _BE_SNAP + "be_employer_total": ("Total Employer ONSS Cost (Employer)", "currency", True),
+    _BE_SNAP + "be_net": ("Net Pay", "currency", True),
+    _BE_SNAP + "bases.ONSS_EMPLOYEE": ("ONSS Employee Base", "currency", True),
+    _BE_SNAP + "bases.ONSS_EMPLOYER": ("ONSS Employer Base", "currency", True),
+    _BE_SNAP + "bases.ONSS_MANUAL_108": ("ONSS Manual-Worker Base (108 %)", "currency", True),
+    _BE_SNAP + "bases.WITHHOLDING_REGULAR": ("Withholding Base — Regular Pay", "currency", True),
+    _BE_SNAP + "bases.WITHHOLDING_EXCEPTIONAL": ("Withholding Base — Exceptional Pay", "currency", True),
+    _BE_SNAP + "bases.HOLIDAY_BASE": ("Holiday Pay Base", "currency", True),
+    _BE_SNAP + "bases.SECTOR_MIN_WAGE": ("Sector Minimum-Wage Base", "currency", True),
+    _BE_SNAP + "employmentLine": ("Employment Line", "text", False),
+    _BE_SNAP + "documentVersion": ("Payslip Document Version", "text", False),
+    _BE_SNAP + "be_wage_floor.required": ("Sector Wage Floor (required)", "currency", False),
+    _BE_SNAP + "be_wage_floor.paid": ("Wage Paid Against Floor", "currency", False),
+    _BE_SNAP + "be_absence.employerDays": ("Guaranteed-Salary Days (Employer)", "text", False),
+    _BE_SNAP + "be_absence.employerDue": ("Guaranteed Salary Due", "currency", True),
+    _BE_SNAP + "be_working_time.overtimeHours": ("Overtime Hours", "text", False),
+}
+
+# France (ZP-FR-ENG-001): service._fr_payslip_snapshot. employee_total INCLUDES
+# the PAS withheld (engine: employee social total + PAS). The per-family
+# contribution lines (engine/countries/france.py `contributions`, one dict per
+# family) are read with the keyed-list selector contributions[family=<f>].ee /
+# .er. Only the sides the engine can make non-zero are offered: the employee
+# side of the employer-only families is a literal 0, and CSG / CRDS have no
+# employer side. Employer lines are BEFORE the RGDU relief (employer_total is
+# after it), so they do not add up to employer_total.
+_FR_SNAP = "fr_calculation_snapshot."
+_FR_EMPLOYEE_FAMILIES = (
+    ("vieillesse_capped", "Old-Age Capped"), ("vieillesse_uncapped", "Old-Age Uncapped"),
+    ("agirc_t1", "Agirc-Arrco T1"), ("agirc_t2", "Agirc-Arrco T2"), ("ceg_t1", "CEG T1"), ("ceg_t2", "CEG T2"),
+    ("cet", "CET"), ("apec", "APEC"), ("csg_deductible", "CSG Deductible"),
+    ("csg_nondeductible", "CSG Non-Deductible"), ("crds", "CRDS"),
+)
+_FR_EMPLOYER_FAMILIES = (
+    ("vieillesse_capped", "Old-Age Capped"), ("vieillesse_uncapped", "Old-Age Uncapped"),
+    ("sante", "Health (maladie)"), ("famille", "Family Allowances"), ("csa", "CSA (autonomy)"),
+    ("chomage", "Unemployment"), ("ags", "AGS"), ("fnal", "FNAL"), ("cfp", "CFP (training)"),
+    ("apprentissage", "Apprenticeship Tax"), ("atmp", "Work Accident (AT/MP)"),
+    ("versement_mobilite", "Mobility Levy"), ("agirc_t1", "Agirc-Arrco T1"), ("agirc_t2", "Agirc-Arrco T2"),
+    ("ceg_t1", "CEG T1"), ("ceg_t2", "CEG T2"), ("cet", "CET"), ("apec", "APEC"),
+)
+_PAYSLIP_ITEM_JSON_FIELD_CATALOG["FR"] = {
+    _FR_SNAP + "net_social": ("Net Social", "currency", True),
+    _FR_SNAP + "net_imposable": ("Net Imposable (taxable net)", "currency", True),
+    _FR_SNAP + "net_a_payer": ("Net à Payer", "currency", True),
+    _FR_SNAP + "employee_total": ("Total Employee Contributions incl. PAS", "currency", True),
+    _FR_SNAP + "employer_total": ("Total Employer Contributions after RGDU (Employer)", "currency", True),
+    _FR_SNAP + "pas.withheld": ("PAS Withheld (Prélèvement à la source)", "currency", True),
+    _FR_SNAP + "pas.rate_type": ("PAS Rate Type", "text", False),
+    _FR_SNAP + "pas.rate_pct": ("PAS Rate %", "text", False),
+    _FR_SNAP + "bases.gross": ("Gross Pay (brut)", "currency", True),
+    _FR_SNAP + "bases.vieillesse_capped": ("Base — Old-Age Capped", "currency", True),
+    _FR_SNAP + "bases.vieillesse_uncapped": ("Base — Old-Age Uncapped", "currency", True),
+    _FR_SNAP + "bases.chomage_ags_4x_pass": ("Base — Unemployment / AGS (4× PASS)", "currency", True),
+    _FR_SNAP + "bases.agirc_t1": ("Base — Agirc-Arrco T1", "currency", True),
+    _FR_SNAP + "bases.agirc_t2": ("Base — Agirc-Arrco T2", "currency", True),
+    _FR_SNAP + "bases.cet": ("Base — CET", "currency", True),
+    _FR_SNAP + "bases.apec": ("Base — APEC", "currency", True),
+    _FR_SNAP + "bases.csg_crds": ("Base — CSG / CRDS", "currency", True),
+    _FR_SNAP + "bases.fnal": ("Base — FNAL", "currency", True),
+    _FR_SNAP + "bases.cfp": ("Base — CFP", "currency", True),
+    _FR_SNAP + "bases.pas": ("Base — PAS", "currency", True),
+    **{f"{_FR_SNAP}contributions[family={f}].ee": (f"{label} (Employee)", "currency", True)
+       for f, label in _FR_EMPLOYEE_FAMILIES},
+    **{f"{_FR_SNAP}contributions[family={f}].er": (f"{label} before RGDU (Employer)", "currency", True)
+       for f, label in _FR_EMPLOYER_FAMILIES},
+}
+
+# Italy (ZP-IT-ENG-001): italy_service.it_payslip_snapshot. INPS employer and the
+# TFR accrual are employer cost, never deductions.
+_IT_SNAP = "it_calculation_snapshot."
+_PAYSLIP_ITEM_JSON_FIELD_CATALOG["IT"] = {
+    _IT_SNAP + "inps.employee": ("INPS (Employee)", "currency", True),
+    _IT_SNAP + "inps.employer": ("INPS (Employer)", "currency", True),
+    _IT_SNAP + "inps.base": ("INPS Contributory Base (imponibile)", "currency", True),
+    _IT_SNAP + "inps.additional1pct": ("INPS Additional 1 % IVS (Employee)", "currency", True),
+    _IT_SNAP + "inps.minimumApplied": ("INPS Minimum Base Applied", "text", False),
+    _IT_SNAP + "irpef.withheld": ("IRPEF Withheld", "currency", True),
+    _IT_SNAP + "irpef.refund": ("IRPEF Refunded", "currency", True),
+    _IT_SNAP + "irpef.annualNet": ("IRPEF Annual Net (projection)", "currency", False),
+    _IT_SNAP + "irpef.detrazione": ("Employment Tax Credit (detrazione)", "currency", True),
+    _IT_SNAP + "irpef.additionalDeduction": ("Tax-Wedge Additional Deduction", "currency", True),
+    _IT_SNAP + "wedge.taxFreeSum": ("Tax-Wedge Tax-Free Sum", "currency", True),
+    _IT_SNAP + "wedge.recoveredNow": ("Tax-Wedge Recovered This Period", "currency", True),
+    _IT_SNAP + "localTax.regionalSaldo": ("Regional Surtax (saldo) Withheld", "currency", True),
+    _IT_SNAP + "localTax.municipalSaldo": ("Municipal Surtax (saldo) Withheld", "currency", True),
+    _IT_SNAP + "localTax.municipalAcconto": ("Municipal Surtax (acconto) Withheld", "currency", True),
+    _IT_SNAP + "localTax.terminationWithheld": ("Local Surtax Withheld at Termination", "currency", True),
+    _IT_SNAP + "tfr.accrual": ("TFR Gross Accrual (Employer)", "currency", True),
+    _IT_SNAP + "tfr.inpsOffset": ("TFR INPS 0.50 % Offset", "currency", True),
+    _IT_SNAP + "tfr.net": ("TFR Net Accrual (Employer)", "currency", True),
+    _IT_SNAP + "tfr.destination": ("TFR Destination", "text", False),
+    _IT_SNAP + "benefits.fringeTaxable": ("Fringe Benefits Taxable", "currency", True),
+    _IT_SNAP + "benefits.mealTaxable": ("Meal Vouchers Taxable", "currency", True),
+    _IT_SNAP + "conguaglio": ("Year-End Adjustment (conguaglio)", "text", False),
+}
+
+# Japan (ZP-JP-ENG-001): engine/countries/japan.py jp_result (+ totalsAll).
+# jp_employee_total = social insurance + employment insurance + resident tax
+# (withholding income tax is jp_wht_total). Correction payslips carry the full
+# corrected jp_result here — only their scalar columns are deltas.
+_JP_SNAP = "jp_calculation_snapshot."
+_PAYSLIP_ITEM_JSON_FIELD_CATALOG["JP"] = {
+    _JP_SNAP + "jp_payment_kind": ("Payment Kind", "text", False),
+    _JP_SNAP + "jp_wht": ("Withholding Income Tax (regular pay)", "currency", True),
+    _JP_SNAP + "jp_wht_base": ("Withholding Base (after social insurance)", "currency", True),
+    _JP_SNAP + "jp_wht_branch": ("Withholding Table Column (甲 / 乙 / 丙)", "text", False),
+    _JP_SNAP + "jp_wht_total": ("Total Withholding Income Tax", "currency", True),
+    _JP_SNAP + "jp_declaration_class": ("Dependant Declaration Class", "text", False),
+    _JP_SNAP + "jp_dependants": ("Dependants", "text", False),
+    _JP_SNAP + "jp_epi_employee": ("Employees' Pension (Employee)", "currency", True),
+    _JP_SNAP + "jp_epi_employer": ("Employees' Pension (Employer)", "currency", True),
+    _JP_SNAP + "jp_health_employee": ("Health Insurance (Employee)", "currency", True),
+    _JP_SNAP + "jp_health_employer": ("Health Insurance (Employer)", "currency", True),
+    _JP_SNAP + "jp_care_employee": ("Long-Term Care Insurance (Employee)", "currency", True),
+    _JP_SNAP + "jp_care_employer": ("Long-Term Care Insurance (Employer)", "currency", True),
+    _JP_SNAP + "jp_child_support_employee": ("Child-Support Contribution (Employee)", "currency", True),
+    _JP_SNAP + "jp_child_support_employer": ("Child-Support Contribution (Employer)", "currency", True),
+    _JP_SNAP + "jp_si_employee_total": ("Social Insurance Total (Employee)", "currency", True),
+    _JP_SNAP + "jp_si_employer_total": ("Social Insurance Total (Employer)", "currency", True),
+    _JP_SNAP + "jp_ei_employee": ("Employment Insurance (Employee)", "currency", True),
+    _JP_SNAP + "jp_ei_employer": ("Employment Insurance (Employer)", "currency", True),
+    _JP_SNAP + "jp_ei_base": ("Employment Insurance Wage Base", "currency", True),
+    _JP_SNAP + "jp_smr_health": ("Standard Monthly Remuneration — Health", "currency", False),
+    _JP_SNAP + "jp_smr_pension": ("Standard Monthly Remuneration — Pension", "currency", False),
+    _JP_SNAP + "jp_resident_tax": ("Resident Tax (special collection)", "currency", True),
+    _JP_SNAP + "jp_resident_tax_notice.municipality": ("Resident Tax Municipality Code", "text", False),
+    _JP_SNAP + "jp_resident_tax_notice.noticeYear": ("Resident Tax Notice Year", "text", False),
+    _JP_SNAP + "jp_bonus.jp_bonus": ("Bonus Amount", "currency", True),
+    _JP_SNAP + "jp_bonus.jp_bonus_wht": ("Bonus Withholding Income Tax", "currency", True),
+    _JP_SNAP + "jp_bonus.jp_bonus_si_employee_total": ("Bonus Social Insurance (Employee)", "currency", True),
+    _JP_SNAP + "jp_bonus.jp_bonus_si_employer_total": ("Bonus Social Insurance (Employer)", "currency", True),
+    _JP_SNAP + "jp_bonus.jp_bonus_ei_employee": ("Bonus Employment Insurance (Employee)", "currency", True),
+    _JP_SNAP + "jp_bonus.jp_bonus_ei_employer": ("Bonus Employment Insurance (Employer)", "currency", True),
+    _JP_SNAP + "jp_yea_difference": ("Year-End Adjustment Difference", "currency", True),
+    _JP_SNAP + "jp_employee_total": ("Total Employee SI / EI / Resident Tax", "currency", True),
+    _JP_SNAP + "jp_employer_total": ("Total Employer SI / EI (Employer)", "currency", True),
+}
+
+# New Zealand (ZP-NZ-ENG-001): engine/countries/new_zealand.py nz_result.
+# obligations.payeTotal = PAYE + ACC earners' levy (the IR "PAYE" figure);
+# employeeTotal = student loan + KiwiSaver employee + child support.
+_NZ_SNAP = "nz_calculation_snapshot."
+_PAYSLIP_ITEM_JSON_FIELD_CATALOG["NZ"] = {
+    _NZ_SNAP + "paymentKind": ("Payment Kind", "text", False),
+    _NZ_SNAP + "taxCode": ("Tax Code", "text", False),
+    _NZ_SNAP + "incomeClass": ("Income Class", "text", False),
+    _NZ_SNAP + "frequency": ("Pay Frequency", "text", False),
+    _NZ_SNAP + "bases.PAYE": ("PAYE Gross Earnings", "currency", True),
+    _NZ_SNAP + "bases.ACC": ("ACC Liable Base", "currency", True),
+    _NZ_SNAP + "bases.KIWISAVER": ("KiwiSaver Gross Earnings", "currency", True),
+    _NZ_SNAP + "bases.STUDENT_LOAN": ("Student-Loan Base", "currency", True),
+    _NZ_SNAP + "bases.MIN_WAGE": ("Minimum-Wage Base", "currency", True),
+    _NZ_SNAP + "bases.HOLIDAY_GROSS": ("Holidays Act Gross", "currency", True),
+    _NZ_SNAP + "obligations.paye": ("PAYE (excl. ACC levy)", "currency", True),
+    _NZ_SNAP + "obligations.payeRegular": ("PAYE — Regular Pay", "currency", True),
+    _NZ_SNAP + "obligations.payeExtra": ("PAYE — Extra Pay", "currency", True),
+    _NZ_SNAP + "obligations.accLevy": ("ACC Earners' Levy", "currency", True),
+    _NZ_SNAP + "obligations.payeTotal": ("PAYE incl. ACC Earners' Levy", "currency", True),
+    _NZ_SNAP + "obligations.studentLoan": ("Student-Loan Deduction", "currency", True),
+    _NZ_SNAP + "obligations.studentLoanStandard": ("Student Loan — of which Standard", "currency", True),
+    _NZ_SNAP + "obligations.studentLoanExtra": ("Student Loan — of which Extra (SLE)", "currency", True),
+    _NZ_SNAP + "obligations.studentLoanExtraPay": ("Student Loan — of which on Extra Pay", "currency", True),
+    _NZ_SNAP + "obligations.ksEmployee": ("KiwiSaver (Employee)", "currency", True),
+    _NZ_SNAP + "obligations.ksEmployerGross": ("KiwiSaver Gross = Net + ESCT (Employer)", "currency", True),
+    _NZ_SNAP + "obligations.esct": ("ESCT on Employer KiwiSaver (Employer)", "currency", True),
+    _NZ_SNAP + "obligations.ksEmployerNet": ("KiwiSaver Net of ESCT (Employer)", "currency", True),
+    _NZ_SNAP + "obligations.childSupport": ("Child-Support Deduction", "currency", True),
+    _NZ_SNAP + "employeeTotal": ("Total Employee Deductions excl. PAYE", "currency", True),
+    _NZ_SNAP + "netPay": ("Net Pay", "currency", True),
+    _NZ_SNAP + "kiwisaver.status": ("KiwiSaver Status", "text", False),
+    _NZ_SNAP + "kiwisaver.employeeRate": ("KiwiSaver Employee Rate %", "text", False),
+    _NZ_SNAP + "kiwisaver.employerRate": ("KiwiSaver Employer Rate %", "text", False),
+    _NZ_SNAP + "acc.liable": ("ACC Liable Earnings This Period", "currency", True),
+    _NZ_SNAP + "minimumWage.status": ("Minimum-Wage Check", "text", False),
+}
+
+# Poland (ZP-PL-ENG-001): engine/countries/poland.py pl_result. pl_employee_total
+# = employee ZUS + health + PPK employee (PIT excluded); pl_funds keys are
+# present only for the funds that apply.
+_PL_SNAP = "pl_calculation_snapshot."
+_PAYSLIP_ITEM_JSON_FIELD_CATALOG["PL"] = {
+    _PL_SNAP + "pl_pit_advance": ("PIT Advance (zaliczka)", "currency", True),
+    _PL_SNAP + "pl_pit_base": ("PIT Base", "currency", True),
+    _PL_SNAP + "pl_zus_employee.EMERYTALNE": ("ZUS Pension (Employee)", "currency", True),
+    _PL_SNAP + "pl_zus_employee.RENTOWE": ("ZUS Disability (Employee)", "currency", True),
+    _PL_SNAP + "pl_zus_employee.CHOROBOWE": ("ZUS Sickness (Employee)", "currency", True),
+    _PL_SNAP + "pl_zus_employer.EMERYTALNE": ("ZUS Pension (Employer)", "currency", True),
+    _PL_SNAP + "pl_zus_employer.RENTOWE": ("ZUS Disability (Employer)", "currency", True),
+    _PL_SNAP + "pl_zus_employer.WYPADKOWE": ("ZUS Accident (Employer)", "currency", True),
+    _PL_SNAP + "pl_health": ("Health Insurance (zdrowotne)", "currency", True),
+    _PL_SNAP + "pl_health_base": ("Health Insurance Base", "currency", True),
+    _PL_SNAP + "pl_ppk_employee.BASIC": ("PPK Basic (Employee)", "currency", True),
+    _PL_SNAP + "pl_ppk_employee.ADDITIONAL": ("PPK Additional (Employee)", "currency", True),
+    _PL_SNAP + "pl_ppk_employer.BASIC": ("PPK Basic (Employer)", "currency", True),
+    _PL_SNAP + "pl_ppk_employer.ADDITIONAL": ("PPK Additional (Employer)", "currency", True),
+    _PL_SNAP + "pl_funds.FP_FS": ("Labour Fund / Solidarity Fund (Employer)", "currency", True),
+    _PL_SNAP + "pl_funds.FGSP": ("FGŚP (Employer)", "currency", True),
+    _PL_SNAP + "pl_funds.FEP": ("Bridging Pension Fund FEP (Employer)", "currency", True),
+    _PL_SNAP + "pl_employee_total": ("Total Employee ZUS / Health / PPK", "currency", True),
+    _PL_SNAP + "pl_employer_total": ("Total Employer ZUS / Funds / PPK (Employer)", "currency", True),
+    _PL_SNAP + "pl_net": ("Net Pay", "currency", True),
+}
+
+# Saudi Arabia (ZP-SA-ENG-001): engine/countries/saudi_arabia.py sa_result. The
+# per-branch GOSI amounts are also scalar PayslipItem columns (employee_pension,
+# employer_pension, social_security, employer_social_security,
+# employer_occupational_hazard) which correction payslips carry as DELTAS — the
+# snapshot carries the full corrected result — so reports read those columns
+# for amounts and only the descriptive / wage figures from here.
+_SA_SNAP = "sa_calculation_snapshot."
+_PAYSLIP_ITEM_JSON_FIELD_CATALOG["SA"] = {
+    _SA_SNAP + "sa_worker_class": ("GOSI Worker Class", "text", False),
+    _SA_SNAP + "sa_cohort": ("GOSI Cohort", "text", False),
+    _SA_SNAP + "sa_pension_regime": ("Pension Regime", "text", False),
+    _SA_SNAP + "sa_contributory_wage": ("GOSI Contributory Wage", "currency", True),
+    _SA_SNAP + "sa_contributory_wage_source": ("Contributory Wage Source", "text", False),
+    # Also the scalar column employer_occupational_hazard; templates read that
+    # column (a correction payslip's snapshot holds the full corrected amount).
+    _SA_SNAP + "employer_occupational_hazard": ("Occupational Hazards (Employer)", "currency", True),
+    _SA_SNAP + "sa_contribution_month": ("GOSI Contribution Month", "text", False),
+    _SA_SNAP + "sa_employee_total": ("Total GOSI (Employee)", "currency", True),
+    _SA_SNAP + "sa_employer_total": ("Total GOSI (Employer)", "currency", True),
+    _SA_SNAP + "sa_other_deductions_total": ("Labour-Law Deductions", "currency", True),
+}
+
+# United Arab Emirates (ZP-AE-ENG-001): engine/countries/uae.py `ae_result`.
+# Amounts are stored as fixed-point strings. The employee pension, the employer
+# cash pension and the end-of-service cost are also the scalar columns
+# employee_pension / employer_pension / employer_payroll_tax. Government support
+# is the state-funded part of the employer share (employer gross - support =
+# employer cash); it is never an employee deduction.
+_AE_SNAP = "ae_calculation_snapshot."
+_PAYSLIP_ITEM_JSON_FIELD_CATALOG["AE"] = {
+    _AE_SNAP + "inputs.nationality_category": ("Nationality Category", "text", False),
+    _AE_SNAP + "inputs.pension_scheme": ("Pension Scheme", "text", False),
+    _AE_SNAP + "inputs.eos_regime": ("End-of-Service Regime", "text", False),
+    _AE_SNAP + "inputs.work_pattern": ("Work Pattern", "text", False),
+    _AE_SNAP + "wages.basic_wage": ("Basic Wage", "currency", True),
+    _AE_SNAP + "wages.total_wage": ("Total Wage", "currency", True),
+    _AE_SNAP + "wages.unpaid_leave_deduction": ("Unpaid Leave Deduction", "currency", True),
+    _AE_SNAP + "pension.salary_used": ("Pension Contribution Salary (after cap)", "currency", True),
+    _AE_SNAP + "pension.employee": ("Pension (Employee)", "currency", True),
+    _AE_SNAP + "pension.employer_gross": ("Pension Gross Share (Employer)", "currency", True),
+    _AE_SNAP + "pension.government_support": ("Government Pension Support (Employer)", "currency", True),
+    _AE_SNAP + "pension.employer_cash": ("Pension Cash after Government Support (Employer)", "currency", True),
+    _AE_SNAP + "end_of_service.service_years": ("Completed Service (years)", "text", False),
+    _AE_SNAP + "end_of_service.entitlement_days": ("Gratuity Entitlement (days)", "text", False),
+    _AE_SNAP + "end_of_service.unpaid_absence_days": ("Unpaid Absence Excluded (days)", "text", False),
+    _AE_SNAP + "end_of_service.entitlement": ("Gratuity Entitlement to Date (Employer)", "currency", True),
+    _AE_SNAP + "end_of_service.accrual": ("Gratuity Accrual this Period (Employer)", "currency", True),
+    _AE_SNAP + "end_of_service.subscription": ("Savings Scheme Subscription (Employer)", "currency", True),
+    _AE_SNAP + "end_of_service.employer_amount": ("End-of-Service Cost (Employer)", "currency", True),
+}
+
+# Spain (ZP-ES-ENG-001, docs/spain): engine/countries/spain.py `es_result`.
+# Amounts are fixed-point strings. Per-family Social Security lines and the
+# solidarity tranches are lists, read with the keyed-list selector
+# (lines[family=<f>] / tranches[tranche=<t>]). The employee Social Security
+# total, IRPF, employer Social Security, AT/EP and the short-contract surcharge
+# are also the scalar columns social_security / tds / employer_social_security /
+# employer_occupational_hazard / employer_payroll_tax.
+_ES_SNAP = "es_calculation_snapshot."
+_ES_FAMILIES = (("common_contingencies", "Common Contingencies"), ("mei", "MEI"), ("unemployment", "Unemployment"),
+                ("training", "Training"), ("overtime", "Overtime Contribution"))
+_PAYSLIP_ITEM_JSON_FIELD_CATALOG["ES"] = {
+    _ES_SNAP + "inputs.contract_type": ("Contract Type", "text", False),
+    _ES_SNAP + "inputs.contribution_group": ("Contribution Group", "text", False),
+    _ES_SNAP + "inputs.extra_pay_policy": ("Extra-Pay Policy", "text", False),
+    _ES_SNAP + "inputs.days_in_alta": ("Days in Alta", "text", False),
+    _ES_SNAP + "pay.extra_pay_cash": ("Extra Pay (paga extra) Paid", "currency", True),
+    _ES_SNAP + "bases.common": ("Common-Contingency Base", "currency", True),
+    _ES_SNAP + "bases.at_ep": ("AT/EP Base", "currency", True),
+    _ES_SNAP + "bases.extra_prorrata": ("Extra-Pay Prorrata in the Base", "currency", True),
+    _ES_SNAP + "bases.excess_over_maximum": ("Remuneration above the Maximum Base", "currency", True),
+    **{f"{_ES_SNAP}social_security.lines[family={f}].employee": (f"{label} (Employee)", "currency", True)
+       for f, label in _ES_FAMILIES},
+    **{f"{_ES_SNAP}social_security.lines[family={f}].employer": (f"{label} (Employer)", "currency", True)
+       for f, label in _ES_FAMILIES + (("fogasa", "FOGASA"),)},
+    _ES_SNAP + "solidarity.employee_total": ("Solidarity Contribution (Employee)", "currency", True),
+    _ES_SNAP + "solidarity.employer_total": ("Solidarity Contribution (Employer)", "currency", True),
+    **{f"{_ES_SNAP}solidarity.tranches[tranche={t}].amount": (f"Solidarity Tranche {n} Amount", "currency", True)
+       for n, t in ((1, "t1"), (2, "t2"), (3, "t3"))},
+    _ES_SNAP + "irpf.version": ("IRPF Algorithm Version", "text", False),
+    _ES_SNAP + "irpf.rate": ("IRPF Rate", "text", False),
+}
+
 _PAYROLL_RUN_FIELD_CATALOG = {
     "run_code": ("Run Code", "text", False),
     "period_label": ("Period", "text", False),
@@ -10129,6 +10906,16 @@ _PAYSLIP_FIELDS_BY_COUNTRY = {
     # employee/employer pension slots, SANED (unemployment) reuses the
     # social-security slots, and the employer-only Occupational Hazards branch
     # has its own employer_occupational_hazard column.
+    # Spain (ZP-ES-ENG-001): IRPF -> tds; employee Social Security (incl.
+    # solidarity) -> social_security; the per-family lines are in catalog "ES".
+    "ES": ["employee_name", "department", "designation", "bank_name", "bank_account",
+           "basic_salary", "gross_pay", "social_security", "tds", "total_deductions",
+           "employer_social_security", "employer_occupational_hazard", "employer_payroll_tax", "net_pay"],
+    # United Arab Emirates (ZP-AE-ENG-001): no income tax column; pension and
+    # end-of-service figures also in catalog "AE" above.
+    "AE": ["employee_name", "department", "designation", "bank_name", "bank_account",
+           "basic_salary", "gross_pay", "employee_pension", "total_deductions",
+           "employer_pension", "employer_payroll_tax", "net_pay"],
     "SA": ["employee_name", "department", "designation", "bank_name", "bank_account",
            "gross_pay", "employee_pension", "social_security", "total_deductions",
            "employer_pension", "employer_social_security", "employer_occupational_hazard", "net_pay"],
@@ -10148,6 +10935,18 @@ _DEFAULT_PAYSLIP_FIELDS = list(_PAYSLIP_ITEM_FIELD_CATALOG.keys())
 # changes which PayslipItem column is read, only the label shown in the
 # Report Template field picker.
 _PAYSLIP_FIELD_LABEL_OVERRIDES = {
+    "ES": {
+        "tds": "IRPF (retención)",
+        "social_security": "Social Security (Employee, incl. solidarity)",
+        "employer_social_security": "Social Security (Employer, incl. solidarity)",
+        "employer_occupational_hazard": "AT/EP (Employer)",
+        "employer_payroll_tax": "Short-Contract Surcharge (Employer)",
+    },
+    "AE": {
+        "employee_pension": "Pension (Employee)",
+        "employer_pension": "Pension Cash after Government Support (Employer)",
+        "employer_payroll_tax": "End-of-Service Cost (Employer)",
+    },
     "MY": {
         "tds": "PCB / MTD",
         "employer_pension": "EPF (Employer)",
@@ -10872,6 +11671,10 @@ def get_available_report_components(report_type: str) -> List[dict]:
     """The enumerable component catalog for a given report type — Super
     Admin can only add components from this list, never a free-typed or
     unrelated one."""
+    if (report_type or "").upper() in MX_DEDICATED_GENERATOR_REPORT_TYPES:
+        # Mexico (2026-11-18): built by a dedicated generator / from the stamped CFDI, never from components —
+        # an empty catalog, not the generic default list (which offered Earnings / Tax / YTD on IDSE, SUA, ...).
+        return []
     options = _REPORT_COMPONENTS_BY_TYPE.get((report_type or "").upper(), _DEFAULT_REPORT_COMPONENTS)
     return [{"key": key, "label": label} for key, label in options]
 
@@ -10895,16 +11698,22 @@ def _require_editable_report_template(template: "ReportTemplate", db: Optional[S
 def list_report_templates(
     db: Session, country: Optional[str] = None, state: Optional[str] = None,
     reporting_year: Optional[str] = None, report_type: Optional[str] = None,
-    status: Optional[str] = None, search: Optional[str] = None,
+    status: Optional[str] = None, search: Optional[str] = None, include_states: bool = False,
 ) -> List[ReportTemplate]:
     """Cross-jurisdiction template list — latest version per template_key,
-    same convention as list_all_jurisdiction_packs."""
+    same convention as list_all_jurisdiction_packs.
+
+    With a country and no state, only the country's national templates
+    (jurisdiction_state IS NULL) are returned — unless include_states=True,
+    which also returns every state-level template of that country (the Super
+    Admin Report Templates page; e.g. AU state payroll-tax returns, MX ISN).
+    A given state always narrows to that state only."""
     query = db.query(ReportTemplate)
     if country:
         query = query.filter(ReportTemplate.jurisdiction_country == country)
         if state:
             query = query.filter(ReportTemplate.jurisdiction_state == state)
-        else:
+        elif not include_states:
             query = query.filter(ReportTemplate.jurisdiction_state.is_(None))
     elif state:
         query = query.filter(ReportTemplate.jurisdiction_state == state)
@@ -10980,7 +11789,12 @@ def get_report_template_detail(db: Session, template_id: int) -> dict:
         "effective_from": template.effective_from, "effective_to": template.effective_to,
         "change_summary": template.change_summary, "source_references": template.source_references,
         "reconciliation_tolerance": template.reconciliation_tolerance, "approved_by_id": template.approved_by_id,
+        # 2026-11-18: these two were missing, so ReportTemplateResponse filled its
+        # defaults — every template's detail said "Aggregate document" and "None
+        # linked" whatever the row held (display only: generation reads the row).
+        "document_scope": template.document_scope, "source_document_id": template.source_document_id,
         "created_by_id": template.created_by_id, "updated_by_id": template.updated_by_id,
+        "content_editor_id": template.content_editor_id,
         "previous_version_id": template.previous_version_id, "created_at": template.created_at,
         "updated_at": template.updated_at, "components": component_dicts,
     }
@@ -11057,6 +11871,9 @@ def upsert_report_template(db: Session, data: "ReportTemplateUpsert", actor_id: 
             setattr(existing, k, v)
         _invalidate_report_template_approval_on_edit(existing)
         existing.updated_by_id = actor_id
+        # A metadata change is a content edit (maker-checker). actor None = the
+        # seed / a system process wrote the content: no human content editor.
+        existing.content_editor_id = actor_id
         row = existing
         db.commit()
         db.refresh(row)
@@ -11106,13 +11923,14 @@ def _report_structure_values(row, columns) -> dict:
 def _record_report_structure_edit(db: Session, template, actor_id: Optional[int], entity_type: str, action: str,
                                   old: Optional[dict], new: Optional[dict]) -> None:
     """A component / field change is a change to the template's content: the
-    actor becomes the template's last editor (the approve / publish / activate
-    maker-checker checks read updated_by_id) and the change is audited against
+    actor becomes the template's last CONTENT editor (content_editor_id, which
+    the approve / publish / activate maker-checker checks read) and the change is audited against
     the TEMPLATE id (entity types _REPORT_STRUCTURE_AUDIT_TYPES, listed by
     get_report_template_audit). Uncommitted: the caller's commit writes the
     edit and its audit row together."""
     if actor_id is not None:
         template.updated_by_id = actor_id
+    template.content_editor_id = actor_id   # None = the seed / a system process wrote this content
     record_tax_audit(db, actor_id=actor_id, action=action, entity_type=entity_type, entity_id=template.id,
                      old_value=old, new_value=new, auto_commit=False)
 
@@ -11310,40 +12128,57 @@ def set_report_template_status(
         raise
 
 
-def _set_report_template_status(
-    db: Session, template_id: int, status: str, actor_id: Optional[int] = None, reason: Optional[str] = None,
-) -> ReportTemplate:
-    row = get_report_template(db, template_id)
+def report_template_status_check(
+    db: Session, row: "ReportTemplate", status: str, actor_id: Optional[int] = None, *, lock: bool = True,
+    readiness: bool = False,
+) -> dict:
+    """The lifecycle checks for moving `row` to `status`, in the order the status
+    change applies them; the FIRST failing check as a structured result
+    {allowed, message, blockerKind, gate} (template_activation.as_result), or
+    allowed. The message is exactly the text the status change raises.
+
+    Order: known status -> transition -> four-eyes R1 / R2 (Published / Active)
+    -> the country template_activation_refusal hook (Active) -> four-eyes R3
+    (Active) -> one Active version per slot (Active). `lock` takes Hong Kong's
+    serialising row lock before the slot check, as the status change always has.
+    `readiness` (the dry run, report_template_activation_readiness) uses a
+    country's template_activation_readiness hook where it declares one; the
+    status change never sets it."""
+    from app.modules.payroll import template_activation as ta
+
     if status not in REPORT_TEMPLATE_TRANSITIONS:
-        raise BadRequestException(f"Unknown report template status {status!r} — one of "
-                                  f"{', '.join(REPORT_TEMPLATE_TRANSITIONS)}.")
+        return ta.ActivationRefusal(f"Unknown report template status {status!r} — one of "
+                                    f"{', '.join(REPORT_TEMPLATE_TRANSITIONS)}.", ta.UNKNOWN_STATUS).as_result()
     allowed = REPORT_TEMPLATE_TRANSITIONS.get(row.status, ())
     if status not in allowed:
-        raise BadRequestException(
+        return ta.ActivationRefusal(
             f"{row.template_key} v{row.version} cannot move from {row.status} to {status}"
             + (f" (allowed: {', '.join(allowed)})." if allowed else " — Superseded is final.")
             + (" A released version is never edited in place — create a new version instead."
                if row.status in ("Published", "Active", "Superseded") and status in _EDITABLE_TEMPLATE_STATUSES else "")
             + (" Publishing requires an Approved template — use \"Approve\" (a distinct Super Admin) first."
-               if status == "Published" and row.status in ("Draft", "Review") else "")
-        )
+               if status == "Published" and row.status in ("Draft", "Review") else ""),
+            ta.TRANSITION,
+        ).as_result()
     if status in ("Published", "Active"):
-        # Minimum viable maker-checker gate, same contract as
-        # set_jurisdiction_pack_status: author cannot self-approve.
-        if not row.approved_by_id or row.approved_by_id == row.updated_by_id:
-            raise BadRequestException(
-                "This template needs a distinct approver before it can be Published/Activated — "
-                "use \"Approve\" (a different Super Admin than whoever last edited it)."
-            )
+        # Four-eyes R1 / R2 (report_template_four_eyes_refusal).
+        refusal = report_template_four_eyes_refusal(row, status, actor_id, activator_rule=False)
+        if refusal:
+            return ta.as_result(refusal, ta.FOUR_EYES)
     if status == "Active" and jurisdiction_hooks.has_module(row.jurisdiction_country):
         # Jurisdiction report templates (Hong Kong, Saudi Arabia): reviewed
         # source evidence and an activator other than the approver. Other
         # countries unchanged.
-        refusal = jurisdiction_hooks.call(row.jurisdiction_country, "template_activation_refusal", db, row, actor_id)
+        refusal = _report_template_country_gate(db, row, actor_id, readiness=readiness)
         if refusal:
-            raise BadRequestException(refusal)
+            return ta.as_result(refusal, ta.JURISDICTION_GATE)
     if status == "Active":
-        if row.jurisdiction_country == "HK":
+        # Four-eyes R3 (the approver may not activate), after the country hook.
+        refusal = report_template_four_eyes_refusal(row, status, actor_id)
+        if refusal:
+            return ta.as_result(refusal, ta.FOUR_EYES)
+    if status == "Active":
+        if lock and row.jurisdiction_country == "HK":
             # Same serialization as HK pack activation: one Active template per
             # report type and year, even under concurrent activations.
             db.query(ReportTemplate).filter(
@@ -11363,12 +12198,83 @@ def _set_report_template_status(
             .first()
         )
         if conflict:
-            raise BadRequestException(
+            return ta.ActivationRefusal(
                 f"Template {conflict.template_key} v{conflict.version} is already Active for this "
-                f"jurisdiction/reporting year/report type — supersede it before activating a new version."
-            )
+                f"jurisdiction/reporting year/report type — supersede it before activating a new version.",
+                ta.CONFLICT,
+            ).as_result()
+    return dict(ta.ALLOWED)
+
+
+def _report_template_country_gate(db: Session, row: "ReportTemplate", actor_id: Optional[int], *,
+                                  readiness: bool = False):
+    """The country's template activation hook: the refusal hook, or — for the
+    readiness dry run only — the country's readiness hook when it declares one."""
+    from app.modules.payroll import template_activation as ta
+
+    country = row.jurisdiction_country
+    name = ta.READINESS_HOOK if readiness and jurisdiction_hooks.declares(country, ta.READINESS_HOOK) else ta.REFUSAL_HOOK
+    return jurisdiction_hooks.call(country, name, db, row, actor_id)
+
+
+def report_template_activation_readiness(db: Session, row: "ReportTemplate", actor_id: Optional[int] = None) -> dict:
+    """Whether `actor_id` could move `row` to Active now, and why not — a PURE
+    DRY RUN of the status change's own checks (report_template_status_check):
+    no row lock, no audit row, no security event, no write of any kind (autoflush
+    off; it only reads). Computed per request for the calling Super Admin — four-
+    eyes R3 depends on who asks — and never cached.
+
+    {canActivate, blockedReason, blockerKind, gate}: the first check the real
+      status change would refuse, with exactly its message.
+    countryGate: the country's own gate alone, whatever the current status (the
+      list badge: a Draft Belgian template is already known to be blocked at G3).
+    deferredChecks: checks the dry run cannot make without tenant data (Mexico's
+      payslip proof) — the real activation still makes them.
+    nextStatuses: the statuses the lifecycle allows from the current one."""
+    from app.modules.payroll import template_activation as ta
+
+    country = row.jurisdiction_country
+    with db.no_autoflush:
+        active = report_template_status_check(db, row, "Active", actor_id, lock=False, readiness=True)
+        gate = dict(ta.ALLOWED)
+        deferred = []
+        if jurisdiction_hooks.has_module(country):
+            gate = ta.as_result(_report_template_country_gate(db, row, actor_id, readiness=True), ta.JURISDICTION_GATE)
+            if jurisdiction_hooks.declares(country, ta.DEFERRED_HOOK):
+                deferred = list(jurisdiction_hooks.call(country, ta.DEFERRED_HOOK, db, row) or [])
+    return {
+        "canActivate": active["allowed"], "blockedReason": active["message"],
+        "blockerKind": active["blockerKind"], "gate": active["gate"],
+        "countryGate": gate, "deferredChecks": deferred,
+        "nextStatuses": list(REPORT_TEMPLATE_TRANSITIONS.get(row.status, ())),
+    }
+
+
+def report_template_list_readiness(db: Session, row: "ReportTemplate", actor_id: Optional[int] = None) -> dict:
+    """The list view's lighter readiness: the country gate alone (same dry run,
+    same hooks as report_template_activation_readiness, nothing else). The full
+    readiness runs one slot query per template, which on the remote database
+    made the list a round trip per row slower; the detail response carries it."""
+    from app.modules.payroll import template_activation as ta
+
+    gate = dict(ta.ALLOWED)
+    if jurisdiction_hooks.has_module(row.jurisdiction_country):
+        with db.no_autoflush:
+            gate = ta.as_result(_report_template_country_gate(db, row, actor_id, readiness=True), ta.JURISDICTION_GATE)
+    return {"countryGate": gate, "partial": True}
+
+
+def _set_report_template_status(
+    db: Session, template_id: int, status: str, actor_id: Optional[int] = None, reason: Optional[str] = None,
+) -> ReportTemplate:
+    row = get_report_template(db, template_id)
+    check = report_template_status_check(db, row, status, actor_id)
+    if not check["allowed"]:
+        raise BadRequestException(check["message"])
     old_status = row.status
     row.status = status
+    # updated_by_id = "last actor of any change". content_editor_id is NOT
+    # touched: a status change (Published included) is not a content edit.
     row.updated_by_id = actor_id
     db.commit()
     db.refresh(row)
@@ -11379,6 +12285,67 @@ def _set_report_template_status(
         reason=reason,
     )
     return row
+
+
+# ═══ Report-template four-eyes rules (2026-11-18 — MAKER-CHECKER CHANGE, requires
+# ZP-PRIV review (Rugvedh) before merge) ═══════════════════════════════════════
+# Explicit rules over content_editor_id (the last CONTENT editor; status changes
+# and Approve never set it) instead of updated_by_id, which every status change
+# overwrote: an approver who clicked Published became the "editor", after which
+# approver == editor refused Active for everyone (the Published trap).
+#   R1 no self-approval — Published / Active (all countries): the recorded approver
+#      != last content editor; Approve refuses it up front for
+#      _SELF_APPROVAL_REFUSED_COUNTRIES (others record it and are refused at release, as before).
+#   R2 Published needs a recorded approver (unchanged).
+#   R3 the approver may not activate — Active: activator != approver, for the
+#      countries that already apply it to packs (_APPROVER_NOT_ACTIVATOR_COUNTRIES;
+#      owner decision 2026-09-28 keeps "checker approves and activates" elsewhere).
+# Order at Active: R1 / R2, then the country template_activation_refusal hook
+# (unchanged — its own rule and message win), then R3.
+
+def _who(user_id: Optional[int]) -> str:
+    return f"user #{user_id}" if user_id is not None else "a system process"
+
+
+def report_template_content_editor_from_audit(db: Session, template) -> tuple:
+    """(user id or None, audit row id or None): the last CONTENT editor as the
+    audit log records it — the actor of the latest content-change row (template
+    create / update / new_version other than "Approver set", or any component /
+    field row). None = the seed / a system process wrote it, or no such row.
+    Never updated_by_id. Same rule as migration d7a3f1c9e5b2's backfill."""
+    rows = (db.query(TaxConfigurationAudit)
+            .filter(TaxConfigurationAudit.entity_id == template.id,
+                    TaxConfigurationAudit.entity_type.in_(("report_template",) + _REPORT_STRUCTURE_AUDIT_TYPES))
+            .order_by(TaxConfigurationAudit.created_at.desc(), TaxConfigurationAudit.id.desc()).all())
+    for a in rows:
+        if a.entity_type in _REPORT_STRUCTURE_AUDIT_TYPES or (
+                a.action in ("create", "update", "new_version") and a.reason != "Approver set"):
+            return a.actor_id, a.id
+    return None, None
+
+
+def report_template_four_eyes_refusal(row: "ReportTemplate", status: str, actor_id: Optional[int],
+                                      activator_rule: bool = True) -> Optional[str]:
+    """Why `actor_id` may not move `row` to Published / Active, naming the rule
+    and who may take the next step; None when the four-eyes rules allow it.
+    activator_rule=False checks R1 / R2 only (the status change runs R3 after
+    the country hook, so a country's own activator rule keeps its message)."""
+    from app.modules.payroll.template_activation import FOUR_EYES, ActivationRefusal
+
+    label = f"{row.template_key} v{row.version}"
+    editor = row.content_editor_id
+    if not row.approved_by_id:
+        return ActivationRefusal(f"Four-eyes rule (approval required — a distinct approver is required): {label} has no recorded approver. Use \"Approve\" — any Super "
+                f"Admin other than its last content editor ({_who(editor)}) — before it can be {status}.", FOUR_EYES)
+    if editor is not None and row.approved_by_id == editor:
+        return ActivationRefusal(f"Four-eyes rule (no self-approval — a distinct approver is required): the recorded approver "
+                f"({_who(row.approved_by_id)}) is also the last content editor of {label}. A different Super Admin "
+                f"must \"Approve\" it before it can be {status}.", FOUR_EYES)
+    if (activator_rule and status == "Active" and row.jurisdiction_country in _APPROVER_NOT_ACTIVATOR_COUNTRIES
+            and actor_id is not None and actor_id == row.approved_by_id):
+        return ActivationRefusal(f"Four-eyes rule (the approver may not activate): you approved {label}. A different Super Admin — not "
+                f"{_who(row.approved_by_id)} — must activate it.", FOUR_EYES)
+    return None
 
 
 # Countries where NO editor of a report-template version (metadata, component
@@ -11414,14 +12381,17 @@ def set_report_template_approver(db: Session, template_id: int, actor_id: Option
                    "replaced; create a new version to approve changed content.")
         _audit_refusal(db, ReportTemplate, "report_template", row.id, "approve", actor_id, message)   # Phase 6.5
         raise BadRequestException(message)
-    # Completion programme (Singapore opt-in, the pack rule of Phase 6.5 B):
-    # the last editor's self-approval is refused HERE — previously it was
-    # recorded (with an audit row calling it an approval) and only refused
-    # later, at Publish.
+    # Four-eyes R1 (2026-11-18): the last CONTENT editor's self-approval is
+    # refused HERE for _SELF_APPROVAL_REFUSED_COUNTRIES (as before); every
+    # other country records it and refuses it at Published / Active
+    # (report_template_four_eyes_refusal) — same outcome, no behaviour change.
+    # It reads content_editor_id, so a status change (e.g. this admin moving
+    # it to Approved) never makes them the "editor".
     if (row.jurisdiction_country in _SELF_APPROVAL_REFUSED_COUNTRIES and actor_id is not None
-            and row.updated_by_id is not None and row.updated_by_id == actor_id):
-        message = (f"The Super Admin who last edited {row.template_key} v{row.version} cannot approve it — "
-                   "a different Super Admin must approve (maker-checker).")
+            and row.content_editor_id is not None and row.content_editor_id == actor_id):
+        message = (f"Four-eyes rule (no self-approval): you last edited the content of {row.template_key} "
+                   f"v{row.version}, so you cannot approve it. A different Super Admin — not {_who(actor_id)} — "
+                   "must approve (maker-checker).")
         _audit_refusal(db, ReportTemplate, "report_template", row.id, "approve", actor_id, message)
         raise BadRequestException(message)
     # Hong Kong opt-in: the approver must have made NONE of this version's edits
@@ -11445,6 +12415,21 @@ def set_report_template_approver(db: Session, template_id: int, actor_id: Option
         new_value={"approved_by_id": actor_id, "status": row.status}, reason="Approver set",
     )
     return row
+
+
+def audit_actor_names(db: Session, actor_ids) -> dict:
+    """{user id: display name} for audit rows: first + last name only — one
+    query, no other user field read, and no PRIVILEGED_READ event (this is not a
+    user-detail view). A user with no name, or no longer present, reads
+    "User #<id>"."""
+    from app.modules.auth.models import User
+
+    ids = sorted({i for i in actor_ids if i is not None})
+    if not ids:
+        return {}
+    found = {uid: " ".join(p for p in ((first or "").strip(), (last or "").strip()) if p)
+             for uid, first, last in db.query(User.id, User.first_name, User.last_name).filter(User.id.in_(ids))}
+    return {uid: (found.get(uid) or f"User #{uid}") for uid in ids}
 
 
 def get_report_template_audit(db: Session, template_id: int) -> List[TaxConfigurationAudit]:
@@ -11863,6 +12848,114 @@ def list_available_reports_for_org(db: Session, organization_id: int, reporting_
         seen.setdefault((row.jurisdiction_country, row.report_type), row.name)
     ordered = sorted(seen.items(), key=lambda kv: (countries.index(kv[0][0]) if kv[0][0] in countries else 99, kv[0][1]))
     return [{"reportType": rt, "name": name, "country": country} for (country, rt), name in ordered]
+
+
+# Report types with their own Org Admin generate panel on /payroll/reports.
+# Everything else that the generic payslip-column generator can render uses
+# the generic run-based panel; types it refuses get a pointer to their own
+# workspace instead of a Generate button that would only fail.
+_CATALOG_GENERATORS = {
+    ("IN", "FORM_138"): "in_form_138",
+    ("IN", "FORM_130"): "in_form_130",
+    ("IN", "FORM_123"): "in_form_123",
+    ("AU", "SUPERSTREAM"): "au_superstream",
+}
+
+
+def _catalog_generator(country: str, report_type: str) -> str:
+    if (country, report_type) in _CATALOG_GENERATORS:
+        return _CATALOG_GENERATORS[(country, report_type)]
+    if country == "SG":
+        from app.modules.payroll.engine.jurisdictions.singapore.statutory_summary import (
+            SG_DEDICATED_GENERATOR_REPORT_TYPES,
+        )
+
+        if report_type in SG_DEDICATED_GENERATOR_REPORT_TYPES:
+            return "dedicated"
+    if (country == "HK" and report_type in _HK_DEDICATED_GENERATOR_REPORT_TYPES) or \
+            (country == "MX" and report_type in MX_DEDICATED_GENERATOR_REPORT_TYPES) or \
+            (country == "CH" and report_type == _switzerland_service.CH_LOHNAUSWEIS_REPORT_TYPE) or \
+            (country == "AU" and report_type == "AU_PAYROLL_TAX_RETURN"):
+        return "dedicated"
+    return "generic_run"
+
+
+def list_report_catalog_for_org(db: Session, organization_id: int) -> dict:
+    """Org-facing statutory form catalog for /payroll/reports, per payroll
+    country: every form Super Admin has Published/Active in
+    payroll_report_templates (the same rows Super Admin → Report Templates
+    edits), each with its available reporting years and its Active filing
+    calendar (due dates). A form Super Admin drafts, archives or supersedes
+    without a Published/Active successor drops out on the next load — no
+    frontend list to keep in sync."""
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    default_country, countries = _org_report_countries(db, organization_id)
+    state = getattr(company, "jurisdiction_state", None) or None
+    out = {c: [] for c in countries}
+    if not countries:
+        return {"defaultCountry": default_country, "countries": []}
+
+    templates = (
+        db.query(ReportTemplate)
+        .filter(
+            ReportTemplate.jurisdiction_country.in_(countries),
+            ReportTemplate.status.in_(["Published", "Active"]),
+        )
+        .order_by(ReportTemplate.reporting_year.desc(), ReportTemplate.updated_at.desc())
+        .all()
+    )
+    calendar = (
+        db.query(StatutoryFilingCalendar)
+        .filter(StatutoryFilingCalendar.jurisdiction_country.in_(countries), StatutoryFilingCalendar.status == "Active")
+        .order_by(StatutoryFilingCalendar.due_date.asc())
+        .all()
+    )
+    forms = {}
+    for t in templates:
+        # A state-scoped template belongs to the org only for its default
+        # country's own state; other states' forms are another employer's.
+        if t.jurisdiction_state and not (t.jurisdiction_country == default_country and t.jurisdiction_state == state):
+            continue
+        key = (t.jurisdiction_country, t.report_type)
+        form = forms.get(key)
+        if form is None:
+            form = forms[key] = {
+                "country": t.jurisdiction_country,
+                "reportType": t.report_type,
+                "templateKey": t.template_key,
+                "name": t.name,
+                "description": t.description,
+                "regulatoryAuthority": t.regulatory_authority,
+                "documentScope": t.document_scope or "AGGREGATE",
+                "generator": _catalog_generator(t.jurisdiction_country, t.report_type),
+                "years": [],
+                "filingCalendar": [],
+            }
+            out.setdefault(t.jurisdiction_country, []).append(form)
+        year = next((y for y in form["years"] if y["reportingYear"] == t.reporting_year), None)
+        # Active beats Published for the same year (get_applicable_report_template's rule).
+        if year is None:
+            form["years"].append({"reportingYear": t.reporting_year, "templateId": t.id, "version": t.version,
+                                  "status": t.status, "state": t.jurisdiction_state})
+        elif year["status"] != "Active" and t.status == "Active":
+            year.update(templateId=t.id, version=t.version, status=t.status, state=t.jurisdiction_state)
+    for row in calendar:
+        if row.jurisdiction_state and not (row.jurisdiction_country == default_country and row.jurisdiction_state == state):
+            continue
+        form = forms.get((row.jurisdiction_country, row.report_type))
+        if form is not None:
+            form["filingCalendar"].append({
+                "reportingYear": row.reporting_year, "periodKey": row.period_key, "periodLabel": row.period_label,
+                "dueDate": row.due_date.isoformat() if row.due_date else None,
+                "paymentDueDate": row.payment_due_date.isoformat() if row.payment_due_date else None,
+            })
+    return {
+        "defaultCountry": default_country,
+        "countries": [
+            {"country": c, "forms": sorted(out.get(c, []), key=lambda f: (f["name"] or f["reportType"]))}
+            for c in countries
+        ],
+    }
 
 
 def _org_report_countries(db: Session, organization_id: int) -> Tuple[Optional[str], List[str]]:
@@ -19875,9 +20968,11 @@ def _attach_document_scope(db: Session, rows: List[GeneratedReport]) -> List[Gen
 
 def get_generated_reports(
     db: Session, organization_id: int, payroll_run_id: Optional[int] = None,
-    report_type: Optional[str] = None, status: Optional[str] = None,
+    report_type: Optional[str] = None, status: Optional[str] = None, country: Optional[str] = None,
 ) -> List[GeneratedReport]:
     query = db.query(GeneratedReport).filter(GeneratedReport.organization_id == organization_id)
+    if country:
+        query = query.filter(GeneratedReport.jurisdiction_country == _normalize_country(country))
     if payroll_run_id:
         query = query.filter(GeneratedReport.payroll_run_id == payroll_run_id)
     if report_type:
@@ -26145,6 +27240,12 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         # IE-045 (no reconstructing a historical result from current content)
         # is only satisfiable because the RPN actually applied is frozen here.
         "ie_calculation_snapshot": _ie_payslip_snapshot(result),
+        # United Arab Emirates (ZP-AE-ENG-001): the breakdown (pension, gratuity /
+        # savings, pack values used) so payslip, run and reports show one figure.
+        "ae_calculation_snapshot": result.ae_result,
+        # Spain (ZP-ES-ENG-001): bases, Social Security families, solidarity
+        # tranches, IRPF version / rate and the pack values used.
+        "es_calculation_snapshot": result.es_result,
         "it_calculation_snapshot": _italy_service.it_payslip_snapshot(result),
         "ch_calculation_snapshot": _switzerland_service.ch_payslip_snapshot(result, frozen=switzerland_frozen),
         # Saudi Arabia (ZP-SA-ENG-001): the frozen GOSI picture (worker class,
@@ -30921,6 +32022,18 @@ def _bulk_row_failure(row_ref: dict, exc: Exception) -> dict:
     return failure
 
 
+def _validate_employee_contact(fields: dict, country_code: Optional[str], current=None) -> dict:
+    """Server-side email / phone rules for every employee write path (see
+    contact_validation): normalises the values in place and turns a failure
+    into a 400 with a message the user can act on."""
+    from app.modules.payroll.contact_validation import ContactValidationError, normalize_employee_contact
+
+    try:
+        return normalize_employee_contact(fields, country_code, current=current)
+    except ContactValidationError as exc:
+        raise BadRequestException(str(exc)) from None
+
+
 def _resolve_employee_country(db: Session, organization_id: int, explicit_country_code: Optional[str]) -> str:
     """Per-employee jurisdiction override if given, else the org's default —
     same fallback pattern _resolve_employee_calc_inputs uses for payroll
@@ -30997,6 +32110,7 @@ def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> 
     country_code = _resolve_employee_country(db, organization_id, employee_data.get("country_code"))
     _assert_employee_country_entitled(db, organization_id, country_code)
     employee_data["country_code"] = country_code
+    _validate_employee_contact(employee_data, country_code)
     _fill_missing_basic_hra(employee_data, db, organization_id)
     strategy = get_employee_validation_strategy(country_code)
     employee_data["compliance_fields"] = strategy.validate(employee_data.get("compliance_fields") or {})
@@ -31081,6 +32195,9 @@ def update_employee(db: Session, employee_id: int, data: EmployeeUpdate, organiz
         updates["compliance_fields"] = strategy.validate(merged_compliance)
         updates["country_code"] = country_code
         updates.update(strategy.sync_to_columns(updates["compliance_fields"]))
+    # Only a changed email / phone is checked: an unchanged legacy value
+    # saved before these rules does not block editing other fields.
+    _validate_employee_contact(updates, country_code, current=employee)
 
     check_duplicate_employee_identifiers(
         db, organization_id,
@@ -31454,6 +32571,7 @@ def bulk_create_employees(db: Session, data: BulkEmployeeRequest, organization_i
         _fill_missing_basic_hra(mapped, db, organization_id)
         try:
             _assert_employee_country_entitled(db, organization_id, country_code)
+            _validate_employee_contact(mapped, country_code)
             strategy = get_employee_validation_strategy(country_code)
             mapped["compliance_fields"] = strategy.validate(row.complianceFields or {})
             mapped.update(strategy.sync_to_columns(mapped["compliance_fields"]))
@@ -31575,6 +32693,7 @@ def bulk_update_employees(db: Session, data: BulkEmployeeRequest, organization_i
                 mapped["compliance_fields"] = strategy.validate(merged_compliance)
                 mapped["country_code"] = country_code
                 mapped.update(strategy.sync_to_columns(mapped["compliance_fields"]))
+            _validate_employee_contact(mapped, mapped.get("country_code", employee.country_code), current=employee)
             check_duplicate_employee_identifiers(
                 db, organization_id,
                 mapped.get("email", employee.email),
@@ -37670,26 +38789,7 @@ def get_company_details(db: Session, organization_id: int) -> CompanyComplianceD
             from app.modules.payroll.brazil_dormancy import entering_brazil_refusal
             if code and entering_brazil_refusal(row.jurisdiction_country, code):
                 code = None
-            # Japan (ZP-JP-ENG-001 Phase 1 dormancy): never back-fill INTO Japan.
-            from app.modules.payroll.japan_dormancy import entering_japan_refusal
-            if code and entering_japan_refusal(row.jurisdiction_country, code):
-                code = None
-            # New Zealand (ZP-NZ-ENG-001 Phase 0 dormancy): never back-fill INTO NZ.
-            from app.modules.payroll.nz_dormancy import entering_nz_refusal
-            if code and entering_nz_refusal(row.jurisdiction_country, code, row.organization_id):
-                code = None
-            # Poland (ZP-PL-ENG-001 Phase 0 dormancy): never back-fill INTO Poland.
-            from app.modules.payroll.poland_dormancy import entering_poland_refusal
-            if code and entering_poland_refusal(row.jurisdiction_country, code, row.organization_id):
-                code = None
-            # Malaysia (ZP-MY-ENG-001 Phase 0 dormancy): never back-fill INTO Malaysia.
-            from app.modules.payroll.malaysia_dormancy import entering_malaysia_refusal
-            if code and entering_malaysia_refusal(row.jurisdiction_country, code, row.organization_id):
-                code = None
-            # Belgium (ZP-BE-ENG-001 Phase 1 dormancy): never back-fill INTO Belgium.
-            from app.modules.payroll.belgium_dormancy import entering_belgium_refusal
-            if code and entering_belgium_refusal(row.jurisdiction_country, code, row.organization_id):
-                code = None
+            # JP, NZ, PL, MY, BE have no dormancy switch (gate removal 2026-11-25).
             if code and row.jurisdiction_country != code:
                 row.jurisdiction_country = code
                 changed = True
@@ -37786,36 +38886,7 @@ def update_company_details(db: Session, organization_id: int, data: CompanyDetai
     br_refusal = entering_brazil_refusal(row.jurisdiction_country, incoming_country)
     if br_refusal:
         raise BadRequestException(br_refusal)
-    # Japan (ZP-JP-ENG-001 Phase 1): choosing Japan is refused the same way
-    # while Japan onboarding is disabled.
-    from app.modules.payroll.japan_dormancy import entering_japan_refusal
-    jp_refusal = entering_japan_refusal(row.jurisdiction_country, incoming_country)
-    if jp_refusal:
-        raise BadRequestException(jp_refusal)
-    # New Zealand (ZP-NZ-ENG-001 Phase 0): choosing New Zealand is refused the
-    # same way while New Zealand onboarding is disabled.
-    from app.modules.payroll.nz_dormancy import entering_nz_refusal
-    nz_refusal = entering_nz_refusal(row.jurisdiction_country, incoming_country, row.organization_id)
-    if nz_refusal:
-        raise BadRequestException(nz_refusal)
-    # Poland (ZP-PL-ENG-001 Phase 0): choosing Poland is refused the same way
-    # while Poland onboarding is disabled.
-    from app.modules.payroll.poland_dormancy import entering_poland_refusal
-    pl_refusal = entering_poland_refusal(row.jurisdiction_country, incoming_country, row.organization_id)
-    if pl_refusal:
-        raise BadRequestException(pl_refusal)
-    # Malaysia (ZP-MY-ENG-001 Phase 0): choosing Malaysia is refused the same
-    # way while Malaysia onboarding is disabled.
-    from app.modules.payroll.malaysia_dormancy import entering_malaysia_refusal
-    my_refusal = entering_malaysia_refusal(row.jurisdiction_country, incoming_country, row.organization_id)
-    if my_refusal:
-        raise BadRequestException(my_refusal)
-    # Belgium (ZP-BE-ENG-001 Phase 1): choosing Belgium is refused the same way
-    # while Belgium onboarding is disabled.
-    from app.modules.payroll.belgium_dormancy import entering_belgium_refusal
-    be_refusal = entering_belgium_refusal(row.jurisdiction_country, incoming_country, row.organization_id)
-    if be_refusal:
-        raise BadRequestException(be_refusal)
+    # JP, NZ, PL, MY, BE have no dormancy switch (gate removal 2026-11-25).
 
     field_map = {
         "name": "name", "type": "type", "taxNo": "tax_no", "employerId": "employer_id",
@@ -38853,6 +39924,8 @@ def get_dashboard_summary(db: Session, organization_id: int = None, year: int = 
         change_pct = None
         window = (all_start, all_end)
 
+    by_country = _dashboard_country_breakdown(db, organization_id, *window)
+    default_country = _resolve_org_country(db, organization_id) if organization_id else None
     return {
         "totalPayrollCost": total_net,
         "totalPayrollCostChangePct": change_pct,
@@ -38867,7 +39940,15 @@ def get_dashboard_summary(db: Session, organization_id: int = None, year: int = 
         "pendingApprovals": pending_approvals,
         # Multi-country orgs: the totals above add every currency together;
         # this is the same period per country, each in its own currency.
-        "byCountry": _dashboard_country_breakdown(db, organization_id, *window),
+        "byCountry": by_country,
+        # The org's primary (default-country) currency, Organization.currency
+        # override included — what a single-country dashboard is shown in.
+        # Never a hardcoded USD.
+        "defaultCountry": default_country,
+        "currency": _country_currency_code(db, organization_id, default_country, default_country) if default_country else None,
+        # True when the period's payslips span more than one currency: the
+        # top-level totals above are then NOT a meaningful single figure.
+        "mixedCurrencies": len({c["currency"] for c in by_country}) > 1,
     }
 
 
@@ -38885,6 +39966,8 @@ def _dashboard_country_breakdown(db: Session, organization_id: Optional[int], st
             sa_func.coalesce(sa_func.sum(PayslipItem.gross_pay), 0),
             sa_func.coalesce(sa_func.sum(PayslipItem.net_pay), 0),
             sa_func.coalesce(sa_func.sum(PayslipItem.tds), 0),
+            sa_func.coalesce(sa_func.sum(PayslipItem.attendance_deduction), 0),
+            sa_func.coalesce(sa_func.sum(PayslipItem.total_deductions), 0),
         )
         .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
         .filter(
@@ -38896,19 +39979,21 @@ def _dashboard_country_breakdown(db: Session, organization_id: Optional[int], st
         .all()
     )
     merged: Dict[str, dict] = {}
-    for code, count, gross, net, taxes in rows:
+    money_keys = ("totalGross", "totalNet", "totalTaxes", "totalAttendanceDeduction", "totalDeductions")
+    for code, count, gross, net, taxes, attendance, deductions in rows:
         country = _normalize_country(code or default_country or "")
-        entry = merged.setdefault(country, {"country": country, "payslips": 0, "totalGross": Decimal("0"),
-                                            "totalNet": Decimal("0"), "totalTaxes": Decimal("0")})
+        entry = merged.setdefault(country, {"country": country, "payslips": 0, **{k: Decimal("0") for k in money_keys}})
         entry["payslips"] += int(count)
         entry["totalGross"] += Decimal(str(gross))
         entry["totalNet"] += Decimal(str(net))
         entry["totalTaxes"] += Decimal(str(taxes))
+        entry["totalAttendanceDeduction"] += Decimal(str(attendance))
+        entry["totalDeductions"] += Decimal(str(deductions))
     result = []
     for country in _sort_org_countries(db, organization_id, merged):
         entry = merged[country]
         entry["currency"] = _country_currency_code(db, organization_id, country, default_country)
-        for key in ("totalGross", "totalNet", "totalTaxes"):
+        for key in money_keys:
             entry[key] = _round2(entry[key])
         result.append(entry)
     return result
@@ -38946,7 +40031,12 @@ def _compute_attendance_deductions(db: Session, organization_id: int = None, yea
     return _round2(Decimal(str(total)))
 
 
-def get_dashboard_trend(db: Session, organization_id: int = None, months: int = 6, year: int = None, month: int = None) -> List[dict]:
+def get_dashboard_trend(db: Session, organization_id: int = None, months: int = 6, year: int = None, month: int = None,
+                        country: Optional[str] = None) -> List[dict]:
+    """Monthly gross/net. Without `country` it sums whole runs (every
+    currency together — only meaningful for a single-currency org); with
+    `country` it sums that country's payslips only, so every point is in one
+    currency, returned on each point as `currency`."""
     if year and month:
         start_m = month - months + 1
         start_y = year
@@ -38972,13 +40062,35 @@ def get_dashboard_trend(db: Session, organization_id: int = None, months: int = 
             window_start = date(now.year, now.month, 1)
         window_end = date(now.year, now.month + 1, 1) if now.month < 12 else date(now.year + 1, 1, 1)
 
-    query = db.query(
-        sa_func.extract("year", PayrollRun.period_start).label("y"),
-        sa_func.extract("month", PayrollRun.period_start).label("m"),
-        sa_func.coalesce(sa_func.sum(PayrollRun.total_gross), 0).label("gross"),
-        sa_func.coalesce(sa_func.sum(PayrollRun.total_net), 0).label("net"),
-    )
-    query = _apply_org_filter(query, PayrollRun, organization_id)
+    currency = None
+    if country and organization_id is not None:
+        country = _normalize_country(country)
+        default_country = _resolve_org_country(db, organization_id)
+        currency = _country_currency_code(db, organization_id, country, default_country)
+        country_filter = PayslipItem.country_code == country
+        if country == default_country:
+            # Payslips from before country_code was recorded belong to the default country.
+            country_filter = or_(country_filter, PayslipItem.country_code.is_(None))
+        query = (
+            db.query(
+                sa_func.extract("year", PayrollRun.period_start).label("y"),
+                sa_func.extract("month", PayrollRun.period_start).label("m"),
+                sa_func.coalesce(sa_func.sum(PayslipItem.gross_pay), 0).label("gross"),
+                sa_func.coalesce(sa_func.sum(PayslipItem.net_pay), 0).label("net"),
+            )
+            .select_from(PayslipItem)
+            .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+            .filter(PayrollRun.organization_id == organization_id, country_filter,
+                    PayslipItem.status != PayslipStatus.FAILED)
+        )
+    else:
+        query = db.query(
+            sa_func.extract("year", PayrollRun.period_start).label("y"),
+            sa_func.extract("month", PayrollRun.period_start).label("m"),
+            sa_func.coalesce(sa_func.sum(PayrollRun.total_gross), 0).label("gross"),
+            sa_func.coalesce(sa_func.sum(PayrollRun.total_net), 0).label("net"),
+        )
+        query = _apply_org_filter(query, PayrollRun, organization_id)
     query = query.filter(PayrollRun.period_start >= window_start, PayrollRun.period_start < window_end)
     rows = query.group_by(
         sa_func.extract("year", PayrollRun.period_start),
@@ -38997,6 +40109,7 @@ def get_dashboard_trend(db: Session, organization_id: int = None, months: int = 
             "month": f"{month_name[m][:3]} {y}",
             "gross": buckets[(y, m)]["gross"],
             "net": buckets[(y, m)]["net"],
+            **({"currency": currency, "country": country} if currency else {}),
         }
         for (y, m) in ordered_keys
     ]

@@ -1880,7 +1880,7 @@ def za_national_id_is_valid(value) -> bool:
 class ZAEmployeeValidation(EmployeeValidationStrategy):
     """South Africa (ZP-ZA-ENG-001 Phase 5) - identity and bank validation.
 
-    DORMANT: consulted only while ZA_TENANT_ONBOARDING_ENABLED is on.
+    An ordinary country validator (no dormancy switch since 2026-11-25).
     Exactly one of national_id / passport_number is required. The 13-digit
     national ID carries a real YYMMDD date and the standard Luhn check digit.
     The 10-digit SARS income-tax number is format-checked only: its check
@@ -1993,7 +1993,7 @@ def pl_regon_is_valid(value) -> bool:
 class PLEmployeeValidation(EmployeeValidationStrategy):
     """Poland (ZP-PL-ENG-001) - employee fields that are NOT vault-only.
 
-    DORMANT: consulted only while PL_TENANT_ONBOARDING_ENABLED is on.
+    An ordinary country validator (no dormancy switch since 2026-11-25).
     PESEL and NIP are held ONLY in the encrypted identifier vault
     (payroll_pl_identifier_vault via /api/payroll/poland/employees/{id}/
     identifiers, spec section 13, PL-025): a compliance field carrying either
@@ -2077,8 +2077,8 @@ def my_member_no_format_ok(value) -> bool:
 class MYEmployeeValidation(EmployeeValidationStrategy):
     """Malaysia (ZP-MY-ENG-001) - employee fields that are NOT vault-only.
 
-    DORMANT: consulted only while MY_TENANT_ONBOARDING_ENABLED is on (or a
-    canary organisation exists). MyKad/NRIC, TIN, EPF and SOCSO member numbers
+    An ordinary country validator (no dormancy switch since 2026-11-25).
+    MyKad/NRIC, TIN, EPF and SOCSO member numbers
     and work-pass numbers are held ONLY in the encrypted identifier vault
     (Phase 2, spec section 15): a compliance field carrying any of them is
     refused, never stored, and the refusal never echoes the value. Bank
@@ -2121,8 +2121,8 @@ class MYEmployeeValidation(EmployeeValidationStrategy):
 class BEEmployeeValidation(EmployeeValidationStrategy):
     """Belgium (ZP-BE-ENG-001 Phase 1) - the only employee field is the IBAN.
 
-    DORMANT: consulted only while BE_TENANT_ONBOARDING_ENABLED is on or a
-    canary organisation exists. NISS/INSZ is never an employee field: it is
+    An ordinary country validator (no dormancy switch since 2026-11-25).
+    NISS/INSZ is never an employee field: it is
     held ONLY in the encrypted identifier vault (Phase 4, D14, BE-040); a
     compliance field carrying it is refused, never stored, and the refusal
     never echoes the value. Worker category, Joint Committee and every other
@@ -2153,6 +2153,176 @@ class BEEmployeeValidation(EmployeeValidationStrategy):
                     "Belgian IBAN must be BE followed by 14 digits with a valid check digit.")
 
 
+class AEEmployeeValidation(EmployeeValidationStrategy):
+    """United Arab Emirates (ZP-AE-ENG-001, docs/uae). The facts the UAE
+    calculator routes on, held in compliance_fields and edited in the normal
+    employee screens. Statutory VALUES (rates, caps, day counts) are never here:
+    they live in the AE jurisdiction pack.
+
+    Combination rules (AE-021, AE-025, AE-031, AE-053): a GCC home country
+    exactly for GCC nationals; a GPSSA / ADPF scheme only for UAE nationals and
+    the GCC extension only for GCC nationals; a pension contribution salary
+    whenever a scheme applies (AE-019: from the authority record, never
+    guessed); end-of-service type only for expatriates, with the savings
+    enrolment date and Basic Wage at enrolment when on the savings scheme.
+    Unpaid absence days are derived from the payslip's attendance input, never
+    typed into the employee record.
+    """
+
+    country_code = "AE"
+    NATIONALITY_CATEGORIES = ("EXPATRIATE", "UAE_NATIONAL", "GCC_NATIONAL")
+    GCC_COUNTRIES = ("SA", "KW", "OM", "BH", "QA")
+    PENSION_SCHEMES = ("GPSSA_LAW_7_1999", "GPSSA_LAW_57_2023", "ADPF_IN_SERVICE", "ADPF_NEW_MEMBER",
+                       "GCC_EXTENSION", "NONE")
+    _UAE_SCHEMES = ("GPSSA_LAW_7_1999", "GPSSA_LAW_57_2023", "ADPF_IN_SERVICE", "ADPF_NEW_MEMBER")
+    _AMOUNT = re.compile(r"^\d{1,9}(\.\d{1,2})?$")
+    _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+    FIELD_SPECS = {
+        "nationality_category": {"required": True, "upper": True, "choices": list(NATIONALITY_CATEGORIES)},
+        "gcc_country": {"required": False, "upper": True, "choices": list(GCC_COUNTRIES)},
+        "pension_scheme": {"required": False, "upper": True, "choices": list(PENSION_SCHEMES)},
+        "pension_contribution_salary": {"required": False, "pattern": _AMOUNT, "strip_chars": ", ",
+                                        "error": "pension_contribution_salary must be an amount in AED."},
+        "government_support_eligible": {"required": False, "upper": True, "choices": ["YES", "NO"]},
+        "eos_regime": {"required": False, "upper": True, "choices": ["TRADITIONAL", "SAVINGS_SCHEME"]},
+        "savings_enrollment_date": {"required": False, "pattern": _DATE,
+                                    "error": "savings_enrollment_date must be YYYY-MM-DD."},
+        "savings_enrollment_basic_wage": {"required": False, "pattern": _AMOUNT, "strip_chars": ", ",
+                                          "error": "savings_enrollment_basic_wage must be an amount in AED."},
+        "work_pattern": {"required": False, "upper": True, "choices": ["FULL_TIME", "PART_TIME"]},
+        "emirates_id": {"required": False, "strip_chars": "- ", "pattern": re.compile(r"^784\d{12}$"),
+                        "error": "Emirates ID must be 15 digits starting with 784."},
+        "iban": {"required": False, "upper": True, "strip_chars": " "},
+    }
+    SENSITIVE_FIELDS = ("emirates_id",)
+    duplicate_field = "emirates_id"
+
+    @classmethod
+    def _validate_combination(cls, cleaned: dict) -> None:
+        errors = []
+        nationality = cleaned.get("nationality_category")
+        scheme = cleaned.get("pension_scheme")
+        if nationality == "GCC_NATIONAL":
+            if not cleaned.get("gcc_country"):
+                errors.append("gcc_country is required for a GCC national.")
+            if scheme not in (None, "GCC_EXTENSION"):
+                errors.append("A GCC national's pension_scheme is GCC_EXTENSION.")
+        elif cleaned.get("gcc_country"):
+            errors.append("gcc_country applies only to GCC nationals.")
+        if nationality == "UAE_NATIONAL" and scheme not in cls._UAE_SCHEMES:
+            errors.append("A UAE national needs a GPSSA or ADPF pension_scheme.")
+        if nationality == "EXPATRIATE" and scheme not in (None, "NONE"):
+            errors.append("An expatriate has no pension_scheme (end-of-service benefit applies instead).")
+        if scheme not in (None, "NONE") and not cleaned.get("pension_contribution_salary"):
+            errors.append("pension_contribution_salary is required when a pension scheme applies.")
+        if cleaned.get("government_support_eligible") and scheme not in ("GPSSA_LAW_7_1999", "GPSSA_LAW_57_2023"):
+            errors.append("government_support_eligible applies only to GPSSA schemes.")
+        regime = cleaned.get("eos_regime")
+        if nationality == "EXPATRIATE" and not regime:
+            errors.append("eos_regime (TRADITIONAL or SAVINGS_SCHEME) is required for an expatriate.")
+        if nationality in ("UAE_NATIONAL", "GCC_NATIONAL") and regime:
+            errors.append("eos_regime applies only to expatriates (nationals are covered by their pension scheme).")
+        if regime == "SAVINGS_SCHEME" and not (cleaned.get("savings_enrollment_date")
+                                               and cleaned.get("savings_enrollment_basic_wage")):
+            errors.append("savings_enrollment_date and savings_enrollment_basic_wage are required on the savings scheme.")
+        iban = cleaned.get("iban")
+        if iban and (not re.fullmatch(r"AE\d{21}", iban) or not iban_checksum_ok(iban)):
+            errors.append("UAE IBAN must be AE followed by 21 digits with a valid check digit.")
+        if errors:
+            raise BadRequestException("; ".join(errors))
+
+
+class ESEmployeeValidation(EmployeeValidationStrategy):
+    """Spain (ZP-ES-ENG-001, docs/spain). The facts the Spanish calculator
+    routes on, held in compliance_fields and edited in the normal employee
+    screens. Statutory VALUES (rates, bases, tranches, SMI) are never here: they
+    live in the ES jurisdiction pack.
+
+    Identifiers (ES-037): NIF/NIE with its official mod-23 check letter; the
+    Social Security number (NAF/NUSS) as 12 digits. Both are masked.
+    Combination rules: a TEMPORARY contract has an end date; SEPARATE_14 needs
+    the annual extra-pay total and its payment months (1-12); the short-contract
+    exception only for TEMPORARY contracts; children under 3 never exceed the
+    children count (Modelo 145 facts, ES-018 — declared by the employee, never
+    inferred). The AT/EP rate is per employee (docs/spain D10).
+    """
+
+    country_code = "ES"
+    _AMOUNT = re.compile(r"^\d{1,9}(\.\d{1,2})?$")
+    _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+    _COUNT = re.compile(r"^\d{1,2}$")
+    _CHECK_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
+    _NIF_NIE = re.compile(r"([0-9]{8}|[XYZ][0-9]{7})[A-Z]")
+    FIELD_SPECS = {
+        # Shapes checked in _validate_combination so a refused identifier is
+        # never echoed back in the error message (ES-058).
+        "nif_nie": {"required": False, "upper": True, "strip_chars": "- "},
+        "naf_nuss": {"required": False, "strip_chars": "/- "},
+        "contract_type": {"required": True, "upper": True, "choices": ["INDEFINITE", "TEMPORARY"]},
+        "contract_end_date": {"required": False, "pattern": _DATE, "error": "contract_end_date must be YYYY-MM-DD."},
+        "short_contract_exception": {"required": False, "upper": True, "choices": ["YES", "NO"]},
+        "contribution_group": {"required": True, "choices": [str(n) for n in range(1, 12)],
+                               "error": "contribution_group must be 1 to 11."},
+        "work_pattern": {"required": False, "upper": True, "choices": ["FULL_TIME", "PART_TIME"]},
+        "extra_pay_policy": {"required": True, "upper": True, "choices": ["PRORATED_12", "SEPARATE_14"]},
+        "extra_pay_annual_amount": {"required": False, "pattern": _AMOUNT, "strip_chars": ", ",
+                                    "error": "extra_pay_annual_amount must be an amount in EUR."},
+        "extra_pay_months": {"required": False, "strip_chars": " ", "pattern": re.compile(r"^\d{1,2}(,\d{1,2})*$"),
+                             "error": "extra_pay_months must be month numbers such as 6,12."},
+        "overtime_kind": {"required": False, "upper": True, "choices": ["OTHER", "FORCE_MAJEURE"]},
+        "at_ep_rate": {"required": False, "pattern": re.compile(r"^0(\.\d{1,6})?$"),
+                       "error": "at_ep_rate must be a fraction such as 0.015 (1.5%)."},
+        "family_situation": {"required": False, "choices": ["1", "2", "3"],
+                             "error": "family_situation must be 1, 2 or 3 (Modelo 145)."},
+        "children_count": {"required": False, "pattern": _COUNT, "error": "children_count must be a whole number."},
+        "children_under_3": {"required": False, "pattern": _COUNT, "error": "children_under_3 must be a whole number."},
+        "ascendants_count": {"required": False, "pattern": _COUNT, "error": "ascendants_count must be a whole number."},
+        "disability_degree": {"required": False, "upper": True, "choices": ["NONE", "33_TO_64", "65_PLUS"]},
+        "irpf_voluntary_rate": {"required": False, "pattern": re.compile(r"^\d{1,2}(\.\d{1,2})?$"),
+                                "error": "irpf_voluntary_rate must be a percentage such as 15 or 15.5."},
+        "iban": {"required": False, "upper": True, "strip_chars": " "},
+    }
+    SENSITIVE_FIELDS = ("nif_nie", "naf_nuss")
+    duplicate_field = "nif_nie"
+
+    @classmethod
+    def nif_nie_check_letter_ok(cls, value: str) -> bool:
+        number = {"X": "0", "Y": "1", "Z": "2"}.get(value[0], value[0]) + value[1:-1]
+        return cls._CHECK_LETTERS[int(number) % 23] == value[-1]
+
+    @classmethod
+    def _validate_combination(cls, cleaned: dict) -> None:
+        errors = []
+        nif = cleaned.get("nif_nie")
+        if nif and not cls._NIF_NIE.fullmatch(nif):
+            errors.append("NIF/NIE must be 8 digits + letter (DNI) or X/Y/Z + 7 digits + letter (NIE).")
+        elif nif and not cls.nif_nie_check_letter_ok(nif):
+            errors.append("NIF/NIE check letter is not valid.")
+        if cleaned.get("naf_nuss") and not re.fullmatch(r"\d{12}", cleaned["naf_nuss"]):
+            errors.append("The Social Security number (NAF/NUSS) must be 12 digits.")
+        contract = cleaned.get("contract_type")
+        if contract == "TEMPORARY" and not cleaned.get("contract_end_date"):
+            errors.append("contract_end_date is required for a TEMPORARY contract.")
+        if cleaned.get("short_contract_exception") and contract != "TEMPORARY":
+            errors.append("short_contract_exception applies only to TEMPORARY contracts.")
+        if cleaned.get("extra_pay_policy") == "SEPARATE_14":
+            if not cleaned.get("extra_pay_annual_amount"):
+                errors.append("extra_pay_annual_amount is required when extra payments are paid separately.")
+            if not cleaned.get("extra_pay_months"):
+                errors.append("extra_pay_months (for example 6,12) is required when extra payments are paid "
+                              "separately.")
+        months = cleaned.get("extra_pay_months")
+        if months and any(not 1 <= int(m) <= 12 for m in months.split(",")):
+            errors.append("extra_pay_months must be between 1 and 12.")
+        if cleaned.get("children_under_3") and int(cleaned["children_under_3"]) > int(cleaned.get("children_count") or 0):
+            errors.append("children_under_3 cannot exceed children_count.")
+        iban = cleaned.get("iban")
+        if iban and (not re.fullmatch(r"ES\d{22}", iban) or not iban_checksum_ok(iban)):
+            errors.append("Spanish IBAN must be ES followed by 22 digits with a valid check digit.")
+        if errors:
+            raise BadRequestException("; ".join(errors))
+
+
 _STRATEGIES = {
     "IN": INEmployeeValidation,
     "US": USEmployeeValidation,
@@ -2177,12 +2347,16 @@ _STRATEGIES = {
     "CH": CHEmployeeValidation,
     "SA": SAEmployeeValidation,
     "NL": NLEmployeeValidation,
+    # United Arab Emirates (ZP-AE-ENG-001): an ordinary country, no dormancy.
+    "AE": AEEmployeeValidation,
+    # Spain (ZP-ES-ENG-001, docs/spain): an ordinary country, no dormancy.
+    "ES": ESEmployeeValidation,
 }
 
 class NZEmployeeValidation(EmployeeValidationStrategy):
     """New Zealand (ZP-NZ-ENG-001 Phase 4).
 
-    DORMANT: consulted only while NZ_TENANT_ONBOARDING_ENABLED is on. Every
+    An ordinary country validator (no dormancy switch since 2026-11-25). Every
     statutory fact (tax code, KiwiSaver, student loan, notices) lives in the
     effective-dated payroll_nz_* records with a second person's approval, and
     the IRD number lives ONLY in the encrypted IRD vault (NZ-023): a
@@ -2204,6 +2378,35 @@ class NZEmployeeValidation(EmployeeValidationStrategy):
         return super().validate(compliance)
 
 
+class JPEmployeeValidation(EmployeeValidationStrategy):
+    """Japan (ZP-JP-ENG-001) - added with the gate removal (owner decision
+    2026-11-25, P4b) so a Japanese employee can be created through the
+    ordinary employee flow, like Spain.
+
+    Every statutory fact (withholding declaration class, social-insurance
+    enrolment, resident-tax notices) lives in the effective-dated
+    payroll_jp_* records, and the My Number lives ONLY in the encrypted
+    vault (japan_my_number, /api/payroll/japan/employees/{id}/my-number): a
+    compliance field carrying it is refused, never stored, and the refusal
+    never echoes the value.
+    """
+
+    country_code = "JP"
+    SENSITIVE_FIELDS = ("my_number", "tax_number")
+    FIELD_SPECS = {}
+    _VAULT_ONLY = ("my_number", "mynumber", "my_no", "individual_number", "kojin_bango", "tax_number",
+                   "national_id")
+
+    @classmethod
+    def validate(cls, compliance: dict) -> dict:
+        keys = {str(k).strip().lower() for k in (compliance or {})}
+        if keys & set(cls._VAULT_ONLY):
+            raise BadRequestException("The Japanese My Number is held only in the encrypted vault "
+                                      "(/api/payroll/japan/employees/{id}/my-number), never as an "
+                                      "employee field.")
+        return super().validate(compliance)
+
+
 # Strategies built but dormant (Mexico, Phase 4b): consulted only while
 # their country's onboarding flag is on, and never listed in _STRATEGIES —
 # so the "Supported: …" message every other country sees never changes.
@@ -2211,17 +2414,19 @@ _DORMANT_STRATEGIES = {
     "MX": MXEmployeeValidation,
     # Brazil (ZP-BR-ENG-001 Phase 3): dormant until BR_TENANT_ONBOARDING_ENABLED.
     "BR": BREmployeeValidation,
-    # South Africa (ZP-ZA-ENG-001 Phase 5): dormant until the release gates.
-    "ZA": ZAEmployeeValidation,
-    # New Zealand (ZP-NZ-ENG-001 Phase 4): dormant until NZ_TENANT_ONBOARDING_ENABLED.
-    "NZ": NZEmployeeValidation,
-    # Poland (ZP-PL-ENG-001 Phase 0): dormant until PL_TENANT_ONBOARDING_ENABLED.
-    "PL": PLEmployeeValidation,
-    # Malaysia (ZP-MY-ENG-001 Phase 0): dormant until MY_TENANT_ONBOARDING_ENABLED.
-    "MY": MYEmployeeValidation,
-    # Belgium (ZP-BE-ENG-001 Phase 1): dormant until BE_TENANT_ONBOARDING_ENABLED.
-    "BE": BEEmployeeValidation,
 }
+
+# Ordinary countries (gate removal, owner decision 2026-11-25): no dormancy
+# switch, like Spain. Registered here because their classes are defined
+# after _STRATEGIES.
+_STRATEGIES.update({
+    "JP": JPEmployeeValidation,                 # P4b: Japan had no employee validator
+    "ZA": ZAEmployeeValidation,
+    "NZ": NZEmployeeValidation,
+    "PL": PLEmployeeValidation,
+    "MY": MYEmployeeValidation,
+    "BE": BEEmployeeValidation,
+})
 
 
 def _dormant_strategy(code: str):
@@ -2232,35 +2437,6 @@ def _dormant_strategy(code: str):
         from app.modules.payroll import brazil_dormancy
 
         return strategy if brazil_dormancy.onboarding_enabled() else None
-    if code == "ZA":
-        from app.modules.payroll import south_africa_dormancy
-
-        return strategy if south_africa_dormancy.onboarding_enabled() else None
-    if code == "NZ":
-        from app.modules.payroll import nz_dormancy
-
-        # The flag, or any Option 3 canary organisation: only an organisation the
-        # organisation-level gate admitted can hold a New Zealand employee.
-        return strategy if nz_dormancy.onboarding_enabled() or nz_dormancy.canary_organization_ids() else None
-    if code == "PL":
-        from app.modules.payroll import poland_dormancy
-
-        # The flag, or any canary organisation: only an organisation the
-        # organisation-level gate admitted can hold a Polish employee.
-        return strategy if poland_dormancy.onboarding_enabled() or poland_dormancy.canary_organization_ids() else None
-    if code == "MY":
-        from app.modules.payroll import malaysia_dormancy
-
-        # The flag, or any canary organisation: only an organisation the
-        # organisation-level gate admitted can hold a Malaysian employee.
-        return (strategy if malaysia_dormancy.onboarding_enabled() or malaysia_dormancy.canary_organization_ids()
-                else None)
-    if code == "BE":
-        from app.modules.payroll import belgium_dormancy
-
-        # The flag, or any canary organisation. Must stay ABOVE the Mexico
-        # fall-through below, which would otherwise apply Mexico's flag to BE.
-        return strategy if belgium_dormancy.onboarding_enabled() or belgium_dormancy.canary_organization_ids() else None
     from app.modules.payroll import mexico_dormancy
 
     # Phase 10e: the kill switch only — no session here. A Mexican employee

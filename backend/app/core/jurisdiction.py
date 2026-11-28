@@ -79,6 +79,21 @@ REGISTRATION_COUNTRIES = [
     # Active and the registry AVAILABLE on the configured database. Onboarding
     # still also needs MX_TENANT_ONBOARDING_ENABLED (mexico_dormancy).
     "Mexico",
+    # United Arab Emirates (ZP-AE-ENG-001, docs/uae). Registration opens only
+    # once an Active AE canonical pack with rates exists (same as Jamaica).
+    "United Arab Emirates",
+    # Spain (ZP-ES-ENG-001, docs/spain). Registration opens only once an Active
+    # ES canonical pack with rates exists (same as Jamaica / United Arab Emirates).
+    "Spain",
+    # Gate removal (owner decision 2026-11-25): no dormancy, registry readiness,
+    # sign-off or evidence gates. Like Spain, registration opens once an Active
+    # canonical pack with rates exists (and no PLANNED registry row blocks it).
+    "Japan",
+    "New Zealand",
+    "Poland",
+    "Malaysia",
+    "South Africa",
+    "Belgium",
 ]
 
 # Keyed by the 2-letter code the rest of the payroll module uses
@@ -735,9 +750,8 @@ JURISDICTION_TAX_SCHEMAS = {
              "pattern": r"^[A-Za-z0-9 -]{4,20}$", "example": "123456789", "primary": False},
         ],
     },
-    # Belgium (ZP-BE-ENG-001 Phase 1, BE-001) — schema only. BE stays out of
-    # REGISTRATION_COUNTRIES and is registry-gated (tax_resolver.
-    # _REGISTRY_ROW_REQUIRED_COUNTRIES) and dormant (belgium_dormancy).
+    # Belgium (ZP-BE-ENG-001 Phase 1, BE-001). In REGISTRATION_COUNTRIES since
+    # the gate removal (2026-11-25).
     # Patterns are deliberately permissive: format and check digits pending
     # verification, gap G-16. The examples only illustrate the input shape
     # (validate_tax_identifiers quotes them in its format message); they are
@@ -750,6 +764,32 @@ JURISDICTION_TAX_SCHEMAS = {
              "pattern": r"^[0-9][0-9. ]{8,13}$", "example": "0123.456.789", "primary": True},
             {"key": "onss_employer_number", "label": "ONSS/RSZ employer number",
              "pattern": r"^[0-9][0-9 /-]{4,15}$", "example": "1234567-89", "primary": False},
+        ],
+    },
+    # United Arab Emirates (ZP-AE-ENG-001, docs/uae). Patterns are deliberately
+    # permissive: the spec gives no MoHRE / GPSSA number format. The examples
+    # only illustrate the input shape; they are not real numbers.
+    "AE": {
+        "label": "MOHRE establishment ID",
+        "currency": "AED",
+        "fields": [
+            {"key": "mohre_establishment_id", "label": "MOHRE establishment ID",
+             "pattern": r"^[A-Za-z0-9][A-Za-z0-9 /-]{2,19}$", "example": "1234567", "primary": True},
+            {"key": "gpssa_employer_number", "label": "GPSSA employer registration number",
+             "pattern": r"^[A-Za-z0-9][A-Za-z0-9 /-]{2,19}$", "example": "123456", "primary": False},
+        ],
+    },
+    # Spain (ZP-ES-ENG-001 §12, docs/spain). The employer NIF is 9 characters;
+    # the CCC (Codigo Cuenta de Cotizacion) pattern is deliberately permissive:
+    # the spec gives no format. Examples only illustrate the input shape.
+    "ES": {
+        "label": "NIF",
+        "currency": "EUR",
+        "fields": [
+            {"key": "nif", "label": "NIF (employer tax ID)",
+             "pattern": r"^[A-Za-z0-9]{9}$", "example": "B12345678", "primary": True},
+            {"key": "ccc", "label": "CCC (Social Security contribution account)",
+             "pattern": r"^[0-9][0-9 /-]{8,19}$", "example": "28123456789", "primary": False},
         ],
     },
 }
@@ -845,6 +885,25 @@ COUNTRY_NAME_TO_CODE = {
     "royaume de belgique": "BE",
     "koninkrijk belgië": "BE",
     "bel": "BE",
+    # United Arab Emirates (docs/uae, Phase 1). Without these, "United Arab
+    # Emirates" truncates to "UN" in payroll.service._normalize_country. The bare
+    # "ae" is deliberately NOT an alias; "AE" resolves through
+    # JURISDICTION_TAX_SCHEMAS like every other code.
+    "united arab emirates": "AE",
+    "the united arab emirates": "AE",
+    "uae": "AE",
+    "u.a.e.": "AE",
+    "u.a.e": "AE",
+    "the uae": "AE",
+    "emirates": "AE",
+    # Spain (docs/spain, Phase 1). The bare "es" is deliberately NOT an alias
+    # (it is also a Brazilian state code); "ES" resolves through
+    # JURISDICTION_TAX_SCHEMAS like every other code.
+    "spain": "ES",
+    "españa": "ES",
+    "espana": "ES",
+    "kingdom of spain": "ES",
+    "reino de españa": "ES",
 }
 
 CODE_TO_COUNTRY_NAME = {
@@ -878,6 +937,8 @@ CODE_TO_COUNTRY_NAME = {
     "PL": "Poland",
     "MY": "Malaysia",
     "BE": "Belgium",
+    "AE": "United Arab Emirates",
+    "ES": "Spain",
 }
 
 # Mirror of the mappings already used elsewhere (payroll service) so this

@@ -59,9 +59,133 @@ check("generic rates / slabs editors are hidden", () => {
   assert(/hiddenTabs: \["rates", "slabs"\]/.test(read("config/jurisdictions/belgiumComplianceConfig.jsx")), "hiddenTabs");
 });
 
-check("the console has the 13 extra tabs (plus overview + shared Organizations)", () => {
-  const keys = [...read("config/jurisdictions/belgiumComplianceConfig.jsx").matchAll(/tab\("(be-[a-z-]+)"/g)].map((m) => m[1]);
-  assert(keys.length === 13 && new Set(keys).size === 13, `tab keys: ${keys.join(", ")}`);
+const beConfig = read("config/jurisdictions/belgiumComplianceConfig.jsx");
+const PRIMARY_TABS = ["be-rates", "be-slabs", "be-policy", "be-release"];
+const MORE_TABS = ["be-holiday-pay", "be-wages-time", "be-absence", "be-public-holidays", "be-earning",
+  "be-joint-committees", "be-sources"];
+
+check("primary tabs: Overview | Contributions | Tax Slabs | Policy | Pack status (+ shared tabs)", () => {
+  const keys = [...beConfig.matchAll(/\btab\("(be-[a-z-]+)", "([^"]+)"[^,]*, [^,]*, "([a-z-]+)"/g)];
+  assert(keys.map((m) => m[1]).join() === PRIMARY_TABS.join(), `primary tab keys: ${keys.map((m) => m[1]).join(", ")}`);
+  assert(keys.map((m) => m[2]).join() === "Contributions,Tax Slabs,Policy,Pack status",
+    `labels: ${keys.map((m) => m[2]).join(", ")}`);
+  // each anchors after the previous one, starting after Overview
+  assert(keys.map((m) => m[3]).join() === ["overview", ...PRIMARY_TABS.slice(0, -1)].join(), "anchors");
+  // the shared Organizations / Versions / Audit tabs are not hidden
+  const hidden = (beConfig.match(/hiddenTabs: \[([^\]]*)\]/) || [])[1] || "";
+  for (const shared of ["organizations", "versions", "audit", "overview"]) assert(!hidden.includes(shared), `${shared} hidden`);
+});
+
+check("data tabs live in the More menu and the tab row never scrolls sideways", () => {
+  const keys = [...beConfig.matchAll(/\bmore\("(be-[a-z-]+)"/g)].map((m) => m[1]);
+  assert(keys.join() === MORE_TABS.join(), `More tabs: ${keys.join(", ")}`);
+  assert(/overflow: true/.test(beConfig), "More tabs are flagged overflow");
+  assert(/adaptiveTabs: true/.test(beConfig), "adaptive tab row");
+  // Same layout as every country: the pack list in the LEFT column (240px, all compliance pages) at
+  // every width; tabs that do not fit overflow from the end into More (measured in headless Chrome).
+  assert(!/compactUntilWide/.test(beConfig), "no stacked pack chips (commit h reverted)");
+  const layoutSrc = read("components/jurisdiction/JurisdictionLayout.jsx");
+  assert(layoutSrc.includes('<div className="grid grid-cols-1 gap-4 lg:grid-cols-[240px_1fr]">')
+    && !/compactUntilWide|iconsWhenWide/.test(layoutSrc), "left-column layout for every country");
+  assert(!/iconsWhenWide|min-\[1760px\]/.test(read("components/jurisdiction/PackTabBar.jsx")), "tab icons always shown");
+  const layout = read("components/jurisdiction/JurisdictionLayout.jsx");
+  assert(/visibleExtraTabs\.filter\(\(t\) => t\.overflow\)/.test(layout) && /adaptive=\{adaptiveTabs\}/.test(layout), "layout wiring");
+  const bar = read("components/jurisdiction/PackTabBar.jsx");
+  assert(/const active = tabs\.find\(\(t\) => t\.key === activeKey\)/.test(bar) && /<MoreContent tab=\{active\}/.test(bar),
+    "More shows the selected tab's name");
+});
+
+check("Pack status holds signing status only: no gates, evidence, activation readiness or decisions (2026-11-25)", () => {
+  const release = read("components/jurisdiction/belgium/BEReleaseReadinessTab.jsx");
+  assert(release.includes("<BESigningStatusTab"), "signing status rendered");
+  for (const gone of ["BEActivationReadinessTab", "BEOwnerDecisionsTab", "GateEvidence", "GoldenCertification", "be-gate-"]) {
+    assert(!release.includes(gone), `${gone} still on the tab`);
+  }
+  for (const old of ["be-activation", "be-signing", "be-decisions"]) assert(!beConfig.includes(`tab("${old}"`), `${old} still a tab`);
+});
+
+check("old tab keys redirect to the tab that now holds them", () => {
+  const aliases = Object.fromEntries([...beConfig.matchAll(/"(be-[a-z-]+)": "(be-[a-z-]+)"/g)].map((m) => [m[1], m[2]]));
+  const expected = { "be-withholding": "be-slabs", "be-onss-employee": "be-rates", "be-onss-employer": "be-rates",
+    "be-activation": "be-release", "be-signing": "be-release", "be-decisions": "be-release" };
+  for (const [from, to] of Object.entries(expected)) assert(aliases[from] === to, `${from} -> ${aliases[from]}`);
+  for (const to of Object.values(aliases)) assert([...PRIMARY_TABS, ...MORE_TABS].includes(to), `alias target ${to}`);
+  assert(/tabAliases: BELGIUM_TAB_ALIASES/.test(beConfig), "aliases passed to the layout");
+});
+
+check("Contribution Rates / Tax Slabs use the shared tables and the governed editor", () => {
+  const tables = read("components/jurisdiction/belgium/BEPackTables.jsx");
+  assert(/import \{ ContributionRatesTable, PackTableHeader, TaxSlabsTable \} from "\.\.\/PackRowTables"/.test(tables), "shared tables");
+  assert(tables.includes("<BERowEditor") && !/upsertCanonical|deleteCanonical/.test(tables), "governed editor only");
+  assert(/locked=\{isActive\(pack\)\}/.test(tables) && (tables.match(/actionsDisabled=\{isActive\(pack\)\}/g) || []).length === 2,
+    "Active pack locked: icons shown disabled on both tables");
+  assert(/const HIDDEN_COLUMNS = \["state", "filingStatus"\]/.test(tables)
+    && (tables.match(/hideColumns=\{HIDDEN_COLUMNS\}/g) || []).length === 2, "State / Filing Status hidden on both tables");
+  for (const col of ["statusColumn", "inForceColumn", '"dimension"', '"amount"', '"formula"']) assert(tables.includes(col), `${col} kept`);
+});
+
+check("Overview cards count Belgium's configuration rows (signed vs pending), other countries unchanged", () => {
+  const shared = read("components/jurisdiction/belgium/beShared.js");
+  assert(/export function beOverviewCounts\(config\)/.test(shared) && shared.includes("pending: rows.filter((r) => !r.signed).length"),
+    "counts from config rows' signed flag");
+  assert(shared.includes("TAB_GROUPS.onssEmployee") && shared.includes("TAB_GROUPS.onssEmployer"), "groups from TAB_GROUPS, no key names");
+  const overview = read("components/jurisdiction/belgium/BEOverviewDashboard.jsx");
+  assert(/stats=\{stats\}/.test(overview) && overview.includes("loadConfiguration(pack)"), "BE passes its own cards");
+  const summary = read("components/jurisdiction/PackOverviewSummary.jsx");
+  assert(summary.includes("stats = null") && summary.includes("{stats ? stats.map("), "generic cards unless a country passes stats");
+});
+
+check("plain-language empty states; label suffixes stripped at display time only", () => {
+  for (const file of componentFiles) {
+    const code = read(file);
+    assert(!/the key blocks until rows are added/.test(code), `${file}: old empty-state jargon`);
+  }
+  const empty = read("components/jurisdiction/belgium/BEEmptyRows.jsx");
+  assert(empty.includes("No rows loaded yet") && empty.includes("second Super Admin") && empty.includes("Import from file")
+    && empty.includes("Add row"), "empty state text and actions");
+  for (const f of ["BEPackTables.jsx", "BESlabRowsSection.jsx"]) {
+    assert(read(`components/jurisdiction/belgium/${f}`).includes("<BEEmptyRows"), `${f} uses BEEmptyRows`);
+  }
+  const shared = read("components/jurisdiction/belgium/beShared.js");
+  assert(shared.includes('const SPEC_PROPOSED = " (spec-proposed: "') && shared.includes('const NONE_IN_SPEC = " (none in spec)"')
+    && shared.includes("export function specProposal(label)"), "display-time stripping");
+  assert(read("components/jurisdiction/belgium/BERowEditor.jsx").includes("specProposal(row.label)"),
+    "the signer still sees the spec proposal in the editor");
+});
+
+check("Hotfix Activate is hidden for Belgium (self-approval refused), like Mexico", () => {
+  assert(/hideHotfixActivate: true/.test(beConfig), "hideHotfixActivate");
+  assert(/!hideHotfixActivate && selectedPack\.status !== "Active"/.test(read("components/jurisdiction/JurisdictionLayout.jsx")), "layout honours it");
+});
+
+check("Overview is the shared pack summary plus the engine chip; shared country-level label", () => {
+  const overview = read("components/jurisdiction/belgium/BEOverviewDashboard.jsx");
+  assert(/<PackOverviewSummary/.test(overview) && /extraFlags=\{<EngineChip/.test(overview), "summary + chip");
+  assert(/onNavigateTab\?\.\("be-release"\)/.test(overview), "chip opens Release Readiness");
+  assert(!/countryLevelLabel/.test(beConfig), "uses the shared Country-level (no state) label");
+});
+
+check("no activation-readiness, gate-evidence or decision-record API remains (gate removal 2026-11-25)", () => {
+  const service = read("service/superAdminService.js");
+  for (const path of ["${BE_SA}/packs/${packRowId}/activation-readiness", "${BE_SA}/gate-evidence", "${BE_SA}/decision-records",
+    "${BE_SA}/readiness", "${BE_SA}/decisions"]) {
+    assert(!service.includes(path), `client still calls ${path}`);
+  }
+  const router = readFileSync(resolve(BACKEND, "modules/super_admin/router.py"), "utf-8");
+  for (const path of ["/compliance/belgium/packs/{pack_row_id}/activation-readiness", "/compliance/belgium/gate-evidence",
+    "/compliance/belgium/decision-records", "/compliance/belgium/readiness", "/compliance/belgium/decisions"]) {
+    assert(!router.includes(`"${path}"`), `backend still serves ${path}`);
+  }
+});
+
+check("with no Belgian pack the page offers the governed seed, not only the generic form", () => {
+  const page = read("pages/JurisdictionCompliance/BECompliancePage.jsx");
+  assert(/import \{ SeedDraftPanel \} from "\.\.\/\.\.\/components\/jurisdiction\/belgium\/BEOverviewDashboard"/.test(page),
+    "BECompliancePage imports the governed SeedDraftPanel");
+  assert(/listBePacks\(\)/.test(page) && /packs\.length === 0/.test(page), "shown only when the Belgium pack list is empty");
+  assert(/export function SeedDraftPanel/.test(read("components/jurisdiction/belgium/BEOverviewDashboard.jsx")), "panel exported");
+  const service = read("service/superAdminService.js");
+  assert(/seedBeDraftPack = \(reason\) => apiFetch\(`\$\{BE_SA\}\/seed-draft`, \{ method: "POST"/.test(service), "seed-draft POST");
 });
 
 const STATUTORY_NUMBER = /\d+(?:[.,]\d+)?\s*%|EUR\s*\d|\b\d{1,3}(?:[.,]\d{3})*[.,]\d{2}\b|\b(?:13\.07|24\.92|108|5\.57|10\.27|2233|4000|92|38|40)\b/;

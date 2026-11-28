@@ -205,14 +205,14 @@ from app.modules.payroll.jurisdictions_router import router as jurisdictions_rou
 payroll_router.include_router(jurisdictions_router)
 # Brazil employer onboarding (/payroll/brazil/...) — own module, not this file.
 payroll_router.include_router(brazil_org_router)
-# Japan statutory setup (/payroll/japan/...) ? dormant (404) until JP onboarding is enabled.
+# Japan statutory setup (/payroll/japan/...); 404 unless the org's jurisdiction is Japan.
 payroll_router.include_router(japan_org_router)
 payroll_router.include_router(nz_org_router)
-# Poland (ZP-PL-ENG-001 Phase 4): /api/payroll/poland, dormant (404) until PL_TENANT_ONBOARDING_ENABLED.
+# Poland (ZP-PL-ENG-001 Phase 4): /api/payroll/poland; 404 unless the org's jurisdiction is Poland.
 payroll_router.include_router(pl_org_router)
-# Malaysia (ZP-MY-ENG-001 Phase 5): /api/payroll/malaysia, dormant (404) until MY onboarding is enabled.
+# Malaysia (ZP-MY-ENG-001 Phase 5): /api/payroll/malaysia; 404 unless the org's jurisdiction is Malaysia.
 payroll_router.include_router(my_org_router)
-# Belgium (ZP-BE-ENG-001 Block A1): /api/payroll/belgium, dormant (404) unless belgium_dormancy admits the org.
+# Belgium (ZP-BE-ENG-001 Block A1): /api/payroll/belgium; 404 unless the org's jurisdiction is Belgium.
 payroll_router.include_router(be_org_router)
 # Mexico Phase 10f: the tenant-run master-data transfer (its own guards, not /mexico's).
 payroll_router.include_router(mexico_transfer_router)
@@ -284,6 +284,12 @@ def create_employee(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # Email is required for a new employee, as bulk create and the employee
+    # form already require (payslips, invites and forms are sent to it).
+    # Checked here, at the API, so a call without one is refused before the
+    # billing check; the format itself is checked in service.create_employee.
+    if not (data.email or "").strip():
+        raise BadRequestException("Email is required for a new employee.")
     current_count = billing_bwm.count_billable_workers(db, current_user.organization_id)
     require_scope_limit(MAX_BWM, requested_qty=current_count + 1)(current_user=current_user, db=db)
     return service.create_employee(db, data, current_user.organization_id)
@@ -2983,6 +2989,17 @@ def list_available_reports(
 
 
 @payroll_router.get(
+    "/report-templates/catalog",
+    summary="Per payroll country: every Published/Active statutory form (Super Admin's report templates) with years and due dates",
+)
+def get_report_catalog(
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.list_report_catalog_for_org(db, current_user.organization_id)
+
+
+@payroll_router.get(
     "/report-templates/applicable", response_model=ApplicableTemplateResponse, response_model_by_alias=True,
     summary="Resolve the applicable Published/Active template for a jurisdiction+year+report, plus generation validation for a run",
 )
@@ -3047,11 +3064,13 @@ def list_generated_reports(
     payrollRunId: Optional[int] = Query(None),
     reportType: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
+    country: Optional[str] = Query(None, description="Only reports for this payroll country (ISO code)"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     return service.get_generated_reports(
         db, current_user.organization_id, payroll_run_id=payrollRunId, report_type=reportType, status=status,
+        country=country,
     )
 
 
@@ -4919,10 +4938,12 @@ def dashboard_trend(
     months: int = Query(6, ge=1, le=24),
     year: Optional[int] = Query(None, ge=2020, le=2099, description="Center trend around this year"),
     month: Optional[int] = Query(None, ge=1, le=12, description="Center trend around this month"),
+    country: Optional[str] = Query(None, description="One payroll country (ISO code): its payslips only, in its currency"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.get_dashboard_trend(db, current_user.organization_id, months=months, year=year, month=month)
+    return service.get_dashboard_trend(db, current_user.organization_id, months=months, year=year, month=month,
+                                       country=country)
 
 
 @payroll_router.get(

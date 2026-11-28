@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hasBundledFlag } from "./country-flag-check.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(__dirname, "..", "src");
@@ -33,10 +34,8 @@ const config = read("config/jurisdictions/southAfricaComplianceConfig.jsx");
 const page = read("pages/JurisdictionCompliance/ZACompliancePage.jsx");
 const app = read("App.jsx");
 const index = read("pages/JurisdictionCompliance/index.js");
-const flag = read("components/jurisdiction/CountryFlag.jsx");
 const certification = read("pages/TestCertificationPage.jsx");
 const service = read("service/superAdminService.js");
-const readiness = read("components/jurisdiction/southAfrica/ZAReadinessTab.jsx");
 const overview = read("components/jurisdiction/southAfrica/ZAOverviewDashboard.jsx");
 const matrix = read("components/jurisdiction/EarningClassMatrix.jsx");
 const display = read("components/jurisdiction/southAfrica/zaComponentConfig.js");
@@ -64,7 +63,6 @@ check("ZA tabs are ordered and include all Phase 6 surfaces", () => {
     "za-eti",
     "za-earning",
     "za-labour",
-    "za-readiness",
     "sources",
     "tests",
   ];
@@ -84,8 +82,7 @@ check("ZA page is exported and mapped from the compliance index", () =>
   index.includes('ZA: "south-africa"'));
 
 check("South Africa has a flag and a certification entry", () =>
-  flag.includes("function SouthAfrica()") &&
-  /\bZA:\s*SouthAfrica\b/.test(flag) &&
+  hasBundledFlag("ZA") &&
   certification.includes("South Africa (SARS)"));
 
 check("ZA summary service calls the single supported summary endpoint", () =>
@@ -110,13 +107,8 @@ check("Earning classification uses the governed ZA_EARNING_CLASS slab shape", ()
   assert(matrix.includes(".assessmentBasis"), "matrix ignores assessmentBasis");
 });
 
-check("Readiness renders server counts and never fabricates signed gates", () =>
-  readiness.includes("getZaSummary") &&
-  readiness.includes("data.activeEmployerRegistrations") &&
-  readiness.includes("data.signedGates") &&
-  // Phase 10: gate state now comes from the API (evidence reviewed by a second Super Admin).
-  readiness.includes("<Badge state={gate.state} />") &&
-  !/gate\s*[:=]\s*(true|"PASS"|'PASS'|"SIGNED"|'SIGNED')/i.test(readiness));
+check("No readiness tab since the gate removal (2026-11-25)", () =>
+  !sourceExists("components/jurisdiction/southAfrica/ZAReadinessTab.jsx") && !/za-readiness/.test(config));
 
 check("Overview does not hardcode statutory amounts", () => {
   const statutoryLiterals = ["12.50", "27.50", "155.00", "7500", "2500", "2700"];
@@ -131,7 +123,6 @@ check("Every Phase 6 South Africa component exists", () =>
     "components/jurisdiction/southAfrica/ZAContributionsTab.jsx",
     "components/jurisdiction/southAfrica/ZAEtiTab.jsx",
     "components/jurisdiction/southAfrica/ZALabourTab.jsx",
-    "components/jurisdiction/southAfrica/ZAReadinessTab.jsx",
     "components/jurisdiction/southAfrica/zaFormat.js",
     "components/jurisdiction/southAfrica/zaShared.jsx",
     "components/jurisdiction/EarningClassMatrix.jsx",
@@ -147,13 +138,16 @@ const filingPanel = read("modules/payroll/Reports/ZAFilingPanel.jsx");
 const reportsPage = read("modules/payroll/Reports/ReportsPage.jsx");
 const payrollService = read("service/payrollService.js");
 
-// Multi-country Reports (7bdbb04): tabs come from a per-country map, so the
+// Multi-country Reports: a country's tabs are its Super Admin catalog forms
+// plus its built-in tools (BUILTIN_TOOLS, keyed by country), shown only for the
+// selected country — and only an active org country can be selected — so the
 // SARS tab exists only under ZA and renders only for organisations paying in ZA.
 check("The SARS filing tab is shown for ZA organisations only", () =>
   reportsPage.includes('import ZAFilingPanel from "./ZAFilingPanel"') &&
-  reportsPage.includes("ZA: [ZA_FILING_TAB]") &&
-  reportsPage.includes('isSouthAfrica = paysIn("ZA")') &&
-  reportsPage.includes('isSouthAfrica && activeTab === "za-filing"'));
+  reportsPage.includes('ZA: [{ id: "za-filing"') &&
+  reportsPage.includes('"za-filing": () => <ZAFilingPanel />') &&
+  reportsPage.includes("orgCountries.includes(countryParam) ? countryParam : primaryCountry") &&
+  reportsPage.includes("const countryTabs = formTabsFor(selectedCountry)"));
 
 check("Every filing call goes to the South Africa tenant routes", () =>
   ["/emp201/", "/reconciliation/", "/certificates/", "/artifacts", "/sars-payments", "/coida-evidence/"]
@@ -208,25 +202,13 @@ check("Labour findings and overrides are disclosed on the payslip breakdown", ()
 check("A blocked journal is surfaced, never hidden", () =>
   runChecks.includes('data-testid="za-journal-blocked"'));
 
-// ── Phase 10: release gates G0-G7 and G6 parallel cycles ──
-const readinessTab = read("components/jurisdiction/southAfrica/ZAReadinessTab.jsx");
+// ── Phase 10: parallel cycles (release gates removed 2026-11-25) ──
 const parallelSection = read("modules/payroll/Reports/ZAParallelCyclesSection.jsx");
 const filingPanelP10 = read("modules/payroll/Reports/ZAFilingPanel.jsx");
 const superAdminSvc = read("service/superAdminService.js");
 
-check("South Africa readiness speaks of gates G0-G7, never G8", () =>
-  /G0[–-]G7/.test(readinessTab) && !/G1[–-]G8|\bG8\b/.test(readinessTab) && !/G1[–-]G8/.test(parallelSection));
-
-check("Gate and decision state is read from the API only - nothing on the tab signs or records", () =>
-  readinessTab.includes("getZaSummary") && !/state\s*:\s*["']SIGNED["']|["']RECORDED["']\s*\}/.test(readinessTab) &&
-  !/\b(post|put|patch)\b/i.test(readinessTab.replace(/import[^;]+;/g, "")));
-
-check("The readiness tab shows gates, preconditions, code checks, decisions, NO-GO and open points", () =>
-  ["data.gates", "data.gaPreconditions", "data.codeChecks", "data.decisions", "data.noGo", "data.openPoints"]
-    .every((k) => readinessTab.includes(k)));
-
-check("Readiness and parallel calls go to their South Africa routes", () =>
-  superAdminSvc.includes("${ZA_SA}/readiness") &&
+check("Parallel calls go to their South Africa routes", () =>
+  !superAdminSvc.includes("${ZA_SA}/readiness") &&
   ["/parallel-imports", "/parallel-imports/${importId}/accept", "/parallel-differences/${diffId}/explain",
    "/parallel-differences/${diffId}/accept"].every((p) => payrollService.includes("${ZA}" + p)));
 

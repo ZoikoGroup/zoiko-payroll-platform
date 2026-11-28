@@ -90,7 +90,7 @@ NZ_TABLES = {"payroll_nz_employer_profiles", "payroll_nz_ird_vault", "payroll_nz
                                         "payroll_be_worker_profiles", "payroll_be_work_schedules",
                                         "payroll_be_employment_classifications", "payroll_be_declarations",
                                         "payroll_be_accumulator_entries",  # + Belgium P2 (1d76678ef1a1)
-                                        "payroll_be_absence_episodes", "payroll_be_holiday_certificates", "payroll_be_payment_batches", "payroll_be_payment_items", "payroll_be_component_mappings", "payroll_be_filings", "payroll_be_obligations", "payroll_be_reconciliation_variances", "payroll_be_parallel_imports", "payroll_be_parallel_differences", "payroll_be_gate_evidence", "payroll_be_decisions", "payroll_payslip_templates", "payroll_payslip_template_versions", "payroll_payslip_template_assignments"}  # + Belgium Block B (2943a0490b5b) + Block C (8a1f5ef9fa5d)
+                                        "payroll_be_absence_episodes", "payroll_be_holiday_certificates", "payroll_be_payment_batches", "payroll_be_payment_items", "payroll_be_component_mappings", "payroll_be_filings", "payroll_be_obligations", "payroll_be_reconciliation_variances", "payroll_be_parallel_imports", "payroll_be_parallel_differences", "payroll_be_gate_evidence", "payroll_be_decisions", "payroll_be_onss_rate_files", "payroll_be_onss_rates", "payroll_be_onss_code_combinations", "payroll_be_onss_type_rules", "payroll_payslip_templates", "payroll_payslip_template_versions", "payroll_payslip_template_assignments"}  # + Belgium Block B (2943a0490b5b) + Block C (8a1f5ef9fa5d)
 
 
 def _load(prefix):
@@ -255,7 +255,8 @@ def test_deploy_drift_filter_explains_every_za_object():
     # Mexico m20 (d3f8b2a6c1e9) also grows from c7d2e9a4f1b6 (joined by merge 92c67cab49fc).
     mexico_m20 = {"payroll_mx_decisions", "payroll_mx_parallel_imports", "payroll_mx_parallel_differences"}
     # The country entitlement ledger (b4d6f8a0c2e3) and Japan Phase 2 are pending from here too.
-    google_tables = {"google_pending"}
+    # + Microsoft / Apple sign-in and Company SSO domains (d3f5a7c9e2b1), alongside google_pending.
+    google_tables = {"google_pending"} | {"user_oauth_identities", "oauth_pending", "organization_sso_domains"}
     google_columns = {"auth_provider", "google_id", "avatar_url"}
     assert tables == (set(NEW_TABLES) | set(P8_TABLES) | set(P9_TABLES) | set(P10_TABLES)
                       | mexico_m20 | {"organization_jurisdictions"} | JP_TABLES | NZ_TABLES | google_tables | MX_LIFECYCLE_TABLES)
@@ -267,7 +268,7 @@ def test_deploy_drift_filter_explains_every_za_object():
                                                              "mx_sdi_evidence_ref"} == {name for name, _t in module._PROFILE_COLUMNS}
     assert columns["payslip_items"] == {"za_calculation_snapshot", "jp_calculation_snapshot",
                                         "nz_calculation_snapshot", "nz_correction_of_id", "pl_calculation_snapshot",
-                                        "be_calculation_snapshot", "my_calculation_snapshot", "template_version_id"}  # + Belgium P2
+                                        "be_calculation_snapshot", "ae_calculation_snapshot", "es_calculation_snapshot", "my_calculation_snapshot", "template_version_id"}  # + Belgium P2
     assert columns["payroll_runs"] == {"za_approval_fingerprint", "jp_approval_fingerprint",
                                        "jp_payment_kind", "nz_approval_fingerprint", "nz_payment_kind",
                                        "nz_run_options", "pl_approval_fingerprint", "my_approval_fingerprint", "be_approval_fingerprint"}
