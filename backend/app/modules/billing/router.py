@@ -1259,8 +1259,9 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
     """Unauthenticated endpoint — authentication is the Stripe signature.
 
     Handles:
-      checkout.session.completed  → create/update sub to ACTIVE (only path to ACTIVE)
-      invoice.paid                → renew current_period_end
+      checkout.session.completed / checkout.session.async_payment_succeeded
+                                  → create/update sub to ACTIVE (only path to ACTIVE)
+      invoice.paid / invoice.payment_succeeded → renew current_period_end
       invoice.payment_failed      → set sub to PAST_DUE
       customer.subscription.deleted → set sub to CANCELLED
 
@@ -1293,7 +1294,10 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
 
     data_object = (event_dict.get("data") or {}).get("object") or {}
 
-    if event_type == "checkout.session.completed":
+    # Stripe emits async_payment_succeeded for delayed payment methods (e.g.
+    # bank debits) with the same Checkout Session shape as completed; both
+    # mean the checkout finished and must take the same activation path.
+    if event_type in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}:
         org_id_str = (data_object.get("metadata") or {}).get("organization_id")
         version_id_str = (data_object.get("metadata") or {}).get("plan_version_id")
         commencement_str = (data_object.get("metadata") or {}).get("service_commencement_at")
@@ -1378,7 +1382,10 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                 jurisdiction_entitlement.safe_reconcile(db, sub.organization_id, reason="subscription_updated")
             db.commit()
 
-    elif event_type == "invoice.paid":
+    # payment_succeeded is the older alias of invoice.paid (same payload).
+    # Both carry the real-charge amount used below; routing both here keeps
+    # subscriptions current regardless of the account's API event version.
+    elif event_type in {"invoice.paid", "invoice.payment_succeeded"}:
         stripe_sub_id = _invoice_subscription_id(data_object)
         sub = (
             db.query(BillingSubscription)
