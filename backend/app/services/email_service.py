@@ -646,14 +646,43 @@ def send_payslip_ready_email(
     db=None,
     pdf_bytes: bytes = None,
     pdf_filename: str = None,
+    access_url: str = None,
+    access_expires: str = None,
 ) -> bool:
+    # access_url: the employee's personal payslip link (Payslips phase 5);
+    # the block is left out of the email when there is none.
     from_email, from_display_name = _resolve_payroll_send_identity(organization_id, db=db)
     attachments = [(pdf_filename or "payslip.pdf", pdf_bytes)] if pdf_bytes else None
     return send_approval_email(email, "payslip_ready.html", {
         "subject": f"Your Payslip is Ready — {pay_period} | Zoiko Payroll",
         "employee_name": employee_name,
         "pay_period": pay_period,
+        "access_url": access_url or "",
+        "access_expires": access_expires or "",
     }, db=db, organization_id=organization_id, attachments=attachments,
+        from_email_override=from_email, from_display_name_override=from_display_name)
+
+
+def send_payslip_access_link_email(
+    email: str,
+    employee_name: str,
+    access_url: str,
+    expires_at_display: str,
+    organization_id=None,
+    db=None,
+) -> bool:
+    """A fresh personal payslip link sent by an administrator (Payslips
+    phase 5). The link is never logged."""
+    from_email, from_display_name = _resolve_payroll_send_identity(organization_id, db=db)
+    return send_approval_email(email, "payslip_access_link.html", {
+        "subject": "Your personal payslip link | Zoiko Payroll",
+        "preheader": "View, download and acknowledge your payslips.",
+        "heading": "Your payslips, one click away",
+        "employee_name": employee_name,
+        "expires_at": expires_at_display,
+        "cta_url": access_url,
+        "cta_label": "View my payslips",
+    }, db=db, organization_id=organization_id,
         from_email_override=from_email, from_display_name_override=from_display_name)
 
 

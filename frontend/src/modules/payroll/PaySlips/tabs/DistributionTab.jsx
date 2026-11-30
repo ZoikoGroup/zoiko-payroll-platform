@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { BadgeCheck, Inbox, KeyRound, Mail, Send, Settings2 } from "lucide-react";
+import { Mail, Send, Settings2 } from "lucide-react";
 import ConfirmDialog from "../../../../components/ConfirmDialog";
 import { DISTRIBUTION_SUBS } from "./payslipTabs";
 import EmailHistoryPanel from "./EmailHistoryPanel";
+import { AcknowledgementsPanel, EmployeeAccessPanel, RequestsPanel } from "./EmployeeServicesPanels";
 import { getEmailSettings, getPayslipsPage, sendPayslipEmails } from "../../../../service/payrollService";
 import { useToast } from "../../ToastContext";
 import { LIFECYCLE } from "../payslipLifecycle";
-import { btnGhost, btnPrimary, cardCls, NotYetAvailable, SectionHeader, selectCls, SubTabs } from "../PayslipsUi";
+import { btnGhost, btnPrimary, cardCls, SectionHeader, selectCls, SubTabs } from "../PayslipsUi";
 
 const PUBLISHED_RUN = new Set(["Paid", "Closed"]);
 const BULK_CHUNK = 500;   // the server's per-request cap
@@ -16,8 +17,8 @@ const BULK_CHUNK = 500;   // the server's per-request cap
 // attached) when a run is marked Paid and "Notify on payslip ready" is on;
 // here an administrator can also email a published run or payslip again and
 // follow every delivery in Email History. Only published payslips can ever
-// be emailed — the server enforces it. Employee links, requests and
-// acknowledgements are phase 5 and are shown as such.
+// be emailed — the server enforces it. Each email carries the employee's
+// personal link; Employee Access / Requests / Acknowledgements manage it.
 export default function DistributionTab({ sub, onSub, data, initialStatus = "", onView }) {
   const navigate = useNavigate();
   const { addToast } = useToast();
@@ -111,24 +112,9 @@ export default function DistributionTab({ sub, onSub, data, initialStatus = "", 
 
       {sub === "email-history" && <EmailHistoryPanel key={initialStatus} initialStatus={initialStatus} onView={onView} />}
 
-      {sub === "requests" && (
-        <NotYetAvailable icon={Inbox} title="Employee requests" phase={5}>
-          Employees will raise requests (historical, duplicate or corrected payslips, missing payslip help, annual salary
-          statement) from their secure payslip link, and administrators approve, reject and resolve them here.
-        </NotYetAvailable>
-      )}
-      {sub === "access" && (
-        <NotYetAvailable icon={KeyRound} title="Employee access" phase={5}>
-          Employees do not have logins on this platform. Phase 5 gives each payslip email a time-limited personal link to
-          view and download only that employee&apos;s payslips; administrators will see and revoke links here.
-        </NotYetAvailable>
-      )}
-      {sub === "acknowledgements" && (
-        <NotYetAvailable icon={BadgeCheck} title="Acknowledgements" phase={5}>
-          Viewed date, last access and acknowledgement are recorded once employee links exist. A viewed or acknowledged
-          payslip is never treated as proof that salary was paid.
-        </NotYetAvailable>
-      )}
+      {sub === "requests" && <RequestsPanel onView={onView} />}
+      {sub === "access" && <EmployeeAccessPanel employees={data?.employees || []} />}
+      {sub === "acknowledgements" && <AcknowledgementsPanel periods={data?.facets?.periods || []} onView={onView} />}
 
       {confirming && run && (
         <ConfirmDialog

@@ -3,7 +3,7 @@ import {
   Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import {
-  AlertCircle, CheckCircle2, ClipboardCheck, Clock, Download, Eye, FileText, Mail, PlayCircle, Send, Sparkles,
+  AlertCircle, Ban, CheckCircle2, ClipboardCheck, Clock, Download, Eye, FileText, Mail, PlayCircle, Send, Sparkles,
 } from "lucide-react";
 import { LoadError } from "../../../../components/LoadState";
 import { getPayslipSummary } from "../../../../service/payrollService";
@@ -93,7 +93,9 @@ export default function DashboardTab({ data, goTo }) {
         <StatCard icon={Mail} label="Emailed" value={show(s?.distributed ?? 0)} tone="success"
           note={s?.deliveryFailed ? `${s.deliveryFailed} with a failed last email` : "Payslips with at least one sent email"} />
         <StatCard icon={AlertCircle} label="Failed / partial" value={show(count(LIFECYCLE.FAILED) + count(LIFECYCLE.PARTIAL))} tone="error" />
-        <StatCard icon={Eye} label="Employee viewed" value="—" tone="muted" note="Needs employee links (phase 5)" />
+        <StatCard icon={Ban} label="Cancelled / superseded" value={show(count(LIFECYCLE.CANCELLED) + count(LIFECYCLE.SUPERSEDED))} tone="muted" />
+        <StatCard icon={Eye} label="Employee viewed" value={show(s?.viewed ?? 0)} tone="info"
+          note={`${s?.acknowledged ?? 0} acknowledged · not proof of payment`} />
       </div>
 
       <div className={`${cardCls} p-5`}>

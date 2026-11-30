@@ -12,11 +12,13 @@ export const LIFECYCLE = {
   UNDER_REVIEW: "Under Review",  // run in Review
   APPROVED: "Approved",          // run Approved / Authorized
   PUBLISHED: "Published",        // run Paid / Closed — final, visible to the employee by email
+  CANCELLED: "Cancelled",        // a published payslip withdrawn with a reason (phase 6)
+  SUPERSEDED: "Superseded",      // a published payslip replaced by a later published one (phase 6)
 };
 
 export const LIFECYCLE_ORDER = [
   LIFECYCLE.GENERATED, LIFECYCLE.UNDER_REVIEW, LIFECYCLE.APPROVED, LIFECYCLE.PUBLISHED,
-  LIFECYCLE.FAILED, LIFECYCLE.PARTIAL,
+  LIFECYCLE.FAILED, LIFECYCLE.PARTIAL, LIFECYCLE.CANCELLED, LIFECYCLE.SUPERSEDED,
 ];
 
 export const LIFECYCLE_STYLE = {
@@ -26,6 +28,8 @@ export const LIFECYCLE_STYLE = {
   [LIFECYCLE.PUBLISHED]: "bg-success/10 text-success",
   [LIFECYCLE.FAILED]: "bg-error/10 text-error",
   [LIFECYCLE.PARTIAL]: "bg-warning/10 text-warning",
+  [LIFECYCLE.CANCELLED]: "bg-error/10 text-error line-through",
+  [LIFECYCLE.SUPERSEDED]: "bg-surface-muted text-foreground-muted",
 };
 
 export function lifecycleOf(payslip, runStatus) {

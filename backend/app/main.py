@@ -209,6 +209,7 @@ from app.modules.payroll.netherlands_router import router as netherlands_router
 from app.modules.payroll.mexico_router import router as mexico_router
 from app.modules.payroll.brazil_router import router as brazil_router
 from app.modules.payroll.forms.router import public_forms_router
+from app.modules.payroll.payslip_access_router import public_payslips_router
 from app.modules.assist.router import assist_router
 from app.modules.assist.public_router import assist_public_router
 from app.modules.billing.router import router as billing_router
@@ -227,6 +228,7 @@ app.include_router(brazil_router, prefix="/api")
 app.include_router(super_admin_command_center_router, prefix="/api")
 app.include_router(payroll_router, prefix="/api")
 app.include_router(public_forms_router, prefix="/api/payroll")
+app.include_router(public_payslips_router, prefix="/api/payroll")
 app.include_router(assist_router, prefix="/api")
 app.include_router(assist_public_router, prefix="/api")
 app.include_router(billing_router, prefix="/api")

@@ -11,15 +11,15 @@ export const MANAGEMENT_SUBS = [
   { id: "generate", label: "Generate Payslips", icon: PlayCircle },
   { id: "review", label: "Review & Approval", icon: ClipboardCheck },
   { id: "published", label: "Published Payslips", icon: Send },
-  { id: "cancelled", label: "Cancelled / Superseded", icon: Archive, phase: 6 },
+  { id: "cancelled", label: "Cancelled / Superseded", icon: Archive },
 ];
 
 export const DISTRIBUTION_SUBS = [
   { id: "distribution", label: "Distribution", icon: Mail },
   { id: "email-history", label: "Email History", icon: MailCheck },
-  { id: "requests", label: "Employee Requests", icon: Inbox, phase: 5 },
-  { id: "access", label: "Employee Access", icon: KeyRound, phase: 5 },
-  { id: "acknowledgements", label: "Acknowledgements", icon: BadgeCheck, phase: 5 },
+  { id: "requests", label: "Employee Requests", icon: Inbox },
+  { id: "access", label: "Employee Access", icon: KeyRound },
+  { id: "acknowledgements", label: "Acknowledgements", icon: BadgeCheck },
 ];
 
 export const TEMPLATE_SUBS = [
@@ -32,7 +32,7 @@ export const TEMPLATE_SUBS = [
 
 export const REPORT_SUBS = [
   { id: "reports", label: "Reports & Analytics", icon: BarChart3 },
-  { id: "revisions", label: "Revision History", icon: GitCompare, phase: 6 },
+  { id: "revisions", label: "Revision History", icon: GitCompare },
   { id: "audit", label: "Audit Logs", icon: Activity },
   { id: "general", label: "General Settings", icon: Settings2 },
   { id: "generation", label: "Generation & Distribution", icon: SlidersHorizontal },

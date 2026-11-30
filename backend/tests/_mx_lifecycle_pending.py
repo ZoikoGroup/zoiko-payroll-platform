@@ -15,5 +15,9 @@ MX_LIFECYCLE_COLUMNS = {
 CERT_RUN_PACK_COLUMNS = {"payroll_test_certification_runs": {"jurisdiction_pack_id", "content_fingerprint"}}
 
 # Payslips module: run approval history (f6a9c4a63f0d) and payslip email
-# delivery attempts (3c8e1a5f7b20) - new tables pending on top of every earlier stamp.
-PAYSLIPS_MODULE_TABLES = {"payroll_run_status_events", "payslip_distributions"}
+# delivery attempts (3c8e1a5f7b20), employee links / access events / requests
+# (7d2b9e4c1a60), cancelled / superseded payslips (9a4f6c2d8b31), settings +
+# audit (c7e2a9d4f1b6) - new tables pending on top of every earlier stamp.
+PAYSLIPS_MODULE_TABLES = {"payroll_run_status_events", "payslip_distributions", "payslip_access_links",
+                          "payslip_access_events", "payslip_requests", "payslip_revisions",
+                          "payslip_settings", "payslip_audit_events"}

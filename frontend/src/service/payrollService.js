@@ -803,6 +803,81 @@ export const getPayslipDistributions = async (params = {}) => api.get("/api/payr
 export const retryPayslipDistribution = async (distributionId) =>
   api.post(`/api/payroll/payslip-distributions/${distributionId}/retry`);
 
+// Payslips phase 5 — administrators: employee links, requests, acknowledgements.
+export const getPayslipAccessLinks = async (params = {}) => api.get("/api/payroll/payslip-access/links", { params });
+export const sendPayslipAccessLink = async (employeeId) => api.post("/api/payroll/payslip-access/links", { employeeId });
+export const revokePayslipAccessLink = async (linkId) => api.post(`/api/payroll/payslip-access/links/${linkId}/revoke`);
+export const revokeEmployeePayslipLinks = async (employeeId) =>
+  api.post(`/api/payroll/payslip-access/employees/${employeeId}/revoke`);
+export const getPayslipRequests = async (params = {}) => api.get("/api/payroll/payslip-requests", { params });
+export const resolvePayslipRequest = async (requestId, status, note) =>
+  api.put(`/api/payroll/payslip-requests/${requestId}`, { status, note });
+export const getPayslipAcknowledgements = async (params = {}) => api.get("/api/payroll/payslip-acknowledgements", { params });
+
+// Payslips phase 5 — the employee's personal link (no login; the token is the
+// only credential, so the admin's own session is never sent).
+const PUBLIC_PAYSLIPS = "/api/payroll/public/payslips";
+export const getPublicPayslips = async (token) =>
+  api.get(`${PUBLIC_PAYSLIPS}/${encodeURIComponent(token)}`, { auth: false });
+export const acknowledgePublicPayslip = async (token, payslipId) =>
+  api.post(`${PUBLIC_PAYSLIPS}/${encodeURIComponent(token)}/payslips/${payslipId}/acknowledge`, {}, { auth: false });
+export const raisePublicPayslipRequest = async (token, type, payslipId, message) =>
+  api.post(`${PUBLIC_PAYSLIPS}/${encodeURIComponent(token)}/requests`,
+    { type, payslipId: payslipId || null, message: message || "" }, { auth: false });
+export const fetchPublicPayslipPdf = async (token, payslipId, download = false) => {
+  const res = await fetch(
+    `${API_BASE_URL}${PUBLIC_PAYSLIPS}/${encodeURIComponent(token)}/payslips/${payslipId}/pdf${download ? "?download=true" : ""}`,
+    { credentials: "omit", cache: "no-store" });
+  if (!res.ok) {
+    let detail = "The payslip could not be opened.";
+    try { detail = (await res.json())?.detail || detail; } catch { /* not JSON */ }
+    throw new Error(typeof detail === "string" ? detail : "The payslip could not be opened.");
+  }
+  return res.blob();
+};
+
+// Payslips phase 6 — cancel / supersede published payslips (never edited) and
+// the revision history.
+export const cancelPayslip = async (payslipId, reason) => api.post(`/api/payroll/payslips/${payslipId}/cancel`, { reason });
+export const supersedePayslip = async (payslipId, replacementPayslipId, reason) =>
+  api.post(`/api/payroll/payslips/${payslipId}/supersede`, { replacementPayslipId, reason });
+export const getReplacementCandidates = async (payslipId) =>
+  api.get(`/api/payroll/payslips/${payslipId}/replacement-candidates`);
+export const getPayslipRevisions = async (params = {}) => api.get("/api/payroll/payslip-revisions", { params });
+export const getCountryPayslipCorrections = async () => api.get("/api/payroll/payslip-revisions/country-corrections");
+
+// Payslips phase 7 — server reports (JSON; exported in the browser) and a ZIP
+// of selected payslips.
+export const getPayslipReportCatalog = async () => api.get("/api/payroll/payslip-reports");
+export const getPayslipReport = async (report, params = {}) =>
+  api.get(`/api/payroll/payslip-reports/${encodeURIComponent(report)}`, { params });
+export const downloadPayslipsZip = async (payslipIds) => {
+  const token = getAccessToken();
+  const res = await fetch(`${API_BASE_URL}/api/payroll/payslips/zip`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ payslipIds }),
+  });
+  if (!res.ok) {
+    let detail = "The ZIP could not be created.";
+    try { detail = (await res.json())?.detail || detail; } catch { /* not JSON */ }
+    throw new Error(typeof detail === "string" ? detail : "The ZIP could not be created.");
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `payslips-${payslipIds.length}.zip`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+// Payslips phase 8 — settings, audit log and security overview.
+export const getPayslipSettings = async () => api.get("/api/payroll/payslip-settings");
+export const updatePayslipSettings = async (payload) => api.put("/api/payroll/payslip-settings", payload);
+export const getPayslipAuditLog = async (params = {}) => api.get("/api/payroll/payslip-audit", { params });
+export const getPayslipSecurityOverview = async () => api.get("/api/payroll/payslip-settings/security");
+
 export const getPayslipById = async (id) => {
   return await api.get(`/api/payroll/payslips/${id}`);
 };

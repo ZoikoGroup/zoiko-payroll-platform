@@ -13,6 +13,7 @@ import RegistrationSuccessPage from "./pages/RegistrationSuccessPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import ResetPasswordPage from "./pages/ResetPasswordPage";
 import PublicFormPage from "./pages/PublicFormPage";
+import PublicPayslipsPage from "./pages/PublicPayslipsPage";
 import DashboardPage from "./pages/DashboardPage";
 import UsersPage from "./pages/UsersPage";
 import OrganizationsPage from "./pages/OrganizationsPage";
@@ -134,6 +135,8 @@ export default function App() {
       <Route path="/reset-password" element={<ResetPasswordPage />} />
       {/* Public, no-login: the link employees get from "Send Template". */}
       <Route path="/forms/fill/:token" element={<PublicFormPage />} />
+      {/* Public, no-login: the personal payslip link in payslip emails. */}
+      <Route path="/payslips/view/:token" element={<PublicPayslipsPage />} />
 <Route element={<ProtectedRoute />}>
           {/* Billing — plan selection & Stripe Checkout landing pages */}
         <Route path="/register/plan-review" element={<PlanReviewPage />} />

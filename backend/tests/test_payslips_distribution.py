@@ -67,9 +67,11 @@ def mail(monkeypatch):
 
     box = Box()
     box.sent = []
+    box.links = []
 
-    def fake_send(email, name, period, organization_id=None, db=None, pdf_bytes=None, pdf_filename=None):
+    def fake_send(email, name, period, organization_id=None, db=None, pdf_bytes=None, pdf_filename=None, **link):
         box.sent.append({"email": email, "name": name, "period": period, "pdf": pdf_bytes, "file": pdf_filename})
+        box.links.append(link)
         return box.ok
 
     monkeypatch.setattr(email_service, "send_payslip_ready_email", fake_send)
@@ -246,7 +248,7 @@ def test_summary_counts_emailed_and_failed_payslips(db, mail):
     service.send_payslip_email(db, org.id, second.id, None)
     summary = service.payslip_summary(db, org.id)
     assert summary["distributed"] == 1 and summary["deliveryFailed"] == 1
-    assert summary["viewed"] is None                                  # not tracked until phase 5
+    assert summary["viewed"] == 0 and summary["acknowledged"] == 0    # employee links: phase 5
 
 
 # ── migration ────────────────────────────────────────────────────────────────

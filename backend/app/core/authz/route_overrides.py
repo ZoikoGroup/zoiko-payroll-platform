@@ -64,6 +64,28 @@ _set("POST", "/api/payroll/public/employee-forms/{token}/submit", data_class="pu
      principals=set(),
      note="token-scoped single-employee public form submission; token is the capability")
 
+# ── Public, token-scoped employee payslip link (Payslips phase 5) ─────────
+# No employee logins exist; the emailed 256-bit token (stored hashed) is the
+# capability and scopes the request to ONE employee's published payslips
+# (tenant_session(org, {employee}) after the hash lookup). Rate-limited.
+_set("GET", "/api/payroll/public/payslips/{token}", data_class="public", principals=set(),
+     note="token-scoped single-employee payslip link; hashed token is the capability, no enumeration")
+_set("GET", "/api/payroll/public/payslips/{token}/payslips/{payslip_id}/pdf", data_class="public", principals=set(),
+     note="token-scoped single-employee payslip PDF; only the link employee's published payslips")
+_set("POST", "/api/payroll/public/payslips/{token}/payslips/{payslip_id}/acknowledge", data_class="public",
+     principals=set(), note="token-scoped acknowledgement of receipt; never proof of payment")
+_set("POST", "/api/payroll/public/payslips/{token}/requests", data_class="public", principals=set(),
+     note="token-scoped employee payslip request; capped open requests per employee")
+
+# ── Payslip reports (Payslips phase 7) ──────────────────────────────────────
+# The report is chosen from a dispatch table the call-graph scan cannot follow,
+# so it under-reports the tables read. Every report returns worker pay data
+# (employee names, gross / net, emails): classify as worker reads, same
+# principals as the payslip list.
+_set("GET", "/api/payroll/payslip-reports/{report}", data_class="worker", action="read",
+     principals={"org_admin", "payroll_admin", "support_temp"},
+     note="payslip reports return per-employee pay data; dispatch table hides the tables from the scan")
+
 # ── Tenant self-service billing (was reachable by every role) ───────────────
 # Lists payroll_employee_id per invoice for the caller's own organization.
 # Restrict to the org's admins; never a platform principal.

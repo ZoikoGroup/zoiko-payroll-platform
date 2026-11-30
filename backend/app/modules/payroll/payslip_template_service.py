@@ -1119,9 +1119,10 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
     # Monthly CTC = the employee's annual CTC / 12, read from the employee
     # record (not stored on the payslip): shown for information only, never
     # part of earnings, deductions or the tie-out.
+    from app.core.authz.scopes import organization_scoped
     from app.modules.payroll.models import PayrollEmployee
-    annual_ctc = db.query(PayrollEmployee.ctc).filter(
-        PayrollEmployee.id == item.employee_id, PayrollEmployee.organization_id == organization_id).scalar()
+    annual_ctc = (organization_scoped(db, PayrollEmployee, organization_id)
+                  .filter(PayrollEmployee.id == item.employee_id).with_entities(PayrollEmployee.ctc).scalar())
     monthly_ctc = (Decimal(str(annual_ctc)) / Decimal(12)).quantize(Decimal("0.01")) if annual_ctc else None
     employer_pf = data.get("employerPf")
 

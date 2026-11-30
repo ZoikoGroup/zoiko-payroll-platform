@@ -19,7 +19,7 @@ Python field names.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Optional, List, Dict, Annotated, ClassVar, Union
+from typing import Any, Optional, List, Dict, Annotated, ClassVar, Union
 from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, BeforeValidator, field_validator, model_validator
 from app.modules.payroll.models import PayrollStatus, PayslipStatus, ActivityStatus
@@ -1430,6 +1430,10 @@ class PayslipItemResponse(BaseModel):
     runId:              Optional[int] = None
     runStatus:          Optional[str] = None
     lifecycleStatus:    Optional[str] = None
+    # Payslips phase 6: set when this payslip was cancelled / superseded, or
+    # when it replaces another payslip.
+    revision:           Optional[Dict[str, Any]] = None
+    replacesPayslipId:  Optional[int] = None
     employeeCode:       Optional[str] = None
     payslipNumber:      Optional[str] = Field(None, validation_alias="payslip_number", serialization_alias="payslipNumber")
     employee:           str

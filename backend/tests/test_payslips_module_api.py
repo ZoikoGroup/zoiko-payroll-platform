@@ -8,7 +8,7 @@ Payslips module, phase 2: paged payslip list and dashboard summary.
     (runId was serialized but dropped by the response model before);
   * GET /payslips/page filters, sorts and pages in SQL, org-scoped;
   * GET /payslips/summary counts by status and keeps money per country
-    (never summed across currencies); viewed is None; distributed counts emailed payslips (phase 4).
+    (never summed across currencies); distributed / viewed count emailed / opened payslips (phases 4-5).
 """
 from datetime import date
 from decimal import Decimal
@@ -154,8 +154,9 @@ def test_summary_counts_and_money_per_country(db, world):
     org, _other, _s = world
     out = service.payslip_summary(db, org.id)
     assert out["total"] == 5
-    assert out["byStatus"] == {"Generated": 1, "Under Review": 1, "Approved": 1, "Published": 1, "Failed": 1, "Partial": 0}
-    assert out["distributed"] == 0 and out["viewed"] is None
+    assert out["byStatus"] == {"Generated": 1, "Under Review": 1, "Approved": 1, "Published": 1, "Failed": 1, "Partial": 0,
+                                "Cancelled": 0, "Superseded": 0}
+    assert out["distributed"] == 0 and out["viewed"] == 0
     countries = {c["country"]: c for c in out["byCountry"]}
     assert set(countries) == {"IN", "UK"}
     assert countries["UK"]["gross"] == 5000.0 and countries["UK"]["payslips"] == 1      # never mixed with INR

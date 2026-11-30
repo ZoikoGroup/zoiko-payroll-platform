@@ -112,7 +112,8 @@ check("delete asks for confirmation", mgmt.includes("<ConfirmDialog"));
 const dash = read(`${DIR}tabs/DashboardTab.jsx`);
 check("dashboard counts come from the server summary", dash.includes("getPayslipSummary(params)")
   && dash.includes("s?.byStatus?.[status]") && !/value=\{\s*\d+\s*\}/.test(dash));
-check("untracked statuses are not invented", dash.includes('label="Employee viewed" value="—"'));
+check("employee viewed / acknowledged come from the server", dash.includes("s?.viewed ?? 0") && dash.includes("s?.acknowledged ?? 0")
+  && dash.includes("not proof of payment"));
 check("emailed count comes from the server", dash.includes("s?.distributed ?? 0") && dash.includes("s.deliveryFailed"));
 check("retry failed emails opens the failed history", dash.includes('goTo("distribution", "email-history", { status: "failed" })'));
 check("money charts only within one currency", dash.includes("moneyCurrency ?") && dash.includes("never added together")
@@ -134,7 +135,27 @@ check("register is built from the server at export time", rep.includes("await li
 check("existing payroll register downloads kept", rep.includes("downloadReport(id, format)"));
 const dist = read(`${DIR}tabs/DistributionTab.jsx`);
 check("distribution shows the real email setting", dist.includes("getEmailSettings()") && dist.includes("notifyPayslipReady"));
-check("acknowledgement is not proof of payment", dist.includes("never treated as proof that salary was paid"));
+const panels = read(`${DIR}tabs/EmployeeServicesPanels.jsx`);
+check("acknowledgement is not proof of payment", panels.includes("never treated as proof that salary was paid"));
+check("employee services tabs are real panels", dist.includes("<RequestsPanel") && dist.includes("<EmployeeAccessPanel")
+  && dist.includes("<AcknowledgementsPanel") && !dist.includes("NotYetAvailable"));
+check("links are never shown to administrators", panels.includes("can't be shown here") && !/token/i.test(panels));
+check("revoking asks for confirmation", panels.includes("<ConfirmDialog") && panels.includes("revokeEmployeePayslipLinks(")
+  && panels.includes("revokePayslipAccessLink("));
+check("rejecting a request needs a reason", panels.includes('acting?.status === "rejected"') && panels.includes("note.trim().length < 5"));
+check("request answers do not touch payroll", panels.includes("produced through the normal payroll screens"));
+check("panels are server-paged without setState in effects", panels.includes("function usePaged(") && panels.includes("if (!cancelled) setResult("));
+const pub = read("pages/PublicPayslipsPage.jsx");
+check("public page uses the link only (no login)", pub.includes("getPublicPayslips(token)") && !pub.includes("getAccessToken"));
+check("public page keeps the link out of referrers", pub.includes('meta.content = "no-referrer"'));
+check("public page: view, download, acknowledge, request", pub.includes("fetchPublicPayslipPdf(token, p.id, download)")
+  && pub.includes("acknowledgePublicPayslip(token, p.id)") && pub.includes("raisePublicPayslipRequest(token,"));
+check("public page: acknowledging is not payment proof", pub.includes("does not confirm that salary was paid"));
+const app = read("App.jsx");
+const auth = read("context/AuthContext.jsx");
+check("public route registered outside the login guard", app.includes('<Route path="/payslips/view/:token" element={<PublicPayslipsPage />} />')
+  && app.indexOf('path="/payslips/view/:token"') < app.indexOf("<Route element={<ProtectedRoute />}>")
+  && auth.includes('"/payslips/view"'));
 check("run email covers published payslips of Paid / Closed runs", dist.includes('new Set(["Paid", "Closed"])')
   && dist.includes("status: LIFECYCLE.PUBLISHED") && dist.includes("<ConfirmDialog"));
 check("run email respects the server cap", dist.includes("BULK_CHUNK = 500"));
@@ -146,8 +167,70 @@ check("retry only where the server allows it", hist.includes("row.canRetry &&") 
 check("sent is not read as opened", hist.includes("does not prove the employee opened it"));
 const tabsDef = read(`${DIR}tabs/payslipTabs.js`);
 check("email history is no longer marked planned", tabsDef.includes('{ id: "email-history", label: "Email History", icon: MailCheck },'));
+check("employee services are no longer marked planned", ['{ id: "requests", label: "Employee Requests", icon: Inbox },',
+  '{ id: "access", label: "Employee Access", icon: KeyRound },',
+  '{ id: "acknowledgements", label: "Acknowledgements", icon: BadgeCheck },'].every((l) => tabsDef.includes(l))
+  && !tabsDef.includes("phase: 5"));
 const svc = read("service/payrollService.js");
 check("distribution API calls", ["/send`", '"/api/payroll/payslips/send"', '"/api/payroll/payslip-distributions"', "/retry`"]
+  .every((u) => svc.includes(u)));
+check("public payslip calls never send the session", svc.includes("const PUBLIC_PAYSLIPS = ")
+  && (svc.split("{ auth: false }").length - 1) >= 5 && svc.includes('credentials: "omit"'));
+
+// ── Phase 6: cancel / supersede / revision history ───────────────────────
+const revDlg = read(`${DIR}tabs/RevisePayslipDialog.jsx`);
+const revHist = read(`${DIR}tabs/RevisionHistoryPanel.jsx`);
+const mgmt6 = read(`${DIR}tabs/ManagementTab.jsx`);
+const life = read(`${DIR}payslipLifecycle.js`);
+check("cancelled / superseded are lifecycle statuses", life.includes('CANCELLED: "Cancelled"') && life.includes('SUPERSEDED: "Superseded"')
+  && life.includes("LIFECYCLE.CANCELLED, LIFECYCLE.SUPERSEDED,"));
+check("revise only published payslips", table.includes("onRevise && lifecycle === LIFECYCLE.PUBLISHED"));
+check("revising needs a reason", revDlg.includes("const MIN_REASON = 10") && revDlg.includes("reason.trim().length >= MIN_REASON"));
+check("revising never claims to reverse payroll", revDlg.includes("are not") && revDlg.includes("reversed") && revDlg.includes("correction payroll run"));
+check("supersede picks a server-offered replacement", revDlg.includes("getReplacementCandidates(payslip.id)")
+  && revDlg.includes("supersedePayslip(payslip.id, Number(replacement)") && revDlg.includes("cancelPayslip(payslip.id"));
+check("cancelled / superseded sub-tab is a real list", mgmt6.includes("fixedStatuses: [LIFECYCLE.CANCELLED, LIFECYCLE.SUPERSEDED]")
+  && !mgmt6.includes("NotYetAvailable"));
+check("revision history from the server, diffs stored not recalculated", revHist.includes("getPayslipRevisions(params)")
+  && revHist.includes("r.diff.lines.map(") && revHist.includes("never recalculated"));
+check("country corrections are read-only", revHist.includes("getCountryPayslipCorrections()") && revHist.includes("(read-only)")
+  && !/cancelPayslip|supersedePayslip/.test(revHist));
+check("no phase-6 placeholders remain", !tabsDef.includes("phase: 6") && !rep.includes('title="Revision history" phase={6}'));
+check("dashboard counts cancelled / superseded from the server", dash.includes("count(LIFECYCLE.CANCELLED) + count(LIFECYCLE.SUPERSEDED)"));
+check("detail shows the revision banner", page.includes("detail.revision") && page.includes("Open the replacement")
+  && page.includes("Open the original"));
+check("revision API calls", ["/cancel`", "/supersede`", "/replacement-candidates`", '"/api/payroll/payslip-revisions"',
+  '"/api/payroll/payslip-revisions/country-corrections"'].every((u) => svc.includes(u)));
+
+// ── Phase 7: reports and ZIP ─────────────────────────────────────────────
+const rpt = read(`${DIR}tabs/PayslipReportsPanel.jsx`);
+check("reports are built by the server", rpt.includes("getPayslipReport(report, params)") && rpt.includes("getPayslipReportCatalog()")
+  && !/\.reduce\(/.test(rpt));
+check("reports export with the shared helper", rpt.includes("exportToCsv(result.columns, result.rows")
+  && rpt.includes("exportToExcel(result.columns, result.rows") && rpt.includes("exportToPdf(result.title, result.columns, result.rows"));
+check("report totals stay per currency", rpt.includes("result.totals.map((t)") && rpt.includes("t.currency"));
+check("annual statement needs employee + financial year", rpt.includes('annual_statement: ["employeeId", "financialYear"]')
+  && rpt.includes("missing.length > 0"));
+check("reports say published-only, no double counting", rpt.includes("live published payslips only") && rpt.includes("counted twice"));
+check("reports tab shows the new panel and keeps the run register", rep.includes("<PayslipReportsPanel data={data} />")
+  && rep.includes("<ReportsPanel data={data} />"));
+check("selected payslips download as one ZIP", table.includes("downloadPayslipsZip(selectedRows.map((p) => p.id))")
+  && table.includes('"Download ZIP"'));
+check("report + zip API calls", svc.includes('"/api/payroll/payslip-reports"') && svc.includes("/api/payroll/payslip-reports/${")
+  && svc.includes("/api/payroll/payslips/zip"));
+
+// ── Phase 8: settings, audit, security ───────────────────────────────────
+const p8 = read(`${DIR}tabs/PayslipSettingsPanels.jsx`);
+check("settings come from and save to the server", p8.includes("getPayslipSettings()") && p8.includes("updatePayslipSettings({"));
+check("settings respect server limits", p8.includes("limits.linkExpiryDays") && p8.includes("limits.maxOpenRequests") && p8.includes("!valid"));
+check("auto email on publish is shown, not duplicated", p8.includes("autoEmailOnPublish") && p8.includes("Notify on payslip ready"));
+check("audit log is server-paged and merges sources", p8.includes("getPayslipAuditLog(params)")
+  && ["admin", "approval", "employee"].every((s) => p8.includes(`${s}:`)));
+check("security page reads the enforced registry", p8.includes("getPayslipSecurityOverview()") && p8.includes("state.data.routes.map("));
+check("reports tab uses the phase 8 panels", rep.includes("<AuditLogPanel />") && rep.includes("<GenerationSettingsPanel />")
+  && rep.includes("<SecurityAccessPanel />") && !rep.includes("function AuditPanel()") && !rep.includes("phase 8"));
+check("employee page honours the settings", pub.includes("data.acknowledgementEnabled !== false") && pub.includes("data.requestsEnabled !== false"));
+check("settings / audit API calls", ['"/api/payroll/payslip-settings"', '"/api/payroll/payslip-audit"', '"/api/payroll/payslip-settings/security"']
   .every((u) => svc.includes(u)));
 
 if (failures.length) {

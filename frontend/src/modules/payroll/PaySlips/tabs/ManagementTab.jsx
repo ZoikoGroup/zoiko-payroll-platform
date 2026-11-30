@@ -1,15 +1,16 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Archive, ArrowRight, CheckCircle2, ClipboardCheck, ListChecks, PlayCircle } from "lucide-react";
+import { ArrowRight, CheckCircle2, ClipboardCheck, ListChecks, PlayCircle } from "lucide-react";
 import { MANAGEMENT_SUBS } from "./payslipTabs";
 import ConfirmDialog from "../../../../components/ConfirmDialog";
 import { deletePayslip } from "../../../../service/payrollService";
 import { useToast } from "../../ToastContext";
 import { LIFECYCLE } from "../payslipLifecycle";
-import { btnPrimary, cardCls, EmptyRow, NotYetAvailable, SectionHeader, SubTabs } from "../PayslipsUi";
+import { btnPrimary, cardCls, EmptyRow, SectionHeader, SubTabs } from "../PayslipsUi";
 import PayslipTable from "./PayslipTable";
 import PayslipHistoryDrawer from "./PayslipHistoryDrawer";
 import ReviewApprovalPanel from "./ReviewApprovalPanel";
+import RevisePayslipDialog from "./RevisePayslipDialog";
 
 // Payslip Management. Payslips are generated, approved and published by
 // their payroll run — this tab never recalculates and never approves on its
@@ -20,6 +21,7 @@ export default function ManagementTab({ sub, onSub, data, onView }) {
   const [pendingDelete, setPendingDelete] = useState(null);   // { rows, done }
   const [deleting, setDeleting] = useState(false);
   const [historyOf, setHistoryOf] = useState(null);
+  const [revising, setRevising] = useState(null);
   const { runs, employees, currencyOf, facets, version, reload } = data;
 
   async function confirmDelete() {
@@ -39,7 +41,7 @@ export default function ManagementTab({ sub, onSub, data, onView }) {
 
   const table = (props) => (
     <PayslipTable facets={facets} employees={employees} currencyOf={currencyOf} version={version}
-      onView={onView} onHistory={setHistoryOf} {...props} />
+      onView={onView} onHistory={setHistoryOf} onRevise={setRevising} {...props} />
   );
 
   return (
@@ -70,18 +72,28 @@ export default function ManagementTab({ sub, onSub, data, onView }) {
         <>
           <p className="text-[12px] text-foreground-muted">
             Published = the payroll run is Paid or Closed. Payslips are then final and, when “Notify on payslip ready” is on
-            (Policy › Email settings), emailed to each employee. Delivery tracking per payslip arrives in phase 4.
+            (Policy › Email settings), emailed to each employee — see Distribution › Email History. A published payslip is
+            never edited: to withdraw or replace one, use the cancel / supersede action (crossed-circle icon).
           </p>
           {table({ fixedStatuses: [LIFECYCLE.PUBLISHED], emptyTitle: "No published payslips yet" })}
         </>
       )}
 
       {sub === "cancelled" && (
-        <NotYetAvailable icon={Archive} title="Cancelled and superseded payslips" phase={6}>
-          Cancelling a published payslip with a reason and linking its corrected revision is not built yet, so there is
-          nothing to list. Published payslips are never edited or deleted today; country-specific corrections (New
-          Zealand, Singapore, Hong Kong, …) stay in their own country workspaces.
-        </NotYetAvailable>
+        <>
+          <p className="text-[12px] text-foreground-muted">
+            Published payslips that were withdrawn (cancelled) or replaced by a later published payslip of the same employee
+            (superseded). They are kept for the record, can no longer be emailed and are hidden from the employee&apos;s link.
+            Reasons and differences are under Reports › Revision History. Country corrections (Hong Kong, Mexico, New Zealand)
+            stay in their own country workspaces.
+          </p>
+          {table({ fixedStatuses: [LIFECYCLE.CANCELLED, LIFECYCLE.SUPERSEDED], emptyTitle: "No cancelled or superseded payslips" })}
+        </>
+      )}
+
+      {revising && (
+        <RevisePayslipDialog payslip={revising} onClose={() => setRevising(null)}
+          onDone={() => { setRevising(null); reload(); }} />
       )}
 
       {historyOf && (

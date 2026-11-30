@@ -158,12 +158,32 @@ export default function PayslipsPage() {
             <DistributionTab sub={sub} onSub={setSub} data={data} initialStatus={params.get("status") || ""} onView={openPayslip} />
           )}
           {tab.id === "templates" && <TemplatesComplianceTab sub={sub} onSub={setSub} />}
-          {tab.id === "reports" && <ReportsSettingsTab sub={sub} onSub={setSub} data={data} />}
+          {tab.id === "reports" && <ReportsSettingsTab sub={sub} onSub={setSub} data={data} onView={openPayslip} />}
         </div>
       )}
 
       {detail && (
         <PayslipStub payslip={detail} onClose={closePayslip} currencyCode={currencyOf(detail)} company={companyProfile} />
+      )}
+      {detail && (detail.revision || detail.replacesPayslipId) && (
+        <div role="status" className="fixed left-1/2 top-3 z-[60] w-[min(92vw,640px)] -translate-x-1/2 rounded-[12px] border border-border bg-surface px-4 py-2.5 text-[12px] shadow-lg print:hidden">
+          {detail.revision ? (
+            <>
+              <span className="font-bold text-error">{detail.revision.action === "cancelled" ? "Cancelled" : "Superseded"}</span>
+              {" — "}{detail.revision.reason}
+              {detail.revision.replacementPayslipId && (
+                <button type="button" className="ml-2 font-semibold text-primary hover:underline"
+                  onClick={() => openPayslip({ id: detail.revision.replacementPayslipId })}>Open the replacement</button>
+              )}
+            </>
+          ) : (
+            <>
+              This payslip replaces an earlier one.
+              <button type="button" className="ml-2 font-semibold text-primary hover:underline"
+                onClick={() => openPayslip({ id: detail.replacesPayslipId })}>Open the original</button>
+            </>
+          )}
+        </div>
       )}
     </div>
   );

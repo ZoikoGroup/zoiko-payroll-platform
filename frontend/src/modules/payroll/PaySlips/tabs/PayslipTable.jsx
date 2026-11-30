@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowDown, ArrowUp, ArrowUpDown, Download, Eye, FileSearch, FileText, History, Mail, Printer, Search, Trash2,
+  ArrowDown, ArrowUp, ArrowUpDown, Ban, Download, Eye, FileSearch, FileText, History, Mail, Printer, Search, Trash2,
 } from "lucide-react";
 import { LoadError } from "../../../../components/LoadState";
-import { downloadPayslip, getPayslipsPage, openPayslipPdf, sendPayslipEmail, sendPayslipEmails } from "../../../../service/payrollService";
+import {
+  downloadPayslip, downloadPayslipsZip, getPayslipsPage, openPayslipPdf, sendPayslipEmail, sendPayslipEmails,
+} from "../../../../service/payrollService";
 import { formatCurrency } from "../../../../utils/currency";
 import { useToast } from "../../ToastContext";
 import { LIFECYCLE, LIFECYCLE_ORDER, LIFECYCLE_STYLE } from "../payslipLifecycle";
@@ -30,7 +32,7 @@ const COLUMNS = [
 // sorting and paging run on the server (GET /payslips/page), so it scales
 // to any number of payslips; filter choices come from the summary facets.
 export default function PayslipTable({
-  facets = {}, employees = [], currencyOf, onView, onDelete, onHistory, fixedStatuses = null, runId = null, version = 0,
+  facets = {}, employees = [], currencyOf, onView, onDelete, onHistory, onRevise, fixedStatuses = null, runId = null, version = 0,
   emptyTitle = "No payslips match your filters", emptyText,
 }) {
   const { addToast } = useToast();
@@ -122,15 +124,17 @@ export default function PayslipTable({
     }
   }
 
+  // One ZIP of the selected payslips (phase 7) instead of one file each.
   async function downloadSelected() {
     setBusy("bulk");
-    let failed = 0;
-    for (const p of selectedRows) {
-      try { await downloadPayslip(p); } catch { failed += 1; }
+    try {
+      await downloadPayslipsZip(selectedRows.map((p) => p.id));
+      addToast?.(`${selectedRows.length} payslip PDF(s) downloaded as one ZIP.`, "success");
+    } catch (err) {
+      addToast?.(err.message || "The ZIP could not be created.", "error");
+    } finally {
+      setBusy(null);
     }
-    setBusy(null);
-    addToast?.(failed ? `${selectedRows.length - failed} downloaded, ${failed} failed.` : `${selectedRows.length} payslip PDFs downloaded.`,
-      failed ? "error" : "success");
   }
 
   return (
@@ -172,7 +176,7 @@ export default function PayslipTable({
           <span className="font-semibold text-primary">{selected.size} selected on this page</span>
           <button type="button" onClick={downloadSelected} disabled={busy === "bulk"}
             className="flex items-center gap-1 rounded-[8px] px-2 py-1 font-semibold text-foreground hover:bg-surface-muted disabled:opacity-50">
-            <Download size={12} aria-hidden="true" /> {busy === "bulk" ? "Downloading…" : "Download PDFs"}
+            <Download size={12} aria-hidden="true" /> {busy === "bulk" ? "Zipping…" : "Download ZIP"}
           </button>
           <button type="button" onClick={emailSelected} disabled={sendable.length === 0 || busy === "bulk-email"}
             title={sendable.length === 0 ? "Only published payslips (payroll run Paid or Closed) can be emailed" : undefined}
@@ -256,6 +260,9 @@ export default function PayslipTable({
                           disabled={lifecycle !== LIFECYCLE.PUBLISHED} busy={busy === `email-${p.id}`} onClick={() => act("email", p)}><Mail size={13} /></IconButton>
                         <IconButton label={onHistory ? "View history (previous payslip, approval)" : "View history"} disabled={!onHistory}
                           onClick={() => onHistory?.(p)}><History size={13} /></IconButton>
+                        {onRevise && lifecycle === LIFECYCLE.PUBLISHED && (
+                          <IconButton label="Cancel or supersede (published payslip)" danger onClick={() => onRevise(p)}><Ban size={13} /></IconButton>
+                        )}
                         {canDelete && (
                           <IconButton label="Delete (Draft run only)" danger onClick={() => onDelete([p], () => toggle(p.id))}><Trash2 size={13} /></IconButton>
                         )}
