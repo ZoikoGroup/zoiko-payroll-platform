@@ -64,8 +64,8 @@ export const createOrderForm = (organizationId, payload) =>
 // Zoiko's own subscription revenue (PAID BillingInvoice rows), distinct
 // from /finance/* which reports customer payroll money movement. See the
 // backend endpoint's docstring for the never-merge rationale.
-export const getRevenueCollections = () =>
-  apiFetch("/api/super-admin/commercial/revenue-collections");
+export const getRevenueCollections = (params = {}) =>
+  apiFetch("/api/super-admin/commercial/revenue-collections", { params });
 
 // ── Alerts & Incidents (unified triage feed) ──────────────────────────────
 // One feed over signals each existing Command Center page already computes —

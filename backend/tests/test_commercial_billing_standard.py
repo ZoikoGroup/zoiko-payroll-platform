@@ -45,6 +45,7 @@ for _mod in list(_saved_app_modules):
     del sys.modules[_mod]
 
 from datetime import date, datetime, timedelta  # noqa: E402
+from decimal import Decimal  # noqa: E402
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -62,10 +63,12 @@ from app.modules.billing.entitlements import (  # noqa: E402
 from app.modules.billing.enterprise_order_form import record_order_form  # noqa: E402
 from app.core.exceptions import ForbiddenException  # noqa: E402
 from app.modules.billing.models import (  # noqa: E402
-    BillingAuthority, BillingDunningState, BillingSubscription, DunningStage, EnterpriseOrderForm, SubscriptionStatus,
+    BillingAuthority, BillingDunningState, BillingPriceCatalogItem, BillingSubscription, DunningStage,
+    BillingSubscriptionItem, EnterpriseOrderForm, SubscriptionStatus,
 )
 from app.modules.organizations.models import Organization  # noqa: E402
 from app.modules.payroll.models import PayrollRun, PayrollStatus  # noqa: E402
+from app.modules.super_admin.command_center_router import _suspended_dunning_orgs, revenue_collections  # noqa: E402
 
 from sqlalchemy.engine import make_url as _make_url  # noqa: E402
 from tests._mfa_login import mfa_login  # ZP-PRIV B08: real MFA sign-in
@@ -401,3 +404,125 @@ def test_record_order_form_succeeds_for_a_fresh_org():
     assert org.service_commencement_at == datetime(2026, 10, 1)
     sub = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).first()
     assert sub.billing_authority == BillingAuthority.ENTERPRISE_ORDER_FORM.value
+
+
+def test_revenue_mrr_uses_active_recurring_prices_without_mixing_currencies():
+    for suffix, code, currency, amount in (
+        ("USD", "MrrTestUsd", "USD", "125.00"),
+        ("INR", "MrrTestInr", "INR", "9000.00"),
+    ):
+        org = Organization(
+            organization_name=f"MRR {suffix} Co",
+            organization_code=f"MRR{suffix}",
+            country="US" if currency == "USD" else "India",
+            currency=currency if currency == "USD" else None,
+            workspace_type="PRODUCTION",
+        )
+        _db.add(org)
+        _db.flush()
+        plan = plan_catalog.create_plan(_db, code, f"MRR {suffix}", actor_user_id=_super.id)
+        version = plan_catalog.create_plan_version(
+            _db, plan_id=plan.id, feature_set={}, scale_limits={}, actor_user_id=_super.id,
+        )
+        plan_catalog.approve_plan_version(_db, version.id, actor_user_id=_super.id)
+        plan_catalog.publish_plan_version(_db, version.id, published_by_user_id=_super.id)
+        base_price = BillingPriceCatalogItem(
+            catalog_version="test",
+            component_type=code,
+            currency=currency,
+            unit_amount=Decimal(amount),
+            status="PUBLISHED",
+        )
+        _db.add(base_price)
+        addon_price = None
+        if currency == "USD":
+            _db.add(BillingPriceCatalogItem(
+                catalog_version="test",
+                component_type=code,
+                currency="GBP",
+                unit_amount=Decimal("999.00"),
+                status="PUBLISHED",
+            ))
+            addon_price = BillingPriceCatalogItem(
+                catalog_version="test",
+                component_type="EXTRA_COUNTRY",
+                currency="USD",
+                unit_amount=Decimal("15.00"),
+                status="PUBLISHED",
+            )
+            _db.add(addon_price)
+        subscription = BillingSubscription(
+            organization_id=org.id,
+            plan_version_id=version.id,
+            billing_authority=BillingAuthority.STANDALONE.value,
+            status=SubscriptionStatus.ACTIVE.value,
+            current_period_start=datetime.utcnow(),
+            current_period_end=datetime.utcnow() + timedelta(days=30),
+        )
+        _db.add(subscription)
+        _db.flush()
+        if addon_price:
+            _db.add(BillingSubscriptionItem(
+                subscription_id=subscription.id,
+                component_type="RECURRING_BASE",
+                unit_price_catalog_ref=base_price.id,
+                quantity=1,
+            ))
+            _db.add(BillingSubscriptionItem(
+                subscription_id=subscription.id,
+                component_type="ADDON",
+                unit_price_catalog_ref=addon_price.id,
+                quantity=2,
+            ))
+    _db.commit()
+
+    result = revenue_collections(db=_db, _admin=_super)
+    by_currency = {row["currency"]: row for row in result["mrr_by_currency"]}
+    assert by_currency["USD"]["total"] == "155.00"
+    assert by_currency["INR"]["total"] == "9000.00"
+    assert by_currency["USD"]["subscriptions"] == 1
+    assert by_currency["INR"]["subscriptions"] == 1
+    assert set(by_currency) == {"USD", "INR"}
+    assert result["active_subscriptions"] - result["unpriced_active_subscriptions"] >= 2
+    assert result["mrr_this_month"] is None
+
+
+def test_revenue_custom_period_is_inclusive_and_returns_selected_dates():
+    result = revenue_collections(
+        db=_db,
+        _admin=_super,
+        period="custom",
+        start_date=date(2025, 2, 3),
+        end_date=date(2025, 2, 9),
+    )
+
+    assert result["period_start"] == "2025-02-03"
+    assert result["period_end"] == "2025-02-09"
+
+
+def test_cancelled_subscription_with_retained_dunning_state_is_not_past_due():
+    org = Organization(
+        organization_name="Cancelled Dunning Co",
+        organization_code="CANCELDUNNING",
+        workspace_type="PRODUCTION",
+    )
+    _db.add(org)
+    _db.flush()
+    _db.add(BillingSubscription(
+        organization_id=org.id,
+        plan_version_id=_dunning_version.id,
+        billing_authority=BillingAuthority.STANDALONE.value,
+        status=SubscriptionStatus.CANCELLED.value,
+        current_period_start=datetime.utcnow() - timedelta(days=30),
+        current_period_end=datetime.utcnow(),
+    ))
+    _db.add(BillingDunningState(
+        organization_id=org.id,
+        stage=DunningStage.RETRY.value,
+        entered_at=datetime.utcnow(),
+    ))
+    _db.commit()
+
+    past_due_ids = {row["organization_id"] for row in _suspended_dunning_orgs(_db)}
+    assert org.id not in past_due_ids
+    assert _dunning_org.id in past_due_ids

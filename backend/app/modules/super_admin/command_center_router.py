@@ -31,14 +31,15 @@ compliance config and per-period uniqueness is enforced in one place.
 """
 
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_super_admin
-from app.core.jurisdiction import CODE_TO_COUNTRY_NAME
+from app.core.jurisdiction import CODE_TO_COUNTRY_NAME, COUNTRY_NAME_TO_CODE, JURISDICTION_TAX_SCHEMAS
 from app.database import get_db
 from app.modules.organizations.models import Organization
 from app.modules.billing import jurisdiction_entitlement
@@ -47,7 +48,9 @@ from app.modules.billing.models import (
     BillingInvoice,
     BillingPlan,
     BillingPlanVersion,
+    BillingPriceCatalogItem,
     BillingSubscription,
+    BillingSubscriptionItem,
     BillingCommercialAuditEvent,
 )
 from app.modules.payroll.models import (
@@ -74,6 +77,21 @@ def _resolve_plan_label(db: Session, plan_version_id: int) -> tuple[Optional[str
         return None, None
     plan = db.query(BillingPlan).filter(BillingPlan.id == version.plan_id).first()
     return (plan.code if plan else None), (plan.name if plan else None)
+
+
+def _organization_billing_currency(org: Organization) -> str:
+    if org.currency:
+        return org.currency.upper()
+    country = (org.country or "").strip()
+    if not country:
+        return "USD"
+    code = country.upper()
+    if len(code) != 2:
+        code = COUNTRY_NAME_TO_CODE.get(country.lower(), code)
+    if code == "GB":
+        code = "UK"
+    schema = JURISDICTION_TAX_SCHEMAS.get(code)
+    return schema["currency"] if schema else "USD"
 
 
 @router.get("/billing/subscriptions")
@@ -122,9 +140,33 @@ def list_all_subscriptions(
             q = q.filter(BillingSubscription.status == status)
 
     dunning_states = {s.organization_id: s for s in db.query(BillingDunningState).all()}
+    invoice_counts = dict(
+        db.query(BillingInvoice.organization_id, func.count(BillingInvoice.id))
+        .group_by(BillingInvoice.organization_id)
+        .all()
+    )
+
+    pairs = q.order_by(Organization.organization_name.asc()).all()
+
+    # Batched lookups — one query each instead of several per org. Per-org
+    # queries made this endpoint take over a minute against a remote DB.
+    country_usage_by_org = jurisdiction_entitlement.bulk_org_country_usage(
+        db, {org.id: sub for org, sub in pairs}
+    )
+    plan_version_ids = {sub.plan_version_id for _, sub in pairs if sub is not None and sub.plan_version_id}
+    versions = {
+        v.id: v for v in db.query(BillingPlanVersion).filter(BillingPlanVersion.id.in_(plan_version_ids)).all()
+    } if plan_version_ids else {}
+    plan_ids = {v.plan_id for v in versions.values()}
+    plans = {p.id: p for p in db.query(BillingPlan).filter(BillingPlan.id.in_(plan_ids)).all()} if plan_ids else {}
+
+    def _subscription_plan_label(plan_version_id):
+        version = versions.get(plan_version_id)
+        plan = plans.get(version.plan_id) if version else None
+        return (plan.code if plan else None), (plan.name if plan else None)
 
     rows = []
-    for org, sub in q.order_by(Organization.organization_name.asc()).all():
+    for org, sub in pairs:
         dunning_row = dunning_states.get(org.id)
         row_dunning_stage = dunning_row.stage if dunning_row else None
         if dunning_stage:
@@ -134,7 +176,7 @@ def list_all_subscriptions(
                 continue
 
         # Country entitlement usage (billing/jurisdiction_entitlement.py).
-        country_usage = jurisdiction_entitlement.org_country_usage(db, org.id)
+        country_usage = country_usage_by_org[org.id]
         if country_limit == "OVER":
             limit_value = country_usage["countries_limit"]
             over = country_usage["countries_over_limit"] > 0 or (
@@ -148,6 +190,9 @@ def list_all_subscriptions(
                 "subscription_id": None,
                 "organization_id": org.id,
                 "organization_name": org.organization_name,
+                "jurisdiction": org.country,
+                "billing_currency": _organization_billing_currency(org),
+                "invoice_count": invoice_counts.get(org.id, 0),
                 "workspace_type": org.workspace_type,
                 "billing_classification": org.billing_classification,
                 "charge_enabled": org.charge_enabled,
@@ -165,7 +210,7 @@ def list_all_subscriptions(
             })
             continue
 
-        plan_code, plan_name = _resolve_plan_label(db, sub.plan_version_id)
+        plan_code, plan_name = _subscription_plan_label(sub.plan_version_id)
         rows.append({
             "subscription_id": sub.id,
             "organization_id": org.id,
@@ -175,6 +220,9 @@ def list_all_subscriptions(
             "charge_enabled": org.charge_enabled,
             "billing_authority": sub.billing_authority,
             "status": sub.status,
+            "jurisdiction": org.country,
+            "billing_currency": _organization_billing_currency(org),
+            "invoice_count": invoice_counts.get(org.id, 0),
             # Derived stage (ACTIVE/GRACE_READONLY/CLOSED), same pure
             # function the expiry sweep uses — the raw `status` column
             # stays "TRIALING" through grace and closure, so the table
@@ -195,30 +243,66 @@ def list_all_subscriptions(
 # ── Zoiko Commercial: Revenue & Collections ───────────────────────────────
 
 def _suspended_dunning_orgs(db: Session) -> list[dict]:
-    """Organizations currently suspended/restricted by dunning — shared by
-    revenue-collections' past_due list AND the alerts feed (billing
-    category). A restricted org with in_flight_run_guard True is NOT
-    treated as at-risk: the guard means an actual payroll run is in flight
-    and the restriction isn't imminently destructive (see dunning.py)."""
+    """Organizations with a PAST_DUE subscription and an associated dunning
+    state. Dunning rows intentionally survive recovery/cancellation for
+    history, so a row alone is not evidence that an org is currently past due.
+    A restricted org with in_flight_run_guard True is protected from
+    interruption of its authorized payroll run."""
     rows = (
-        db.query(BillingDunningState, Organization)
+        db.query(BillingDunningState, Organization, BillingSubscription)
         .join(Organization, Organization.id == BillingDunningState.organization_id)
+        .join(BillingSubscription, BillingSubscription.organization_id == Organization.id)
+        .filter(BillingSubscription.status == "PAST_DUE")
         .order_by(Organization.organization_name.asc())
         .all()
     )
-    return [
-        {
+    organization_ids = [org.id for _, org, _ in rows]
+    open_invoices = (
+        db.query(BillingInvoice)
+        .filter(
+            BillingInvoice.organization_id.in_(organization_ids),
+            BillingInvoice.status.in_(("OPEN", "PAST_DUE", "OVERDUE")),
+        )
+        .order_by(BillingInvoice.issued_at.desc())
+        .all()
+    ) if organization_ids else []
+    invoice_by_org = {}
+    for invoice in open_invoices:
+        invoice_by_org.setdefault(invoice.organization_id, invoice)
+
+    past_due = []
+    for state, org, subscription in rows:
+        plan_code, plan_name = _resolve_plan_label(db, subscription.plan_version_id) if subscription.plan_version_id else (None, None)
+        invoice = invoice_by_org.get(org.id)
+        past_due.append({
             "organization_id": org.id,
             "organization_name": org.organization_name,
+            "jurisdiction": org.country,
+            "billing_currency": _organization_billing_currency(org),
+            "plan_code": plan_code,
+            "plan_name": plan_name,
+            "invoice_id": invoice.id if invoice else None,
+            "amount_due": str(invoice.total) if invoice else None,
+            "invoice_currency": invoice.currency.upper() if invoice and invoice.currency else None,
+            "invoice_status": invoice.status if invoice else None,
+            "due_date": None,
             "dunning_stage": state.stage,
+            "dunning_entered_at": state.entered_at,
+            "days_in_stage": max(0, (datetime.utcnow() - state.entered_at).days),
             "in_flight_run_guard": state.in_flight_run_guard,
-        }
-        for state, org in rows
-    ]
+        })
+    return past_due
 
 
 @router.get("/commercial/revenue-collections")
 def revenue_collections(
+    period: str = "this_month",
+    jurisdiction: Optional[str] = None,
+    plan: Optional[str] = None,
+    currency: Optional[str] = None,
+    status: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
     db: Session = Depends(get_db),
     _admin=Depends(get_current_super_admin),
 ):
@@ -231,31 +315,284 @@ def revenue_collections(
     report payroll net totals that belong to the customers themselves.
     Mixing them mislabels either one.
 
-    MRR here is the sum of PAID BillingInvoice totals issued since the
-    first of this month — populated by the real Stripe invoice.paid
-    webhook path (billing/router.py:_write_invoice_from_stripe), never a
-    placeholder. Split by currency because Zoiko invoices carry a currency
-    column and a cross-currency aggregate without that breakdown silently
-    implies a single denomination."""  # noqa: E501
-    current_month_start = date.today().replace(day=1)
+    MRR is the sum of published monthly catalog prices for ACTIVE subscriptions,
+    not invoice payments in the current month. Each amount remains grouped in
+    its catalog currency; currencies are never added together."""
+    today = date.today()
+    current_month_start = today.replace(day=1)
+    if period == "this_month":
+        period_start = current_month_start
+        period_end = (current_month_start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    elif period == "last_month":
+        period_end = current_month_start
+        period_start = (current_month_start - timedelta(days=1)).replace(day=1)
+    elif period == "quarter":
+        quarter_month = ((today.month - 1) // 3) * 3 + 1
+        period_start = date(today.year, quarter_month, 1)
+        period_end = date(today.year + (1 if quarter_month == 10 else 0), 1 if quarter_month == 10 else quarter_month + 3, 1)
+    elif period == "custom":
+        if not start_date or not end_date or start_date > end_date:
+            raise HTTPException(status_code=400, detail="custom period requires valid start_date and end_date")
+        period_start = start_date
+        period_end = end_date + timedelta(days=1)
+    else:
+        raise HTTPException(status_code=400, detail="period must be this_month, last_month, quarter, or custom")
 
-    paid_invoices = (
-        db.query(BillingInvoice)
-        .filter(BillingInvoice.status == "PAID", BillingInvoice.issued_at >= current_month_start)
+    active_plan_rows = (
+        db.query(BillingPlan.code, BillingPlan.name, BillingSubscription.id, Organization)
+        .select_from(BillingSubscription)
+        .join(BillingPlanVersion, BillingSubscription.plan_version_id == BillingPlanVersion.id)
+        .join(BillingPlan, BillingPlanVersion.plan_id == BillingPlan.id)
+        .join(Organization, BillingSubscription.organization_id == Organization.id)
+        .filter(BillingSubscription.status == "ACTIVE")
         .all()
     )
-    mrr_total = sum((inv.total or 0) for inv in paid_invoices)
-    mrr_by_currency: dict[str, dict] = {}
-    for inv in paid_invoices:
-        bucket = mrr_by_currency.setdefault(inv.currency or "UNK", {"total": 0, "invoices": 0})
-        bucket["total"] += inv.total or 0
-        bucket["invoices"] += 1
+    all_active_plan_rows = active_plan_rows
+    if plan:
+        active_plan_rows = [row for row in active_plan_rows if row[0] == plan]
+    if jurisdiction:
+        active_plan_rows = [row for row in active_plan_rows if row[3].country == jurisdiction]
+    if currency:
+        active_plan_rows = [
+            row for row in active_plan_rows
+            if _organization_billing_currency(row[3]) == currency.upper()
+        ]
+    subscription_query = (
+        db.query(BillingSubscription, Organization)
+        .join(Organization, BillingSubscription.organization_id == Organization.id)
+    )
+    if plan:
+        subscription_query = (
+            subscription_query
+            .join(BillingPlanVersion, BillingSubscription.plan_version_id == BillingPlanVersion.id)
+            .join(BillingPlan, BillingPlanVersion.plan_id == BillingPlan.id)
+            .filter(BillingPlan.code == plan)
+        )
+    if jurisdiction:
+        subscription_query = subscription_query.filter(Organization.country == jurisdiction)
+    subscription_rows = subscription_query.all()
+    if currency:
+        subscription_rows = [
+            row for row in subscription_rows
+            if _organization_billing_currency(row[1]) == currency.upper()
+        ]
+    active_subs = sum(1 for subscription, _ in subscription_rows if subscription.status == "ACTIVE")
+    trialing_subs = sum(1 for subscription, _ in subscription_rows if subscription.status == "TRIALING")
+    plan_codes = {plan_code for plan_code, _, _, _ in active_plan_rows if plan_code}
+    price_items_by_plan: dict[str, list[BillingPriceCatalogItem]] = {}
+    if plan_codes:
+        price_items = (
+            db.query(BillingPriceCatalogItem)
+            .filter(
+                BillingPriceCatalogItem.component_type.in_(plan_codes),
+                BillingPriceCatalogItem.status == "PUBLISHED",
+            )
+            .order_by(BillingPriceCatalogItem.id)
+            .all()
+        )
+        for item in price_items:
+            price_items_by_plan.setdefault(item.component_type, []).append(item)
 
-    active_subs = (
-        db.query(func.count(BillingSubscription.id))
-        .filter(BillingSubscription.status == "ACTIVE")
-        .scalar()
-    ) or 0
+    subscription_items_by_id: dict[int, list[tuple[BillingPriceCatalogItem, int]]] = {}
+    if active_plan_rows:
+        item_rows = (
+            db.query(BillingSubscriptionItem, BillingPriceCatalogItem)
+            .join(BillingPriceCatalogItem, BillingPriceCatalogItem.id == BillingSubscriptionItem.unit_price_catalog_ref)
+            .filter(BillingSubscriptionItem.subscription_id.in_([row[2] for row in active_plan_rows]))
+            .all()
+        )
+        for subscription_item, price_item in item_rows:
+            subscription_items_by_id.setdefault(subscription_item.subscription_id, []).append(
+                (price_item, subscription_item.quantity or 0)
+            )
+
+    mrr_by_currency: dict[str, dict] = {}
+    mrr_by_plan: dict[str, dict] = {}
+    priced_subscription_ids = set()
+    for plan_code, plan_name, subscription_id, org in active_plan_rows:
+        billing_currency = _organization_billing_currency(org)
+        plan_bucket = mrr_by_plan.setdefault(
+            plan_code,
+            {"plan_name": plan_name, "subscription_ids": set(), "mrr_by_currency": {}},
+        )
+        plan_bucket["subscription_ids"].add(subscription_id)
+        subscription_items = subscription_items_by_id.get(subscription_id, [])
+        if subscription_items:
+            for price_item, quantity in subscription_items:
+                # Never reuse the name `currency` here: it is the request's
+                # currency filter, which the invoice/past-due code below reads.
+                price_currency = (price_item.currency or "").upper()
+                if not price_currency:
+                    continue
+                bucket = mrr_by_currency.setdefault(price_currency, {"total": Decimal("0"), "subscription_ids": set()})
+                amount = Decimal(price_item.unit_amount or 0) * quantity
+                bucket["total"] += amount
+                bucket["subscription_ids"].add(subscription_id)
+                plan_currency_bucket = plan_bucket["mrr_by_currency"].setdefault(price_currency, Decimal("0"))
+                plan_bucket["mrr_by_currency"][price_currency] = plan_currency_bucket + amount
+                priced_subscription_ids.add(subscription_id)
+            continue
+        candidates = price_items_by_plan.get(plan_code, [])
+        price_item = next(
+            (item for item in candidates if (item.currency or "").upper() == billing_currency),
+            None,
+        )
+        if price_item is None and len({(item.currency or "").upper() for item in candidates}) == 1:
+            # Use the catalog denomination as-is when it is the only one
+            # available. Never relabel it as the organization's currency.
+            price_item = candidates[0]
+        if price_item is None:
+            continue
+        price_currency = price_item.currency.upper()
+        bucket = mrr_by_currency.setdefault(price_currency, {"total": Decimal("0"), "subscription_ids": set()})
+        amount = Decimal(price_item.unit_amount or 0)
+        bucket["total"] += amount
+        bucket["subscription_ids"].add(subscription_id)
+        plan_currency_bucket = plan_bucket["mrr_by_currency"].setdefault(price_currency, Decimal("0"))
+        plan_bucket["mrr_by_currency"][price_currency] = plan_currency_bucket + amount
+        priced_subscription_ids.add(subscription_id)
+
+    invoice_query = (
+        db.query(BillingInvoice, Organization)
+        .join(Organization, BillingInvoice.organization_id == Organization.id)
+        .filter(BillingInvoice.issued_at >= datetime.combine(period_start, datetime.min.time()))
+    )
+    if period_end:
+        invoice_query = invoice_query.filter(
+            BillingInvoice.issued_at < datetime.combine(period_end, datetime.min.time()),
+        )
+    if jurisdiction:
+        invoice_query = invoice_query.filter(Organization.country == jurisdiction)
+    if currency:
+        invoice_query = invoice_query.filter(BillingInvoice.currency == currency.upper())
+    if status:
+        invoice_query = invoice_query.filter(BillingInvoice.status == status.upper())
+    if plan:
+        invoice_query = (
+            invoice_query
+            .join(BillingSubscription, BillingSubscription.organization_id == Organization.id)
+            .join(BillingPlanVersion, BillingSubscription.plan_version_id == BillingPlanVersion.id)
+            .join(BillingPlan, BillingPlanVersion.plan_id == BillingPlan.id)
+            .filter(BillingPlan.code == plan)
+        )
+    invoice_rows = invoice_query.all()
+    jurisdiction_revenue: dict[tuple[str, str], dict] = {}
+    invoice_totals_by_currency: dict[str, dict] = {}
+    paid_invoice_counts: dict[str, int] = {}
+    organizations_query = db.query(Organization)
+    if jurisdiction:
+        organizations_query = organizations_query.filter(Organization.country == jurisdiction)
+    if plan:
+        organizations_query = (
+            organizations_query
+            .join(BillingSubscription, BillingSubscription.organization_id == Organization.id)
+            .join(BillingPlanVersion, BillingSubscription.plan_version_id == BillingPlanVersion.id)
+            .join(BillingPlan, BillingPlanVersion.plan_id == BillingPlan.id)
+            .filter(BillingPlan.code == plan)
+        )
+    for org in organizations_query.all():
+        organization_currency = _organization_billing_currency(org)
+        if currency and organization_currency != currency.upper():
+            continue
+        key = (org.country or "Other / unassigned", organization_currency)
+        bucket = jurisdiction_revenue.setdefault(
+            key,
+            {"organization_ids": set(), "billed": Decimal("0"), "paid": Decimal("0"), "outstanding": Decimal("0")},
+        )
+        bucket["organization_ids"].add(org.id)
+    invoice_list = []
+    for invoice, org in invoice_rows:
+        invoice_currency = (invoice.currency or _organization_billing_currency(org) or "USD").upper()
+        invoice_list.append({
+            "invoice_id": invoice.id,
+            "organization_id": org.id,
+            "organization_name": org.organization_name,
+            "jurisdiction": org.country,
+            "status": invoice.status,
+            "total": str(invoice.total) if invoice.total is not None else None,
+            "tax_amount": str(invoice.tax_amount) if invoice.tax_amount is not None else None,
+            "currency": invoice_currency,
+            "issued_at": invoice.issued_at,
+            "stripe_invoice_id": invoice.stripe_invoice_id,
+        })
+        if invoice.status == "PAID":
+            paid_invoice_counts[invoice_currency] = paid_invoice_counts.get(invoice_currency, 0) + 1
+        if invoice.status == "VOID":
+            continue
+        invoice_country = org.country or "Other / unassigned"
+        bucket = jurisdiction_revenue.setdefault(
+            (invoice_country, invoice_currency),
+            {"organization_ids": set(), "billed": Decimal("0"), "paid": Decimal("0"), "outstanding": Decimal("0")},
+        )
+        bucket["organization_ids"].add(org.id)
+        total = Decimal(invoice.total or 0)
+        bucket["billed"] += total
+        currency_bucket = invoice_totals_by_currency.setdefault(
+            invoice_currency, {"billed": Decimal("0"), "paid": Decimal("0"), "outstanding": Decimal("0")},
+        )
+        currency_bucket["billed"] += total
+        if invoice.status == "PAID":
+            bucket["paid"] += total
+            currency_bucket["paid"] += total
+        elif invoice.status not in ("UNCOLLECTIBLE", "REFUNDED"):
+            # REFUNDED money was paid and returned — it is not owed.
+            bucket["outstanding"] += total
+            currency_bucket["outstanding"] += total
+    invoice_list.sort(key=lambda item: item["issued_at"] or datetime.min, reverse=True)
+
+    revenue_by_jurisdiction = [
+        {
+            "jurisdiction": country,
+            "currency": currency,
+            "organizations": len(bucket["organization_ids"]),
+            "billed": str(bucket["billed"]),
+            "paid": str(bucket["paid"]),
+            "outstanding": str(bucket["outstanding"]),
+        }
+        for (country, currency), bucket in sorted(jurisdiction_revenue.items())
+    ]
+    paid_invoices_this_month = sum(paid_invoice_counts.values())
+    revenue_by_plan = [
+        {
+            "plan_code": plan_code,
+            "plan_name": bucket["plan_name"] or plan_code,
+            "subscriptions": len(bucket["subscription_ids"]),
+            "share_pct": round(len(bucket["subscription_ids"]) / active_subs * 100, 2) if active_subs else 0,
+            "mrr_by_currency": [
+                {"currency": currency, "total": str(amount)}
+                for currency, amount in sorted(bucket["mrr_by_currency"].items())
+            ],
+        }
+        for plan_code, bucket in sorted(mrr_by_plan.items())
+    ]
+    # Active subscriptions with no catalog plan (Enterprise Order Forms are
+    # negotiated, never on a plan version). Without this row the plan shares
+    # don't add up to 100% of the active count shown in the KPI.
+    unplanned_active = sum(
+        1 for subscription, _ in subscription_rows
+        if subscription.status == "ACTIVE" and not subscription.plan_version_id
+    )
+    if unplanned_active:
+        revenue_by_plan.append({
+            "plan_code": "ORDER_FORM",
+            "plan_name": "Enterprise order form",
+            "subscriptions": unplanned_active,
+            "share_pct": round(unplanned_active / active_subs * 100, 2) if active_subs else 0,
+            "mrr_by_currency": [],
+            "negotiated": True,
+        })
+    all_organizations = db.query(Organization).all()
+    known_invoice_statuses = {"PAID", "OPEN", "PAST_DUE", "FAILED", "REFUNDED", "UNCOLLECTIBLE", "VOID"}
+    filter_options = {
+        "jurisdictions": sorted({org.country for org in all_organizations if org.country}),
+        "currencies": sorted({_organization_billing_currency(org) for org in all_organizations}),
+        "plans": sorted({row[0] for row in all_active_plan_rows if row[0]}),
+        "invoice_statuses": sorted(
+            known_invoice_statuses
+            | {s for (s,) in db.query(BillingInvoice.status).distinct().all() if s}
+        ),
+    }
+    mrr_total = next(iter(mrr_by_currency.values()))["total"] if len(mrr_by_currency) == 1 else None
     cancelled_this_month = (
         db.query(func.count(BillingSubscription.id))
         .filter(
@@ -272,20 +609,42 @@ def revenue_collections(
     churn_pct = round((cancelled_this_month / churn_base) * 100, 2) if churn_base else 0.0
 
     return {
-        "mrr_this_month": str(mrr_total),
+        # Kept for older consumers; null when more than one currency exists
+        # rather than returning a misleading cross-currency sum.
+        "mrr_this_month": str(mrr_total) if mrr_total is not None else None,
         "mrr_by_currency": [
             {
                 "currency": cur,
                 "total": str(bucket["total"]),
-                "invoices": bucket["invoices"],
+                "subscriptions": len(bucket["subscription_ids"]),
+                "invoices": paid_invoice_counts.get(cur, 0),
             }
-            for cur, bucket in mrr_by_currency.items()
+            for cur, bucket in sorted(mrr_by_currency.items())
         ],
-        "paid_invoices_this_month": len(paid_invoices),
+        "invoice_totals_by_currency": [
+            {"currency": currency, **{key: str(value) for key, value in totals.items()}}
+            for currency, totals in sorted(invoice_totals_by_currency.items())
+        ],
+        "revenue_by_jurisdiction": revenue_by_jurisdiction,
+        "revenue_by_plan": revenue_by_plan,
+        "period": period,
+        "period_start": period_start.isoformat(),
+        "period_end": (period_end - timedelta(days=1)).isoformat() if period_end else None,
+        "unpriced_active_subscriptions": max(0, active_subs - len(priced_subscription_ids)),
+        "paid_invoices_this_month": paid_invoices_this_month,
         "active_subscriptions": active_subs,
+        "trialing_subscriptions": trialing_subs,
         "cancelled_this_month": cancelled_this_month,
         "churn_pct": churn_pct,
-        "past_due": _suspended_dunning_orgs(db),
+        "past_due": [
+            row for row in _suspended_dunning_orgs(db)
+            if (not jurisdiction or row["jurisdiction"] == jurisdiction)
+            and (not plan or row["plan_code"] == plan)
+            and (not currency or (row["invoice_currency"] or row["billing_currency"]) == currency.upper())
+            and (not status or status.upper() == "PAST_DUE" or row["invoice_status"] == status.upper())
+        ],
+        "invoices": invoice_list,
+        "filter_options": filter_options,
     }
 
 
