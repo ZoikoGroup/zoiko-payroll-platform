@@ -160,7 +160,7 @@ def list_all_subscriptions(
     plan_ids = {v.plan_id for v in versions.values()}
     plans = {p.id: p for p in db.query(BillingPlan).filter(BillingPlan.id.in_(plan_ids)).all()} if plan_ids else {}
 
-    def plan_label(plan_version_id):
+    def _subscription_plan_label(plan_version_id):
         version = versions.get(plan_version_id)
         plan = plans.get(version.plan_id) if version else None
         return (plan.code if plan else None), (plan.name if plan else None)
@@ -210,7 +210,7 @@ def list_all_subscriptions(
             })
             continue
 
-        plan_code, plan_name = plan_label(sub.plan_version_id)
+        plan_code, plan_name = _subscription_plan_label(sub.plan_version_id)
         rows.append({
             "subscription_id": sub.id,
             "organization_id": org.id,

@@ -1154,7 +1154,7 @@ def bulk_org_country_usage(db: Session, subscriptions_by_org: dict) -> dict:
         .all()
     } if plan_version_ids else {}
 
-    def _entitlement(org_id, sub):
+    def _max_jurisdictions_grant(org_id, sub):
         override = overrides.get(org_id)
         if override is not None:
             return True, override.limit_value
@@ -1175,7 +1175,7 @@ def bulk_org_country_usage(db: Session, subscriptions_by_org: dict) -> dict:
         if sub is None:
             limit_value = None
         else:
-            allowed, raw_limit = _entitlement(org_id, sub)
+            allowed, raw_limit = _max_jurisdictions_grant(org_id, sub)
             if not allowed:
                 limit_value = 1
             elif raw_limit is None:
