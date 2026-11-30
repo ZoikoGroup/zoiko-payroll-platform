@@ -8,6 +8,12 @@ import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountrie
 import { getCurrencyForJurisdiction } from "../../../utils/currency";
 import PlanLimitMessage, { isPlanLimitError, PLAN_SELECTION_ROUTE } from "../../../components/PlanLimitMessage";
 import { emailError, phoneError } from "../../../utils/contactValidation";
+import {
+  acceptedComplianceHeadings, acceptedHeadings, buildFieldLookup, complianceLookupFor, FIELD_LABELS,
+  INDIA_ONLY_FIELDS, normalizeHeader, REQUIRED_FIELDS, suggestField,
+} from "./employeeImportHeaders";
+import { normalizeDateValue, normalizeEmploymentType, normalizeStatus, parseAmount } from "./employeeImportValues";
+import ImportColumnMapping from "./ImportColumnMapping";
 
 const COLUMN_MAP = {
   "ID": "_existingId",
@@ -28,30 +34,8 @@ const COLUMN_MAP = {
   "UAN": "uan",
 };
 
-const HEADER_ALIASES = {
-  "name": "name",
-  "full name": "name",
-  "employee": "name",
-  "date of joining": "dateOfJoining",
-  "doj": "dateOfJoining",
-  "joining date": "dateOfJoining",
-  "bank name": "bankName",
-  "bank": "bankName",
-  "bank a/c number": "bankAccountNumber",
-  "bank account no": "bankAccountNumber",
-  "bank a/c no": "bankAccountNumber",
-  "account number": "bankAccountNumber",
-  "pan": "panNumber",
-  "ifsc": "ifscCode",
-  "uan number": "uan",
-  "country code": "countryCode",
-  "jurisdiction": "countryCode",
-  "emp id": "_existingId",
-  "emp no": "_existingId",
-  "emp #": "_existingId",
-  "employee id": "_existingId",
-  "employee code": "_existingId",
-};
+// Accepted alternative headings ("Emp Name", "Mobile No.", "D.O.J.", "PAN No",
+// "Annual CTC"...) live in employeeImportHeaders.js, shared with the tests.
 
 // Employees are imported one country at a time: the admin picks the
 // country, downloads that country's template (its own statutory columns
@@ -177,10 +161,12 @@ function instructionRowsFor(countryCode) {
     const base = header.startsWith("CTC") ? "CTC" : header;
     const spec = countrySpecs(countryCode).find((sp) => complianceColumnHeader(sp) === header);
     let accepts = "";
-    if (base === "CTC") accepts = `Annual cost to company in ${currencyCode(countryCode) || "local currency"}`;
-    else if (base === "Employment Type") accepts = EMPLOYMENT_TYPES.join(", ");
-    else if (base === "Status") accepts = EMPLOYEE_STATUSES.join(", ");
-    else if (base === "Date of Joining (YYYY-MM-DD)") accepts = "Date, e.g. 2026-01-15";
+    if (base === "CTC") accepts = `Annual cost to company in ${currencyCode(countryCode) || "local currency"}, e.g. 1200000, 12,00,000, ${currencyCode(countryCode) || ""} 1200000 or 12 lakh`.replace(/\s+/g, " ");
+    else if (base === "Employment Type") accepts = `${EMPLOYMENT_TYPES.join(", ")} (also FT, PT, Permanent, Contractual, Trainee…)`;
+    else if (base === "Status") accepts = `${EMPLOYEE_STATUSES.join(", ")} (also Working, Resigned, Left…)`;
+    else if (base === "Date of Joining (YYYY-MM-DD)") accepts = ["US", "PR", "PH"].includes(countryCode)
+      ? "Date, e.g. 2026-01-15, 01/15/2026 (month first) or Jan 15, 2026"
+      : "Date, e.g. 2026-01-15, 15/01/2026 (day first) or 15-Jan-2026";
     else if (base === "Email") accepts = "A valid email address, e.g. name@company.com";
     else if (base === "Phone") accepts = "Digits with the country code, e.g. +44 7700 900123 (a number without + is read as a number of this country)";
     else if (spec?.choices && spec.choices.every((c) => ["true", "false"].includes(c.toLowerCase()))) accepts = "Yes or No";
@@ -189,13 +175,18 @@ function instructionRowsFor(countryCode) {
     else if (spec?.placeholder) accepts = `e.g. ${spec.placeholder}`;
     else if (spec?.showWhen) accepts = "Only when it applies (see column name)";
     const required = REQUIRED_BASE_HEADERS.includes(base) || spec?.required;
-    return { Column: header, Required: required ? "Yes" : "No", "Accepted values": accepts };
+    const field = COLUMN_MAP[header] || (base === "CTC" ? "ctc" : null);
+    const also = (spec ? acceptedComplianceHeadings(countryCode, spec) : acceptedHeadings(field))
+      .filter((h) => normalizeHeader(h) !== normalizeHeader(header));
+    return { Column: header, Required: required ? "Yes" : "No", "Accepted values": accepts,
+      "Also accepted headings": also.join(", ") };
   });
   return [
-    { Column: `Every employee in this file is paid in ${countryName(countryCode)} (${countryCode}).`, Required: "", "Accepted values": "" },
-    { Column: "Import other countries' employees separately, each with its own template.", Required: "", "Accepted values": "" },
-    { Column: "Leave a column that doesn't apply blank (N/A is fine too).", Required: "", "Accepted values": "" },
-    { Column: "", Required: "", "Accepted values": "" },
+    { Column: `Every employee in this file is paid in ${countryName(countryCode)} (${countryCode}).`, Required: "", "Accepted values": "", "Also accepted headings": "" },
+    { Column: "Import other countries' employees separately, each with its own template.", Required: "", "Accepted values": "", "Also accepted headings": "" },
+    { Column: "Leave a column that doesn't apply blank (N/A is fine too).", Required: "", "Accepted values": "", "Also accepted headings": "" },
+    { Column: "Your own sheet's headings work too - capitals, dots, dashes and underscores don't matter (\"D.O.J.\", \"Date_of_Joining\", \"PAN No.\").", Required: "", "Accepted values": "", "Also accepted headings": "" },
+    { Column: "", Required: "", "Accepted values": "", "Also accepted headings": "" },
     ...rows,
   ];
 }
@@ -206,7 +197,7 @@ function downloadTemplate(countryCode) {
   const headers = templateHeadersFor(countryCode);
   const ws = XLSX.utils.json_to_sheet([sampleRowFor(countryCode)], { header: headers });
   ws["!cols"] = headers.map((h) => ({ wch: Math.max(h.length, 18) }));
-  const help = XLSX.utils.json_to_sheet(instructionRowsFor(countryCode), { header: ["Column", "Required", "Accepted values"] });
+  const help = XLSX.utils.json_to_sheet(instructionRowsFor(countryCode), { header: ["Column", "Required", "Accepted values", "Also accepted headings"] });
   help["!cols"] = [{ wch: 60 }, { wch: 10 }, { wch: 70 }];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, `${countryCode} employees`);
@@ -214,28 +205,19 @@ function downloadTemplate(countryCode) {
   XLSX.writeFile(wb, `employee_import_template_${countryCode}.xlsx`);
 }
 
-function normalizeHeader(header) {
-  return String(header || "")
-    .replace(/\(.*?\)/g, "")
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, " ");
-}
+// normalized heading -> employee field (template headings + accepted
+// alternatives; see employeeImportHeaders.js).
+const NORMALIZED_FIELD_LOOKUP = buildFieldLookup(Object.fromEntries(
+  Object.values(COLUMN_MAP).map((field) => [field, [
+    ...Object.entries(COLUMN_MAP).filter(([, f]) => f === field).map(([h]) => h),
+    ...acceptedHeadings(field),
+  ]]),
+));
 
-const NORMALIZED_FIELD_LOOKUP = (() => {
-  const lookup = {};
-  for (const [header, field] of Object.entries(COLUMN_MAP)) {
-    lookup[normalizeHeader(header)] = field;
-  }
-  for (const [header, field] of Object.entries(HEADER_ALIASES)) {
-    lookup[normalizeHeader(header)] = field;
-  }
-  return lookup;
-})();
-
-// normalizeHeader() strips the "(CC)" suffix, so this keys purely on the
-// field's label — safe because no two jurisdictions in countryFieldSpecs.js
-// reuse the same label.
+// Statutory columns of OTHER countries, to recognise a row that belongs to
+// another country. Labels shared by several countries (IBAN, BIC, Account
+// number...) are always resolved within the imported country first (see
+// toRowObject), so a shared label never makes a row look foreign.
 const COMPLIANCE_HEADER_LOOKUP = (() => {
   const lookup = {};
   for (const spec of COMPLIANCE_SPECS) {
@@ -266,32 +248,66 @@ function normalizeAgainstAllowedList(value, allowedList) {
   return match || raw;
 }
 
-function normalizeDate(value) {
-  if (!value) return "";
-  if (value instanceof Date && !isNaN(value)) {
-    return value.toISOString().slice(0, 10);
-  }
-  const asString = String(value).trim();
-  const parsed = new Date(asString);
-  if (!isNaN(parsed) && /\d{4}/.test(asString)) {
-    return parsed.toISOString().slice(0, 10);
-  }
-  return asString;
+// What a column fills: "field:<name>" (an employee field), "spec:<key>"
+// (this country's statutory column), "foreign:<CC>:<key>" (another
+// country's statutory column - the row is flagged) or "" (not used).
+function autoTarget(header, ownCompliance) {
+  const normalized = normalizeHeader(header);
+  if (ownCompliance[normalized]) return `spec:${ownCompliance[normalized].key}`;
+  const field = NORMALIZED_FIELD_LOOKUP[normalized];
+  if (field) return `field:${field}`;
+  const spec = COMPLIANCE_HEADER_LOOKUP[normalized];
+  return spec ? `foreign:${spec.country}:${spec.key}` : "";
 }
 
-function toRowObject(rawRow, importCountry) {
+// Choices made in the column step, remembered per country in this browser
+// only (a convenience; nothing breaks when storage is unavailable).
+const REMEMBER_KEY = (country) => `zp.employeeImport.columns.${country}`;
+function loadRemembered(country) {
+  try { return JSON.parse(window.localStorage.getItem(REMEMBER_KEY(country)) || "{}") || {}; } catch { return {}; }
+}
+function saveRemembered(country, choices) {
+  try { window.localStorage.setItem(REMEMBER_KEY(country), JSON.stringify({ ...loadRemembered(country), ...choices })); } catch { /* storage off */ }
+}
+
+function columnIssues(mapping) {
+  const used = Object.values(mapping);
+  const missingRequired = REQUIRED_FIELDS.filter((f) => !used.includes(`field:${f}`)).map((f) => FIELD_LABELS[f]);
+  const byTarget = {};
+  for (const [header, target] of Object.entries(mapping)) {
+    if (target) (byTarget[target] = byTarget[target] || []).push(header);
+  }
+  const duplicates = Object.entries(byTarget).filter(([, headers]) => headers.length > 1)
+    .map(([target, headers]) => ({ label: targetLabel(target), headers }));
+  return { missingRequired, duplicates };
+}
+
+function targetLabel(target) {
+  if (target.startsWith("field:")) return FIELD_LABELS[target.slice(6)] || target.slice(6);
+  const [kind, a, b] = target.split(":");
+  if (kind === "spec") return target.slice(5);
+  if (kind === "foreign") return `${COMPLIANCE_SPECS.find((sp) => sp.country === a && sp.key === b)?.label || b} (${a})`;
+  return target;
+}
+
+function toRowObject(rawRow, importCountry, mapping) {
   const row = {};
   const filledSpecs = [];
+  const own = countrySpecs(importCountry);
   for (const [rawHeader, rawValue] of Object.entries(rawRow)) {
-    const normalized = normalizeHeader(rawHeader);
-    const field = NORMALIZED_FIELD_LOOKUP[normalized];
-    if (field) {
-      row[field] = rawValue ?? "";
+    const target = mapping[rawHeader] || "";
+    if (target.startsWith("field:")) {
+      row[target.slice(6)] = rawValue ?? "";
       continue;
     }
-    const complianceSpec = COMPLIANCE_HEADER_LOOKUP[normalized];
-    if (complianceSpec && String(rawValue ?? "").trim() !== "") {
-      filledSpecs.push([complianceSpec, rawValue]);
+    if (String(rawValue ?? "").trim() === "") continue;
+    if (target.startsWith("spec:")) {
+      const spec = own.find((sp) => sp.key === target.slice(5));
+      if (spec) filledSpecs.push([spec, rawValue]);
+    } else if (target.startsWith("foreign:")) {
+      const [, cc, key] = target.split(":");
+      const spec = COMPLIANCE_SPECS.find((sp) => sp.country === cc && sp.key === key);
+      if (spec) filledSpecs.push([spec, rawValue]);
     }
   }
   for (const field of Object.values(COLUMN_MAP)) {
@@ -302,17 +318,19 @@ function toRowObject(rawRow, importCountry) {
   // a phone typed as a number cell arrives as a number — read it as text.
   row.email = String(row.email ?? "").trim().toLowerCase();
   row.phone = String(row.phone ?? "").trim();
-  row.dateOfJoining = normalizeDate(row.dateOfJoining);
+  row.dateOfJoining = normalizeDateValue(row.dateOfJoining, importCountry);
   // Department is free text — the uploaded value is used as-is (no whitelist).
   row.department = row.department || DEPARTMENTS[0];
-  row.employmentType = normalizeAgainstAllowedList(row.employmentType, EMPLOYMENT_TYPES) || EMPLOYMENT_TYPES[0];
-  row.status = normalizeAgainstAllowedList(row.status, EMPLOYEE_STATUSES) || "Active";
+  // "FT" / "Permanent" -> Full-time, "Resigned" -> Inactive, ... (employeeImportValues.js)
+  row.employmentType = normalizeAgainstAllowedList(normalizeEmploymentType(row.employmentType), EMPLOYMENT_TYPES) || EMPLOYMENT_TYPES[0];
+  row.status = normalizeAgainstAllowedList(normalizeStatus(row.status), EMPLOYEE_STATUSES) || "Active";
   // A blank Country is the import's country; one naming another country is
   // flagged by validateRow (each country is imported separately).
   row.countryCode = normalizeCountryCode(row.countryCode) || importCountry || "";
   row.bankName = row.bankName ? String(row.bankName).trim() : "";
   row.bankAccountNumber = row.bankAccountNumber ? String(row.bankAccountNumber).trim() : "";
-  row.ctc = row.ctc === "" ? "" : Number(row.ctc);
+  // "12,00,000", "₹12,00,000/-", "12 lakh", "85k" -> a number; unreadable text stays as typed.
+  row.ctc = row.ctc === "" ? "" : parseAmount(row.ctc);
 
   // PAN/IFSC/UAN are India's dedicated columns — clearing them for every
   // other jurisdiction mirrors EmployeeForm's handleSubmit so a row that
@@ -365,8 +383,12 @@ function validateRow(row, entitlement, importCountry) {
   else if (emailError(row.email)) errors.push(emailError(row.email));
   if (phoneError(row.phone)) errors.push(phoneError(row.phone));
   if (!String(row.designation || "").trim()) errors.push("Designation is required");
-  if (!row.dateOfJoining || isNaN(new Date(row.dateOfJoining))) errors.push("Date of joining is missing or invalid");
-  if (!row.ctc || Number(row.ctc) <= 0) errors.push("CTC must be a positive number");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(row.dateOfJoining || "")) {
+    errors.push(row.dateOfJoining ? `Date of joining "${row.dateOfJoining}" was not understood — e.g. 2026-01-15 or 15/01/2026` : "Date of joining is missing or invalid");
+  }
+  if (typeof row.ctc !== "number" || !(row.ctc > 0)) {
+    errors.push(row.ctc === "" ? "CTC must be a positive number" : `CTC "${row.ctc}" is not a number — e.g. 1200000, 12,00,000 or 12 lakh`);
+  }
   if (!row.countryCode) {
     errors.push("Country is required — it decides which country's payroll engine calculates this employee");
   } else if (!COUNTRIES.some((c) => c.code === row.countryCode)) {
@@ -452,6 +474,11 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
   const [planError, setPlanError] = useState(null);
   const [importing, setImporting] = useState(false);
   const [result, setResult] = useState(null);
+  // Column step (Phase 3): the sheet's rows, its columns and what each fills.
+  const [rawRows, setRawRows] = useState([]);
+  const [mapping, setMapping] = useState({});
+  const [how, setHow] = useState({});
+  const [step, setStep] = useState(null);           // null | "columns" | "preview"
 
   const validCount = parsedRows.filter((r) => r.errors.length === 0 && !r.row._existingId).length;
   const existingCount = parsedRows.filter((r) => r.row._existingId).length;
@@ -464,6 +491,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     setFileName(file.name);
     setParseError("");
     setParsedRows([]);
+    setStep(null);
     setResult(null);
 
     const reader = new FileReader();
@@ -481,13 +509,33 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
           return;
         }
 
-        const rows = rawRows.map((rawRow) => {
-          const row = toRowObject(rawRow, importCountry);
-          const errors = row._existingId ? [] : validateRow(row, entitlement, importCountry);
-          return { row, errors };
-        });
-        const existingEmails = new Set(existingEmployees.map((e) => String(e.email || "").trim().toLowerCase()).filter(Boolean));
-        setParsedRows(flagDuplicates(rows, existingEmails));
+        // Every heading is listed; columns without a heading are ignored.
+        const headers = Object.keys(rawRows[0]).filter((x) => !/^__EMPTY/.test(x) && String(x).trim() !== "");
+        const ownCompliance = complianceLookupFor(importCountry, countrySpecs(importCountry));
+        const remembered = loadRemembered(importCountry);
+        const nextMapping = {};
+        const nextHow = {};
+        for (const header of headers) {
+          const auto = autoTarget(header, ownCompliance);
+          const key = normalizeHeader(header);
+          if (!auto && key in remembered) {
+            nextMapping[header] = remembered[key];
+            nextHow[header] = "remembered";
+          } else {
+            nextMapping[header] = auto;
+            nextHow[header] = auto ? "auto" : "none";
+          }
+        }
+        setRawRows(rawRows);
+        setMapping(nextMapping);
+        setHow(nextHow);
+        const issues = columnIssues(nextMapping);
+        const unanswered = headers.some((x) => !nextMapping[x] && nextHow[x] !== "remembered");
+        if (issues.missingRequired.length || issues.duplicates.length || unanswered) {
+          setStep("columns");
+        } else {
+          buildPreview(rawRows, nextMapping);
+        }
       } catch (err) {
         setParseError(err.message || "Could not read this file. Please check it's a valid .xlsx or .csv file.");
       }
@@ -496,10 +544,74 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     reader.readAsArrayBuffer(file);
   }
 
+  // Rows -> checked preview. An ID column marks an EXISTING employee only
+  // when the ID matches one; any other ID is just the company's own code,
+  // and the row is added as a new employee (the platform gives its own code).
+  function buildPreview(sheetRows, columnMapping) {
+    const existingCodes = new Set(existingEmployees.map((e) => String(e.employeeCode || "").trim().toUpperCase()).filter(Boolean));
+    const rows = sheetRows.map((rawRow) => {
+      const row = toRowObject(rawRow, importCountry, columnMapping);
+      const id = String(row._existingId ?? "").trim();
+      if (id && !existingCodes.has(id.toUpperCase())) {
+        row.unmatchedId = id;
+        row._existingId = "";
+      }
+      const errors = row._existingId ? [] : validateRow(row, entitlement, importCountry);
+      return { row, errors };
+    });
+    const existingEmails = new Set(existingEmployees.map((e) => String(e.email || "").trim().toLowerCase()).filter(Boolean));
+    setParsedRows(flagDuplicates(rows, existingEmails));
+    setStep("preview");
+  }
+
+  function changeColumn(header, target) {
+    setMapping((m) => ({ ...m, [header]: target }));
+    setHow((h) => ({ ...h, [header]: "manual" }));
+  }
+
+  function continueToPreview() {
+    const choices = {};
+    for (const [header, way] of Object.entries(how)) {
+      if (way === "manual" || way === "remembered") choices[normalizeHeader(header)] = mapping[header] || "";
+    }
+    saveRemembered(importCountry, choices);
+    buildPreview(rawRows, mapping);
+  }
+
+  // The column step's dropdown: employee fields, then this country's
+  // statutory columns (plus any other country's column already detected).
+  const ownSpecs = countrySpecs(importCountry);
+  const columnOptions = [
+    ...Object.keys(FIELD_LABELS)
+      .filter((f) => importCountry === "IN" || !INDIA_ONLY_FIELDS.includes(f))
+      .map((f) => ({ value: `field:${f}`, label: `${FIELD_LABELS[f]}${REQUIRED_FIELDS.includes(f) ? " *" : ""}`, group: "Employee" })),
+    ...ownSpecs.map((sp) => ({ value: `spec:${sp.key}`, label: sp.label, group: `${importCountryName} statutory` })),
+    ...[...new Set(Object.values(mapping).filter((t) => t.startsWith("foreign:")))]
+      .map((t) => ({ value: t, label: `${targetLabel(t)} — another country`, group: "Other countries" })),
+  ];
+  const columnRows = Object.keys(mapping).map((header) => {
+    const target = mapping[header] || "";
+    const sample = rawRows.find((r) => String(r[header] ?? "").trim() !== "")?.[header] ?? "";
+    let suggestion = null;
+    if (!target) {
+      const s = suggestField(header);
+      if (s && (importCountry === "IN" || !INDIA_ONLY_FIELDS.includes(s.field))) {
+        suggestion = { value: `field:${s.field}`, label: FIELD_LABELS[s.field] };
+      }
+    }
+    return { header, target, how: how[header], sample: sample instanceof Date ? normalizeDateValue(sample, importCountry) : sample, suggestion };
+  });
+  const issues = columnIssues(mapping);
+  const issuesForUi = {
+    missingRequired: issues.missingRequired,
+    duplicates: issues.duplicates.map((d) => ({ ...d, label: d.label in FIELD_LABELS ? d.label
+      : (ownSpecs.find((sp) => sp.key === d.label)?.label || d.label) })),
+  };
+
   async function handleImport() {
     const rowsToImport = parsedRows.filter((r) => r.errors.length === 0 && !r.row._existingId).map((r) => {
       // eslint-disable-next-line no-unused-vars
-      const { _existingId, foreignColumns, ...rest } = r.row;
+      const { _existingId, foreignColumns, unmatchedId, ...rest } = r.row;
       return rest;
     });
     if (rowsToImport.length === 0) return;
@@ -532,6 +644,9 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
   function handleReupload() {
     setFileName("");
     setParsedRows([]);
+    setRawRows([]);
+    setMapping({});
+    setStep(null);
     setParseError("");
     setPlanError(null);
     setResult(null);
@@ -544,6 +659,9 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
   function reset() {
     setFileName("");
     setParsedRows([]);
+    setRawRows([]);
+    setMapping({});
+    setStep(null);
     setParseError("");
     setPlanError(null);
     setResult(null);
@@ -692,7 +810,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
               <Upload size={36} className="mx-auto mb-3 text-primary" />
               <p className="text-[13px] text-foreground-muted mb-4">
                 {importCountry
-                  ? <>2. Upload your <b className="text-foreground">{importCountryName}</b> employees — one per row. Existing employees (with an ID) are skipped.</>
+                  ? <>2. Upload your <b className="text-foreground">{importCountryName}</b> employees — one per row. Your own column headings are fine; a row whose ID matches an existing employee is skipped.</>
                   : "Choose a country first."}
               </p>
               <div className="flex flex-col items-center gap-3 sm:flex-row sm:justify-center">
@@ -738,7 +856,13 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
               </div>
             )}
 
-            {parsedRows.length > 0 && (
+            {step === "columns" && (
+              <ImportColumnMapping columns={columnRows} options={columnOptions} issues={issuesForUi}
+                onChange={changeColumn} onContinue={continueToPreview} onReupload={handleReupload}
+                countryName={importCountryName} />
+            )}
+
+            {step === "preview" && parsedRows.length > 0 && (
               <div className="mt-5">
                 <div className="mb-3 flex items-center justify-between">
                   <p className="text-[13px] text-foreground">
@@ -750,13 +874,22 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
                       <span className="ml-2 text-error">· {invalidCount} with errors</span>
                     )}
                   </p>
-                  <button
-                    type="button"
-                    onClick={handleReupload}
-                    className="text-[13px] font-semibold text-primary hover:text-primary-hover transition-colors duration-200"
-                  >
-                    Re-upload
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setStep("columns")}
+                      className="text-[13px] font-semibold text-primary hover:text-primary-hover transition-colors duration-200"
+                    >
+                      Check columns
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleReupload}
+                      className="text-[13px] font-semibold text-primary hover:text-primary-hover transition-colors duration-200"
+                    >
+                      Re-upload
+                    </button>
+                  </div>
                 </div>
 
                 <div className="max-h-72 overflow-auto rounded-[18px] border border-border">
@@ -782,6 +915,11 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
                             {row.name}
                             {row._existingId && (
                               <span className="ml-2 inline-flex items-center rounded-full bg-info/10 px-2 py-0.5 text-[10px] font-bold text-info">existing · will be skipped</span>
+                            )}
+                            {row.unmatchedId && (
+                              <span className="mt-0.5 block text-[11px] text-foreground-muted">
+                                ID “{row.unmatchedId}” is not an existing employee — added as a new employee with the platform&apos;s own employee code.
+                              </span>
                             )}
                             {errors.length > 0 && (
                               <ul className="mt-1 space-y-0.5">
@@ -833,7 +971,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
               </button>
               <button
                 onClick={handleImport}
-                disabled={validCount === 0 || importing}
+                disabled={validCount === 0 || importing || step !== "preview"}
                 className="bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-60 disabled:hover:translate-y-0"
               >
                 {importing ? "Importing…" : `Import ${validCount || ""} ${importCountryName} employee${validCount === 1 ? "" : "s"}`.replace(/\s+/g, " ")}
