@@ -1082,6 +1082,117 @@ def org_country_usage(db: Session, organization_id: int) -> dict:
     }
 
 
+def bulk_org_country_usage(db: Session, subscriptions_by_org: dict) -> dict:
+    """org_country_usage for many orgs in a fixed handful of queries.
+
+    subscriptions_by_org maps organization_id -> BillingSubscription or None
+    (the caller already has them). Same rules as org_country_usage +
+    resolve_country_limit + entitlements._resolve_entitlement for
+    MAX_JURISDICTIONS — live override, then the Enterprise Order Form's
+    negotiated limits, then the plan version's flag — but loaded up front
+    instead of ~5 queries per org, which made the Subscriptions & Billing
+    table take over a minute against a remote database.
+    """
+    from app.modules.billing.models import (
+        BillingAuthority,
+        BillingEntitlementFlag,
+        BillingEntitlementOverride,
+        EnterpriseOrderForm,
+    )
+
+    org_ids = list(subscriptions_by_org)
+    if not org_ids:
+        return {}
+
+    ledger: dict = {}
+    for row in (
+        db.query(OrganizationJurisdiction)
+        .filter(
+            OrganizationJurisdiction.organization_id.in_(org_ids),
+            OrganizationJurisdiction.status != REMOVED,
+        )
+        .all()
+    ):
+        ledger.setdefault(row.organization_id, []).append(row)
+
+    # Latest live override per org wins (same ordering as _resolve_entitlement).
+    overrides: dict = {}
+    for override in (
+        db.query(BillingEntitlementOverride)
+        .filter(
+            BillingEntitlementOverride.organization_id.in_(org_ids),
+            BillingEntitlementOverride.feature_key == MAX_JURISDICTIONS,
+            BillingEntitlementOverride.expires_at > datetime.utcnow(),
+        )
+        .order_by(BillingEntitlementOverride.created_at.desc())
+        .all()
+    ):
+        overrides.setdefault(override.organization_id, override)
+
+    order_form_org_ids = [
+        org_id for org_id, sub in subscriptions_by_org.items()
+        if sub is not None and sub.billing_authority == BillingAuthority.ENTERPRISE_ORDER_FORM.value
+    ]
+    order_forms = {
+        form.organization_id: form
+        for form in db.query(EnterpriseOrderForm)
+        .filter(EnterpriseOrderForm.organization_id.in_(order_form_org_ids))
+        .all()
+    } if order_form_org_ids else {}
+
+    plan_version_ids = {
+        sub.plan_version_id for sub in subscriptions_by_org.values()
+        if sub is not None and sub.plan_version_id is not None
+    }
+    flags = {
+        flag.plan_version_id: flag
+        for flag in db.query(BillingEntitlementFlag)
+        .filter(
+            BillingEntitlementFlag.plan_version_id.in_(plan_version_ids),
+            BillingEntitlementFlag.feature_key == MAX_JURISDICTIONS,
+        )
+        .all()
+    } if plan_version_ids else {}
+
+    def _entitlement(org_id, sub):
+        override = overrides.get(org_id)
+        if override is not None:
+            return True, override.limit_value
+        if sub.billing_authority == BillingAuthority.ENTERPRISE_ORDER_FORM.value:
+            form = order_forms.get(org_id)
+            limits = (form.negotiated_scale_limits or {}) if form else {}
+            if MAX_JURISDICTIONS not in limits:
+                return False, None
+            value = limits[MAX_JURISDICTIONS]
+            return (False, 0) if value == 0 else (True, value)
+        flag = flags.get(sub.plan_version_id)
+        if flag is None:
+            return False, None
+        return (False, 0) if flag.limit_value == 0 else (True, flag.limit_value)
+
+    result = {}
+    for org_id, sub in subscriptions_by_org.items():
+        if sub is None:
+            limit_value = None
+        else:
+            allowed, raw_limit = _entitlement(org_id, sub)
+            if not allowed:
+                limit_value = 1
+            elif raw_limit is None:
+                limit_value = None
+            else:
+                limit_value = max(int(raw_limit), 1)
+        rows = ledger.get(org_id, [])
+        used = sum(1 for r in rows if r.status == ACTIVE)
+        paused = sum(1 for r in rows if r.status == OVER_LIMIT)
+        result[org_id] = {
+            "countries_used": used,
+            "countries_limit": limit_value,
+            "countries_over_limit": paused + (0 if limit_value is None else max(used - limit_value, 0)),
+        }
+    return result
+
+
 def find_country_limit_exceptions(db: Session) -> list[dict]:
     """Orgs for Super Admin review: more ACTIVE countries than their limit
     (an unrefusable or overridden downgrade — they can't add more), legacy
