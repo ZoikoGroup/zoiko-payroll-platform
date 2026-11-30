@@ -204,7 +204,7 @@ def test_migration_adds_and_drops_the_column_idempotently():
     spec = importlib.util.spec_from_file_location("ctc_policy_migration", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.down_revision == "c8d2f6a4e1b9"
+    assert module.down_revision == "d3f5a7c9e2b1"   # re-parented onto main's social sign-in head
 
     engine = sa.create_engine("sqlite://")
     with engine.connect() as connection:

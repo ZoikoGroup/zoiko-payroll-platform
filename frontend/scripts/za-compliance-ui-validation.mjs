@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hasBundledFlag } from "./country-flag-check.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(__dirname, "..", "src");
@@ -33,7 +34,6 @@ const config = read("config/jurisdictions/southAfricaComplianceConfig.jsx");
 const page = read("pages/JurisdictionCompliance/ZACompliancePage.jsx");
 const app = read("App.jsx");
 const index = read("pages/JurisdictionCompliance/index.js");
-const flag = read("components/jurisdiction/CountryFlag.jsx");
 const certification = read("pages/TestCertificationPage.jsx");
 const service = read("service/superAdminService.js");
 const overview = read("components/jurisdiction/southAfrica/ZAOverviewDashboard.jsx");
@@ -82,8 +82,7 @@ check("ZA page is exported and mapped from the compliance index", () =>
   index.includes('ZA: "south-africa"'));
 
 check("South Africa has a flag and a certification entry", () =>
-  flag.includes("function SouthAfrica()") &&
-  /\bZA:\s*SouthAfrica\b/.test(flag) &&
+  hasBundledFlag("ZA") &&
   certification.includes("South Africa (SARS)"));
 
 check("ZA summary service calls the single supported summary endpoint", () =>
@@ -139,13 +138,16 @@ const filingPanel = read("modules/payroll/Reports/ZAFilingPanel.jsx");
 const reportsPage = read("modules/payroll/Reports/ReportsPage.jsx");
 const payrollService = read("service/payrollService.js");
 
-// Multi-country Reports (7bdbb04): tabs come from a per-country map, so the
+// Multi-country Reports: a country's tabs are its Super Admin catalog forms
+// plus its built-in tools (BUILTIN_TOOLS, keyed by country), shown only for the
+// selected country — and only an active org country can be selected — so the
 // SARS tab exists only under ZA and renders only for organisations paying in ZA.
 check("The SARS filing tab is shown for ZA organisations only", () =>
   reportsPage.includes('import ZAFilingPanel from "./ZAFilingPanel"') &&
-  reportsPage.includes("ZA: [ZA_FILING_TAB]") &&
-  reportsPage.includes('isSouthAfrica = paysIn("ZA")') &&
-  reportsPage.includes('isSouthAfrica && activeTab === "za-filing"'));
+  reportsPage.includes('ZA: [{ id: "za-filing"') &&
+  reportsPage.includes('"za-filing": () => <ZAFilingPanel />') &&
+  reportsPage.includes("orgCountries.includes(countryParam) ? countryParam : primaryCountry") &&
+  reportsPage.includes("const countryTabs = formTabsFor(selectedCountry)"));
 
 check("Every filing call goes to the South Africa tenant routes", () =>
   ["/emp201/", "/reconciliation/", "/certificates/", "/artifacts", "/sars-payments", "/coida-evidence/"]

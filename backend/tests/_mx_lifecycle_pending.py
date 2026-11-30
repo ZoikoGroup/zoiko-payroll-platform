@@ -21,3 +21,7 @@ CERT_RUN_PACK_COLUMNS = {"payroll_test_certification_runs": {"jurisdiction_pack_
 PAYSLIPS_MODULE_TABLES = {"payroll_run_status_events", "payslip_distributions", "payslip_access_links",
                           "payslip_access_events", "payslip_requests", "payslip_revisions",
                           "payslip_settings", "payslip_audit_events"}
+
+# Microsoft / Apple sign-in and Company SSO domains (d3f5a7c9e2b1, from main):
+# tables pending on top of every earlier stamp.
+SOCIAL_SIGN_IN_TABLES = {"user_oauth_identities", "oauth_pending", "organization_sso_domains"}

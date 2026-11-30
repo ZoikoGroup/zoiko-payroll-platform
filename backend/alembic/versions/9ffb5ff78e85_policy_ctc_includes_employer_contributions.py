@@ -1,7 +1,7 @@
 """policy: CTC includes employer contributions (India)
 
 Revision ID: 9ffb5ff78e85
-Revises: c8d2f6a4e1b9
+Revises: d3f5a7c9e2b1
 Create Date: 2026-11-27 00:00:00.000000
 
 payroll_policies.ctc_includes_employer_contributions (default false).
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 
 
 revision: str = '9ffb5ff78e85'
-down_revision: Union[str, Sequence[str], None] = 'c8d2f6a4e1b9'
+down_revision: Union[str, Sequence[str], None] = 'd3f5a7c9e2b1'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

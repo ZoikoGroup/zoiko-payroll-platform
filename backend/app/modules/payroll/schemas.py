@@ -1323,6 +1323,10 @@ class PayrollRunResponse(BaseModel):
     id:                    int
     runCode:               Optional[str] = Field(None, validation_alias="run_code", serialization_alias="runCode")
     period:                str     = Field(validation_alias="period_label", serialization_alias="period")
+    # The pay period itself (read-only, display): lets the Payroll Runs page
+    # find "this month's run" without parsing the human-readable label.
+    periodStart:           Optional[date] = Field(None, validation_alias="period_start", serialization_alias="periodStart")
+    periodEnd:             Optional[date] = Field(None, validation_alias="period_end", serialization_alias="periodEnd")
     payDate:               date    = Field(validation_alias="pay_date", serialization_alias="payDate")
     status:                PayrollStatus
     employees:             int     = Field(validation_alias="employee_count", serialization_alias="employees")
@@ -4468,6 +4472,10 @@ class DashboardSummaryResponse(BaseModel):
     # Per-country totals for the same period, each in its own currency
     # (service._dashboard_country_breakdown).
     byCountry:                   List[dict] = []
+    # Primary country + its currency (org override included); never USD by default.
+    defaultCountry:              Optional[str] = None
+    currency:                    Optional[str] = None
+    mixedCurrencies:             bool = False
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -4477,6 +4485,9 @@ class DashboardTrendPoint(BaseModel):
     gross: Optional[Decimal] = None
     net:   Optional[Decimal] = None
     cost:  Optional[Decimal] = None
+    # Set when the trend was asked for one country (?country=IN).
+    currency: Optional[str] = None
+    country:  Optional[str] = None
 
 
 class RecentActivityItem(BaseModel):

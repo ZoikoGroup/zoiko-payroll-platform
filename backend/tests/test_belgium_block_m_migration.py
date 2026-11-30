@@ -160,7 +160,7 @@ def test_the_deploy_drift_filter_explains_every_new_table_and_column():
         tables, columns = pending_objects(PARENT)
     finally:
         os.chdir(here)
-    from tests._mx_lifecycle_pending import PAYSLIPS_MODULE_TABLES
+    from tests._mx_lifecycle_pending import PAYSLIPS_MODULE_TABLES, SOCIAL_SIGN_IN_TABLES
 
-    assert tables == set(NEW_TABLES) | PAYSLIPS_MODULE_TABLES   # + Payslips module tables
+    assert tables == set(NEW_TABLES) | PAYSLIPS_MODULE_TABLES | SOCIAL_SIGN_IN_TABLES   # + Payslips module + social sign-in tables
     assert set(columns.get(EMPLOYER, ())) == NEW_COLUMNS

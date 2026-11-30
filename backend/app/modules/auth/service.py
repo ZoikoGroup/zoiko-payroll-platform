@@ -354,7 +354,17 @@ def _send_and_mirror(auth_row_id: int, send: Callable, db: Session = None) -> bo
     except Exception as exc:  # noqa: BLE001
         _update_audit_outcome(db, SimpleNamespace(id=auth_row_id), "failed", f"{type(exc).__name__}: {exc}")
         raise
-    _update_audit_outcome(db, SimpleNamespace(id=auth_row_id), "sent" if sent else "failed")
+    outcome, detail = ("sent" if sent else "failed"), None
+    if sent:
+        # Mirror communications' honest outcome: a mock send (no SMTP host)
+        # or a blocked one (test/local mode) did not reach the recipient.
+        from app.modules.communications import service as communications
+        from app.services import email_service
+
+        disposition = (email_service.last_send_disposition() or {}).get("disposition")
+        if disposition in communications._NOT_DELIVERED_REASONS:
+            outcome, detail = communications.OUTCOME_NOT_DELIVERED, communications._NOT_DELIVERED_REASONS[disposition]
+    _update_audit_outcome(db, SimpleNamespace(id=auth_row_id), outcome, detail)
     return sent
 
 
@@ -958,6 +968,48 @@ def _profile_display(profile: dict) -> tuple[str, str]:
     return first_name, last_name
 
 
+def refuse_inactive_federated_user(db: Session, user, request=None) -> None:
+    """The account checks every provider sign-in (Google, Microsoft, Apple)
+    makes before a session or second factor: deactivated user, ended
+    temporary access, suspended organization. Raises UnauthorizedException."""
+    from app.modules.auth import audit as auth_audit
+
+    if not user.is_active:
+        auth_audit.record(db, auth_audit.ACCOUNT_INACTIVE, user=user, request=request, reason="ACCOUNT_DEACTIVATED")
+        raise UnauthorizedException("Your account has been deactivated.")
+    if temporary_access_ended(user):
+        auth_audit.record(db, auth_audit.TEMPORARY_ACCESS_ENDED, user=user, request=request, reason="LOGIN")
+        raise UnauthorizedException(TEMPORARY_ACCESS_ENDED_MESSAGE)
+    if user.organization_id:
+        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+        if org is not None and not org.is_active:
+            auth_audit.record(db, auth_audit.LOGIN_FAILED, user=user, request=request,
+                              reason="ORGANIZATION_SUSPENDED")
+            raise UnauthorizedException("Your organization has been suspended. Please contact support.")
+
+
+def federated_session_or_mfa(db: Session, user, request=None, via: str = "Google") -> dict:
+    """A provider is the first factor only (ZP-PRIV B08): the same second
+    factor rule as password sign-in (login_user) applies. Returns the
+    {"action": "mfa", ...} or {"action": "session", ...} result."""
+    from app.core.security import MFA_CHALLENGE_TOKEN_TYPE, MFA_ENROLL_TOKEN_TYPE, create_mfa_token
+    from app.modules.auth import audit as auth_audit
+    from app.modules.auth import mfa
+
+    if mfa.enforcement_on() and mfa.is_enrolled(db, user):
+        auth_audit.record(db, auth_audit.MFA_CHALLENGE_ISSUED, user=user, request=request)
+        return {"action": "mfa", "mfa_mode": "challenge",
+                "mfa_token": create_mfa_token(user.id, MFA_CHALLENGE_TOKEN_TYPE)}
+    if mfa.mfa_required_for(user):
+        auth_audit.record(db, auth_audit.MFA_CHALLENGE_ISSUED, user=user, request=request, reason="ENROLL")
+        return {"action": "mfa", "mfa_mode": "enroll",
+                "mfa_token": create_mfa_token(user.id, MFA_ENROLL_TOKEN_TYPE)}
+
+    auth_audit.record(db, auth_audit.LOGIN_SUCCESS, user=user, request=request, required=True)
+    logger.info("User %s (%s) signed in via %s", user.email, user.role.value, via)
+    return {"action": "session", "session": issue_session(db, user, request)}
+
+
 def google_sign_in(db: Session, code: str, request=None, mode: str = "login") -> dict:
     """Full Google OAuth sign-in.
 
@@ -971,10 +1023,6 @@ def google_sign_in(db: Session, code: str, request=None, mode: str = "login") ->
                                                   due (same policy as password)
       {"action": "pending", "token": str, ...}  — no account, needs signup
     """
-    from app.core.security import MFA_CHALLENGE_TOKEN_TYPE, MFA_ENROLL_TOKEN_TYPE, create_mfa_token
-    from app.modules.auth import audit as auth_audit
-    from app.modules.auth import mfa
-
     tokens = _google_tokens(code)
     profile = _google_userinfo(tokens["access_token"])
     email = profile.get("email")
@@ -983,18 +1031,7 @@ def google_sign_in(db: Session, code: str, request=None, mode: str = "login") ->
 
     user = _find_google_user(db, profile)
     if user is not None:
-        if not user.is_active:
-            auth_audit.record(db, auth_audit.ACCOUNT_INACTIVE, user=user, request=request, reason="ACCOUNT_DEACTIVATED")
-            raise UnauthorizedException("Your account has been deactivated.")
-        if temporary_access_ended(user):
-            auth_audit.record(db, auth_audit.TEMPORARY_ACCESS_ENDED, user=user, request=request, reason="LOGIN")
-            raise UnauthorizedException(TEMPORARY_ACCESS_ENDED_MESSAGE)
-        if user.organization_id:
-            org = db.query(Organization).filter(Organization.id == user.organization_id).first()
-            if org is not None and not org.is_active:
-                auth_audit.record(db, auth_audit.LOGIN_FAILED, user=user, request=request,
-                                  reason="ORGANIZATION_SUSPENDED")
-                raise UnauthorizedException("Your organization has been suspended. Please contact support.")
+        refuse_inactive_federated_user(db, user, request)
 
         # Refresh Google-sourced names/avatar in case they changed.
         first_name, last_name = _profile_display(profile)
@@ -1005,20 +1042,7 @@ def google_sign_in(db: Session, code: str, request=None, mode: str = "login") ->
         user.avatar_url = profile.get("picture")
         db.commit()
 
-        # ZP-PRIV B08: Google is the first factor only — the same second
-        # factor rule as password sign-in applies (login_user).
-        if mfa.enforcement_on() and mfa.is_enrolled(db, user):
-            auth_audit.record(db, auth_audit.MFA_CHALLENGE_ISSUED, user=user, request=request)
-            return {"action": "mfa", "mfa_mode": "challenge",
-                    "mfa_token": create_mfa_token(user.id, MFA_CHALLENGE_TOKEN_TYPE)}
-        if mfa.mfa_required_for(user):
-            auth_audit.record(db, auth_audit.MFA_CHALLENGE_ISSUED, user=user, request=request, reason="ENROLL")
-            return {"action": "mfa", "mfa_mode": "enroll",
-                    "mfa_token": create_mfa_token(user.id, MFA_ENROLL_TOKEN_TYPE)}
-
-        auth_audit.record(db, auth_audit.LOGIN_SUCCESS, user=user, request=request, required=True)
-        logger.info("User %s (%s) signed in via Google", user.email, user.role.value)
-        return {"action": "session", "session": issue_session(db, user, request)}
+        return federated_session_or_mfa(db, user, request, via="Google")
 
     # No Zoiko account for this Google identity → hold the profile and send
     # the user to the registration page to finish org signup.
@@ -1223,8 +1247,30 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
     # never from the request body. Without this, anyone could create a
     # "verified", passwordless account for any email address and attach
     # their own Google identity to it.
-    is_google = (data.auth_provider or "email") == "google"
+    provider = data.auth_provider or "email"
+    is_google = provider == "google"
     google_profile = None
+    # Microsoft / Apple: same rule as Google — the identity comes from the
+    # pending row their callback created, never from this request.
+    social_profile = None
+    if provider in ("microsoft", "apple"):
+        from app.modules.auth import social
+
+        label = social.PROVIDER_LABELS[provider]
+        social_profile = social.get_pending(db, data.oauth_pending_token or "", provider)
+        if social_profile is None:
+            raise BadRequestException(
+                f"Your {label} sign-up has expired. Please choose \"Continue with {label}\" again.")
+        # An Apple "Hide My Email" user may register with a work email
+        # instead (welcome, receipt and invoice emails then go there); the
+        # relay address stays on the linked identity. Anyone else must use
+        # the provider's own address.
+        if not social_profile["is_private_relay"] and \
+                social_profile["email"].strip().lower() != str(data.email).strip().lower():
+            raise BadRequestException(
+                f"The admin email must be the {label} account's email address ({social_profile['email']}).")
+        if social.find_identity_user(db, provider, social_profile["subject"]) is not None:
+            raise AlreadyExistsException("User", f"{label} account")
     if is_google:
         google_profile = get_google_pending(db, data.google_pending_token or "")
         if google_profile is None:
@@ -1236,7 +1282,7 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
                 f"{google_profile.get('email')}).")
         if db.query(User.id).filter(User.google_id == google_profile["google_id"]).first():
             raise AlreadyExistsException("User", "Google account")
-    elif not data.password:
+    elif social_profile is None and not data.password:
         raise BadRequestException("A password is required.")
 
     # Reject registration outright for a jurisdiction with no valid Active
@@ -1295,10 +1341,12 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
     first_name = name_parts[0]
     last_name = name_parts[1] if len(name_parts) > 1 else "Admin"
 
+    passwordless = is_google or social_profile is not None
     admin = User(
         email=data.email,
-        # Google-signed-up accounts have no usable password — Google is the IdP.
-        hashed_password="" if is_google else hash_password(data.password),
+        # Provider-signed-up accounts have no usable password — the provider
+        # (Google / Microsoft / Apple) is the IdP.
+        hashed_password="" if passwordless else hash_password(data.password),
         role=UserRole.ORG_ADMIN,
         organization_id=org.id,
         first_name=first_name,
@@ -1306,79 +1354,108 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
         phone=data.phone or "",
         is_active=True,
         is_verified=True,
-        auth_provider="google" if is_google else "email",
+        auth_provider=provider if passwordless else "email",
         google_id=google_profile["google_id"] if is_google else None,
         avatar_url=google_profile.get("picture") if is_google else None,
     )
     db.add(admin)
+    if social_profile is not None:
+        # Same transaction as the user: an account never exists without the
+        # identity it was created to sign in with.
+        db.flush()
+        from app.modules.auth.models import OAuthIdentity
+
+        db.add(OAuthIdentity(
+            user_id=admin.id,
+            provider=provider,
+            subject=social_profile["subject"],
+            provider_email=social_profile["email"],
+            is_private_relay=social_profile["is_private_relay"],
+        ))
     db.commit()
     db.refresh(admin)
     db.refresh(org)
 
-    # Consume the Google pending token now that the account exists, so the
+    # Consume the pending token now that the account exists, so the
     # one-time registration hold can't be reused.
     if is_google:
         _consume_google_pending(db, data.google_pending_token)
+    elif social_profile is not None:
+        social.consume_pending(db, data.oauth_pending_token)
 
     logger.info("New organization %s registered by %s (auth_provider=%s)",
                 org.organization_code, data.email, admin.auth_provider)
+
+    # Plain-value snapshots taken NOW, while the request session is live.
+    # The welcome email runs as a background task AFTER the response — by
+    # then _post_registration_session's commit has expired `org`/`admin` and
+    # get_db has closed the session, so touching `org.id` there raised
+    # DetachedInstanceError and (inside the old except, which read org.id
+    # again) killed the task: no welcome email, no audit row, no clear log.
+    from app.modules.communications.service import snapshot as _snapshot
+    from app.modules.organizations.notifications import _ADMIN_ALERT_FIELDS, _ORG_ALERT_FIELDS
+
+    org_snap = _snapshot(org, *_ORG_ALERT_FIELDS)
+    admin_snap = _snapshot(admin, "id", *_ADMIN_ALERT_FIELDS)
+    # data.plan_code is Stage 1's plan-picker choice, carried through purely
+    # so the welcome email can name the actual plan — checkout hasn't
+    # happened yet. Resolve it to the real BillingPlan.name (never show the
+    # raw code — "PROFESSIONAL" means nothing to a customer).
+    plan_display_name = None
+    if data.plan_code:
+        from app.modules.billing.models import BillingPlan
+
+        plan_row = db.query(BillingPlan).filter(BillingPlan.code == data.plan_code.upper()).first()
+        if plan_row is not None:
+            plan_display_name = plan_row.name
+    bind = db.get_bind()
 
     def _dispatch_org_created_emails() -> None:
         # Runs after the HTTP response is sent (or synchronously if no
         # background_tasks was supplied — e.g. direct/test callers). Doing
         # this inline used to block the register response on a live SMTP
-        # round-trip: a hung or auth-rejecting relay (see SMTP_HOST) made a
-        # real registration take ~30s (the socket timeout) before the
-        # client ever saw a response, for an email that isn't required for
-        # the account to work.
+        # round-trip. Uses its OWN session: the request's is closed by now.
+        from contextlib import nullcontext
+
+        from app.modules.communications.service import dispatch_inline
+
+        session = Session(bind=bind) if background_tasks is not None else db
         try:
-            from app.services.email_service import send_organization_created_email
-            ref_id = f"ORG-{org.id:04d}-INIT"
+            with (dispatch_inline() if background_tasks is not None else nullcontext()):
+                from app.services.email_service import send_organization_created_email
+                ref_id = f"ORG-{org_snap.id:04d}-INIT"
 
-            # data.plan_code is Stage 1's plan-picker choice, carried
-            # through purely so the welcome email can name the actual plan
-            # — checkout hasn't happened yet at this point (that's
-            # PlanReviewPage, a separate later call), so there's no
-            # BillingSubscription/plan_version to resolve from yet, only
-            # this code string. Resolve it to the real BillingPlan.name
-            # (never show the raw code — "PROFESSIONAL" means nothing to a
-            # customer) rather than hardcoding a second code->name map.
-            plan_display_name = None
-            if data.plan_code:
-                from app.modules.billing.models import BillingPlan
+                _dispatch_email_guarded(
+                    session,
+                    event_type="commercial.organization_created",
+                    template_id="COM-001",
+                    recipient_email=admin_snap.email,
+                    user_id=admin_snap.id,
+                    organization_id=org_snap.id,
+                    actor_user_id=admin_snap.id,
+                    idempotency_key=_idempotency_key(
+                        org_snap.id, "commercial.organization_created", admin_snap.email, "COM-001",
+                    ),
+                    send=lambda send_db: send_organization_created_email(
+                        email=admin_snap.email,
+                        recipient_first_name=first_name,
+                        organization_name=org_snap.organization_name,
+                        reference_id=ref_id,
+                        plan_display_name=plan_display_name,
+                        organization_id=org_snap.id,
+                        db=send_db,
+                    ),
+                )
+                # Notify Super Admins with full org & primary admin metadata
+                # (ADM-001) — one audited communication_events row per recipient.
+                from app.modules.organizations.notifications import queue_super_admin_org_created_alerts
 
-                plan_row = db.query(BillingPlan).filter(BillingPlan.code == data.plan_code.upper()).first()
-                if plan_row is not None:
-                    plan_display_name = plan_row.name
-
-            _dispatch_email_guarded(
-                db,
-                event_type="commercial.organization_created",
-                template_id="COM-001",
-                recipient_email=admin.email,
-                user_id=admin.id,
-                organization_id=org.id,
-                actor_user_id=admin.id,
-                idempotency_key=_idempotency_key(
-                    org.id, "commercial.organization_created", admin.email, "COM-001",
-                ),
-                send=lambda: send_organization_created_email(
-                    email=admin.email,
-                    recipient_first_name=first_name,
-                    organization_name=org.organization_name,
-                    reference_id=ref_id,
-                    plan_display_name=plan_display_name,
-                    organization_id=org.id,
-                    db=db,
-                ),
-            )
-            # Notify Super Admins with full org & primary admin metadata
-            # (ADM-001) — one audited communication_events row per recipient.
-            from app.modules.organizations.notifications import queue_super_admin_org_created_alerts
-
-            queue_super_admin_org_created_alerts(db, org, admin, module="auth", actor_user_id=admin.id)
-        except Exception as exc:
-            logger.warning("Failed to dispatch org created emails for org %s: %s", org.id, exc)
+                queue_super_admin_org_created_alerts(session, org_snap, admin_snap, module="auth", actor_user_id=admin_snap.id)
+        except Exception:
+            logger.exception("Failed to dispatch org created emails for org %s", org_snap.id)
+        finally:
+            if session is not db:
+                session.close()
 
     if background_tasks is not None:
         background_tasks.add_task(_dispatch_org_created_emails)
@@ -1512,39 +1589,54 @@ def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Op
 
     logger.info("New evaluation organization %s registered by %s", org.organization_code, data.email)
 
+    # Snapshot plain values while the session is live — see register_enterprise:
+    # the background task runs after the request session is closed.
+    org_id, org_name = org.id, org.organization_name
+    admin_id, admin_email = admin.id, admin.email
+    bind = db.get_bind()
+
     def _dispatch_trial_org_created_email() -> None:
         # See register_enterprise's identical wrapper for why this is
         # deferred to a background task rather than blocking the response
         # on a live SMTP round-trip.
-        try:
-            from app.services.email_service import send_trial_organization_created_email
+        from contextlib import nullcontext
 
-            evaluation_end = (datetime.utcnow() + timedelta(days=30)).strftime("%d %B %Y")
-            ref_id = f"TRIAL-{org.id:04d}-INIT"
-            _dispatch_email_guarded(
-                db,
-                event_type="commercial.evaluation_created",
-                template_id="COM-003",
-                recipient_email=admin.email,
-                user_id=admin.id,
-                organization_id=org.id,
-                actor_user_id=admin.id,
-                idempotency_key=_idempotency_key(
-                    org.id, "commercial.evaluation_created", admin.email, "COM-003",
-                ),
-                send=lambda: send_trial_organization_created_email(
-                    email=admin.email,
-                    recipient_first_name=first_name,
-                    organization_name=org.organization_name,
-                    reference_id=ref_id,
-                    evaluation_days=30,
-                    evaluation_end_date=evaluation_end,
-                    organization_id=org.id,
-                    db=db,
-                ),
-            )
-        except Exception as exc:
-            logger.warning("Failed to dispatch trial org created email for org %s: %s", org.id, exc)
+        from app.modules.communications.service import dispatch_inline
+
+        session = Session(bind=bind) if background_tasks is not None else db
+        try:
+            with (dispatch_inline() if background_tasks is not None else nullcontext()):
+                from app.services.email_service import send_trial_organization_created_email
+
+                evaluation_end = (datetime.utcnow() + timedelta(days=30)).strftime("%d %B %Y")
+                ref_id = f"TRIAL-{org_id:04d}-INIT"
+                _dispatch_email_guarded(
+                    session,
+                    event_type="commercial.evaluation_created",
+                    template_id="COM-003",
+                    recipient_email=admin_email,
+                    user_id=admin_id,
+                    organization_id=org_id,
+                    actor_user_id=admin_id,
+                    idempotency_key=_idempotency_key(
+                        org_id, "commercial.evaluation_created", admin_email, "COM-003",
+                    ),
+                    send=lambda send_db: send_trial_organization_created_email(
+                        email=admin_email,
+                        recipient_first_name=first_name,
+                        organization_name=org_name,
+                        reference_id=ref_id,
+                        evaluation_days=30,
+                        evaluation_end_date=evaluation_end,
+                        organization_id=org_id,
+                        db=send_db,
+                    ),
+                )
+        except Exception:
+            logger.exception("Failed to dispatch trial org created email for org %s", org_id)
+        finally:
+            if session is not db:
+                session.close()
 
     if background_tasks is not None:
         background_tasks.add_task(_dispatch_trial_org_created_email)
