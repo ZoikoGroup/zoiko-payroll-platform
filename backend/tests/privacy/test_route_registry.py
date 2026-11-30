@@ -57,6 +57,11 @@ KNOWN_PUBLIC = {
     ("GET", "/api/jurisdictions/tax-schemas"),
     ("GET", "/api/payroll/public/employee-forms/{token}"),
     ("POST", "/api/payroll/public/employee-forms/{token}/submit"),
+    # Payslips phase 5: the employee's personal payslip link (hashed token = capability).
+    ("GET", "/api/payroll/public/payslips/{token}"),
+    ("GET", "/api/payroll/public/payslips/{token}/payslips/{payslip_id}/pdf"),
+    ("POST", "/api/payroll/public/payslips/{token}/payslips/{payslip_id}/acknowledge"),
+    ("POST", "/api/payroll/public/payslips/{token}/requests"),
     ("GET", "/api/assist/public/health"),
     ("GET", "/api/assist/public/payroll-countries"),
     ("POST", "/api/assist/public/sessions"),

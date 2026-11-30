@@ -85,7 +85,7 @@ from app.modules.payroll.schemas import (
     IrelandRpnSnapshotUpsert, IrelandRpnSnapshotResponse,
     PayrollRunCreate, PayrollRunUpdate, PayrollRunResponse, GeneratePayslipsRequest, AttendanceReadinessResponse, AttendanceReadinessRequest,
     PayrollRunPreviewRequest, PayrollRunPreviewResponse,
-    PayslipItemCreate, PayslipItemResponse,
+    PayslipItemCreate, PayslipItemResponse, PayslipPageResponse,
     CompanyDetailsUpdate, ComplianceDataResponse,
     ComplianceDocumentResponse,
     ContributionRateResponse, TaxSlabResponse, LocalityRateResponse,
@@ -1218,6 +1218,29 @@ def approve_run(
 
 
 @payroll_router.put(
+    "/runs/{run_id}/return", response_model=PayrollRunResponse, response_model_by_alias=True,
+    summary="Return a run under Review to Draft, with a mandatory reason",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def return_run_to_draft(
+    run_id: int,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.return_payroll_run_to_draft(
+        db, run_id, current_user.id, current_user.organization_id, (payload or {}).get("reason"),
+    )
+
+
+@payroll_router.get(
+    "/runs/{run_id}/status-history", summary="A payroll run's status changes (approval history)",
+)
+def run_status_history(run_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    return service.payroll_run_status_history(db, run_id, current_user.organization_id)
+
+
+@payroll_router.put(
     "/runs/{run_id}/employees/{employee_id}/recalculate", response_model=PayrollRunResponse, response_model_by_alias=True,
     summary="Recalculate one employee's payslip within a run (Draft/Review only)",
     dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
@@ -2183,6 +2206,66 @@ def list_payslips(
     )
 
 
+def _payslip_filters(search, period, employeeId, department, country, status, runStatus, month, financialYear,
+                     runId=None) -> dict:
+    statuses = [s.strip() for s in status.split(",") if s.strip()] if status else None
+    return {"search": search, "period": period, "employee_id": employeeId, "department": department,
+            "country": country, "statuses": statuses, "run_status": runStatus, "month": month,
+            "financial_year": financialYear, "run_id": runId}
+
+
+# Static /payslips/... paths are declared before /payslips/{payslip_id}.
+@payroll_router.get(
+    "/payslips/page", response_model=PayslipPageResponse, response_model_by_alias=True,
+    summary="One page of payslips, filtered and sorted on the server",
+)
+def list_payslips_page(
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(25, ge=1, le=200),
+    sort: str = Query("payDate"),
+    direction: str = Query("desc", pattern="^(asc|desc)$"),
+    search: Optional[str] = Query(None),
+    period: Optional[str] = Query(None),
+    employeeId: Optional[int] = Query(None),
+    department: Optional[str] = Query(None),
+    country: Optional[str] = Query(None),
+    status: Optional[str] = Query(None, description="Comma-separated lifecycle statuses"),
+    runStatus: Optional[str] = Query(None),
+    month: Optional[str] = Query(None, description="YYYY-MM"),
+    financialYear: Optional[str] = Query(None, description="'FY 2026' or 'FY 2025-26'"),
+    runId: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.list_payslips_page(
+        db, current_user.organization_id, page=page, page_size=pageSize, sort=sort, direction=direction,
+        **_payslip_filters(search, period, employeeId, department, country, status, runStatus, month, financialYear,
+                           runId),
+    )
+
+
+@payroll_router.get(
+    "/payslips/summary", summary="Payslip counts and totals for the Payslips dashboard",
+)
+def payslip_summary(
+    search: Optional[str] = Query(None),
+    period: Optional[str] = Query(None),
+    employeeId: Optional[int] = Query(None),
+    department: Optional[str] = Query(None),
+    country: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    runStatus: Optional[str] = Query(None),
+    month: Optional[str] = Query(None),
+    financialYear: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.payslip_summary(
+        db, current_user.organization_id,
+        **_payslip_filters(search, period, employeeId, department, country, status, runStatus, month, financialYear),
+    )
+
+
 @payroll_router.get(
     "/payslips/{payslip_id}", response_model=PayslipItemResponse, response_model_by_alias=True,
     summary="Get a single payslip",
@@ -2195,7 +2278,310 @@ def get_payslip(
     data, item, run = service.get_payslip_by_id(db, payslip_id, current_user.organization_id)
     if _normalize_payslip_country(data.get("country")) == "UK":
         data["ukPayslip"] = service.uk_payslip_details(db, item, run)
+    _payslip_audit(db, current_user, "viewed", [item.id])
     return data
+
+
+@payroll_router.get(
+    "/payslips/{payslip_id}/comparison",
+    summary="A payslip next to the same employee's previous payslip, line by line",
+)
+def payslip_comparison(payslip_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    return service.payslip_comparison(db, payslip_id, current_user.organization_id)
+
+
+@payroll_router.post(
+    "/payslips/send", status_code=status.HTTP_202_ACCEPTED,
+    summary="Email several published payslips (sent in the background)",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def send_payslips_bulk(
+    background_tasks: BackgroundTasks,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.core.job_auth import job_context
+
+    ids = (payload or {}).get("payslipIds") or []
+    if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+        raise BadRequestException("payslipIds must be a list of payslip ids.")
+    check = service.bulk_send_check(db, current_user.organization_id, ids)
+    if check["sendable"]:
+        background_tasks.add_task(service.send_payslip_emails_in_background, current_user.organization_id,
+                                  check["sendable"], "bulk", job_context(current_user))
+        _payslip_audit(db, current_user, "bulk_emailed", check["sendable"], detail={"queued": len(check["sendable"])})
+    return {"queued": len(check["sendable"]), "skipped": check["skipped"]}
+
+
+@payroll_router.post(
+    "/payslips/{payslip_id}/send", status_code=status.HTTP_202_ACCEPTED,
+    summary="Email one published payslip to the employee (PDF attached)",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def send_payslip(payslip_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    out = service.send_payslip_email(db, current_user.organization_id, payslip_id, current_user.id, trigger="manual")
+    _payslip_audit(db, current_user, "emailed", [payslip_id], detail={"recipient": out.get("recipient")})
+    return out
+
+
+@payroll_router.get("/payslip-distributions", summary="Payslip email history (delivery attempts and outcomes)")
+def list_payslip_distributions(
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(25, ge=1, le=200),
+    status_: Optional[str] = Query(None, alias="status"),
+    payslipId: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+    trigger: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.list_payslip_distributions(
+        db, current_user.organization_id, page=page, page_size=pageSize, status=status_,
+        payslip_id=payslipId, search=search, trigger=trigger,
+    )
+
+
+@payroll_router.post(
+    "/payslip-distributions/{distribution_id}/retry", status_code=status.HTTP_202_ACCEPTED,
+    summary="Send a payslip again after a failed delivery",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def retry_payslip_distribution(distribution_id: int, db: Session = Depends(get_db),
+                               current_user=Depends(get_current_user)):
+    out = service.retry_payslip_distribution(db, current_user.organization_id, distribution_id, current_user.id)
+    _payslip_audit(db, current_user, "email_retried", [out["payslipId"]], detail={"retryOf": distribution_id})
+    return out
+
+
+# ── Payslips phase 5: employee links, requests, acknowledgements ─────────
+
+@payroll_router.get("/payslip-access/links", summary="Employee payslip links (status, last use)")
+def list_payslip_access_links(
+    page: int = Query(1, ge=1), pageSize: int = Query(25, ge=1, le=200),
+    status_: Optional[str] = Query(None, alias="status"), search: Optional[str] = Query(None),
+    db: Session = Depends(get_db), current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import payslip_access
+    return payslip_access.list_links(db, current_user.organization_id, page=page, page_size=pageSize,
+                                     status=status_, search=search)
+
+
+@payroll_router.post(
+    "/payslip-access/links", status_code=status.HTTP_201_CREATED,
+    summary="Email an employee a fresh personal payslip link",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def send_payslip_access_link(payload: dict = Body(...), db: Session = Depends(get_db),
+                             current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_access
+    employee_id = (payload or {}).get("employeeId")
+    if not isinstance(employee_id, int) or isinstance(employee_id, bool):
+        raise BadRequestException("employeeId must be an employee id.")
+    out = payslip_access.send_new_link(db, current_user.organization_id, employee_id, current_user.id)
+    _payslip_audit(db, current_user, "link_sent", detail={"employeeId": employee_id, "linkId": out["linkId"]})
+    return out
+
+
+@payroll_router.post(
+    "/payslip-access/links/{link_id}/revoke", summary="Revoke one employee payslip link",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def revoke_payslip_access_link(link_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_access
+    out = payslip_access.revoke_link(db, current_user.organization_id, link_id, current_user.id)
+    _payslip_audit(db, current_user, "link_revoked", detail={"linkId": link_id})
+    return out
+
+
+@payroll_router.post(
+    "/payslip-access/employees/{employee_id}/revoke", summary="Revoke every active payslip link of an employee",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def revoke_employee_payslip_links(employee_id: int, db: Session = Depends(get_db),
+                                  current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_access
+    out = payslip_access.revoke_employee_links(db, current_user.organization_id, employee_id, current_user.id)
+    _payslip_audit(db, current_user, "links_revoked", detail={"employeeId": employee_id, "revoked": out["revoked"]})
+    return out
+
+
+@payroll_router.get("/payslip-requests", summary="Requests employees raised from their payslip link")
+def list_payslip_requests(
+    page: int = Query(1, ge=1), pageSize: int = Query(25, ge=1, le=200),
+    status_: Optional[str] = Query(None, alias="status"), type_: Optional[str] = Query(None, alias="type"),
+    search: Optional[str] = Query(None),
+    db: Session = Depends(get_db), current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import payslip_access
+    return payslip_access.list_requests(db, current_user.organization_id, page=page, page_size=pageSize,
+                                        status=status_, request_type=type_, search=search)
+
+
+@payroll_router.put(
+    "/payslip-requests/{request_id}", summary="Approve, reject or resolve an employee payslip request",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def resolve_payslip_request(request_id: int, payload: dict = Body(...), db: Session = Depends(get_db),
+                            current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_access
+    payload = payload or {}
+    out = payslip_access.resolve_request(db, current_user.organization_id, request_id,
+                                         str(payload.get("status") or ""), payload.get("note"), current_user.id)
+    _payslip_audit(db, current_user, "request_answered", [out["payslipId"]] if out.get("payslipId") else (),
+                   detail={"requestId": request_id, "status": out["status"]})
+    return out
+
+
+@payroll_router.get("/payslip-acknowledgements", summary="Viewed / downloaded / acknowledged per published payslip")
+def list_payslip_acknowledgements(
+    page: int = Query(1, ge=1), pageSize: int = Query(25, ge=1, le=200),
+    state: Optional[str] = Query(None), search: Optional[str] = Query(None), period: Optional[str] = Query(None),
+    db: Session = Depends(get_db), current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import payslip_access
+    return payslip_access.list_acknowledgements(db, current_user.organization_id, page=page, page_size=pageSize,
+                                                state=state, search=search, period=period)
+
+
+# ── Payslips phase 6: cancel / supersede / revision history ──────────────
+
+@payroll_router.post(
+    "/payslips/{payslip_id}/cancel", summary="Cancel a published payslip (with a reason; nothing is reversed)",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def cancel_payslip(payslip_id: int, payload: dict = Body(...), db: Session = Depends(get_db),
+                   current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_revisions
+    out = payslip_revisions.cancel_payslip(db, current_user.organization_id, payslip_id,
+                                           (payload or {}).get("reason"), current_user.id)
+    _payslip_audit(db, current_user, "cancelled", [payslip_id], detail={"reason": out["reason"]})
+    return out
+
+
+@payroll_router.post(
+    "/payslips/{payslip_id}/supersede", summary="Mark a published payslip as replaced by a later published one",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def supersede_payslip(payslip_id: int, payload: dict = Body(...), db: Session = Depends(get_db),
+                      current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_revisions
+    payload = payload or {}
+    out = payslip_revisions.supersede_payslip(db, current_user.organization_id, payslip_id,
+                                              payload.get("replacementPayslipId"), payload.get("reason"),
+                                              current_user.id)
+    _payslip_audit(db, current_user, "superseded", [payslip_id],
+                   detail={"reason": out["reason"], "replacementPayslipId": out["replacementPayslipId"]})
+    return out
+
+
+@payroll_router.get("/payslips/{payslip_id}/replacement-candidates",
+                    summary="Published payslips of the same employee that could replace this one")
+def payslip_replacement_candidates(payslip_id: int, db: Session = Depends(get_db),
+                                   current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_revisions
+    return payslip_revisions.replacement_candidates(db, current_user.organization_id, payslip_id)
+
+
+@payroll_router.get("/payslip-revisions", summary="Cancelled and superseded payslips (revision history)")
+def list_payslip_revisions(
+    page: int = Query(1, ge=1), pageSize: int = Query(25, ge=1, le=200),
+    action: Optional[str] = Query(None), search: Optional[str] = Query(None), employeeId: Optional[int] = Query(None),
+    db: Session = Depends(get_db), current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import payslip_revisions
+    return payslip_revisions.list_revisions(db, current_user.organization_id, page=page, page_size=pageSize,
+                                            action=action, search=search, employee_id=employeeId)
+
+
+@payroll_router.get("/payslip-revisions/country-corrections",
+                    summary="Country payslip corrections (Hong Kong, Mexico, New Zealand), read-only")
+def list_country_payslip_corrections(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_revisions
+    return payslip_revisions.country_corrections(db, current_user.organization_id)
+
+
+# ── Payslips phase 7: reports and ZIP of selected payslips ────────────────
+
+@payroll_router.get("/payslip-reports", summary="Payslip reports available")
+def payslip_report_catalog(current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_reports
+    return payslip_reports.report_catalog()
+
+
+@payroll_router.get("/payslip-reports/{report}", summary="One payslip report (columns, rows, per-currency totals)")
+def payslip_report(
+    report: str,
+    period: Optional[str] = Query(None), month: Optional[str] = Query(None),
+    financialYear: Optional[str] = Query(None), department: Optional[str] = Query(None),
+    country: Optional[str] = Query(None), employeeId: Optional[int] = Query(None), search: Optional[str] = Query(None),
+    db: Session = Depends(get_db), current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import payslip_reports
+    return payslip_reports.build_report(db, current_user.organization_id, report, period=period, month=month,
+                                        financial_year=financialYear, department=department, country=country,
+                                        employee_id=employeeId, search=search)
+
+
+@payroll_router.post("/payslips/zip", summary="Download selected payslips as one ZIP of PDFs")
+def download_selected_payslips_zip(request: Request, payload: dict = Body(...), db: Session = Depends(get_db),
+                                   current_user=Depends(get_current_user)):
+    from app.modules.payroll import mexico_cfdi_lifecycle, payslip_reports, retention_service
+
+    ids = (payload or {}).get("payslipIds") or []
+    if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+        raise BadRequestException("payslipIds must be a list of payslip ids.")
+    data, included = payslip_reports.payslips_zip(db, current_user.organization_id, ids)
+    retention_service.log_payslip_access(db, current_user.organization_id, current_user.id, included,
+                                         "DOWNLOAD_PAYSLIPS_ZIP", request=request)              # HK only
+    mexico_cfdi_lifecycle.log_payslip_downloads(db, current_user.organization_id, current_user.id, included)  # MX only
+    _payslip_audit(db, current_user, "zip_downloaded", included, detail={"count": len(included)})
+    return StreamingResponse(io.BytesIO(data), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="payslips_{len(included)}.zip"',
+                                      "Cache-Control": "no-store"})
+
+
+# ── Payslips phase 8: settings, audit log, security overview ──────────────
+
+@payroll_router.get("/payslip-settings", summary="This organisation's payslip settings")
+def get_payslip_settings(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_settings
+    return payslip_settings.get_settings(db, current_user.organization_id)
+
+
+@payroll_router.put(
+    "/payslip-settings", summary="Change this organisation's payslip settings (audited)",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def update_payslip_settings(payload: dict = Body(...), db: Session = Depends(get_db),
+                            current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_settings
+    return payslip_settings.update_settings(db, current_user.organization_id, payload, current_user.id)
+
+
+@payroll_router.get("/payslip-settings/security", summary="Who may call each payslip endpoint, and the payslip policies")
+def payslip_security_overview(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    from app.modules.payroll import payslip_settings
+    return payslip_settings.security_overview(db, current_user.organization_id)
+
+
+@payroll_router.get("/payslip-audit", summary="Payslip audit log (admin actions, run approvals, employee link activity)")
+def payslip_audit_log(
+    page: int = Query(1, ge=1), pageSize: int = Query(25, ge=1, le=100),
+    source: Optional[str] = Query(None), action: Optional[str] = Query(None),
+    payslipId: Optional[int] = Query(None), search: Optional[str] = Query(None),
+    db: Session = Depends(get_db), current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import payslip_settings
+    return payslip_settings.list_audit(db, current_user.organization_id, page=page, page_size=pageSize,
+                                       source=source, action=action, payslip_id=payslipId, search=search)
+
+
+def _payslip_audit(db, user, action, payslip_ids=(), detail=None, run_id=None):
+    """Payslips phase 8: best-effort record of an administrator action."""
+    from app.modules.payroll import payslip_settings
+    payslip_settings.record(db, user.organization_id, action, user.id, payslip_ids=payslip_ids,
+                            detail=detail, run_id=run_id)
 
 
 def _normalize_payslip_country(country):
@@ -2222,6 +2608,7 @@ def download_payslip(
 
     mexico_cfdi_lifecycle.log_payslip_downloads(db, current_user.organization_id, current_user.id,
                                                 [payslip_id])                                   # MX only
+    _payslip_audit(db, current_user, "downloaded", [payslip_id])
     return StreamingResponse(
         io.BytesIO(pdf_bytes),
         media_type="application/pdf",
@@ -2297,9 +2684,12 @@ def create_payslip_template(payload: dict = Body(...), db: Session = Depends(get
 def preview_payslip_template(payload: dict = Body(...), db: Session = Depends(get_db),
                              current_user=Depends(get_current_user)):
     from app.modules.payroll import payslip_template_service as tpl
+    # payslipId (optional): preview with that payslip of this organisation; the
+    # response's diagnostics say why it would fall back to the standard format.
     return tpl.preview(payload.get("htmlContent") or "", payload.get("cssContent"),
                        payload.get("configurationJson"), payload.get("country"),
-                       db=db, organization_id=current_user.organization_id)
+                       db=db, organization_id=current_user.organization_id,
+                       payslip_id=payload.get("payslipId"))
 
 
 @payroll_router.post(
@@ -2311,7 +2701,8 @@ def preview_payslip_template_pdf(payload: dict = Body(...), db: Session = Depend
     from app.modules.payroll import payslip_template_service as tpl
     pdf = tpl.preview_pdf(payload.get("htmlContent") or "", payload.get("cssContent"),
                           payload.get("configurationJson"), payload.get("country"),
-                          db=db, organization_id=current_user.organization_id)
+                          db=db, organization_id=current_user.organization_id,
+                          payslip_id=payload.get("payslipId"))
     return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
                              headers={"Content-Disposition": 'attachment; filename="sample-payslip.pdf"'})
 
@@ -2362,9 +2753,15 @@ async def import_payslip_template(
     summary="Read a PDF payslip and suggest a template (nothing is stored)",
     dependencies=[Depends(get_current_payroll_operator)],
 )
-async def analyze_payslip_pdf(file: UploadFile = File(...), current_user=Depends(get_current_user)):
+async def analyze_payslip_pdf(file: UploadFile = File(...), mode: str = Query("style", pattern="^(style|exact)$"),
+                              current_user=Depends(get_current_user)):
+    # mode=exact: rebuild the PDF's ruled grid cell for cell (payslip_template_exact);
+    # mode=style: a flowing layout in the PDF's colours and wording.
     from app.modules.payroll import payslip_template_import as importer
     raw = await file.read(importer.MAX_PDF_BYTES + 1)
+    if mode == "exact":
+        from app.modules.payroll import payslip_template_exact as exact
+        return exact.analyze_exact(raw)
     return importer.analyze_pdf(raw)
 
 
@@ -2377,7 +2774,11 @@ def create_payslip_template_from_pdf(payload: dict = Body(...), db: Session = De
                                      current_user=Depends(get_current_user)):
     from app.modules.payroll import payslip_template_import as importer
     from app.modules.payroll import payslip_template_service as tpl
-    built = importer.build_from_analysis(payload.get("analysis") or {})
+    if payload.get("mode") == "exact":
+        from app.modules.payroll import payslip_template_exact as exact
+        built = exact.build_exact(payload.get("analysis") or {})
+    else:
+        built = importer.build_from_analysis(payload.get("analysis") or {})
     return tpl.create_template(db, current_user.organization_id, current_user.id, {
         "name": payload.get("name") or "Imported from PDF",
         "description": payload.get("description") or "Built from an uploaded PDF payslip design.",

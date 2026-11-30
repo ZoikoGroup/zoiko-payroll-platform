@@ -1606,6 +1606,198 @@ class PayrollRun(Base):
         return f"<PayrollRun id={self.id} period={self.period_label} status={self.status}>"
 
 
+class PayrollRunStatusEvent(Base):
+    """One payroll-run status change (migration f6a9c4a63f0d) — the approval
+    history the Payslips module's Review & Approval shows. Written in the same
+    transaction as the change: action "advance" (each forward step) or
+    "return" (Review -> Draft, with the mandatory reason). Append-only."""
+    __tablename__ = "payroll_run_status_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    payroll_run_id = Column(Integer, ForeignKey("payroll_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    from_status = Column(String(20), nullable=False)
+    to_status = Column(String(20), nullable=False)
+    action = Column(String(10), nullable=False)          # advance | return
+    reason = Column(Text, nullable=True)
+    actor_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("action IN ('advance', 'return')", name="ck_payroll_run_status_event_action"),
+        Index("ix_payroll_run_status_events_run_created", "payroll_run_id", "created_at"),
+    )
+
+
+class PayslipDistribution(Base):
+    """One attempt to deliver a payslip (migration 3c8e1a5f7b20) — Payslips ›
+    Distribution & Email History. Each attempt has its own idempotency key,
+    and the delivery outcome is NOT copied here: it is read from the central
+    email log (communication_events) by that key, so there is one source of
+    truth. trigger: auto (run marked Paid) | manual | bulk | retry."""
+    __tablename__ = "payslip_distributions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    payslip_id = Column(Integer, ForeignKey("payslip_items.id", ondelete="CASCADE"), nullable=False, index=True)
+    channel = Column(String(20), nullable=False, default="email")
+    recipient_email = Column(String(255), nullable=False)
+    idempotency_key = Column(String(255), nullable=False, unique=True)
+    trigger = Column(String(10), nullable=False)
+    retry_of_id = Column(Integer, ForeignKey("payslip_distributions.id", ondelete="SET NULL"), nullable=True)
+    actor_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("trigger IN ('auto', 'manual', 'bulk', 'retry')", name="ck_payslip_distribution_trigger"),
+        Index("ix_payslip_distributions_org_created", "organization_id", "created_at"),
+    )
+
+
+class PayslipAccessLink(Base):
+    """A time-limited personal link that lets one employee (no login) view,
+    download and acknowledge their own PUBLISHED payslips and raise requests
+    (migration 7d2b9e4c1a60). Only the SHA-256 of the token is stored; the
+    raw token exists once, in the email. revoked_at / expires_at end it."""
+    __tablename__ = "payslip_access_links"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    employee_id = Column(Integer, ForeignKey("payroll_employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    source = Column(String(10), nullable=False)          # email (with a payslip email) | manual (admin re-issue)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    last_used_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        sa.CheckConstraint("source IN ('email', 'manual')", name="ck_payslip_access_link_source"),
+    )
+
+
+class PayslipAccessEvent(Base):
+    """What an employee did through a link: viewed / downloaded /
+    acknowledged a payslip, or opened the link. Client details are stored
+    only as hashes. Viewed / acknowledged never means salary was paid."""
+    __tablename__ = "payslip_access_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    link_id = Column(Integer, ForeignKey("payslip_access_links.id", ondelete="CASCADE"), nullable=False, index=True)
+    employee_id = Column(Integer, ForeignKey("payroll_employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    payslip_id = Column(Integer, ForeignKey("payslip_items.id", ondelete="CASCADE"), nullable=True, index=True)
+    action = Column(String(15), nullable=False)
+    ip_hash = Column(String(64), nullable=True)
+    ua_hash = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("action IN ('opened', 'viewed', 'downloaded', 'acknowledged')",
+                           name="ck_payslip_access_event_action"),
+    )
+
+
+class PayslipRequest(Base):
+    """A request an employee raised from their payslip link, resolved by an
+    administrator: open -> approved | rejected | resolved."""
+    __tablename__ = "payslip_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    employee_id = Column(Integer, ForeignKey("payroll_employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    payslip_id = Column(Integer, ForeignKey("payslip_items.id", ondelete="SET NULL"), nullable=True, index=True)
+    link_id = Column(Integer, ForeignKey("payslip_access_links.id", ondelete="SET NULL"), nullable=True)
+    request_type = Column(String(20), nullable=False)
+    message = Column(Text, nullable=True)
+    status = Column(String(10), nullable=False, default="open")
+    resolution_note = Column(Text, nullable=True)
+    resolved_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("request_type IN ('historical', 'duplicate', 'correction', 'missing', 'annual_statement')",
+                           name="ck_payslip_request_type"),
+        sa.CheckConstraint("status IN ('open', 'approved', 'rejected', 'resolved')", name="ck_payslip_request_status"),
+        Index("ix_payslip_requests_org_status", "organization_id", "status"),
+    )
+
+
+class PayslipRevision(Base):
+    """A PUBLISHED payslip that was cancelled or superseded (migration
+    9a4f6c2d8b31) — Payslips › Cancelled / Superseded and Revision History.
+    The payslip itself, its run, YTD postings and filings are NEVER changed:
+    this row only records that the document is withdrawn (cancelled) or
+    replaced by a later published payslip of the same employee (superseded,
+    produced through a normal correction / off-cycle payroll run), with the
+    reason and the figure differences. At most one per payslip."""
+    __tablename__ = "payslip_revisions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    payslip_id = Column(Integer, ForeignKey("payslip_items.id", ondelete="CASCADE"), nullable=False, unique=True)
+    action = Column(String(12), nullable=False)
+    replacement_payslip_id = Column(Integer, ForeignKey("payslip_items.id", ondelete="SET NULL"), nullable=True, index=True)
+    revision_no = Column(Integer, nullable=False, default=1)
+    reason = Column(Text, nullable=False)
+    previous_gross = Column(Numeric(14, 2), nullable=True)
+    previous_net = Column(Numeric(14, 2), nullable=True)
+    revised_gross = Column(Numeric(14, 2), nullable=True)
+    revised_net = Column(Numeric(14, 2), nullable=True)
+    diff = Column(JSON, nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("action IN ('cancelled', 'superseded')", name="ck_payslip_revision_action"),
+        # A cancelled payslip never has a replacement (a superseded one keeps
+        # its row even if the replacement is later deleted: SET NULL).
+        sa.CheckConstraint("action = 'superseded' OR replacement_payslip_id IS NULL",
+                           name="ck_payslip_revision_replacement"),
+        Index("ix_payslip_revisions_org_created", "organization_id", "created_at"),
+    )
+
+
+class PayslipSetting(Base):
+    """Per-organisation payslip options (Payslips phase 8, migration
+    c7e2a9d4f1b6). NULL / no row = the platform default (today's behaviour).
+    Tenant configuration, not worker data."""
+    __tablename__ = "payslip_settings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, unique=True)
+    link_expiry_days = Column(Integer, nullable=True)
+    email_include_link = Column(Boolean, nullable=True)
+    acknowledgement_enabled = Column(Boolean, nullable=True)
+    requests_enabled = Column(Boolean, nullable=True)
+    max_open_requests = Column(Integer, nullable=True)
+    updated_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class PayslipAuditEvent(Base):
+    """An administrator action on payslips (Payslips phase 8): viewed,
+    downloaded, zipped, emailed, cancelled / superseded, link sent / revoked,
+    request answered, settings changed. Append-only."""
+    __tablename__ = "payslip_audit_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    payslip_id = Column(Integer, ForeignKey("payslip_items.id", ondelete="SET NULL"), nullable=True, index=True)
+    run_id = Column(Integer, ForeignKey("payroll_runs.id", ondelete="SET NULL"), nullable=True)
+    action = Column(String(30), nullable=False)
+    actor_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    detail = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_payslip_audit_events_org_created", "organization_id", "created_at"),
+    )
+
+
 # ── Payslip Item ───────────────────────────────────────────────────────
 
 class PayslipItem(Base):

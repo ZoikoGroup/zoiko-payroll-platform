@@ -714,6 +714,14 @@ export const createRun = async (payload) => {
   return await api.post("/api/payroll/runs", payload);
 };
 
+// Payslips › Review & Approval: send a run under Review back to Draft (the
+// reason, >= 10 characters, is recorded in the approval history).
+export const returnRunToDraft = async (id, reason) => api.put(`/api/payroll/runs/${id}/return`, { reason });
+// A run's status changes, oldest first: [{fromStatus, toStatus, action, reason, actorName, at}].
+export const getRunStatusHistory = async (id) => api.get(`/api/payroll/runs/${id}/status-history`);
+// A payslip next to the employee's previous payslip, line by line.
+export const getPayslipComparison = async (payslipId) => api.get(`/api/payroll/payslips/${payslipId}/comparison`);
+
 export const approveRun = async (id) => {
   return await api.put(`/api/payroll/runs/${id}/approve`);
 };
@@ -775,8 +783,126 @@ export const getPayslips = async (params) => {
   }
 };
 
+// Same list, but a failure is reported (getPayslips above returns [] on any
+// error, so a page could never tell "no payslips" from "could not load").
+export const listPayslips = async (params) => {
+  const res = await api.get("/api/payroll/payslips", { params });
+  return Array.isArray(res) ? res : res?.data || res?.items || [];
+};
+
+// Payslips module: one page of payslips, filtered and sorted on the server.
+// params: page, pageSize, sort, direction, search, period, employeeId,
+// department, country, status (comma-separated lifecycle), runStatus,
+// month (YYYY-MM), financialYear. Returns {items, total, page, pageSize}.
+export const getPayslipsPage = async (params = {}) => api.get("/api/payroll/payslips/page", { params });
+
+// Payslips dashboard: counts by lifecycle status, by month / department /
+// country (money per country, never summed across currencies) + facets.
+export const getPayslipSummary = async (params = {}) => api.get("/api/payroll/payslips/summary", { params });
+
+// Payslip distribution (phase 4): only published payslips (run Paid /
+// Closed) can be emailed; the server refuses anything else (409).
+export const sendPayslipEmail = async (payslipId) => api.post(`/api/payroll/payslips/${payslipId}/send`);
+export const sendPayslipEmails = async (payslipIds) => api.post("/api/payroll/payslips/send", { payslipIds });
+export const getPayslipDistributions = async (params = {}) => api.get("/api/payroll/payslip-distributions", { params });
+export const retryPayslipDistribution = async (distributionId) =>
+  api.post(`/api/payroll/payslip-distributions/${distributionId}/retry`);
+
+// Payslips phase 5 — administrators: employee links, requests, acknowledgements.
+export const getPayslipAccessLinks = async (params = {}) => api.get("/api/payroll/payslip-access/links", { params });
+export const sendPayslipAccessLink = async (employeeId) => api.post("/api/payroll/payslip-access/links", { employeeId });
+export const revokePayslipAccessLink = async (linkId) => api.post(`/api/payroll/payslip-access/links/${linkId}/revoke`);
+export const revokeEmployeePayslipLinks = async (employeeId) =>
+  api.post(`/api/payroll/payslip-access/employees/${employeeId}/revoke`);
+export const getPayslipRequests = async (params = {}) => api.get("/api/payroll/payslip-requests", { params });
+export const resolvePayslipRequest = async (requestId, status, note) =>
+  api.put(`/api/payroll/payslip-requests/${requestId}`, { status, note });
+export const getPayslipAcknowledgements = async (params = {}) => api.get("/api/payroll/payslip-acknowledgements", { params });
+
+// Payslips phase 5 — the employee's personal link (no login; the token is the
+// only credential, so the admin's own session is never sent).
+const PUBLIC_PAYSLIPS = "/api/payroll/public/payslips";
+export const getPublicPayslips = async (token) =>
+  api.get(`${PUBLIC_PAYSLIPS}/${encodeURIComponent(token)}`, { auth: false });
+export const acknowledgePublicPayslip = async (token, payslipId) =>
+  api.post(`${PUBLIC_PAYSLIPS}/${encodeURIComponent(token)}/payslips/${payslipId}/acknowledge`, {}, { auth: false });
+export const raisePublicPayslipRequest = async (token, type, payslipId, message) =>
+  api.post(`${PUBLIC_PAYSLIPS}/${encodeURIComponent(token)}/requests`,
+    { type, payslipId: payslipId || null, message: message || "" }, { auth: false });
+export const fetchPublicPayslipPdf = async (token, payslipId, download = false) => {
+  const res = await fetch(
+    `${API_BASE_URL}${PUBLIC_PAYSLIPS}/${encodeURIComponent(token)}/payslips/${payslipId}/pdf${download ? "?download=true" : ""}`,
+    { credentials: "omit", cache: "no-store" });
+  if (!res.ok) {
+    let detail = "The payslip could not be opened.";
+    try { detail = (await res.json())?.detail || detail; } catch { /* not JSON */ }
+    throw new Error(typeof detail === "string" ? detail : "The payslip could not be opened.");
+  }
+  return res.blob();
+};
+
+// Payslips phase 6 — cancel / supersede published payslips (never edited) and
+// the revision history.
+export const cancelPayslip = async (payslipId, reason) => api.post(`/api/payroll/payslips/${payslipId}/cancel`, { reason });
+export const supersedePayslip = async (payslipId, replacementPayslipId, reason) =>
+  api.post(`/api/payroll/payslips/${payslipId}/supersede`, { replacementPayslipId, reason });
+export const getReplacementCandidates = async (payslipId) =>
+  api.get(`/api/payroll/payslips/${payslipId}/replacement-candidates`);
+export const getPayslipRevisions = async (params = {}) => api.get("/api/payroll/payslip-revisions", { params });
+export const getCountryPayslipCorrections = async () => api.get("/api/payroll/payslip-revisions/country-corrections");
+
+// Payslips phase 7 — server reports (JSON; exported in the browser) and a ZIP
+// of selected payslips.
+export const getPayslipReportCatalog = async () => api.get("/api/payroll/payslip-reports");
+export const getPayslipReport = async (report, params = {}) =>
+  api.get(`/api/payroll/payslip-reports/${encodeURIComponent(report)}`, { params });
+export const downloadPayslipsZip = async (payslipIds) => {
+  const token = getAccessToken();
+  const res = await fetch(`${API_BASE_URL}/api/payroll/payslips/zip`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ payslipIds }),
+  });
+  if (!res.ok) {
+    let detail = "The ZIP could not be created.";
+    try { detail = (await res.json())?.detail || detail; } catch { /* not JSON */ }
+    throw new Error(typeof detail === "string" ? detail : "The ZIP could not be created.");
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `payslips-${payslipIds.length}.zip`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+// Payslips phase 8 — settings, audit log and security overview.
+export const getPayslipSettings = async () => api.get("/api/payroll/payslip-settings");
+export const updatePayslipSettings = async (payload) => api.put("/api/payroll/payslip-settings", payload);
+export const getPayslipAuditLog = async (params = {}) => api.get("/api/payroll/payslip-audit", { params });
+export const getPayslipSecurityOverview = async () => api.get("/api/payroll/payslip-settings/security");
+
 export const getPayslipById = async (id) => {
   return await api.get(`/api/payroll/payslips/${id}`);
+};
+
+// Opens the payslip PDF in a new tab (the browser's own viewer prints it).
+export const openPayslipPdf = async (payslip) => {
+  const token = getAccessToken();
+  const res = await fetch(`${API_BASE_URL}/api/payroll/payslips/${payslip.id}/download`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error("Failed to open the payslip PDF");
+  const url = URL.createObjectURL(await res.blob());
+  // ("noopener" would make window.open return null, hiding a blocked pop-up.)
+  const win = window.open(url, "_blank");
+  if (!win) {
+    URL.revokeObjectURL(url);
+    throw new Error("The browser blocked the new tab — allow pop-ups for this site to print.");
+  }
+  win.opener = null;
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
 
 export const downloadPayslip = async (payslip) => {
@@ -987,6 +1113,10 @@ export const getEmployeeRoster = async (params = {}) => {
       name: emp.name,
       department: emp.department,
       designation: emp.designation,
+      // Effective country (own, else the organisation's): decides which
+      // holidays are days off for this employee — same rule as the payroll
+      // run's attendance check.
+      countryCode: emp.country_code || null,
       date: new Date().toISOString().split("T")[0],
       checkIn: "09:00",
       checkOut: "18:00",
@@ -3395,12 +3525,16 @@ export const downloadPayslipTemplateSamplePdf = async (payload) => {
   if (!res.ok) {
     let detail = "Could not create the sample PDF.";
     try { detail = (await res.json())?.detail || detail; } catch { /* not JSON */ }
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    // 409 / 422 carry a diagnostic {code, message, detail}: why this payslip
+    // would use the standard format, or why the PDF engine failed.
+    const err = new Error(typeof detail === "string" ? detail : detail?.message || JSON.stringify(detail));
+    if (detail && typeof detail === "object" && detail.code) err.diagnostics = detail;
+    throw err;
   }
   const url = URL.createObjectURL(await res.blob());
   const a = document.createElement("a");
   a.href = url;
-  a.download = "sample-payslip.pdf";
+  a.download = payload?.payslipId ? `payslip-${payload.payslipId}-template.pdf` : "sample-payslip.pdf";
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -3412,7 +3546,9 @@ export const downloadMxPayHistory = (employeeId, start, end) =>
   mxPdf(`/api/payroll/mexico/employees/${employeeId}/pay-history?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}&format=pdf`,
     `historial-${employeeId}.pdf`);
 // PDF design-match import: analyse (nothing stored), then create a draft from the confirmed analysis.
-export const analyzePayslipPdf = (formData) => api.post(`${PST}/import-pdf/analyze`, formData);
+// mode "exact": rebuild the PDF's ruled grid cell for cell; "style": a flowing layout in its colours/wording.
+export const analyzePayslipPdf = (formData, mode = "style") =>
+  api.post(`${PST}/import-pdf/analyze?mode=${mode === "exact" ? "exact" : "style"}`, formData);
 export const createPayslipTemplateFromPdf = (payload) => api.post(`${PST}/import-pdf/create`, payload);
 
 // ── Malaysia (ZP-MY-ENG-001 Phase 8b) — organisation statutory setup ──────

@@ -17,6 +17,11 @@
         <p style="color: #374151; font-size: 14px; line-height: 1.6; margin: 0 0 24px 0;">
           Your payslip for the pay period <strong style="color: #059669;">{{pay_period}}</strong> has been generated and is attached to this email.
         </p>
+        {{#if access_url}}<p style="color: #374151; font-size: 14px; line-height: 1.6; margin: 0 0 16px 0;">
+          You can also view, download and acknowledge your payslips, or ask payroll for a copy or a correction, through your personal link:
+        </p>
+        <p style="margin: 0 0 8px 0;"><a href="{{access_url}}" style="display: inline-block; background: #059669; color: #ffffff; text-decoration: none; font-weight: bold; font-size: 14px; padding: 10px 20px; border-radius: 8px;">View my payslips</a></p>
+        <p style="color: #6B7280; font-size: 12px; line-height: 1.6; margin: 0 0 24px 0;">The link is personal to you and expires on {{access_expires}}. Do not forward this email.</p>{{/if}}
         <hr style="border: none; border-top: 1px solid #E5E7EB; margin: 24px 0;" />
         <p style="color: #9CA3AF; font-size: 12px; margin: 0;">
           This is an automated message from {{company_name}}. Please do not reply directly to this email.
