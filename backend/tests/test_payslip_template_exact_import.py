@@ -192,15 +192,23 @@ def test_raster_grid_lines_match(analysed):
     """Ruling lines only (text differs: the source is blank, ours has sample
     values). Both pages are rendered at 150 dpi, cropped to their grid and
     scaled to the same size; line pixels are dark pixels in horizontal runs
-    >= 25 % of the grid width or vertical runs >= 50 % of a body row. With a
-    2 px dilation, >= 90 % of each image's line pixels must lie on the
-    other's lines (allows anti-aliasing and sub-point rounding)."""
+    >= 25 % of the grid width or vertical runs >= 50 % of the smallest body
+    row. With a 2 px dilation, >= 90 % of each image's line pixels must lie on
+    the other's lines (allows anti-aliasing and sub-point rounding).
+
+    The vertical threshold is derived from the grid, not fixed in pixels: a
+    fixed 12 px counted the stems of capital letters as rules once the PDF
+    font was DejaVu Sans (Linux CI / the production image) rather than Arial
+    (Windows) - the grid itself is identical with both fonts."""
     import pdfplumber
     from PIL import Image, ImageFilter
 
     _name, pdf, a = analysed
     out = _sample_pdf(_built(a))
     W, H = 1000, 700
+    rows_pt = a["table"]["rowHeights"]
+    grid_pt = sum(rows_pt)
+    min_vertical_run = max(12, int(0.5 * min(rows_pt) / grid_pt * H))       # half the smallest row, in px
 
     def line_mask(doc_bytes) -> Image.Image:
         _cells, box = _grid(doc_bytes)
@@ -226,7 +234,7 @@ def test_raster_grid_lines_match(analysed):
                 if y < H and dark[y * W + x]:
                     run += 1
                     continue
-                if run >= 12:
+                if run >= min_vertical_run:
                     for k in range(y - run, y):
                         mask[k * W + x] = True
                 run = 0
