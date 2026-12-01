@@ -1,491 +1,625 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { CreditCard, Mail, RefreshCcw, ShieldCheck, X } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Building2,
+  CheckCircle2,
+  ChevronDown,
+  Clock3,
+  CreditCard,
+  Download,
+  FileText,
+  Hourglass,
+  Mail,
+  RefreshCcw,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 import BillingEmailsDrawer from "../../components/superAdmin/BillingEmailsDrawer";
 import StatusPill from "../../components/StatusPill";
 import { useToast } from "../../context/ToastContext";
 import { listAllSubscriptions } from "../../service/commandCenterService";
+import { exportToCsv } from "../../utils/exportTable";
 
 const DAY_MS = 86400000;
 
-// Raw BillingSubscription.status values (see billing/models.py
-// SubscriptionStatus) plus two derived-only pseudo-statuses: NONE (no
-// subscription row at all — a PRODUCTION org created before this
-// feature, or any org that never subscribed) and GRACE_READONLY/CLOSED,
-// which are trial *stages* computed from current_period_end /
-// grace_period_ends_at (trial_lifecycle.resolve_trial_stage) — the raw
-// `status` column stays "TRIALING" straight through grace and closure,
-// so displaying it as-is would show a closed trial as still active.
-const DISPLAY_META = {
-  NONE: { pill: "inactive", label: "No Subscription" },
-  TRIALING: { pill: "pending", label: "Trialing" },
-  ACTIVE: { pill: "active", label: "Active" },
-  PAST_DUE: { pill: "on_hold", label: "Past Due" },
-  SUSPENDED: { pill: "suspended", label: "Suspended" },
-  CANCELLED: { pill: "deactivated", label: "Cancelled" },
-  GRACE_READONLY: { pill: "on_hold", label: "Grace (Read-Only)" },
-  CLOSED: { pill: "rejected", label: "Trial Closed" },
+// ── Status model ──────────────────────────────────────────────────────────
+// The raw BillingSubscription.status stays "TRIALING" straight through a
+// trial's grace window and closure (see trial_lifecycle.resolve_trial_stage),
+// so the page derives one display status per org from status + trial_stage.
+// Showing the raw column would present a closed trial as still running.
+const STATUS_META = {
+  ACTIVE: { pill: "active", label: "Paying", hint: "Active paid subscription", rank: 3 },
+  TRIAL: { pill: "pending", label: "In trial", hint: "Free trial in progress", rank: 4 },
+  GRACE: { pill: "on_hold", label: "Trial ended · grace", hint: "Trial ended — read-only grace period before closure", rank: 1 },
+  TRIAL_CLOSED: { pill: "rejected", label: "Trial closed", hint: "Trial and grace period have both ended", rank: 5 },
+  PAST_DUE: { pill: "suspended", label: "Past due", hint: "Payment failed — in dunning", rank: 0 },
+  SUSPENDED: { pill: "suspended", label: "Suspended", hint: "Subscription suspended", rank: 0 },
+  CANCELLED: { pill: "deactivated", label: "Cancelled", hint: "Subscription cancelled", rank: 6 },
+  NONE: { pill: "inactive", label: "No subscription", hint: "Never subscribed (often created before billing existed)", rank: 7 },
 };
 
-// Commercial Billing & Subscription Operating Standard §A1 — same mapping
-// OrganizationsPage.jsx uses for its billing_classification badge.
-const BILLING_CLASSIFICATIONS = ["COMMERCIAL_ACTIVE", "NON_CHARGEABLE", "LEGACY", "INTERNAL", "DEMO", "QA"];
-const BILLING_CLASSIFICATION_PILL = {
-  COMMERCIAL_ACTIVE: "active",
-  NON_CHARGEABLE: "inactive",
-  LEGACY: "on_hold",
-  INTERNAL: "deactivated",
-  DEMO: "pending",
-  QA: "pending",
+function displayStatus(row) {
+  if (row.status === "NONE") return "NONE";
+  if (row.status === "TRIALING") {
+    if (row.trial_stage === "GRACE_READONLY") return "GRACE";
+    if (row.trial_stage === "CLOSED") return "TRIAL_CLOSED";
+    return "TRIAL";
+  }
+  return STATUS_META[row.status] ? row.status : "NONE";
+}
+
+const CLASSIFICATION_LABEL = {
+  COMMERCIAL_ACTIVE: "Commercial",
+  NON_CHARGEABLE: "Non-chargeable",
+  LEGACY: "Legacy",
+  INTERNAL: "Internal",
+  DEMO: "Demo",
+  QA: "QA",
 };
 
-// §12 — which commercial route governs this org's billing (mirrors
-// billing/models.py's BillingAuthority). Distinct from billing_classification
-// above: that's WHETHER an org is chargeable, this is WHICH route governs it.
-const BILLING_AUTHORITY_LABEL = {
+const ROUTE_LABEL = {
   STANDALONE: "Standalone",
-  ZOIKO_ONE_BUNDLE: "Zoiko One Bundle",
-  ENTERPRISE_ORDER_FORM: "Order Form",
-};
-const BILLING_AUTHORITY_PILL = {
-  STANDALONE: "approved",
-  ZOIKO_ONE_BUNDLE: "approved",
-  ENTERPRISE_ORDER_FORM: "active",
+  ZOIKO_ONE_BUNDLE: "Zoiko One bundle",
+  ENTERPRISE_ORDER_FORM: "Enterprise order form",
 };
 
-// Step 4 / blocker #17 — BillingDunningState.stage (billing/models.py's
-// DunningStage enum). NONE means no dunning row at all (never PAST_DUE,
-// or already recovered and reset back — reset_dunning sets stage=RETRY,
-// not NULL, so a fully-recovered org shows RETRY, not NONE, until the row
-// itself is examined; NONE specifically means the row never existed).
-const DUNNING_STAGES = ["RETRY", "RESTRICT_EXPANSION", "RESTRICT_NEW_RUN", "READ_ONLY"];
-const DUNNING_STAGE_LABEL = {
-  RETRY: "Retry",
-  RESTRICT_EXPANSION: "Restrict Expansion",
-  RESTRICT_NEW_RUN: "Restrict New Runs",
-  READ_ONLY: "Read-Only",
+const DUNNING_LABEL = {
+  RETRY: "Retrying payment",
+  RESTRICT_EXPANSION: "Expansion restricted",
+  RESTRICT_NEW_RUN: "New runs restricted",
+  READ_ONLY: "Read-only",
 };
-const DUNNING_STAGE_PILL = {
+const DUNNING_PILL = {
   RETRY: "pending",
   RESTRICT_EXPANSION: "on_hold",
   RESTRICT_NEW_RUN: "on_hold",
   READ_ONLY: "rejected",
 };
 
-function formatDate(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString();
-}
-
-// Plan country entitlement: countries_limit null means unlimited (Enterprise
-// negotiated with no cap). Over limit = any OVER_LIMIT country row, or more
-// ACTIVE countries than the plan allows — the same test the backend's
-// country_limit=OVER filter applies.
-function isCountryOverLimit(row) {
+function isOverCountryLimit(row) {
   if ((row.countries_over_limit || 0) > 0) return true;
   return row.countries_limit != null && (row.countries_used || 0) > row.countries_limit;
 }
 
-function CountriesCell({ row }) {
-  if (row.countries_used == null) return <span className="text-foreground-disabled">—</span>;
-  const over = isCountryOverLimit(row);
-  const limit = row.countries_limit == null ? "∞" : row.countries_limit;
+function needsAttention(row) {
+  const ds = displayStatus(row);
+  return ds === "PAST_DUE" || ds === "SUSPENDED" || ds === "GRACE" || isOverCountryLimit(row) ||
+    (row.dunning_stage && ds !== "CANCELLED" && ds !== "NONE");
+}
+
+// Quick segments shown as KPI cards — each one is also a filter.
+const SEGMENTS = [
+  { key: "all", label: "All organizations", icon: Building2, test: () => true },
+  { key: "paying", label: "Paying", icon: CheckCircle2, test: (r) => displayStatus(r) === "ACTIVE" },
+  { key: "trial", label: "In trial", icon: Clock3, test: (r) => displayStatus(r) === "TRIAL" },
+  { key: "ended", label: "Trial ended", icon: Hourglass, test: (r) => ["GRACE", "TRIAL_CLOSED"].includes(displayStatus(r)) },
+  { key: "attention", label: "Needs attention", icon: AlertTriangle, test: needsAttention, tone: "error" },
+  { key: "none", label: "No subscription", icon: CreditCard, test: (r) => displayStatus(r) === "NONE" },
+];
+
+// ── Dates ─────────────────────────────────────────────────────────────────
+function formatDate(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? "—"
+    : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
+function relativeDays(iso, now) {
+  if (!iso) return null;
+  const ms = new Date(iso).getTime() - now;
+  if (Number.isNaN(ms)) return null;
+  const days = Math.round(ms / DAY_MS);
+  if (days === 0) return "today";
+  if (days > 0) return `in ${days} day${days === 1 ? "" : "s"}`;
+  return `${-days} day${days === -1 ? "" : "s"} ago`;
+}
+
+// The one date that matters most for each status, phrased for a human.
+function keyDate(row) {
+  const ds = displayStatus(row);
+  if (ds === "TRIAL") return { label: "Trial ends", iso: row.current_period_end };
+  if (ds === "GRACE") return { label: "Closes", iso: row.grace_period_ends_at };
+  if (ds === "TRIAL_CLOSED") return { label: "Closed", iso: row.grace_period_ends_at || row.current_period_end };
+  if (ds === "ACTIVE") return { label: "Renews", iso: row.current_period_end };
+  if (ds === "CANCELLED") return { label: "Ended", iso: row.current_period_end };
+  if (ds === "PAST_DUE" || ds === "SUSPENDED") return { label: "Period ended", iso: row.current_period_end };
+  return { label: "", iso: null };
+}
+
+// Fraction of the current trial/period (or grace window) left, for the bar.
+function remaining(row, now) {
+  const ds = displayStatus(row);
+  let start;
+  let end;
+  if (ds === "GRACE") {
+    end = row.grace_period_ends_at && new Date(row.grace_period_ends_at).getTime();
+    start = row.current_period_end ? new Date(row.current_period_end).getTime() : end - DAY_MS;
+  } else if (ds === "TRIAL" || ds === "ACTIVE") {
+    end = row.current_period_end && new Date(row.current_period_end).getTime();
+    start = row.current_period_start ? new Date(row.current_period_start).getTime() : end - 30 * DAY_MS;
+  } else {
+    return null;
+  }
+  if (!end) return null;
+  const pct = Math.min(100, Math.max(0, ((end - now) / Math.max(1, end - start)) * 100));
+  const tone = ds === "GRACE" || pct < 20 ? "var(--color-warning)" : "var(--color-success)";
+  return { pct, tone: end <= now ? "var(--color-error)" : tone };
+}
+
+// ── Small presentational pieces ───────────────────────────────────────────
+function SegmentCard({ segment, count, active, onClick }) {
+  const Icon = segment.icon;
+  const alert = segment.tone === "error" && count > 0;
   return (
-    <span
-      className={over ? "font-semibold text-error" : "text-foreground-secondary"}
-      title={over ? `Over the plan's country limit${row.countries_over_limit ? ` — ${row.countries_over_limit} country(ies) paused` : ""}.` : undefined}
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={`rounded-xl border bg-surface p-4 text-left shadow-sm transition hover:border-primary/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+        active ? "border-primary ring-1 ring-primary" : "border-border"
+      }`}
     >
-      {row.countries_used} / {limit}
-      {over && <span className="ml-2"><StatusPill status="rejected" label="Over limit" /></span>}
-    </span>
+      <span className="flex items-center justify-between gap-2 text-xs font-medium text-foreground-muted">
+        {segment.label}
+        <Icon size={16} className={alert ? "text-error" : active ? "text-primary" : ""} aria-hidden="true" />
+      </span>
+      <span className={`mt-2 block text-2xl font-bold tabular-nums ${alert ? "text-error" : "text-foreground"}`}>{count}</span>
+    </button>
   );
 }
 
-function displayStatus(row) {
-  if (row.status === "NONE") return "NONE";
-  if (row.trial_stage === "GRACE_READONLY") return "GRACE_READONLY";
-  if (row.trial_stage === "CLOSED") return "CLOSED";
-  return row.status;
-}
-
-const BAR_COLOR = {
-  success: "var(--color-success)",
-  warning: "var(--color-warning)",
-  error: "var(--color-error)",
-};
-
-const SECTION_LABEL_CLS = "text-xs font-semibold uppercase tracking-wider text-foreground-muted";
-
-// The raw backend status values this page's own status filter dropdown
-// already supports (see the <select> below) — the summary badges reuse
-// exactly this set so a click always maps onto a working filter value.
-// Ordered by day-to-day triage priority, not alphabetically.
-const STATUS_SUMMARY_ORDER = ["ACTIVE", "TRIALING", "PAST_DUE", "SUSPENDED", "CANCELLED", "NONE"];
-
-// Percent of the current period (or, once in grace, the grace window)
-// remaining, plus a human label — same "remaining/total" derivation
-// TrialBanner.jsx uses for the trial banner's own progress bar. `now` is
-// passed in (rather than read via Date.now() here) so the caller can drive
-// it from a ticking clock and this column actually counts down live instead
-// of freezing at whatever time the data happened to load.
-function computeRemaining(row, now) {
-  if (row.status === "NONE") return null;
-
-  if (row.trial_stage === "CLOSED") {
-    return { label: "Closed", percent: 0, tone: "error" };
-  }
-
-  if (row.trial_stage === "GRACE_READONLY" && row.grace_period_ends_at) {
-    const graceEndMs = new Date(row.grace_period_ends_at).getTime();
-    const periodEndMs = row.current_period_end ? new Date(row.current_period_end).getTime() : graceEndMs - DAY_MS;
-    const totalMs = Math.max(1, graceEndMs - periodEndMs);
-    const remainingMs = Math.max(0, graceEndMs - now);
-    const days = Math.ceil(remainingMs / DAY_MS);
-    return {
-      label: `${days}d grace left`,
-      percent: Math.min(100, Math.max(0, (remainingMs / totalMs) * 100)),
-      tone: "warning",
-    };
-  }
-
-  if (!row.current_period_end) return null;
-
-  const periodEndMs = new Date(row.current_period_end).getTime();
-  const periodStartMs = row.current_period_start ? new Date(row.current_period_start).getTime() : periodEndMs - 30 * DAY_MS;
-  const totalMs = Math.max(1, periodEndMs - periodStartMs);
-  const remainingMs = Math.max(0, periodEndMs - now);
-  const percent = Math.min(100, Math.max(0, (remainingMs / totalMs) * 100));
-  const days = Math.ceil(remainingMs / DAY_MS);
-  const tone = remainingMs <= 0 ? "error" : percent < 20 ? "warning" : "success";
-  return { label: `${Math.max(0, days)}d left`, percent, tone };
-}
-
-function RemainingBar({ row, now }) {
-  const remaining = computeRemaining(row, now);
-  if (!remaining) return <span className="text-foreground-disabled">—</span>;
-  const color = BAR_COLOR[remaining.tone];
+function SortHeader({ label, sortKey, sort, onSort, className = "" }) {
+  const active = sort.key === sortKey;
+  const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
   return (
-    <div className="min-w-[120px]">
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-        <div
-          className="h-full rounded-full transition-all"
-          style={{ width: `${remaining.percent}%`, backgroundColor: color }}
-        />
-      </div>
-      <span className="mt-1 block text-xs font-medium" style={{ color }}>{remaining.label}</span>
-    </div>
+    <th className={`px-4 py-3 font-medium ${className}`} aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+      <button type="button" onClick={() => onSort(sortKey)} className="inline-flex items-center gap-1 hover:text-foreground">
+        {label}
+        <Icon size={12} className={active ? "text-primary" : "opacity-50"} aria-hidden="true" />
+      </button>
+    </th>
   );
 }
+
+function FilterSelect({ label, value, onChange, children }) {
+  return (
+    <label className="flex flex-col gap-1 text-xs font-medium text-foreground-muted">
+      {label}
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="min-w-[150px] rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground"
+      >
+        {children}
+      </select>
+    </label>
+  );
+}
+
+function SkeletonRows() {
+  return Array.from({ length: 6 }, (_, i) => (
+    <tr key={i} className="border-t border-border-light">
+      {Array.from({ length: 7 }, (__, j) => (
+        <td key={j} className="px-4 py-4">
+          <div className="h-4 animate-pulse rounded bg-surface-muted" style={{ width: `${50 + ((i + j) % 4) * 12}%` }} />
+        </td>
+      ))}
+    </tr>
+  ));
+}
+
+// URL-backed filters, so a filtered view can be bookmarked or shared.
+const FILTER_KEYS = ["segment", "search", "status", "plan", "jurisdiction", "workspace", "classification", "charge", "dunning", "currency", "limit"];
 
 export default function SubscriptionsBillingPage() {
   const { addToast } = useToast() || {};
   const [searchParams, setSearchParams] = useSearchParams();
   const [rows, setRows] = useState([]);
-  // Unfiltered snapshot, loaded independently of the table's own filtered
-  // query — same listAllSubscriptions() call, just with no filter args —
-  // so the status-distribution summary reflects the whole fleet even while
-  // the table below is filtered down to one slice of it.
-  const [allRows, setAllRows] = useState([]);
   const [loading, setLoading] = useState(true);
-  // { org } for one organization's invoices & emails; { org: null } for the platform-wide log.
+  const [error, setError] = useState("");
+  const [lastUpdated, setLastUpdated] = useState(null);
   const [emailsDrawer, setEmailsDrawer] = useState(null);
-  const [status, setStatus] = useState(searchParams.get("status") || "");
-  const [workspaceType, setWorkspaceType] = useState(searchParams.get("workspace_type") || "");
-  const [billingClassification, setBillingClassification] = useState(searchParams.get("billing_classification") || "");
-  const [chargeEnabled, setChargeEnabled] = useState(searchParams.get("charge_enabled") || "");
-  const [dunningStage, setDunningStage] = useState(searchParams.get("dunning_stage") || "");
-  const [countryLimit, setCountryLimit] = useState(searchParams.get("country_limit") || "");
-  // Live clock for the Remaining column — without this, computeRemaining's
-  // "now" would be frozen at whatever moment the data last loaded, and the
-  // countdown would only ever move on a manual refresh.
+  const [showMore, setShowMore] = useState(false);
+  const [sort, setSort] = useState({ key: "attention", dir: "asc" });
   const [now, setNow] = useState(() => Date.now());
+
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 60000);
     return () => window.clearInterval(id);
   }, []);
 
-  const setStatusAndUrl = (value) => {
-    setStatus(value);
-    const next = new URLSearchParams(searchParams);
-    if (value) next.set("status", value); else next.delete("status");
-    setSearchParams(next, { replace: true });
-  };
+  const f = Object.fromEntries(FILTER_KEYS.map((k) => [k, searchParams.get(k) || ""]));
+  const segment = f.segment || "all";
 
-  const setWorkspaceTypeAndUrl = (value) => {
-    setWorkspaceType(value);
-    const next = new URLSearchParams(searchParams);
-    if (value) next.set("workspace_type", value); else next.delete("workspace_type");
-    setSearchParams(next, { replace: true });
+  const setFilter = (key, value) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (value && !(key === "segment" && value === "all")) next.set(key, value);
+      else next.delete(key);
+      return next;
+    }, { replace: true });
   };
+  const clearFilters = () => setSearchParams(new URLSearchParams(), { replace: true });
 
-  const setCountryLimitAndUrl = (value) => {
-    setCountryLimit(value);
-    const next = new URLSearchParams(searchParams);
-    if (value) next.set("country_limit", value); else next.delete("country_limit");
-    setSearchParams(next, { replace: true });
-  };
-
+  // One request for everything; every filter below is applied in the
+  // browser, so changing a filter is instant and the KPI counts always
+  // describe the whole fleet.
   const load = useCallback(async () => {
     setLoading(true);
+    setError("");
     try {
-      const res = await listAllSubscriptions({
-        status: status || undefined,
-        workspace_type: workspaceType || undefined,
-        billing_classification: billingClassification || undefined,
-        charge_enabled: chargeEnabled || undefined,
-        dunning_stage: dunningStage || undefined,
-        country_limit: countryLimit || undefined,
-      });
+      const res = await listAllSubscriptions({});
       setRows(res.subscriptions || []);
+      setLastUpdated(new Date());
     } catch (err) {
-      addToast?.(err.message, "error");
+      const message = err?.message || "Subscriptions could not be loaded.";
+      setError(message);
+      addToast?.(message, "error");
     } finally {
       setLoading(false);
     }
-  }, [status, workspaceType, billingClassification, chargeEnabled, dunningStage, countryLimit]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const loadSummary = useCallback(async () => {
-    try {
-      const res = await listAllSubscriptions({});
-      setAllRows(res.subscriptions || []);
-    } catch {
-      // Supplementary summary only — a failure here shouldn't block the
-      // filtered table below, which already reports its own errors.
-    }
-  }, []);
+  useEffect(() => { load(); }, [load]); // eslint-disable-line react-hooks/set-state-in-effect
 
-  useEffect(() => { load(); }, [load]);
-  useEffect(() => { loadSummary(); }, [loadSummary]);
+  const options = useMemo(() => {
+    const uniq = (fn) => [...new Set(rows.map(fn).filter(Boolean))].sort();
+    return {
+      plans: uniq((r) => r.plan_name || r.plan_code),
+      jurisdictions: uniq((r) => r.jurisdiction),
+      currencies: uniq((r) => r.billing_currency),
+      classifications: uniq((r) => r.billing_classification),
+    };
+  }, [rows]);
 
-  const summaryCounts = useMemo(() => {
-    const counts = {};
-    allRows.forEach((row) => {
-      counts[row.status] = (counts[row.status] || 0) + 1;
-    });
-    return counts;
-  }, [allRows]);
-
-  function handleRefresh() {
-    load();
-    loadSummary();
-  }
-
-  const anyFilterActive = Boolean(
-    status || workspaceType || billingClassification || chargeEnabled || dunningStage || countryLimit,
+  const segmentCounts = useMemo(
+    () => Object.fromEntries(SEGMENTS.map((s) => [s.key, rows.filter(s.test).length])),
+    [rows],
   );
 
-  const clearFilters = useCallback(() => {
-    setStatus("");
-    setWorkspaceType("");
-    setBillingClassification("");
-    setChargeEnabled("");
-    setDunningStage("");
-    setCountryLimit("");
-    setSearchParams(new URLSearchParams(), { replace: true });
-  }, [setSearchParams]);
+  const visibleRows = useMemo(() => {
+    const seg = SEGMENTS.find((s) => s.key === segment) || SEGMENTS[0];
+    const query = f.search.trim().toLowerCase();
+    const filtered = rows.filter((r) => {
+      if (!seg.test(r)) return false;
+      if (query && ![r.organization_name, r.plan_name, r.plan_code, r.jurisdiction]
+        .some((v) => String(v || "").toLowerCase().includes(query))) return false;
+      if (f.status && displayStatus(r) !== f.status) return false;
+      if (f.plan && (r.plan_name || r.plan_code) !== f.plan) return false;
+      if (f.jurisdiction && r.jurisdiction !== f.jurisdiction) return false;
+      if (f.workspace && r.workspace_type !== f.workspace) return false;
+      if (f.classification && r.billing_classification !== f.classification) return false;
+      if (f.charge && String(Boolean(r.charge_enabled)) !== f.charge) return false;
+      if (f.dunning === "NONE" && r.dunning_stage) return false;
+      if (f.dunning && f.dunning !== "NONE" && r.dunning_stage !== f.dunning) return false;
+      if (f.currency && r.billing_currency !== f.currency) return false;
+      if (f.limit === "OVER" && !isOverCountryLimit(r)) return false;
+      return true;
+    });
+
+    const dir = sort.dir === "asc" ? 1 : -1;
+    const time = (iso) => (iso ? new Date(iso).getTime() : Number.MAX_SAFE_INTEGER);
+    const value = {
+      organization: (r) => (r.organization_name || "").toLowerCase(),
+      plan: (r) => (r.plan_name || r.plan_code || "~").toLowerCase(),
+      status: (r) => STATUS_META[displayStatus(r)].rank,
+      date: (r) => time(keyDate(r).iso),
+      jurisdiction: (r) => (r.jurisdiction || "~").toLowerCase(),
+      invoices: (r) => r.invoice_count || 0,
+      // Default order: problems first, then by status, then by name.
+      attention: (r) => `${needsAttention(r) ? 0 : 1}-${STATUS_META[displayStatus(r)].rank}-${(r.organization_name || "").toLowerCase()}`,
+    }[sort.key];
+    return [...filtered].sort((a, b) => {
+      const va = value(a);
+      const vb = value(b);
+      if (va < vb) return -1 * dir;
+      if (va > vb) return 1 * dir;
+      return 0;
+    });
+  }, [rows, segment, f.search, f.status, f.plan, f.jurisdiction, f.workspace, f.classification, f.charge, f.dunning, f.currency, f.limit, sort, now]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onSort = (key) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
+
+  const advancedCount = ["workspace", "classification", "charge", "dunning", "currency", "limit"].filter((k) => f[k]).length;
+  const activeFilterCount = FILTER_KEYS.filter((k) => f[k] && !(k === "segment" && f[k] === "all")).length;
+
+  const exportCsv = () => {
+    if (!visibleRows.length) {
+      addToast?.("Nothing to export — no organizations match these filters.", "info");
+      return;
+    }
+    exportToCsv(
+      [
+        { key: "organization_name", label: "Organization" },
+        { key: "jurisdiction", label: "Country" },
+        { key: "status", label: "Status", accessor: (r) => STATUS_META[displayStatus(r)].label },
+        { key: "plan", label: "Plan", accessor: (r) => r.plan_name || r.plan_code || "" },
+        { key: "countries", label: "Countries used / limit", accessor: (r) => `${r.countries_used ?? 0} / ${r.countries_limit ?? "unlimited"}` },
+        { key: "billing_currency", label: "Currency" },
+        { key: "route", label: "Billing route", accessor: (r) => ROUTE_LABEL[r.billing_authority] || "" },
+        { key: "classification", label: "Classification", accessor: (r) => CLASSIFICATION_LABEL[r.billing_classification] || r.billing_classification || "" },
+        { key: "charge", label: "Charge enabled", accessor: (r) => (r.charge_enabled ? "Yes" : "No") },
+        { key: "workspace_type", label: "Workspace" },
+        { key: "current_period_start", label: "Period start", accessor: (r) => formatDate(r.current_period_start) },
+        { key: "current_period_end", label: "Period end", accessor: (r) => formatDate(r.current_period_end) },
+        { key: "grace", label: "Grace ends", accessor: (r) => formatDate(r.grace_period_ends_at) },
+        { key: "dunning", label: "Dunning", accessor: (r) => DUNNING_LABEL[r.dunning_stage] || "" },
+        { key: "invoice_count", label: "Invoices" },
+      ],
+      visibleRows,
+      `subscriptions-${new Date().toISOString().slice(0, 10)}.csv`,
+    );
+  };
 
   return (
-    <div>
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+    <div className="space-y-5">
+      {/* Header */}
+      <header className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
         <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
-            <CreditCard size={22} className="text-primary" /> Subscriptions & Billing
+          <h1 className="flex items-center gap-2 text-2xl font-bold text-foreground">
+            <CreditCard size={22} className="text-primary" /> Subscriptions &amp; Billing
           </h1>
-          <p className="text-sm text-foreground-muted mt-0.5">Every organization, whether or not it has a subscription yet — and their billing status.</p>
+          <p className="mt-1 text-sm text-foreground-muted">
+            Every organization&apos;s plan, trial and billing status in one place. Click a card to filter.
+          </p>
         </div>
-        <div className="flex items-center gap-2">
-        <button
-          onClick={() => setEmailsDrawer({ org: null })}
-          className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm text-foreground-secondary hover:bg-slate-100 dark:hover:bg-white/5"
-        >
-          <Mail size={15} /> Email log
-        </button>
-        <button
-          onClick={handleRefresh}
-          disabled={loading}
-          className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm text-foreground-secondary hover:bg-slate-100 dark:hover:bg-white/5 disabled:opacity-50"
-        >
-          <RefreshCcw size={15} className={loading ? "animate-spin" : ""} /> Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {lastUpdated && !loading && (
+            <span className="text-xs text-foreground-muted" aria-live="polite">
+              Updated {lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+            </span>
+          )}
+          <Link to="/super-admin/order-forms" className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
+            <FileText size={15} /> Order forms
+          </Link>
+          <button type="button" onClick={() => setEmailsDrawer({ org: null })} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
+            <Mail size={15} /> Email log
+          </button>
+          <button type="button" onClick={exportCsv} disabled={loading} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted disabled:opacity-50">
+            <Download size={15} /> Export CSV
+          </button>
+          <button type="button" onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60">
+            <RefreshCcw size={15} className={loading ? "animate-spin" : ""} /> {loading ? "Loading…" : "Refresh"}
+          </button>
         </div>
-      </div>
+      </header>
 
-      {allRows.length > 0 && (
-        <div className="mb-5">
-          <p className={`${SECTION_LABEL_CLS} mb-2`}>Status Distribution — click to filter</p>
-          <div className="flex flex-wrap items-center gap-2">
-            {STATUS_SUMMARY_ORDER.map((key) => {
-              const count = summaryCounts[key] || 0;
-              if (count === 0) return null;
-              const meta = DISPLAY_META[key];
-              const isActive = status === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setStatusAndUrl(isActive ? "" : key)}
-                  className={`appearance-none border-0 bg-transparent p-0 rounded-full transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
-                    isActive ? "ring-2 ring-primary" : ""
-                  }`}
-                  aria-pressed={isActive}
-                >
-                  <StatusPill status={meta.pill} label={`${meta.label} · ${count}`} />
-                </button>
-              );
-            })}
-          </div>
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-error/30 bg-error/5 p-4 text-sm">
+          <span className="inline-flex items-center gap-2 text-error"><AlertTriangle size={16} /> {error}</span>
+          <button type="button" onClick={load} disabled={loading} className="rounded-lg border border-error/30 px-3 py-1.5 font-medium text-error hover:bg-error/10 disabled:opacity-50">
+            Try again
+          </button>
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 mb-4">
-        <select value={status} onChange={(e) => setStatusAndUrl(e.target.value)} className="rounded-lg border border-border bg-surface py-2 px-3 text-sm text-foreground">
-          <option value="">All Statuses</option>
-          <option value="NONE">No Subscription</option>
-          <option value="TRIALING">Trialing</option>
-          <option value="ACTIVE">Active</option>
-          <option value="PAST_DUE">Past Due</option>
-          <option value="SUSPENDED">Suspended</option>
-          <option value="CANCELLED">Cancelled</option>
-        </select>
-        <select value={workspaceType} onChange={(e) => setWorkspaceTypeAndUrl(e.target.value)} className="rounded-lg border border-border bg-surface py-2 px-3 text-sm text-foreground">
-          <option value="">All Workspace Types</option>
-          <option value="PRODUCTION">Production</option>
-          <option value="EVALUATION">Evaluation</option>
-        </select>
-        <select value={billingClassification} onChange={(e) => setBillingClassification(e.target.value)} className="rounded-lg border border-border bg-surface py-2 px-3 text-sm text-foreground">
-          <option value="">All Billing Classifications</option>
-          {BILLING_CLASSIFICATIONS.map((c) => <option key={c} value={c}>{c}</option>)}
-        </select>
-        <select value={chargeEnabled} onChange={(e) => setChargeEnabled(e.target.value)} className="rounded-lg border border-border bg-surface py-2 px-3 text-sm text-foreground">
-          <option value="">Charge Enabled: Any</option>
-          <option value="true">Charge Enabled: Yes</option>
-          <option value="false">Charge Enabled: No</option>
-        </select>
-        <select value={dunningStage} onChange={(e) => setDunningStage(e.target.value)} className="rounded-lg border border-border bg-surface py-2 px-3 text-sm text-foreground">
-          <option value="">All Dunning Stages</option>
-          <option value="NONE">No Dunning Row</option>
-          {DUNNING_STAGES.map((s) => <option key={s} value={s}>{DUNNING_STAGE_LABEL[s]}</option>)}
-        </select>
-        <select value={countryLimit} onChange={(e) => setCountryLimitAndUrl(e.target.value)} className="rounded-lg border border-border bg-surface py-2 px-3 text-sm text-foreground">
-          <option value="">Countries: Any</option>
-          <option value="OVER">Over Country Limit</option>
-        </select>
-        {anyFilterActive && (
+      {/* KPI / segment cards */}
+      <section aria-label="Subscription overview" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        {loading && !rows.length
+          ? SEGMENTS.map((s) => <div key={s.key} className="h-[88px] animate-pulse rounded-xl border border-border bg-surface-muted" />)
+          : SEGMENTS.map((s) => (
+            <SegmentCard
+              key={s.key}
+              segment={s}
+              count={segmentCounts[s.key] || 0}
+              active={segment === s.key}
+              onClick={() => setFilter("segment", segment === s.key ? "all" : s.key)}
+            />
+          ))}
+      </section>
+
+      {/* Filters */}
+      <section aria-label="Filters" className="rounded-xl border border-border bg-surface p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex min-w-[220px] flex-1 flex-col gap-1 text-xs font-medium text-foreground-muted">
+            Search
+            <span className="relative">
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted" aria-hidden="true" />
+              <input
+                type="search"
+                value={f.search}
+                onChange={(e) => setFilter("search", e.target.value)}
+                placeholder="Organization, plan or country"
+                className="w-full rounded-lg border border-border bg-surface py-2 pl-9 pr-3 text-sm text-foreground"
+              />
+            </span>
+          </label>
+          <FilterSelect label="Status" value={f.status} onChange={(v) => setFilter("status", v)}>
+            <option value="">Any status</option>
+            {Object.entries(STATUS_META).map(([key, m]) => <option key={key} value={key}>{m.label}</option>)}
+          </FilterSelect>
+          <FilterSelect label="Plan" value={f.plan} onChange={(v) => setFilter("plan", v)}>
+            <option value="">Any plan</option>
+            {options.plans.map((p) => <option key={p} value={p}>{p}</option>)}
+          </FilterSelect>
+          <FilterSelect label="Country" value={f.jurisdiction} onChange={(v) => setFilter("jurisdiction", v)}>
+            <option value="">Any country</option>
+            {options.jurisdictions.map((j) => <option key={j} value={j}>{j}</option>)}
+          </FilterSelect>
           <button
             type="button"
-            onClick={clearFilters}
-            className="flex items-center gap-1.5 rounded-lg border border-border bg-surface py-2 px-3 text-sm text-foreground-secondary hover:bg-slate-100"
+            onClick={() => setShowMore((v) => !v)}
+            aria-expanded={showMore}
+            className="inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted"
           >
-            <X size={14} className="shrink-0" /> Clean filters
+            <SlidersHorizontal size={15} /> More filters
+            {advancedCount > 0 && <span className="rounded-full bg-primary px-1.5 text-xs text-white">{advancedCount}</span>}
+            <ChevronDown size={14} className={`transition ${showMore ? "rotate-180" : ""}`} />
           </button>
-        )}
-      </div>
-
-      <div className="bg-surface rounded-xl shadow-sm border border-border overflow-hidden overflow-x-auto">
-        <table className="w-full text-sm min-w-[1350px]">
-          <thead className="bg-background text-left text-xs text-foreground-muted">
-            <tr>
-              <th className="px-4 py-3">Organization</th>
-              <th className="px-4 py-3">Workspace</th>
-              <th className="px-4 py-3">Billing Classification</th>
-              <th className="px-4 py-3">Charge Enabled</th>
-              <th className="px-4 py-3">Commercial Route</th>
-              <th className="px-4 py-3">Plan</th>
-              <th className="px-4 py-3">Countries (used / limit)</th>
-              <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3">Dunning</th>
-              <th className="px-4 py-3">Period Start</th>
-              <th className="px-4 py-3">Period End</th>
-              <th className="px-4 py-3">Grace Ends</th>
-              <th className="px-4 py-3">Remaining</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => {
-              const ds = displayStatus(row);
-              const meta = DISPLAY_META[ds] || { pill: "inactive", label: ds };
-              return (
-                <tr key={row.organization_id} className="border-t border-border-light">
-                  <td className="px-4 py-3 font-medium text-foreground">
-                    {row.organization_name}
-                    <button
-                      type="button"
-                      onClick={() => setEmailsDrawer({ org: row })}
-                      className="mt-0.5 flex items-center gap-1 text-xs font-normal text-primary hover:underline"
-                      title="Invoices, resend and email delivery log"
-                    >
-                      <Mail size={11} /> Invoices & emails
-                    </button>
-                  </td>
-                  <td className="px-4 py-3 text-foreground-muted">{row.workspace_type}</td>
-                  <td className="px-4 py-3">
-                    <StatusPill
-                      status={BILLING_CLASSIFICATION_PILL[row.billing_classification] || "inactive"}
-                      label={row.billing_classification || "NON_CHARGEABLE"}
-                    />
-                  </td>
-                  <td className="px-4 py-3 text-foreground-muted">{row.charge_enabled ? "Yes" : "No"}</td>
-                  <td className="px-4 py-3">
-                    {row.billing_authority ? (
-                      <StatusPill
-                        status={BILLING_AUTHORITY_PILL[row.billing_authority] || "inactive"}
-                        label={BILLING_AUTHORITY_LABEL[row.billing_authority] || row.billing_authority}
-                      />
-                    ) : (
-                      <span className="text-foreground-disabled" title="No subscription on file — no commercial route assigned yet.">—</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-foreground-secondary">
-                    {row.plan_name || row.plan_code || (
-                      <span
-                        className="text-foreground-disabled"
-                        title={
-                          row.billing_authority === "ENTERPRISE_ORDER_FORM"
-                            ? "Enterprise Order Form — pricing is negotiated directly, not tied to the plan catalog."
-                            : "No subscription on file — no plan assigned yet."
-                        }
-                      >
-                        —
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3"><CountriesCell row={row} /></td>
-                  <td className="px-4 py-3"><StatusPill status={meta.pill} label={meta.label} /></td>
-                  <td className="px-4 py-3">
-                    {row.dunning_stage ? (
-                      <div className="flex flex-col gap-1">
-                        <StatusPill status={DUNNING_STAGE_PILL[row.dunning_stage] || "inactive"} label={DUNNING_STAGE_LABEL[row.dunning_stage] || row.dunning_stage} />
-                        {row.dunning_in_flight_run_guard && (
-                          <span
-                            className="inline-flex items-center gap-1.5"
-                            title="An authorized payroll run is currently in flight for this org — dunning is frozen at this stage and that run will complete normally."
-                          >
-                            <ShieldCheck size={12} className="shrink-0 text-success" />
-                            <StatusPill status="active" label="Protected — run in flight" />
-                          </span>
-                        )}
-                      </div>
-                    ) : (
-                      <span className="text-foreground-disabled" title="This organization has never entered a dunning stage.">—</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-foreground-muted">{formatDate(row.current_period_start)}</td>
-                  <td className="px-4 py-3 text-foreground-muted">{formatDate(row.current_period_end)}</td>
-                  <td className="px-4 py-3 text-foreground-muted">{formatDate(row.grace_period_ends_at)}</td>
-                  <td className="px-4 py-3"><RemainingBar row={row} now={now} /></td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {!loading && rows.length === 0 && (
-          <div className="flex flex-col items-center justify-center gap-2 px-4 py-14 text-center">
-            <CreditCard size={28} className="text-border-strong" />
-            <p className="text-sm text-foreground-disabled">No organizations match these filters.</p>
+          {activeFilterCount > 0 && (
+            <button type="button" onClick={clearFilters} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-primary hover:bg-primary/10">
+              <X size={14} /> Clear all ({activeFilterCount})
+            </button>
+          )}
+        </div>
+        {(showMore || advancedCount > 0) && (
+          <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-border-light pt-3">
+            <FilterSelect label="Workspace" value={f.workspace} onChange={(v) => setFilter("workspace", v)}>
+              <option value="">Any workspace</option>
+              <option value="PRODUCTION">Production</option>
+              <option value="EVALUATION">Evaluation (trial)</option>
+            </FilterSelect>
+            <FilterSelect label="Classification" value={f.classification} onChange={(v) => setFilter("classification", v)}>
+              <option value="">Any classification</option>
+              {options.classifications.map((c) => <option key={c} value={c}>{CLASSIFICATION_LABEL[c] || c}</option>)}
+            </FilterSelect>
+            <FilterSelect label="Charging" value={f.charge} onChange={(v) => setFilter("charge", v)}>
+              <option value="">Any</option>
+              <option value="true">Charging enabled</option>
+              <option value="false">Not charged</option>
+            </FilterSelect>
+            <FilterSelect label="Dunning" value={f.dunning} onChange={(v) => setFilter("dunning", v)}>
+              <option value="">Any</option>
+              <option value="NONE">Not in dunning</option>
+              {Object.entries(DUNNING_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </FilterSelect>
+            <FilterSelect label="Currency" value={f.currency} onChange={(v) => setFilter("currency", v)}>
+              <option value="">Any currency</option>
+              {options.currencies.map((c) => <option key={c} value={c}>{c}</option>)}
+            </FilterSelect>
+            <FilterSelect label="Country limit" value={f.limit} onChange={(v) => setFilter("limit", v)}>
+              <option value="">Any</option>
+              <option value="OVER">Over plan limit</option>
+            </FilterSelect>
           </div>
         )}
-      </div>
+      </section>
+
+      {/* Table */}
+      <section className="overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+          <p className="text-sm text-foreground-secondary">
+            {loading && !rows.length
+              ? "Loading organizations…"
+              : <>Showing <strong className="text-foreground">{visibleRows.length}</strong> of {rows.length} organizations</>}
+          </p>
+          <p className="text-xs text-foreground-muted">Organizations needing attention are listed first.</p>
+        </div>
+        <div className="max-h-[70vh] overflow-auto">
+          <table className="w-full min-w-[1080px] text-left text-sm">
+            <thead className="sticky top-0 z-10 bg-surface-muted text-xs text-foreground-muted">
+              <tr>
+                <SortHeader label="Organization" sortKey="organization" sort={sort} onSort={onSort} />
+                <SortHeader label="Status" sortKey="status" sort={sort} onSort={onSort} />
+                <SortHeader label="Plan" sortKey="plan" sort={sort} onSort={onSort} />
+                <SortHeader label="Key date" sortKey="date" sort={sort} onSort={onSort} />
+                <SortHeader label="Country · billing" sortKey="jurisdiction" sort={sort} onSort={onSort} />
+                <SortHeader label="Invoices" sortKey="invoices" sort={sort} onSort={onSort} className="text-right" />
+                <th className="px-4 py-3 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading && !rows.length ? <SkeletonRows /> : visibleRows.map((row) => {
+                const ds = displayStatus(row);
+                const meta = STATUS_META[ds];
+                const date = keyDate(row);
+                const bar = remaining(row, now);
+                const over = isOverCountryLimit(row);
+                const rel = relativeDays(date.iso, now);
+                return (
+                  <tr key={row.organization_id} className="border-t border-border-light align-top hover:bg-surface-muted/40">
+                    <td className="px-4 py-3">
+                      <span className="block max-w-[260px] truncate font-medium text-foreground" title={row.organization_name}>
+                        {row.organization_name}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-foreground-muted">
+                        {row.workspace_type === "EVALUATION" ? "Trial workspace" : "Production"}
+                        {" · "}
+                        {CLASSIFICATION_LABEL[row.billing_classification] || row.billing_classification || "Non-chargeable"}
+                        {!row.charge_enabled && row.billing_classification === "COMMERCIAL_ACTIVE" && (
+                          <span className="text-warning" title="Commercial org with charging switched off"> · not charged</span>
+                        )}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span title={meta.hint}><StatusPill status={meta.pill} label={meta.label} /></span>
+                      {row.dunning_stage && ds !== "CANCELLED" && (
+                        <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <StatusPill status={DUNNING_PILL[row.dunning_stage] || "pending"} label={DUNNING_LABEL[row.dunning_stage] || row.dunning_stage} />
+                          {row.dunning_in_flight_run_guard && (
+                            <span className="inline-flex items-center gap-1 text-xs text-success" title="A payroll run is in flight — dunning is paused until it finishes.">
+                              <ShieldCheck size={12} /> Run protected
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      {row.plan_name || row.plan_code ? (
+                        <span className="font-medium text-foreground">{row.plan_name || row.plan_code}</span>
+                      ) : row.billing_authority === "ENTERPRISE_ORDER_FORM" ? (
+                        <span className="font-medium text-foreground">Enterprise (negotiated)</span>
+                      ) : (
+                        <span className="text-foreground-disabled">No plan</span>
+                      )}
+                      {row.status !== "NONE" && (
+                        <span className={`mt-0.5 block text-xs ${over ? "font-semibold text-error" : "text-foreground-muted"}`}>
+                          {row.countries_used ?? 0} of {row.countries_limit ?? "unlimited"} {row.countries_limit === 1 ? "country" : "countries"}
+                          {over && " · over limit"}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      {date.iso ? (
+                        <div className="min-w-[150px]">
+                          <span className="block text-foreground">
+                            <span className="text-foreground-muted">{date.label} </span>{formatDate(date.iso)}
+                          </span>
+                          {rel && <span className="block text-xs text-foreground-muted">{rel}</span>}
+                          {bar && (
+                            <span className="mt-1.5 block h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                              <span className="block h-full rounded-full" style={{ width: `${bar.pct}%`, backgroundColor: bar.tone }} />
+                            </span>
+                          )}
+                        </div>
+                      ) : <span className="text-foreground-disabled">—</span>}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="block text-foreground">{row.jurisdiction || "—"}</span>
+                      <span className="block text-xs text-foreground-muted">
+                        {row.billing_currency || "—"}
+                        {row.billing_authority && ` · ${ROUTE_LABEL[row.billing_authority] || row.billing_authority}`}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums text-foreground-secondary">{row.invoice_count ?? 0}</td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setEmailsDrawer({ org: row })}
+                        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-surface-muted"
+                      >
+                        <Mail size={13} /> Invoices &amp; emails
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {!loading && rows.length > 0 && visibleRows.length === 0 && (
+            <div className="flex flex-col items-center gap-2 px-4 py-14 text-center">
+              <Search size={26} className="text-border-strong" />
+              <p className="text-sm text-foreground-secondary">No organizations match these filters.</p>
+              <button type="button" onClick={clearFilters} className="text-sm font-medium text-primary hover:underline">Clear filters</button>
+            </div>
+          )}
+          {!loading && !error && rows.length === 0 && (
+            <div className="flex flex-col items-center gap-2 px-4 py-14 text-center">
+              <CreditCard size={26} className="text-border-strong" />
+              <p className="text-sm text-foreground-secondary">No organizations yet.</p>
+            </div>
+          )}
+        </div>
+      </section>
+
       {emailsDrawer && <BillingEmailsDrawer organization={emailsDrawer.org} onClose={() => setEmailsDrawer(null)} />}
     </div>
   );
