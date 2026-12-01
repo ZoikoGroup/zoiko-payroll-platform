@@ -13,6 +13,7 @@ import {
   INDIA_ONLY_FIELDS, normalizeHeader, REQUIRED_FIELDS, suggestField,
 } from "./employeeImportHeaders";
 import { normalizeDateValue, normalizeEmploymentType, normalizeStatus, parseAmount } from "./employeeImportValues";
+import { ACCEPT_ATTRIBUTE, applyTextFormat, fileTypeError, friendlyReadError, rowCountError, TEXT_BASE_HEADINGS } from "./employeeImportFile";
 import ImportColumnMapping from "./ImportColumnMapping";
 
 const COLUMN_MAP = {
@@ -206,6 +207,8 @@ function instructionRowsFor(countryCode) {
     { Column: "Import other countries' employees separately, each with its own template.", Required: "", "Accepted values": "", "Also accepted headings": "" },
     { Column: "Leave a column that doesn't apply blank (N/A is fine too).", Required: "", "Accepted values": "", "Also accepted headings": "" },
     { Column: "Your own sheet's headings work too - capitals, dots, dashes and underscores don't matter (\"D.O.J.\", \"Date_of_Joining\", \"PAN No.\").", Required: "", "Accepted values": "", "Also accepted headings": "" },
+    { Column: "ID numbers (Employee ID, account, PAN, UAN, ESI...) are Text cells in this template, so long numbers and leading zeros are kept. If you paste from another sheet, use Paste Special > Values.", Required: "", "Accepted values": "", "Also accepted headings": "" },
+    { Column: "Saving as CSV? Choose \"CSV UTF-8\" so names and the currency symbol are kept.", Required: "", "Accepted values": "", "Also accepted headings": "" },
     { Column: "", Required: "", "Accepted values": "", "Also accepted headings": "" },
     ...rows,
   ];
@@ -216,6 +219,10 @@ function instructionRowsFor(countryCode) {
 function downloadTemplate(countryCode) {
   const headers = templateHeadersFor(countryCode);
   const ws = XLSX.utils.json_to_sheet([sampleRowFor(countryCode)], { header: headers });
+  applyTextFormat(XLSX, ws, headers, [
+    ...TEXT_BASE_HEADINGS,
+    ...countrySpecs(countryCode).filter((sp) => sp.type === "text").map(complianceColumnHeader),
+  ]);
   ws["!cols"] = headers.map((h) => ({ wch: Math.max(h.length, 18) }));
   const help = XLSX.utils.json_to_sheet(instructionRowsFor(countryCode), { header: ["Column", "Required", "Accepted values", "Also accepted headings"] });
   help["!cols"] = [{ wch: 60 }, { wch: 10 }, { wch: 70 }];
@@ -528,6 +535,9 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     setStep(null);
     setResult(null);
 
+    const typeProblem = fileTypeError(file.name, file.size);
+    if (typeProblem) { setParseError(typeProblem); return; }
+
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
@@ -542,6 +552,8 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
           setParseError("No data rows found. Make sure the first row has headers and there's at least one employee below it.");
           return;
         }
+        const tooMany = rowCountError(rawRows.length);
+        if (tooMany) { setParseError(tooMany); return; }
 
         // Every heading is listed; columns without a heading are ignored.
         const headers = Object.keys(rawRows[0]).filter((x) => !/^__EMPTY/.test(x) && String(x).trim() !== "");
@@ -571,7 +583,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
           buildPreview(rawRows, nextMapping);
         }
       } catch (err) {
-        setParseError(err.message || "Could not read this file. Please check it's a valid .xlsx or .csv file.");
+        setParseError(friendlyReadError(err));
       }
     };
     reader.onerror = () => setParseError("Could not read this file. Please try again.");
@@ -849,7 +861,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".xlsx,.xls,.csv"
+                  accept={ACCEPT_ATTRIBUTE}
                   disabled={!importCountry}
                   aria-label={`Upload ${importCountryName} employees file`}
                   onChange={handleFileChange}
@@ -867,6 +879,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
                   The {importCountryName || "country"} template has {importCountryName || "that country"}&apos;s own statutory columns
                   {currencyCode(importCountry) ? ` and salaries in ${currencyCode(importCountry)}` : ""}; its Instructions sheet lists
                   what each column accepts. Every row is calculated by the {importCountryName || "chosen country"} payroll engine.
+                  Excel (.xlsx, .xlsm, .xls), OpenDocument (.ods) or CSV UTF-8 - up to 5 MB and 5,000 employees.
                 </p>
                 <button
                   type="button"

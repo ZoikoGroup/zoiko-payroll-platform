@@ -45,32 +45,51 @@ export const FIELD_ALIASES = {
   name: [
     "Employee Name", "Name", "Emp Name", "Full Name", "Employee", "Staff Name", "Name of Employee",
     "Employee Full Name",
+    "Employee's Name", "Emp Full Name", "Associate Name", "Worker Name", "Member Name", "Resource Name", "Person Name", "Team Member", "Staff",
   ],
   email: [
     "Email", "E-mail", "Email ID", "Email Address", "Mail ID", "Official Email", "Work Email", "Office Email",
     "Official Email ID",
+    "Emp Email", "Employee Email", "Employee Email ID", "Company Email", "Corporate Email", "Business Email", "Official Mail", "Official Mail ID", "Work Mail", "E-mail ID",
   ],
   phone: [
     "Phone", "Phone Number", "Mobile", "Mobile No", "Mobile Number", "Contact", "Contact No", "Contact Number",
     "Cell", "Cell Phone",
+    "Mobile Phone", "Mob", "Mob No", "Telephone", "Tel", "Tel No", "Cell No", "Cellphone", "WhatsApp No", "Contact Mobile", "Personal Mobile",
   ],
-  department: ["Department", "Dept", "Division", "Team", "Function"],
-  designation: ["Designation", "Job Title", "Title", "Role", "Position", "Job Role"],
+  department: [
+    "Department", "Dept", "Division", "Team", "Function",
+    "Dept Name", "Department Name", "Division Name", "Team Name", "Function Name", "Business Unit", "BU", "Vertical", "Practice",
+  ],
+  designation: [
+    "Designation", "Job Title", "Title", "Role", "Position", "Job Role",
+    "Job Designation", "Designation Name", "Current Designation", "Job Position", "Post", "Role Title", "Occupation",
+  ],
   employmentType: [
     "Employment Type", "Emp Type", "Employee Type", "Type of Employment", "Contract Type", "Engagement Type",
+    "Employment Category", "Employee Category", "Nature of Employment", "Employment Nature", "Worker Type", "Staff Type", "Job Type", "Hire Type", "Employment Basis",
   ],
-  status: ["Status", "Employee Status", "Emp Status", "Employment Status"],
+  status: [
+    "Status", "Employee Status", "Emp Status", "Employment Status",
+    "Current Status", "Active Status", "Working Status", "Employee Active Status", "Active/Inactive",
+  ],
   dateOfJoining: [
     "Date of Joining (YYYY-MM-DD)", "Date of Joining", "Joining Date", "DOJ", "Start Date", "Hire Date",
     "Date Joined", "Joined On",
+    "Joining", "Date of Join", "Join Date", "Joined Date", "Joining Dt", "Date of Hire", "Hiring Date", "Hired On", "Employment Start Date", "Commencement Date", "Date of Appointment", "Appointment Date", "Service Start Date", "Onboarding Date",
   ],
   ctc: [
     "CTC", "Annual CTC", "CTC per Annum", "CTC PA", "Cost to Company", "Annual Salary", "Annual Package", "Package",
+    "CTC Annual", "Yearly CTC", "CTC Yearly", "Total CTC", "Gross CTC", "CTC in INR", "Annual Gross Salary", "Gross Annual Salary", "Annual Gross", "Yearly Salary", "Salary per Annum", "Salary PA", "Annual Compensation", "Total Annual Compensation", "Annual Remuneration", "Package PA",
   ],
-  bankName: ["Bank Name", "Bank", "Name of Bank"],
+  bankName: [
+    "Bank Name", "Bank", "Name of Bank",
+    "Salary Bank", "Beneficiary Bank", "Bank Name Salary Account",
+  ],
   bankAccountNumber: [
     "Bank Account Number", "Account Number", "Account No", "A/C No", "Bank A/C", "Bank A/C No", "Acct No",
     "Bank Ac No", "Bank Account",
+    "Bank Acc No", "Acc No", "Ac No", "Salary Account No", "Salary A/C No", "SB Account No", "Savings Account No", "Beneficiary Account No",
   ],
   accountHolderName: [
     "Account Holder Name", "A/C Holder Name", "A/C Holder", "Account Holder", "Acc Holder Name",
@@ -79,14 +98,29 @@ export const FIELD_ALIASES = {
   ],
   // "Branch" alone is NOT accepted: in HR sheets it often means the company's office.
   bankBranch: ["Bank Branch", "Bank Branch Name", "Branch Name", "Bank Branch Location", "Branch Location", "Branch City"],
-  countryCode: ["Country", "Country Code", "Jurisdiction"],
-  ifscCode: ["IFSC Code", "IFSC", "Bank IFSC", "IFSC No"],
-  panNumber: ["PAN Number", "PAN", "PAN No", "PAN Card", "PAN Card No", "Permanent Account Number"],
-  uan: ["UAN", "UAN No", "UAN Number", "PF UAN", "Universal Account Number"],
+  countryCode: [
+    "Country", "Country Code", "Jurisdiction",
+    "Country Name", "Work Country", "Country of Employment", "Payroll Country",
+  ],
+  ifscCode: [
+    "IFSC Code", "IFSC", "Bank IFSC", "IFSC No",
+    "IFS Code", "Bank IFSC Code", "Branch IFSC",
+  ],
+  panNumber: [
+    "PAN Number", "PAN", "PAN No", "PAN Card", "PAN Card No", "Permanent Account Number",
+    "PAN ID", "Employee PAN", "Income Tax PAN", "PAN of Employee",
+  ],
+  uan: [
+    "UAN", "UAN No", "UAN Number", "PF UAN", "Universal Account Number",
+    "EPF UAN", "PF UAN No", "UAN ID", "Universal Account No",
+  ],
   // The company's own employee ID: kept as the employee's code; blank ->
   // the platform generates one; an ID that matches an existing employee
   // marks the row as already imported (skipped, never created twice).
-  employeeCode: ["Employee ID", "ID", "Emp ID", "Emp No", "Emp #", "Employee Code", "Employee No", "Emp Code"],
+  employeeCode: [
+    "Employee ID", "ID", "Emp ID", "Emp No", "Emp #", "Employee Code", "Employee No", "Emp Code",
+    "Staff ID", "Staff No", "Associate ID", "Personnel No", "Payroll ID", "Payroll No", "Employee Reference", "Emp Ref",
+  ],
 };
 
 // Extra accepted headings for statutory columns, per country and field key
@@ -94,8 +128,14 @@ export const FIELD_ALIASES = {
 // country being imported, so shared labels (IBAN, BIC...) never collide.
 export const COMPLIANCE_ALIASES = {
   IN: {
-    esi_number: ["ESI No", "ESIC No", "ESIC Number", "ESI IP No", "IP Number", "Insurance Number", "ESI"],
-    tax_regime: ["Regime", "Income Tax Regime", "IT Regime"],
+    esi_number: [
+      "ESI No", "ESIC No", "ESIC Number", "ESI IP No", "IP Number", "Insurance Number", "ESI",
+      "ESIC IP Number", "ESIC Insurance No", "ESI Insurance No", "Employee ESI No",
+    ],
+    tax_regime: [
+      "Regime", "Income Tax Regime", "IT Regime",
+      "Tax Regime Opted", "Regime Opted", "Opted Regime", "Tax Option", "Old/New Regime", "New/Old Regime", "IT Regime Opted",
+    ],
   },
   US: { ssn: ["Social Security Number", "Social Security No"] },
   UK: {
@@ -176,8 +216,9 @@ export function suggestField(header, aliases = FIELD_ALIASES) {
       const candidate = normalizeHeader(name);
       if (candidate.length < 5) continue;
       const distance = editDistance(key, candidate);
+      if (distance === 0) return null;
       const limit = candidate.length >= 8 ? 2 : 1;
-      if (distance > 0 && distance <= limit && (!best || distance < best.distance)) best = { field, name, distance };
+      if (distance <= limit && (!best || distance < best.distance)) best = { field, name, distance };
     }
   }
   return best;

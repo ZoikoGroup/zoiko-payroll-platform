@@ -11,6 +11,8 @@ const h = await import(pathToFileURL(resolve(SRC, `${DIR}employeeImportHeaders.j
 const v = await import(pathToFileURL(resolve(SRC, `${DIR}employeeImportValues.js`)).href);
 const mapping = readFileSync(resolve(SRC, `${DIR}ImportColumnMapping.jsx`), "utf-8");
 const modal = readFileSync(resolve(SRC, `${DIR}EmployeeBulkImportModal.jsx`), "utf-8");
+const f = await import(pathToFileURL(resolve(SRC, `${DIR}employeeImportFile.js`)).href);
+const XLSX = await import("xlsx");
 
 let passed = 0;
 const failures = [];
@@ -32,28 +34,48 @@ check("'of' / 'the' are ignored", same("Name of the Employee", "Name Employee"))
 const lookup = h.buildFieldLookup();
 const field = (heading) => lookup[h.normalizeHeader(heading)];
 const expect = {
-  name: ["Employee Name", "Emp Name", "EMP_NAME", "Full Name", "Name of Employee", "Name*", "Staff Name"],
-  email: ["Email", "E-mail", "Email ID", "Email-ID", "EMAIL ADDRESS", "Official Email", "Mail Id"],
-  phone: ["Mobile No.", "Mobile Number", "Contact No", "Phone Number", "Cell"],
-  department: ["Dept", "Dept.", "Department", "Division"],
-  designation: ["Designation", "Job Title", "Role", "Position"],
-  employmentType: ["Employment Type", "Emp Type", "Type of Employment"],
-  status: ["Status", "Employee Status"],
-  dateOfJoining: ["Date of Joining (YYYY-MM-DD)", "Date_of_Joining", "D.O.J.", "DOJ", "Joining Date", "Start Date", "Hire Date"],
-  ctc: ["CTC", "CTC (annual, INR)", "Annual CTC", "CTC P.A.", "Cost to Company", "Annual Package"],
-  bankName: ["Bank Name", "Bank", "Name of Bank"],
-  bankAccountNumber: ["Bank Account Number", "Account No.", "A/C No", "Bank A/C No.", "Acct No"],
-  ifscCode: ["IFSC", "IFSC Code", "Bank IFSC"],
-  panNumber: ["PAN", "PAN No.", "PAN Number", "PAN Card No"],
-  uan: ["UAN", "UAN No.", "PF UAN"],
+  name: ["Employee Name", "Emp Name", "EMP_NAME", "Full Name", "Name of Employee", "Name*", "Staff Name",
+    "Employee's Name", "Emp Full Name", "Associate Name", "Worker Name", "Member Name", "Resource Name", "Person Name", "Team Member", "Staff"],
+  email: ["Email", "E-mail", "Email ID", "Email-ID", "EMAIL ADDRESS", "Official Email", "Mail Id",
+    "Emp Email", "Employee Email", "Employee Email ID", "Company Email", "Corporate Email", "Business Email", "Official Mail", "Official Mail ID", "Work Mail", "E-mail ID"],
+  phone: ["Mobile No.", "Mobile Number", "Contact No", "Phone Number", "Cell",
+    "Mobile Phone", "Mob", "Mob No", "Telephone", "Tel", "Tel No", "Cell No", "Cellphone", "WhatsApp No", "Contact Mobile", "Personal Mobile"],
+  department: ["Dept", "Dept.", "Department", "Division",
+    "Dept Name", "Department Name", "Division Name", "Team Name", "Function Name", "Business Unit", "BU", "Vertical", "Practice"],
+  designation: ["Designation", "Job Title", "Role", "Position",
+    "Job Designation", "Designation Name", "Current Designation", "Job Position", "Post", "Role Title", "Occupation"],
+  employmentType: ["Employment Type", "Emp Type", "Type of Employment",
+    "Employment Category", "Employee Category", "Nature of Employment", "Employment Nature", "Worker Type", "Staff Type", "Job Type", "Hire Type", "Employment Basis"],
+  status: ["Status", "Employee Status",
+    "Current Status", "Active Status", "Working Status", "Employee Active Status", "Active/Inactive"],
+  dateOfJoining: ["Date of Joining (YYYY-MM-DD)", "Date_of_Joining", "D.O.J.", "DOJ", "Joining Date", "Start Date", "Hire Date",
+    "Joining", "Date of Join", "Join Date", "Joined Date", "Joining Dt", "Date of Hire", "Hiring Date", "Hired On", "Employment Start Date", "Commencement Date", "Date of Appointment", "Appointment Date", "Service Start Date", "Onboarding Date"],
+  ctc: ["CTC", "CTC (annual, INR)", "Annual CTC", "CTC P.A.", "Cost to Company", "Annual Package",
+    "CTC Annual", "Yearly CTC", "CTC Yearly", "Total CTC", "Gross CTC", "CTC in INR", "Annual Gross Salary", "Gross Annual Salary", "Annual Gross", "Yearly Salary", "Salary per Annum", "Salary PA", "Annual Compensation", "Total Annual Compensation", "Annual Remuneration", "Package PA"],
+  bankName: ["Bank Name", "Bank", "Name of Bank",
+    "Salary Bank", "Beneficiary Bank", "Bank Name Salary Account"],
+  bankAccountNumber: ["Bank Account Number", "Account No.", "A/C No", "Bank A/C No.", "Acct No",
+    "Bank Acc No", "Acc No", "Ac No", "Salary Account No", "Salary A/C No", "SB Account No", "Savings Account No", "Beneficiary Account No"],
+  countryCode: ["Country Name", "Work Country", "Country of Employment", "Payroll Country"],
+  ifscCode: ["IFSC", "IFSC Code", "Bank IFSC",
+    "IFS Code", "Bank IFSC Code", "Branch IFSC"],
+  panNumber: ["PAN", "PAN No.", "PAN Number", "PAN Card No",
+    "PAN ID", "Employee PAN", "Income Tax PAN", "PAN of Employee"],
+  uan: ["UAN", "UAN No.", "PF UAN",
+    "EPF UAN", "PF UAN No", "UAN ID", "Universal Account No"],
+  employeeCode: ["Staff ID", "Staff No", "Associate ID", "Personnel No", "Payroll ID", "Payroll No", "Employee Reference", "Emp Ref"],
 };
 for (const [f, headings] of Object.entries(expect)) {
   const wrong = headings.filter((x) => field(x) !== f);
   check(`${f}: ${wrong.length ? `not matched: ${wrong.join(" | ")}` : "all headings matched"}`, wrong.length === 0);
 }
-check("vague headings are NOT guessed", ["Number", "Code", "Account", "Salary", "Gross Salary", "Amount", "Date"]
-  .every((x) => field(x) === undefined));
-check("monthly-looking 'Salary' never becomes annual CTC", field("Salary") !== "ctc" && field("Gross Salary") !== "ctc");
+const neverAccepted = ["Number", "Code", "Account", "Salary", "Gross Salary", "Amount", "Date",
+  "Monthly CTC", "Monthly Gross", "CTC in Lakhs", "LPA", "Fixed CTC", "PF No", "PF Account No",
+  "Personal Email", "Emergency Contact", "Father Name", "Branch", "Type", "Is Active"];
+check("vague / risky headings are NOT guessed", neverAccepted.every((x) => field(x) === undefined));
+check("monthly-looking 'Salary' never becomes annual CTC", field("Salary") !== "ctc" && field("Gross Salary") !== "ctc"
+  && field("Monthly CTC") !== "ctc" && field("Monthly Gross") !== "ctc" && field("CTC in Lakhs") !== "ctc"
+  && field("LPA") !== "ctc" && field("Fixed CTC") !== "ctc");
 check("no heading claims two fields (would break the import page)", (() => {
   try { h.buildFieldLookup(); return true; } catch { return false; }
 })());
@@ -79,8 +101,11 @@ const de = h.complianceLookupFor("DE", [{ key: "iban", label: "IBAN" }, { key: "
 check("Germany: IBAN and Steuer-ID resolve to Germany's own columns",
   de[h.normalizeHeader("IBAN (DE)")]?.key === "iban" && de[h.normalizeHeader("Tax ID")]?.key === "steuer_id");
 const inn = h.complianceLookupFor("IN", [{ key: "esi_number", label: "ESI number" }, { key: "tax_regime", label: "Tax regime" }]);
-check("India: ESI and regime aliases", ["ESI No.", "ESIC No", "ESI IP No", "ESI number (IN)"]
-  .every((x) => inn[h.normalizeHeader(x)]?.key === "esi_number") && inn[h.normalizeHeader("Regime")]?.key === "tax_regime");
+check("India: ESI and regime aliases", ["ESI No.", "ESIC No", "ESI IP No", "ESI number (IN)",
+  "ESIC IP Number", "ESIC Insurance No", "ESI Insurance No", "Employee ESI No"]
+  .every((x) => inn[h.normalizeHeader(x)]?.key === "esi_number")
+  && ["Regime", "Tax Regime Opted", "Regime Opted", "Opted Regime", "Tax Option", "Old/New Regime", "New/Old Regime", "IT Regime Opted"]
+    .every((x) => inn[h.normalizeHeader(x)]?.key === "tax_regime"));
 
 // ── the import page uses it ─────────────────────────────────────────────
 check("import page uses the shared matcher", modal.includes('from "./employeeImportHeaders"')
@@ -183,6 +208,45 @@ check("export uses the import template's headings (re-imports cleanly)", list.in
   && ["Employee ID", "Account Holder Name", "Bank Branch"].every((x) => columnMap[x]));
 check("Send Template (employee self-service) is unchanged", sendTemplate.includes(
   'const SELF_SERVICE_KEYS = ["bankName", "bankAccountNumber", "ifscCode", "panNumber", "uan"];'));
+
+// ── B5: file-type hardening + Text-format template cells ────────────────
+check("fileTypeError accepts supported extensions (case-insensitive)", [".xlsx", ".XLSM", ".xls", ".csv", ".ods"].every((ext) => f.fileTypeError(`file${ext}`, 100) === null));
+check("fileTypeError rejects unsupported or missing extensions", [".pdf", ".docx", ".png", "employees"].every((name) => typeof f.fileTypeError(name, 100) === "string"));
+check("fileTypeError enforces 5 MB limit", f.fileTypeError("big.xlsx", 5 * 1024 * 1024) === null && /5 MB/.test(f.fileTypeError("big.xlsx", 5 * 1024 * 1024 + 1) || ""));
+check("rowCountError enforces 5000 rows", f.rowCountError(5000) === null && /5,000/.test(f.rowCountError(5001) || ""));
+check("friendlyReadError handles password-protected files", /password-protected/.test(f.friendlyReadError(new Error("File is password-protected")))
+  && /password-protected/.test(f.friendlyReadError(new Error("Encryption not supported"))));
+check("friendlyReadError falls back to original message", f.friendlyReadError(new Error("Broken workbook")) === "Broken workbook");
+
+{
+  const headers = ["Employee ID", "Bank Account Number", "Name"];
+  const ws = XLSX.utils.json_to_sheet([{ "Employee ID": "001", "Bank Account Number": "12345678901234567", "Name": "A" }], { header: headers });
+  f.applyTextFormat(XLSX, ws, headers, ["Employee ID", "Bank Account Number"], 10);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
+  const buf = XLSX.write(wb, { type: "array", bookType: "xlsx" });
+  // sheetStubs: blank cells that only carry the Text format are returned too.
+  const back = XLSX.read(buf, { type: "array", cellNF: true, sheetStubs: true });
+  const sheet = back.Sheets[back.SheetNames[0]];
+  check("Text cells keep leading zero and 17-digit account number", sheet.A2?.v === "001" && sheet.A2?.t === "s" && sheet.B2?.v === "12345678901234567");
+  check("Text cells apply @ format to blank rows below data", sheet.A5?.z === "@" && sheet.B5?.z === "@");
+  check("Non-ID column is not forced to Text format", sheet.C2?.z !== "@");
+  const ref = XLSX.utils.decode_range(sheet["!ref"]);
+  check("!ref covers preformatted blank rows", ref.e.r >= 11);
+  // Read exactly as the import page does: the pre-formatted blank rows are not employees.
+  const asImported = XLSX.read(buf, { type: "array", cellDates: true });
+  check("an untouched template imports only its filled rows (no 500 empty employees)",
+    XLSX.utils.sheet_to_json(asImported.Sheets[asImported.SheetNames[0]], { defval: "" }).length === 1);
+}
+
+check("modal uses shared file checks and Text formatting", modal.includes("accept={ACCEPT_ATTRIBUTE}")
+  && modal.includes("fileTypeError(file.name, file.size)")
+  && modal.includes("rowCountError(rawRows.length)")
+  && modal.includes("friendlyReadError(err)")
+  && modal.includes("applyTextFormat(XLSX, ws, headers,"));
+check("template instructions mention Text cells and CSV UTF-8", modal.includes("ID numbers (Employee ID, account, PAN, UAN, ESI...) are Text cells in this template")
+  && modal.includes('Saving as CSV? Choose \\"CSV UTF-8\\" so names and the currency symbol are kept.'));
+check("upload hint mentions accepted types and limits", modal.includes("Excel (.xlsx, .xlsm, .xls), OpenDocument (.ods) or CSV UTF-8 - up to 5 MB and 5,000 employees."));
 
 if (failures.length) {
   console.error(`employee-import-headers validation: ${failures.length} failed, ${passed} passed`);
