@@ -401,6 +401,41 @@ def resend_organization_invoice(
     return {"results": results}
 
 
+@router.post("/organizations/{organization_id}/sync-stripe")
+def sync_organization_from_stripe(
+    organization_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Re-read a Stripe-backed subscription and apply the same state mapping
+    used by customer.subscription.updated. Fixes missed webhooks without
+    creating charges or mutating Stripe."""
+    from app.modules.billing.models import BillingSubscription
+    from app.modules.billing.router import apply_stripe_subscription_state
+    from app.modules.super_admin.command_center_router import get_subscription_registry_row
+
+    sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
+    if sub is None or not sub.stripe_subscription_id:
+        raise NotFoundException("Stripe subscription for organization", organization_id)
+
+    stripe.api_key = settings.STRIPE_SECRET_KEY
+    try:
+        stripe_sub = stripe.Subscription.retrieve(sub.stripe_subscription_id)
+    except stripe.error.StripeError as exc:
+        raise BadRequestException(f"Stripe subscription could not be retrieved: {str(exc)}")
+
+    apply_stripe_subscription_state(
+        db, sub, stripe_sub, event_id=None, source="super_admin_resync", fetch_current=False,
+        actor_user_id=current_user.id,
+    )
+    db.commit()
+
+    row = get_subscription_registry_row(db, organization_id)
+    if row is None:
+        raise NotFoundException("Organization", organization_id)
+    return row
+
+
 # Step 3: the Finance-facing BWM/invoice discrepancy check now lives on the
 # existing Super Admin Exceptions & Reconciliation page
 # (GET /super-admin/compliance/exceptions, super_admin/command_center_router.py)

@@ -9,6 +9,7 @@ import {
   listOrganizationInvoices,
   resendOrganizationInvoice,
 } from "../../service/commandCenterService";
+import { parseUtc } from "../../utils/time";
 
 // Super Admin view of an organization's invoices and every billing /
 // welcome email sent for it (communication_events). organization = null shows
@@ -31,10 +32,10 @@ const OUTCOME_PILL = {
   skipped_duplicate: { status: "inactive", label: "Duplicate skipped" },
 };
 
+// Send times keep their time of day; API timestamps are naive UTC.
 function formatDateTime(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const d = parseUtc(iso);
+  return d ? d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
 }
 
 const BTN = "inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-semibold text-foreground-secondary hover:bg-surface-muted disabled:opacity-50";

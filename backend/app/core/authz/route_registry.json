@@ -24419,6 +24419,22 @@
   },
   {
    "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/sync-stripe",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "sync-stripe",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/super-admin/billing/plan-versions/{plan_version_id}/entitlement-flags",
    "data_class": "platform",
    "action": "create",

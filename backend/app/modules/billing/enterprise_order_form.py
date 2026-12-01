@@ -75,6 +75,9 @@ def record_order_form(
     org.billing_classification = "COMMERCIAL_ACTIVE"
     org.charge_enabled = True
     org.billing_onboarding_status = "ACTIVE"
+    from app.modules.billing import plan_resolver
+
+    plan_resolver.record_signup_path(org, plan_resolver.SIGNUP_PATH_ENTERPRISE, "ENTERPRISE")
     from datetime import datetime as _dt
 
     org.service_commencement_at = _dt.combine(term_start, _dt.min.time())
@@ -98,6 +101,7 @@ def record_order_form(
         # order form recording that was later superseded), never a
         # STANDALONE/ZOIKO_ONE_BUNDLE one.
         sub.plan_version_id = None
+        sub.scheduled_plan_version_id = None
         sub.status = SubscriptionStatus.ACTIVE.value
         sub.current_period_start = _dt.combine(term_start, _dt.min.time())
         sub.current_period_end = period_end

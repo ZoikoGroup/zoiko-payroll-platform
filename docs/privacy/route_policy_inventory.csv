@@ -1269,6 +1269,7 @@ POST,/api/super-admin/billing/organizations/{organization_id}/invoices/{invoice_
 GET,/api/super-admin/billing/organizations/{organization_id}/order-form,platform,read,order-form,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/order-form,platform,create,order-form,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/refund,platform,create,refund,super_admin,platform,,,,no,
+POST,/api/super-admin/billing/organizations/{organization_id}/sync-stripe,platform,create,sync-stripe,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/plan-versions/{plan_version_id}/entitlement-flags,platform,create,entitlement-flags,super_admin,platform,,,,no,
 PUT,/api/super-admin/billing/plan-versions/{plan_version_id}/status,platform,update,status,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/plans,platform,create,plans,super_admin,platform,,,,no,

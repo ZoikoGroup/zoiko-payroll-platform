@@ -113,6 +113,12 @@ export const listOrganizationInvoices = (organizationId) =>
 export const getOrganizationInvoiceDownload = (organizationId, invoiceId) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/invoices/${invoiceId}/download`);
 
+// Re-read the org's Stripe subscription and apply its current state locally
+// (a missed webhook). Never charges or changes anything on Stripe. Returns the
+// refreshed registry row (same shape as one listAllSubscriptions row).
+export const syncOrganizationFromStripe = (organizationId) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/sync-stripe`, { method: "POST" });
+
 // kind: "both" | "invoice" | "receipt" -> { results: [{ recipient, eventType, outcome, error }] }
 export const resendOrganizationInvoice = (organizationId, invoiceId, kind = "both") =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/invoices/${invoiceId}/resend`, {

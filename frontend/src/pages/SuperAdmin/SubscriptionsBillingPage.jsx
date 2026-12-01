@@ -15,43 +15,58 @@ import {
   Hourglass,
   Mail,
   RefreshCcw,
+  RotateCcw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
   X,
 } from "lucide-react";
 import BillingEmailsDrawer from "../../components/superAdmin/BillingEmailsDrawer";
+import Modal from "../../components/Modal";
 import StatusPill from "../../components/StatusPill";
 import { useToast } from "../../context/ToastContext";
-import { listAllSubscriptions } from "../../service/commandCenterService";
+import { listAllSubscriptions, syncOrganizationFromStripe } from "../../service/commandCenterService";
 import { exportToCsv } from "../../utils/exportTable";
-
-const DAY_MS = 86400000;
+import { calendarDaysUntil, formatBillingDate, relativeBillingDays } from "../../utils/billingDates";
 
 // ── Status model ──────────────────────────────────────────────────────────
-// The raw BillingSubscription.status stays "TRIALING" straight through a
-// trial's grace window and closure (see trial_lifecycle.resolve_trial_stage),
-// so the page derives one display status per org from status + trial_stage.
-// Showing the raw column would present a closed trial as still running.
+// One status per org, resolved on the server (billing/plan_resolver.py:
+// resolved_status folds the trial stage in, so a closed trial never reads as
+// running). Older responses without it fall back to status + trial_stage.
 const STATUS_META = {
   ACTIVE: { pill: "active", label: "Paying", hint: "Active paid subscription", rank: 3 },
-  TRIAL: { pill: "pending", label: "In trial", hint: "Free trial in progress", rank: 4 },
-  GRACE: { pill: "on_hold", label: "Trial ended · grace", hint: "Trial ended — read-only grace period before closure", rank: 1 },
+  INCOMPLETE: { pill: "on_hold", label: "Payment pending", hint: "Paid sign-up whose first payment hasn't gone through - Core access until it does", rank: 1 },
+  TRIALING: { pill: "pending", label: "In trial", hint: "Free trial in progress (Core features)", rank: 4 },
+  GRACE: { pill: "on_hold", label: "Trial ended · grace", hint: "Trial ended - read-only grace period before closure", rank: 1 },
   TRIAL_CLOSED: { pill: "rejected", label: "Trial closed", hint: "Trial and grace period have both ended", rank: 5 },
-  PAST_DUE: { pill: "suspended", label: "Past due", hint: "Payment failed — in dunning", rank: 0 },
+  PAST_DUE: { pill: "suspended", label: "Past due", hint: "Payment failed - in dunning", rank: 0 },
   SUSPENDED: { pill: "suspended", label: "Suspended", hint: "Subscription suspended", rank: 0 },
   CANCELLED: { pill: "deactivated", label: "Cancelled", hint: "Subscription cancelled", rank: 6 },
   NONE: { pill: "inactive", label: "No subscription", hint: "Never subscribed (often created before billing existed)", rank: 7 },
 };
 
 function displayStatus(row) {
-  if (row.status === "NONE") return "NONE";
+  if (row.resolved_status && STATUS_META[row.resolved_status]) return row.resolved_status;
   if (row.status === "TRIALING") {
     if (row.trial_stage === "GRACE_READONLY") return "GRACE";
     if (row.trial_stage === "CLOSED") return "TRIAL_CLOSED";
-    return "TRIAL";
+    return "TRIALING";
   }
   return STATUS_META[row.status] ? row.status : "NONE";
+}
+
+// A paying org whose period has ended without a renewal (decision D6: flag
+// it, never change its status automatically).
+function statusLabel(row) {
+  const ds = displayStatus(row);
+  if (ds === "ACTIVE" && row.renewal_overdue) return "Paying · renewal overdue";
+  return STATUS_META[ds]?.label || ds;
+}
+
+function statusPill(row) {
+  const ds = displayStatus(row);
+  if (ds === "ACTIVE" && row.renewal_overdue) return "on_hold";
+  return STATUS_META[ds]?.pill || "inactive";
 }
 
 const CLASSIFICATION_LABEL = {
@@ -89,69 +104,53 @@ function isOverCountryLimit(row) {
 
 function needsAttention(row) {
   const ds = displayStatus(row);
-  return ds === "PAST_DUE" || ds === "SUSPENDED" || ds === "GRACE" || isOverCountryLimit(row) ||
-    (row.dunning_stage && ds !== "CANCELLED" && ds !== "NONE");
+  return ds === "PAST_DUE" || ds === "SUSPENDED" || ds === "GRACE" || ds === "INCOMPLETE" ||
+    Boolean(row.renewal_overdue) || isOverCountryLimit(row) ||
+    (Boolean(row.dunning_stage) && ds !== "CANCELLED" && ds !== "NONE");
 }
 
-// Quick segments shown as KPI cards — each one is also a filter.
+// Quick segments shown as KPI cards - each one is also a filter.
 const SEGMENTS = [
   { key: "all", label: "All organizations", icon: Building2, test: () => true },
   { key: "paying", label: "Paying", icon: CheckCircle2, test: (r) => displayStatus(r) === "ACTIVE" },
-  { key: "trial", label: "In trial", icon: Clock3, test: (r) => displayStatus(r) === "TRIAL" },
+  { key: "renewal", label: "Renewal overdue", icon: Clock3, test: (r) => Boolean(r.renewal_overdue), tone: "error" },
+  { key: "trial", label: "In trial", icon: Hourglass, test: (r) => displayStatus(r) === "TRIALING" },
   { key: "ended", label: "Trial ended", icon: Hourglass, test: (r) => ["GRACE", "TRIAL_CLOSED"].includes(displayStatus(r)) },
   { key: "attention", label: "Needs attention", icon: AlertTriangle, test: needsAttention, tone: "error" },
   { key: "none", label: "No subscription", icon: CreditCard, test: (r) => displayStatus(r) === "NONE" },
 ];
 
-// ── Dates ─────────────────────────────────────────────────────────────────
-function formatDate(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? "—"
-    : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-}
-
-function relativeDays(iso, now) {
-  if (!iso) return null;
-  const ms = new Date(iso).getTime() - now;
-  if (Number.isNaN(ms)) return null;
-  const days = Math.round(ms / DAY_MS);
-  if (days === 0) return "today";
-  if (days > 0) return `in ${days} day${days === 1 ? "" : "s"}`;
-  return `${-days} day${days === -1 ? "" : "s"} ago`;
-}
-
-// The one date that matters most for each status, phrased for a human.
 function keyDate(row) {
   const ds = displayStatus(row);
-  if (ds === "TRIAL") return { label: "Trial ends", iso: row.current_period_end };
+  if (ds === "TRIAL" || ds === "TRIALING") return { label: "Trial ends", iso: row.current_period_end };
   if (ds === "GRACE") return { label: "Closes", iso: row.grace_period_ends_at };
   if (ds === "TRIAL_CLOSED") return { label: "Closed", iso: row.grace_period_ends_at || row.current_period_end };
-  if (ds === "ACTIVE") return { label: "Renews", iso: row.current_period_end };
+  if (ds === "ACTIVE" && row.renewal_overdue) return { label: "Renewal overdue since", iso: row.current_period_end };
+  if (ds === "ACTIVE") return { label: "Renews", iso: row.next_charge_date || row.current_period_end };
   if (ds === "CANCELLED") return { label: "Ended", iso: row.current_period_end };
-  if (ds === "PAST_DUE" || ds === "SUSPENDED") return { label: "Period ended", iso: row.current_period_end };
+  if (ds === "PAST_DUE" || ds === "SUSPENDED" || ds === "INCOMPLETE") return { label: "Period ended", iso: row.current_period_end };
   return { label: "", iso: null };
 }
 
-// Fraction of the current trial/period (or grace window) left, for the bar.
 function remaining(row, now) {
   const ds = displayStatus(row);
-  let start;
-  let end;
+  let startIso;
+  let endIso;
   if (ds === "GRACE") {
-    end = row.grace_period_ends_at && new Date(row.grace_period_ends_at).getTime();
-    start = row.current_period_end ? new Date(row.current_period_end).getTime() : end - DAY_MS;
-  } else if (ds === "TRIAL" || ds === "ACTIVE") {
-    end = row.current_period_end && new Date(row.current_period_end).getTime();
-    start = row.current_period_start ? new Date(row.current_period_start).getTime() : end - 30 * DAY_MS;
+    endIso = row.grace_period_ends_at;
+    startIso = row.current_period_end || endIso;
+  } else if (ds === "TRIAL" || ds === "TRIALING" || ds === "ACTIVE") {
+    endIso = row.next_charge_date || row.current_period_end;
+    startIso = row.current_period_start || endIso;
   } else {
     return null;
   }
-  if (!end) return null;
-  const pct = Math.min(100, Math.max(0, ((end - now) / Math.max(1, end - start)) * 100));
-  const tone = ds === "GRACE" || pct < 20 ? "var(--color-warning)" : "var(--color-success)";
-  return { pct, tone: end <= now ? "var(--color-error)" : tone };
+  if (!endIso) return null;
+  const daysLeft = calendarDaysUntil(endIso, now);
+  const totalDays = Math.max(1, Math.abs((calendarDaysUntil(endIso, now) ?? 0) - (calendarDaysUntil(startIso, now) ?? 0)) || 30);
+  const pct = Math.min(100, Math.max(0, ((daysLeft ?? 0) / totalDays) * 100));
+  const tone = ds === "GRACE" || (daysLeft ?? 0) < 7 ? "var(--color-warning)" : "var(--color-success)";
+  return { pct, tone: (daysLeft ?? 0) < 0 ? "var(--color-error)" : tone };
 }
 
 // ── Small presentational pieces ───────────────────────────────────────────
@@ -217,7 +216,7 @@ function SkeletonRows() {
 }
 
 // URL-backed filters, so a filtered view can be bookmarked or shared.
-const FILTER_KEYS = ["segment", "search", "status", "plan", "jurisdiction", "workspace", "classification", "charge", "dunning", "currency", "limit"];
+const FILTER_KEYS = ["segment", "search", "status", "plan", "jurisdiction", "workspace", "classification", "charge", "dunning", "currency", "limit", "renewal", "signup_path"];
 
 export default function SubscriptionsBillingPage() {
   const { addToast } = useToast() || {};
@@ -230,6 +229,8 @@ export default function SubscriptionsBillingPage() {
   const [showMore, setShowMore] = useState(false);
   const [sort, setSort] = useState({ key: "attention", dir: "asc" });
   const [now, setNow] = useState(() => Date.now());
+  const [syncTarget, setSyncTarget] = useState(null);
+  const [syncingId, setSyncingId] = useState(null);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 60000);
@@ -270,6 +271,22 @@ export default function SubscriptionsBillingPage() {
 
   useEffect(() => { load(); }, [load]); // eslint-disable-line react-hooks/set-state-in-effect
 
+  const runSync = async () => {
+    if (!syncTarget) return;
+    const orgId = syncTarget.organization_id;
+    setSyncingId(orgId);
+    try {
+      const updated = await syncOrganizationFromStripe(orgId);
+      setRows((prev) => prev.map((r) => (r.organization_id === orgId ? { ...r, ...updated } : r)));
+      addToast?.("Subscription re-synced from Stripe.", "success");
+      setSyncTarget(null);
+    } catch (err) {
+      addToast?.(err?.message || "Stripe re-sync failed.", "error");
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
   const options = useMemo(() => {
     const uniq = (fn) => [...new Set(rows.map(fn).filter(Boolean))].sort();
     return {
@@ -287,11 +304,10 @@ export default function SubscriptionsBillingPage() {
 
   const visibleRows = useMemo(() => {
     const seg = SEGMENTS.find((s) => s.key === segment) || SEGMENTS[0];
-    const query = f.search.trim().toLowerCase();
+    const query = f.search.trim();
     const filtered = rows.filter((r) => {
       if (!seg.test(r)) return false;
-      if (query && ![r.organization_name, r.plan_name, r.plan_code, r.jurisdiction]
-        .some((v) => String(v || "").toLowerCase().includes(query))) return false;
+      if (!matchesSearch(r, query)) return false;
       if (f.status && displayStatus(r) !== f.status) return false;
       if (f.plan && (r.plan_name || r.plan_code) !== f.plan) return false;
       if (f.jurisdiction && r.jurisdiction !== f.jurisdiction) return false;
@@ -302,20 +318,25 @@ export default function SubscriptionsBillingPage() {
       if (f.dunning && f.dunning !== "NONE" && r.dunning_stage !== f.dunning) return false;
       if (f.currency && r.billing_currency !== f.currency) return false;
       if (f.limit === "OVER" && !isOverCountryLimit(r)) return false;
+      if (f.renewal === "OVERDUE" && !r.renewal_overdue) return false;
+      if (f.signup_path && r.signup_path !== f.signup_path) return false;
       return true;
     });
 
     const dir = sort.dir === "asc" ? 1 : -1;
-    const time = (iso) => (iso ? new Date(iso).getTime() : Number.MAX_SAFE_INTEGER);
+    const time = (iso) => {
+      if (!iso) return Number.MAX_SAFE_INTEGER;
+      const t = Date.parse(iso);
+      return Number.isNaN(t) ? Number.MAX_SAFE_INTEGER : t;
+    };
     const value = {
       organization: (r) => (r.organization_name || "").toLowerCase(),
-      plan: (r) => (r.plan_name || r.plan_code || "~").toLowerCase(),
-      status: (r) => STATUS_META[displayStatus(r)].rank,
+      plan: (r) => (r.effective_plan_name || r.plan_name || r.plan_code || "~").toLowerCase(),
+      status: (r) => STATUS_META[displayStatus(r)]?.rank ?? 99,
       date: (r) => time(keyDate(r).iso),
       jurisdiction: (r) => (r.jurisdiction || "~").toLowerCase(),
       invoices: (r) => r.invoice_count || 0,
-      // Default order: problems first, then by status, then by name.
-      attention: (r) => `${needsAttention(r) ? 0 : 1}-${STATUS_META[displayStatus(r)].rank}-${(r.organization_name || "").toLowerCase()}`,
+      attention: (r) => `${needsAttention(r) ? 0 : 1}-${STATUS_META[displayStatus(r)]?.rank ?? 99}-${(r.organization_name || "").toLowerCase()}`,
     }[sort.key];
     return [...filtered].sort((a, b) => {
       const va = value(a);
@@ -328,7 +349,14 @@ export default function SubscriptionsBillingPage() {
 
   const onSort = (key) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
 
-  const advancedCount = ["workspace", "classification", "charge", "dunning", "currency", "limit"].filter((k) => f[k]).length;
+  const matchesSearch = (r, query) => {
+    if (!query) return true;
+    const q = query.toLowerCase();
+    return [r.organization_name, r.organization_code, r.organization_email, r.plan_name, r.plan_code, r.jurisdiction]
+      .some((v) => String(v || "").toLowerCase().includes(q));
+  };
+
+  const advancedCount = ["workspace", "classification", "charge", "dunning", "currency", "limit", "renewal", "signup_path"].filter((k) => f[k]).length;
   const activeFilterCount = FILTER_KEYS.filter((k) => f[k] && !(k === "segment" && f[k] === "all")).length;
 
   const exportCsv = () => {
@@ -339,20 +367,26 @@ export default function SubscriptionsBillingPage() {
     exportToCsv(
       [
         { key: "organization_name", label: "Organization" },
+        { key: "organization_code", label: "Org code" },
+        { key: "organization_email", label: "Email" },
         { key: "jurisdiction", label: "Country" },
-        { key: "status", label: "Status", accessor: (r) => STATUS_META[displayStatus(r)].label },
-        { key: "plan", label: "Plan", accessor: (r) => r.plan_name || r.plan_code || "" },
+        { key: "signup_path", label: "Signup path", accessor: (r) => r.signup_path || "" },
+        { key: "status", label: "Status", accessor: (r) => statusLabel(r) },
+        { key: "effective_plan", label: "Effective plan", accessor: (r) => r.effective_plan_name || r.plan_name || r.plan_code || "" },
+        { key: "scheduled_plan", label: "Scheduled plan", accessor: (r) => r.scheduled_plan_name || r.scheduled_plan_code || "" },
+        { key: "renewal_overdue", label: "Renewal overdue", accessor: (r) => (r.renewal_overdue ? "Yes" : "No") },
         { key: "countries", label: "Countries used / limit", accessor: (r) => `${r.countries_used ?? 0} / ${r.countries_limit ?? "unlimited"}` },
         { key: "billing_currency", label: "Currency" },
-        { key: "route", label: "Billing route", accessor: (r) => ROUTE_LABEL[r.billing_authority] || "" },
+        { key: "route", label: "Billing route", accessor: (r) => ROUTE_LABEL[r.billing_authority] || r.billing_route || "" },
         { key: "classification", label: "Classification", accessor: (r) => CLASSIFICATION_LABEL[r.billing_classification] || r.billing_classification || "" },
         { key: "charge", label: "Charge enabled", accessor: (r) => (r.charge_enabled ? "Yes" : "No") },
         { key: "workspace_type", label: "Workspace" },
-        { key: "current_period_start", label: "Period start", accessor: (r) => formatDate(r.current_period_start) },
-        { key: "current_period_end", label: "Period end", accessor: (r) => formatDate(r.current_period_end) },
-        { key: "grace", label: "Grace ends", accessor: (r) => formatDate(r.grace_period_ends_at) },
+        { key: "current_period_start", label: "Period start", accessor: (r) => formatBillingDate(r.current_period_start) },
+        { key: "current_period_end", label: "Period end", accessor: (r) => formatBillingDate(r.current_period_end) },
+        { key: "grace", label: "Grace ends", accessor: (r) => formatBillingDate(r.grace_period_ends_at) },
         { key: "dunning", label: "Dunning", accessor: (r) => DUNNING_LABEL[r.dunning_stage] || "" },
         { key: "invoice_count", label: "Invoices" },
+        { key: "paid_invoice_count", label: "Paid invoices" },
       ],
       visibleRows,
       `subscriptions-${new Date().toISOString().slice(0, 10)}.csv`,
@@ -489,6 +523,16 @@ export default function SubscriptionsBillingPage() {
               <option value="">Any</option>
               <option value="OVER">Over plan limit</option>
             </FilterSelect>
+            <FilterSelect label="Renewal" value={f.renewal} onChange={(v) => setFilter("renewal", v)}>
+              <option value="">Any renewal</option>
+              <option value="OVERDUE">Renewal overdue</option>
+            </FilterSelect>
+            <FilterSelect label="Signup path" value={f.signup_path} onChange={(v) => setFilter("signup_path", v)}>
+              <option value="">Any signup path</option>
+              <option value="trial">Trial</option>
+              <option value="paid_immediately">Paid at sign-up</option>
+              <option value="enterprise_order_form">Order form</option>
+            </FilterSelect>
           </div>
         )}
       </section>
@@ -523,7 +567,7 @@ export default function SubscriptionsBillingPage() {
                 const date = keyDate(row);
                 const bar = remaining(row, now);
                 const over = isOverCountryLimit(row);
-                const rel = relativeDays(date.iso, now);
+                const rel = relativeBillingDays(date.iso, now);
                 return (
                   <tr key={row.organization_id} className="border-t border-border-light align-top hover:bg-surface-muted/40">
                     <td className="px-4 py-3">
@@ -531,16 +575,17 @@ export default function SubscriptionsBillingPage() {
                         {row.organization_name}
                       </span>
                       <span className="mt-0.5 block text-xs text-foreground-muted">
-                        {row.workspace_type === "EVALUATION" ? "Trial workspace" : "Production"}
-                        {" · "}
-                        {CLASSIFICATION_LABEL[row.billing_classification] || row.billing_classification || "Non-chargeable"}
-                        {!row.charge_enabled && row.billing_classification === "COMMERCIAL_ACTIVE" && (
-                          <span className="text-warning" title="Commercial org with charging switched off"> · not charged</span>
-                        )}
+                        {[row.organization_code, row.jurisdiction].filter(Boolean).join(" · ") || "—"}
+                        {row.workspace_type === "EVALUATION" && <span className="ml-1 text-amber-600">· Evaluation</span>}
                       </span>
+                      {row.duplicate_name_count > 0 && (
+                        <span className="mt-1 inline-flex rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning" title={`${row.organization_email || "No email"} · created ${formatBillingDate(row.organization_created_at)}`}>
+                          Same name ×{row.duplicate_name_count}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3">
-                      <span title={meta.hint}><StatusPill status={meta.pill} label={meta.label} /></span>
+                      <span title={meta.hint}><StatusPill status={statusPill(row)} label={statusLabel(row)} /></span>
                       {row.dunning_stage && ds !== "CANCELLED" && (
                         <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           <StatusPill status={DUNNING_PILL[row.dunning_stage] || "pending"} label={DUNNING_LABEL[row.dunning_stage] || row.dunning_stage} />
@@ -571,7 +616,7 @@ export default function SubscriptionsBillingPage() {
                       {date.iso ? (
                         <div className="min-w-[150px]">
                           <span className="block text-foreground">
-                            <span className="text-foreground-muted">{date.label} </span>{formatDate(date.iso)}
+                            <span className="text-foreground-muted">{date.label} </span>{formatBillingDate(date.iso)}
                           </span>
                           {rel && <span className="block text-xs text-foreground-muted">{rel}</span>}
                           {bar && (
@@ -589,15 +634,31 @@ export default function SubscriptionsBillingPage() {
                         {row.billing_authority && ` · ${ROUTE_LABEL[row.billing_authority] || row.billing_authority}`}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-right tabular-nums text-foreground-secondary">{row.invoice_count ?? 0}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-foreground-secondary">
+                      <div>{row.invoice_count ?? 0}</div>
+                      {(row.invoice_count ?? 0) === 0 && row.billing_route === "manual" && <div className="text-[11px] text-foreground-muted">billed manually</div>}
+                      {(row.invoice_count ?? 0) === 0 && row.billing_route === "order_form" && <div className="text-[11px] text-foreground-muted">per contract</div>}
+                    </td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setEmailsDrawer({ org: row })}
-                        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-surface-muted"
-                      >
-                        <Mail size={13} /> Invoices &amp; emails
-                      </button>
+                      <div className="flex justify-end gap-2">
+                        {row.billing_route === "stripe" && row.renewal_overdue && (
+                          <button
+                            type="button"
+                            onClick={() => setSyncTarget(row)}
+                            disabled={syncingId === row.organization_id}
+                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-foreground-secondary hover:bg-surface-muted disabled:opacity-50"
+                          >
+                            <RotateCcw size={13} className={syncingId === row.organization_id ? "animate-spin" : ""} /> Re-sync
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setEmailsDrawer({ org: row })}
+                          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-surface-muted"
+                        >
+                          <Mail size={13} /> Invoices &amp; emails
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -621,6 +682,19 @@ export default function SubscriptionsBillingPage() {
       </section>
 
       {emailsDrawer && <BillingEmailsDrawer organization={emailsDrawer.org} onClose={() => setEmailsDrawer(null)} />}
+      {/* Modal has no `open` prop: it is shown only while rendered. */}
+      {syncTarget && (
+      <Modal onClose={() => !syncingId && setSyncTarget(null)} title="Re-sync from Stripe" maxWidth="max-w-md">
+        <div className="space-y-4">
+          <p className="text-sm text-foreground-secondary">Re-fetch the Stripe subscription for <span className="font-medium text-foreground">{syncTarget?.organization_name}</span> and update local billing state?</p>
+          <p className="text-xs text-foreground-muted">This does not create charges or change Stripe. It refreshes local subscription state from Stripe.</p>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setSyncTarget(null)} disabled={Boolean(syncingId)} className="rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted disabled:opacity-50">Cancel</button>
+            <button type="button" onClick={runSync} disabled={Boolean(syncingId)} className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50">{syncingId ? "Syncing..." : "Re-sync from Stripe"}</button>
+          </div>
+        </div>
+      </Modal>
+      )}
     </div>
   );
 }

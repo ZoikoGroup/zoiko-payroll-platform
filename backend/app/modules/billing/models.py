@@ -92,6 +92,10 @@ class SubscriptionStatus(str, enum.Enum):
     PAST_DUE = "PAST_DUE"
     SUSPENDED = "SUSPENDED"
     CANCELLED = "CANCELLED"
+    # A paid sign-up whose first payment has not succeeded yet (Stripe
+    # "incomplete", or a Checkout paid by a delayed method). Core access
+    # until it succeeds; never turned into a trial.
+    INCOMPLETE = "INCOMPLETE"
 
 
 class CatalogItemStatus(str, enum.Enum):
@@ -223,6 +227,14 @@ class BillingSubscription(Base):
     # entitlements._resolve_entitlement). Every STANDALONE/ZOIKO_ONE_BUNDLE
     # subscription still always has a real plan_version_id in practice.
     plan_version_id = Column(Integer, ForeignKey("billing_plan_versions.id"), nullable=True, index=True)
+    # plan_version_id above is the EFFECTIVE plan: what the org gets right
+    # now (entitlements, limits, the "Current plan" card). While a
+    # subscription is TRIALING or INCOMPLETE the effective plan is Core and
+    # this column holds the plan that takes over at the first successful
+    # charge (the "Scheduled plan"). Promoted into plan_version_id and
+    # cleared by the first real payment (invoice.paid) or a Super Admin
+    # trial conversion. NULL when nothing is scheduled.
+    scheduled_plan_version_id = Column(Integer, ForeignKey("billing_plan_versions.id"), nullable=True)
     billing_authority = Column(String(30), default=BillingAuthority.STANDALONE.value, nullable=False)
     status = Column(String(20), default=SubscriptionStatus.TRIALING.value, nullable=False, index=True)
     current_period_start = Column(DateTime, nullable=False)

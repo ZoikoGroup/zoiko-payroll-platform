@@ -35,7 +35,7 @@ from app.config import settings
 from app.core.dependencies import get_current_org_admin, get_current_user
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.database import get_db
-from app.modules.billing import entitlements, jurisdiction_entitlement, plan_catalog
+from app.modules.billing import entitlements, jurisdiction_entitlement, plan_catalog, plan_resolver
 from app.modules.billing import notifications as billing_notifications
 from app.modules.billing.models import (
     BillingAuthority,
@@ -43,7 +43,6 @@ from app.modules.billing.models import (
     BillingPlan,
     BillingPlanVersion,
     BillingSubscription,
-    EnterpriseOrderForm,
     PlanVersionStatus,
     SubscriptionStatus,
 )
@@ -140,35 +139,25 @@ def get_my_subscription(
 
     rows = jurisdiction_entitlement.ensure_ledger(db, current_user.organization_id)
     db.commit()  # the read may have seeded or reconciled the country ledger
+
+    # One resolver for plan / price / status / entitlements (plan_resolver.py).
+    # plan_code / plan_name / monthly_price_usd describe the EFFECTIVE plan
+    # (Core during a trial); the chosen plan is commercial_state.scheduled_plan.
+    state = plan_resolver.resolve_commercial_state(db, current_user.organization_id)
+    effective = state["effective_plan"] or {}
+    flags = dict(state["entitlements"])
     if subscription.billing_authority == BillingAuthority.ENTERPRISE_ORDER_FORM.value:
-        # No plan version — the signed Order Form's negotiated limits are the plan.
-        order_form = (
-            db.query(EnterpriseOrderForm)
-            .filter(EnterpriseOrderForm.organization_id == current_user.organization_id)
-            .first()
-        )
-        flags = dict((order_form.negotiated_scale_limits or {}) if order_form else {})
         flags["plan_code"] = "ENTERPRISE"
-    else:
-        flags = plan_catalog.list_entitlement_flags(db, subscription.plan_version_id)
-    plan = _plan_for_subscription(db, subscription)
-    if subscription.billing_authority == BillingAuthority.ENTERPRISE_ORDER_FORM.value:
-        plan_code, plan_name, monthly_price = "ENTERPRISE", (plan.name if plan else "Enterprise"), None
-    elif plan is not None:
-        plan_code, plan_name = plan.code, plan.name
-        monthly_price = sum((i.unit_amount for i in plan_catalog.resolve_plan_price_items(db, plan.code)),
-                            Decimal("0.00"))
-    else:
-        plan_code = plan_name = monthly_price = None
     return BillingMySubscriptionResponse(
         subscription=subscription,
         entitlement_flags=flags,
-        plan_code=plan_code,
-        plan_name=plan_name,
-        monthly_price_usd=monthly_price,
-        is_trial=subscription.status == SubscriptionStatus.TRIALING.value,
-        has_payment_method=bool(subscription.stripe_subscription_id),
+        plan_code=effective.get("code"),
+        plan_name=effective.get("name"),
+        monthly_price_usd=effective.get("monthly_price"),
+        is_trial=state["is_trial"],
+        has_payment_method=state["has_payment_method"],
         intended_plan_code=_intended_plan_code(db, current_user.organization_id),
+        commercial_state=state,
         country_usage={
             "used": sum(1 for r in rows if r.status == jurisdiction_entitlement.ACTIVE),
             "limit": jurisdiction_entitlement.resolve_country_limit(db, current_user.organization_id),
@@ -217,38 +206,15 @@ def get_trial_status(
     if subscription is None:
         return None
 
-    plan_code = None
-    if subscription.plan_version_id is not None:
-        plan_version = (
-            db.query(BillingPlanVersion)
-            .filter(BillingPlanVersion.id == subscription.plan_version_id)
-            .first()
-        )
-        if plan_version is not None:
-            plan = (
-                db.query(BillingPlan)
-                .filter(BillingPlan.id == plan_version.plan_id)
-                .first()
-            )
-            if plan is not None:
-                plan_code = plan.code
-
+    state = plan_resolver.resolve_commercial_state(db, current_user.organization_id)
     return BillingTrialStatusResponse(
         status=subscription.status,
         current_period_start=subscription.current_period_start,
         current_period_end=subscription.current_period_end,
-        plan_code=plan_code,
-        has_payment_method=bool(subscription.stripe_subscription_id),
+        plan_code=(state["effective_plan"] or {}).get("code"),
+        scheduled_plan_code=(state["scheduled_plan"] or {}).get("code"),
+        has_payment_method=state["has_payment_method"],
     )
-
-
-def _plan_for_subscription(db: Session, subscription: BillingSubscription) -> Optional[BillingPlan]:
-    if subscription.plan_version_id is None:
-        return None
-    version = db.query(BillingPlanVersion).filter(BillingPlanVersion.id == subscription.plan_version_id).first()
-    if version is None:
-        return None
-    return db.query(BillingPlan).filter(BillingPlan.id == version.plan_id).first()
 
 
 def _intended_plan_code(db: Session, organization_id: int) -> Optional[str]:
@@ -525,9 +491,14 @@ def create_checkout_session(
         active_sub.status == SubscriptionStatus.ACTIVE.value
         or (active_sub.status == SubscriptionStatus.TRIALING.value and has_stripe_sub)
     ):
+        # During a card-on-file trial the plan the org "is on" for this
+        # purpose is the one it will be charged for (the scheduled plan).
+        compare_version_id = active_sub.plan_version_id
+        if active_sub.status == SubscriptionStatus.TRIALING.value and active_sub.scheduled_plan_version_id:
+            compare_version_id = active_sub.scheduled_plan_version_id
         sub_plan_version = (
             db.query(BillingPlanVersion)
-            .filter(BillingPlanVersion.id == active_sub.plan_version_id)
+            .filter(BillingPlanVersion.id == compare_version_id)
             .first()
         )
         if sub_plan_version and sub_plan_version.plan_id == plan.id:
@@ -545,17 +516,23 @@ def create_checkout_session(
     idempotency_key = f"checkout:{organization_id}:{version.id}:{uuid.uuid4()}"
 
     # Part 2 — Service Commencement Date is the ONLY trigger for recurring
-    # charges, never "checkout completed". Defaults to immediate (now) for
-    # self-service Core/Professional; may be negotiated future-dated.
-    # Carried through Stripe metadata so the checkout.session.completed
-    # webhook (which is where Organization.service_commencement_at is
-    # actually SET — see stripe_webhook below) can read it back.
-    commencement = body.service_commencement_at
-    if (commencement is None and active_sub is not None and not has_stripe_sub
+    # charges, never "checkout completed". Carried through Stripe metadata so
+    # the checkout.session.completed webhook (which is where
+    # Organization.service_commencement_at is actually SET — see
+    # stripe_webhook below) can read it back.
+    #
+    # A paid sign-up is charged NOW and is never a trial. The only deferred
+    # first charge is an organization already in a free (no-card) trial that
+    # chooses its plan: it keeps the remaining trial days and is first
+    # charged when the trial ends. body.service_commencement_at is ignored
+    # (older clients sent now + 30 days for every paid plan, which is what
+    # turned paid sign-ups into trials).
+    if body.service_commencement_at is not None:
+        logger.info("[checkout] org %s: ignoring client service_commencement_at=%s",
+                    organization_id, body.service_commencement_at)
+    commencement = None
+    if (active_sub is not None and not has_stripe_sub
             and active_sub.status == SubscriptionStatus.TRIALING.value and active_sub.current_period_end):
-        # Choosing a plan during the free evaluation keeps the remaining
-        # free days: the card is collected now, the first charge happens
-        # when the evaluation ends (it used to charge immediately).
         commencement = active_sub.current_period_end
     commencement = commencement or datetime.utcnow()
     # Normalize to naive-UTC, this codebase's datetime.utcnow()-based
@@ -700,18 +677,16 @@ def confirm_checkout_session(
     _reconcile_latest_paid_invoice(db, sub)
 
     org = db.query(Organization).filter(Organization.id == current_user.organization_id).first()
-    plan_code = None
-    version_row = db.query(BillingPlanVersion).filter(BillingPlanVersion.id == sub.plan_version_id).first()
-    if version_row is not None:
-        plan_row = db.query(BillingPlan).filter(BillingPlan.id == version_row.plan_id).first()
-        plan_code = plan_row.code if plan_row else None
+    # The plan just paid for: the scheduled plan while the first charge is
+    # still deferred (trial), otherwise the effective plan.
+    chosen = plan_resolver.plan_ref(db, sub.scheduled_plan_version_id or sub.plan_version_id)
     deferred = sub.status == SubscriptionStatus.TRIALING.value
     return BillingCheckoutConfirmResponse(
         status=sub.status,
         workspace_type=(org.workspace_type if org else None) or "PRODUCTION",
-        plan_code=plan_code,
+        plan_code=chosen["code"] if chosen else None,
         deferred=deferred,
-        trial_ends_at=(org.service_commencement_at if (org and deferred) else None),
+        trial_ends_at=(sub.current_period_end if deferred else None),
     )
 
 
@@ -721,18 +696,16 @@ def start_trial(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_org_admin),
 ):
-    """Convert the caller's already-registered PRODUCTION org into a 30-day
-    Professional Evaluation — no Stripe, no card. Reached from
-    PlanReviewPage.jsx's "Start Trial" button, shown on Core and
-    Professional's review pages only (Business has no trial path — those
-    buyers pay directly, enforced by that page simply never rendering the
-    button, since this endpoint takes no plan_code to check server-side).
+    """Start the caller's already-registered org on a 30-day free trial — no
+    Stripe, no card. Reached from PlanReviewPage.jsx's "Start free trial"
+    button (Core and Professional review pages; Business buyers pay
+    directly).
 
-    Deliberately always PROFESSIONAL, matching register_trial's own single
-    trial product (see its docstring) — this app has no per-plan trial
-    concept, so this does not honor whatever plan_code the customer was
-    reviewing; it's the same evaluation /register-trial already offers,
-    just reachable after a real registration instead of only before one.
+    The trial runs on CORE (the effective plan, its entitlements and limits)
+    and the plan the admin chose is the SCHEDULED plan — it takes over when
+    they add a card and the first charge succeeds (plan_resolver.py). If
+    Core has no published version the chosen plan (or Professional) is used
+    instead and TRIAL_CORE_PLAN_UNAVAILABLE is audited.
 
     Idempotent: an org already in EVALUATION is a no-op success (a second
     click/page reload must not error). An org that already has ANY
@@ -763,26 +736,41 @@ def start_trial(
             "This organization already has a commercial relationship — trial conversion is not available."
         )
 
-    plan_version = plan_catalog.get_published_plan_version(db, "PROFESSIONAL")
-    if plan_version is None:
-        raise BadRequestException(
-            "The Professional plan is not available for evaluation yet — please try again later."
-        )
-
     intended_plan_code = None
     if body is not None and body.plan_code:
         candidate = body.plan_code.strip().upper()
         if db.query(BillingPlan.id).filter(BillingPlan.code == candidate).first() is not None:
             intended_plan_code = candidate
 
+    # Scheduled plan: the one chosen (published), else Professional (the
+    # trial's historical product).
+    professional_version = plan_catalog.get_published_plan_version(db, "PROFESSIONAL")
+    scheduled_version = (
+        plan_catalog.get_published_plan_version(db, intended_plan_code) if intended_plan_code else None
+    ) or professional_version
+    # Without a published Core the trial falls back to Professional (the
+    # historical trial product) - never to a bigger chosen plan.
+    plan_version, core_missing = plan_resolver.trial_effective_version(db, professional_version or scheduled_version)
+    if plan_version is None:
+        raise BadRequestException(
+            "Free trials are not available yet — please try again later."
+        )
+    effective_ref = plan_resolver.plan_ref(db, plan_version.id) or {}
+    scheduled_ref = plan_resolver.plan_ref(db, scheduled_version.id) if scheduled_version else None
+
     org.workspace_type = "EVALUATION"
     org.billing_onboarding_status = "TRIALING"
+    plan_resolver.record_signup_path(org, plan_resolver.SIGNUP_PATH_TRIAL,
+                                     (scheduled_ref or {}).get("code") or intended_plan_code)
 
     trial_start = datetime.utcnow()
     trial_end = trial_start + timedelta(days=30)
     subscription = BillingSubscription(
         organization_id=org.id,
         plan_version_id=plan_version.id,
+        scheduled_plan_version_id=(
+            scheduled_version.id if scheduled_version is not None and scheduled_version.id != plan_version.id else None
+        ),
         billing_authority=BillingAuthority.STANDALONE.value,
         status=SubscriptionStatus.TRIALING.value,
         current_period_start=trial_start,
@@ -795,8 +783,10 @@ def start_trial(
             actor_user_id=current_user.id,
             event_type="TRIAL_SUBSCRIPTION_CREATED",
             payload={
-                "plan_code": "PROFESSIONAL",
+                "plan_code": effective_ref.get("code"),
                 "plan_version_id": plan_version.id,
+                "scheduled_plan_code": (scheduled_ref or {}).get("code"),
+                "scheduled_plan_version_id": scheduled_version.id if scheduled_version else None,
                 "trial_days": 30,
                 "current_period_end": trial_end.isoformat(),
                 "source": "plan_review_page",
@@ -804,11 +794,23 @@ def start_trial(
             },
         )
     )
+    if core_missing:
+        db.add(BillingCommercialAuditEvent(
+            organization_id=org.id, actor_user_id=current_user.id,
+            event_type="TRIAL_CORE_PLAN_UNAVAILABLE",
+            payload={"used_plan_version_id": plan_version.id, "source": "plan_review_page"},
+        ))
+        logger.warning("[start-trial] org %s: no published CORE version; trial runs on plan version %s",
+                       org.organization_code, plan_version.id)
     db.commit()
 
-    logger.info("Org %s converted to trial via PlanReviewPage by %s", org.organization_code, current_user.email)
+    logger.info("Org %s started a trial via PlanReviewPage by %s", org.organization_code, current_user.email)
 
-    return BillingStartTrialResponse(workspace_type="EVALUATION", trial_ends_at=trial_end)
+    return BillingStartTrialResponse(
+        workspace_type="EVALUATION", trial_ends_at=trial_end,
+        effective_plan_code=effective_ref.get("code"),
+        scheduled_plan_code=(scheduled_ref or {}).get("code"),
+    )
 
 
 def _infer_component_type(price) -> str:
@@ -845,6 +847,10 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
     customer.subscription.updated webhook re-applies the same version
     idempotently. Country limits are reconciled (a downgrade pauses extra
     countries; checkout already required the admin to acknowledge that)."""
+    # Before the first charge (card-on-file trial) only the SCHEDULED plan
+    # changes: the trial keeps running on its effective plan, nothing is
+    # prorated, and the new plan is what Stripe charges at the trial end.
+    pre_charge = sub.status == SubscriptionStatus.TRIALING.value
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
         # StripeObjects aren't dicts in stripe-python 15+; work on a plain dict.
@@ -855,15 +861,20 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
         stripe.Subscription.modify(
             sub.stripe_subscription_id,
             items=[{"id": items[0]["id"], "price": stripe_price_id}],
-            proration_behavior="create_prorations",
+            proration_behavior="none" if pre_charge else "create_prorations",
             metadata={"organization_id": str(org.id), "organization_code": org.organization_code or "",
                       "zp_environment": _billing_environment(), "plan_version_id": str(version.id)},
         )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe could not change the plan: {str(e)}")
 
-    old_version_id = sub.plan_version_id
-    sub.plan_version_id = version.id
+    if pre_charge:
+        old_version_id = sub.scheduled_plan_version_id or sub.plan_version_id
+        sub.scheduled_plan_version_id = version.id
+    else:
+        old_version_id = sub.plan_version_id
+        sub.plan_version_id = version.id
+        sub.scheduled_plan_version_id = None
     db.flush()
     _sync_subscription_price_item(db, sub, plan.code)
     db.add(BillingCommercialAuditEvent(
@@ -871,15 +882,21 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
         actor_user_id=actor_user_id,
         event_type="SELF_SERVICE_PLAN_CHANGED",
         payload={"from_plan_version_id": old_version_id, "to_plan_version_id": version.id,
+                 "scheduled_only": pre_charge,
                  "stripe_subscription_id": sub.stripe_subscription_id,
                  "countries": impact.get("countries") or [], "country_limit": impact.get("newLimit")},
     ))
-    jurisdiction_entitlement.safe_reconcile(db, org.id, actor_user_id=actor_user_id, reason="plan_changed")
+    if not pre_charge:
+        jurisdiction_entitlement.safe_reconcile(db, org.id, actor_user_id=actor_user_id, reason="plan_changed")
     db.commit()
-    return BillingCheckoutResponse(
-        plan_changed=True, plan_code=plan.code,
-        message=f"Your organization is now on the {plan.name} plan. Any price difference is prorated on your next invoice.",
-    )
+    if pre_charge:
+        starts = sub.current_period_end.strftime("%d %b %Y") if sub.current_period_end else "the end of your trial"
+        message = (f"The {plan.name} plan is now scheduled. It starts on {starts}, "
+                   "when your first charge is taken; your trial continues until then.")
+    else:
+        message = (f"Your organization is now on the {plan.name} plan. "
+                   "Any price difference is prorated on your next invoice.")
+    return BillingCheckoutResponse(plan_changed=True, plan_code=plan.code, message=message)
 
 
 def _webhook_target_exists(db: Session, org_id_str: str, version_id_str: str) -> bool:
@@ -986,6 +1003,12 @@ def _write_invoice_from_stripe(db: Session, sub: BillingSubscription, stripe_inv
 
     existing = db.query(BillingInvoice).filter(BillingInvoice.stripe_invoice_id == stripe_invoice_id).first()
     if existing is not None:
+        # A replayed event never duplicates the row, but a payment that
+        # failed and was later collected must stop reading FAILED (it was
+        # counted as outstanding forever). Only FAILED -> PAID moves here;
+        # refund/dispute statuses are owned by their own events.
+        if status == "PAID" and existing.status == "FAILED":
+            existing.status = "PAID"
         return
 
     try:
@@ -1037,6 +1060,101 @@ def _write_invoice_from_stripe(db: Session, sub: BillingSubscription, stripe_inv
             unit_amount=Decimal(line.amount) / quantity / 100,
             line_total=Decimal(line.amount) / 100,
         ))
+
+
+def apply_stripe_subscription_state(
+    db: Session, sub: BillingSubscription, stripe_subscription: dict, *,
+    event_id: Optional[str] = None, source: str, fetch_current: bool = False,
+    actor_user_id: Optional[int] = None,
+) -> dict:
+    """Apply Stripe subscription state to a local BillingSubscription.
+
+    Used by the customer.subscription.updated webhook and by the Super Admin
+    re-sync action so the same mapping is never copy-pasted. When
+    fetch_current is True, the current subscription is re-read from Stripe so a
+    late/stale webhook cannot roll back a newer plan change."""
+    state = billing_notifications.to_dict(stripe_subscription)
+    stripe_sub_id = state.get("id") or sub.stripe_subscription_id
+    if fetch_current and stripe_sub_id:
+        try:
+            fresh = stripe.Subscription.retrieve(stripe_sub_id)
+            fresh_dict = billing_notifications.to_dict(fresh)
+            if isinstance(fresh_dict, dict) and fresh_dict.get("id") == stripe_sub_id:
+                state = fresh_dict
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[stripe-sync] could not re-read %s, using provided payload: %s", stripe_sub_id, exc)
+
+    before = {
+        "status": sub.status,
+        "plan_version_id": sub.plan_version_id,
+        "scheduled_plan_version_id": sub.scheduled_plan_version_id,
+        "current_period_end": sub.current_period_end.isoformat() if sub.current_period_end else None,
+    }
+    status_map = {
+        "active": SubscriptionStatus.ACTIVE.value,
+        "trialing": SubscriptionStatus.TRIALING.value,
+        "past_due": SubscriptionStatus.PAST_DUE.value,
+        "unpaid": SubscriptionStatus.PAST_DUE.value,
+        "canceled": SubscriptionStatus.CANCELLED.value,
+        "incomplete_expired": SubscriptionStatus.CANCELLED.value,
+        "incomplete": SubscriptionStatus.INCOMPLETE.value,
+    }
+    sub.status = status_map.get(state.get("status"), sub.status)
+    period_start, period_end = _subscription_period(state)
+    if period_start:
+        sub.current_period_start = period_start
+    if period_end:
+        sub.current_period_end = period_end
+    price_id = (((state.get("items") or {}).get("data") or [{}])[0].get("price") or {})
+    price_id = price_id.get("id") if isinstance(price_id, dict) else price_id
+    version = _version_for_stripe_price(db, price_id)
+    effective_changed = False
+    if version:
+        if sub.status in (SubscriptionStatus.TRIALING.value, SubscriptionStatus.INCOMPLETE.value):
+            sub.scheduled_plan_version_id = (
+                version.id if version.id != sub.plan_version_id else None
+            )
+        else:
+            effective_changed = sub.plan_version_id != version.id
+            sub.plan_version_id = version.id
+            sub.scheduled_plan_version_id = None
+        plan = db.query(BillingPlan).filter(BillingPlan.id == version.plan_id).first()
+        if plan:
+            _sync_subscription_price_item(db, sub, plan.code)
+
+    from app.modules.organizations.models import Organization
+    org = db.query(Organization).filter(Organization.id == sub.organization_id).first()
+    if org:
+        org.billing_onboarding_status = {
+            SubscriptionStatus.ACTIVE.value: "ACTIVE",
+            SubscriptionStatus.TRIALING.value: "TRIALING",
+            SubscriptionStatus.PAST_DUE.value: "PAST_DUE",
+            SubscriptionStatus.CANCELLED.value: "CANCELLED",
+            SubscriptionStatus.INCOMPLETE.value: "PENDING_PAYMENT",
+        }.get(sub.status, org.billing_onboarding_status)
+        if sub.status == SubscriptionStatus.ACTIVE.value:
+            org.workspace_type = "PRODUCTION"
+
+    after = {
+        "status": sub.status,
+        "plan_version_id": sub.plan_version_id,
+        "scheduled_plan_version_id": sub.scheduled_plan_version_id,
+        "current_period_end": sub.current_period_end.isoformat() if sub.current_period_end else None,
+    }
+    event_type = "SUBSCRIPTION_RESYNCED_FROM_STRIPE" if source == "super_admin_resync" else "SUBSCRIPTION_UPDATED"
+    payload = {"stripe_status": state.get("status"), **after, "source": source}
+    if source == "super_admin_resync":
+        payload["before"] = before
+    db.add(BillingCommercialAuditEvent(
+        organization_id=sub.organization_id,
+        actor_user_id=actor_user_id,
+        event_type=event_type,
+        payload=payload,
+        stripe_event_id=event_id,
+    ))
+    if effective_changed:
+        jurisdiction_entitlement.safe_reconcile(db, sub.organization_id, reason="subscription_updated")
+    return {"before": before, "after": after, "effective_changed": effective_changed, "stripe_status": state.get("status")}
 
 
 def _reconcile_latest_paid_invoice(db: Session, sub: BillingSubscription) -> None:
@@ -1106,9 +1224,11 @@ def _subscription_period(subscription_object: dict) -> tuple[Optional[datetime],
     item = ((subscription_object.get("items") or {}).get("data") or [{}])[0]
     start = item.get("current_period_start") or subscription_object.get("current_period_start")
     end = item.get("current_period_end") or subscription_object.get("current_period_end")
+    # utcfromtimestamp: periods are stored naive-UTC. fromtimestamp() used the
+    # server's local zone and shifted them on any non-UTC server.
     return (
-        datetime.fromtimestamp(start) if start else None,
-        datetime.fromtimestamp(end) if end else None,
+        datetime.utcfromtimestamp(start) if start else None,
+        datetime.utcfromtimestamp(end) if end else None,
     )
 
 
@@ -1159,7 +1279,17 @@ def _apply_checkout_session_completed(
         except ValueError:
             commencement_dt = None
     is_deferred = commencement_dt is not None and commencement_dt > datetime.utcnow() + timedelta(minutes=5)
-    pending_status = SubscriptionStatus.TRIALING.value if is_deferred else SubscriptionStatus.ACTIVE.value
+    # A Checkout paid by a delayed method completes with payment_status
+    # "unpaid": the sign-up is INCOMPLETE (Core access) until
+    # checkout.session.async_payment_succeeded / invoice.paid — never ACTIVE
+    # on the strength of a payment that hasn't happened, never a trial.
+    unpaid = (data_object.get("payment_status") == "unpaid") and not is_deferred
+    if is_deferred:
+        pending_status = SubscriptionStatus.TRIALING.value
+    elif unpaid:
+        pending_status = SubscriptionStatus.INCOMPLETE.value
+    else:
+        pending_status = SubscriptionStatus.ACTIVE.value
 
     sub = (
         db.query(BillingSubscription)
@@ -1167,15 +1297,15 @@ def _apply_checkout_session_completed(
         .first()
     )
     # Idempotency across the two callers (webhook + success-page confirm):
-    # once this Stripe subscription is linked to the org's row on this plan,
-    # applying the same checkout again must never rewrite it — in particular
-    # a deferred checkout's TRIALING must not overwrite the ACTIVE that a
-    # later invoice.paid already set.
+    # once this Stripe subscription is linked to the org's row on this plan
+    # (as its effective or scheduled plan), applying the same checkout again
+    # must never rewrite it — in particular a deferred checkout's TRIALING
+    # must not overwrite the ACTIVE that a later invoice.paid already set.
     if (
         sub is not None
         and stripe_sub_id
         and sub.stripe_subscription_id == stripe_sub_id
-        and sub.plan_version_id == version_id
+        and version_id in (sub.plan_version_id, sub.scheduled_plan_version_id)
         and sub.status in (SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIALING.value)
     ):
         if stripe_event_id:
@@ -1189,10 +1319,30 @@ def _apply_checkout_session_completed(
             db.commit()
         return sub
 
+    # Effective vs scheduled plan (plan_resolver.py):
+    #   ACTIVE      paid now          -> effective = chosen, nothing scheduled
+    #   TRIALING    card added during a free trial -> the trial keeps its
+    #               effective plan (Core; Professional for trials started
+    #               before this change), chosen plan scheduled
+    #   INCOMPLETE  payment pending   -> effective = Core, chosen scheduled
+    was_trialing = sub is not None and sub.status == SubscriptionStatus.TRIALING.value
+    if pending_status == SubscriptionStatus.ACTIVE.value:
+        effective_version_id, scheduled_version_id = version_id, None
+    elif pending_status == SubscriptionStatus.TRIALING.value and was_trialing and sub.plan_version_id:
+        effective_version_id, scheduled_version_id = sub.plan_version_id, version_id
+    else:
+        chosen = db.query(BillingPlanVersion).filter(BillingPlanVersion.id == version_id).first()
+        core, _ = plan_resolver.trial_effective_version(db, chosen)
+        effective_version_id = core.id if core is not None else version_id
+        scheduled_version_id = version_id
+    if scheduled_version_id == effective_version_id:
+        scheduled_version_id = None
+
     if not sub:
         sub = BillingSubscription(
             organization_id=org_id,
-            plan_version_id=version_id,
+            plan_version_id=effective_version_id,
+            scheduled_plan_version_id=scheduled_version_id,
             status=pending_status,
             current_period_start=period_start,
             current_period_end=period_end,
@@ -1203,7 +1353,8 @@ def _apply_checkout_session_completed(
         # This is the ONLY place status is written outside of
         # convert_trial_to_paid (which is the Super Admin path) and
         # invoice.paid (the real-charge conversion, below).
-        sub.plan_version_id = version_id
+        sub.plan_version_id = effective_version_id
+        sub.scheduled_plan_version_id = scheduled_version_id
         sub.status = pending_status
         sub.current_period_start = period_start
         sub.current_period_end = period_end
@@ -1238,7 +1389,16 @@ def _apply_checkout_session_completed(
     org = db.query(Organization).filter(Organization.id == org_id).first()
     if org:
         org.workspace_type = "EVALUATION" if is_deferred else "PRODUCTION"
-        org.billing_onboarding_status = "TRIALING" if is_deferred else "ACTIVE"
+        org.billing_onboarding_status = (
+            "TRIALING" if is_deferred else ("PENDING_PAYMENT" if unpaid else "ACTIVE")
+        )
+        # The path is recorded once: a free trial that adds a card stays a
+        # "trial" sign-up; anything else reaching checkout is a paid sign-up.
+        plan_resolver.record_signup_path(
+            org,
+            plan_resolver.SIGNUP_PATH_TRIAL if (is_deferred and was_trialing) else plan_resolver.SIGNUP_PATH_PAID_IMMEDIATELY,
+            plan_code,
+        )
         # service_commencement_at is set once only — a later
         # renewal's checkout.session.completed (there isn't one
         # today, but future replan/upgrade flows may reuse this
@@ -1267,7 +1427,9 @@ def _apply_checkout_session_completed(
     db.add(BillingCommercialAuditEvent(
         organization_id=org_id,
         event_type="SELF_SERVICE_CHECKOUT_COMPLETED",
-        payload={"stripe_subscription_id": stripe_sub_id, "plan_version_id": version_id, "source": source},
+        payload={"stripe_subscription_id": stripe_sub_id, "plan_version_id": version_id, "source": source,
+                 "status": pending_status, "effective_plan_version_id": effective_version_id,
+                 "scheduled_plan_version_id": scheduled_version_id},
         stripe_event_id=stripe_event_id,
     ))
     # The plan may have changed max_jurisdictions — pause or restore
@@ -1285,8 +1447,12 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
 
     Handles:
       checkout.session.completed / checkout.session.async_payment_succeeded
-                                  → create/update sub to ACTIVE (only path to ACTIVE)
-      invoice.paid / invoice.payment_succeeded → renew current_period_end
+                                  → create/update sub (ACTIVE when paid, INCOMPLETE
+                                    when payment is pending, TRIALING when a free
+                                    trial added a card)
+      checkout.session.async_payment_failed → sub stays INCOMPLETE
+      invoice.paid / invoice.payment_succeeded → renew current_period_end; the
+                                  first real charge makes the scheduled plan effective
       invoice.payment_failed      → set sub to PAST_DUE
       customer.subscription.deleted → set sub to CANCELLED
 
@@ -1347,64 +1513,41 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                 stripe_event_id=event_id, source="webhook",
             )
 
+    elif event_type == "checkout.session.async_payment_failed":
+        # A paid sign-up whose delayed payment failed: it stays INCOMPLETE
+        # (Core access, payment banner). It is never turned into a trial.
+        metadata = data_object.get("metadata") or {}
+        stripe_sub_id = data_object.get("subscription")
+        if isinstance(stripe_sub_id, dict):
+            stripe_sub_id = stripe_sub_id.get("id")
+        sub = (
+            db.query(BillingSubscription)
+            .filter(BillingSubscription.stripe_subscription_id == stripe_sub_id)
+            .first()
+        ) if stripe_sub_id and not _foreign_checkout_reason(db, metadata) else None
+        if sub is not None and sub.status != SubscriptionStatus.ACTIVE.value:
+            sub.status = SubscriptionStatus.INCOMPLETE.value
+            from app.modules.organizations.models import Organization
+            org = db.query(Organization).filter(Organization.id == sub.organization_id).first()
+            if org:
+                org.billing_onboarding_status = "PENDING_PAYMENT"
+        db.add(BillingCommercialAuditEvent(
+            organization_id=sub.organization_id if sub is not None else None,
+            event_type="CHECKOUT_ASYNC_PAYMENT_FAILED",
+            payload={"stripe_subscription_id": stripe_sub_id, "checkout_session_id": data_object.get("id")},
+            stripe_event_id=event_id,
+        ))
+        db.commit()
+
     elif event_type == "customer.subscription.updated":
         stripe_sub_id = data_object.get("id")
         sub = db.query(BillingSubscription).filter(
             BillingSubscription.stripe_subscription_id == stripe_sub_id
         ).first()
         if sub:
-            # Stripe does not deliver events in order and retries old ones:
-            # apply the subscription's CURRENT state from Stripe, not the
-            # (possibly stale) snapshot in this event, so a late delivery can
-            # never roll back a newer plan change. Falls back to the payload
-            # if Stripe can't be reached.
-            state = data_object
-            try:
-                fresh = stripe.Subscription.retrieve(stripe_sub_id)
-                fresh_dict = fresh.to_dict() if hasattr(fresh, "to_dict") else fresh
-                if isinstance(fresh_dict, dict) and fresh_dict.get("id") == stripe_sub_id:
-                    state = fresh_dict
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[stripe-webhook] could not re-read %s, using event payload: %s", stripe_sub_id, exc)
-            status_map = {
-                "active": SubscriptionStatus.ACTIVE.value,
-                "trialing": SubscriptionStatus.TRIALING.value,
-                "past_due": SubscriptionStatus.PAST_DUE.value,
-                "unpaid": SubscriptionStatus.PAST_DUE.value,
-                "canceled": SubscriptionStatus.CANCELLED.value,
-                "incomplete_expired": SubscriptionStatus.CANCELLED.value,
-            }
-            sub.status = status_map.get(state.get("status"), sub.status)
-            period_start, period_end = _subscription_period(state)
-            if period_start:
-                sub.current_period_start = period_start
-            if period_end:
-                sub.current_period_end = period_end
-            price_id = (((state.get("items") or {}).get("data") or [{}])[0].get("price") or {})
-            price_id = price_id.get("id") if isinstance(price_id, dict) else price_id
-            version = _version_for_stripe_price(db, price_id)
-            if version:
-                sub.plan_version_id = version.id
-                plan = db.query(BillingPlan).filter(BillingPlan.id == version.plan_id).first()
-                if plan:
-                    _sync_subscription_price_item(db, sub, plan.code)
-            from app.modules.organizations.models import Organization
-            org = db.query(Organization).filter(Organization.id == sub.organization_id).first()
-            if org:
-                org.billing_onboarding_status = {
-                    SubscriptionStatus.ACTIVE.value: "ACTIVE",
-                    SubscriptionStatus.TRIALING.value: "TRIALING",
-                    SubscriptionStatus.PAST_DUE.value: "PAST_DUE",
-                    SubscriptionStatus.CANCELLED.value: "CANCELLED",
-                }.get(sub.status, org.billing_onboarding_status)
-            db.add(BillingCommercialAuditEvent(
-                organization_id=sub.organization_id,
-                event_type="SUBSCRIPTION_UPDATED",
-                payload={"stripe_status": state.get("status"), "plan_version_id": sub.plan_version_id},
-                stripe_event_id=event_id,
-            ))
-            if version:
-                jurisdiction_entitlement.safe_reconcile(db, sub.organization_id, reason="subscription_updated")
+            apply_stripe_subscription_state(
+                db, sub, data_object, event_id=event_id, source="webhook", fetch_current=True,
+            )
             db.commit()
 
     # payment_succeeded is the older alias of invoice.paid (same payload).
@@ -1443,8 +1586,15 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
 
             from app.modules.organizations.models import Organization
             org = db.query(Organization).filter(Organization.id == sub.organization_id).first()
+            promoted = False
             if real_payment:
                 sub.status = SubscriptionStatus.ACTIVE.value  # recover from PAST_DUE on payment
+                # First real charge: the scheduled plan becomes the effective
+                # plan (trial / incomplete sign-up -> paying).
+                if sub.scheduled_plan_version_id:
+                    sub.plan_version_id = sub.scheduled_plan_version_id
+                    sub.scheduled_plan_version_id = None
+                    promoted = True
                 if org:
                     # The real charge succeeding is what "only after payment
                     # do you get the normal account" actually means — a
@@ -1458,9 +1608,13 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
             db.add(BillingCommercialAuditEvent(
                 organization_id=sub.organization_id,
                 event_type="SUBSCRIPTION_RENEWED",
-                payload={"stripe_invoice_id": data_object.get("id")},
+                payload={"stripe_invoice_id": data_object.get("id"),
+                         "scheduled_plan_promoted": promoted, "plan_version_id": sub.plan_version_id},
                 stripe_event_id=event_id,
             ))
+            if promoted:
+                db.flush()
+                jurisdiction_entitlement.safe_reconcile(db, sub.organization_id, reason="scheduled_plan_started")
 
             # Part 9 — recovery must reset dunning state immediately,
             # regardless of current stage.
