@@ -1,0 +1,184 @@
+// Flexible column headings for the employee bulk import.
+//
+// A company's own HR sheet rarely uses our exact template headings
+// ("Emp Name", "Mobile No.", "D.O.J.", "Date_of_Joining", "PAN No",
+// "Annual CTC"...). Every heading is cleaned the same way (normalizeHeader)
+// and matched against the accepted names below — no fuzzy guessing: a
+// heading either equals an accepted name after cleaning or it is not used.
+//
+// Deliberately NOT accepted (too vague, a wrong match is worse than none):
+// "id", "code", "number", "account" on their own, and "salary" / "gross
+// salary" for CTC (often a MONTHLY figure — CTC here is annual).
+
+// Words that mean the same in a heading: "PAN No" = "PAN Number" = "PAN #".
+const NUMBER_WORDS = new Set(["no", "num", "nbr", "number"]);
+// Filler words: "Date of Joining" = "Joining Date"-style variants match below.
+const FILLER_WORDS = new Set(["of", "the"]);
+
+export function normalizeHeader(header) {
+  const tokens = String(header ?? "")
+    .replace(/\(.*?\)/g, " ")          // "CTC (annual, INR)" -> "CTC"; "IBAN (DE)" -> "IBAN"
+    .toLowerCase()
+    .replace(/#/g, " no ")             // "Emp #" -> "emp no"
+    .replace(/&/g, " and ")
+    .replace(/[._\-/\\:*?'’"`,;|]+/g, " ")   // "D.O.J." "Date_of_Joining" "E-mail" "A/C" "Name*"
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((t) => (NUMBER_WORDS.has(t) ? "no" : t))
+    .filter((t) => !FILLER_WORDS.has(t));
+  // "d o j" (from "D.O.J.") -> "doj", "a c no" (from "A/C No") -> "ac no":
+  // runs of single letters are joined back into one word.
+  const out = [];
+  let run = "";
+  for (const t of tokens) {
+    if (t.length === 1 && /[a-z]/.test(t)) { run += t; continue; }
+    if (run) { out.push(run); run = ""; }
+    out.push(t);
+  }
+  if (run) out.push(run);
+  return out.join(" ");
+}
+
+// Accepted headings per employee field (the template's own heading is
+// always accepted too). Keys are the import's internal field names.
+export const FIELD_ALIASES = {
+  name: [
+    "Employee Name", "Name", "Emp Name", "Full Name", "Employee", "Staff Name", "Name of Employee",
+    "Employee Full Name",
+  ],
+  email: [
+    "Email", "E-mail", "Email ID", "Email Address", "Mail ID", "Official Email", "Work Email", "Office Email",
+    "Official Email ID",
+  ],
+  phone: [
+    "Phone", "Phone Number", "Mobile", "Mobile No", "Mobile Number", "Contact", "Contact No", "Contact Number",
+    "Cell", "Cell Phone",
+  ],
+  department: ["Department", "Dept", "Division", "Team", "Function"],
+  designation: ["Designation", "Job Title", "Title", "Role", "Position", "Job Role"],
+  employmentType: [
+    "Employment Type", "Emp Type", "Employee Type", "Type of Employment", "Contract Type", "Engagement Type",
+  ],
+  status: ["Status", "Employee Status", "Emp Status", "Employment Status"],
+  dateOfJoining: [
+    "Date of Joining (YYYY-MM-DD)", "Date of Joining", "Joining Date", "DOJ", "Start Date", "Hire Date",
+    "Date Joined", "Joined On",
+  ],
+  ctc: [
+    "CTC", "Annual CTC", "CTC per Annum", "CTC PA", "Cost to Company", "Annual Salary", "Annual Package", "Package",
+  ],
+  bankName: ["Bank Name", "Bank", "Name of Bank"],
+  bankAccountNumber: [
+    "Bank Account Number", "Account Number", "Account No", "A/C No", "Bank A/C", "Bank A/C No", "Acct No",
+    "Bank Ac No", "Bank Account",
+  ],
+  countryCode: ["Country", "Country Code", "Jurisdiction"],
+  ifscCode: ["IFSC Code", "IFSC", "Bank IFSC", "IFSC No"],
+  panNumber: ["PAN Number", "PAN", "PAN No", "PAN Card", "PAN Card No", "Permanent Account Number"],
+  uan: ["UAN", "UAN No", "UAN Number", "PF UAN", "Universal Account Number"],
+  // Existing employees (rows that carry our employee ID are skipped, never
+  // created twice). Phase 3 of the import plan revisits this column.
+  _existingId: ["ID", "Emp ID", "Emp No", "Emp #", "Employee ID", "Employee Code", "Employee No", "Emp Code"],
+};
+
+// Extra accepted headings for statutory columns, per country and field key
+// (each column's own label is always accepted). Matched only within the
+// country being imported, so shared labels (IBAN, BIC...) never collide.
+export const COMPLIANCE_ALIASES = {
+  IN: {
+    esi_number: ["ESI No", "ESIC No", "ESIC Number", "ESI IP No", "IP Number", "Insurance Number", "ESI"],
+    tax_regime: ["Regime", "Income Tax Regime", "IT Regime"],
+  },
+  US: { ssn: ["Social Security Number", "Social Security No"] },
+  UK: {
+    nino: ["NI Number", "NI No", "National Insurance Number", "National Insurance No"],
+    paye_tax_code: ["Tax Code", "PAYE Code"],
+    sort_code: ["Sort Code"],
+  },
+  AU: { tfn: ["Tax File Number"], bsb_code: ["BSB"] },
+  CA: { sin: ["Social Insurance Number"] },
+  DE: { steuer_id: ["Steuer ID", "Steueridentifikationsnummer", "Tax ID"] },
+};
+
+// normalized heading -> field, for the base employee fields. Throws if two
+// fields would claim the same heading (a data mistake caught by the tests).
+export function buildFieldLookup(aliases = FIELD_ALIASES) {
+  const lookup = {};
+  for (const [field, names] of Object.entries(aliases)) {
+    for (const name of names) {
+      const key = normalizeHeader(name);
+      if (lookup[key] && lookup[key] !== field) {
+        throw new Error(`Heading "${name}" would match both ${lookup[key]} and ${field}`);
+      }
+      lookup[key] = field;
+    }
+  }
+  return lookup;
+}
+
+// normalized heading -> statutory spec, for ONE country's columns.
+export function complianceLookupFor(countryCode, specs) {
+  const lookup = {};
+  const extra = COMPLIANCE_ALIASES[countryCode] || {};
+  for (const spec of specs || []) {
+    for (const name of [spec.label, ...(extra[spec.key] || [])]) {
+      lookup[normalizeHeader(name)] = spec;
+    }
+  }
+  return lookup;
+}
+
+// Names shown in the column-matching step.
+export const FIELD_LABELS = {
+  name: "Employee Name", email: "Email", phone: "Phone", department: "Department", designation: "Designation",
+  employmentType: "Employment Type", status: "Status", dateOfJoining: "Date of Joining", ctc: "CTC (annual)",
+  bankName: "Bank Name", bankAccountNumber: "Bank Account Number", countryCode: "Country",
+  ifscCode: "IFSC Code", panNumber: "PAN Number", uan: "UAN", _existingId: "Existing employee ID",
+};
+// Without these the employee cannot be created (the column step asks for them).
+export const REQUIRED_FIELDS = ["name", "email", "designation", "dateOfJoining", "ctc"];
+// India's own employee columns; hidden for other countries.
+export const INDIA_ONLY_FIELDS = ["ifscCode", "panNumber", "uan"];
+
+function editDistance(a, b) {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const tmp = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return row[b.length];
+}
+
+// A likely field for a heading nobody recognised ("Desgination",
+// "Emial"): within 2 typing mistakes of an accepted heading of 5+ letters.
+// Only ever SHOWN as a suggestion — the admin confirms it.
+export function suggestField(header, aliases = FIELD_ALIASES) {
+  const key = normalizeHeader(header);
+  if (key.length < 4) return null;
+  let best = null;
+  for (const [field, names] of Object.entries(aliases)) {
+    if (field === "_existingId") continue;
+    for (const name of names) {
+      const candidate = normalizeHeader(name);
+      if (candidate.length < 5) continue;
+      const distance = editDistance(key, candidate);
+      const limit = candidate.length >= 8 ? 2 : 1;
+      if (distance > 0 && distance <= limit && (!best || distance < best.distance)) best = { field, name, distance };
+    }
+  }
+  return best;
+}
+
+// Accepted headings to list in the template's Instructions sheet.
+export function acceptedHeadings(field) {
+  return [...new Set(FIELD_ALIASES[field] || [])];
+}
+
+export function acceptedComplianceHeadings(countryCode, spec) {
+  return [...new Set([spec.label, ...((COMPLIANCE_ALIASES[countryCode] || {})[spec.key] || [])])];
+}
