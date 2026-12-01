@@ -10,10 +10,11 @@ import PlanLimitMessage, { isPlanLimitError, PLAN_SELECTION_ROUTE } from "../../
 import { emailError, phoneError } from "../../../utils/contactValidation";
 import {
   acceptedComplianceHeadings, acceptedHeadings, buildFieldLookup, complianceLookupFor, FIELD_LABELS,
-  INDIA_ONLY_FIELDS, normalizeHeader, REQUIRED_FIELDS, suggestField,
+  INDIA_ONLY_FIELDS, isIgnoredHeading, missingColumnHint, normalizeHeader, REQUIRED_FIELDS, suggestField,
 } from "./employeeImportHeaders";
 import { normalizeDateValue, normalizeEmploymentType, normalizeStatus, parseAmount } from "./employeeImportValues";
 import { ACCEPT_ATTRIBUTE, applyTextFormat, fileTypeError, friendlyReadError, rowCountError, TEXT_BASE_HEADINGS } from "./employeeImportFile";
+import { findHeaderRow, HEADER_SCAN_ROWS, hiddenRowIndexes, pickSheet, rowPreview, tableFromHeaderRow } from "./employeeImportSheet";
 import ImportColumnMapping from "./ImportColumnMapping";
 
 const COLUMN_MAP = {
@@ -69,6 +70,15 @@ const GENERIC_SAMPLE = { name: "Alex Morgan", email: "alex.morgan@example.com", 
 const EMPLOYEE_CODE_MAX_LENGTH = 20;
 const EMPLOYEE_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9\-_/.]*$/;
 const BANK_TEXT_MAX_LENGTH = 150;
+
+// PAN / IFSC / bank account - same rules as the server (bank_validation.py).
+const PAN_PLACEHOLDER_RE = /^(N\s*\/?\s*\.?\s*A\.?|NIL|NONE|NULL|NOT\s+(AVAILABLE|APPLICABLE)|-+|0+)$/i;
+const IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+const ACCOUNT_SEPARATORS = /[\s-]+/g;
+const accountKey = (value) => String(value ?? "").trim().replace(ACCOUNT_SEPARATORS, "");
+// Excel keeps 15 significant digits: a number cell of 16+ digits has already
+// lost its last digits (1682104000165578 is stored as 1682104000165570).
+const excelDamagedNumber = (value) => typeof value === "number" && Number.isFinite(value) && Math.abs(value) >= 1e15;
 
 function employeeCodeError(code) {
   if (!code) return null;
@@ -299,14 +309,15 @@ function saveRemembered(country, choices) {
 
 function columnIssues(mapping) {
   const used = Object.values(mapping);
-  const missingRequired = REQUIRED_FIELDS.filter((f) => !used.includes(`field:${f}`)).map((f) => FIELD_LABELS[f]);
+  const missingFields = REQUIRED_FIELDS.filter((f) => !used.includes(`field:${f}`));
+  const missingRequired = missingFields.map((f) => FIELD_LABELS[f]);
   const byTarget = {};
   for (const [header, target] of Object.entries(mapping)) {
     if (target) (byTarget[target] = byTarget[target] || []).push(header);
   }
   const duplicates = Object.entries(byTarget).filter(([, headers]) => headers.length > 1)
     .map(([target, headers]) => ({ label: targetLabel(target), headers }));
-  return { missingRequired, duplicates };
+  return { missingRequired, missingFields, duplicates };
 }
 
 function targetLabel(target) {
@@ -355,7 +366,10 @@ function toRowObject(rawRow, importCountry, mapping) {
   // flagged by validateRow (each country is imported separately).
   row.countryCode = normalizeCountryCode(row.countryCode) || importCountry || "";
   row.bankName = row.bankName ? String(row.bankName).trim() : "";
-  row.bankAccountNumber = row.bankAccountNumber ? String(row.bankAccountNumber).trim() : "";
+  const damaged = [];
+  if (excelDamagedNumber(row.bankAccountNumber)) damaged.push("Bank account number");
+  // "322-121-169-930" -> "322121169930", as the server stores it.
+  row.bankAccountNumber = accountKey(row.bankAccountNumber);
   row.accountHolderName = String(row.accountHolderName ?? "").trim();
   row.bankBranch = String(row.bankBranch ?? "").trim();
   // A number cell (1001) is read as text, as the server does.
@@ -367,7 +381,9 @@ function toRowObject(rawRow, importCountry, mapping) {
   // other jurisdiction mirrors EmployeeForm's handleSubmit so a row that
   // switches country away from India never carries stray Indian identifiers.
   const isIndia = row.countryCode === "IN";
-  row.panNumber = isIndia && row.panNumber ? String(row.panNumber).toUpperCase().trim() : "";
+  // "NA", "N/A", "Nil", "-" mean "no PAN" (PAN is optional), not a PAN.
+  row.panNumber = isIndia && row.panNumber && !PAN_PLACEHOLDER_RE.test(String(row.panNumber).trim())
+    ? String(row.panNumber).toUpperCase().trim() : "";
   row.ifscCode = isIndia && row.ifscCode ? String(row.ifscCode).toUpperCase().trim() : "";
   row.uan = isIndia ? row.uan : "";
   // Statutory columns belong to one country; another country's filled-in
@@ -375,11 +391,13 @@ function toRowObject(rawRow, importCountry, mapping) {
   row.complianceFields = {};
   row.foreignColumns = [];
   for (const [spec, value] of filledSpecs) {
+    if (excelDamagedNumber(value)) damaged.push(spec.label);
     if (spec.country === row.countryCode) row.complianceFields[spec.key] = value;
     else row.foreignColumns.push(spec);
   }
   // "No" -> "false", "Non-exempt" -> "Non-Exempt", "N/A" -> dropped, …
   row.complianceFields = normalizeComplianceFields(row.countryCode, row.complianceFields);
+  row._excelDamaged = damaged;
   return row;
 }
 
@@ -438,6 +456,12 @@ function validateRow(row, entitlement, importCountry) {
   if (row.countryCode === "IN" && row.panNumber && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(row.panNumber)) {
     errors.push("PAN format looks incorrect (e.g. ABCDE1234F)");
   }
+  if (row.countryCode === "IN" && row.ifscCode && !IFSC_RE.test(row.ifscCode)) {
+    errors.push(`IFSC '${row.ifscCode}' looks incorrect - it is 11 characters: 4 letters, a zero, then 6 letters or digits (e.g. HDFC0001234). Check for a letter O typed instead of the zero`);
+  }
+  for (const label of row._excelDamaged || []) {
+    errors.push(`${label} has 16 or more digits and Excel saved it as a number, which keeps only 15 - the last digits are lost. Format the column as Text, retype the number and upload again`);
+  }
   if (!EMPLOYMENT_TYPES.includes(row.employmentType)) {
     errors.push(`Employment type "${row.employmentType || "(blank)"}" is not valid — must be exactly one of: ${EMPLOYMENT_TYPES.join(", ")}`);
   }
@@ -458,18 +482,26 @@ function validateRow(row, entitlement, importCountry) {
 // repeats. Emails already on file are flagged too. (National IDs come back
 // masked from the API, so only the server can check those against existing
 // employees.)
-function flagDuplicates(rows, existingEmails) {
+function flagDuplicates(rows, existingEmails, existingAccounts = new Set()) {
   const idKey = (v) => String(v ?? "").replace(/[\s-]/g, "").toUpperCase();
   const seenEmail = new Map();
   const seenId = new Map();
   const seenCode = new Map();
-  rows.forEach(({ row, errors }, i) => {
+  const seenAccount = new Map();
+  rows.forEach(({ row, errors, sheetRow }, i) => {
     if (row._existingId) return;
-    const rowLabel = `row ${i + 2}${row.name ? ` (${row.name})` : ""}`;
+    const rowLabel = `row ${sheetRow ?? i + 2}${row.name ? ` (${row.name})` : ""}`;
     const code = String(row.employeeCode || "").toUpperCase();
     if (code) {
       if (seenCode.has(code)) errors.push(`Same Employee ID as ${seenCode.get(code)} — every employee needs their own ID`);
       else seenCode.set(code, rowLabel);
+    }
+    // One bank account per employee: a copy-pasted account sends salary to the wrong person.
+    const account = accountKey(row.bankAccountNumber);
+    if (account) {
+      if (seenAccount.has(account)) errors.push(`Same bank account as ${seenAccount.get(account)} — each employee needs their own account`);
+      else if (existingAccounts.has(account)) errors.push(`Another employee already has bank account ending ${account.slice(-4)}`);
+      else seenAccount.set(account, rowLabel);
     }
     const email = String(row.email || "").trim().toLowerCase();
     if (email) {
@@ -520,6 +552,15 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
   const [mapping, setMapping] = useState({});
   const [how, setHow] = useState({});
   const [step, setStep] = useState(null);           // null | "columns" | "preview"
+  // Where the employees are in the workbook: every sheet as rows of cells,
+  // the sheet + heading row being read, and each employee row's sheet row number.
+  const [sheets, setSheets] = useState([]);
+  const [sheetChoice, setSheetChoice] = useState(null); // { name, headerIndex }
+  const [rawRowNumbers, setRawRowNumbers] = useState([]);
+  const [skippedTotals, setSkippedTotals] = useState(0);
+  // Hidden / filtered rows (often leavers) are skipped unless the admin includes them.
+  const [skippedHidden, setSkippedHidden] = useState(0);
+  const [includeHidden, setIncludeHidden] = useState(false);
 
   const validCount = parsedRows.filter((r) => r.errors.length === 0 && !r.row._existingId).length;
   const existingCount = parsedRows.filter((r) => r.row._existingId).length;
@@ -542,46 +583,29 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     reader.onload = (evt) => {
       try {
         const data = new Uint8Array(evt.target.result);
-        const workbook = XLSX.read(data, { type: "array", cellDates: true });
-        const firstSheetName = workbook.SheetNames[0];
-        if (!firstSheetName) throw new Error("The file doesn't contain any sheets.");
-        const sheet = workbook.Sheets[firstSheetName];
-        const rawRows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
-
-        if (rawRows.length === 0) {
-          setParseError("No data rows found. Make sure the first row has headers and there's at least one employee below it.");
-          return;
-        }
-        const tooMany = rowCountError(rawRows.length);
-        if (tooMany) { setParseError(tooMany); return; }
-
-        // Every heading is listed; columns without a heading are ignored.
-        const headers = Object.keys(rawRows[0]).filter((x) => !/^__EMPTY/.test(x) && String(x).trim() !== "");
-        const ownCompliance = complianceLookupFor(importCountry, countrySpecs(importCountry));
-        const remembered = loadRemembered(importCountry);
-        const nextMapping = {};
-        const nextHow = {};
-        for (const header of headers) {
-          const auto = autoTarget(header, ownCompliance);
-          const key = normalizeHeader(header);
-          if (!auto && key in remembered) {
-            nextMapping[header] = remembered[key];
-            nextHow[header] = "remembered";
-          } else {
-            nextMapping[header] = auto;
-            nextHow[header] = auto ? "auto" : "none";
-          }
-        }
-        setRawRows(rawRows);
-        setMapping(nextMapping);
-        setHow(nextHow);
-        const issues = columnIssues(nextMapping);
-        const unanswered = headers.some((x) => !nextMapping[x] && nextHow[x] !== "remembered");
-        if (issues.missingRequired.length || issues.duplicates.length || unanswered) {
-          setStep("columns");
-        } else {
-          buildPreview(rawRows, nextMapping);
-        }
+        // cellStyles: needed for SheetJS to report hidden / filtered rows.
+        const workbook = XLSX.read(data, { type: "array", cellDates: true, cellStyles: true });
+        if (!workbook.SheetNames.length) throw new Error("The file doesn't contain any sheets.");
+        // Every sheet as rows of cells (blank rows kept, so row numbers match
+        // the sheet). A hidden sheet is only read when chosen by hand.
+        const sheetFlags = workbook.Workbook?.Sheets || [];
+        const list = workbook.SheetNames.map((name, i) => {
+          const sheet = workbook.Sheets[name];
+          const ref = sheet?.["!ref"];
+          return {
+            name,
+            hidden: !!sheetFlags[i]?.Hidden,
+            firstRow: ref ? XLSX.utils.decode_range(ref).s.r + 1 : 1,
+            hiddenRows: sheet ? hiddenRowIndexes(sheet, XLSX) : new Set(),
+            aoa: sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", blankrows: true, raw: true }) : [],
+          };
+        });
+        setSheets(list);
+        setIncludeHidden(false);
+        // The employees may be on any sheet, under title rows: read the sheet
+        // and heading row with the most recognised headings.
+        const pick = pickSheet(list, headingScorer());
+        readTable(list, pick.name, pick.headerIndex, false);
       } catch (err) {
         setParseError(friendlyReadError(err));
       }
@@ -590,21 +614,91 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     reader.readAsArrayBuffer(file);
   }
 
+  // 1 when a heading is recognised (or was mapped before in this browser).
+  function headingScorer() {
+    const ownCompliance = complianceLookupFor(importCountry, countrySpecs(importCountry));
+    const remembered = loadRemembered(importCountry);
+    return (text) => (autoTarget(text, ownCompliance) || remembered[normalizeHeader(text)] ? 1 : 0);
+  }
+
+  // Reads the table under heading row `headerIndex` of sheet `name` and
+  // matches its columns. headerIndex -1 = no heading row found yet.
+  function readTable(list, name, headerIndex, withHidden = includeHidden) {
+    const sheet = list.find((x) => x.name === name);
+    setSheetChoice({ name, headerIndex });
+    setParseError("");
+    setParsedRows([]);
+    const table = sheet && headerIndex >= 0
+      ? tableFromHeaderRow(sheet.aoa, headerIndex, sheet.firstRow, { hiddenRows: sheet.hiddenRows, includeHidden: withHidden })
+      : { headers: [], rows: [], rowNumbers: [], skippedTotals: 0, skippedHidden: 0 };
+    const { headers } = table;
+    const tooMany = rowCountError(table.rows.length);
+    if (tooMany) { setParseError(tooMany); setStep(null); return; }
+
+    // Every heading is listed; columns without a heading are ignored.
+    const ownCompliance = complianceLookupFor(importCountry, countrySpecs(importCountry));
+    const remembered = loadRemembered(importCountry);
+    const nextMapping = {};
+    const nextHow = {};
+    for (const header of headers) {
+      const auto = autoTarget(header, ownCompliance);
+      const key = normalizeHeader(header);
+      if (!auto && key in remembered) {
+        nextMapping[header] = remembered[key];
+        nextHow[header] = "remembered";
+      } else if (!auto && isIgnoredHeading(header)) {
+        // A serial-number column ("S.No."): not used, and needs no answer.
+        nextMapping[header] = "";
+        nextHow[header] = "ignored";
+      } else {
+        nextMapping[header] = auto;
+        nextHow[header] = auto ? "auto" : "none";
+      }
+    }
+    setRawRows(table.rows);
+    setRawRowNumbers(table.rowNumbers);
+    setSkippedTotals(table.skippedTotals);
+    setSkippedHidden(table.skippedHidden);
+    setMapping(nextMapping);
+    setHow(nextHow);
+    const issues = columnIssues(nextMapping);
+    const unanswered = headers.some((x) => !nextMapping[x] && nextHow[x] !== "remembered" && nextHow[x] !== "ignored");
+    if (!headers.length || !table.rows.length || issues.missingRequired.length || issues.duplicates.length || unanswered) {
+      setStep("columns");
+    } else {
+      buildPreview(table.rows, nextMapping, table.rowNumbers);
+    }
+  }
+
+  // Hidden rows in or out: the same sheet and heading row, read again.
+  function toggleHidden(checked) {
+    setIncludeHidden(checked);
+    readTable(sheets, sheetChoice.name, sheetChoice.headerIndex, checked);
+  }
+
+  // Another sheet: find its heading row again.
+  function chooseSheet(name) {
+    const sheet = sheets.find((x) => x.name === name);
+    readTable(sheets, name, sheet ? findHeaderRow(sheet.aoa, headingScorer()).index : -1);
+  }
+
   // Rows -> checked preview. An Employee ID that matches an existing
   // employee marks the row as already imported (skipped); any other ID
   // becomes the new employee's code; a blank one is generated by the server.
-  function buildPreview(sheetRows, columnMapping) {
+  function buildPreview(sheetRows, columnMapping, rowNumbers = rawRowNumbers) {
     const existingCodes = new Set(existingEmployees.map((e) => String(e.employeeCode || "").trim().toUpperCase()).filter(Boolean));
-    const rows = sheetRows.map((rawRow) => {
+    const rows = sheetRows.map((rawRow, i) => {
       const row = toRowObject(rawRow, importCountry, columnMapping);
       if (row.employeeCode && existingCodes.has(row.employeeCode.toUpperCase())) {
         row._existingId = row.employeeCode;
       }
       const errors = row._existingId ? [] : validateRow(row, entitlement, importCountry);
-      return { row, errors };
+      return { row, errors, sheetRow: rowNumbers[i] };
     });
     const existingEmails = new Set(existingEmployees.map((e) => String(e.email || "").trim().toLowerCase()).filter(Boolean));
-    setParsedRows(flagDuplicates(rows, existingEmails));
+    // Masked accounts ("****1234", shown to roles without bank access) can't be compared here; the server checks them.
+    const existingAccounts = new Set(existingEmployees.map((e) => accountKey(e.bankAccountNumber)).filter((a) => a && !/[*•]/.test(a)));
+    setParsedRows(flagDuplicates(rows, existingEmails, existingAccounts));
     setStep("preview");
   }
 
@@ -637,7 +731,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     const target = mapping[header] || "";
     const sample = rawRows.find((r) => String(r[header] ?? "").trim() !== "")?.[header] ?? "";
     let suggestion = null;
-    if (!target) {
+    if (!target && how[header] !== "ignored") {
       const s = suggestField(header);
       if (s && (importCountry === "IN" || !INDIA_ONLY_FIELDS.includes(s.field))) {
         suggestion = { value: `field:${s.field}`, label: FIELD_LABELS[s.field] };
@@ -645,9 +739,22 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     }
     return { header, target, how: how[header], sample: sample instanceof Date ? normalizeDateValue(sample, importCountry) : sample, suggestion };
   });
+  // Why the sheet gave nothing to import yet (shown instead of an empty table).
+  const currentSheet = sheets.find((x) => x.name === sheetChoice?.name);
+  const tableProblem = !sheetChoice ? ""
+    : sheetChoice.headerIndex < 0 || Object.keys(mapping).length === 0
+      ? `No column headings found on sheet “${sheetChoice.name}”. Choose the sheet and the row that holds the headings (Employee Name, Email, ...).`
+      : rawRows.length === 0
+        ? `No employee rows found under the headings on row ${(currentSheet?.firstRow || 1) + sheetChoice.headerIndex} of sheet “${sheetChoice.name}”.`
+        : "";
   const issues = columnIssues(mapping);
+  // Headings that fill nothing yet (serial-number columns left out): what a
+  // missing required field could still be mapped from.
+  const unusedHeaders = Object.keys(mapping).filter((x) => !mapping[x] && how[x] !== "ignored");
   const issuesForUi = {
     missingRequired: issues.missingRequired,
+    // One line per missing required field: why, and what to do.
+    missingHints: issues.missingFields.map((f) => ({ label: FIELD_LABELS[f], hint: missingColumnHint(f, unusedHeaders) })),
     duplicates: issues.duplicates.map((d) => ({ ...d, label: d.label in FIELD_LABELS ? d.label
       : (ownSpecs.find((sp) => sp.key === d.label)?.label || d.label) })),
   };
@@ -655,7 +762,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
   async function handleImport() {
     const rowsToImport = parsedRows.filter((r) => r.errors.length === 0 && !r.row._existingId).map((r) => {
       // eslint-disable-next-line no-unused-vars
-      const { _existingId, foreignColumns, ...rest } = r.row;
+      const { _existingId, foreignColumns, _excelDamaged, ...rest } = r.row;
       return rest;
     });
     if (rowsToImport.length === 0) return;
@@ -685,10 +792,20 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     }
   }
 
+  function clearWorkbook() {
+    setSheets([]);
+    setSheetChoice(null);
+    setRawRowNumbers([]);
+    setSkippedTotals(0);
+    setSkippedHidden(0);
+    setIncludeHidden(false);
+  }
+
   function handleReupload() {
     setFileName("");
     setParsedRows([]);
     setRawRows([]);
+    clearWorkbook();
     setMapping({});
     setStep(null);
     setParseError("");
@@ -704,6 +821,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     setFileName("");
     setParsedRows([]);
     setRawRows([]);
+    clearWorkbook();
     setMapping({});
     setStep(null);
     setParseError("");
@@ -901,7 +1019,60 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
               </div>
             )}
 
-            {step === "columns" && (
+            {sheetChoice && (step === "columns" || step === "preview") && (
+              <div className="mt-5 flex flex-wrap items-end gap-3 rounded-[14px] border border-border bg-surface-muted/50 px-3 py-2.5" aria-label="Where the employees are">
+                <label className="flex flex-col gap-1 text-[11px] font-semibold text-foreground-muted">
+                  Sheet
+                  <select aria-label="Sheet" value={sheetChoice.name} onChange={(e) => chooseSheet(e.target.value)}
+                    className="rounded-[10px] border border-border bg-surface px-2.5 py-1.5 text-[12px] text-foreground focus:border-primary focus:outline-none">
+                    {sheets.map((x) => (
+                      <option key={x.name} value={x.name}>{x.name}{x.hidden ? " (hidden)" : ""}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] font-semibold text-foreground-muted">
+                  Headings on row
+                  <select aria-label="Headings on row" value={sheetChoice.headerIndex}
+                    onChange={(e) => readTable(sheets, sheetChoice.name, Number(e.target.value))}
+                    className="w-full rounded-[10px] border border-border bg-surface px-2.5 py-1.5 text-[12px] text-foreground focus:border-primary focus:outline-none">
+                    {sheetChoice.headerIndex < 0 && <option value={-1}>Choose the row with the headings</option>}
+                    {(currentSheet?.aoa || []).slice(0, HEADER_SCAN_ROWS).map((cells, i) => (
+                      <option key={i} value={i}>Row {(currentSheet?.firstRow || 1) + i}: {rowPreview(cells)}</option>
+                    ))}
+                  </select>
+                </label>
+                <p className="w-full text-[11px] text-foreground-muted">
+                  {rawRows.length} employee row{rawRows.length === 1 ? "" : "s"} found under the headings
+                  {skippedTotals > 0 ? ` · ${skippedTotals} total row${skippedTotals === 1 ? "" : "s"} skipped` : ""}
+                  {skippedHidden > 0 ? ` · ${skippedHidden} hidden row${skippedHidden === 1 ? "" : "s"} skipped` : ""}.
+                  {" "}Title rows above the headings are ignored.
+                </p>
+                {(skippedHidden > 0 || includeHidden) && (
+                  <label className="flex w-full items-center gap-2 text-[12px] text-foreground">
+                    <input type="checkbox" checked={includeHidden} onChange={(e) => toggleHidden(e.target.checked)}
+                      aria-label="Include hidden rows" />
+                    Include hidden rows
+                    <span className="text-[11px] text-foreground-muted">
+                      (rows hidden or filtered out in Excel - often employees who have left)
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
+
+            {step === "columns" && tableProblem && (
+              <div className="mt-3">
+                <div className="flex gap-2 rounded-[12px] border border-error/20 bg-error/10 px-3 py-2 text-[12px] text-error" role="alert">
+                  <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  <span>{tableProblem}</span>
+                </div>
+                <button type="button" onClick={handleReupload} className="mt-3 text-[13px] font-semibold text-primary hover:text-primary-hover">
+                  Upload a different file
+                </button>
+              </div>
+            )}
+
+            {step === "columns" && !tableProblem && (
               <ImportColumnMapping columns={columnRows} options={columnOptions} issues={issuesForUi}
                 onChange={changeColumn} onContinue={continueToPreview} onReupload={handleReupload}
                 countryName={importCountryName} />

@@ -95,6 +95,8 @@ export const FIELD_ALIASES = {
     "Account Holder Name", "A/C Holder Name", "A/C Holder", "Account Holder", "Acc Holder Name",
     "Bank Account Holder Name", "Account Name", "Bank Account Name", "Name as per Bank",
     "Name as per Bank Account", "Name in Bank", "Beneficiary Name", "Payee Name",
+    // "Holder" makes it the holder's name, not the bank's ("A/C Holder Bank Name" in Indian salary sheets).
+    "A/C Holder Bank Name", "Account Holder Bank Name",
   ],
   // "Branch" alone is NOT accepted: in HR sheets it often means the company's office.
   bankBranch: ["Bank Branch", "Bank Branch Name", "Branch Name", "Bank Branch Location", "Branch Location", "Branch City"],
@@ -176,6 +178,16 @@ export function complianceLookupFor(countryCode, specs) {
   return lookup;
 }
 
+// Serial-number columns ("S.No.", "Sr. No.", "Sl No", "#"...): never an
+// employee field. They are shown as "Not used" automatically, so they don't
+// force the column step; the admin can still map one by hand.
+export const IGNORED_HEADINGS = ["S No", "SNo", "Sr No", "SrNo", "Sl No", "Serial No", "Serial", "Sr", "Sl", "#"];
+const IGNORED_KEYS = new Set(IGNORED_HEADINGS.map(normalizeHeader));
+
+export function isIgnoredHeading(header) {
+  return IGNORED_KEYS.has(normalizeHeader(header));
+}
+
 // Names shown in the column-matching step.
 export const FIELD_LABELS = {
   name: "Employee Name", email: "Email", phone: "Phone", department: "Department", designation: "Designation",
@@ -225,6 +237,40 @@ export function suggestField(header, aliases = FIELD_ALIASES) {
 }
 
 // Accepted headings to list in the template's Instructions sheet.
+// Pay columns that are (almost always) MONTHLY. CTC here is annual, so these
+// are never matched to it; when CTC is missing, the hint names them so the
+// admin knows why the sheet's pay column wasn't used.
+const MONTHLY_PAY_KEYS = new Set([
+  "salary", "gross", "gross salary", "gross pay", "net salary", "net pay", "take home", "take home pay",
+  "basic", "basic salary", "total earnings", "earnings", "gross earnings",
+].map(normalizeHeader));
+
+export function isMonthlyPayHeading(header) {
+  const key = normalizeHeader(header);
+  return MONTHLY_PAY_KEYS.has(key) || /\bmonthly\b/.test(key) || /\bper month\b/.test(key);
+}
+
+// What to tell the admin when a REQUIRED field has no column.
+// unusedHeaders: the sheet's headings that fill nothing yet.
+export function missingColumnHint(field, unusedHeaders = []) {
+  const label = FIELD_LABELS[field] || field;
+  // A typo'd heading ("Joinining Date") already offers a one-click fix.
+  const near = unusedHeaders.find((x) => suggestField(x)?.field === field);
+  if (near) return `“${near}” looks like ${label} — click “Use it” next to it in the table below.`;
+  if (field === "ctc") {
+    const monthly = unusedHeaders.filter(isMonthlyPayHeading);
+    const base = "Add a column with each employee's ANNUAL cost to company (e.g. 12,00,000 or 12 lakh).";
+    return monthly.length
+      ? `${monthly.map((x) => `“${x}”`).join(", ")} look${monthly.length === 1 ? "s" : ""} like a monthly amount, so ${monthly.length === 1 ? "it isn't" : "they aren't"} used as annual CTC. ${base}`
+      : `Your sheet has no annual CTC column. ${base}`;
+  }
+  if (field === "email") {
+    return "Your sheet has no Email column. Add one with each employee's own email address — every employee needs a unique email.";
+  }
+  if (unusedHeaders.length) return `Your sheet has no ${label} column. If one of the columns below holds it, choose ${label} for it; otherwise add the column.`;
+  return `Your sheet has no ${label} column — add it to the sheet.`;
+}
+
 export function acceptedHeadings(field) {
   return [...new Set(FIELD_ALIASES[field] || [])];
 }

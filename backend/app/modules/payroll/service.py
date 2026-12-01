@@ -32180,6 +32180,47 @@ def _validate_employee_contact(fields: dict, country_code: Optional[str], curren
         raise BadRequestException(str(exc)) from None
 
 
+def _validate_employee_bank(fields: dict, country_code: Optional[str], current=None) -> dict:
+    """PAN placeholder -> no PAN, IFSC format (India), bank account without
+    spaces / dashes (see bank_validation). A failure is a 400."""
+    from app.modules.payroll.bank_validation import BankValidationError, normalize_employee_bank
+
+    try:
+        return normalize_employee_bank(fields, country_code, current=current)
+    except BankValidationError as exc:
+        raise BadRequestException(str(exc)) from None
+
+
+def _account_key(value) -> Optional[str]:
+    from app.modules.payroll.bank_validation import normalize_bank_account
+    return normalize_bank_account(value)
+
+
+def check_duplicate_bank_account(db: Session, organization_id: int, bank_account: Optional[str],
+                                 exclude_employee_id: Optional[int] = None) -> None:
+    """Two employees paid into one bank account is almost always a copy-paste
+    mistake (salary would reach the wrong person): refused with a 409.
+    Compared without spaces / dashes; only the last 4 digits are shown."""
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll.bank_validation import normalize_bank_account
+
+    account = normalize_bank_account(bank_account)
+    if not account:
+        return
+    stored = sa_func.replace(sa_func.replace(PayrollEmployee.bank_account, " ", ""), "-", "")
+    query = organization_scoped(db, PayrollEmployee, organization_id).with_entities(PayrollEmployee.id).filter(
+        stored == account,
+    )
+    if exclude_employee_id:
+        query = query.filter(PayrollEmployee.id != exclude_employee_id)
+    if query.first():
+        raise HTTPException(
+            http_status.HTTP_409_CONFLICT,
+            detail=f"Another employee already has bank account ending {account[-4:]} - each employee "
+                   f"needs their own account.",
+        )
+
+
 def _resolve_employee_country(db: Session, organization_id: int, explicit_country_code: Optional[str]) -> str:
     """Per-employee jurisdiction override if given, else the org's default —
     same fallback pattern _resolve_employee_calc_inputs uses for payroll
@@ -32257,6 +32298,7 @@ def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> 
     _assert_employee_country_entitled(db, organization_id, country_code)
     employee_data["country_code"] = country_code
     _validate_employee_contact(employee_data, country_code)
+    _validate_employee_bank(employee_data, country_code)
     _fill_missing_basic_hra(employee_data, db, organization_id)
     strategy = get_employee_validation_strategy(country_code)
     employee_data["compliance_fields"] = strategy.validate(employee_data.get("compliance_fields") or {})
@@ -32266,6 +32308,7 @@ def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> 
         db, organization_id, employee_data.get("email"), country_code,
         employee_data.get("pan"), employee_data["compliance_fields"],
     )
+    check_duplicate_bank_account(db, organization_id, employee_data.get("bank_account"))
 
     own_code = str(employee_data.get("employee_code") or "").strip()
     if own_code:
@@ -32350,6 +32393,7 @@ def update_employee(db: Session, employee_id: int, data: EmployeeUpdate, organiz
     # Only a changed email / phone is checked: an unchanged legacy value
     # saved before these rules does not block editing other fields.
     _validate_employee_contact(updates, country_code, current=employee)
+    _validate_employee_bank(updates, country_code, current=employee)
 
     check_duplicate_employee_identifiers(
         db, organization_id,
@@ -32357,6 +32401,9 @@ def update_employee(db: Session, employee_id: int, data: EmployeeUpdate, organiz
         updates.get("pan", employee.pan), updates.get("compliance_fields", employee.compliance_fields or {}),
         exclude_employee_id=employee.id,
     )
+    # Only a changed account is checked (an existing shared account does not block other edits).
+    if updates.get("bank_account") and updates["bank_account"] != _account_key(employee.bank_account):
+        check_duplicate_bank_account(db, organization_id, updates["bank_account"], exclude_employee_id=employee.id)
 
     # Snapshot old values BEFORE mutating, for the declaration-history
     # audit below — same "old_value from the row, not from `updates`"
@@ -32784,6 +32831,7 @@ def bulk_create_employees(db: Session, data: BulkEmployeeRequest, organization_i
         try:
             _assert_employee_country_entitled(db, organization_id, country_code)
             _validate_employee_contact(mapped, country_code)
+            _validate_employee_bank(mapped, country_code)
             strategy = get_employee_validation_strategy(country_code)
             mapped["compliance_fields"] = strategy.validate(row.complianceFields or {})
             mapped.update(strategy.sync_to_columns(mapped["compliance_fields"]))
@@ -32791,6 +32839,8 @@ def bulk_create_employees(db: Session, data: BulkEmployeeRequest, organization_i
                 db, organization_id, mapped.get("email"), country_code,
                 mapped.get("pan"), mapped["compliance_fields"],
             )
+            # Earlier rows of this file are already flushed, so they are found too.
+            check_duplicate_bank_account(db, organization_id, mapped.get("bank_account"))
         except Exception as exc:
             failed.append(_bulk_row_failure({"email": row.email, "name": row.name}, exc))
             continue
@@ -32903,6 +32953,9 @@ def bulk_update_employees(db: Session, data: BulkEmployeeRequest, organization_i
                 mapped["country_code"] = country_code
                 mapped.update(strategy.sync_to_columns(mapped["compliance_fields"]))
             _validate_employee_contact(mapped, mapped.get("country_code", employee.country_code), current=employee)
+            _validate_employee_bank(mapped, mapped.get("country_code", employee.country_code), current=employee)
+            if mapped.get("bank_account") and mapped["bank_account"] != _account_key(employee.bank_account):
+                check_duplicate_bank_account(db, organization_id, mapped["bank_account"], exclude_employee_id=employee.id)
             check_duplicate_employee_identifiers(
                 db, organization_id,
                 mapped.get("email", employee.email),

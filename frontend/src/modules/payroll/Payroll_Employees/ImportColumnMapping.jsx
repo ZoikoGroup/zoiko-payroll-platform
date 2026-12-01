@@ -7,7 +7,7 @@ import { AlertCircle, CheckCircle, Columns3 } from "lucide-react";
 //
 // columns: [{ header, target, how: "auto" | "remembered" | "manual" | "none", sample, suggestion }]
 // options: [{ value, label, group }]   ("" = Not used)
-// issues:  { missingRequired: [label], duplicates: [{ label, headers: [..] }] }
+// issues:  { missingRequired: [label], missingHints: [{ label, hint }], duplicates: [{ label, headers: [..] }] }
 
 const selectCls = "w-full rounded-[10px] border border-border bg-surface px-2.5 py-1.5 text-[12px] text-foreground focus:border-primary focus:outline-none";
 const HOW = {
@@ -15,12 +15,14 @@ const HOW = {
   remembered: { text: "your earlier choice", cls: "bg-info/10 text-info" },
   manual: { text: "chosen", cls: "bg-info/10 text-info" },
   none: { text: "not used", cls: "bg-surface-muted text-foreground-muted" },
+  ignored: { text: "serial number · not used", cls: "bg-surface-muted text-foreground-muted" },
 };
 
 export default function ImportColumnMapping({ columns, options, issues, onChange, onContinue, onReupload, countryName }) {
   const groups = [...new Set(options.map((o) => o.group).filter(Boolean))];
   const blocked = issues.missingRequired.length > 0 || issues.duplicates.length > 0;
-  const unrecognised = columns.filter((c) => !c.target).length;
+  // Serial-number columns are left out on purpose - not "unrecognised".
+  const unrecognised = columns.filter((c) => !c.target && c.how !== "ignored").length;
 
   return (
     <div className="mt-5 space-y-3" aria-label="Check columns">
@@ -39,7 +41,16 @@ export default function ImportColumnMapping({ columns, options, issues, onChange
       {issues.missingRequired.length > 0 && (
         <div className="flex gap-2 rounded-[12px] border border-error/20 bg-error/10 px-3 py-2 text-[12px] text-error" role="alert">
           <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-          <span>No column for: <b>{issues.missingRequired.join(", ")}</b>. Choose which column holds each — every employee needs them.</span>
+          <div>
+            <span>No column for: <b>{issues.missingRequired.join(", ")}</b>. Choose which column holds each — every employee needs them.</span>
+            {issues.missingHints?.length > 0 && (
+              <ul className="mt-1.5 list-disc space-y-0.5 pl-4" aria-label="How to fix the missing columns">
+                {issues.missingHints.map((m) => (
+                  <li key={m.label}><b>{m.label}:</b> {m.hint}</li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       )}
       {issues.duplicates.map((d) => (
@@ -60,9 +71,9 @@ export default function ImportColumnMapping({ columns, options, issues, onChange
           </thead>
           <tbody className="divide-y divide-border">
             {columns.map((c) => {
-              const how = HOW[c.target ? c.how : "none"] || HOW.auto;
+              const how = HOW[c.target ? c.how : c.how === "ignored" ? "ignored" : "none"] || HOW.auto;
               return (
-                <tr key={c.header} className={c.target ? "" : "bg-warning/5"}>
+                <tr key={c.header} className={c.target || c.how === "ignored" ? "" : "bg-warning/5"}>
                   <td className="px-3 py-2 align-top font-semibold text-foreground">
                     {c.header}
                     <span className={`ml-2 inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${how.cls}`}>{how.text}</span>

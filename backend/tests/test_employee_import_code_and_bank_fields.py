@@ -155,3 +155,83 @@ def test_add_and_bulk_update_carry_holder_name_and_branch(db, organization, no_a
 def test_holder_name_and_branch_are_bank_fields():
     for key in ("bank_account_holder_name", "bank_branch", "accountHolderName", "bankBranch"):
         assert field_class_of(key) == FIELD_BANK, key
+
+
+# ── C4: PAN placeholder, IFSC format, bank account (bank_validation) ────────
+
+from app.modules.payroll.bank_validation import ifsc_error, is_pan_placeholder, normalize_bank_account  # noqa: E402
+
+
+@pytest.mark.parametrize("value", ["NA", "na", "N/A", "N.A.", "n a", "Nil", "NONE", "-", "--", "Not Available", "not applicable"])
+def test_pan_placeholders_mean_no_pan(value):
+    assert is_pan_placeholder(value)
+
+
+@pytest.mark.parametrize("value", ["ABCDE1234F", "NAPPA1234B", "NAN"])
+def test_real_pans_are_not_placeholders(value):
+    assert not is_pan_placeholder(value)
+
+
+@pytest.mark.parametrize("value", ["HDFC0001234", "SBIN0007504", "IDIB000T006", "hdfc0001234"])
+def test_valid_ifsc(value):
+    assert ifsc_error(value) is None
+
+
+@pytest.mark.parametrize("value", ["HDFC000473", "UBINO532762", "BARBOMALAKP", "091-409-843", "HDFC00012345"])
+def test_invalid_ifsc(value):
+    assert "looks incorrect" in ifsc_error(value)
+
+
+def test_account_spaces_and_dashes_removed():
+    assert normalize_bank_account(" 322-121-169-930 ") == "322121169930" and normalize_bank_account(" - ") is None
+
+
+def test_two_employees_with_pan_na_both_import(db, organization, no_advisory_lock):
+    result = service.bulk_create_employees(db, BulkEmployeeRequest(employees=[
+        _row("No Pan One", "np1@example.com", panNumber="NA"),
+        _row("No Pan Two", "np2@example.com", panNumber="N/A"),
+    ]), organization.id)
+    assert result["failed"] == [] and [e.pan for e in result["employees"]] == [None, None]
+
+
+def test_bad_ifsc_fails_only_that_row_and_good_one_is_upper_cased(db, organization, no_advisory_lock):
+    result = service.bulk_create_employees(db, BulkEmployeeRequest(employees=[
+        _row("Bad Ifsc", "bad@example.com", ifscCode="UBINO532762"),
+        _row("Good Ifsc", "good@example.com", ifscCode="sbin0007504"),
+    ]), organization.id)
+    assert result["created"] == 1 and result["employees"][0].ifsc == "SBIN0007504"
+    assert "IFSC 'UBINO532762' looks incorrect" in result["failed"][0]["reason"]
+
+
+def test_same_bank_account_twice_in_a_file_fails_the_second_row(db, organization, no_advisory_lock):
+    result = service.bulk_create_employees(db, BulkEmployeeRequest(employees=[
+        _row("First", "first@example.com", bankAccountNumber="344010100051970"),
+        _row("Copy Paste", "copy@example.com", bankAccountNumber="3440-1010-0051-970"),
+    ]), organization.id)
+    assert result["created"] == 1 and result["employees"][0].bank_account == "344010100051970"
+    (failure,) = result["failed"]
+    assert failure["row"]["name"] == "Copy Paste" and "ending 1970" in failure["reason"]
+
+
+def test_add_employee_refuses_an_account_already_used(db, organization, no_advisory_lock):
+    _create(db, organization, bankAccountNumber="11300292116")
+    with pytest.raises(HTTPException) as exc:
+        _create(db, organization, email="other@example.com", bankAccountNumber="113 0029 2116")
+    assert exc.value.status_code == 409
+
+
+def test_unchanged_legacy_values_stay_editable(db, organization):
+    """A bad IFSC and a shared account saved before these rules do not block
+    editing another field; changing the IFSC to another bad value does."""
+    from app.modules.payroll.schemas import EmployeeUpdate
+    for code, email in (("L1", "l1@example.com"), ("L2", "l2@example.com")):
+        db.add(PayrollEmployee(organization_id=organization.id, employee_code=code, name=code, email=email,
+                               country_code="IN", ifsc="HDFC000473", bank_account="999"))
+    db.commit()
+    emp = db.query(PayrollEmployee).filter_by(employee_code="L1").one()
+    updated = service.update_employee(db, emp.id, EmployeeUpdate(designation="Lead", ifscCode="HDFC000473",
+                                                                bankAccountNumber="999"), organization.id)
+    assert updated.designation == "Lead"
+    with pytest.raises(HTTPException) as exc:
+        service.update_employee(db, emp.id, EmployeeUpdate(ifscCode="UBINO532762"), organization.id)
+    assert exc.value.status_code == 400
