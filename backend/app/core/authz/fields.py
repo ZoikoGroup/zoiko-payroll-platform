@@ -56,7 +56,7 @@ _CONTACT = (
     "email", "phone", "address_line1", "address_line2", "address_town", "address_county",
     "address_postcode", "residence_state", "residence_locality", "date_of_birth",
 )
-_BANK = ("bank_name", "bank_account", "ifsc", "routing")
+_BANK = ("bank_name", "bank_account", "bank_account_holder_name", "bank_branch", "ifsc", "routing")
 _SALARY = ("ctc", "basic", "hra")
 _TAX = (
     "pan", "uan", "tax_residency_status", "director_ni_method", "tax_regime", "tax_code",
@@ -109,7 +109,10 @@ def _build() -> Dict[str, str]:
 
 # API serialization aliases that differ from the camelCase column name
 # (EmployeeResponse writes bankAccount as bankAccountNumber, and so on).
-_SERIALIZATION_ALIASES = {"bankAccountNumber": "bank_account", "panNumber": "pan", "ifscCode": "ifsc"}
+_SERIALIZATION_ALIASES = {
+    "bankAccountNumber": "bank_account", "panNumber": "pan", "ifscCode": "ifsc",
+    "accountHolderName": "bank_account_holder_name",
+}
 
 # column name, camelCase alias AND API alias -> field class.
 COLUMN_FIELD_CLASS: Dict[str, str] = _build()

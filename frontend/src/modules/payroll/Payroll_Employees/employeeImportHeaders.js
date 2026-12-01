@@ -72,13 +72,21 @@ export const FIELD_ALIASES = {
     "Bank Account Number", "Account Number", "Account No", "A/C No", "Bank A/C", "Bank A/C No", "Acct No",
     "Bank Ac No", "Bank Account",
   ],
+  accountHolderName: [
+    "Account Holder Name", "A/C Holder Name", "A/C Holder", "Account Holder", "Acc Holder Name",
+    "Bank Account Holder Name", "Account Name", "Bank Account Name", "Name as per Bank",
+    "Name as per Bank Account", "Name in Bank", "Beneficiary Name", "Payee Name",
+  ],
+  // "Branch" alone is NOT accepted: in HR sheets it often means the company's office.
+  bankBranch: ["Bank Branch", "Bank Branch Name", "Branch Name", "Bank Branch Location", "Branch Location", "Branch City"],
   countryCode: ["Country", "Country Code", "Jurisdiction"],
   ifscCode: ["IFSC Code", "IFSC", "Bank IFSC", "IFSC No"],
   panNumber: ["PAN Number", "PAN", "PAN No", "PAN Card", "PAN Card No", "Permanent Account Number"],
   uan: ["UAN", "UAN No", "UAN Number", "PF UAN", "Universal Account Number"],
-  // Existing employees (rows that carry our employee ID are skipped, never
-  // created twice). Phase 3 of the import plan revisits this column.
-  _existingId: ["ID", "Emp ID", "Emp No", "Emp #", "Employee ID", "Employee Code", "Employee No", "Emp Code"],
+  // The company's own employee ID: kept as the employee's code; blank ->
+  // the platform generates one; an ID that matches an existing employee
+  // marks the row as already imported (skipped, never created twice).
+  employeeCode: ["Employee ID", "ID", "Emp ID", "Emp No", "Emp #", "Employee Code", "Employee No", "Emp Code"],
 };
 
 // Extra accepted headings for statutory columns, per country and field key
@@ -132,8 +140,9 @@ export function complianceLookupFor(countryCode, specs) {
 export const FIELD_LABELS = {
   name: "Employee Name", email: "Email", phone: "Phone", department: "Department", designation: "Designation",
   employmentType: "Employment Type", status: "Status", dateOfJoining: "Date of Joining", ctc: "CTC (annual)",
-  bankName: "Bank Name", bankAccountNumber: "Bank Account Number", countryCode: "Country",
-  ifscCode: "IFSC Code", panNumber: "PAN Number", uan: "UAN", _existingId: "Existing employee ID",
+  bankName: "Bank Name", bankAccountNumber: "Bank Account Number", accountHolderName: "Account Holder Name",
+  bankBranch: "Bank Branch", countryCode: "Country",
+  ifscCode: "IFSC Code", panNumber: "PAN Number", uan: "UAN", employeeCode: "Employee ID",
 };
 // Without these the employee cannot be created (the column step asks for them).
 export const REQUIRED_FIELDS = ["name", "email", "designation", "dateOfJoining", "ctc"];
@@ -162,7 +171,7 @@ export function suggestField(header, aliases = FIELD_ALIASES) {
   if (key.length < 4) return null;
   let best = null;
   for (const [field, names] of Object.entries(aliases)) {
-    if (field === "_existingId") continue;
+    if (field === "employeeCode") continue;
     for (const name of names) {
       const candidate = normalizeHeader(name);
       if (candidate.length < 5) continue;

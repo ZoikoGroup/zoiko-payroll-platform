@@ -16,7 +16,7 @@ import { normalizeDateValue, normalizeEmploymentType, normalizeStatus, parseAmou
 import ImportColumnMapping from "./ImportColumnMapping";
 
 const COLUMN_MAP = {
-  "ID": "_existingId",
+  "Employee ID": "employeeCode",
   "Employee Name": "name",
   "Email": "email",
   "Phone": "phone",
@@ -28,6 +28,8 @@ const COLUMN_MAP = {
   "CTC": "ctc",
   "Bank Name": "bankName",
   "Bank Account Number": "bankAccountNumber",
+  "Account Holder Name": "accountHolderName",
+  "Bank Branch": "bankBranch",
   "Country": "countryCode",
   "IFSC Code": "ifscCode",
   "PAN Number": "panNumber",
@@ -47,20 +49,32 @@ const COLUMN_MAP = {
 // IFSC/PAN/UAN are India's dedicated columns, so only India's template has them.
 const IN_DEDICATED_HEADERS = ["IFSC Code", "PAN Number", "UAN"];
 const BASE_TEMPLATE_HEADERS = Object.keys(COLUMN_MAP)
-  .filter((h) => h !== "ID" && h !== "Country")
+  .filter((h) => h !== "Country")
   .filter((h) => !IN_DEDICATED_HEADERS.includes(h));
 const REQUIRED_BASE_HEADERS = ["Employee Name", "Email", "Designation", "Date of Joining (YYYY-MM-DD)", "CTC"];
 
 // A sample employee per country, so each template reads like that
 // country's own payroll (salary in its currency, a local bank).
 const COUNTRY_SAMPLES = {
-  IN: { name: "Asha Rao", email: "asha.rao@example.com", phone: "+91 98765 43210", bank: "HDFC Bank", account: "123456789012", ctc: 1200000 },
-  US: { name: "Jordan Lee", email: "jordan.lee@example.com", phone: "+1 415 555 0123", bank: "Chase", account: "000123456789", ctc: 85000 },
-  UK: { name: "Oliver Smith", email: "oliver.smith@example.com", phone: "+44 7700 900123", bank: "Barclays", account: "12345678", ctc: 45000 },
+  IN: { name: "Asha Rao", email: "asha.rao@example.com", phone: "+91 98765 43210", bank: "HDFC Bank", account: "123456789012", branch: "MG Road, Bengaluru", ctc: 1200000 },
+  US: { name: "Jordan Lee", email: "jordan.lee@example.com", phone: "+1 415 555 0123", bank: "Chase", account: "000123456789", branch: "Market Street, San Francisco", ctc: 85000 },
+  UK: { name: "Oliver Smith", email: "oliver.smith@example.com", phone: "+44 7700 900123", bank: "Barclays", account: "12345678", branch: "Oxford Street, London", ctc: 45000 },
 };
 // Phone samples carry the country code ("+..."): Excel keeps them as text, so
 // the leading + and 0 are not lost the way a plain number cell loses them.
-const GENERIC_SAMPLE = { name: "Alex Morgan", email: "alex.morgan@example.com", phone: "+44 20 7946 0123", bank: "Example Bank", account: "12345678", ctc: 60000 };
+const GENERIC_SAMPLE = { name: "Alex Morgan", email: "alex.morgan@example.com", phone: "+44 20 7946 0123", bank: "Example Bank", account: "12345678", branch: "Main Branch", ctc: 60000 };
+
+// The company's own employee ID - same rule as the server (service.employee_code_error).
+const EMPLOYEE_CODE_MAX_LENGTH = 20;
+const EMPLOYEE_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9\-_/.]*$/;
+const BANK_TEXT_MAX_LENGTH = 150;
+
+function employeeCodeError(code) {
+  if (!code) return null;
+  if (code.length > EMPLOYEE_CODE_MAX_LENGTH) return `Employee ID "${code}" is longer than ${EMPLOYEE_CODE_MAX_LENGTH} characters`;
+  if (!EMPLOYEE_CODE_RE.test(code)) return `Employee ID "${code}" may only use letters, digits and - _ / . (starting with a letter or digit)`;
+  return null;
+}
 
 function countryName(countryCode) {
   return COUNTRIES.find((c) => c.code === countryCode)?.name || countryCode;
@@ -131,6 +145,7 @@ function templateHeadersFor(countryCode) {
 function sampleRowFor(countryCode) {
   const sample = COUNTRY_SAMPLES[countryCode] || GENERIC_SAMPLE;
   const row = {
+    "Employee ID": "EMP001",
     "Employee Name": sample.name,
     "Email": sample.email,
     "Phone": sample.phone,
@@ -142,6 +157,8 @@ function sampleRowFor(countryCode) {
     [ctcHeader(countryCode)]: sample.ctc,
     "Bank Name": sample.bank,
     "Bank Account Number": sample.account,
+    "Account Holder Name": sample.name,
+    "Bank Branch": sample.branch,
   };
   if (countryCode === "IN") {
     row["IFSC Code"] = "HDFC0001234";
@@ -168,6 +185,9 @@ function instructionRowsFor(countryCode) {
       ? "Date, e.g. 2026-01-15, 01/15/2026 (month first) or Jan 15, 2026"
       : "Date, e.g. 2026-01-15, 15/01/2026 (day first) or 15-Jan-2026";
     else if (base === "Email") accepts = "A valid email address, e.g. name@company.com";
+    else if (base === "Employee ID") accepts = `Your own employee ID - up to ${EMPLOYEE_CODE_MAX_LENGTH} letters, digits and - _ / . Leave blank and the system creates one. An ID that matches an existing employee skips that row`;
+    else if (base === "Account Holder Name") accepts = `Name on the salary account, up to ${BANK_TEXT_MAX_LENGTH} characters`;
+    else if (base === "Bank Branch") accepts = `The bank's branch, up to ${BANK_TEXT_MAX_LENGTH} characters`;
     else if (base === "Phone") accepts = "Digits with the country code, e.g. +44 7700 900123 (a number without + is read as a number of this country)";
     else if (spec?.choices && spec.choices.every((c) => ["true", "false"].includes(c.toLowerCase()))) accepts = "Yes or No";
     else if (spec?.choices) accepts = `${[...new Set(spec.choices)].join(", ")} (any capitalisation)`;
@@ -329,6 +349,10 @@ function toRowObject(rawRow, importCountry, mapping) {
   row.countryCode = normalizeCountryCode(row.countryCode) || importCountry || "";
   row.bankName = row.bankName ? String(row.bankName).trim() : "";
   row.bankAccountNumber = row.bankAccountNumber ? String(row.bankAccountNumber).trim() : "";
+  row.accountHolderName = String(row.accountHolderName ?? "").trim();
+  row.bankBranch = String(row.bankBranch ?? "").trim();
+  // A number cell (1001) is read as text, as the server does.
+  row.employeeCode = String(row.employeeCode ?? "").trim();
   // "12,00,000", "₹12,00,000/-", "12 lakh", "85k" -> a number; unreadable text stays as typed.
   row.ctc = row.ctc === "" ? "" : parseAmount(row.ctc);
 
@@ -383,6 +407,10 @@ function validateRow(row, entitlement, importCountry) {
   else if (emailError(row.email)) errors.push(emailError(row.email));
   if (phoneError(row.phone)) errors.push(phoneError(row.phone));
   if (!String(row.designation || "").trim()) errors.push("Designation is required");
+  const codeProblem = employeeCodeError(row.employeeCode);
+  if (codeProblem) errors.push(codeProblem);
+  if (row.accountHolderName.length > BANK_TEXT_MAX_LENGTH) errors.push(`Account holder name is longer than ${BANK_TEXT_MAX_LENGTH} characters`);
+  if (row.bankBranch.length > BANK_TEXT_MAX_LENGTH) errors.push(`Bank branch is longer than ${BANK_TEXT_MAX_LENGTH} characters`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(row.dateOfJoining || "")) {
     errors.push(row.dateOfJoining ? `Date of joining "${row.dateOfJoining}" was not understood — e.g. 2026-01-15 or 15/01/2026` : "Date of joining is missing or invalid");
   }
@@ -427,9 +455,15 @@ function flagDuplicates(rows, existingEmails) {
   const idKey = (v) => String(v ?? "").replace(/[\s-]/g, "").toUpperCase();
   const seenEmail = new Map();
   const seenId = new Map();
+  const seenCode = new Map();
   rows.forEach(({ row, errors }, i) => {
     if (row._existingId) return;
     const rowLabel = `row ${i + 2}${row.name ? ` (${row.name})` : ""}`;
+    const code = String(row.employeeCode || "").toUpperCase();
+    if (code) {
+      if (seenCode.has(code)) errors.push(`Same Employee ID as ${seenCode.get(code)} — every employee needs their own ID`);
+      else seenCode.set(code, rowLabel);
+    }
     const email = String(row.email || "").trim().toLowerCase();
     if (email) {
       if (seenEmail.has(email)) errors.push(`Same email as ${seenEmail.get(email)} — every employee needs their own email`);
@@ -544,17 +578,15 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     reader.readAsArrayBuffer(file);
   }
 
-  // Rows -> checked preview. An ID column marks an EXISTING employee only
-  // when the ID matches one; any other ID is just the company's own code,
-  // and the row is added as a new employee (the platform gives its own code).
+  // Rows -> checked preview. An Employee ID that matches an existing
+  // employee marks the row as already imported (skipped); any other ID
+  // becomes the new employee's code; a blank one is generated by the server.
   function buildPreview(sheetRows, columnMapping) {
     const existingCodes = new Set(existingEmployees.map((e) => String(e.employeeCode || "").trim().toUpperCase()).filter(Boolean));
     const rows = sheetRows.map((rawRow) => {
       const row = toRowObject(rawRow, importCountry, columnMapping);
-      const id = String(row._existingId ?? "").trim();
-      if (id && !existingCodes.has(id.toUpperCase())) {
-        row.unmatchedId = id;
-        row._existingId = "";
+      if (row.employeeCode && existingCodes.has(row.employeeCode.toUpperCase())) {
+        row._existingId = row.employeeCode;
       }
       const errors = row._existingId ? [] : validateRow(row, entitlement, importCountry);
       return { row, errors };
@@ -611,7 +643,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
   async function handleImport() {
     const rowsToImport = parsedRows.filter((r) => r.errors.length === 0 && !r.row._existingId).map((r) => {
       // eslint-disable-next-line no-unused-vars
-      const { _existingId, foreignColumns, unmatchedId, ...rest } = r.row;
+      const { _existingId, foreignColumns, ...rest } = r.row;
       return rest;
     });
     if (rowsToImport.length === 0) return;
@@ -916,9 +948,9 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
                             {row._existingId && (
                               <span className="ml-2 inline-flex items-center rounded-full bg-info/10 px-2 py-0.5 text-[10px] font-bold text-info">existing · will be skipped</span>
                             )}
-                            {row.unmatchedId && (
+                            {!row._existingId && (
                               <span className="mt-0.5 block text-[11px] text-foreground-muted">
-                                ID “{row.unmatchedId}” is not an existing employee — added as a new employee with the platform&apos;s own employee code.
+                                {row.employeeCode ? <>Employee ID: <b>{row.employeeCode}</b> (yours)</> : "Employee ID: created by the system"}
                               </span>
                             )}
                             {errors.length > 0 && (

@@ -130,12 +130,59 @@ check("required columns and duplicates block the preview", mapping.includes("dis
 check("typo suggestions need a click", mapping.includes("Did you mean") && mapping.includes("onChange(c.header, c.suggestion.value)"));
 check("choices remembered in this browser, safely", modal.includes("zp.employeeImport.columns.")
   && /try \{ return JSON\.parse\(window\.localStorage/.test(modal) && /catch \{ \/\* storage off \*\/ \}/.test(modal));
-check("an ID column skips a row only for an existing employee", modal.includes("existingCodes.has(id.toUpperCase())")
-  && modal.includes("row.unmatchedId = id") && modal.includes("is not an existing employee"));
-check("display-only markers never reach the server", modal.includes("const { _existingId, foreignColumns, unmatchedId, ...rest } = r.row;"));
+check("an Employee ID skips a row only for an existing employee",
+  modal.includes("existingCodes.has(row.employeeCode.toUpperCase())") && modal.includes("row._existingId = row.employeeCode"));
+check("display-only markers never reach the server; the Employee ID does",
+  modal.includes("const { _existingId, foreignColumns, ...rest } = r.row;") && !modal.includes("unmatchedId"));
+
+// ── B2: Employee ID + account holder name + bank branch ─────────────────
+check("Employee ID headings", ["Employee ID", "Emp ID", "Emp Code", "Employee Code", "ID", "Emp #"]
+  .every((x) => field(x) === "employeeCode"));
+check("account holder headings", ["Account Holder Name", "A/C Holder Name", "A/C Holder", "Acc. Holder Name",
+  "Name as per Bank", "Beneficiary Name", "Payee Name", "Bank Account Name"].every((x) => field(x) === "accountHolderName"));
+check("bank branch headings", ["Bank Branch", "Branch Name", "Bank Branch Name", "Branch City", "Branch Location"]
+  .every((x) => field(x) === "bankBranch"));
+check("'Branch' alone (often the company office) is not taken as the bank branch", field("Branch") === undefined);
+check("template: Employee ID is the first column, holder + branch follow the account number",
+  Object.keys(columnMap)[0] === "Employee ID" && columnMap["Employee ID"] === "employeeCode"
+  && Object.keys(columnMap).indexOf("Account Holder Name") === Object.keys(columnMap).indexOf("Bank Account Number") + 1
+  && columnMap["Bank Branch"] === "bankBranch" && modal.includes('.filter((h) => h !== "Country")'));
+check("template sample + Instructions explain the Employee ID", modal.includes('"Employee ID": "EMP001"')
+  && modal.includes("Leave blank and the system creates one"));
+check("Employee ID rule matches the server (20 chars; letters, digits, - _ / .)",
+  modal.includes("EMPLOYEE_CODE_MAX_LENGTH = 20") && modal.includes("/^[A-Za-z0-9][A-Za-z0-9\\-_/.]*$/"));
+check("Employee ID repeated in the file is an error", modal.includes("Same Employee ID as"));
+check("preview says whose Employee ID it is", modal.includes("(yours)") && modal.includes("Employee ID: created by the system"));
+check("holder name and branch are trimmed and length-checked", modal.includes("row.accountHolderName = String(")
+  && modal.includes("row.bankBranch = String(") && modal.includes("BANK_TEXT_MAX_LENGTH = 150"));
 check("CTC and date must really be readable", modal.includes('typeof row.ctc !== "number"')
   && modal.includes("was not understood") && modal.includes("parseAmount(row.ctc)") && modal.includes("normalizeDateValue(row.dateOfJoining, importCountry)"));
 check("import only from the checked preview", modal.includes('step !== "preview"'));
+
+// ── B3: employee screens carry account holder name + bank branch ─────────
+const readScreen = (f) => readFileSync(resolve(SRC, `${DIR}${f}`), "utf-8");
+const form = readScreen("EmployeeForm.jsx");
+const detail = readScreen("EmployeeDetailPanel.jsx");
+const bulkEdit = readScreen("EmployeeBulkEditPanel.jsx");
+const list = readScreen("EmployeeListPage.jsx");
+const sendTemplate = readScreen("SendTemplateBuilder.jsx");
+check("form: both fields start empty, are edited and saved trimmed (blank -> null)",
+  form.includes('accountHolderName: "",') && form.includes('bankBranch: "",')
+  && form.includes('update("accountHolderName"') && form.includes('update("bankBranch"')
+  && form.includes('accountHolderName: (form.accountHolderName || "").trim() || null')
+  && form.includes('bankBranch: (form.bankBranch || "").trim() || null'));
+check("form: inputs never get a null value and stop at 150 characters",
+  form.includes('value={form.accountHolderName || ""}') && form.includes('value={form.bankBranch || ""}')
+  && (form.match(/maxLength=\{150\}/g) || []).length >= 2);
+check("detail panel shows both", detail.includes('label="Account holder" value={employee.accountHolderName}')
+  && detail.includes('label="Bank branch" value={employee.bankBranch}'));
+check("bulk edit offers both", bulkEdit.includes('{ key: "accountHolderName", label: "Account holder name", type: "text" }')
+  && bulkEdit.includes('{ key: "bankBranch", label: "Bank branch", type: "text" }'));
+check("export uses the import template's headings (re-imports cleanly)", list.includes('"Employee ID": emp.employeeCode')
+  && list.includes('"Account Holder Name": emp.accountHolderName') && list.includes('"Bank Branch": emp.bankBranch')
+  && ["Employee ID", "Account Holder Name", "Bank Branch"].every((x) => columnMap[x]));
+check("Send Template (employee self-service) is unchanged", sendTemplate.includes(
+  'const SELF_SERVICE_KEYS = ["bankName", "bankAccountNumber", "ifscCode", "panNumber", "uan"];'));
 
 if (failures.length) {
   console.error(`employee-import-headers validation: ${failures.length} failed, ${passed} passed`);

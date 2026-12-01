@@ -210,6 +210,9 @@ class PayrollEmployee(Base):
 
     bank_name        = Column(String(100), nullable=True)
     bank_account     = Column(String(50), nullable=True)
+    # Name on the salary account and the bank's branch (migration 49a6301fb17b).
+    bank_account_holder_name = Column(String(150), nullable=True)
+    bank_branch      = Column(String(150), nullable=True)
     pan              = Column(String(20), nullable=True)
     uan              = Column(String(20), nullable=True)
     ifsc             = Column(String(20), nullable=True)
