@@ -791,6 +791,7 @@ _JOB_INFO = {
     "assist_sweep": ("Assist maintenance", "Knowledge expiry and Assist retention clean-up."),
     "support_access_sweep": ("Support access sweep", "Ends expired support grants and escalates overdue reviews."),
     "token_cleanup_sweep": ("Token clean-up", "Removes expired revoked tokens and one-time links."),
+    "trial_reminder": ("Trial reminders", "Emails no-card trials 7 and 1 days before they end (BIL-005)."),
 }
 
 
@@ -804,6 +805,7 @@ def _job_interval_seconds(name: str) -> int:
         "assist_sweep": settings.ASSIST_SWEEP_INTERVAL_HOURS * 3600,
         "support_access_sweep": settings.SUPPORT_ACCESS_SWEEP_INTERVAL_SECONDS,
         "token_cleanup_sweep": settings.TOKEN_CLEANUP_SWEEP_INTERVAL_HOURS * 3600,
+        "trial_reminder": settings.TRIAL_REMINDER_INTERVAL_HOURS * 3600,
     }.get(name, 86400)
 
 
@@ -853,6 +855,7 @@ def _service_health_report(db: Session) -> dict:
         _job_health("trial_expiry_sweep", billing_scheduler.last_run_status, now),
         _job_health("dunning_sweep", billing_scheduler.dunning_last_run_status, now),
         _job_health("bwm_aggregation", billing_scheduler.bwm_last_run_status, now),
+        _job_health("trial_reminder", billing_scheduler.trial_reminder_last_run_status, now),
         _job_health("assist_sweep", assist_scheduler.last_run_status, now),
         _job_health("support_access_sweep", support_access_scheduler.last_run_status, now),
         _job_health("token_cleanup_sweep", auth_scheduler.last_run_status, now),
@@ -898,6 +901,40 @@ def service_health(
 def _integration(slug, name, category, configured, status, description, optional=False):
     return {"slug": slug, "name": name, "category": category, "configured": bool(configured),
             "optional": optional, "status": status, "description": description}
+
+
+@router.get("/platform/email-health")
+def email_health(db: Session = Depends(get_db), _admin=Depends(get_current_super_admin)):
+    """Email delivery configuration health (billing overhaul P4). Names,
+    modes and yes/no facts only - never a password, key or full SMTP
+    credential.
+
+    mode: production (real delivery) | local (blocked unless the Mailpit
+    sandbox is on) | test. See docs/billing/EMAIL_AND_BILLING_SETTINGS.md."""
+    from app.config import settings
+    from app.core import outbound
+    from app.services import email_service
+
+    smtp = email_service._get_smtp_settings(db=db)
+    mode = {outbound.PRODUCTION_LIKE: "production", outbound.LOCAL: "local", outbound.TEST: "test"}.get(
+        outbound.delivery_mode(), outbound.delivery_mode())
+    from_address = (smtp.get("from_email") or "").strip()
+    domain = from_address.rsplit("@", 1)[-1].lower() if "@" in from_address else ""
+    target = outbound.smtp_target(smtp) if smtp.get("host") else None
+    sandbox = outbound.sandbox_enabled()
+    return {
+        "mode": mode,
+        "smtp_host_set": bool((smtp.get("host") or "").strip()),
+        "from_address": from_address,
+        "from_domain_valid": bool(domain) and not domain.endswith((".example", ".invalid", ".test", ".local", "localhost")),
+        "sandbox_enabled": sandbox,
+        "sandbox_target": (f"{settings.LOCAL_MAIL_SANDBOX_HOST}:{settings.LOCAL_MAIL_SANDBOX_PORT}"
+                           if sandbox else None),
+        "emails_leave_this_server": target is not None,
+        "stripe_webhook_secret_set": bool(settings.STRIPE_WEBHOOK_SECRET),
+        "delivered_status_available": False,   # D7: needs the mail provider's delivery webhooks
+        "problems": email_service.email_delivery_problems(db),
+    }
 
 
 @router.get("/platform/integrations")

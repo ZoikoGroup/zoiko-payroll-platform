@@ -13,6 +13,7 @@ applies to its own audit table. No route in this file adds an entitlement
 check to any OTHER module's router — that wiring is a separate, later task.
 """
 
+import logging
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -25,6 +26,7 @@ from app.core.dependencies import get_current_super_admin
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.database import get_db
 from app.modules.billing import entitlements, plan_catalog, trial_lifecycle
+from app.modules.billing import notifications as billing_notifications
 from app.modules.billing.enterprise_order_form import list_order_form_eligibility, record_order_form
 from app.modules.billing.models import (
     BillingCommercialAuditEvent,
@@ -57,6 +59,8 @@ from app.modules.billing.schemas import (
 )
 
 router = APIRouter(prefix="/super-admin/billing", tags=["Super Admin Billing"])
+
+logger = logging.getLogger("zoiko_payroll.billing.admin")
 
 
 # ── Plan catalog ─────────────────────────────────────────────────────────
@@ -312,17 +316,21 @@ def get_invoice_explanation(
 def list_billing_email_log(
     organization_id: Optional[int] = Query(None),
     outcome: Optional[str] = Query(None, description="sent | failed | not_delivered | pending | skipped_duplicate"),
+    delivery_status: Optional[str] = Query(
+        None, description="queued | sent | failed | suppressed_local_mode | duplicate_skipped"),
+    event_type: Optional[str] = Query(None, description="e.g. billing.invoice_issued"),
     limit: int = Query(100, ge=1, le=500),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
-    """Billing + organization-welcome emails across organizations, plus any
+    """Billing + organization-welcome emails across organizations (every
+    send attempt, with its delivery status and document number), plus any
     platform configuration problem that stops email reaching inboxes."""
-    from app.modules.billing import notifications as billing_notifications
     from app.modules.organizations.models import Organization
     from app.services.email_service import email_delivery_problems
 
-    emails = billing_notifications.email_log(db, organization_id, limit=limit, outcome=outcome)
+    emails = billing_notifications.email_log(db, organization_id, limit=limit, outcome=outcome,
+                                             delivery_status=delivery_status, event_type=event_type)
     org_ids = {e["organizationId"] for e in emails if e["organizationId"]}
     names = dict(
         db.query(Organization.id, Organization.organization_name).filter(Organization.id.in_(org_ids)).all()
@@ -399,6 +407,110 @@ def resend_organization_invoice(
     ))
     db.commit()
     return {"results": results}
+
+
+# ── Billing document center (P4) ─────────────────────────────────────────
+
+def _document_or_404(db: Session, document_id: int):
+    from app.modules.billing.models import BillingDocument
+
+    document = db.query(BillingDocument).filter(BillingDocument.id == document_id).first()
+    if document is None:
+        raise NotFoundException("Billing document", document_id)
+    return document
+
+
+@router.get("/documents")
+def list_billing_documents(
+    organization_id: Optional[int] = Query(None),
+    kind: Optional[str] = Query(None, description="invoice | receipt | credit_note | order_form"),
+    source: Optional[str] = Query(None, description="zoiko | stripe"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Every billing document, newest first (never the PDF bytes). Stripe
+    card invoices are listed with Stripe's own number when Stripe can be read."""
+    from app.modules.billing import documents
+    from app.modules.organizations.models import Organization
+
+    rows, total = documents.list_documents(db, organization_id=organization_id, kind=kind, source=source,
+                                           limit=page_size, offset=(page - 1) * page_size)
+    names = dict(db.query(Organization.id, Organization.organization_name)
+                 .filter(Organization.id.in_({r.organization_id for r in rows})).all()) if rows else {}
+    items = []
+    for row in rows:
+        item = documents.document_summary(row)
+        item["organizationName"] = names.get(row.organization_id)
+        items.append(item)
+    return {"documents": items, "total": total, "page": page, "pageSize": page_size}
+
+
+@router.get("/documents/{document_id}/pdf")
+def download_billing_document(
+    document_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """A Zoiko document streams its stored PDF; a Stripe invoice returns
+    Stripe's own links ({url, pdfUrl, hostedUrl}) - Stripe's copy is legal."""
+    from fastapi.responses import Response
+
+    from app.modules.billing.models import BillingInvoice
+
+    document = _document_or_404(db, document_id)
+    if document.pdf_bytes:
+        filename = f"{document.number or f'document-{document.id}'}.pdf"
+        return Response(content=document.pdf_bytes, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    invoice = (db.query(BillingInvoice).filter(BillingInvoice.id == document.billing_invoice_id).first()
+               if document.billing_invoice_id else None)
+    links = billing_notifications.invoice_links(invoice) if invoice is not None else {}
+    url = links.get("pdfUrl") or links.get("hostedUrl")
+    if not url:
+        raise NotFoundException("Document PDF", document_id)
+    return {"url": url, **links}
+
+
+@router.post("/documents/{document_id}/resend")
+def resend_billing_document(
+    document_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Send the document's email again now; reports each recipient's outcome."""
+    document = _document_or_404(db, document_id)
+    try:
+        results = billing_notifications.resend_document(db, document, actor_user_id=current_user.id)
+    except ValueError as exc:
+        raise BadRequestException(str(exc))
+    db.add(BillingCommercialAuditEvent(
+        organization_id=document.organization_id, actor_user_id=current_user.id, event_type="BILLING_DOCUMENT_RESENT",
+        payload={"document_id": document.id, "number": document.number, "outcomes": [r["outcome"] for r in results]},
+    ))
+    db.commit()
+    return {"results": results}
+
+
+@router.get("/email-preview")
+def preview_billing_email(
+    event_type: str = Query(..., description="billing.trial_ending | billing.order_form_issued | "
+                                              "billing.credit_note_issued | billing.invoice_issued | "
+                                              "billing.payment_succeeded | billing.payment_failed"),
+    organization_id: Optional[int] = Query(None),
+    document_id: Optional[int] = Query(None),
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Render a billing email exactly as it would be sent ({subject, html,
+    recipient, template, attachments}). Sends nothing and writes no email-log
+    row."""
+    document = _document_or_404(db, document_id) if document_id is not None else None
+    try:
+        return billing_notifications.preview_email(db, event_type, organization_id=organization_id, document=document)
+    except ValueError as exc:
+        raise BadRequestException(str(exc))
 
 
 @router.post("/organizations/{organization_id}/sync-stripe")
@@ -672,5 +784,20 @@ def issue_credit_note(
         payload={"stripe_invoice_id": data.stripe_invoice_id, "stripe_credit_note_id": credit_note.id, "amount_cents": data.amount_cents},
     ))
     db.commit()
+    db.refresh(note)
+
+    # P4 - the credit note document (ZP-CN number + stored PDF, cross-referenced
+    # to Stripe's credit note) and its email (BIL-007). The credit itself is
+    # already committed; a document/email failure is logged, never raised.
+    try:
+        from app.modules.billing import documents
+
+        document = documents.issue_credit_note_document(db, note, invoice, actor_user_id=current_user.id,
+                                                        stripe_object_id=credit_note.id)
+        billing_notifications.safe_notify(billing_notifications.notify_credit_note_issued, db, document, note,
+                                          actor_user_id=current_user.id)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.exception("[credit-note] document/email failed for organization_id=%s", organization_id)
     db.refresh(note)
     return note

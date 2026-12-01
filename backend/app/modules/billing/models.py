@@ -54,6 +54,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -567,3 +568,59 @@ class BillingCommercialAuditEvent(Base):
 
     def __repr__(self):
         return f"<BillingCommercialAuditEvent id={self.id} event_type={self.event_type} org_id={self.organization_id}>"
+
+
+# ── Billing documents (billing overhaul P4) ──────────────────────────────
+
+class BillingDocumentKind(str, enum.Enum):
+    INVOICE = "invoice"
+    RECEIPT = "receipt"
+    CREDIT_NOTE = "credit_note"
+    ORDER_FORM = "order_form"
+
+
+class BillingDocumentSequence(Base):
+    """Per kind and calendar year, the last Zoiko document number issued
+    (ZP-INV-2026-000001 ...). Allocated under a row lock; never reused."""
+    __tablename__ = "billing_document_sequences"
+    __table_args__ = (UniqueConstraint("kind", "year", name="uq_billing_document_sequence_kind_year"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    kind = Column(String(20), nullable=False)
+    year = Column(Integer, nullable=False)
+    last_number = Column(Integer, nullable=False, default=0)
+
+
+class BillingDocument(Base):
+    """One billing document an organization received.
+
+    source="zoiko": a document Zoiko issues itself (order form, credit note,
+    manually billed invoice) - it carries a Zoiko number and its PDF is
+    stored here (decision D4). source="stripe": a card invoice; Stripe's own
+    number and PDF are the legal document, so this row only indexes it
+    (number and pdf_bytes NULL). organization_id is a plain integer, like
+    communication_events: a document outlives the organization row."""
+    __tablename__ = "billing_documents"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, nullable=False, index=True)
+    kind = Column(String(20), nullable=False, index=True)
+    number = Column(String(40), nullable=True, unique=True)
+    source = Column(String(20), nullable=False, default="zoiko")
+    billing_invoice_id = Column(Integer, ForeignKey("billing_invoices.id"), nullable=True, index=True)
+    credit_note_id = Column(Integer, ForeignKey("billing_credit_notes.id"), nullable=True)
+    order_form_id = Column(Integer, ForeignKey("enterprise_order_forms.id"), nullable=True)
+    stripe_object_id = Column(String(100), nullable=True)
+    currency = Column(String(3), nullable=False)
+    subtotal = Column(Numeric(12, 2), nullable=True)
+    tax_amount = Column(Numeric(12, 2), nullable=True)
+    total = Column(Numeric(12, 2), nullable=True)
+    issued_at = Column(DateTime, nullable=False)
+    pdf_bytes = Column(LargeBinary, nullable=True)
+    pdf_sha256 = Column(String(64), nullable=True)
+    status = Column(String(20), nullable=False, default="issued")
+    created_by_user_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    def __repr__(self):
+        return f"<BillingDocument id={self.id} kind={self.kind} number={self.number} org_id={self.organization_id}>"

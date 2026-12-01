@@ -127,6 +127,22 @@ def record_order_form(
                                             reason="enterprise_order_form")
     db.commit()
     db.refresh(order_form)
+
+    # P4 - the order form document (ZP-OF number + stored PDF) and its email
+    # (BIL-006). The order form itself is already committed: a document or
+    # email failure is logged and never undoes it.
+    try:
+        from app.modules.billing import documents, notifications
+
+        document = documents.issue_order_form_document(db, order_form, actor_user_id=signed_by_user_id)
+        notifications.safe_notify(notifications.notify_order_form_issued, db, document, order_form,
+                                  actor_user_id=signed_by_user_id)
+    except Exception:  # noqa: BLE001
+        import logging
+
+        db.rollback()
+        logging.getLogger("zoiko_payroll.billing.documents").exception(
+            "[order-form] document/email failed for organization_id=%s", organization_id)
     return order_form
 
 

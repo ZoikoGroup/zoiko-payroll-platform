@@ -125,7 +125,7 @@ def _seed_one_per_source(db, admin, org):
 
 # ── Service Health ─────────────────────────────────────────────────────────
 
-def test_service_health_reports_all_six_jobs(db):
+def test_service_health_reports_all_seven_jobs(db):
     report = _service_health_report(db)
 
     assert report["database"]["status"] == "healthy"
@@ -137,6 +137,7 @@ def test_service_health_reports_all_six_jobs(db):
         "assist_sweep",
         "support_access_sweep",
         "token_cleanup_sweep",
+        "trial_reminder",          # billing overhaul P4: BIL-005 trial-ending reminders
     }
     for job in report["scheduled_jobs"]:
         assert job["state"] in {"unknown", "healthy", "stale", "error"}   # stale: a sweep run earlier in this process missed its schedule
@@ -294,7 +295,7 @@ def test_service_health_labels_summary_stale_and_utc(db):
 
     report = service_health(db=db, _admin=None)
     assert report["checked_at"].endswith("Z") and report["overall"] in ("healthy", "degraded", "error")
-    assert sum(report["summary"].values()) == len(report["scheduled_jobs"]) == 6
+    assert sum(report["summary"].values()) == len(report["scheduled_jobs"]) == 7
     assert all(j["label"] and j["description"] and j["interval_seconds"] > 0 for j in report["scheduled_jobs"])
     now = datetime.utcnow()
     fresh = _job_health("support_access_sweep", {"last_run_at": now - timedelta(seconds=30)}, now)

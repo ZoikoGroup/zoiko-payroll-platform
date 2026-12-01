@@ -9,6 +9,9 @@ backoff on transient SMTP failures):
     BIL-002  billing.invoice_issued      the invoice (PDF attached when Stripe's copy downloads)
     BIL-003  billing.payment_failed      failure notice with a retry link
     BIL-004  billing.renewal_upcoming    Stripe invoice.upcoming reminder
+    BIL-005  billing.trial_ending        free trial ends soon (Core now, scheduled plan next)
+    BIL-006  billing.order_form_issued   Enterprise order form document (ZP-OF PDF)
+    BIL-007  billing.credit_note_issued  credit note document (ZP-CN PDF)
 
 Keys are derived from the Stripe invoice id, so the webhook and the
 success-page reconciliation (POST /billing/checkout/confirm) can both call
@@ -35,13 +38,31 @@ EVENT_PAYMENT_SUCCEEDED, TPL_PAYMENT_SUCCEEDED = "billing.payment_succeeded", "B
 EVENT_INVOICE_ISSUED, TPL_INVOICE_ISSUED = "billing.invoice_issued", "BIL-002"
 EVENT_PAYMENT_FAILED, TPL_PAYMENT_FAILED = "billing.payment_failed", "BIL-003"
 EVENT_RENEWAL_UPCOMING, TPL_RENEWAL_UPCOMING = "billing.renewal_upcoming", "BIL-004"
+EVENT_TRIAL_ENDING, TPL_TRIAL_ENDING = "billing.trial_ending", "BIL-005"
+EVENT_ORDER_FORM_ISSUED, TPL_ORDER_FORM_ISSUED = "billing.order_form_issued", "BIL-006"
+EVENT_CREDIT_NOTE_ISSUED, TPL_CREDIT_NOTE_ISSUED = "billing.credit_note_issued", "BIL-007"
 
 # Events shown in the billing email log (org admin + Super Admin), with the
 # organization-created welcome emails the same customer expects to see.
 BILLING_LOG_EVENTS = (
     EVENT_PAYMENT_SUCCEEDED, EVENT_INVOICE_ISSUED, EVENT_PAYMENT_FAILED, EVENT_RENEWAL_UPCOMING,
+    EVENT_TRIAL_ENDING, EVENT_ORDER_FORM_ISSUED, EVENT_CREDIT_NOTE_ISSUED,
     "commercial.organization_created", "commercial.evaluation_created",
 )
+
+# How a stored communication_events.outcome reads in the log. Stored values
+# are never renamed (used across the platform); this is display only.
+# D7: a "delivered" status needs the production mail provider's delivery
+# webhooks - when that provider is chosen, its webhook sets it on the row and
+# this map gains "delivered". Until then nothing claims delivery.
+DELIVERY_STATUS = {
+    "pending": ("queued", "Queued"),
+    "sent": ("sent", "Sent"),
+    "failed": ("failed", "Failed"),
+    "not_delivered": ("suppressed_local_mode", "Suppressed (not sent)"),
+    "skipped_duplicate": ("duplicate_skipped", "Duplicate skipped"),
+}
+DELIVERY_STATUS_FILTER = {value[0]: outcome for outcome, value in DELIVERY_STATUS.items()}
 
 # Stripe amounts are in the currency's minor unit; these have none.
 _ZERO_DECIMAL = {"BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF"}
@@ -329,8 +350,12 @@ def safe_notify(fn, *args, **kwargs) -> int:
 
 
 def email_log(db: Session, organization_id: Optional[int] = None, *, limit: int = 100,
-              events: Optional[Iterable[str]] = None, outcome: Optional[str] = None) -> List[dict]:
-    """communication_events rows for the billing email log UI."""
+              events: Optional[Iterable[str]] = None, outcome: Optional[str] = None,
+              delivery_status: Optional[str] = None, event_type: Optional[str] = None) -> List[dict]:
+    """communication_events rows for the billing email log UI. Every send
+    attempt has a row (written BEFORE the send); delivery_status is the
+    display reading of its stored outcome (DELIVERY_STATUS)."""
+    from app.modules.billing.models import BillingDocument
     from app.modules.communications.models import CommunicationEvent
 
     q = db.query(CommunicationEvent).filter(CommunicationEvent.event_type.in_(list(events or BILLING_LOG_EVENTS)))
@@ -338,21 +363,34 @@ def email_log(db: Session, organization_id: Optional[int] = None, *, limit: int 
         q = q.filter(CommunicationEvent.organization_id == organization_id)
     if outcome:
         q = q.filter(CommunicationEvent.outcome == outcome)
+    if delivery_status:
+        q = q.filter(CommunicationEvent.outcome == DELIVERY_STATUS_FILTER.get(delivery_status, delivery_status))
+    if event_type:
+        q = q.filter(CommunicationEvent.event_type == event_type)
     rows = q.order_by(CommunicationEvent.created_at.desc(), CommunicationEvent.id.desc()).limit(max(1, min(limit, 500))).all()
-    return [
-        {
+    doc_ids = {r.billing_document_id for r in rows if r.billing_document_id}
+    numbers = {
+        d.id: d.number for d in db.query(BillingDocument).filter(BillingDocument.id.in_(doc_ids))
+    } if doc_ids else {}
+    out = []
+    for r in rows:
+        status, label = DELIVERY_STATUS.get(r.outcome, (r.outcome, (r.outcome or "").replace("_", " ").capitalize()))
+        out.append({
             "id": r.id,
             "organizationId": r.organization_id,
             "eventType": r.event_type,
             "templateId": r.template_id,
             "recipient": r.recipient_email,
             "outcome": r.outcome,
+            "deliveryStatus": status,
+            "deliveryStatusLabel": label,
             "attempts": r.attempt_count,
             "error": r.provider_response,
+            "documentId": r.billing_document_id,
+            "documentNumber": numbers.get(r.billing_document_id),
             "createdAt": r.created_at.isoformat() + "Z" if r.created_at else None,
-        }
-        for r in rows
-    ]
+        })
+    return out
 
 
 # ── Resend / download (Subscription & Billing + Super Admin) ────────────────
@@ -429,3 +467,275 @@ def resend_invoice_emails(db: Session, row, *, kinds=("receipt", "invoice"), act
     )
     return [{"recipient": r.recipient_email, "eventType": r.event_type, "outcome": r.outcome,
              "error": r.provider_response} for r in rows]
+
+
+# ── P4: trial ending, order form, credit note (BIL-005/006/007) ─────────────
+
+def _money_display(amount, currency: Optional[str]) -> str:
+    try:
+        value = Decimal(str(amount if amount is not None else 0))
+    except Exception:  # noqa: BLE001
+        value = Decimal("0")
+    return f"{(currency or '').upper()} {value:,.2f}".strip()
+
+
+def _billing_day(value) -> str:
+    return value.strftime("%d %b %Y") if value else "—"
+
+
+def trial_ending_kwargs(db: Session, organization_id: int, *, days_left: int, email: str) -> Optional[dict]:
+    """BIL-005 facts from the plan resolver (never derived here): None when
+    the org is not in a running trial."""
+    from app.modules.billing.plan_resolver import resolve_commercial_state
+
+    state = resolve_commercial_state(db, organization_id)
+    if state["status"] != "TRIALING" or not state["trial_end"]:
+        return None
+    effective = state["effective_plan"] or {}
+    scheduled = state["scheduled_plan"] or {}
+    return dict(
+        email=email, organization_name=organization_name(db, organization_id),
+        effective_plan_name=effective.get("name") or "Core", trial_end_date=_billing_day(state["trial_end"]),
+        days_left=days_left, scheduled_plan_name=scheduled.get("name") or "",
+        scheduled_price_display=(_money_display(scheduled.get("monthly_price"), scheduled.get("currency"))
+                                 if scheduled.get("monthly_price") is not None else ""),
+        organization_id=organization_id,
+    )
+
+
+def notify_trial_ending(db: Session, organization_id: int, *, days_left: int,
+                        recipients: Optional[List[str]] = None, resend_nonce: Optional[str] = None,
+                        actor_user_id=None) -> int:
+    """BIL-005, once per (trial end date, days-before) - safe to run daily."""
+    from app.modules.billing.plan_resolver import resolve_commercial_state
+    from app.services.email_service import send_trial_ending_email
+
+    state = resolve_commercial_state(db, organization_id)
+    if state["status"] != "TRIALING" or not state["trial_end"]:
+        return 0
+    from app.modules.communications.models import CommunicationEvent
+
+    obj = f"trial:{state['trial_end'].date().isoformat()}:d{days_left}"
+    count = 0
+    for rcpt in recipients or billing_recipients(db, organization_id):
+        kwargs = trial_ending_kwargs(db, organization_id, days_left=days_left, email=rcpt)
+        if kwargs is None:
+            return count
+        key = _key(organization_id, EVENT_TRIAL_ENDING, rcpt, TPL_TRIAL_ENDING, obj, resend_nonce)
+        # The reminder job runs several times a day: once this reminder is
+        # in the log, skip quietly instead of logging a "duplicate" each run.
+        if resend_nonce is None and db.query(CommunicationEvent.id).filter(
+                CommunicationEvent.idempotency_key == key).first() is not None:
+            continue
+        queue_email(
+            MODULE, EVENT_TRIAL_ENDING, TPL_TRIAL_ENDING, rcpt,
+            key,
+            send_trial_ending_email, send_kwargs=kwargs,
+            organization_id=organization_id, actor_user_id=actor_user_id, db=db,
+        )
+        count += 1
+    return count
+
+
+def run_trial_reminders(db: Session, *, days: Iterable[int] = (7, 1), now: Optional[datetime] = None) -> dict:
+    """Daily job: BIL-005 for NO-CARD trials whose end is exactly N calendar
+    days away (UTC). A trial with a card is covered by the Stripe
+    customer.subscription.trial_will_end event. Idempotent through the
+    email idempotency key, so running it twice sends nothing new."""
+    from app.modules.billing.models import BillingSubscription, SubscriptionStatus
+
+    today = (now or datetime.utcnow()).date()
+    wanted = {int(d) for d in days}
+    sent, scanned = [], 0
+    subs = (
+        db.query(BillingSubscription)
+        .filter(BillingSubscription.status == SubscriptionStatus.TRIALING.value,
+                BillingSubscription.stripe_subscription_id.is_(None))
+        .all()
+    )
+    for sub in subs:
+        scanned += 1
+        if not sub.current_period_end:
+            continue
+        days_left = (sub.current_period_end.date() - today).days
+        if days_left in wanted:
+            try:
+                if notify_trial_ending(db, sub.organization_id, days_left=days_left):
+                    sent.append({"organization_id": sub.organization_id, "days_left": days_left})
+            except Exception:  # noqa: BLE001
+                logger.exception("[trial-reminder] failed for organization_id=%s", sub.organization_id)
+    return {"scanned": scanned, "sent": sent}
+
+
+def order_form_kwargs(db: Session, document, order_form, *, email: str) -> dict:
+    term = order_form.term_start.isoformat() + (
+        f" to {order_form.term_end.isoformat()}" if order_form.term_end else " (open-ended)")
+    return dict(
+        email=email, organization_name=organization_name(db, document.organization_id),
+        document_number=document.number, contract_reference=order_form.contract_reference, term_label=term,
+        amount_display=_money_display(document.total, document.currency) if document.total else "Per contract",
+        pdf_bytes=document.pdf_bytes, organization_id=document.organization_id,
+    )
+
+
+def notify_order_form_issued(db: Session, document, order_form, *, recipients: Optional[List[str]] = None,
+                             resend_nonce: Optional[str] = None, actor_user_id=None) -> int:
+    from app.services.email_service import send_order_form_issued_email
+
+    to = recipients or billing_recipients(db, document.organization_id)
+    for rcpt in to:
+        queue_email(
+            MODULE, EVENT_ORDER_FORM_ISSUED, TPL_ORDER_FORM_ISSUED, rcpt,
+            _key(document.organization_id, EVENT_ORDER_FORM_ISSUED, rcpt, TPL_ORDER_FORM_ISSUED,
+                 f"doc:{document.number}", resend_nonce),
+            send_order_form_issued_email, send_kwargs=order_form_kwargs(db, document, order_form, email=rcpt),
+            organization_id=document.organization_id, actor_user_id=actor_user_id, db=db,
+            billing_document_id=document.id,
+        )
+    return len(to)
+
+
+def credit_note_kwargs(db: Session, document, credit_note, *, email: str) -> dict:
+    from app.modules.billing.models import BillingDocument
+
+    reference = ""
+    if document.billing_invoice_id:
+        ref_doc = (db.query(BillingDocument)
+                   .filter(BillingDocument.billing_invoice_id == document.billing_invoice_id,
+                           BillingDocument.id != document.id).first())
+        if ref_doc is not None:
+            reference = ref_doc.number or (f"Stripe invoice {ref_doc.stripe_object_id}" if ref_doc.stripe_object_id else "")
+    return dict(
+        email=email, organization_name=organization_name(db, document.organization_id),
+        document_number=document.number, amount_display=_money_display(document.total, document.currency),
+        reason=getattr(credit_note, "reason", "") or "", reference=reference, pdf_bytes=document.pdf_bytes,
+        organization_id=document.organization_id,
+    )
+
+
+def notify_credit_note_issued(db: Session, document, credit_note, *, recipients: Optional[List[str]] = None,
+                              resend_nonce: Optional[str] = None, actor_user_id=None) -> int:
+    from app.services.email_service import send_credit_note_issued_email
+
+    to = recipients or billing_recipients(db, document.organization_id)
+    for rcpt in to:
+        queue_email(
+            MODULE, EVENT_CREDIT_NOTE_ISSUED, TPL_CREDIT_NOTE_ISSUED, rcpt,
+            _key(document.organization_id, EVENT_CREDIT_NOTE_ISSUED, rcpt, TPL_CREDIT_NOTE_ISSUED,
+                 f"doc:{document.number}", resend_nonce),
+            send_credit_note_issued_email, send_kwargs=credit_note_kwargs(db, document, credit_note, email=rcpt),
+            organization_id=document.organization_id, actor_user_id=actor_user_id, db=db,
+            billing_document_id=document.id,
+        )
+    return len(to)
+
+
+# ── Document resend + email preview (Super Admin document center) ──────────
+
+def _document_sources(db: Session, document):
+    from app.modules.billing.models import BillingCreditNote, BillingInvoice, EnterpriseOrderForm
+
+    order_form = (db.query(EnterpriseOrderForm).filter(EnterpriseOrderForm.id == document.order_form_id).first()
+                  if document.order_form_id else None)
+    credit_note = (db.query(BillingCreditNote).filter(BillingCreditNote.id == document.credit_note_id).first()
+                   if document.credit_note_id else None)
+    invoice = (db.query(BillingInvoice).filter(BillingInvoice.id == document.billing_invoice_id).first()
+               if document.billing_invoice_id else None)
+    return order_form, credit_note, invoice
+
+
+def resend_document(db: Session, document, *, actor_user_id=None) -> List[dict]:
+    """Send this document's email again NOW (inline) under a fresh key and
+    return the log rows produced."""
+    import uuid
+
+    from app.modules.communications.models import CommunicationEvent
+    from app.modules.communications.service import dispatch_inline
+
+    order_form, credit_note, invoice = _document_sources(db, document)
+    if document.kind == "order_form" and order_form is not None:
+        fn, args = notify_order_form_issued, (db, document, order_form)
+    elif document.kind == "credit_note" and credit_note is not None:
+        fn, args = notify_credit_note_issued, (db, document, credit_note)
+    elif document.source == "stripe" and invoice is not None:
+        return resend_invoice_emails(db, invoice, kinds=("invoice",), actor_user_id=actor_user_id)
+    else:
+        raise ValueError("This document has no email to resend.")
+    nonce = uuid.uuid4().hex[:12]
+    with dispatch_inline():
+        fn(*args, resend_nonce=nonce, actor_user_id=actor_user_id)
+    rows = (db.query(CommunicationEvent)
+            .filter(CommunicationEvent.organization_id == document.organization_id,
+                    CommunicationEvent.idempotency_key.like(f"%resend:{nonce}%")).all())
+    return [{"recipient": r.recipient_email, "eventType": r.event_type, "outcome": r.outcome,
+             "deliveryStatus": DELIVERY_STATUS.get(r.outcome, (r.outcome,))[0], "error": r.provider_response}
+            for r in rows]
+
+
+PREVIEWABLE_EVENTS = (EVENT_TRIAL_ENDING, EVENT_ORDER_FORM_ISSUED, EVENT_CREDIT_NOTE_ISSUED,
+                      EVENT_INVOICE_ISSUED, EVENT_PAYMENT_SUCCEEDED, EVENT_PAYMENT_FAILED)
+
+
+def preview_email(db: Session, event_type: str, *, organization_id: Optional[int] = None, document=None) -> dict:
+    """Render a billing email exactly as it would be sent, without sending
+    it and without writing a communication_events row: the sender is called
+    directly inside email_service.capture_email_preview(). Raises ValueError
+    when the event cannot be previewed with what was given."""
+    from app.services import email_service
+
+    if document is not None:
+        organization_id = document.organization_id
+    if organization_id is None:
+        raise ValueError("organization_id or document_id is required.")
+    recipients = billing_recipients(db, organization_id)
+    email = recipients[0] if recipients else "no-billing-contact@invalid"
+    order_form, credit_note, invoice = (_document_sources(db, document) if document is not None
+                                        else (None, None, None))
+
+    if event_type == EVENT_TRIAL_ENDING:
+        from app.modules.billing.plan_resolver import resolve_commercial_state
+
+        state = resolve_commercial_state(db, organization_id)
+        if state["status"] != "TRIALING" or not state["trial_end"]:
+            raise ValueError("This organization is not in a free trial.")
+        days_left = max(0, (state["trial_end"].date() - datetime.utcnow().date()).days)
+        call = (email_service.send_trial_ending_email,
+                trial_ending_kwargs(db, organization_id, days_left=days_left, email=email))
+    elif event_type == EVENT_ORDER_FORM_ISSUED and order_form is not None:
+        call = (email_service.send_order_form_issued_email, order_form_kwargs(db, document, order_form, email=email))
+    elif event_type == EVENT_CREDIT_NOTE_ISSUED and credit_note is not None:
+        call = (email_service.send_credit_note_issued_email,
+                credit_note_kwargs(db, document, credit_note, email=email))
+    elif event_type in (EVENT_INVOICE_ISSUED, EVENT_PAYMENT_SUCCEEDED, EVENT_PAYMENT_FAILED) and invoice is not None:
+        f = facts_for_invoice_row(invoice)
+        org_name, plan = organization_name(db, organization_id), plan_name_for_org(db, organization_id)
+        if event_type == EVENT_INVOICE_ISSUED:
+            call = (email_service.send_invoice_email, dict(
+                email=email, organization_name=org_name, plan_name=plan, invoice_number=f["number"],
+                amount_display=format_amount(f["total"], f["currency"]), issued_at=f"{_fmt_ts(f['created'])} UTC",
+                status_label=(invoice.status or "").lower() or "issued", period_label=f["period_label"],
+                invoice_pdf_url=f["invoice_pdf"], hosted_invoice_url=f["hosted_invoice_url"], attach_pdf=False,
+                organization_id=organization_id))
+        elif event_type == EVENT_PAYMENT_SUCCEEDED:
+            call = (email_service.send_payment_succeeded_email, dict(
+                email=email, organization_name=org_name, plan_name=plan,
+                amount_display=format_amount(f["amount_paid"] or f["total"], f["currency"]),
+                transaction_id=f["transaction_id"], paid_at=f"{_fmt_ts(f['paid_at'])} UTC",
+                invoice_number=f["number"], receipt_url=f["hosted_invoice_url"], organization_id=organization_id))
+        else:
+            call = (email_service.send_payment_failed_email, dict(
+                email=email, organization_name=org_name, plan_name=plan,
+                amount_display=format_amount(f["amount_due"] or f["total"], f["currency"]),
+                invoice_number=f["number"], failure_reason=f["failure_reason"], retry_url=f["hosted_invoice_url"],
+                next_attempt=_fmt_ts(f["next_payment_attempt"], False), organization_id=organization_id))
+    else:
+        raise ValueError(f"No preview for {event_type!r} with the given organization/document.")
+
+    sender, kwargs = call
+    if kwargs is None:
+        raise ValueError("Nothing to preview for this organization.")
+    with email_service.capture_email_preview() as box:
+        sender(**kwargs, db=db)
+    if not box:
+        raise ValueError("The email template could not be rendered.")
+    return {"eventType": event_type, **box}

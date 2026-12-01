@@ -472,6 +472,24 @@ def _get_org_branding(organization_id=None, db=None) -> dict:
         return dict(_BRANDING_DEFAULTS)
 
 
+_PREVIEW_CAPTURE: ContextVar[Optional[dict]] = ContextVar("email_preview_capture", default=None)
+
+
+@contextmanager
+def capture_email_preview():
+    """Inside this block send_approval_email composes the email exactly as it
+    would send it, stores {subject, html, recipient, template, attachments} in
+    the yielded dict and returns without sending. Call a send_*_email()
+    function DIRECTLY inside it (never through communications.queue_email),
+    so no communication_events row is written either."""
+    box: dict = {}
+    token = _PREVIEW_CAPTURE.set(box)
+    try:
+        yield box
+    finally:
+        _PREVIEW_CAPTURE.reset(token)
+
+
 def send_approval_email(
     email: str,
     template_name: str,
@@ -527,6 +545,18 @@ def send_approval_email(
     subject = context.get("subject", "Zoiko Payroll — Notification")
     if "{{" in subject:
         subject = _render_template(subject, full_context)
+
+    # Preview (Super Admin "Preview email"): hand back exactly what would be
+    # sent and stop - no SMTP, no communication_events row (the caller never
+    # goes through the dispatcher).
+    preview_box = _PREVIEW_CAPTURE.get()
+    if preview_box is not None:
+        html = body
+        if embed_logo:
+            html = html.replace(f"cid:{LOGO_CID}", f"{frontend_base}/zoikopayroll-logo.png")
+        preview_box.update(subject=subject, html=html, recipient=original_recipient, template=template_name,
+                           attachments=[name for name, _ in (attachments or [])])
+        return True
 
     envelope_from = smtp["from_email"]
     header_from = from_email_override or envelope_from
@@ -2093,6 +2123,92 @@ def send_subscription_renewal_reminder_email(
             ("Expected charge", amount_display),
         ]),
     }, organization_id=organization_id, db=db, accent=PALETTE["warning"])
+
+
+def send_trial_ending_email(
+    email: str, organization_name: str, effective_plan_name: str, trial_end_date: str, days_left: int,
+    scheduled_plan_name: str = "", scheduled_price_display: str = "", organization_id=None, db=None,
+) -> bool:
+    """BIL-005: the free trial ends soon. States what the org has now (the
+    effective plan, Core) and what starts at the first charge (the scheduled
+    plan), both from billing/plan_resolver.py."""
+    when = "tomorrow" if days_left == 1 else f"in {days_left} days"
+    next_step = (
+        f"Add a card before {trial_end_date} and {scheduled_plan_name} starts then"
+        + (f" at {scheduled_price_display}/month." if scheduled_price_display else ".")
+        if scheduled_plan_name else f"Choose a plan before {trial_end_date} to keep running payroll."
+    )
+    return _billing_send(email, "trial_ending_reminder.html", {
+        "subject": f"Your free trial ends {when} ({trial_end_date}) | Zoiko Payroll",
+        "preheader": next_step,
+        "heading": "Your free trial is ending",
+        "organization_name": organization_name,
+        "effective_plan_name": effective_plan_name,
+        "trial_end_date": trial_end_date,
+        "when": when,
+        "next_step": next_step,
+        "cta_url": _subscription_url(),
+        "cta_label": "Choose your plan",
+        "details_panel": _details_rows([
+            ("Organization", organization_name),
+            ("During the trial", f"{effective_plan_name} features"),
+            ("Trial ends (UTC)", trial_end_date),
+            ("Scheduled plan", f"{scheduled_plan_name}" + (f" — {scheduled_price_display}/month" if scheduled_price_display else "")
+             if scheduled_plan_name else "Not chosen yet"),
+        ]),
+    }, organization_id=organization_id, db=db, accent=PALETTE["warning"])
+
+
+def send_order_form_issued_email(
+    email: str, organization_name: str, document_number: str, contract_reference: str, term_label: str,
+    amount_display: str, pdf_bytes: Optional[bytes] = None, organization_id=None, db=None,
+) -> bool:
+    """BIL-006: the Enterprise order form document (Zoiko-numbered PDF attached)."""
+    return _billing_send(email, "order_form_issued.html", {
+        "subject": f"Order form {document_number} — {organization_name} | Zoiko Payroll",
+        "preheader": f"Your Enterprise order form {contract_reference} is on file.",
+        "heading": f"Order form {document_number}",
+        "organization_name": organization_name,
+        "document_number": document_number,
+        "contract_reference": contract_reference,
+        "pdf_attached": bool(pdf_bytes),
+        "cta_url": _subscription_url(),
+        "cta_label": "Open Subscription & Billing",
+        "details_panel": _details_rows([
+            ("Document", document_number),
+            ("Contract reference", contract_reference),
+            ("Organization", organization_name),
+            ("Term", term_label),
+            ("Amount", amount_display),
+        ]),
+    }, organization_id=organization_id, db=db, accent=PALETTE["cta"],
+        attachments=[(f"{document_number}.pdf", pdf_bytes)] if pdf_bytes else None)
+
+
+def send_credit_note_issued_email(
+    email: str, organization_name: str, document_number: str, amount_display: str, reason: str,
+    reference: str = "", pdf_bytes: Optional[bytes] = None, organization_id=None, db=None,
+) -> bool:
+    """BIL-007: a credit note (Zoiko-numbered PDF attached)."""
+    return _billing_send(email, "credit_note_issued.html", {
+        "subject": f"Credit note {document_number} — {amount_display} | Zoiko Payroll",
+        "preheader": f"A credit of {amount_display} was issued to {organization_name}.",
+        "heading": f"Credit note {document_number}",
+        "organization_name": organization_name,
+        "document_number": document_number,
+        "amount_display": amount_display,
+        "pdf_attached": bool(pdf_bytes),
+        "cta_url": _subscription_url(),
+        "cta_label": "Open Subscription & Billing",
+        "details_panel": _details_rows([
+            ("Credit note", document_number),
+            ("Organization", organization_name),
+            ("Amount", amount_display),
+            ("Reason", reason or "—"),
+            ("Against", reference or "—"),
+        ]),
+    }, organization_id=organization_id, db=db, accent=PALETTE["cta"],
+        attachments=[(f"{document_number}.pdf", pdf_bytes)] if pdf_bytes else None)
 
 
 def email_delivery_problems(db=None) -> list:

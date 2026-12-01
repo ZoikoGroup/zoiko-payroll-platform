@@ -6,6 +6,7 @@
 // the pre-existing billing admin endpoints (backend/app/modules/billing/
 // admin_router.py) used by the Plans & Entitlements page.
 import { apiFetch } from "../api/client";
+import { API_BASE_URL, getAccessToken } from "./api";
 
 // ── Zoiko Commercial ────────────────────────────────────────────────────
 
@@ -125,3 +126,45 @@ export const resendOrganizationInvoice = (organizationId, invoiceId, kind = "bot
     method: "POST",
     params: { kind },
   });
+
+// ── Billing document center (P4) ───────────────────────────────────────────
+// { documents: [{ id, organizationId, organizationName, kind, kindLabel, number,
+//   source: "zoiko" | "stripe", currency, total, issuedAt, status, hasPdf }], total }
+export const listBillingDocuments = (params) =>
+  apiFetch("/api/super-admin/billing/documents", { params });
+
+// A Zoiko document downloads its stored PDF; a Stripe invoice opens Stripe's
+// own copy (Stripe's invoice is the legal document for card payments).
+export async function downloadBillingDocument(document) {
+  const token = getAccessToken();
+  const res = await fetch(`${API_BASE_URL}/api/super-admin/billing/documents/${document.id}/pdf`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    throw new Error(detail?.detail || "This document has no PDF available.");
+  }
+  if ((res.headers.get("content-type") || "").includes("application/pdf")) {
+    const url = URL.createObjectURL(await res.blob());
+    const a = window.document.createElement("a");
+    a.href = url;
+    a.download = `${document.number || `document-${document.id}`}.pdf`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return;
+  }
+  const links = await res.json();
+  window.open(links.url || links.pdfUrl || links.hostedUrl, "_blank", "noopener,noreferrer");
+}
+
+// -> { results: [{ recipient, eventType, outcome, deliveryStatus, error }] }
+export const resendBillingDocument = (documentId) =>
+  apiFetch(`/api/super-admin/billing/documents/${documentId}/resend`, { method: "POST" });
+
+// -> { eventType, subject, html, recipient, template, attachments } - nothing is sent or logged.
+export const previewBillingEmail = (params) =>
+  apiFetch("/api/super-admin/billing/email-preview", { params });
+
+// -> { mode, smtp_host_set, from_address, from_domain_valid, sandbox_enabled,
+//   sandbox_target, emails_leave_this_server, delivered_status_available, problems }
+export const getEmailHealth = () => apiFetch("/api/super-admin/platform/email-health");

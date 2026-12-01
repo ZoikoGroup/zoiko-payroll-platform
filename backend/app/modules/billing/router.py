@@ -1032,7 +1032,8 @@ def _write_invoice_from_stripe(db: Session, sub: BillingSubscription, stripe_inv
         total=Decimal(stripe_invoice.total) / 100,
         tax_amount=Decimal(tax_cents) / 100,
         currency=stripe_invoice.currency.upper(),
-        issued_at=datetime.fromtimestamp(stripe_invoice.created),
+        # Stored naive-UTC; fromtimestamp() used the server's local zone.
+        issued_at=datetime.utcfromtimestamp(stripe_invoice.created),
     )
     db.add(invoice)
     db.flush()
@@ -1060,6 +1061,12 @@ def _write_invoice_from_stripe(db: Session, sub: BillingSubscription, stripe_inv
             unit_amount=Decimal(line.amount) / quantity / 100,
             line_total=Decimal(line.amount) / 100,
         ))
+
+    # Index it in the billing document center. Stripe's own number and PDF
+    # stay the legal document (decision D4) - no Zoiko number here.
+    from app.modules.billing.documents import register_stripe_invoice
+
+    register_stripe_invoice(db, invoice)
 
 
 def apply_stripe_subscription_state(
@@ -1538,6 +1545,33 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
             stripe_event_id=event_id,
         ))
         db.commit()
+
+    elif event_type == "customer.subscription.trial_will_end":
+        # BIL-005 for a trial with a card on file (Stripe sends this ~3 days
+        # before trial_end). No-card trials get the same email from the daily
+        # reminder job (billing/scheduler.py).
+        stripe_sub_id = data_object.get("id")
+        sub = (
+            db.query(BillingSubscription)
+            .filter(BillingSubscription.stripe_subscription_id == stripe_sub_id)
+            .first()
+        ) if stripe_sub_id else None
+        db.add(BillingCommercialAuditEvent(
+            organization_id=sub.organization_id if sub is not None else None,
+            event_type="TRIAL_WILL_END",
+            payload={"stripe_subscription_id": stripe_sub_id, "trial_end": data_object.get("trial_end")},
+            stripe_event_id=event_id,
+        ))
+        db.commit()
+        if sub is not None:
+            trial_end = data_object.get("trial_end")
+            end_day = datetime.utcfromtimestamp(trial_end).date() if trial_end else (
+                sub.current_period_end.date() if sub.current_period_end else None)
+            if end_day is not None:
+                billing_notifications.safe_notify(
+                    billing_notifications.notify_trial_ending, db, sub.organization_id,
+                    days_left=max(0, (end_day - datetime.utcnow().date()).days),
+                )
 
     elif event_type == "customer.subscription.updated":
         stripe_sub_id = data_object.get("id")
