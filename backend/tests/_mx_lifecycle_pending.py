@@ -25,3 +25,7 @@ PAYSLIPS_MODULE_TABLES = {"payroll_run_status_events", "payslip_distributions", 
 # Microsoft / Apple sign-in and Company SSO domains (d3f5a7c9e2b1, from main):
 # tables pending on top of every earlier stamp.
 SOCIAL_SIGN_IN_TABLES = {"user_oauth_identities", "oauth_pending", "organization_sso_domains"}
+
+# Billing overhaul P4 (d304f3ca7228): billing document center tables, pending
+# on top of every earlier stamp.
+BILLING_OVERHAUL_TABLES = {"billing_documents", "billing_document_sequences"}

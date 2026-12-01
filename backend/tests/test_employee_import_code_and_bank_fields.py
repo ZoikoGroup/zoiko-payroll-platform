@@ -167,7 +167,7 @@ def test_pan_placeholders_mean_no_pan(value):
     assert is_pan_placeholder(value)
 
 
-@pytest.mark.parametrize("value", ["ABCDE1234F", "NAPPA1234B", "NAN"])
+@pytest.mark.parametrize("value", ["ABCXE1234F", "NAPXA1234B", "NAN"])   # synthetic PANs (4th letter X: invalid holder type)
 def test_real_pans_are_not_placeholders(value):
     assert not is_pan_placeholder(value)
 
