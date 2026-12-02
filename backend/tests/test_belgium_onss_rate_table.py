@@ -119,8 +119,9 @@ def test_a_missing_employer_fact_blocks(fact):
     assert _blocked(_table(), _decision(**{fact: "UNKNOWN"})).startswith("BE_ONSS_FACT_MISSING:")
 
 
-def test_a_fact_without_its_evidence_blocks_like_a_missing_value():
-    assert _blocked(_table(), _decision(evidence=False)).startswith("BE_ONSS_FACT_MISSING:")
+def test_a_fact_without_its_evidence_reference_is_used():
+    """Owner decision 2026-11-27: the evidence reference is optional; only a missing fact blocks."""
+    assert _compute(_table(), _decision(evidence=False)) == _compute(_table(), _decision())
 
 
 @pytest.mark.parametrize("sector,workforce,moderation,expected", [
@@ -329,7 +330,8 @@ def test_type_rule_validation(db, seeded_be):
 
 
 # ── employer facts on the registration ────────────────────────────────────────
-def test_an_employer_fact_needs_its_evidence_reference(db):
+def test_an_employer_fact_is_accepted_with_or_without_its_evidence_reference(db):
+    """Owner decision 2026-11-27: the evidence reference is optional; a recorded one is still stored."""
     from app.modules.payroll import belgium_service as be
     from tests._mx_employer_helpers import make_org
 
@@ -338,11 +340,12 @@ def test_an_employer_fact_needs_its_evidence_reference(db):
     for fact, evidence, value in (("closure_fund_sector", "closure_fund_sector_evidence_ref", "COMMERCIAL"),
                                   ("workforce_class", "workforce_class_evidence_ref", "FROM_20"),
                                   ("wage_moderation_status", "wage_moderation_evidence_ref", "APPLIES")):
-        with pytest.raises(BadRequestException):
-            be.record_be_employer_registration(db, org.id, {**base, fact: value}, REGISTRAR, "TEST ONLY")
+        row = be.record_be_employer_registration(db, org.id, {**base, fact: value}, REGISTRAR, "TEST ONLY")
+        assert getattr(row, fact) == value and getattr(row, evidence) is None
+        db.rollback()
         row = be.record_be_employer_registration(db, org.id, {**base, fact: value, evidence: "TEST ONLY doc"},
                                                  REGISTRAR, "TEST ONLY")
-        assert getattr(row, fact) == value
+        assert getattr(row, fact) == value and getattr(row, evidence) == "TEST ONLY doc"
         db.rollback()
     with pytest.raises(BadRequestException):
         be.record_be_employer_registration(db, org.id, {**base, "workforce_class": "HUGE"}, REGISTRAR, "TEST ONLY")

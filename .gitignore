@@ -39,3 +39,6 @@ docs/mexico/sources/S22_CDMX_Codigo_Fiscal_2026.pdf
 
 # Brazil spec extraction preview (ZP-BR-ENG-001 D7) — never committed
 extracted_doc_preview.txt
+
+# Billing backfill reports / run files (scripts/billing_signup_backfill.py)
+backend/var/

@@ -71,6 +71,8 @@ class EmployeeCreate(BaseModel):
     hra:              CoercedDecimal = Field(None, validation_alias="hra")
     bank_name:        Optional[str] = Field(None, validation_alias="bankName")
     bank_account:     Optional[str] = Field(None, validation_alias="bankAccountNumber")
+    bank_account_holder_name: Optional[str] = Field(None, max_length=150, validation_alias="accountHolderName")
+    bank_branch:      Optional[str] = Field(None, max_length=150, validation_alias="bankBranch")
     pan:              Optional[str] = Field(None, validation_alias="panNumber")
     uan:              Optional[str] = None
     ifsc:             Optional[str] = Field(None, validation_alias="ifscCode")
@@ -110,6 +112,8 @@ class EmployeeUpdate(BaseModel):
     hra:              CoercedDecimal = Field(None, validation_alias="hra")
     bank_name:        Optional[str] = Field(None, validation_alias="bankName")
     bank_account:     Optional[str] = Field(None, validation_alias="bankAccountNumber")
+    bank_account_holder_name: Optional[str] = Field(None, max_length=150, validation_alias="accountHolderName")
+    bank_branch:      Optional[str] = Field(None, max_length=150, validation_alias="bankBranch")
     pan:              Optional[str] = Field(None, validation_alias="panNumber")
     uan:              Optional[str] = None
     ifsc:             Optional[str] = Field(None, validation_alias="ifscCode")
@@ -154,6 +158,8 @@ class EmployeeResponse(BaseModel):
     # so the Edit form (which reads bankAccountNumber/panNumber, matching
     # what it also sends on save) always saw them as blank on load.
     bankAccount:     Optional[str] = Field(None, validation_alias="bank_account", serialization_alias="bankAccountNumber")
+    accountHolderName: Optional[str] = Field(None, validation_alias="bank_account_holder_name", serialization_alias="accountHolderName")
+    bankBranch:      Optional[str] = Field(None, validation_alias="bank_branch", serialization_alias="bankBranch")
     pan:             Optional[str] = Field(None, serialization_alias="panNumber")
     uan:             Optional[str] = None
     ifsc:            Optional[str] = Field(None, serialization_alias="ifscCode")
@@ -1083,6 +1089,10 @@ class GermanyCalculationPreviewRequest(BaseModel):
 
 class BulkEmployeeItem(BaseModel):
     id:                Optional[int] = None  # present only for bulk-update rows; ignored by bulk-create
+    # Bulk create only: the company's own employee ID. Blank -> the platform
+    # generates one; checked per row in service.bulk_create_employees (a
+    # bad value fails that row, never the whole request). Ignored by bulk-update.
+    employeeCode:      CoercedStr = None
     name:              Optional[str] = None
     email:             Optional[str] = None
     phone:             CoercedStr = None
@@ -1096,6 +1106,8 @@ class BulkEmployeeItem(BaseModel):
     hra:               CoercedDecimal = None
     bankName:          Optional[str] = None
     bankAccountNumber: CoercedStr = None
+    accountHolderName: CoercedStr = None
+    bankBranch:        CoercedStr = None
     panNumber:         CoercedStr = None
     uan:               CoercedStr = None
     ifscCode:          CoercedStr = None

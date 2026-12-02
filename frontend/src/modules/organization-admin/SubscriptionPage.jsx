@@ -1,3 +1,4 @@
+import { calendarDaysUntil, formatBillingDate } from "../../utils/billingDates";
 /**
  * modules/organization-admin/SubscriptionPage.jsx
  * ------------------------------------------------
@@ -351,17 +352,13 @@ const StatTile = ({ glowColor, label, value, sub, valueColor }) => (
 
 function formatDate(iso) {
   if (!iso) return "—";
-  return new Date(iso).toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
+  return formatBillingDate(iso);
 }
 
+// Calendar days in the billing time zone (utils/billingDates), so this page,
+// the trial banner and the Super Admin registry always agree.
 function daysUntil(iso) {
-  if (!iso) return null;
-  const diff = new Date(iso).getTime() - Date.now();
-  return Math.ceil(diff / 86400000);
+  return calendarDaysUntil(iso);
 }
 
 // The API serialises prices as decimal strings ("50.00"), so compare numbers.
@@ -386,6 +383,7 @@ const PLAN_ORDER = ["CORE", "PROFESSIONAL", "BUSINESS", "ENTERPRISE"];
 function billingLabel(subscription) {
   if (subscription.status === "TRIALING" && subscription.stripe_subscription_id) return "Card on file";
   if (subscription.status === "TRIALING") return "Free trial";
+  if (subscription.status === "INCOMPLETE") return "Payment pending";
   if (subscription.billing_authority === "ENTERPRISE_ORDER_FORM") return "Per contract";
   if (subscription.billing_authority === "ZOIKO_ONE_BUNDLE") return "Zoiko One";
   return "Monthly";
@@ -766,6 +764,10 @@ export default function SubscriptionPage() {
             planName: subData.plan_name || null,
             monthlyPrice: subData.monthly_price_usd ?? null,
             intendedPlanCode: subData.intended_plan_code || null,
+            // billing/plan_resolver.py: effective vs scheduled plan, status,
+            // trial end, next charge, sign-up path. The page reads these
+            // instead of deriving plan/price/status itself.
+            commercial: subData.commercial_state || null,
           });
         }
         setCountryUsage(subData?.country_usage || null);
@@ -915,9 +917,14 @@ export default function SubscriptionPage() {
   // No-card evaluation vs. a chosen paid plan whose first charge is deferred.
   const isEvaluation = isTrial && !hasStripe;
   const isDeferredStart = isTrial && hasStripe;
-  const intendedPlan = planInfo.intendedPlanCode && planInfo.intendedPlanCode !== currentPlanCode
-    ? plans.find((p) => p.code === planInfo.intendedPlanCode) || { code: planInfo.intendedPlanCode, name: planInfo.intendedPlanCode }
-    : null;
+  // Effective plan = what the org has now (Core during a trial or an unpaid
+  // sign-up); scheduled plan = what starts at the first successful charge.
+  const commercial = planInfo.commercial || null;
+  const scheduledPlan = commercial?.scheduled_plan || null;
+  const isIncomplete = subscription?.status === "INCOMPLETE";
+  const preCharge = isTrial || isIncomplete;
+  const scheduledStarts = formatDate(commercial?.next_charge_date || commercial?.trial_end);
+  const scheduledPrice = formatPrice(commercial?.scheduled_price ?? scheduledPlan?.monthly_price);
   const currentRank = PLAN_ORDER.indexOf(currentPlanCode);
   const hasHigherPlan = plans.some((p) => PLAN_ORDER.indexOf(p.code) > currentRank);
   const showPlanActions = isEvaluation || hasHigherPlan || hasStripe;
@@ -1001,9 +1008,11 @@ export default function SubscriptionPage() {
                   <CreditCard size={16} />
                 </div>
                 <div>
-                  <p className="panel-title">{isEvaluation ? "Your Evaluation" : "Current Plan"}</p>
+                  <p className="panel-title">Current Plan</p>
                   <p className="panel-sub">
-                    {isEvaluation ? "Full access during your free evaluation" : "Your active subscription details"}
+                    {isTrial ? "What you have during your free trial"
+                      : isIncomplete ? "What you have until your first payment goes through"
+                      : "Your active subscription details"}
                   </p>
                 </div>
               </div>
@@ -1011,17 +1020,15 @@ export default function SubscriptionPage() {
               <div style={{ padding: "0 24px 24px" }}>
                 <div className="plan-badge">
                   <Zap size={12} />
-                  {isEvaluation ? "Free Evaluation" : `${currentPlanCode || "Unknown"} Plan`}
+                  {isTrial ? `Free trial · ${currentPlanCode || "Core"}`
+                    : isIncomplete ? "Payment pending"
+                    : `${currentPlanCode || "Unknown"} Plan`}
                 </div>
-                <h2 className="plan-name">
-                  {isEvaluation
-                    ? `${currentPlanName || "Professional"} features`
-                    : currentPlanName || "No Plan"}
-                </h2>
+                <h2 className="plan-name">{currentPlanName || "No Plan"}</h2>
                 <p className="plan-price">
-                  {isEnterprise ? "Per contract" : isEvaluation ? (
+                  {isEnterprise ? "Per contract" : preCharge ? (
                     <>
-                      $0<span> during your evaluation</span>
+                      $0<span>{isTrial ? " during your trial" : " until your first payment"}</span>
                     </>
                   ) : (
                     <>
@@ -1032,23 +1039,17 @@ export default function SubscriptionPage() {
                 </p>
                 <p className="plan-period">
                   {subscription.current_period_start && subscription.current_period_end
-                    ? `${isEvaluation ? "Evaluation period" : isDeferredStart ? "Starts" : "Billing period"}: ${
-                      isDeferredStart
-                        ? formatDate(subscription.current_period_end)
-                        : `${formatDate(subscription.current_period_start)} — ${formatDate(subscription.current_period_end)}`
-                    }`
+                    ? `${isTrial ? "Trial period" : "Billing period"}: ${formatDate(subscription.current_period_start)} — ${
+                      formatDate(subscription.current_period_end)}`
                     : "Billing period details unavailable"}
                 </p>
-                {isEvaluation && (
-                  <p className="plan-period">
-                    {intendedPlan
-                      ? `You selected the ${intendedPlan.name || intendedPlan.code} plan. Your evaluation includes all ${currentPlanName || "Professional"} features; choose a plan before ${periodEnd} to keep running payroll.`
-                      : `No card needed. Choose a plan before ${periodEnd} to keep running payroll.`}
-                  </p>
+                {isEvaluation && !scheduledPlan && (
+                  <p className="plan-period">No card needed. Choose a plan before {periodEnd} to keep running payroll.</p>
                 )}
-                {isDeferredStart && (
+                {isIncomplete && (
                   <p className="plan-period">
-                    Your card is on file. The first charge of {currentPrice || "your plan price"} is on {periodEnd}.
+                    Your first payment has not gone through yet, so you have Core features for now. Update your
+                    payment method to start your plan.
                   </p>
                 )}
                 {cancelScheduled && (
@@ -1070,6 +1071,43 @@ export default function SubscriptionPage() {
                 </div>
               )}
             </div>
+
+            {scheduledPlan && (
+              <div className="glass plan-card rise" style={{ animationDelay: ".17s", marginBottom: 16 }}>
+                <div className="panel-head" style={{ borderBottom: "none", paddingBottom: 0 }}>
+                  <div className="panel-icon icon-amber">
+                    <Calendar size={16} />
+                  </div>
+                  <div>
+                    <p className="panel-title">Scheduled Plan</p>
+                    <p className="panel-sub">Starts with your first charge</p>
+                  </div>
+                </div>
+                <div style={{ padding: "0 24px 24px" }}>
+                  <div className="plan-badge">
+                    <Zap size={12} />
+                    {`${scheduledPlan.code} Plan`}
+                  </div>
+                  <h2 className="plan-name">{scheduledPlan.name || scheduledPlan.code}</h2>
+                  <p className="plan-price">
+                    {scheduledPrice || "—"}
+                    {scheduledPrice && scheduledPrice !== "Free"
+                      ? <span>/month{commercial?.currency ? ` · ${commercial.currency}` : ""}</span>
+                      : null}
+                  </p>
+                  <p className="plan-period">
+                    {hasStripe
+                      ? `Your card is on file. ${scheduledPlan.name || scheduledPlan.code} starts on ${scheduledStarts}, when the first charge of ${scheduledPrice || "the plan price"} is taken.`
+                      : isIncomplete
+                        ? `${scheduledPlan.name || scheduledPlan.code} starts as soon as your first payment succeeds.`
+                        : `Add a card before ${scheduledStarts} to start ${scheduledPlan.name || scheduledPlan.code} when your trial ends.`}
+                  </p>
+                  {commercial?.scheduled_plan_inferred && (
+                    <p className="plan-period">Based on the plan you chose when you signed up.</p>
+                  )}
+                </div>
+              </div>
+            )}
 
             {countryUsage && (
               <CountryUsagePanel
@@ -1223,7 +1261,7 @@ export default function SubscriptionPage() {
                 // "Current Plan" with no button, so it couldn't be bought).
                 const isCurrent = !isEvaluation && plan.code === currentPlanCode;
                 const isEvaluated = isEvaluation && plan.code === currentPlanCode;
-                const isSelected = isEvaluation && plan.code === planInfo.intendedPlanCode;
+                const isSelected = preCharge && plan.code === scheduledPlan?.code;
                 const Icon = PLAN_ICONS[plan.code] || Package;
                 const isLoading = checkoutLoading === plan.code;
 
@@ -1251,7 +1289,7 @@ export default function SubscriptionPage() {
                         <div className="plan-opt-name">{plan.name || plan.code}</div>
                         {(isCurrent || isEvaluated || isSelected) && (
                           <span style={{ fontSize: 10, fontWeight: 700, color: "var(--success)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
-                            {isCurrent ? "Current Plan" : isSelected ? "You selected" : "Evaluating"}
+                            {isCurrent ? "Current Plan" : isSelected ? "Scheduled" : "In trial"}
                           </span>
                         )}
                       </div>

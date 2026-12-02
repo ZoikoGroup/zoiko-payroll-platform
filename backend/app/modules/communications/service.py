@@ -305,6 +305,7 @@ def dispatch_email(
     recipient_user_id=None,
     send_kwargs: Optional[dict] = None,
     db: Optional[Session] = None,
+    billing_document_id: Optional[int] = None,
 ) -> bool:
     """Audit-first, idempotent, retrying send. Returns True only when the
     email was actually sent; False for a duplicate (skipped) or a failure.
@@ -329,6 +330,9 @@ def dispatch_email(
         actor_user_id=actor_user_id,
         idempotency_key=idempotency_key,
     )
+    if billing_document_id is not None:
+        # Billing document emails link to their document (billing_documents).
+        audit_fields["billing_document_id"] = billing_document_id
     try:
         row_id = _claim_row(db, **audit_fields)
         if row_id is _DUPLICATE:
@@ -458,6 +462,7 @@ def queue_email(
     send_kwargs: Optional[dict] = None,
     db: Optional[Session] = None,
     background_tasks: Optional[BackgroundTasks] = None,
+    billing_document_id: Optional[int] = None,
 ) -> Optional[bool]:
     """Schedule dispatch_email off the request/response cycle. Returns None
     when queued (the outcome lands in communication_events), or
@@ -474,6 +479,7 @@ def queue_email(
         actor_user_id=actor_user_id,
         recipient_user_id=recipient_user_id,
         send_kwargs=send_kwargs,
+        billing_document_id=billing_document_id,
     )
     if tasks is None:
         return dispatch_email(*args, db=db, **kwargs)

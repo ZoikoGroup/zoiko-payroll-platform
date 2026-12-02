@@ -1150,9 +1150,14 @@ def test_trialing_subscription_with_card_changes_plan_in_place_not_second_checko
     assert r.json()["plan_changed"] is True
     session_create.assert_not_called()
     assert modify.call_args.args[0] == "sub_FAKE_DEFERRED"
+    # Before the first charge only the SCHEDULED plan changes (no proration);
+    # the trial keeps its effective plan until Stripe charges.
+    assert modify.call_args.kwargs["proration_behavior"] == "none"
     _db.expire_all()
-    assert _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).one() \
-        .plan_version_id == _business_version.id
+    row = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).one()
+    assert row.scheduled_plan_version_id == _business_version.id
+    assert row.plan_version_id == sub.plan_version_id
+    assert "scheduled" in r.json()["message"]
 
 
 def test_no_card_trial_upgrade_defers_first_charge_to_trial_end(client):
@@ -1266,8 +1271,13 @@ def test_start_trial_records_the_plan_the_admin_picked(client):
     r = client.post("/api/billing/start-trial", json={"plan_code": "business"}, headers=_auth(token))
     assert r.status_code == 200, r.text
     body = client.get("/api/billing/my-subscription", headers=_auth(token)).json()
-    # The evaluation runs on Professional features; the choice is remembered.
-    assert body["plan_code"] == "PROFESSIONAL" and body["is_trial"] is True
+    # The trial runs on Core (Professional when Core isn't published, as in
+    # parts of this module) - never on the bigger chosen plan, which is the
+    # SCHEDULED plan.
+    assert body["is_trial"] is True
+    assert body["plan_code"] in ("CORE", "PROFESSIONAL")
+    assert body["commercial_state"]["scheduled_plan"]["code"] == "BUSINESS"
+    assert body["commercial_state"]["signup_path"] == "trial"
     assert body["intended_plan_code"] == "BUSINESS"
 
 

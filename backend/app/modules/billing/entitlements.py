@@ -445,8 +445,11 @@ def require_active_subscription(
         return
 
     subscription = get_active_subscription(db, organization_id)
+    # INCOMPLETE: a paid sign-up whose first payment hasn't gone through yet
+    # keeps Core access (its plan_version_id is Core until it pays) - the
+    # payment banner, not a lockout, is how it is chased.
     if subscription is not None and subscription.status in (
-        SubscriptionStatus.ACTIVE.value, SubscriptionStatus.PAST_DUE.value
+        SubscriptionStatus.ACTIVE.value, SubscriptionStatus.PAST_DUE.value, SubscriptionStatus.INCOMPLETE.value
     ):
         return
 

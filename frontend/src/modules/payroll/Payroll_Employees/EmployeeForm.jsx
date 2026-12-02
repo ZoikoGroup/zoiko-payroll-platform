@@ -31,6 +31,8 @@ const EMPTY_FORM = {
   ctc: "",
   bankName: "",
   bankAccountNumber: "",
+  accountHolderName: "",
+  bankBranch: "",
   ifscCode: "",
   panNumber: "",
   uan: "",
@@ -215,6 +217,9 @@ export default function EmployeeForm({ employee, onSaved, onCancel, currencyInfo
         dateOfBirth: form.dateOfBirth !== "" ? form.dateOfBirth : null,
         bankName: form.bankName !== "" ? form.bankName : null,
         bankAccountNumber: form.bankAccountNumber !== "" ? form.bankAccountNumber : null,
+        // Every country: name on the salary account and the bank's branch.
+        accountHolderName: (form.accountHolderName || "").trim() || null,
+        bankBranch: (form.bankBranch || "").trim() || null,
         // pan/uan/ifsc are India's dedicated columns — keep them null for
         // every other jurisdiction so switching an employee's country away
         // from India doesn't leave stray Indian identifiers on their record.
@@ -359,6 +364,14 @@ export default function EmployeeForm({ employee, onSaved, onCancel, currencyInfo
           </Field>
           <Field label="Bank account number">
             <input className={inputClass} value={form.bankAccountNumber} onChange={(e) => update("bankAccountNumber", e.target.value)} />
+          </Field>
+          <Field label="Account holder name">
+            <input className={inputClass} maxLength={150} placeholder="Name on the salary account"
+              value={form.accountHolderName || ""} onChange={(e) => update("accountHolderName", e.target.value)} />
+          </Field>
+          <Field label="Bank branch">
+            <input className={inputClass} maxLength={150} placeholder="e.g. MG Road, Bengaluru"
+              value={form.bankBranch || ""} onChange={(e) => update("bankBranch", e.target.value)} />
           </Field>
           {bankFieldsFor(form.countryCode).map((field) => {
             if (field.storage === "dedicated") {

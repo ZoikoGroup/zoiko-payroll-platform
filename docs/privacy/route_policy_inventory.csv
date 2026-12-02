@@ -1255,7 +1255,11 @@ POST,/api/super-admin/assisted-access/{session_id}/approve-break-glass,support,c
 POST,/api/super-admin/assisted-access/{session_id}/end,support,create,end,,tenant,,assisted access is retired; JIT Support Access replaces it (ZP-PRIV Part D),,yes,legacy assisted access retired
 POST,/api/super-admin/billing/aggregate-bwm,aggregate,read,aggregate-bwm,super_admin,platform,,,billing_worker_month_records|payroll_employees|payslip_items,yes,"returns billable-worker-month counts only; POST is a query, mapped to read"
 GET,/api/super-admin/billing/audit-events,security,read,audit-events,super_admin,platform,,,,no,
+GET,/api/super-admin/billing/documents,platform,read,documents,super_admin,platform,,,,no,
+GET,/api/super-admin/billing/documents/{document_id}/pdf,platform,export,pdf,super_admin,platform,,,,no,
+POST,/api/super-admin/billing/documents/{document_id}/resend,platform,create,resend,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/email-log,platform,read,email-log,super_admin,platform,,,,no,
+GET,/api/super-admin/billing/email-preview,platform,read,email-preview,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/order-form-eligible-orgs,platform,read,order-form-eligible-orgs,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/order-forms,platform,read,order-forms,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/convert-trial,platform,create,convert-trial,super_admin,platform,,,,no,
@@ -1269,6 +1273,7 @@ POST,/api/super-admin/billing/organizations/{organization_id}/invoices/{invoice_
 GET,/api/super-admin/billing/organizations/{organization_id}/order-form,platform,read,order-form,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/order-form,platform,create,order-form,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/refund,platform,create,refund,super_admin,platform,,,,no,
+POST,/api/super-admin/billing/organizations/{organization_id}/sync-stripe,platform,create,sync-stripe,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/plan-versions/{plan_version_id}/entitlement-flags,platform,create,entitlement-flags,super_admin,platform,,,,no,
 PUT,/api/super-admin/billing/plan-versions/{plan_version_id}/status,platform,update,status,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/plans,platform,create,plans,super_admin,platform,,,,no,
@@ -1720,6 +1725,7 @@ GET,/api/super-admin/india/salary-tds-claims,worker,read,salary-tds-claims,,tena
 GET,/api/super-admin/india/salary-tds-declarations,worker,read,salary-tds-declarations,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_salary_tds_declarations,yes,per-employee TDS declarations
 GET,/api/super-admin/machine-clients,security,read,machine-clients,platform_security|super_admin,platform,,,,no,
 GET,/api/super-admin/payroll/runs,aggregate,read,runs,super_admin,platform,,,,yes,"converted: run counts by jurisdiction/status + at-risk counts; no run, org name, date or money"
+GET,/api/super-admin/platform/email-health,platform,read,email-health,super_admin,platform,,,,no,
 GET,/api/super-admin/platform/integrations,platform,read,integrations,super_admin,platform,,,,no,
 GET,/api/super-admin/platform/service-health,platform,read,service-health,super_admin,platform,,,,no,
 GET,/api/super-admin/privacy-assurance/controls,security,read,controls,platform_security|super_admin,platform,,,,no,

@@ -1,0 +1,277 @@
+"""
+tests/test_revenue_report.py
+------------------------------
+Phase 2 of the billing overhaul: Super Admin > Revenue & Collections
+(billing/revenue_report.py via GET /super-admin/commercial/revenue-collections).
+
+  - "currency" means the BILLING currency (what the org is charged in), so an
+    India org on a USD Stripe price is USD, never INR; amounts never mix
+  - MRR = paying (ACTIVE) subscriptions only; trials are a separate pipeline
+    figure (scheduled plan price) and are listed as $0 rows
+  - pending-payment (INCOMPLETE) sign-ups are neither revenue nor trials
+  - every paying subscription is listed with its billing route and invoice
+    counts, so "paying but $0 collected" is explained (manual / no invoices)
+  - country rows are returned even with no invoices
+  - churn counts real cancellation events in the period
+  - a PAST_DUE subscription without a dunning row is still past due
+  - an invoice that failed and was later paid is PAID
+
+Each test works in its own made-up country (jurisdiction filter), so the
+module's shared database never makes one test depend on another.
+"""
+
+import os
+import sys
+import tempfile
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+_TMP = tempfile.mkdtemp(prefix="revenue_report_test_")
+os.environ["PAYROLL_DATABASE_URL"] = f"sqlite:///{os.path.join(_TMP, 'test.sqlite3')}"
+os.environ["ENVIRONMENT"] = "development"
+os.environ["SMTP_HOST"] = ""
+os.environ["SMTP_FROM_EMAIL"] = ""
+os.environ["ASSIST_SWEEP_ENABLED"] = "false"
+os.environ["TRIAL_SWEEP_ENABLED"] = "false"
+os.environ["STRIPE_SECRET_KEY"] = "sk_test_FAKE"
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+_saved_app_modules = {m: mod for m, mod in sys.modules.items() if m == "app" or m.startswith("app.")}
+for _m in list(_saved_app_modules):
+    del sys.modules[_m]
+
+import pytest  # noqa: E402
+from sqlalchemy.engine import make_url as _make_url  # noqa: E402
+
+from app.core.security import hash_password  # noqa: E402
+from app.database import Base, SessionLocal, engine, initialize_database  # noqa: E402
+from app.modules.auth.models import User, UserRole  # noqa: E402
+from app.modules.billing import plan_catalog  # noqa: E402
+from app.modules.billing import router as billing_router  # noqa: E402
+from app.modules.billing.models import (  # noqa: E402
+    BillingAuthority,
+    BillingCommercialAuditEvent,
+    BillingInvoice,
+    BillingPriceCatalogItem,
+    BillingSubscription,
+    CatalogItemStatus,
+    SubscriptionStatus,
+)
+from app.modules.billing.schemas import BillingStartTrialRequest  # noqa: E402
+from app.modules.organizations.models import Organization  # noqa: E402
+from app.modules.super_admin.command_center_router import revenue_collections  # noqa: E402
+
+assert _make_url(engine.url).get_backend_name() == "sqlite", engine.url
+
+Base.metadata.create_all(bind=engine)
+initialize_database()
+_db = SessionLocal()
+
+_super = User(email="revenue-super@example.com", hashed_password=hash_password("strong-password"),
+              role=UserRole.SUPER_ADMIN, first_name="Super", last_name="Admin", is_active=True)
+_db.add(_super)
+_db.flush()
+
+
+def _publish(code, name, price):
+    plan = plan_catalog.create_plan(db=_db, code=code, name=name, actor_user_id=_super.id)
+    version = plan_catalog.create_plan_version(db=_db, plan_id=plan.id, feature_set={}, scale_limits={},
+                                               actor_user_id=_super.id)
+    plan_catalog.approve_plan_version(_db, version.id, actor_user_id=_super.id)
+    plan_catalog.publish_plan_version(_db, version.id, published_by_user_id=_super.id)
+    _db.add(BillingPriceCatalogItem(catalog_version="2026-TEST", component_type=code, currency="USD",
+                                    unit_amount=Decimal(price), status=CatalogItemStatus.PUBLISHED.value))
+    _db.commit()
+    _db.refresh(version)
+    return version
+
+
+_core = _publish("CORE", "Core", "20.00")
+_pro = _publish("PROFESSIONAL", "Professional", "50.00")
+_business = _publish("BUSINESS", "Business", "200.00")
+_n = {"i": 0}
+
+
+# ── Module isolation (same pattern as test_checkout_flow.py) ─────────────────
+# This file imported a fresh copy of app.* bound to its own SQLite database.
+# Put the other test files' modules back now, and swap this file's copy in
+# only while its own tests run, so no other file sees two copies of the same
+# classes (that broke unrelated tests sharing an xdist worker).
+_fresh_app_modules = {m: mod for m, mod in sys.modules.items() if m == "app" or m.startswith("app.")}
+for _m in [m for m in sys.modules if m == "app" or m.startswith("app.")]:
+    del sys.modules[_m]
+sys.modules.update(_saved_app_modules)
+del _saved_app_modules
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _own_app_modules():
+    outside = {m: sys.modules[m] for m in list(sys.modules) if m == "app" or m.startswith("app.")}
+    for m in outside:
+        del sys.modules[m]
+    sys.modules.update(_fresh_app_modules)
+    try:
+        yield
+    finally:
+        for m in [m for m in sys.modules if m == "app" or m.startswith("app.")]:
+            del sys.modules[m]
+        sys.modules.update(outside)
+
+
+def _org(country, *, payroll_currency=None, billable=True):
+    _n["i"] += 1
+    org = Organization(organization_name=f"Rev Org {_n['i']}", organization_code=f"REV{_n['i']:03d}",
+                       country=country, currency=payroll_currency, workspace_type="PRODUCTION", is_active=True,
+                       billing_classification="COMMERCIAL_ACTIVE" if billable else "NON_CHARGEABLE",
+                       charge_enabled=billable, service_commencement_at=datetime.utcnow() - timedelta(days=40))
+    _db.add(org)
+    _db.commit()
+    return org
+
+
+def _sub(org, version, status="ACTIVE", *, stripe_id=None, period_end_days=20):
+    sub = BillingSubscription(organization_id=org.id, plan_version_id=version.id,
+                              billing_authority=BillingAuthority.STANDALONE.value, status=status,
+                              stripe_subscription_id=stripe_id,
+                              current_period_start=datetime.utcnow() - timedelta(days=10),
+                              current_period_end=datetime.utcnow() + timedelta(days=period_end_days))
+    _db.add(sub)
+    _db.commit()
+    return sub
+
+
+def _invoice(org, sub, status, total, *, days_ago=1, stripe_id=None):
+    inv = BillingInvoice(organization_id=org.id, subscription_id=sub.id, status=status, total=Decimal(total),
+                         tax_amount=Decimal("0"), currency="USD", stripe_invoice_id=stripe_id,
+                         issued_at=datetime.utcnow() - timedelta(days=days_ago))
+    _db.add(inv)
+    _db.commit()
+    return inv
+
+
+def _report(**kw):
+    _db.expire_all()
+    return revenue_collections(db=_db, _admin=_super, period="quarter", **kw)
+
+
+def test_india_org_on_a_usd_price_is_usd_never_inr():
+    """The reported bug: MRR "$200" next to Country = India (INR)."""
+    org = _org("Testland India", payroll_currency="INR")
+    _sub(org, _business, stripe_id="sub_IN_USD")
+
+    usd = _report(jurisdiction="Testland India")
+    assert usd["mrr_by_currency"] == [{"currency": "USD", "total": "200.00", "subscriptions": 1, "invoices": 0}]
+    [row] = usd["paying_subscriptions"]
+    assert row["billing_currency"] == "USD" and row["billing_route"] == "stripe"
+    assert [(r["jurisdiction"], r["currency"]) for r in usd["revenue_by_jurisdiction"]] == [("Testland India", "USD")]
+
+    inr = _report(jurisdiction="Testland India", currency="INR")
+    assert inr["mrr_by_currency"] == [] and inr["paying_subscriptions"] == []
+    assert "USD" in inr["filter_options"]["currencies"]
+
+
+def test_trials_are_listed_as_zero_revenue_rows_and_counted_as_pipeline_not_mrr():
+    org = _org("Testland Trial", billable=False)
+    admin = User(email="rev-trial-admin@example.com", hashed_password=hash_password("strong-password"),
+                 role=UserRole.ORG_ADMIN, first_name="T", last_name="A", organization_id=org.id, is_active=True)
+    _db.add(admin)
+    _db.commit()
+    billing_router.start_trial(BillingStartTrialRequest(plan_code="business"), _db, admin)
+
+    r = _report(jurisdiction="Testland Trial")
+    assert r["mrr_by_currency"] == [] and r["active_subscriptions"] == 0
+    assert r["trialing_subscriptions"] == 1
+    assert r["trial_pipeline"]["by_currency"] == [{"currency": "USD", "total": "200.00", "trials": 1}]
+    assert r["trial_pipeline"]["with_card"] == 0
+    [row] = r["trials"]
+    assert row["status"] == "TRIALING" and row["revenue"] == "0"
+    assert row["effective_plan_code"] == "CORE" and row["scheduled_plan_code"] == "BUSINESS"
+    assert row["scheduled_price"] == "200.00" and row["currency"] == "USD"
+    assert row["trial_end"] is not None and row["organization_code"] == org.organization_code
+    # The country row exists although nothing was invoiced.
+    [country] = r["revenue_by_jurisdiction"]
+    assert country["in_trial"] == 1 and country["billed"] == "0" and country["organizations"] == 1
+    # Filtering by the scheduled plan still finds the trial.
+    assert len(_report(jurisdiction="Testland Trial", plan="BUSINESS")["trials"]) == 1
+
+
+def test_pending_payment_is_neither_revenue_nor_a_trial():
+    org = _org("Testland Pending")
+    sub = _sub(org, _core, status=SubscriptionStatus.INCOMPLETE.value, stripe_id="sub_PENDING")
+    sub.scheduled_plan_version_id = _pro.id
+    _db.commit()
+    r = _report(jurisdiction="Testland Pending")
+    assert r["mrr_by_currency"] == [] and r["trialing_subscriptions"] == 0
+    assert r["pending_payment"] == {"count": 1, "by_currency": [{"currency": "USD", "total": "50.00"}]}
+    [row] = r["trials"]
+    assert row["status"] == "INCOMPLETE" and row["scheduled_plan_code"] == "PROFESSIONAL"
+    assert row["in_pipeline"] is False
+
+
+def test_paying_without_invoices_is_explained_by_its_billing_route():
+    """The reported "3 paying, $0 collected, 0 invoices": a manually billed
+    subscription (e.g. Super Admin trial conversion) has no Stripe invoices,
+    and its renewal date is overdue once the period ends."""
+    org = _org("Testland Manual")
+    _sub(org, _pro, period_end_days=-40)
+    r = _report(jurisdiction="Testland Manual")
+    [row] = r["paying_subscriptions"]
+    assert row["billing_route"] == "manual"
+    assert row["invoices_total"] == 0 and row["invoices_in_period"] == 0 and row["collected_in_period"] == []
+    assert row["renewal_overdue"] is True
+    assert r["mrr_by_currency"][0]["total"] == "50.00"
+
+
+def test_collected_and_outstanding_by_invoice_status():
+    org = _org("Testland Invoices")
+    sub = _sub(org, _pro, stripe_id="sub_INV")
+    _invoice(org, sub, "PAID", "50.00")
+    _invoice(org, sub, "PARTIALLY_REFUNDED", "50.00")
+    _invoice(org, sub, "FAILED", "50.00")
+    _invoice(org, sub, "REFUNDED", "50.00")
+    _invoice(org, sub, "VOID", "50.00")
+    r = _report(jurisdiction="Testland Invoices")
+    assert r["invoice_totals_by_currency"] == [
+        {"currency": "USD", "billed": "200.00", "paid": "100.00", "outstanding": "50.00"}
+    ]
+    [row] = r["paying_subscriptions"]
+    assert row["invoices_in_period"] == 5 and row["collected_in_period"] == [{"currency": "USD", "total": "100.00"}]
+    assert {"PARTIALLY_REFUNDED", "DISPUTED"} <= set(r["filter_options"]["invoice_statuses"])
+
+
+def test_failed_invoice_later_paid_becomes_paid():
+    org = _org("Testland Retry")
+    sub = _sub(org, _pro, stripe_id="sub_RETRY")
+    inv = _invoice(org, sub, "FAILED", "50.00", stripe_id="in_retry_1")
+    billing_router._write_invoice_from_stripe(_db, sub, "in_retry_1", status="PAID")
+    _db.commit()
+    _db.refresh(inv)
+    assert inv.status == "PAID"
+    assert _report(jurisdiction="Testland Retry")["invoice_totals_by_currency"][0]["outstanding"] == "0"
+
+
+def test_churn_counts_cancellation_events_in_the_period():
+    org = _org("Testland Churn")
+    _sub(org, _pro, status=SubscriptionStatus.CANCELLED.value, stripe_id="sub_CHURN")
+    _db.add(BillingCommercialAuditEvent(organization_id=org.id, event_type="SUBSCRIPTION_CANCELLED", payload={}))
+    stayer = _org("Testland Churn")
+    _sub(stayer, _pro, stripe_id="sub_STAY")
+    # Cancelled long ago: an unrelated later update must not count as churn now.
+    old = _org("Testland Churn")
+    _sub(old, _pro, status=SubscriptionStatus.CANCELLED.value)
+    _db.add(BillingCommercialAuditEvent(organization_id=old.id, event_type="SUBSCRIPTION_CANCELLED", payload={},
+                                        created_at=datetime.utcnow() - timedelta(days=400)))
+    _db.commit()
+    r = _report(jurisdiction="Testland Churn")
+    assert r["cancelled_in_period"] == 1 and r["active_subscriptions"] == 1
+    assert r["churn_pct"] == 50.0
+
+
+def test_past_due_without_a_dunning_row_is_still_listed():
+    org = _org("Testland PastDue")
+    _sub(org, _pro, status=SubscriptionStatus.PAST_DUE.value, stripe_id="sub_PD")
+    r = _report(jurisdiction="Testland PastDue")
+    [row] = r["past_due"]
+    assert row["organization_id"] == org.id and row["dunning_stage"] is None
+    assert row["billing_currency"] == "USD" and row["organization_code"] == org.organization_code

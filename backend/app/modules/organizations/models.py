@@ -107,6 +107,18 @@ class Organization(Base):
     # read off BillingSubscription.billing_authority) because an org can be
     # commercially routed before any subscription row exists at all.
 
+    # Registration intent, recorded once and never inferred later (see
+    # billing/plan_resolver.py). signup_path is set the first time the org
+    # takes a commercial path: "trial" (free trial, Core now, chosen plan
+    # later), "paid_immediately" (charged at sign-up) or
+    # "enterprise_order_form". NULL for organizations created before these
+    # columns existed; the resolver then reports an inferred path.
+    signup_path = Column(String(30), nullable=True)
+    signup_plan_code = Column(String(30), nullable=True)
+    signup_billing_cycle = Column(String(10), nullable=True)
+    signup_currency = Column(String(3), nullable=True)
+    signup_at = Column(DateTime, nullable=True)
+
     # Tenant is onboarded by /auth/register and becomes active immediately
     # (no billing module in the standalone platform). Super Admin may suspend it.
     is_active = Column(Boolean, default=True, nullable=False)

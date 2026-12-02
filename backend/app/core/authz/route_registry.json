@@ -24195,10 +24195,74 @@
   },
   {
    "method": "GET",
+   "path": "/api/super-admin/billing/documents",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "documents",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/documents/{document_id}/pdf",
+   "data_class": "platform",
+   "action": "export",
+   "resource": "pdf",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/documents/{document_id}/resend",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "resend",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/super-admin/billing/email-log",
    "data_class": "platform",
    "action": "read",
    "resource": "email-log",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/email-preview",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "email-preview",
    "principals": [
     "super_admin"
    ],
@@ -24407,6 +24471,22 @@
    "data_class": "platform",
    "action": "create",
    "resource": "refund",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/sync-stripe",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "sync-stripe",
    "principals": [
     "super_admin"
    ],
@@ -31656,6 +31736,22 @@
    "note": "converted: run counts by jurisdiction/status + at-risk counts; no run, org name, date or money",
    "scan_worker_tables": [],
    "overridden": true
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/platform/email-health",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "email-health",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
   },
   {
    "method": "GET",

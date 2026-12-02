@@ -104,6 +104,7 @@ async def lifespan(app: FastAPI):
         start_trial_scheduler, stop_trial_scheduler,
         start_dunning_scheduler, stop_dunning_scheduler,
         start_bwm_aggregation_scheduler, stop_bwm_aggregation_scheduler,
+        start_trial_reminder_scheduler, stop_trial_reminder_scheduler,
     )
     from app.modules.support_access.scheduler import (
         retire_legacy_assisted_access, start_support_access_scheduler, stop_support_access_scheduler,
@@ -113,6 +114,7 @@ async def lifespan(app: FastAPI):
     start_trial_scheduler(run_now=True)
     start_dunning_scheduler(run_now=True)
     start_bwm_aggregation_scheduler(run_now=True)
+    start_trial_reminder_scheduler(run_now=True)
     start_token_cleanup_scheduler(run_now=True)
     ensure_tables()
     # ZP-PRIV Part D supersedes Assisted Access: close any legacy session
@@ -146,6 +148,7 @@ async def lifespan(app: FastAPI):
     stop_trial_scheduler()
     stop_dunning_scheduler()
     stop_bwm_aggregation_scheduler()
+    stop_trial_reminder_scheduler()
     stop_support_access_scheduler()
 
 

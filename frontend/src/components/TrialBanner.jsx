@@ -1,3 +1,4 @@
+import { formatBillingDate, calendarDaysUntil } from "../utils/billingDates";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Clock, AlertTriangle, ArrowRight, ShieldAlert, Sparkles } from "lucide-react";
@@ -17,10 +18,10 @@ function dateMs(iso) {
   return Number.isNaN(value) ? null : value;
 }
 
+// Calendar days in the billing time zone - the same count the Org Admin
+// subscription page and the Super Admin registry show (utils/billingDates).
 function daysRemaining(iso, now = Date.now()) {
-  const end = dateMs(iso);
-  if (end === null) return null;
-  return Math.ceil((end - now) / DAY_MS);
+  return calendarDaysUntil(iso, now);
 }
 
 export default function TrialBanner() {
@@ -87,11 +88,7 @@ export default function TrialBanner() {
 
   // Format expiry date string
   const expiryFormatted = endMs !== null
-    ? new Date(endMs).toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      })
+    ? formatBillingDate(endMs)
     : null;
 
   // Theme styling based on urgency

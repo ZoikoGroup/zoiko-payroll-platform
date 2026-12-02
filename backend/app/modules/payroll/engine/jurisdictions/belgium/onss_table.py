@@ -14,7 +14,8 @@ Rules (fail closed, nothing defaulted):
     row signing is optional since the gate removal (owner decision 2026-11-26, C2): only a missing row blocks;
   * the ContributionType of every code (DmfA zone 00083) comes from a live type rule (PENDING or SIGNED) matching
     the facts: the worker's ONSS pay basis (PAY_100 / PAY_108) and the employer's closure-fund sector, workforce
-    class and wage-moderation status, each recorded with its evidence; no match or an ambiguous match blocks;
+    class and wage-moderation status; only a missing / UNKNOWN fact blocks (an evidence reference is optional
+    since owner decision 2026-11-27); no match or an ambiguous match blocks;
   * the base row is (employer category, worker code, type); every combined contribution code in use (a live
     combination) adds its employer share and its wage moderation; a rule outcome NOT_DUE skips the code;
   * flat amounts, quarterly minimums and a personal share on a combined code are not calculated yet: they block.
@@ -30,9 +31,9 @@ from app.modules.payroll.engine.jurisdictions.belgium.pack import ZERO, BePack, 
 
 _PERCENT = Decimal("100")                    # a rate is a percentage (structural unit)
 _BASE_KIND = "CONTRIBUTION"                  # the rate file lists ordinary worker codes as ContributionWorkerCode
-_FACTS = (("closureFundSector", "closureFundSectorEvidence", "closure-fund sector"),
-          ("workforceClass", "workforceClassEvidence", "workforce class"),
-          ("wageModerationStatus", "wageModerationEvidence", "wage-moderation status"))
+_FACTS = (("closureFundSector", "closure-fund sector"),
+          ("workforceClass", "workforce class"),
+          ("wageModerationStatus", "wage-moderation status"))
 
 
 def be_onss_registration_facts(registration) -> dict:
@@ -47,17 +48,14 @@ def be_onss_registration_facts(registration) -> dict:
 
 
 def be_onss_table_facts(pack: BePack, decision: dict, employer: dict) -> dict:
-    """The facts a type rule may test. A missing / UNKNOWN fact or a fact without its evidence blocks."""
+    """The facts a type rule may test. A missing / UNKNOWN fact blocks; its evidence reference is optional."""
     employer = employer or {}
     facts = {"payBasis": content.PAY_108 if decision["worker"].get("onssManualBase") is True else content.PAY_100}
-    for name, evidence, label in _FACTS:
+    for name, label in _FACTS:
         value = upper(employer.get(name))
         if not value or value == "UNKNOWN":
-            pack.block(E.ONSS_FACT_MISSING, name, f"the employer's {label} is not recorded (four-eyes, evidence "
-                                                  "required) — the ContributionType cannot be selected")
-        if not employer.get(evidence):
-            pack.block(E.ONSS_FACT_MISSING, name, f"the employer's {label} has no evidence reference — a missing "
-                                                  "evidence reference blocks like a missing value")
+            pack.block(E.ONSS_FACT_MISSING, name, f"the employer's {label} is not recorded — the ContributionType "
+                                                  "cannot be selected")
         facts[name] = value
     return facts
 

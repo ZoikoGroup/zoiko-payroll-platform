@@ -894,7 +894,24 @@ def test_fr_service_outbox_idempotency(db):
     assert outbox[0].submission_id == dsn.id
 
 
-def test_fr_service_readiness_dry_run(db):
+class _MidYear2026(date):
+    """The readiness check looks at NEXT month (date.today()). These fixtures
+    describe a 2026 France org (FR-2026 packs, 2025 effectif), so the clock is
+    pinned inside 2026 - otherwise the tests start failing every December."""
+
+    @classmethod
+    def today(cls):
+        return cls(2026, 6, 15)
+
+
+@pytest.fixture
+def mid_2026(monkeypatch):
+    from app.modules.payroll import service as s
+
+    monkeypatch.setattr(s, "date", _MidYear2026)
+
+
+def test_fr_service_readiness_dry_run(db, mid_2026):
     from app.modules.payroll import service as s
 
     rd_before = s.get_france_readiness(db, 1)
@@ -915,7 +932,7 @@ def test_fr_service_readiness_dry_run(db):
     assert all(c["ok"] for c in rd_after["checks"])
 
 
-def test_fr_service_go_live_only_when_ready(db):
+def test_fr_service_go_live_only_when_ready(db, mid_2026):
     from app.modules.payroll import service as s
     from app.modules.payroll.schemas import EmployerFranceProfileUpsert, FranceGoLiveRequest
     from app.core.exceptions import BadRequestException

@@ -4,20 +4,18 @@ import { Loader2, Sparkles } from "lucide-react";
 import { apiFetch } from "../api/client";
 import LandingHeader from "../landing/LandingHeader";
 import Footer from "../landing/Footer";
-import DelayedBillingBanner from "../components/DelayedBillingBanner";
 import { PlanCapabilityRow, planCardStyle, badgeStyle } from "../components/billing/PlanCard";
 import { getPlanChangeImpact } from "../service/billingService";
 import PlanChangeCountryNotice from "../components/billing/PlanChangeCountryNotice";
 import { getCountryPauseImpact, impactPausesCountries } from "../utils/planLimits";
 
-const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
-
 // Reached immediately after registration succeeds (RegisterPage.jsx has
 // already created the account and logged the browser in by the time it
-// navigates here) — this is the one place that actually calls
-// POST /billing/checkout, computing the deferred service_commencement_at
-// that makes this a "30-day trial, first charge later" signup rather than
-// an immediate charge.
+// navigates here). Two explicit paths, never mixed:
+//   "Continue to Payment" -> POST /billing/checkout: a paid sign-up, charged
+//                            now, on the chosen plan from day one.
+//   "Start free trial"    -> POST /billing/start-trial: 30 days on Core, the
+//                            chosen plan scheduled for when a card is added.
 export default function PlanReviewPage() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -42,11 +40,6 @@ export default function PlanReviewPage() {
     return () => { cancelled = true; };
   }, [planCode]);
 
-  // Computed once per page load, not recomputed on every render — this
-  // exact value is what both the banner displays AND what gets sent to
-  // /billing/checkout, so the two can never drift apart.
-  const [commencementDate] = useState(() => new Date(Date.now() + THIRTY_DAYS_MS));
-
   // A direct URL visit or a refresh that lost route state has no plan to
   // review — bounce back to plan selection rather than rendering a broken
   // page against undefined plan data.
@@ -54,17 +47,11 @@ export default function PlanReviewPage() {
     return <Navigate to="/register" replace />;
   }
 
-  // A $0 plan has nothing to defer a charge on — the 30-day-delayed-billing
-  // framing only makes sense for a plan that actually charges something.
   const isPaidPlan = plan.priceLabel !== "Free";
 
   // Trial is offered on Core and Professional, not Business — Business
-  // buyers pay directly. Note this app still has no per-plan trial concept:
-  // POST /billing/start-trial always grants the same single "30-day
-  // Professional Evaluation" /register-trial already offers, regardless of
-  // whether this button was reached from Core's or Professional's review
-  // page — clicking it from Core is an upsell into trying Professional
-  // free, not a "Core trial" (there's nothing to trial on a $0 plan).
+  // buyers pay directly. Every trial runs on Core; the plan reviewed here
+  // becomes the scheduled plan.
   const trialAvailable = planCode === "PROFESSIONAL" || planCode === "CORE";
 
   const busy = submittingAction !== null;
@@ -76,9 +63,6 @@ export default function PlanReviewPage() {
     setSubmittingAction("pay");
     try {
       const body = { plan_code: planCode, acknowledge_country_pause: pausesCountries && countryPauseAcknowledged };
-      if (isPaidPlan) {
-        body.service_commencement_at = commencementDate.toISOString();
-      }
       const result = await apiFetch("/api/billing/checkout", {
         method: "POST",
         body,
@@ -109,8 +93,7 @@ export default function PlanReviewPage() {
     setError(null);
     setSubmittingAction("trial");
     try {
-      // The evaluation itself is always Professional; the plan being
-      // reviewed is recorded so the Subscription page can show the choice.
+      // The trial runs on Core; the plan being reviewed is scheduled.
       await apiFetch("/api/billing/start-trial", { method: "POST", body: { plan_code: planCode } });
       navigate("/payroll");
     } catch (err) {
@@ -183,7 +166,21 @@ export default function PlanReviewPage() {
             )}
           </div>
 
-          {isPaidPlan && <DelayedBillingBanner commencementDate={commencementDate} />}
+          <div style={{ marginTop: 16, padding: "12px 14px", borderRadius: 10, background: "#F0F7FC",
+            border: "1px solid #CFE6F5", fontSize: "12.5px", color: "#374151", lineHeight: 1.55 }}>
+            <p style={{ margin: 0 }}>
+              <b>Continue to Payment:</b>{" "}
+              {isPaidPlan
+                ? `you're charged ${plan.priceLabel} today and the ${plan.name} plan starts right away.`
+                : `the ${plan.name} plan starts right away.`}
+            </p>
+            {trialAvailable && (
+              <p style={{ margin: "6px 0 0 0" }}>
+                <b>Free trial:</b> 30 days on Core features, no card needed. {plan.name} starts when you add a
+                card and the trial ends — that is your first charge.
+              </p>
+            )}
+          </div>
 
           <PlanChangeCountryNotice
             impact={countryImpact}
@@ -225,7 +222,7 @@ export default function PlanReviewPage() {
                 }}
               >
                 {submittingAction === "trial" && <Loader2 size={16} style={{ animation: "spin 1s linear infinite" }} />}
-                {submittingAction === "trial" ? "Starting your trial…" : "Try Professional Free for 30 Days — No Card Required"}
+                {submittingAction === "trial" ? "Starting your trial…" : "Start 30-day free trial — no card required"}
               </button>
             )}
 

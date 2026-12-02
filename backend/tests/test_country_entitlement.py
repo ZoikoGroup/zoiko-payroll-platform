@@ -645,7 +645,7 @@ def test_trial_conversion_to_core_reconciles():
 
 # ── Registration ─────────────────────────────────────────────────────────────
 
-def test_register_trial_creates_primary_row_with_professional_limit():
+def test_register_trial_creates_primary_row_with_core_limit():
     from app.modules.auth.schemas import TrialRegisterRequest
     from app.modules.auth.service import register_trial
 
@@ -655,8 +655,13 @@ def test_register_trial_creates_primary_row_with_professional_limit():
     org = _db.query(Organization).filter(Organization.organization_name == "Trial Country Co").first()
     rows = _db.query(OrganizationJurisdiction).filter(OrganizationJurisdiction.organization_id == org.id).all()
     assert [(r.country_code, r.is_primary, r.status) for r in rows] == [("DE", True, "ACTIVE")]
-    # Evaluation workspaces run on the Professional plan version: 3 countries, no special case.
-    assert je.resolve_country_limit(_db, org.id) == 3
+    # A trial runs on Core (its effective plan): 1 country. Professional is
+    # only the scheduled plan until the first charge.
+    assert je.resolve_country_limit(_db, org.id) == 1
+    sub = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).one()
+    assert sub.plan_version_id == _core_version.id
+    assert sub.scheduled_plan_version_id is not None and sub.scheduled_plan_version_id != _core_version.id
+    assert org.signup_path == "trial"
 
 
 def test_register_enterprise_creates_primary_row():

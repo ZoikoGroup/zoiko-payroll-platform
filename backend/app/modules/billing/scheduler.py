@@ -43,6 +43,10 @@ last_run_status: dict = {"last_run_at": None, "last_success_at": None, "last_err
 # BWM aggregation tracker, same semantics as last_run_status/dunning_last_run_status.
 bwm_last_run_status: dict = {"last_run_at": None, "last_success_at": None, "last_error": None}
 
+# BIL-005 trial reminder tracker, same semantics.
+trial_reminder_last_run_status: dict = {"last_run_at": None, "last_success_at": None, "last_error": None}
+_trial_reminder_scheduler: BackgroundScheduler | None = None
+
 
 def _run_sweep() -> None:
     db = SessionLocal()
@@ -157,6 +161,63 @@ def stop_dunning_scheduler() -> None:
     if _dunning_scheduler is not None:
         _dunning_scheduler.shutdown(wait=False)
         _dunning_scheduler = None
+
+
+def trial_reminder_days() -> tuple[int, ...]:
+    out = []
+    for part in str(settings.TRIAL_REMINDER_DAYS or "").split(","):
+        part = part.strip()
+        if part.isdigit():
+            out.append(int(part))
+    return tuple(sorted(set(out), reverse=True))
+
+
+def _run_trial_reminders() -> None:
+    from app.modules.billing.notifications import run_trial_reminders
+
+    db = SessionLocal()
+    trial_reminder_last_run_status["last_run_at"] = datetime.utcnow()
+    try:
+        result = run_trial_reminders(db, days=trial_reminder_days())
+        if result["sent"]:
+            logger.info("[trial-reminder] scanned=%s sent=%s", result["scanned"], len(result["sent"]))
+        trial_reminder_last_run_status["last_success_at"] = datetime.utcnow()
+        trial_reminder_last_run_status["last_error"] = None
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[trial-reminder] Run failed")
+        trial_reminder_last_run_status["last_error"] = str(exc)
+    finally:
+        db.close()
+
+
+def start_trial_reminder_scheduler(run_now: bool = False) -> BackgroundScheduler | None:
+    """BIL-005 reminders for no-card trials (TRIAL_REMINDER_*). No-op when
+    disabled or already running."""
+    global _trial_reminder_scheduler
+    # Part of the automated trial lifecycle: off when either switch is off.
+    if not (settings.TRIAL_REMINDER_ENABLED and settings.TRIAL_SWEEP_ENABLED):
+        logger.info("[trial-reminder] Disabled (TRIAL_REMINDER_ENABLED / TRIAL_SWEEP_ENABLED); not starting.")
+        return None
+    if _trial_reminder_scheduler is not None:
+        return _trial_reminder_scheduler
+    if run_now:
+        _run_trial_reminders()
+    _trial_reminder_scheduler = BackgroundScheduler(timezone="UTC")
+    _trial_reminder_scheduler.add_job(
+        _run_trial_reminders, "interval", hours=settings.TRIAL_REMINDER_INTERVAL_HOURS,
+        id="trial_reminder", coalesce=True, max_instances=1,
+    )
+    _trial_reminder_scheduler.start()
+    logger.info("[trial-reminder] Started, running every %s hour(s), days=%s.",
+                settings.TRIAL_REMINDER_INTERVAL_HOURS, trial_reminder_days())
+    return _trial_reminder_scheduler
+
+
+def stop_trial_reminder_scheduler() -> None:
+    global _trial_reminder_scheduler
+    if _trial_reminder_scheduler is not None:
+        _trial_reminder_scheduler.shutdown(wait=False)
+        _trial_reminder_scheduler = None
 
 
 def _run_bwm_aggregation(billing_month=None) -> dict:

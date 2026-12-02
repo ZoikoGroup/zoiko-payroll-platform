@@ -137,7 +137,7 @@ export default function EmployeeListPage() {
     );
     const rows = uniqueEmployees.map((emp) => {
       const row = {
-        "ID": emp.employeeCode || "",
+        "Employee ID": emp.employeeCode || "",
         "Employee Name": emp.name || "",
         "Email": emp.email || "",
         "Phone": emp.phone || "",
@@ -149,6 +149,8 @@ export default function EmployeeListPage() {
         "CTC": emp.ctc || "",
         "Bank Name": emp.bankName || "",
         "Bank Account Number": emp.bankAccountNumber || "",
+        "Account Holder Name": emp.accountHolderName || "",
+        "Bank Branch": emp.bankBranch || "",
         "Country": emp.countryCode || defaultCountryCode,
         "IFSC Code": emp.ifscCode || "",
         "PAN Number": emp.panNumber || "",

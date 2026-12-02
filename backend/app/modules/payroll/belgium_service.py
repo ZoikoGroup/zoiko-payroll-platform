@@ -759,7 +759,7 @@ BE_REGISTRATION_FIELDS = (
     "effective_from", "effective_to", "legal_entity_id", "legal_name", "enterprise_number", "employer_category_code",
     "withholding_declaration_frequency", "holiday_fund_ref", "legal_language", "mandate_refs",
     "filing_credential_ref", "source_document_id", "evidence_ref", "onss_special_160_status", "special_160_evidence_ref",
-    # Block M-ECWC: facts selecting the ONSS ContributionType, each with its evidence reference
+    # Block M-ECWC: facts selecting the ONSS ContributionType, each with an optional evidence reference
     "closure_fund_sector", "closure_fund_sector_evidence_ref", "workforce_class", "workforce_class_evidence_ref",
     "wage_moderation_status", "wage_moderation_evidence_ref")
 # (fact column, its evidence column, vocabulary name in belgium_content)
@@ -915,10 +915,8 @@ def record_be_employer_registration(db: Session, organization_id: int, payload: 
     _enum(data, "onss_special_160_status", _content().SPECIAL_160_STATUSES)                    # G-25
     if data.get("onss_special_160_status") in ("APPLIES", "NOT_APPLICABLE") and not data.get("special_160_evidence_ref"):
         raise BadRequestException("The special-contribution status needs its evidence (special_160_evidence_ref).")
-    for fact, evidence, vocabulary in BE_ONSS_EMPLOYER_FACTS:                                   # M-ECWC
-        _enum(data, fact, getattr(_content(), vocabulary))
-        if data.get(fact) not in (None, "UNKNOWN") and not data.get(evidence):
-            raise BadRequestException(f"{fact} needs its evidence reference ({evidence}).")
+    for fact, _evidence, vocabulary in BE_ONSS_EMPLOYER_FACTS:                                  # M-ECWC
+        _enum(data, fact, getattr(_content(), vocabulary))     # evidence optional (owner decision 2026-11-27)
     if data.get("employer_category_code") is not None:
         data["employer_category_code"] = data["employer_category_code"].upper()
         if not _CODE.fullmatch(data["employer_category_code"]):

@@ -5,13 +5,15 @@ import {
   CheckCircle2,
   CircleDollarSign,
   Clock3,
+  CreditCard,
   Download,
   FileText,
+  Info,
   RefreshCcw,
   Send,
   ShieldCheck,
+  Sparkles,
   TriangleAlert,
-  Users,
   X,
 } from "lucide-react";
 import StatusPill from "../../components/StatusPill";
@@ -22,6 +24,18 @@ import {
   resendOrganizationInvoice,
 } from "../../service/commandCenterService";
 import { exportToCsv } from "../../utils/exportTable";
+import { parseUtc } from "../../utils/time";
+
+// Every figure on this page is defined once, here and in
+// backend billing/revenue_report.py, and shown to the reader as-is.
+const DEFINITIONS = {
+  mrr: "Paying (active) subscriptions only: each one's monthly catalog price. Trials, pending payments and enterprise order forms are not included.",
+  pipeline: "Organizations in a free trial (in trial or grace): the monthly price of the plan they move to at their first charge. Not revenue yet.",
+  collected: "Paid invoices issued in the selected period.",
+  outstanding: "Open, past-due and failed invoices issued in the selected period.",
+  churn: "Subscriptions cancelled in the period ÷ (paying + cancelled).",
+  currency: "Billing currency: the currency an organization is charged in (its subscription price), not its payroll currency. Currencies are never added together and no exchange rate is applied.",
+};
 
 const PERIODS = [
   ["this_month", "This month"],
@@ -32,12 +46,16 @@ const PERIODS = [
 
 const INVOICE_STATUS = {
   PAID: { pill: "active", label: "Paid" },
+  PARTIALLY_REFUNDED: { pill: "active", label: "Partly refunded" },
   OPEN: { pill: "pending", label: "Open" },
   PAST_DUE: { pill: "suspended", label: "Past due" },
   OVERDUE: { pill: "suspended", label: "Overdue" },
   FAILED: { pill: "rejected", label: "Payment failed" },
   REFUNDED: { pill: "inactive", label: "Refunded" },
   UNCOLLECTIBLE: { pill: "deactivated", label: "Uncollectible" },
+  DISPUTED: { pill: "on_hold", label: "Disputed" },
+  DISPUTE_WON: { pill: "active", label: "Dispute won" },
+  DISPUTE_LOST: { pill: "rejected", label: "Dispute lost" },
   VOID: { pill: "deactivated", label: "Void" },
   DRAFT: { pill: "inactive", label: "Draft" },
 };
@@ -49,30 +67,57 @@ const DUNNING_LABEL = {
   READ_ONLY: "Read-only",
 };
 
+const PRE_CHARGE_STATUS = {
+  TRIALING: { pill: "pending", label: "In trial" },
+  GRACE: { pill: "on_hold", label: "Trial ended · grace" },
+  TRIAL_CLOSED: { pill: "rejected", label: "Trial closed" },
+  INCOMPLETE: { pill: "on_hold", label: "Payment pending" },
+};
+
+const ROUTE_LABEL = {
+  stripe: "Card (Stripe)",
+  manual: "Manual billing",
+  order_form: "Order form",
+};
+
 function money(amount, currency) {
   if (amount === null || amount === undefined || amount === "") return "—";
   const n = Number(amount);
   if (!Number.isFinite(n)) return "—";
+  if (!currency) return n.toFixed(2);
   try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency: currency || "USD" }).format(n);
+    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(n);
   } catch {
-    return `${currency || ""} ${n.toFixed(2)}`.trim();
+    return `${currency} ${n.toFixed(2)}`;
   }
 }
 
+// API timestamps are naive UTC; parse them as UTC, not local time.
 function formatDate(value) {
+  const d = parseUtc(value);
+  return d ? d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "—";
+}
+
+// Plain calendar dates ("2026-12-01") are local days, not UTC instants.
+function formatDay(value) {
   if (!value) return "—";
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const [y, m, d] = String(value).split("-").map(Number);
+  if (!y || !m || !d) return "—";
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
 function dateInputValue(date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
+function titleCase(code) {
+  if (!code) return "—";
+  return code.charAt(0) + code.slice(1).toLowerCase();
+}
+
 // One line per currency — amounts in different currencies are never added.
-function Amounts({ rows, field, empty = "—", size = "text-2xl" }) {
-  const nonEmpty = rows.filter((r) => r[field] != null);
+function Amounts({ rows, field = "total", empty = "—", size = "text-2xl" }) {
+  const nonEmpty = (rows || []).filter((r) => r[field] != null && r.currency);
   if (!nonEmpty.length) return <span className={`${size} font-bold text-foreground-muted`}>{empty}</span>;
   return (
     <span className="block space-y-0.5">
@@ -85,11 +130,18 @@ function Amounts({ rows, field, empty = "—", size = "text-2xl" }) {
   );
 }
 
-function Kpi({ title, icon: Icon, children, detail, tone }) {
+function Kpi({ title, icon: Icon, definition, children, detail, tone }) {
   return (
     <div className="rounded-xl border border-border bg-surface p-4 shadow-sm">
       <span className="flex items-center justify-between gap-3 text-xs font-medium text-foreground-muted">
-        {title}
+        <span className="inline-flex items-center gap-1.5">
+          {title}
+          {definition && (
+            <span title={definition} aria-label={definition} className="inline-flex cursor-help">
+              <Info size={12} aria-hidden="true" />
+            </span>
+          )}
+        </span>
         <Icon size={16} className={tone === "error" ? "text-error" : tone === "success" ? "text-success" : ""} aria-hidden="true" />
       </span>
       <span className="mt-2 block min-h-[32px]">{children}</span>
@@ -136,6 +188,22 @@ function FilterSelect({ label, value, onChange, children }) {
   );
 }
 
+// Organization name plus its code, so two orgs with the same name are
+// always distinguishable.
+function OrgCell({ name, code, country }) {
+  return (
+    <>
+      <span className="block font-medium text-foreground">{name}</span>
+      <span className="block text-xs text-foreground-muted">
+        {[code, country].filter(Boolean).join(" · ") || "—"}
+      </span>
+    </>
+  );
+}
+
+const TH = "px-4 py-3 font-medium";
+const TH_R = "px-4 py-3 text-right font-medium";
+
 export default function RevenueCollectionsPage() {
   const { addToast } = useToast() || {};
   const [searchParams, setSearchParams] = useSearchParams();
@@ -144,7 +212,6 @@ export default function RevenueCollectionsPage() {
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
   const [rowAction, setRowAction] = useState("");
-  const [showAllCountries, setShowAllCountries] = useState(false);
 
   const period = searchParams.get("period") || "this_month";
   const jurisdiction = searchParams.get("jurisdiction") || "";
@@ -218,22 +285,25 @@ export default function RevenueCollectionsPage() {
   const options = data?.filter_options || {};
   const totals = data?.invoice_totals_by_currency || [];
   const mrr = data?.mrr_by_currency || [];
+  const pipeline = data?.trial_pipeline || { by_currency: [], trials: 0, with_card: 0, unpriced: 0 };
+  const pending = data?.pending_payment || { count: 0, by_currency: [] };
   const pastDue = useMemo(() => data?.past_due || [], [data]);
   const invoices = useMemo(() => data?.invoices || [], [data]);
+  const paying = useMemo(() => data?.paying_subscriptions || [], [data]);
+  const trials = useMemo(() => data?.trials || [], [data]);
   const planRows = data?.revenue_by_plan || [];
   const countryRows = useMemo(() => {
     const all = data?.revenue_by_jurisdiction || [];
-    const sorted = [...all].sort((a, b) => Number(b.billed) - Number(a.billed) || b.organizations - a.organizations);
-    return showAllCountries ? sorted : sorted.filter((r) => Number(r.billed) > 0);
-  }, [data, showAllCountries]);
-  const allCountryCount = (data?.revenue_by_jurisdiction || []).length;
-  const negotiated = planRows.find((r) => r.negotiated)?.subscriptions || 0;
-  const unpriced = Math.max(0, (data?.unpriced_active_subscriptions || 0) - negotiated);
+    return [...all].sort((a, b) =>
+      (b.paying - a.paying) || (b.in_trial - a.in_trial) || (Number(b.billed) - Number(a.billed)) || (b.organizations - a.organizations));
+  }, [data]);
+  const negotiated = data?.negotiated_subscriptions || 0;
+  const unpriced = data?.unpriced_paying_subscriptions || 0;
   const outstandingTotal = totals.reduce((sum, r) => sum + Number(r.outstanding || 0), 0);
+  const payingWithoutInvoices = paying.filter((p) => !p.negotiated && p.invoices_total === 0).length;
+  const filteredByCurrency = Boolean(currency);
 
-  const periodLabel = data?.period_start
-    ? `${formatDate(data.period_start)} – ${formatDate(data.period_end)}`
-    : "";
+  const periodLabel = data?.period_start ? `${formatDay(data.period_start)} – ${formatDay(data.period_end)}` : "";
 
   const runAction = async (key, fn) => {
     setRowAction(key);
@@ -263,42 +333,72 @@ export default function RevenueCollectionsPage() {
   });
 
   const exportCsv = () => {
-    if (!invoices.length && !pastDue.length) {
-      addToast?.("There are no invoices or past-due accounts to export for this period.", "info");
+    if (!invoices.length && !pastDue.length && !paying.length && !trials.length) {
+      addToast?.("Nothing to export for these filters.", "info");
       return;
     }
     const rows = [
+      ...paying.map((p) => ({
+        type: "Paying subscription",
+        organization: p.organization_name,
+        code: p.organization_code || "",
+        country: p.jurisdiction || "",
+        plan: p.plan_name || p.plan_code || "",
+        status: p.renewal_overdue ? "Paying · renewal overdue" : "Paying",
+        amount: p.negotiated ? "Negotiated" : (p.monthly_amounts || []).map((m) => money(m.total, m.currency)).join(" + "),
+        currency: p.billing_currency || "",
+        date: formatDate(p.current_period_end),
+        detail: `${ROUTE_LABEL[p.billing_route] || p.billing_route || ""} · ${p.invoices_total} invoice(s)`,
+      })),
+      ...trials.map((t) => ({
+        type: t.status === "INCOMPLETE" ? "Pending payment" : "Trial",
+        organization: t.organization_name,
+        code: t.organization_code || "",
+        country: t.jurisdiction || "",
+        plan: `${t.effective_plan_name || t.effective_plan_code || ""} → ${t.scheduled_plan_name || t.scheduled_plan_code || "not chosen"}`,
+        status: PRE_CHARGE_STATUS[t.status]?.label || t.status,
+        amount: t.scheduled_price != null ? money(t.scheduled_price, t.currency) : "",
+        currency: t.currency || "",
+        date: formatDate(t.trial_end),
+        detail: t.has_payment_method ? "Card on file" : "No card",
+      })),
       ...invoices.map((i) => ({
         type: "Invoice",
         organization: i.organization_name,
+        code: i.organization_code || "",
         country: i.jurisdiction || "",
+        plan: "",
         status: INVOICE_STATUS[i.status]?.label || i.status,
         amount: money(i.total, i.currency),
-        currency: i.currency,
+        currency: i.currency || "",
         date: formatDate(i.issued_at),
-        dunning: "",
+        detail: "",
       })),
       ...pastDue.map((p) => ({
         type: "Past-due account",
         organization: p.organization_name,
+        code: p.organization_code || "",
         country: p.jurisdiction || "",
+        plan: p.plan_name || p.plan_code || "",
         status: INVOICE_STATUS[p.invoice_status]?.label || p.invoice_status || "Past due",
         amount: money(p.amount_due, p.invoice_currency || p.billing_currency),
         currency: p.invoice_currency || p.billing_currency || "",
         date: formatDate(p.dunning_entered_at),
-        dunning: `${DUNNING_LABEL[p.dunning_stage] || p.dunning_stage || ""}${p.days_in_stage != null ? ` (${p.days_in_stage} days)` : ""}${p.in_flight_run_guard ? " — payroll run protected" : ""}`,
+        detail: `${DUNNING_LABEL[p.dunning_stage] || "Payment failed"}${p.days_in_stage != null ? ` (${p.days_in_stage} days)` : ""}${p.in_flight_run_guard ? " — payroll run protected" : ""}`,
       })),
     ];
     exportToCsv(
       [
         { key: "type", label: "Type" },
         { key: "organization", label: "Organization" },
+        { key: "code", label: "Org code" },
         { key: "country", label: "Country" },
+        { key: "plan", label: "Plan" },
         { key: "status", label: "Status" },
         { key: "amount", label: "Amount" },
         { key: "currency", label: "Currency" },
         { key: "date", label: "Date" },
-        { key: "dunning", label: "Dunning" },
+        { key: "detail", label: "Detail" },
       ],
       rows,
       `revenue-${data?.period_start || "period"}.csv`,
@@ -306,6 +406,9 @@ export default function RevenueCollectionsPage() {
   };
 
   const firstLoad = loading && !data;
+  const noMrrText = filteredByCurrency
+    ? `No paying subscriptions billed in ${currency}`
+    : "No paying subscriptions";
 
   return (
     <main className="space-y-5">
@@ -370,9 +473,9 @@ export default function RevenueCollectionsPage() {
         </FilterSelect>
         <FilterSelect label="Plan" value={plan} onChange={(v) => updateFilter("plan", v)}>
           <option value="">All plans</option>
-          {(options.plans || []).map((v) => <option key={v} value={v}>{v.charAt(0) + v.slice(1).toLowerCase()}</option>)}
+          {(options.plans || []).map((v) => <option key={v} value={v}>{titleCase(v)}</option>)}
         </FilterSelect>
-        <FilterSelect label="Currency" value={currency} onChange={(v) => updateFilter("currency", v)}>
+        <FilterSelect label="Billing currency" value={currency} onChange={(v) => updateFilter("currency", v)}>
           <option value="">All currencies</option>
           {(options.currencies || []).map((v) => <option key={v} value={v}>{v}</option>)}
         </FilterSelect>
@@ -400,51 +503,85 @@ export default function RevenueCollectionsPage() {
         {firstLoad ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} />) : (
           <>
             <Kpi
-              title="Monthly recurring revenue"
+              title="MRR · paying only"
               icon={CircleDollarSign}
-              detail={[
-                `From ${mrr.reduce((n, r) => n + (r.subscriptions || 0), 0)} priced paying subscription(s)`,
-                negotiated ? `${negotiated} enterprise order form(s) not included` : null,
-                unpriced ? `${unpriced} without a catalog price` : null,
-              ].filter(Boolean).join(" · ")}
+              definition={DEFINITIONS.mrr}
+              detail={mrr.length
+                ? [
+                  `${data?.active_subscriptions || 0} paying subscription(s)`,
+                  negotiated ? `${negotiated} order form(s) negotiated, not included` : null,
+                  unpriced ? `${unpriced} without a catalog price` : null,
+                ].filter(Boolean).join(" · ")
+                : (data?.trialing_subscriptions ? "Nobody is paying yet — see the trial pipeline." : "Appears once a subscription is paid.")}
             >
-              <Amounts rows={mrr} field="total" empty={money(0, currency || "USD")} />
+              <Amounts rows={mrr} empty={noMrrText} size="text-2xl" />
             </Kpi>
-            <Kpi title="Collected" icon={CheckCircle2} tone="success" detail={totals.length ? "Paid invoices in this period" : "No invoices issued in this period"}>
-              <Amounts rows={totals} field="paid" empty={money(0, currency || "USD")} />
+            <Kpi
+              title="Trial pipeline"
+              icon={Sparkles}
+              definition={DEFINITIONS.pipeline}
+              detail={pipeline.trials
+                ? [
+                  `${pipeline.trials} trial(s), ${pipeline.with_card} with a card on file`,
+                  pipeline.unpriced ? `${pipeline.unpriced} without a chosen/priced plan` : null,
+                ].filter(Boolean).join(" · ")
+                : "No organizations are in a free trial."}
+            >
+              <Amounts rows={pipeline.by_currency} empty="—" />
+            </Kpi>
+            <Kpi
+              title="Collected"
+              icon={CheckCircle2}
+              tone="success"
+              definition={DEFINITIONS.collected}
+              detail={totals.length
+                ? `${data?.paid_invoices_in_period || 0} paid invoice(s) in this period`
+                : (payingWithoutInvoices
+                  ? `No invoices in this period. ${payingWithoutInvoices} paying subscription(s) have never been invoiced — see their billing route below.`
+                  : "No invoices were issued in this period.")}
+            >
+              <Amounts rows={totals} field="paid" empty="Nothing collected" />
             </Kpi>
             <Kpi
               title="Outstanding"
               icon={Clock3}
               tone={outstandingTotal > 0 || pastDue.length ? "error" : undefined}
-              detail={pastDue.length ? `${pastDue.length} organization(s) past due` : "Nobody is past due"}
+              definition={DEFINITIONS.outstanding}
+              detail={pastDue.length ? `${pastDue.length} organization(s) past due` : "Nobody is past due."}
             >
-              <Amounts rows={totals} field="outstanding" empty={money(0, currency || "USD")} />
-            </Kpi>
-            <Kpi
-              title="Subscriptions"
-              icon={Users}
-              detail={`${data?.cancelled_this_month || 0} cancelled this month · churn ${Number(data?.churn_pct || 0).toFixed(1)}%`}
-            >
-              <span className="flex items-baseline gap-4">
-                <span><span className="text-2xl font-bold tabular-nums text-foreground">{data?.active_subscriptions || 0}</span> <span className="text-sm text-foreground-muted">paying</span></span>
-                <span><span className="text-2xl font-bold tabular-nums text-foreground">{data?.trialing_subscriptions || 0}</span> <span className="text-sm text-foreground-muted">in trial</span></span>
-              </span>
+              <Amounts rows={totals.filter((r) => Number(r.outstanding) > 0)} field="outstanding" empty="Nothing owed" />
             </Kpi>
           </>
         )}
       </section>
 
+      {/* Subscription mix */}
+      {!firstLoad && (
+        <section aria-label="Subscription mix" className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border bg-surface px-4 py-3 text-sm">
+          <span><b className="tabular-nums">{data?.active_subscriptions || 0}</b> <span className="text-foreground-muted">paying</span></span>
+          <span><b className="tabular-nums">{data?.trialing_subscriptions || 0}</b> <span className="text-foreground-muted">in trial</span></span>
+          <span>
+            <b className="tabular-nums">{pending.count}</b> <span className="text-foreground-muted">pending payment</span>
+            {pending.by_currency.length > 0 && (
+              <span className="ml-1 text-xs text-foreground-muted">({pending.by_currency.map((r) => money(r.total, r.currency)).join(" · ")}/mo waiting)</span>
+            )}
+          </span>
+          <span title={DEFINITIONS.churn}>
+            <b className="tabular-nums">{data?.cancelled_in_period || 0}</b> <span className="text-foreground-muted">cancelled · churn {Number(data?.churn_pct || 0).toFixed(1)}%</span>
+          </span>
+        </section>
+      )}
+
       {/* Past due — the part that needs action */}
       {firstLoad ? <Skeleton className="h-[140px]" /> : pastDue.length === 0 ? (
         <div className="flex items-center gap-3 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm text-foreground">
           <CheckCircle2 size={18} className="shrink-0 text-success" />
-          No past-due accounts. Organizations whose payment fails will appear here with reminder actions.
+          No past-due accounts. An organization whose payment fails appears here with reminder actions.
         </div>
       ) : (
         <Panel
           title={`Needs action · ${pastDue.length} past-due organization${pastDue.length === 1 ? "" : "s"}`}
-          subtitle="Payment failed and the subscription is in dunning. Send a reminder or open the invoice."
+          subtitle="The latest payment failed. Send a reminder or open the invoice."
           action={(
             <span className="inline-flex items-center gap-1.5 text-xs text-foreground-muted" title="A payroll run in flight stops dunning from interrupting it.">
               <ShieldCheck size={14} /> = payroll run protected
@@ -455,27 +592,24 @@ export default function RevenueCollectionsPage() {
             <table className="w-full min-w-[860px] text-left text-sm">
               <thead className="bg-surface-muted text-xs text-foreground-muted">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Organization</th>
-                  <th className="px-4 py-3 font-medium">Plan</th>
-                  <th className="px-4 py-3 text-right font-medium">Amount due</th>
-                  <th className="px-4 py-3 font-medium">Dunning stage</th>
-                  <th className="px-4 py-3 text-right font-medium">Actions</th>
+                  <th className={TH}>Organization</th>
+                  <th className={TH}>Plan</th>
+                  <th className={TH_R}>Amount due</th>
+                  <th className={TH}>Dunning stage</th>
+                  <th className={TH_R}>Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-light">
                 {pastDue.map((row) => (
                   <tr key={row.organization_id} className="hover:bg-surface-muted/40">
-                    <td className="px-4 py-3">
-                      <span className="block font-medium text-foreground">{row.organization_name}</span>
-                      <span className="block text-xs text-foreground-muted">{row.jurisdiction || "—"}</span>
-                    </td>
+                    <td className="px-4 py-3"><OrgCell name={row.organization_name} code={row.organization_code} country={row.jurisdiction} /></td>
                     <td className="px-4 py-3 text-foreground-secondary">{row.plan_name || row.plan_code || "—"}</td>
                     <td className="px-4 py-3 text-right font-semibold tabular-nums text-foreground">
-                      {row.amount_due != null ? money(row.amount_due, row.invoice_currency || row.billing_currency) : <span className="font-normal text-foreground-muted">No open invoice</span>}
+                      {row.amount_due != null ? money(row.amount_due, row.invoice_currency || row.billing_currency) : <span className="font-normal text-foreground-muted">No open invoice on record</span>}
                     </td>
                     <td className="px-4 py-3">
                       <span className="inline-flex flex-wrap items-center gap-1.5">
-                        <StatusPill status={row.dunning_stage === "READ_ONLY" ? "rejected" : "on_hold"} label={DUNNING_LABEL[row.dunning_stage] || row.dunning_stage || "—"} />
+                        <StatusPill status={row.dunning_stage === "READ_ONLY" ? "rejected" : "on_hold"} label={DUNNING_LABEL[row.dunning_stage] || "Payment failed"} />
                         {row.days_in_stage != null && <span className="text-xs text-foreground-muted">{row.days_in_stage} day{row.days_in_stage === 1 ? "" : "s"}</span>}
                         {row.in_flight_run_guard && <ShieldCheck size={14} className="text-success" aria-label="Payroll run protected" />}
                       </span>
@@ -498,22 +632,140 @@ export default function RevenueCollectionsPage() {
         </Panel>
       )}
 
+      {/* Paying subscriptions */}
+      {firstLoad ? <Skeleton className="h-[180px]" /> : (
+        <Panel
+          title={`Paying subscriptions · ${paying.length}`}
+          subtitle="Each paying organization, how it is billed, and what was invoiced and collected — so $0 collected is explained, not just shown."
+          action={<Link to="/super-admin/subscriptions-billing" className="text-xs font-medium text-primary hover:underline">All subscriptions →</Link>}
+        >
+          <div className="max-h-[420px] overflow-auto">
+            <table className="w-full min-w-[980px] text-left text-sm">
+              <thead className="sticky top-0 bg-surface-muted text-xs text-foreground-muted">
+                <tr>
+                  <th className={TH}>Organization</th>
+                  <th className={TH}>Plan</th>
+                  <th className={TH}>Billed by</th>
+                  <th className={TH_R}>MRR</th>
+                  <th className={TH}>Renews</th>
+                  <th className={TH_R}>Invoices (period / all)</th>
+                  <th className={TH_R}>Collected (period)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-light">
+                {paying.length ? paying.map((p) => (
+                  <tr key={p.organization_id} className="hover:bg-surface-muted/40">
+                    <td className="px-4 py-3"><OrgCell name={p.organization_name} code={p.organization_code} country={p.jurisdiction} /></td>
+                    <td className="px-4 py-3 text-foreground-secondary">{p.plan_name || p.plan_code || "—"}</td>
+                    <td className="px-4 py-3">
+                      <span className="inline-flex items-center gap-1.5 text-foreground-secondary">
+                        {p.billing_route === "stripe" && <CreditCard size={13} />}
+                        {ROUTE_LABEL[p.billing_route] || "—"}
+                      </span>
+                      {p.billing_route === "manual" && (
+                        <span className="block text-xs text-foreground-muted">No Stripe subscription, so no automatic invoices</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {p.negotiated
+                        ? <span className="text-xs text-foreground-muted">Negotiated</span>
+                        : p.monthly_amounts?.length
+                          ? <Amounts rows={p.monthly_amounts} size="text-sm" />
+                          : <span className="text-xs text-foreground-muted">No catalog price</span>}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className={p.renewal_overdue ? "font-semibold text-error" : "text-foreground-secondary"}>{formatDate(p.current_period_end)}</span>
+                      {p.renewal_overdue && <span className="block text-xs text-error">Renewal overdue</span>}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      {p.invoices_in_period} / {p.invoices_total}
+                      {p.last_invoice_at && <span className="block text-xs text-foreground-muted">last {formatDate(p.last_invoice_at)}</span>}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <Amounts rows={p.collected_in_period} size="text-sm" empty="—" />
+                    </td>
+                  </tr>
+                )) : (
+                  <Empty colSpan={7}>
+                    {filterCount
+                      ? "No paying subscriptions match these filters."
+                      : "No organization is paying yet. Trials and pending payments are listed below."}
+                  </Empty>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
+
+      {/* Trials and pending payments */}
+      {firstLoad ? <Skeleton className="h-[180px]" /> : (
+        <Panel
+          title={`Trials & pending payments · ${trials.length}`}
+          subtitle="$0 revenue today. A trial runs on Core; the plan it moves to starts at the first charge."
+        >
+          <div className="max-h-[420px] overflow-auto">
+            <table className="w-full min-w-[920px] text-left text-sm">
+              <thead className="sticky top-0 bg-surface-muted text-xs text-foreground-muted">
+                <tr>
+                  <th className={TH}>Organization</th>
+                  <th className={TH}>Status</th>
+                  <th className={TH}>Plan now → scheduled</th>
+                  <th className={TH_R}>Scheduled price</th>
+                  <th className={TH}>Trial ends</th>
+                  <th className={TH}>Card</th>
+                  <th className={TH_R}>Revenue</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-light">
+                {trials.length ? trials.map((t) => {
+                  const meta = PRE_CHARGE_STATUS[t.status] || { pill: "inactive", label: t.status };
+                  return (
+                    <tr key={t.organization_id} className="hover:bg-surface-muted/40">
+                      <td className="px-4 py-3"><OrgCell name={t.organization_name} code={t.organization_code} country={t.jurisdiction} /></td>
+                      <td className="px-4 py-3"><StatusPill status={meta.pill} label={meta.label} /></td>
+                      <td className="px-4 py-3 text-foreground-secondary">
+                        {t.effective_plan_name || titleCase(t.effective_plan_code)} → {t.scheduled_plan_name || (t.scheduled_plan_code ? titleCase(t.scheduled_plan_code) : <span className="text-foreground-muted">not chosen</span>)}
+                        {t.scheduled_plan_inferred && <span className="block text-xs text-foreground-muted">from their sign-up choice</span>}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums">{t.scheduled_price != null ? `${money(t.scheduled_price, t.currency)}/mo` : "—"}</td>
+                      <td className="px-4 py-3 text-foreground-secondary">{t.status === "INCOMPLETE" ? "—" : formatDate(t.trial_end)}</td>
+                      <td className="px-4 py-3 text-foreground-secondary">
+                        {t.has_payment_method
+                          ? <>On file{t.next_charge_date && <span className="block text-xs text-foreground-muted">first charge {formatDate(t.next_charge_date)}</span>}</>
+                          : "No card"}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums text-foreground-muted">{money(0, t.currency)}</td>
+                    </tr>
+                  );
+                }) : (
+                  <Empty colSpan={7}>
+                    {filterCount
+                      ? "No trials or pending payments match these filters."
+                      : "No organization is in a free trial or waiting on a first payment."}
+                  </Empty>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
+
       {/* Invoices in period */}
       {firstLoad ? <Skeleton className="h-[180px]" /> : (
         <Panel
-          title="Invoices"
-          subtitle={`${invoices.length} invoice${invoices.length === 1 ? "" : "s"} issued ${periodLabel ? `between ${periodLabel}` : "in this period"}`}
-          action={<Link to="/super-admin/subscriptions-billing" className="text-xs font-medium text-primary hover:underline">All subscriptions →</Link>}
+          title={`Invoices · ${invoices.length}`}
+          subtitle={`Issued ${periodLabel ? `between ${periodLabel}` : "in this period"}`}
         >
           <div className="max-h-[420px] overflow-auto">
             <table className="w-full min-w-[760px] text-left text-sm">
               <thead className="sticky top-0 bg-surface-muted text-xs text-foreground-muted">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Issued</th>
-                  <th className="px-4 py-3 font-medium">Organization</th>
-                  <th className="px-4 py-3 font-medium">Status</th>
-                  <th className="px-4 py-3 text-right font-medium">Amount</th>
-                  <th className="px-4 py-3 text-right font-medium">Actions</th>
+                  <th className={TH}>Issued</th>
+                  <th className={TH}>Organization</th>
+                  <th className={TH}>Status</th>
+                  <th className={TH_R}>Amount</th>
+                  <th className={TH_R}>Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-light">
@@ -522,10 +774,7 @@ export default function RevenueCollectionsPage() {
                   return (
                     <tr key={inv.invoice_id} className="hover:bg-surface-muted/40">
                       <td className="whitespace-nowrap px-4 py-3 text-foreground-secondary">{formatDate(inv.issued_at)}</td>
-                      <td className="px-4 py-3">
-                        <span className="block font-medium text-foreground">{inv.organization_name}</span>
-                        <span className="block text-xs text-foreground-muted">{inv.jurisdiction || "—"}</span>
-                      </td>
+                      <td className="px-4 py-3"><OrgCell name={inv.organization_name} code={inv.organization_code} country={inv.jurisdiction} /></td>
                       <td className="px-4 py-3"><StatusPill status={meta.pill} label={meta.label} /></td>
                       <td className="px-4 py-3 text-right tabular-nums">
                         <span className="font-semibold text-foreground">{money(inv.total, inv.currency)}</span>
@@ -546,7 +795,8 @@ export default function RevenueCollectionsPage() {
                 }) : (
                   <Empty colSpan={5}>
                     No invoices were issued in this period{filterCount ? " for these filters" : ""}.
-                    {period !== "quarter" && <> Try <button type="button" onClick={() => updatePeriod("quarter")} className="font-medium text-primary hover:underline">this quarter</button> or a custom range.</>}
+                    {" "}Invoices are created when Stripe bills a card; manually billed and order-form subscriptions don&apos;t produce them here.
+                    {period !== "quarter" && <> Try <button type="button" onClick={() => updatePeriod("quarter")} className="font-medium text-primary hover:underline">this quarter</button>.</>}
                   </Empty>
                 )}
               </tbody>
@@ -559,15 +809,15 @@ export default function RevenueCollectionsPage() {
       <section className="grid gap-4 xl:grid-cols-2" aria-label="Breakdowns">
         {firstLoad ? <><Skeleton className="h-[240px]" /><Skeleton className="h-[240px]" /></> : (
           <>
-            <Panel title="Paying subscriptions by plan" subtitle="Share of paying subscriptions and the recurring revenue each plan brings in.">
+            <Panel title="Paying subscriptions by plan" subtitle="Share of paying subscriptions and the MRR each plan brings in.">
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[460px] text-left text-sm">
                   <thead className="bg-surface-muted text-xs text-foreground-muted">
                     <tr>
-                      <th className="px-4 py-3 font-medium">Plan</th>
-                      <th className="px-4 py-3 text-right font-medium">Subscriptions</th>
-                      <th className="px-4 py-3 font-medium">Share</th>
-                      <th className="px-4 py-3 text-right font-medium">MRR</th>
+                      <th className={TH}>Plan</th>
+                      <th className={TH_R}>Subscriptions</th>
+                      <th className={TH}>Share</th>
+                      <th className={TH_R}>MRR</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border-light">
@@ -586,53 +836,47 @@ export default function RevenueCollectionsPage() {
                         <td className="px-4 py-3 text-right">
                           {row.negotiated
                             ? <span className="text-xs text-foreground-muted">Negotiated</span>
-                            : <Amounts rows={row.mrr_by_currency || []} field="total" size="text-sm" />}
+                            : <Amounts rows={row.mrr_by_currency || []} size="text-sm" empty="No catalog price" />}
                         </td>
                       </tr>
-                    )) : <Empty colSpan={4}>No paying subscriptions match these filters.</Empty>}
+                    )) : <Empty colSpan={4}>No paying subscriptions{filterCount ? " match these filters" : " yet"}.</Empty>}
                   </tbody>
                 </table>
               </div>
             </Panel>
 
             <Panel
-              title="Revenue by country"
-              subtitle="Invoice totals in each country's own currency — currencies are never added together."
-              action={allCountryCount > 0 && (
-                <button type="button" onClick={() => setShowAllCountries((v) => !v)} className="text-xs font-medium text-primary hover:underline">
-                  {showAllCountries ? "Only countries with invoices" : `Show all ${allCountryCount} countries`}
-                </button>
-              )}
+              title="By country"
+              subtitle="Every country with organizations, in each one's billing currency. Zero rows are shown, not hidden."
             >
               <div className="max-h-[360px] overflow-auto">
-                <table className="w-full min-w-[520px] text-left text-sm">
+                <table className="w-full min-w-[640px] text-left text-sm">
                   <thead className="sticky top-0 bg-surface-muted text-xs text-foreground-muted">
                     <tr>
-                      <th className="px-4 py-3 font-medium">Country</th>
-                      <th className="px-4 py-3 text-right font-medium">Orgs</th>
-                      <th className="px-4 py-3 text-right font-medium">Billed</th>
-                      <th className="px-4 py-3 text-right font-medium">Paid</th>
-                      <th className="px-4 py-3 text-right font-medium">Outstanding</th>
+                      <th className={TH}>Country</th>
+                      <th className={TH_R}>Orgs</th>
+                      <th className={TH_R}>Paying</th>
+                      <th className={TH_R}>Trial</th>
+                      <th className={TH_R}>MRR</th>
+                      <th className={TH_R}>Paid</th>
+                      <th className={TH_R}>Outstanding</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border-light">
                     {countryRows.length ? countryRows.map((row) => (
-                      <tr key={`${row.jurisdiction}-${row.currency}`}>
+                      <tr key={`${row.jurisdiction}-${row.currency || "none"}`}>
                         <td className="px-4 py-3">
-                          <span className="font-medium text-foreground">{row.jurisdiction || "Unknown"}</span>
-                          <span className="ml-1.5 text-xs text-foreground-muted">{row.currency}</span>
+                          <span className="font-medium text-foreground">{row.jurisdiction}</span>
+                          <span className="ml-1.5 text-xs text-foreground-muted">{row.currency || "no billing currency"}</span>
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums">{row.organizations}</td>
-                        <td className="px-4 py-3 text-right tabular-nums">{money(row.billed, row.currency)}</td>
-                        <td className="px-4 py-3 text-right tabular-nums text-success">{money(row.paid, row.currency)}</td>
-                        <td className={`px-4 py-3 text-right tabular-nums ${Number(row.outstanding) > 0 ? "font-semibold text-error" : ""}`}>{money(row.outstanding, row.currency)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums">{row.paying}</td>
+                        <td className="px-4 py-3 text-right tabular-nums">{row.in_trial}</td>
+                        <td className="px-4 py-3 text-right tabular-nums">{row.currency ? money(row.mrr, row.currency) : "—"}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-success">{row.currency ? money(row.paid, row.currency) : "—"}</td>
+                        <td className={`px-4 py-3 text-right tabular-nums ${Number(row.outstanding) > 0 ? "font-semibold text-error" : ""}`}>{row.currency ? money(row.outstanding, row.currency) : "—"}</td>
                       </tr>
-                    )) : (
-                      <Empty colSpan={5}>
-                        No invoices in this period.
-                        {allCountryCount > 0 && <> <button type="button" onClick={() => setShowAllCountries(true)} className="font-medium text-primary hover:underline">Show all {allCountryCount} countries</button></>}
-                      </Empty>
-                    )}
+                    )) : <Empty colSpan={7}>No organizations match these filters.</Empty>}
                   </tbody>
                 </table>
               </div>
@@ -641,10 +885,22 @@ export default function RevenueCollectionsPage() {
         )}
       </section>
 
-      <p className="flex items-start gap-2 px-1 text-xs text-foreground-muted">
-        <FileText size={14} className="mt-0.5 shrink-0" />
-        MRR uses published monthly catalog prices for paying subscriptions. Collected and outstanding come from invoices issued in the selected period. Amounts stay in their own currency; no exchange-rate conversion is applied.
-      </p>
+      {/* Definitions */}
+      <section aria-label="Definitions" className="rounded-xl border border-border bg-surface px-4 py-3 text-xs text-foreground-muted">
+        <p className="mb-1.5 flex items-center gap-2 font-semibold text-foreground-secondary"><FileText size={14} /> How these figures are worked out</p>
+        <dl className="grid gap-x-6 gap-y-1 md:grid-cols-2">
+          {[
+            ["MRR", DEFINITIONS.mrr],
+            ["Trial pipeline", DEFINITIONS.pipeline],
+            ["Collected", DEFINITIONS.collected],
+            ["Outstanding", DEFINITIONS.outstanding],
+            ["Churn", DEFINITIONS.churn],
+            ["Currency", DEFINITIONS.currency],
+          ].map(([term, text]) => (
+            <div key={term}><dt className="inline font-medium text-foreground-secondary">{term}: </dt><dd className="inline">{text}</dd></div>
+          ))}
+        </dl>
+      </section>
     </main>
   );
 }

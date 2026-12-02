@@ -45,40 +45,84 @@ export const FIELD_ALIASES = {
   name: [
     "Employee Name", "Name", "Emp Name", "Full Name", "Employee", "Staff Name", "Name of Employee",
     "Employee Full Name",
+    "Employee's Name", "Emp Full Name", "Associate Name", "Worker Name", "Member Name", "Resource Name", "Person Name", "Team Member", "Staff",
   ],
   email: [
     "Email", "E-mail", "Email ID", "Email Address", "Mail ID", "Official Email", "Work Email", "Office Email",
     "Official Email ID",
+    "Emp Email", "Employee Email", "Employee Email ID", "Company Email", "Corporate Email", "Business Email", "Official Mail", "Official Mail ID", "Work Mail", "E-mail ID",
   ],
   phone: [
     "Phone", "Phone Number", "Mobile", "Mobile No", "Mobile Number", "Contact", "Contact No", "Contact Number",
     "Cell", "Cell Phone",
+    "Mobile Phone", "Mob", "Mob No", "Telephone", "Tel", "Tel No", "Cell No", "Cellphone", "WhatsApp No", "Contact Mobile", "Personal Mobile",
   ],
-  department: ["Department", "Dept", "Division", "Team", "Function"],
-  designation: ["Designation", "Job Title", "Title", "Role", "Position", "Job Role"],
+  department: [
+    "Department", "Dept", "Division", "Team", "Function",
+    "Dept Name", "Department Name", "Division Name", "Team Name", "Function Name", "Business Unit", "BU", "Vertical", "Practice",
+  ],
+  designation: [
+    "Designation", "Job Title", "Title", "Role", "Position", "Job Role",
+    "Job Designation", "Designation Name", "Current Designation", "Job Position", "Post", "Role Title", "Occupation",
+  ],
   employmentType: [
     "Employment Type", "Emp Type", "Employee Type", "Type of Employment", "Contract Type", "Engagement Type",
+    "Employment Category", "Employee Category", "Nature of Employment", "Employment Nature", "Worker Type", "Staff Type", "Job Type", "Hire Type", "Employment Basis",
   ],
-  status: ["Status", "Employee Status", "Emp Status", "Employment Status"],
+  status: [
+    "Status", "Employee Status", "Emp Status", "Employment Status",
+    "Current Status", "Active Status", "Working Status", "Employee Active Status", "Active/Inactive",
+  ],
   dateOfJoining: [
     "Date of Joining (YYYY-MM-DD)", "Date of Joining", "Joining Date", "DOJ", "Start Date", "Hire Date",
     "Date Joined", "Joined On",
+    "Joining", "Date of Join", "Join Date", "Joined Date", "Joining Dt", "Date of Hire", "Hiring Date", "Hired On", "Employment Start Date", "Commencement Date", "Date of Appointment", "Appointment Date", "Service Start Date", "Onboarding Date",
   ],
   ctc: [
     "CTC", "Annual CTC", "CTC per Annum", "CTC PA", "Cost to Company", "Annual Salary", "Annual Package", "Package",
+    "CTC Annual", "Yearly CTC", "CTC Yearly", "Total CTC", "Gross CTC", "CTC in INR", "Annual Gross Salary", "Gross Annual Salary", "Annual Gross", "Yearly Salary", "Salary per Annum", "Salary PA", "Annual Compensation", "Total Annual Compensation", "Annual Remuneration", "Package PA",
   ],
-  bankName: ["Bank Name", "Bank", "Name of Bank"],
+  bankName: [
+    "Bank Name", "Bank", "Name of Bank",
+    "Salary Bank", "Beneficiary Bank", "Bank Name Salary Account",
+  ],
   bankAccountNumber: [
     "Bank Account Number", "Account Number", "Account No", "A/C No", "Bank A/C", "Bank A/C No", "Acct No",
     "Bank Ac No", "Bank Account",
+    "Bank Acc No", "Acc No", "Ac No", "Salary Account No", "Salary A/C No", "SB Account No", "Savings Account No", "Beneficiary Account No",
   ],
-  countryCode: ["Country", "Country Code", "Jurisdiction"],
-  ifscCode: ["IFSC Code", "IFSC", "Bank IFSC", "IFSC No"],
-  panNumber: ["PAN Number", "PAN", "PAN No", "PAN Card", "PAN Card No", "Permanent Account Number"],
-  uan: ["UAN", "UAN No", "UAN Number", "PF UAN", "Universal Account Number"],
-  // Existing employees (rows that carry our employee ID are skipped, never
-  // created twice). Phase 3 of the import plan revisits this column.
-  _existingId: ["ID", "Emp ID", "Emp No", "Emp #", "Employee ID", "Employee Code", "Employee No", "Emp Code"],
+  accountHolderName: [
+    "Account Holder Name", "A/C Holder Name", "A/C Holder", "Account Holder", "Acc Holder Name",
+    "Bank Account Holder Name", "Account Name", "Bank Account Name", "Name as per Bank",
+    "Name as per Bank Account", "Name in Bank", "Beneficiary Name", "Payee Name",
+    // "Holder" makes it the holder's name, not the bank's ("A/C Holder Bank Name" in Indian salary sheets).
+    "A/C Holder Bank Name", "Account Holder Bank Name",
+  ],
+  // "Branch" alone is NOT accepted: in HR sheets it often means the company's office.
+  bankBranch: ["Bank Branch", "Bank Branch Name", "Branch Name", "Bank Branch Location", "Branch Location", "Branch City"],
+  countryCode: [
+    "Country", "Country Code", "Jurisdiction",
+    "Country Name", "Work Country", "Country of Employment", "Payroll Country",
+  ],
+  ifscCode: [
+    "IFSC Code", "IFSC", "Bank IFSC", "IFSC No",
+    "IFS Code", "Bank IFSC Code", "Branch IFSC",
+  ],
+  panNumber: [
+    "PAN Number", "PAN", "PAN No", "PAN Card", "PAN Card No", "Permanent Account Number",
+    "PAN ID", "Employee PAN", "Income Tax PAN", "PAN of Employee",
+  ],
+  uan: [
+    "UAN", "UAN No", "UAN Number", "PF UAN", "Universal Account Number",
+    "EPF UAN", "PF UAN No", "UAN ID", "Universal Account No",
+  ],
+  // The company's own employee ID: kept as the employee's code; blank ->
+  // the platform generates one; an ID that matches an existing employee
+  // marks the row as already imported (skipped, never created twice).
+  employeeCode: [
+    "Employee ID", "ID", "Emp ID", "Emp No", "Emp #", "Employee Code", "Employee No", "Emp Code",
+    "Staff ID", "Staff No", "Associate ID", "Personnel No", "Payroll ID", "Payroll No", "Employee Reference", "Emp Ref",
+  ],
 };
 
 // Extra accepted headings for statutory columns, per country and field key
@@ -86,8 +130,14 @@ export const FIELD_ALIASES = {
 // country being imported, so shared labels (IBAN, BIC...) never collide.
 export const COMPLIANCE_ALIASES = {
   IN: {
-    esi_number: ["ESI No", "ESIC No", "ESIC Number", "ESI IP No", "IP Number", "Insurance Number", "ESI"],
-    tax_regime: ["Regime", "Income Tax Regime", "IT Regime"],
+    esi_number: [
+      "ESI No", "ESIC No", "ESIC Number", "ESI IP No", "IP Number", "Insurance Number", "ESI",
+      "ESIC IP Number", "ESIC Insurance No", "ESI Insurance No", "Employee ESI No",
+    ],
+    tax_regime: [
+      "Regime", "Income Tax Regime", "IT Regime",
+      "Tax Regime Opted", "Regime Opted", "Opted Regime", "Tax Option", "Old/New Regime", "New/Old Regime", "IT Regime Opted",
+    ],
   },
   US: { ssn: ["Social Security Number", "Social Security No"] },
   UK: {
@@ -128,12 +178,23 @@ export function complianceLookupFor(countryCode, specs) {
   return lookup;
 }
 
+// Serial-number columns ("S.No.", "Sr. No.", "Sl No", "#"...): never an
+// employee field. They are shown as "Not used" automatically, so they don't
+// force the column step; the admin can still map one by hand.
+export const IGNORED_HEADINGS = ["S No", "SNo", "Sr No", "SrNo", "Sl No", "Serial No", "Serial", "Sr", "Sl", "#"];
+const IGNORED_KEYS = new Set(IGNORED_HEADINGS.map(normalizeHeader));
+
+export function isIgnoredHeading(header) {
+  return IGNORED_KEYS.has(normalizeHeader(header));
+}
+
 // Names shown in the column-matching step.
 export const FIELD_LABELS = {
   name: "Employee Name", email: "Email", phone: "Phone", department: "Department", designation: "Designation",
   employmentType: "Employment Type", status: "Status", dateOfJoining: "Date of Joining", ctc: "CTC (annual)",
-  bankName: "Bank Name", bankAccountNumber: "Bank Account Number", countryCode: "Country",
-  ifscCode: "IFSC Code", panNumber: "PAN Number", uan: "UAN", _existingId: "Existing employee ID",
+  bankName: "Bank Name", bankAccountNumber: "Bank Account Number", accountHolderName: "Account Holder Name",
+  bankBranch: "Bank Branch", countryCode: "Country",
+  ifscCode: "IFSC Code", panNumber: "PAN Number", uan: "UAN", employeeCode: "Employee ID",
 };
 // Without these the employee cannot be created (the column step asks for them).
 export const REQUIRED_FIELDS = ["name", "email", "designation", "dateOfJoining", "ctc"];
@@ -162,19 +223,54 @@ export function suggestField(header, aliases = FIELD_ALIASES) {
   if (key.length < 4) return null;
   let best = null;
   for (const [field, names] of Object.entries(aliases)) {
-    if (field === "_existingId") continue;
+    if (field === "employeeCode") continue;
     for (const name of names) {
       const candidate = normalizeHeader(name);
       if (candidate.length < 5) continue;
       const distance = editDistance(key, candidate);
+      if (distance === 0) return null;
       const limit = candidate.length >= 8 ? 2 : 1;
-      if (distance > 0 && distance <= limit && (!best || distance < best.distance)) best = { field, name, distance };
+      if (distance <= limit && (!best || distance < best.distance)) best = { field, name, distance };
     }
   }
   return best;
 }
 
 // Accepted headings to list in the template's Instructions sheet.
+// Pay columns that are (almost always) MONTHLY. CTC here is annual, so these
+// are never matched to it; when CTC is missing, the hint names them so the
+// admin knows why the sheet's pay column wasn't used.
+const MONTHLY_PAY_KEYS = new Set([
+  "salary", "gross", "gross salary", "gross pay", "net salary", "net pay", "take home", "take home pay",
+  "basic", "basic salary", "total earnings", "earnings", "gross earnings",
+].map(normalizeHeader));
+
+export function isMonthlyPayHeading(header) {
+  const key = normalizeHeader(header);
+  return MONTHLY_PAY_KEYS.has(key) || /\bmonthly\b/.test(key) || /\bper month\b/.test(key);
+}
+
+// What to tell the admin when a REQUIRED field has no column.
+// unusedHeaders: the sheet's headings that fill nothing yet.
+export function missingColumnHint(field, unusedHeaders = []) {
+  const label = FIELD_LABELS[field] || field;
+  // A typo'd heading ("Joinining Date") already offers a one-click fix.
+  const near = unusedHeaders.find((x) => suggestField(x)?.field === field);
+  if (near) return `“${near}” looks like ${label} — click “Use it” next to it in the table below.`;
+  if (field === "ctc") {
+    const monthly = unusedHeaders.filter(isMonthlyPayHeading);
+    const base = "Add a column with each employee's ANNUAL cost to company (e.g. 12,00,000 or 12 lakh).";
+    return monthly.length
+      ? `${monthly.map((x) => `“${x}”`).join(", ")} look${monthly.length === 1 ? "s" : ""} like a monthly amount, so ${monthly.length === 1 ? "it isn't" : "they aren't"} used as annual CTC. ${base}`
+      : `Your sheet has no annual CTC column. ${base}`;
+  }
+  if (field === "email") {
+    return "Your sheet has no Email column. Add one with each employee's own email address — every employee needs a unique email.";
+  }
+  if (unusedHeaders.length) return `Your sheet has no ${label} column. If one of the columns below holds it, choose ${label} for it; otherwise add the column.`;
+  return `Your sheet has no ${label} column — add it to the sheet.`;
+}
+
 export function acceptedHeadings(field) {
   return [...new Set(FIELD_ALIASES[field] || [])];
 }
