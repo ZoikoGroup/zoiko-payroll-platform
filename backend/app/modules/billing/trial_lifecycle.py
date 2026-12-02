@@ -74,7 +74,9 @@ def resolve_trial_stage(subscription: Optional[BillingSubscription]) -> Optional
     # (invoice.paid -> ACTIVE, invoice.payment_failed -> PAST_DUE + dunning).
     # Expiring it here meant a late or missed invoice.paid webhook turned a
     # paying organization read-only and then closed it.
-    if subscription.stripe_subscription_id:
+    # getattr: callers may pass a minimal subscription-like object; one
+    # without a Stripe subscription id is a no-card trial.
+    if getattr(subscription, "stripe_subscription_id", None):
         return TRIAL_STAGE_ACTIVE
 
     now = _now()
