@@ -18,6 +18,11 @@ from app.modules.payroll.models import PayrollEmployee, PayrollRun, CourtOrdered
 from app.modules.payroll.schemas import PayslipItemCreate
 
 
+import pytest as _pytest_au
+
+pytestmark = _pytest_au.mark.usefixtures("au_zero_payg_bands")  # QA Bug 1: AU blocks without PAYG bands
+
+
 def _make_au_employee(db, org_id, code="AU-CS-1"):
     emp = PayrollEmployee(
         organization_id=org_id, employee_code=code, name=f"Employee {code}",

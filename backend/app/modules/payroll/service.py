@@ -22014,7 +22014,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             "employerNlHapset": float(calc.employer_nl_hapset),
             "employerQcHsf": float(calc.employer_qc_hsf),
             "employerQcLabourStandards": float(calc.employer_qc_labour_standards),
-            "taxSlabRate": _get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country, annual_tax=calc.annual_tax),
+            "taxSlabRate": (
+                _au_payg_basis_label(calc) if emp_country == "AU"
+                else _get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country, annual_tax=calc.annual_tax)
+            ),
         })
         if emp_country == "CH":
             # Swiss lines/totals/trace (only CH rows carry the key)
@@ -22060,6 +22063,23 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
         ],
         "calculationMode": calculation_mode,
     }
+
+
+_AU_PAYG_SCALE_LABELS = {
+    "SCALE_1": "Scale 1 (no tax-free threshold)", "SCALE_2": "Scale 2 (tax-free threshold)",
+    "SCALE_3": "Scale 3 (foreign resident)", "SCALE_4": "Scale 4 (no TFN)",
+    "SCALE_5": "Scale 5 (full Medicare exemption)", "SCALE_6": "Scale 6 (half Medicare exemption)",
+    "SCALE_WHM": "Working holiday maker",
+}
+
+
+def _au_payg_basis_label(calc) -> str:
+    """The badge next to Australian PAYG in the run: the Schedule 1 scale the
+    engine actually used (from its own trace). It used to show the first
+    generic tax-slab row's rate label (a stale "30%") that has nothing to do
+    with the coefficient-band withholding that was applied."""
+    scale = ((getattr(calc, "au_calculation_trace", None) or {}).get("payg") or {}).get("scale")
+    return _AU_PAYG_SCALE_LABELS.get(scale, "—")
 
 
 def _get_slab_label(annual_income: Decimal, slabs: List[TaxSlab], country: str,
@@ -36489,6 +36509,19 @@ def payslip_line_items_coded(data: dict, country: str):
             ("State Tax", "stateIncomeTax"),
             ("Local Tax", "localTax"),
         ]
+    elif country == "CA" and us_split_total > 0:
+        # Canada: `tds` = federal + provincial/territorial + territorial payroll
+        # tax + TD1X extra (engine/countries/canada.py). One combined line
+        # labelled "Federal Tax" hid the provincial part (QA Bug 1) - itemise
+        # it so the lines add up to `tds`. Pre-split payslips (all three 0)
+        # take the fallback branch below, unchanged.
+        data["caAdditionalTax"] = max(0.0, round(float(data.get("tds", 0) or 0) - us_split_total, 2))
+        income_tax_line_items = [
+            ("Federal Income Tax", "federalIncomeTax"),
+            ("Provincial Income Tax", "stateIncomeTax"),
+            ("Territorial Payroll Tax", "localTax"),
+            ("Additional Tax (TD1X)", "caAdditionalTax"),
+        ]
     elif country == "DE" and float(data.get("soli", 0) or 0) > 0:
         # Phase 8BR: `tds` for Germany is (Lohnsteuer + Soli)/12 combined
         # (engine/countries/germany.py's monthly_lohnsteuer_soli) — shown
@@ -36537,7 +36570,7 @@ def payslip_line_items_coded(data: dict, country: str):
             deduction_items.append(("church_tax", "Kirchensteuer", church_tax_val))
     other_labels = {
         "CA": {"socialSecurity": "Canada Pension Plan (CPP)"},
-        "AU": {"medicare": "Medicare Levy"},
+        "AU": {"medicare": "Medicare Levy Surcharge (MLS)"},
         # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
         # real terms verified from each country's own engine module
         # docstring. `employeePension` and `niEmployee` are both reused/
@@ -36575,6 +36608,13 @@ def payslip_line_items_coded(data: dict, country: str):
     # deductions (CA SDI, NY/NJ/RI TDI, CT/MA/WA/CO/OR/etc. paid-leave
     # employee share) — computed and persisted but never shown on the PDF
     # before this fix (found 2026-09-15 Org Admin visibility audit).
+    # Australia: child support / garnishee orders (ATO PAYG-adjacent, §19) are a
+    # real employee deduction inside total deductions but had no payslip line,
+    # so the lines stopped adding up to Total Deductions (QA Bug 1).
+    if country == "AU":
+        v = float(data.get("auStatutoryDeductionsTotal", 0) or 0)
+        if v > 0:
+            deduction_items.append((_LINE_CODES["auStatutoryDeductionsTotal"], "Child Support / Garnishee Orders", v))
     if country == "US":
         for lbl, key in [
             ("State Disability Insurance", "stateDisabilityInsurance"),
@@ -36603,6 +36643,7 @@ def payslip_line_items_coded(data: dict, country: str):
 _LINE_CODES = {
     "tds": "tds", "federalIncomeTax": "federal_income_tax", "stateIncomeTax": "state_income_tax",
     "localTax": "local_tax", "lohnsteuerOnly": "lohnsteuer", "soli": "soli",
+    "caAdditionalTax": "ca_additional_tax", "auStatutoryDeductionsTotal": "au_statutory_deductions",
     "pf": "pf", "esi": "esi", "professionalTax": "professional_tax",
     "socialSecurity": "social_security", "medicare": "medicare", "niEmployee": "ni_employee",
     "employeePension": "employee_pension", "studyLoanDeduction": "study_loan",
@@ -41276,7 +41317,7 @@ def get_dashboard_breakdowns(db: Session, organization_id: int = None, year: int
     }.get(country)
     ni_employee_label = "Education Tax" if country == "JM" else "National Insurance"
     professional_tax_label = "Health Surcharge" if country == "TT" else "Professional Tax"
-    medicare_label = "Medicare Levy" if country == "AU" else "Medicare"
+    medicare_label = "Medicare Levy Surcharge (MLS)" if country == "AU" else "Medicare"
     # US: federal/state/local shown as three separate slices instead of one
     # combined "Federal Withholding" total — falls back to the combined
     # `tds` figure when the split is all-zero (a US org with no payslips

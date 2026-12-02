@@ -204,6 +204,9 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     // employee share) — computed and persisted but never shown here until
     // the 2026-09-15 Org Admin visibility audit (schema was silently
     // stripping them from the API response before this fix too).
+    // Australia: child support / garnishee orders are part of total deductions.
+    ...((payslip.country || payslip.countryCode) === "AU"
+      ? [{ label: "Child Support / Garnishee Orders", amount: payslip.auStatutoryDeductionsTotal || 0 }] : []),
     { label: "State Disability Insurance", amount: payslip.stateDisabilityInsurance || 0 },
     { label: "State Payroll Programs (e.g. Paid Leave/TDI)", amount: payslip.stateProgramDeductions || 0 },
   ].filter((r) => Number(r.amount) > 0);

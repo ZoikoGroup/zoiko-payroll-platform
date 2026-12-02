@@ -188,6 +188,8 @@ def test_ca_apply_levy_exemption_allocation_end_to_end_via_calculate():
         employer_rate_pct: Optional[Decimal] = None
 
     state_slabs = [_Slab(Decimal("0"), None, Decimal("1.95"))]
+    # Ontario income-tax bracket too: the engine blocks a province with no brackets (QA Bug 1)
+    state_slabs.append(_Slab(Decimal("0"), None, Decimal("5.05"), rule_type="MARGINAL_RATE"))
     state_rate_map = {"on_eht_exemption": _Rate(flat_amount=Decimal("1000000"))}
 
     ctx_40pct_share = PayrollContext(
@@ -210,3 +212,45 @@ def test_ca_apply_levy_exemption_allocation_end_to_end_via_calculate():
     # 1.95% - (900000-400000)*1.95% = 50000*1.95% = 975.00.
     assert result_full.employer_eht == Decimal("0")
     assert result_40pct.employer_eht == Decimal("975.00")
+
+
+# ── QA bug report 2026-11-18 / Bug 1 (Canada) ─────────────────────────────
+
+class _CaSlab:
+    def __init__(self, lo, hi, rate, rule_type="MARGINAL_RATE"):
+        self.min_amount, self.max_amount, self.rate_pct, self.rule_type = lo, hi, rate, rule_type
+        self.rate_label, self.filing_status, self.formula_expression = f"{rate}%", None, None
+
+
+def _ca_ctx(work_state, state_slabs):
+    from app.modules.payroll.engine.base import PayrollContext
+
+    return PayrollContext(
+        gross=Decimal("6000"), basic=Decimal("6000"), country="CA", work_state=work_state,
+        slabs=[_CaSlab(Decimal("0"), None, Decimal("15"))], state_slabs=state_slabs, state_rate_map={},
+    )
+
+
+def test_ontario_employee_without_provincial_brackets_blocks_instead_of_silent_zero():
+    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+    from app.modules.payroll.engine.standard import StandardStrategy
+
+    with pytest.raises(MissingComplianceConfigurationError, match="provincial income tax brackets for ON"):
+        StandardStrategy().calculate(_ca_ctx("ON", []))
+
+
+def test_ontario_employee_with_brackets_gets_provincial_tax_and_payslip_itemises_it():
+    from app.modules.payroll import service
+    from app.modules.payroll.engine.standard import StandardStrategy
+
+    out = StandardStrategy().calculate(_ca_ctx("ON", [_CaSlab(Decimal("0"), None, Decimal("5.05"))]))
+    assert out.state_income_tax > 0
+    assert out.tds == out.federal_income_tax + out.state_income_tax + out.local_tax
+
+    data = {"basicPay": 6000, "hra": 0, "specialAllowance": 0, "tds": float(out.tds),
+            "federalIncomeTax": float(out.federal_income_tax), "stateIncomeTax": float(out.state_income_tax),
+            "localTax": 0, "totalDeductions": float(out.tds)}
+    _earn, deductions = service.payslip_line_items_coded(data, "CA")
+    by_code = {c: (label, v) for c, label, v in deductions}
+    assert by_code["state_income_tax"][0] == "Provincial Income Tax"
+    assert round(sum(v for _c, _l, v in deductions), 2) == round(float(out.tds), 2)

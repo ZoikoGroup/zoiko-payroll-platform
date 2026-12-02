@@ -341,6 +341,25 @@ def db():
 
 
 @pytest.fixture()
+def au_zero_payg_bands(db, organization):
+    """One catch-all zero-withholding Schedule 1 band per resident/foreign scale.
+
+    The AU engine now blocks when no AU_PAYG_COEFFICIENT band matches (QA Bug 1:
+    it used to return a silent $0). Tests for unrelated AU features (super,
+    state payroll tax, statutory deductions) don't care about PAYG, so this
+    keeps their numbers identical to the old silent-zero behaviour."""
+    from decimal import Decimal
+
+    from app.modules.payroll.models import TaxSlab
+
+    for scale in ("SCALE_1", "SCALE_2", "SCALE_3", "SCALE_5", "SCALE_6"):
+        db.add(TaxSlab(organization_id=organization.id, jurisdiction_country="AU", min_amount=Decimal("0"), max_amount=None,
+                       rate_pct=Decimal("0"), flat_amount=Decimal("0"), rate_label="0%", tax_formula="",
+                       rule_type="AU_PAYG_COEFFICIENT", filing_status=scale))
+    db.commit()
+
+
+@pytest.fixture()
 def organization(db):
     """A minimal real Organization row — payroll rows FK to it."""
     from app.modules.organizations.models import Organization
