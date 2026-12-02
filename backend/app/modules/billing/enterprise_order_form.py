@@ -258,6 +258,10 @@ def record_order_form(
     org.billing_classification = "COMMERCIAL_ACTIVE"
     org.charge_enabled = True
     org.billing_onboarding_status = "ACTIVE"
+    # A paying customer: an org coming from a free trial leaves EVALUATION
+    # (same as convert_trial_to_paid and the first real Stripe charge), so
+    # production-only actions (authority filings, ...) are no longer refused.
+    org.workspace_type = "PRODUCTION"
     from app.modules.billing import plan_resolver
 
     plan_resolver.record_signup_path(org, plan_resolver.SIGNUP_PATH_ENTERPRISE, "ENTERPRISE")
@@ -345,6 +349,7 @@ def change_order_form(
     if org is not None:
         org.charge_enabled = True
         org.billing_classification = "COMMERCIAL_ACTIVE"
+        org.workspace_type = "PRODUCTION"
         db.add(org)
     db.add(BillingCommercialAuditEvent(
         organization_id=organization_id, actor_user_id=actor_user_id,

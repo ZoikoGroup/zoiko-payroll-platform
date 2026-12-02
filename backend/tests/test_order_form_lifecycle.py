@@ -88,6 +88,23 @@ def test_order_form_document_uses_structured_price(db, contract):
     assert doc.number.startswith("ZP-OF-") and doc.currency == "USD" and doc.total == Decimal("120000")
 
 
+def test_trial_org_signing_a_contract_becomes_production(db, organization, actor):
+    organization.workspace_type = "EVALUATION"
+    db.commit()
+    eof.record_order_form(db, organization_id=organization.id, contract_reference="OF-TRIAL",
+                          negotiated_scale_limits=LIMITS, negotiated_price_terms=PRICE,
+                          term_start=date.today(), term_end=None, signed_by_user_id=actor.id)
+    db.refresh(organization)
+    assert organization.workspace_type == "PRODUCTION"
+
+    organization.workspace_type = "EVALUATION"  # e.g. reset by a later trial flow
+    db.commit()
+    eof.change_order_form(db, organization.id, change=eof.CHANGE_RENEWED, actor_user_id=actor.id,
+                          reason="Renewed", term_start=date.today(), term_end=date.today() + timedelta(days=365))
+    db.refresh(organization)
+    assert organization.workspace_type == "PRODUCTION"
+
+
 # ── Status ───────────────────────────────────────────────────────────────
 
 def test_contract_status_variants(db, contract):

@@ -21215,9 +21215,6 @@ def generate_report_certificate_pdf_bytes(db: Session, organization_id: int, gen
     c.drawCentredString(col_mid, 11 * mm, "This is a system-generated statutory report. It does not require a signature.")
     c.drawCentredString(col_mid, 8 * mm, f"{company_name} | Confidential | Generated {report.generated_at.strftime('%d-%b-%Y') if report.generated_at else '-'}")
 
-    if _is_evaluation_workspace(db, organization_id):
-        _draw_evaluation_watermark(c, width, height, F)
-
     c.showPage()
     c.save()
     return buf.getvalue()
@@ -35410,12 +35407,10 @@ def generate_bank_transfer_file(db: Session, run_id: int, organization_id: int =
         exporter = get_exporter(export_format)
     except ValueError as exc:
         raise BadRequestException(str(exc))
-    # Prompt 3: EVALUATION workspaces are marked 'PREVIEW — EVALUATION ONLY'
-    # on document exports (PDF). CSV/TXT/XLSX carry no visible document, but
-    # the flag is still threaded through so a future live-transfer exporter
-    # can't miss it (per the bank_export/factory.py guard comment).
-    evaluation = bool(org_row) and org_row.workspace_type == "EVALUATION"
-    file_bytes = exporter.generate(rows, evaluation=evaluation)
+    # Bank files carry no evaluation watermark (removed 2026-12-02). They only
+    # produce bytes; a future live-transfer exporter must still call
+    # billing.entitlements.require_production_workspace (see factory.py).
+    file_bytes = exporter.generate(rows)
 
     log_activity(
         db, organization_id,
@@ -36308,27 +36303,15 @@ def _payslip_identity_rows(country: str, data: dict) -> list:
     return rows_by_country.get(country, [("Tax ID", None), ("Reference", None), ("Routing", None)])
 
 
-def _is_evaluation_workspace(db: Session, organization_id: int = None) -> bool:
-    """True when the given org's live workspace_type is EVALUATION — payslip/
-    report PDF renderers then overlay a 'PREVIEW — EVALUATION ONLY' watermark
-    (Prompt 3). Reads Organization live (same row the ELSTER guard reads), so
-    converting the workspace to PRODUCTION later automatically removes the
-    watermark — no expiry/flag dance."""
-    if not organization_id:
-        return False
-    from app.modules.organizations.models import Organization
-    org = db.query(Organization).filter(Organization.id == organization_id).first()
-    return bool(org) and org.workspace_type == "EVALUATION"
-
-
 def _draw_evaluation_watermark(c, width: float, height: float, font_name: str = "Helvetica-Bold",
-                               text: str = "PREVIEW — EVALUATION ONLY") -> None:
-    """Overlays a centred, rotated 'PREVIEW — EVALUATION ONLY' watermark on
-    the current reportlab page. Call once AFTER all page content has been
-    drawn and BEFORE c.showPage()/c.save(), and (for multi-page documents)
-    immediately after every interior c.showPage() so each page gets stamped.
-    Self-contained — imports what it needs internally so callers don't have
-    to."""
+                               *, text: str) -> None:
+    """Overlays a centred, rotated watermark `text` on the current reportlab
+    page - the Belgian DEMO mark, a Mexican PILOT run, a report template not
+    yet approved. Free-trial (EVALUATION) documents are NOT watermarked
+    (removed 2026-12-02), so `text` is required: nothing is stamped by
+    default. Call once AFTER all page content has been drawn and BEFORE
+    c.showPage()/c.save(), and (for multi-page documents) immediately after
+    every interior c.showPage() so each page gets stamped."""
     from reportlab.lib import colors
     from reportlab.pdfbase.pdfmetrics import stringWidth
 
@@ -36626,7 +36609,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
             CompanyComplianceDetails.organization_id == organization_id).first() if organization_id else None
         return _be_payslip_pdf.be_payslip_pdf_bytes(
             data, item, run, getattr(company, "name", None) or "Company Name", getattr(company, "address", None) or "",
-            item.organization_id, evaluation=_is_evaluation_workspace(db, organization_id))
+            item.organization_id)
 
     from app.modules.payroll import payslip_template_service as _payslip_templates
     templated = _payslip_templates.template_pdf_or_none(db, payslip_id, organization_id)
@@ -36642,10 +36625,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     company_name = getattr(company, "name", None) or "Company Name"
     company_address = getattr(company, "address", None) or ""
 
-    # Prompt 3: EVALUATION workspaces get a 'PREVIEW — EVALUATION ONLY'
-    # watermark (read live from Organization, so converting to PRODUCTION
-    # removes it automatically).
-    evaluation = _is_evaluation_workspace(db, organization_id)
+    # Payslips carry no evaluation watermark, free trial or not (removed
+    # 2026-12-02 at the product owner's request); trial limits are enforced
+    # by billing (Core plan, require_production_workspace), not on paper.
 
     # A statutorily-blocked payslip (PayslipStatus.FAILED — today: Germany
     # PAP unavailable / no effective EmployeeStatutoryProfile, recorded as
@@ -36654,7 +36636,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # explicitly forbidden (§25: never fabricate zero). Render the explicit
     # blocked-state document instead, which contains NO monetary amounts.
     if item.status == PayslipStatus.FAILED:
-        return _render_blocked_payslip_pdf_bytes(data, item, run, company_name, company_address, evaluation=evaluation)
+        return _render_blocked_payslip_pdf_bytes(data, item, run, company_name, company_address)
 
     # Phase 8BU: a PARTIALLY_CALCULATED Germany payslip (Part 21 — "remove
     # unnecessary internal blocking") DOES carry real, non-fabricated
@@ -36666,7 +36648,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # shows the real figures plainly and marks only the actually-unavailable
     # ones as "UNAVAILABLE" text, never as a numeric zero.
     if item.status == PayslipStatus.PARTIAL:
-        return _render_partial_payslip_pdf_bytes(data, item, run, company_name, company_address, evaluation=evaluation)
+        return _render_partial_payslip_pdf_bytes(data, item, run, company_name, company_address)
 
     # data["country"] is get_payslip_by_id()'s already-resolved country —
     # the payslip's own snapshotted jurisdiction (its employee's country at
@@ -36676,13 +36658,11 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # income-tax label, and statutory terminology.
     country = _normalize_country(data.get("country") or "IN")
     if country == "UK":
-        return _render_uk_payslip_pdf_bytes(db, data, item, run, company_name, company_address,
-                                            evaluation=evaluation)
+        return _render_uk_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
     # Mexico (Recibo de nómina v2.0): its own document — the default layout
     # below is India's (HRA, LOP, NEFT) and has no CFDI / payment states.
     if country == "MX" or (item.country_code or "").upper() == "MX":
-        return _render_mx_payslip_pdf_bytes(db, data, item, run, company_name, company_address,
-                                            evaluation=evaluation)
+        return _render_mx_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
     sym = _get_currency_symbol(country)
 
     def fmt(val):
@@ -37043,8 +37023,6 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     c.setLineWidth(0.8)
     c.rect(card_x, card_bottom, card_w, card_top - card_bottom, fill=0, stroke=1)
 
-    if evaluation:
-        _draw_evaluation_watermark(c, width, height, F)
     # Mexico Phase 10e: a pilot run's payslip is non-binding — watermarked from
     # the run's own record, so converting the workspace never removes it.
     if (getattr(run, "mx_approval_fingerprint", None) or {}).get("pilot"):
@@ -37059,20 +37037,20 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
 
 def _render_mx_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run: PayrollRun,
                                  company_name: str, company_address: str,
-                                 *, evaluation: bool = False, duplicate: bool = False) -> bytes:
+                                 *, duplicate: bool = False) -> bytes:
     """Recibo de nómina v2.0 (docs/mexico/MEXICO_RECIBO_REPORT.md). Every
     figure, state and (masked) identifier is decided by
-    mexico_payslip_service.recibo_view; this only adds the existing
-    watermarks. A payslip with no committed Mexican result gets the blocked
-    document — never a layout of fabricated zeros."""
+    mexico_payslip_service.recibo_view; this only adds the pilot watermark
+    of a non-binding pilot run. A payslip with no committed Mexican result
+    gets the blocked document — never a layout of fabricated zeros."""
     from app.modules.payroll import mexico_payslip_pdf, mexico_payslip_service
     from app.modules.payroll.mexico_pilot_service import PILOT_WATERMARK
 
     snap = item.mx_calculation_snapshot or {}
     if snap.get("blocked") or not snap.get("result"):
-        return _render_blocked_payslip_pdf_bytes(data, item, run, company_name, company_address, evaluation=evaluation)
+        return _render_blocked_payslip_pdf_bytes(data, item, run, company_name, company_address)
     view = mexico_payslip_service.recibo_view(db, item, run, duplicate=duplicate)
-    marks = (["PREVIEW — EVALUATION ONLY"] if evaluation else []) + ([PILOT_WATERMARK] if view["pilot"] else [])
+    marks = [PILOT_WATERMARK] if view["pilot"] else []
 
     def watermark(c, width, height):
         for text in marks:
@@ -37090,8 +37068,7 @@ def generate_mx_payslip_duplicate_pdf_bytes(db: Session, payslip_id: int, organi
     snap = item.mx_calculation_snapshot or {}
     if item.status == PayslipStatus.FAILED or snap.get("blocked") or not snap.get("result"):
         raise BadRequestException(f"payslip {payslip_id} has no Mexican calculation — there is nothing to duplicate")
-    return _render_mx_payslip_pdf_bytes(db, data, item, run, "", "",
-                                        evaluation=_is_evaluation_workspace(db, organization_id), duplicate=True)
+    return _render_mx_payslip_pdf_bytes(db, data, item, run, "", "", duplicate=True)
 
 
 _UK_YTD_RUN_STATUSES = (
@@ -37189,8 +37166,7 @@ def uk_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
 
 
 def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run: PayrollRun,
-                                 company_name: str, company_address: str,
-                                 *, evaluation: bool = False) -> bytes:
+                                 company_name: str, company_address: str) -> bytes:
     """A UK payslip in the layout UK employees expect (Employment Rights Act
     1996 s.8 itemised pay statement plus the details HMRC and employees rely
     on): employer PAYE and Accounts Office references, NI number and NI
@@ -37434,16 +37410,13 @@ def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run
     c.setLineWidth(0.8)
     c.rect(6 * mm, 6 * mm, width - 12 * mm, height - 12 * mm, fill=0, stroke=1)
 
-    if evaluation:
-        _draw_evaluation_watermark(c, width, height, F)
     c.showPage()
     c.save()
     return buf.getvalue()
 
 
 def _render_blocked_payslip_pdf_bytes(data: dict, item: PayslipItem, run: PayrollRun,
-                                       company_name: str, company_address: str,
-                                       *, evaluation: bool = False) -> bytes:
+                                       company_name: str, company_address: str) -> bytes:
     """Renders the explicit blocked-state document for a statutorily-blocked
     payslip (PayslipStatus.FAILED — e.g. Germany PAP unavailable or no
     effective EmployeeStatutoryProfile, recorded as Phase 8BI's FAILED
@@ -37620,9 +37593,6 @@ def _render_blocked_payslip_pdf_bytes(data: dict, item: PayslipItem, run: Payrol
     c.setLineWidth(0.8)
     c.rect(card_x, card_bottom, card_w, y + card_margin - card_bottom, fill=0, stroke=1)
 
-    if evaluation:
-        _draw_evaluation_watermark(c, width, height, F)
-
     c.showPage()
     c.save()
     return buf.getvalue()
@@ -37636,8 +37606,7 @@ _GERMANY_COMPONENT_LABELS = {
 
 
 def _render_partial_payslip_pdf_bytes(data: dict, item: PayslipItem, run: PayrollRun,
-                                        company_name: str, company_address: str,
-                                        *, evaluation: bool = False) -> bytes:
+                                        company_name: str, company_address: str) -> bytes:
     """Renders a Germany PARTIALLY_CALCULATED payslip (PayslipStatus.PARTIAL
     — Phase 8BU, Part 21 "remove unnecessary internal blocking").
 
@@ -37830,9 +37799,6 @@ def _render_partial_payslip_pdf_bytes(data: dict, item: PayslipItem, run: Payrol
     c.setStrokeColor(gray_300)
     c.setLineWidth(0.8)
     c.rect(card_x, card_bottom, card_w, y + card_margin - card_bottom, fill=0, stroke=1)
-
-    if evaluation:
-        _draw_evaluation_watermark(c, width, height, F)
 
     c.showPage()
     c.save()
@@ -40418,7 +40384,6 @@ def _render_register_pdf(db: Session, run, items: list, country: Optional[str], 
     import io
 
     sym = _get_currency_symbol(currency or country)
-    evaluation = _is_evaluation_workspace(db, organization_id)
 
     def fmt(val):
         v = float(val or 0)
@@ -40655,8 +40620,6 @@ def _render_register_pdf(db: Session, run, items: list, country: Optional[str], 
         row_idx = 0
         for item in items:
             if y < bottom_limit:
-                if evaluation:
-                    _draw_evaluation_watermark(c, width, height, F)
                 c.showPage()
                 y = height - 18 * mm
                 y = _draw_table_header(c, col_x, y)
@@ -40768,9 +40731,6 @@ def _render_register_pdf(db: Session, run, items: list, country: Optional[str], 
     c.setFillColor(slate_400)
     c.setFont(F, 5)
     c.drawCentredString(width / 2, 6 * mm, "Confidential — For Internal Use Only")
-
-    if evaluation:
-        _draw_evaluation_watermark(c, width, height, F)
 
     c.save()
     return buf.getvalue()
