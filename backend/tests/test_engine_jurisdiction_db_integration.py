@@ -3230,3 +3230,111 @@ def test_us_filing_status_bracket_replay_regression_unchanged():
     (replayed,) = _slab_roundtrip(live)
     for attr in _REPLAYED_SLAB_ATTRS:
         assert getattr(replayed, attr) == getattr(live[0], attr), attr
+
+
+# ── QA bug report 2026-11-18 / Bug 1: production data resolution (AU pack dates) ──
+
+def _au_2026_27_pack(db):
+    pack = JurisdictionPack(
+        pack_id="AU-2026-27-FED", jurisdiction_country="AU", pack_type="tax", version="1.0", status="Active",
+        effective_from=date(2026, 7, 1), effective_to=date(2027, 6, 30),
+    )
+    db.add(pack)
+    db.commit()
+    db.refresh(pack)
+    for lo, hi, a, b in [("0", "362", "0", "0"), ("362", "538", "0.15", "54.3462"),
+                         ("538", "673", "0.25", "108.2135"), ("673", None, "0.17", "54.3473")]:
+        db.add(TaxSlab(organization_id=None, jurisdiction_country="AU", jurisdiction_pack_id=pack.id,
+                       min_amount=Decimal(lo), max_amount=Decimal(hi) if hi else None, rate_pct=Decimal(a),
+                       flat_amount=Decimal(b), rate_label="PAYG", tax_formula="",
+                       rule_type="AU_PAYG_COEFFICIENT", filing_status="SCALE_2"))
+    db.commit()
+    return pack
+
+
+def _au_employee(db, org_id, code, **fields):
+    emp = _make_employee(db, org_id, code, country="AU", ctc=Decimal("60000"))
+    emp.au_tfn_status = fields.get("tfn", "PROVIDED")
+    emp.au_residency_status = "RESIDENT"
+    emp.au_tax_free_threshold_claimed = fields.get("tft", True)
+    db.commit()
+    return emp
+
+
+def test_au_june_2026_pay_date_blocks_before_the_2026_27_pack_starts_but_july_gets_payg(db, organization):
+    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+
+    pack = _au_2026_27_pack(db)
+    db.add(CompanyComplianceDetails(organization_id=organization.id, jurisdiction_country="AU", active_pack_id=pack.id))
+    db.commit()
+    emp = _au_employee(db, organization.id, "AU-RES")
+
+    with pytest.raises(MissingComplianceConfigurationError, match="No Australian PAYG bands in force for 2026-06-30"):
+        service.preview_payroll_run(db, organization.id, [emp.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
+
+    out = service.preview_payroll_run(db, organization.id, [emp.id], "AU", date(2026, 7, 1), date(2026, 7, 31))
+    row = out["employees"][0]
+    assert row["monthlyTax"] > 0
+    assert row["taxSlabRate"] == "Scale 2 (tax-free threshold)"
+
+
+def test_au_no_tfn_employee_still_gets_the_flat_scale4_rate_without_any_bands(db, organization):
+    """Scale 4 (no TFN) is a flat rate on earnings and needs no coefficient band, so it
+    works even when none are in force. (NOT the QA employee with PAYG: see the WHM test.)"""
+    emp = _au_employee(db, organization.id, "AU-NOTFN", tfn="NOT_PROVIDED", tft=False)
+    out = service.preview_payroll_run(db, organization.id, [emp.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
+    row = out["employees"][0]
+    assert row["taxSlabRate"] == "Scale 4 (no TFN)"
+    # 5,000 gross x 47% (ATO no-TFN resident rate), whole dollars
+    assert row["monthlyTax"] == 2350.0
+
+
+def test_preflight_ca_au_tax_data_reports_who_would_block_and_why(db, organization):
+    from scripts import preflight_ca_au_tax_data as pre
+
+    pack = _au_2026_27_pack(db)                                   # AU bands from 2026-07-01
+    db.add(CompanyComplianceDetails(organization_id=organization.id, jurisdiction_country="AU", active_pack_id=pack.id))
+    db.commit()
+    _au_employee(db, organization.id, "AU-RES")                  # Scale 2: needs bands
+    _au_employee(db, organization.id, "AU-NOTFN", tfn="NOT_PROVIDED", tft=False)   # Scale 4: flat, never blocks
+    on = _make_employee(db, organization.id, "CA-ON", country="CA", work_state="ON")
+    ca_pack = _make_active_tax_pack(db, "CA", state="ON", pack_id="CA-ON-TEST")
+    db.add(TaxSlab(organization_id=None, jurisdiction_country="CA", jurisdiction_state="ON", jurisdiction_pack_id=ca_pack.id,
+                   min_amount=Decimal("0"), max_amount=None, rate_pct=Decimal("5.05"), rate_label="5.05%", tax_formula="",
+                   rule_type="MARGINAL_RATE"))
+    bc = _make_employee(db, organization.id, "CA-BC", country="CA", work_state="BC")      # no BC brackets
+    db.commit()
+
+    report = pre.run(db.get_bind(), [date(2026, 6, 30), date(2026, 7, 31)])
+    org = report["organizations"][0]
+    june, july = org["payDates"]
+    assert {b["code"] for b in june["blocked"]} == {"AU-RES", "CA-BC"}
+    assert any("No Australian PAYG bands in force for 2026-06-30" in b["reason"] for b in june["blocked"])
+    assert {b["code"] for b in july["blocked"]} == {"CA-BC"}                              # AU fixed by the July pack
+    assert "no provincial income-tax brackets for BC" in july["blocked"][0]["reason"]
+    assert report["wouldBlock"] == 3
+    assert db.query(PayrollEmployee).count() == 4                                         # read-only: nothing changed
+
+
+def test_june_2026_working_holiday_maker_still_gets_15_percent_while_a_resident_blocks(db, organization):
+    """QA run, June 2026 (before the 2026-27 pack starts): the one employee with PAYG
+    (Ruby Thompson, $799) is a WORKING_HOLIDAY_MAKER with a TFN and no tax-free
+    threshold. $799 = 15% of $5,333.33: the WHM flat rate (Schedule 15), which needs no
+    Schedule 1 band. A resident on the same run blocks because no band is in force."""
+    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+
+    pack = _au_2026_27_pack(db)
+    db.add(CompanyComplianceDetails(organization_id=organization.id, jurisdiction_country="AU", active_pack_id=pack.id))
+    db.commit()
+    whm = _make_employee(db, organization.id, "AU-WHM", country="AU", ctc=Decimal("64000"))
+    whm.au_tfn_status, whm.au_residency_status, whm.au_tax_free_threshold_claimed = "PROVIDED", "WORKING_HOLIDAY_MAKER", False
+    db.commit()
+    resident = _au_employee(db, organization.id, "AU-RES")
+
+    out = service.preview_payroll_run(db, organization.id, [whm.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
+    row = out["employees"][0]
+    assert row["taxSlabRate"] == "Working holiday maker"
+    assert row["monthlyTax"] == 799.0          # floor(floor(5333.33) x 15%)
+
+    with pytest.raises(MissingComplianceConfigurationError, match="No Australian PAYG bands in force"):
+        service.preview_payroll_run(db, organization.id, [whm.id, resident.id], "AU", date(2026, 6, 1), date(2026, 6, 30))

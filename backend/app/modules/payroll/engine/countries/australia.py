@@ -496,6 +496,16 @@ def _calculate_au_payg_schedule1(ctx: PayrollContext, period_gross: Decimal) -> 
         # run with 12 of 13 employees untaxed. The missing Schedule 1 band must
         # be entered and signed off in the Active AU pack instead.
         _logger.warning("[au-payg-unconfigured] no AU_PAYG_COEFFICIENT band configured for %s at x=%s", scale, x)
+        _any_payg_band = any(getattr(s, "rule_type", None) == "AU_PAYG_COEFFICIENT" for s in (ctx.slabs or []))
+        if not _any_payg_band:
+            # Nothing at all in force for this pay date (e.g. a June 2026 payslip
+            # before the 2026-27 pack starts on 2026-07-01): say so plainly.
+            exc = MissingComplianceConfigurationError(
+                f"PAYG Schedule 1 coefficient band for {scale}", "AU", getattr(ctx, "organization_id", None))
+            exc.args = (f"No Australian PAYG bands in force for {getattr(ctx, 'pay_date', None) or 'this pay date'} "
+                        f"- the Active Australian pack does not cover it. Enter and sign off a pack whose effective "
+                        f"dates include this date before running payroll.",)
+            raise exc
         raise MissingComplianceConfigurationError(
             f"PAYG Schedule 1 coefficient band for {scale} (weekly equivalent {x})", "AU",
             getattr(ctx, "organization_id", None),

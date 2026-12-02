@@ -226,6 +226,8 @@ function Step2Review({ employees, selectedEmployees, toggleEmployee, toggleAllEm
         attendanceStatus: e.attendanceStatus,
         monthlyGross: e.monthlyGross,
         monthlyTax: e.monthlyTax,
+        federalIncomeTax: e.federalIncomeTax,
+        stateIncomeTax: e.stateIncomeTax,
         monthlyContributions: e.monthlyContributions,
         monthlyNet: e.monthlyNet,
         taxSlabRate: e.taxSlabRate,

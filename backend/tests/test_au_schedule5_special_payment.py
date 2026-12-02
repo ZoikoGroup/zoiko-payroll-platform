@@ -129,7 +129,7 @@ def test_au_schedule5_unconfigured_bands_block_instead_of_a_silent_zero(db, orga
     emp = _make_au_employee(db, organization.id)
     _stub_calc_inputs(monkeypatch, slabs=[])
 
-    with pytest.raises(MissingComplianceConfigurationError, match="PAYG Schedule 1 coefficient band"):
+    with pytest.raises(MissingComplianceConfigurationError, match="No Australian PAYG bands in force"):
         service.calculate_au_employee_schedule5_withholding(
             db, organization.id, emp.id, Decimal("500"), Decimal("520"),
         )

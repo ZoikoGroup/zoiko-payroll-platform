@@ -21966,6 +21966,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             "monthlyGross": float(calc.gross),
             "allowanceItems": [{"key": i["key"], "label": i["label"], "amount": float(i["amount"])} for i in allowance_items],
             "monthlyTax": float(calc.tds),
+            # Canada: the parts of monthlyTax, so the run can show Federal and
+            # Provincial separately (they add up to monthlyTax, less TD1X extra).
+            "federalIncomeTax": float(calc.federal_income_tax),
+            "stateIncomeTax": float(calc.state_income_tax),
             "monthlyPf": float(calc.employee_pf),
             "monthlyEsi": float(calc.employee_esi),
             "monthlyPt": float(calc.professional_tax),

@@ -254,3 +254,38 @@ def test_ontario_employee_with_brackets_gets_provincial_tax_and_payslip_itemises
     by_code = {c: (label, v) for c, label, v in deductions}
     assert by_code["state_income_tax"][0] == "Provincial Income Tax"
     assert round(sum(v for _c, _l, v in deductions), 2) == round(float(out.tds), 2)
+
+
+def test_ontario_with_active_brackets_does_not_block_and_payslip_split_adds_up_to_the_old_combined_tax():
+    """Production shape (CA-ON-2026-V1): five Ontario marginal brackets plus ON_EHT_BAND
+    rows. Ontario must NOT block; federal and provincial tax show as separate payslip lines
+    that add up to the old single combined figure; total deductions and net pay are untouched.
+    (Bracket numbers are test data only.)"""
+    from app.modules.payroll import service
+    from app.modules.payroll.engine.standard import StandardStrategy
+
+    on_brackets = [
+        _CaSlab(Decimal("0"), Decimal("53891"), Decimal("5.05")),
+        _CaSlab(Decimal("53891"), Decimal("107785"), Decimal("9.15")),
+        _CaSlab(Decimal("107785"), Decimal("150000"), Decimal("11.16")),
+        _CaSlab(Decimal("150000"), Decimal("220000"), Decimal("12.16")),
+        _CaSlab(Decimal("220000"), None, Decimal("13.16")),
+        _CaSlab(Decimal("0"), Decimal("200000"), Decimal("0.98"), rule_type="ON_EHT_BAND"),
+    ]
+    ctx = _ca_ctx("ON", on_brackets)
+    ctx.gross, ctx.basic = Decimal("5000"), Decimal("5000")
+    out = StandardStrategy().calculate(ctx)            # does not raise
+
+    assert out.federal_income_tax > 0 and out.state_income_tax > 0
+    old_combined = out.federal_income_tax + out.state_income_tax + out.local_tax     # what "Federal Tax" used to show
+    assert out.tds == old_combined
+
+    data = {"basicPay": 5000, "hra": 0, "specialAllowance": 0, "tds": float(out.tds),
+            "federalIncomeTax": float(out.federal_income_tax), "stateIncomeTax": float(out.state_income_tax),
+            "localTax": float(out.local_tax), "socialSecurity": float(out.social_security),
+            "esi": float(out.employee_esi), "totalDeductions": float(out.total_deductions)}
+    _e, lines = service.payslip_line_items_coded(data, "CA")
+    by_code = {c: v for c, _l, v in lines}
+    assert round(by_code["federal_income_tax"] + by_code["state_income_tax"], 2) == round(float(old_combined), 2)
+    assert round(sum(v for _c, _l, v in lines), 2) == round(float(out.total_deductions), 2)   # total deductions unchanged
+    assert out.net_pay == Decimal("5000") - out.total_deductions                              # net pay unchanged
