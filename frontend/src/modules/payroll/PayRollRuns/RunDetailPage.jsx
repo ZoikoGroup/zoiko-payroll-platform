@@ -18,6 +18,7 @@ import AttendanceReadinessPanel from "./AttendanceReadinessPanel";
 import { CALCULATION_MODE_LABELS, getContributionColumns } from "../../../service/payrollService";
 import CountryTotalsTable from "../../../components/payroll/CountryTotalsTable";
 import { getCurrencyForJurisdiction } from "../../../utils/currency";
+import CountryFlag from "../../../components/jurisdiction/CountryFlag";
 
 // Per-country preview totals (POST /runs/preview totalsByCountry) for a run
 // that pays employees in more than one country — `totals` adds currencies
@@ -45,8 +46,118 @@ function MultiCountryTotals({ totalsByCountry, isSimple }) {
   );
 }
 
-function Step1Configure({ config, setConfig, onNext, calculationMode, employees, selectedEmployees, toggleEmployee, setSelectedEmployees }) {
+// --- Employees the server preview will leave out ---------------------------
+// POST /runs/preview only calculates Active employees whose Date of Joining is
+// empty or on/before the Pay Period Start (service.preview_payroll_run).
+// Singapore is the one exception: its mid-period joiners are pro-rated. The
+// server drops anyone else silently, so the wizard says so here instead of
+// showing an empty, unexplained preview.
+const isoDay = (v) => (v ? String(v).slice(0, 10) : "");
+const fmtDay = (v) => {
+  const [y, m, d] = isoDay(v).split("-").map(Number);
+  if (!y || !m || !d) return isoDay(v);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+};
+const employeeCountry = (emp, fallback) =>
+  String(emp?.countryCode || emp?.country_code || emp?.country || fallback || "").toUpperCase();
+
+function lateJoiners(employees, selectedIds, periodStart, fallbackCountry) {
+  const start = isoDay(periodStart);
+  if (!start) return [];
+  const selected = new Set(selectedIds.map(String));
+  return employees.filter((emp) => {
+    if (!selected.has(String(emp.id))) return false;
+    if (employeeCountry(emp, fallbackCountry) === "SG") return false;
+    const doj = isoDay(emp.dateOfJoining || emp.date_of_joining);
+    return Boolean(doj) && doj > start;
+  });
+}
+
+function ExcludedEmployeesAlert({ title, intro, rows, advice, severity = "warning", testId }) {
+  if (!rows.length) return null;
+  const isError = severity === "error";
+  const tone = isError ? "border-error/30 bg-error/5" : "border-warning/30 bg-warning/5";
+  const text = isError ? "text-error" : "text-warning";
+  return (
+    <div role="alert" data-testid={testId} className={`flex gap-3 rounded-[12px] border p-3 ${tone}`}>
+      <AlertTriangle size={16} className={`mt-0.5 flex-shrink-0 ${text}`} />
+      <div className="min-w-0 text-[12px] text-foreground">
+        <p className={`text-[13px] font-bold ${text}`}>{title}</p>
+        {intro && <p className="mt-0.5 text-foreground-secondary">{intro}</p>}
+        <ul className="mt-1.5 list-disc space-y-0.5 pl-4">
+          {rows.slice(0, 8).map((r) => (
+            <li key={r.key}><span className="font-semibold">{r.name}</span>{r.reason ? ` — ${r.reason}` : ""}</li>
+          ))}
+          {rows.length > 8 && <li>…and {rows.length - 8} more</li>}
+        </ul>
+        {advice && <p className="mt-1.5 text-foreground-secondary">{advice}</p>}
+      </div>
+    </div>
+  );
+}
+
+const JOINER_ADVICE =
+  "Set the Pay Period Start on or after their joining date, or pay them in the next pay period.";
+
+// Configure step: which of the org's jurisdictions this run pays. One chip per
+// jurisdiction, all ticked by default; at least one must stay ticked.
+function JurisdictionPicker({ jurisdiction, employeeFilterMode }) {
+  const { options = [], excluded = new Set(), onChange } = jurisdiction || {};
+  if (options.length < 2 || !onChange) return null;
+  const selectedCount = options.filter((o) => !excluded.has(o.code)).length;
+  const toggle = (code) => {
+    const next = new Set(excluded);
+    if (next.has(code)) next.delete(code);
+    else {
+      if (selectedCount <= 1) return;
+      next.add(code);
+    }
+    onChange(next, employeeFilterMode);
+  };
+  return (
+    <div className="rounded-[12px] border border-border p-3" data-testid="run-jurisdiction-picker">
+      <label className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-2 block">Jurisdictions</label>
+      <div className="flex flex-wrap gap-2">
+        {options.map((o) => {
+          const checked = !excluded.has(o.code);
+          const locked = checked && selectedCount <= 1;
+          return (
+            <label
+              key={o.code}
+              title={locked ? "At least one jurisdiction must be included" : undefined}
+              className={`flex items-center gap-2 rounded-[10px] border px-3 py-1.5 text-[13px] transition-all duration-200 ${
+                checked ? "border-primary/40 bg-primary/5 text-foreground" : "border-border bg-background text-foreground-muted"
+              } ${locked ? "cursor-not-allowed" : "cursor-pointer hover:border-primary/60"}`}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={locked}
+                onChange={() => toggle(o.code)}
+                className="rounded border-border h-3.5 w-3.5 text-primary focus:ring-primary"
+              />
+              <CountryFlag code={o.code} name={o.name} size="xs" decorative />
+              <span className="font-semibold">{o.name}</span>
+              <span className="text-[11px] text-foreground-muted">{o.count}</span>
+            </label>
+          );
+        })}
+      </div>
+      <p className="mt-2 text-[11px] text-foreground-muted">
+        Only employees in the ticked jurisdictions are included. There is one run per pay period — adding another
+        jurisdiction later for the same period adds its employees to that period&apos;s draft run.
+      </p>
+    </div>
+  );
+}
+
+function Step1Configure({ config, setConfig, onNext, calculationMode, employees, jurisdiction, jurisdictionCountry, selectedEmployees, toggleEmployee, setSelectedEmployees }) {
   const isSimple = calculationMode === "simple";
+  const joiners = useMemo(
+    () => lateJoiners(employees, selectedEmployees, config.periodStart, jurisdictionCountry),
+    [employees, selectedEmployees, config.periodStart, jurisdictionCountry],
+  );
+  const nobodyPayable = selectedEmployees.length > 0 && joiners.length === selectedEmployees.length;
   const allSelected = employees.length > 0 && selectedEmployees.length === employees.length;
   const [employeeFilterMode, setEmployeeFilterMode] = useState(() => (allSelected ? "all" : "individual"));
   const [employeeSearch, setEmployeeSearch] = useState("");
@@ -112,6 +223,7 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
           );
         })}
       </div>
+      <JurisdictionPicker jurisdiction={jurisdiction} employeeFilterMode={employeeFilterMode} />
       <div className="rounded-[12px] border border-border p-3">
         <label className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-2 block">Employee Filter</label>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -165,6 +277,16 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
             : `${selectedEmployees.length} of ${employees.length} employees selected.`}
         </p>
       </div>
+      <ExcludedEmployeesAlert
+        testId="run-late-joiners-alert"
+        severity={nobodyPayable ? "error" : "warning"}
+        title={nobodyPayable
+          ? "No selected employee can be paid for this pay period"
+          : `${joiners.length} of ${selectedEmployees.length} selected employee${selectedEmployees.length === 1 ? "" : "s"} will be left out of this run`}
+        intro={`They joined after the Pay Period Start (${fmtDay(config.periodStart)}). Payroll only includes employees who had joined by the first day of the period.`}
+        rows={joiners.map((e) => ({ key: e.id, name: e.name || e.employeeCode, reason: `joined ${fmtDay(e.dateOfJoining || e.date_of_joining)}` }))}
+        advice={JOINER_ADVICE}
+      />
       <div className="flex items-center justify-between rounded-[12px] border border-warning/20 bg-warning/5 p-3">
         <div className="flex items-center gap-3">
           <Info size={15} className="text-warning" />
@@ -182,7 +304,8 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
       <div className="flex justify-end">
         <button
           onClick={onNext}
-          disabled={selectedEmployees.length === 0}
+          disabled={selectedEmployees.length === 0 || nobodyPayable}
+          title={nobodyPayable ? "Every selected employee joined after the Pay Period Start" : undefined}
           className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50 disabled:pointer-events-none"
         >
           Calculate Payroll <ArrowRight size={14} />
@@ -192,8 +315,28 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
   );
 }
 
-function Step2Review({ employees, selectedEmployees, toggleEmployee, toggleAllEmployees, previewData, totals, loading, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, calculationMode, jurisdictionCountry, attendance }) {
+function Step2Review({ config, employees, selectedEmployees, toggleEmployee, toggleAllEmployees, previewData, totals, loading, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, calculationMode, jurisdictionCountry, attendance }) {
   const isSimple = calculationMode === "simple";
+  // Selected employees the server preview came back without, each with the
+  // reason when the wizard can tell (a joining date after the period start).
+  const missingFromPreview = useMemo(() => {
+    if (!previewData?.employees || loading) return [];
+    const returned = new Set(previewData.employees.map((e) => String(e.employeeId)));
+    const byId = new Map(employees.map((e) => [String(e.id), e]));
+    const start = isoDay(config?.periodStart);
+    return selectedEmployees
+      .map(String)
+      .filter((id) => !returned.has(id))
+      .map((id) => {
+        const emp = byId.get(id);
+        const doj = isoDay(emp?.dateOfJoining || emp?.date_of_joining);
+        const reason = doj && start && doj > start
+          ? `joined ${fmtDay(doj)}, after the Pay Period Start (${fmtDay(start)})`
+          : "not eligible for this period on the server (check the employee is Active and their joining date)";
+        return { key: id, name: emp?.name || emp?.employeeCode || `Employee #${id}`, reason };
+      });
+  }, [previewData, loading, employees, selectedEmployees, config?.periodStart]);
+  const noneCalculated = missingFromPreview.length > 0 && (previewData?.employees || []).length === 0;
   const totalsByCountry = useMemo(() => previewData?.totalsByCountry || [], [previewData]);
   const isMultiCountry = totalsByCountry.length > 1;
   // Each preview row is formatted in its employee's own country's currency.
@@ -263,6 +406,17 @@ function Step2Review({ employees, selectedEmployees, toggleEmployee, toggleAllEm
         </div>
         {loading && <div className="flex items-center gap-2 text-[13px] text-foreground-muted"><Loader2 size={13} className="animate-spin text-info" /> Loading...</div>}
       </div>
+
+      <ExcludedEmployeesAlert
+        testId="run-preview-missing-alert"
+        severity={noneCalculated ? "error" : "warning"}
+        title={noneCalculated
+          ? "Payroll could not be calculated for any selected employee"
+          : `${missingFromPreview.length} selected employee${missingFromPreview.length === 1 ? " was" : "s were"} left out of this calculation`}
+        intro="The payroll engine skipped these employees, so they are not in the totals below and will not be paid in this run."
+        rows={missingFromPreview}
+        advice={`${JOINER_ADVICE} Then go Back and calculate again.`}
+      />
 
       {isMultiCountry ? (
         <MultiCountryTotals totalsByCountry={totalsByCountry} isSimple={isSimple} />
@@ -385,7 +539,7 @@ function Step3Approve({ config, totals, totalsByCountry = [], onBack, onNext, fm
   );
 }
 
-export default function RunDetailPage({ step, config, setConfig, employees, selectedEmployees, toggleEmployee, toggleAllEmployees, setSelectedEmployees, previewData, totals, loading, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, runId, calculationMode = "standard", jurisdictionCountry = "IN", attendance }) {
+export default function RunDetailPage({ step, config, setConfig, employees, jurisdiction, selectedEmployees, toggleEmployee, toggleAllEmployees, setSelectedEmployees, previewData, totals, loading, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, runId, calculationMode = "standard", jurisdictionCountry = "IN", attendance }) {
   const previewAttemptedRef = useRef(false);
   const readinessAttemptedRef = useRef(false);
   // Attendance check runs once when the Calculate step opens (Re-check /
@@ -416,12 +570,14 @@ export default function RunDetailPage({ step, config, setConfig, employees, sele
           onNext={onNext}
           calculationMode={calculationMode}
           employees={employees}
+          jurisdiction={jurisdiction}
+          jurisdictionCountry={jurisdictionCountry}
           selectedEmployees={selectedEmployees}
           toggleEmployee={toggleEmployee}
           setSelectedEmployees={setSelectedEmployees}
         />
       )}
-      {step === 2 && <Step2Review employees={employees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} previewData={previewData} totals={totals} loading={loading} onNext={onNext} onBack={onBack} onRecalculate={onRecalculate} onLoadPreview={onLoadPreview} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} attendance={attendance} />}
+      {step === 2 && <Step2Review config={config} employees={employees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} previewData={previewData} totals={totals} loading={loading} onNext={onNext} onBack={onBack} onRecalculate={onRecalculate} onLoadPreview={onLoadPreview} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} attendance={attendance} />}
       {step === 3 && <Step3Approve config={config} totals={totals} totalsByCountry={previewData?.totalsByCountry || []} onBack={onBack} onNext={onNext} fmtCurrency={fmtCurrency} runId={runId} calculationMode={calculationMode} />}
       {step === 4 && (
         <div className="flex flex-col items-center justify-center py-12 text-center">
