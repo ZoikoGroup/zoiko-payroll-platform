@@ -478,11 +478,23 @@ def test_revenue_mrr_uses_active_recurring_prices_without_mixing_currencies():
 
     result = revenue_collections(db=_db, _admin=_super)
     by_currency = {row["currency"]: row for row in result["mrr_by_currency"]}
-    assert by_currency["USD"]["total"] == "155.00"
+    # This module's shared DB also holds Enterprise order forms (annual_usd
+    # contracts); they count in USD MRR at their contract fee / 12, so the
+    # catalog subscriptions are checked net of them.
+    enterprise_usd = sum(
+        Decimal(m["total"]) for row in result["paying_subscriptions"] if row["negotiated"]
+        for m in row["monthly_amounts"] if m["currency"] == "USD"
+    )
+    enterprise_count = sum(1 for row in result["paying_subscriptions"]
+                           if row["negotiated"] and row["monthly_amounts"])
+    assert enterprise_count >= 1
+    assert Decimal(by_currency["USD"]["total"]) - enterprise_usd == Decimal("155.00")
     assert by_currency["INR"]["total"] == "9000.00"
-    assert by_currency["USD"]["subscriptions"] == 1
+    assert by_currency["USD"]["subscriptions"] == 1 + enterprise_count
     assert by_currency["INR"]["subscriptions"] == 1
     assert set(by_currency) == {"USD", "INR"}
+    rows = {row["organization_name"]: row for row in result["paying_subscriptions"]}
+    assert rows["MRR USD Co"]["monthly_amounts"] == [{"currency": "USD", "total": "155.00"}]
     assert result["active_subscriptions"] - result["unpriced_active_subscriptions"] >= 2
     assert result["mrr_this_month"] is None
 

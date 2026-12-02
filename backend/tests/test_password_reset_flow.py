@@ -189,8 +189,15 @@ def test_template_copy_compliance():
     ) as f:
         html = f.read()
 
-    assert "Use the secure link only if you requested a reset." in html
-    assert "{{security_advisory_block}}" in html   # verbatim notice via shared partial
+    # Body fragment: the shared wrapper supplies the security advisory (one
+    # verbatim source) and the sender the preheader.
+    from app.services import email_service as email_service_module
+
+    composed =email_service_module._compose_email_html(
+        html, {"security_advisory_block": email_service_module._SECURITY_ADVISORY_HTML},
+    )
+    assert email_service_module.SECURITY_ADVISORY_TEXT in composed
+    assert "{{security_advisory_block}}" not in html   # never duplicated in the file
     assert VERBATIM_DISCLAIMER == __import__(
         "app.services.email_service", fromlist=["SECURITY_ADVISORY_TEXT"]
     ).SECURITY_ADVISORY_TEXT
@@ -203,7 +210,7 @@ def test_template_copy_compliance():
         r"<img[^>]*(width\s*=\s*[\"']?1[\s\"'>]|height\s*=\s*[\"']?1[\s\"'>]|display:\s*none)",
         html, re.IGNORECASE,
     )
-    assert "{{logo_header_block}}" in html
+    assert "{{logo_header_block}}" not in html  # header comes from the shared wrapper
     assert '<span style="color:#ffffff;">Zoiko</span>' not in html
     assert "temporary_password" not in html
 

@@ -7,7 +7,7 @@ Every Belgian payslip PDF (download, run ZIP, payslip e-mail) is produced here a
   * the NISS / BIS is printed only as the snapshot's masked form; a value carrying any digit is never
     printed (a second guard behind the engine's own masking);
   * a DEMO payslip (DEMO pack version, or an organisation on BE_DEMO_ORG_IDS) carries the
-    "DEMO — NOT FOR PAYROLL" watermark on every page; an EVALUATION workspace keeps its own watermark;
+    "DEMO — NOT FOR PAYROLL" watermark on every page (free-trial workspaces carry no watermark);
   * a Belgian payslip without a snapshot is refused with a clear message — never a generic layout.
 
 Payslip templates (main's PR #158) never apply to Belgium: payslip_template_service refuses a BE scope and
@@ -90,7 +90,7 @@ def be_payslip_sections(snapshot: dict) -> list:
 
 
 def be_payslip_pdf_bytes(data: dict, item, run, company_name: str, company_address: str,
-                         organization_id, evaluation: bool = False) -> bytes:
+                         organization_id) -> bytes:
     """The Belgian payslip PDF, or 409 BE_PAYSLIP_NO_SNAPSHOT."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -150,8 +150,6 @@ def be_payslip_pdf_bytes(data: dict, item, run, company_name: str, company_addre
         width, height = A4
         if demo:
             _draw_evaluation_watermark(canvas, width, height, text=belgium_demo.DEMO_LABEL)
-        if evaluation:
-            _draw_evaluation_watermark(canvas, width, height)
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, title="Belgian payslip (DEMO)" if demo else "Belgian payslip")

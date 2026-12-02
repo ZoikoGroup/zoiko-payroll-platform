@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { Users, UserPlus, Upload, Download, RefreshCw, List, Search, Filter, X, Send, Inbox } from "lucide-react";
 import { useToast } from "../ToastContext";
 import { getEmployees, bulkDeleteEmployees, getFormSubmissions, DEPARTMENTS, EMPLOYEE_STATUSES } from "../../../service/payrollService";
-import { getCurrencyForJurisdiction } from "../../../utils/currency";
+import { getCurrencyForJurisdiction, getCountryNameFromCode } from "../../../utils/currency";
+import CountrySelect from "../../../components/jurisdiction/CountrySelect";
 import { usePayrollSetup } from "../PayrollSetupContext";
 import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
 import * as XLSX from "xlsx";
@@ -39,6 +40,9 @@ export default function EmployeeListPage() {
   const [search, setSearch] = useState("");
   const [department, setDepartment] = useState("");
   const [status, setStatus] = useState("");
+  // "" = all of the org's chosen jurisdictions. The employees API has no
+  // country filter, so this narrows the fetched list in the browser.
+  const [jurisdiction, setJurisdiction] = useState("");
   const [selectedEmployee, setSelectedEmployee] = useState(null);
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [deleting, setDeleting] = useState(false);
@@ -53,12 +57,46 @@ export default function EmployeeListPage() {
   }, [company]);
   // New employees default to the org's PRIMARY entitled country; the
   // company jurisdiction is only the fallback until entitlements load.
-  const { primaryEmployeeCode } = useEntitledCountries();
+  const { primaryEmployeeCode, entitledEmployeeCodes } = useEntitledCountries();
   const defaultCountryCode =
     primaryEmployeeCode || toEmployeeCountryCode(company?.jurisdictionCountry || company?.jurisdiction_country) || "";
   // The org's default country: its currencyInfo above (and any currency
   // override) applies to employees there; others use their own currency.
   const orgCountryCode = toEmployeeCountryCode(company?.jurisdictionCountry || company?.jurisdiction_country) || "";
+
+  // Jurisdiction filter: options are the org's plan-chosen (ACTIVE)
+  // jurisdictions; only shown when there is more than one to choose from.
+  const jurisdictionOptions = useMemo(
+    () => Array.from(new Set((entitledEmployeeCodes || []).filter(Boolean))),
+    [entitledEmployeeCodes],
+  );
+  const showJurisdictionFilter = jurisdictionOptions.length > 1;
+  // A blank employee country means the org's primary country.
+  const employeeJurisdiction = useCallback(
+    (emp) => toEmployeeCountryCode(emp?.countryCode || emp?.country_code || defaultCountryCode),
+    [defaultCountryCode],
+  );
+  const visibleEmployees = useMemo(
+    () => (jurisdiction ? employees.filter((e) => employeeJurisdiction(e) === jurisdiction) : employees),
+    [employees, jurisdiction, employeeJurisdiction],
+  );
+  // Never keep hidden employees selected — bulk delete / update / send
+  // template act on selectedIds.
+  useEffect(() => {
+    if (!jurisdiction) return;
+    const visibleIds = new Set(visibleEmployees.map((e) => e.id));
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSelectedIds((prev) => {
+      const next = new Set([...prev].filter((id) => visibleIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [jurisdiction, visibleEmployees]);
+  // Drop a stale filter if the org's jurisdictions change.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (jurisdiction && !jurisdictionOptions.includes(jurisdiction)) setJurisdiction("");
+  }, [jurisdiction, jurisdictionOptions]);
+  const jurisdictionName = jurisdiction ? getCountryNameFromCode(jurisdiction) || jurisdiction : "";
 
   const refreshPendingSubmissionCount = useCallback(() => {
     getFormSubmissions("pending").then((rows) => setPendingSubmissionCount(rows.length)).catch(() => {});
@@ -127,13 +165,13 @@ export default function EmployeeListPage() {
   }
 
   function handleExportEmployees() {
-    if (employees.length === 0) {
+    if (visibleEmployees.length === 0) {
       addToast?.("No employees to export.", "error");
       return;
     }
     // Deduplicate employees by ID to prevent duplicate rows in the export
     const uniqueEmployees = Array.from(
-      new Map(employees.map((emp) => [emp.id, emp])).values()
+      new Map(visibleEmployees.map((emp) => [emp.id, emp])).values()
     );
     const rows = uniqueEmployees.map((emp) => {
       const row = {
@@ -172,7 +210,8 @@ export default function EmployeeListPage() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Employees");
     const dateStamp = new Date().toISOString().slice(0, 10);
-    XLSX.writeFile(wb, `employees_export_${dateStamp}.xlsx`);
+    const scope = jurisdiction ? `${jurisdiction.toLowerCase()}_` : "";
+    XLSX.writeFile(wb, `employees_export_${scope}${dateStamp}.xlsx`);
     addToast?.(`Exported ${rows.length} employee(s).`, "success");
   }
 
@@ -289,6 +328,22 @@ export default function EmployeeListPage() {
                     className="w-full rounded-[12px] border border-border bg-background pl-9 pr-3.5 py-2.5 text-[13px] text-foreground placeholder:text-foreground-muted focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200 sm:max-w-xs"
                   />
                 </div>
+                {showJurisdictionFilter && (
+                  <CountrySelect
+                    value={jurisdiction || "ALL"}
+                    onChange={(v) => setJurisdiction(v === "ALL" ? "" : v)}
+                    ariaLabel="Jurisdiction"
+                    testId="employees-jurisdiction-filter"
+                    className="sm:w-56"
+                    buttonClassName="rounded-[12px] text-[13px]"
+                    options={[
+                      { value: "ALL", label: "All jurisdictions" },
+                      ...jurisdictionOptions.map((code) => ({
+                        value: code, code, label: getCountryNameFromCode(code) || code,
+                      })),
+                    ]}
+                  />
+                )}
                 <select
                   value={department}
                   onChange={(e) => setDepartment(e.target.value)}
@@ -309,9 +364,9 @@ export default function EmployeeListPage() {
                     <option key={s} value={s}>{s}</option>
                   ))}
                 </select>
-                {(search || department || status) && (
+                {(search || department || status || jurisdiction) && (
                   <button
-                    onClick={() => { setSearch(""); setDepartment(""); setStatus(""); }}
+                    onClick={() => { setSearch(""); setDepartment(""); setStatus(""); setJurisdiction(""); }}
                     className="text-[13px] font-semibold text-foreground-muted hover:text-primary transition-colors duration-200 px-2"
                   >
                     <X size={14} className="inline mr-1" />
@@ -343,7 +398,7 @@ export default function EmployeeListPage() {
                 </div>
               )}
               <EmployeeTable
-                employees={employees}
+                employees={visibleEmployees}
                 loading={loading}
                 onRowClick={setSelectedEmployee}
                 selectedEmployeeId={selectedEmployee?.id}
@@ -393,8 +448,9 @@ export default function EmployeeListPage() {
 
         {activeTab === "bulk-update" && (
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+            {jurisdiction && <JurisdictionScopeNote name={jurisdictionName} />}
             <EmployeeBulkEditPanel
-              employees={employees}
+              employees={visibleEmployees}
               selectedIds={selectedIds}
               onClose={() => setActiveTab("list")}
               onSaved={handleEmployeesBulkUpdated}
@@ -406,8 +462,9 @@ export default function EmployeeListPage() {
 
         {activeTab === "send-template" && (
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+            {jurisdiction && <JurisdictionScopeNote name={jurisdictionName} />}
             <SendTemplateBuilder
-              employees={employees}
+              employees={visibleEmployees}
               selectedIds={selectedIds}
               onClose={() => setActiveTab("list")}
               onSent={refreshPendingSubmissionCount}
@@ -435,6 +492,16 @@ export default function EmployeeListPage() {
         )}
 
       </div>
+    </div>
+  );
+}
+
+// Shown on the Update Employees / Send Template workflows while the list is
+// narrowed to one jurisdiction, so the admin knows the scope carried over.
+function JurisdictionScopeNote({ name }) {
+  return (
+    <div className="mb-4 rounded-[12px] border border-primary/20 bg-primary/5 px-4 py-2.5 text-[12px] font-medium text-foreground">
+      Showing <span className="font-bold">{name}</span> employees only. Change the jurisdiction on the Employee List to switch.
     </div>
   );
 }

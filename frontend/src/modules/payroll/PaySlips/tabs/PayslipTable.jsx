@@ -6,7 +6,7 @@ import { LoadError } from "../../../../components/LoadState";
 import {
   downloadPayslip, downloadPayslipsZip, getPayslipsPage, openPayslipPdf, sendPayslipEmail, sendPayslipEmails,
 } from "../../../../service/payrollService";
-import { formatCurrency } from "../../../../utils/currency";
+import { formatCurrency, getCountryNameFromCode } from "../../../../utils/currency";
 import { useToast } from "../../ToastContext";
 import { LIFECYCLE, LIFECYCLE_ORDER, LIFECYCLE_STYLE } from "../payslipLifecycle";
 import { cardCls, EmptyRow, selectCls } from "../PayslipsUi";
@@ -145,6 +145,12 @@ export default function PayslipTable({
           <input value={searchInput} onChange={(e) => setSearchInput(e.target.value)} placeholder="Search employee, employee ID or payslip ID"
             aria-label="Search payslips" className={`${selectCls} w-full pl-8`} />
         </label>
+        {(facets.countries || []).length > 1 && (
+          <select aria-label="Jurisdiction" value={country} onChange={setFilter(setCountry)} className={selectCls}>
+            <option value="">All jurisdictions</option>
+            {facets.countries.map((v) => <option key={v} value={v}>{getCountryNameFromCode(v) || v}</option>)}
+          </select>
+        )}
         <select aria-label="Pay period" value={period} onChange={setFilter(setPeriod)} className={selectCls}>
           <option value="">All periods</option>
           {(facets.periods || []).map((v) => <option key={v} value={v}>{v}</option>)}
@@ -157,12 +163,6 @@ export default function PayslipTable({
           <option value="">All departments</option>
           {(facets.departments || []).map((v) => <option key={v} value={v}>{v}</option>)}
         </select>
-        {(facets.countries || []).length > 1 && (
-          <select aria-label="Jurisdiction" value={country} onChange={setFilter(setCountry)} className={selectCls}>
-            <option value="">All jurisdictions</option>
-            {facets.countries.map((v) => <option key={v} value={v}>{v}</option>)}
-          </select>
-        )}
         {!fixedStatuses && (
           <select aria-label="Status" value={status} onChange={setFilter(setStatus)} className={selectCls}>
             <option value="">All statuses</option>

@@ -547,13 +547,18 @@ def test_another_orgs_payslip_never_gets_a_template_pdf(db):
     assert tpl.template_pdf_or_none(db, item_a.id, org_b.id) is None
 
 
-def test_evaluation_workspace_template_pdf_is_watermarked(db):
+def test_evaluation_workspace_template_pdf_has_no_watermark(db):
+    # The free-trial watermark was removed (2026-12-02): a trial's payslip
+    # looks exactly like a paying organization's.
     org = _org(db, "TPL_PDF_EVAL")
     org.workspace_type = "EVALUATION"
     db.commit()
     item, _run = _payslip(db, org)
     _published(db, org)
-    assert "EVALUATION ONLY" in _pdf_text(tpl.template_pdf_or_none(db, item.id, org.id))
+    text = _pdf_text(tpl.template_pdf_or_none(db, item.id, org.id))
+    assert "EVALUATION" not in text and "PREVIEW" not in text
+    rendered = tpl.render_payslip(db, org.id, item.id)["renderedHtml"]
+    assert "EVALUATION ONLY" not in rendered
 
 
 def test_pdf_engine_reads_no_local_file_and_no_url(caplog):

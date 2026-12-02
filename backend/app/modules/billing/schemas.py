@@ -670,6 +670,42 @@ class EnterpriseOrderFormListResponse(BaseModel):
     total: int
 
 
+class EnterpriseOrderFormChange(BaseModel):
+    """POST .../order-form/change - amend (mid-term) or renew (new term).
+    Omitted fields keep their current value."""
+    change: str = Field(..., pattern="^(AMENDED|RENEWED)$")
+    reason: str = Field(..., min_length=1, max_length=500)
+    contract_reference: Optional[str] = Field(None, min_length=1, max_length=100)
+    negotiated_scale_limits: Optional[dict] = None
+    negotiated_price_terms: Optional[dict] = None
+    term_start: Optional[date] = None
+    term_end: Optional[date] = None
+    clear_term_end: bool = False
+    override_country_limit: bool = False
+    override_reason: Optional[str] = Field(None, max_length=500)
+
+
+class EnterpriseOrderFormEnd(BaseModel):
+    """POST .../order-form/end - terminate the contract now."""
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+class ContractInvoiceCreate(BaseModel):
+    """POST .../order-form/invoice - a Zoiko invoice for one contract period.
+    amount/currency default to the contract's fee per billing period."""
+    period_start: date
+    period_end: date
+    amount: Optional[Decimal] = Field(None, gt=0)
+    currency: Optional[str] = Field(None, min_length=3, max_length=3)
+    note: Optional[str] = Field(None, max_length=300)
+
+
+class InvoiceMarkPaid(BaseModel):
+    """POST .../invoices/{invoice_id}/mark-paid - a manual invoice was paid."""
+    paid_on: Optional[date] = None
+    payment_reference: Optional[str] = Field(None, max_length=200)
+
+
 class BillingRefundRequest(BaseModel):
     """POST /super-admin/billing/organizations/{organization_id}/refund."""
     stripe_invoice_id: str = Field(..., min_length=1)

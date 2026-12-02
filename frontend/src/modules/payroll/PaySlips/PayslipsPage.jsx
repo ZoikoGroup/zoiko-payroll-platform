@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { BarChart3, ClipboardList, FileText, LayoutDashboard, LayoutTemplate, Send } from "lucide-react";
 import { LoadError } from "../../../components/LoadState";
@@ -6,6 +6,7 @@ import PayslipStub from "./PayslipStub";
 import { fetchRuns, getEmployees, getPayslipById, getPayslipSummary } from "../../../service/payrollService";
 import { getCurrencyForJurisdiction, normalizeCountryCode } from "../../../utils/currency";
 import { usePayrollSetup } from "../PayrollSetupContext";
+import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
 import { useToast } from "../ToastContext";
 import DashboardTab from "./tabs/DashboardTab";
 import ManagementTab from "./tabs/ManagementTab";
@@ -66,7 +67,20 @@ export default function PayslipsPage() {
     return getCurrencyForJurisdiction(country)?.code || currencyCode;
   }, [currencyCode, orgCountry]);
 
-  const data = { runs, employees, currencyOf, loading, version, facets: summary?.facets || {}, reload: load };
+  // Jurisdiction filter choices: the org's chosen (ACTIVE) jurisdictions,
+  // plus any other country that already has payslips (history from a
+  // since-removed country stays filterable).
+  const { entitledEmployeeCodes } = useEntitledCountries();
+  const facets = useMemo(() => {
+    const base = summary?.facets || {};
+    const countries = Array.from(new Set([
+      ...(entitledEmployeeCodes || []),
+      ...(base.countries || []).map(toEmployeeCountryCode),
+    ].filter(Boolean)));
+    return { ...base, countries };
+  }, [summary, entitledEmployeeCodes]);
+
+  const data = { runs, employees, currencyOf, loading, version, facets, reload: load };
 
   // The existing Payslip Detail, opened from any list (or a shared link /
   // refresh): always the full payslip from GET /payslips/{id}.

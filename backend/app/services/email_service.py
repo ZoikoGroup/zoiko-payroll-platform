@@ -41,11 +41,10 @@ SECURITY_ADVISORY_TEXT = (
     "authentication code, bank details, tax identifiers or payroll files by email."
 )
 
-# Canonical blue/white design palette (single source of truth). Every
-# payroll-core email renders its accent bar, details panel, links and footer
-# from these exact values — no per-file hex drift. Auth/account templates
-# predate this palette and keep their own (#F3F8FF/#0B2D5C/#D8E4F5) — see the
-# template-palette test in tests/test_auth_email_notifications.py.
+# Canonical blue/white design palette (single source of truth). Every email
+# is a body fragment rendered inside _base_wrapper.html, so its header, accent
+# bar, details panel, links and footer all use these exact values - no
+# per-file hex drift (tests/test_email_branding.py).
 PALETTE = {
     "page": "#f0f6ff",
     "card": "#ffffff",
@@ -128,16 +127,127 @@ MOBILE_STYLES_HTML = (
 )
 _MOBILE_STYLES_PLACEHOLDER = "{{mobile_styles}}"
 _DEFAULT_LOGO_DIMENSIONS = f' width="{LOGO_WIDTH_PX}" height="{LOGO_HEIGHT_PX}"'
-# A custom org logo's aspect ratio is unknown: pin the height only.
-_CUSTOM_LOGO_DIMENSIONS = f' height="{LOGO_HEIGHT_PX}"'
+
+# ── Organization-first branding ────────────────────────────────────────────
+# An email an organization sends to its own people (payslips, payroll runs,
+# employees, leave, forms, jurisdiction, reports, invitations, role changes)
+# leads with THAT organization: its uploaded JPG logo, or its name when the
+# logo is an SVG (Gmail/Outlook do not display SVG) or missing. Zoiko Payroll
+# then appears only as a small "Powered by" mark in the footer.
+# Emails Zoiko itself sends keep the Zoiko Payroll header: billing, trial and
+# sign-up, password/account security, organization lifecycle notices, platform
+# alerts, support access and Assist. Unknown templates default to org mode
+# when the send names an organization.
+PLATFORM_BRANDED_TEMPLATES = frozenset({
+    # Billing (Zoiko bills the organization)
+    "payment_succeeded.html", "invoice_issued.html", "payment_failed.html",
+    "subscription_renewal_reminder.html", "trial_ending_reminder.html",
+    "order_form_issued.html", "credit_note_issued.html", "entitlement_override_granted.html",
+    "contract_invoice_issued.html", "contract_expiring.html",
+    # Account security
+    "org_admin_password_reset.html", "password_changed.html", "password_reset_self_service.html",
+    "password_reset_completed.html", "account_deactivated.html", "user_status_changed.html",
+    # Sign-up and organization lifecycle notices from Zoiko
+    "org_created.html", "trial_org_created.html", "registration_received.html",
+    "super_admin_org_created.html", "organization_suspended.html", "organization_deleted.html",
+    "organization_currency_changed.html", "organization_details_changed.html",
+    # Platform support, security and Assist
+    "support_access_request.html", "support_access_ready.html", "support_access_break_glass.html",
+    "privileged_access_break_glass.html", "security_alert.html",
+    "assist_handoff_confirmation.html", "assist_handoff_support_notification.html",
+    "assist_kill_switch_alert.html",
+})
+ORG_LOGO_CID = "org-logo"
+ORG_LOGO_HEIGHT_PX = 40        # display height in the header
+ORG_LOGO_MAX_WIDTH_PX = 220    # display width cap (wide wordmarks)
+_ORG_LOGO_EMAIL_EXT = (".jpg", ".jpeg")
+_ORG_LOGO_CACHE: dict = {}
+_ORG_LOGO_CACHE_MAX = 64
+POWERED_BY_LOGO_HEIGHT_PX = 14
+POWERED_BY_LOGO_WIDTH_PX = round(LOGO_WIDTH_PX * POWERED_BY_LOGO_HEIGHT_PX / LOGO_HEIGHT_PX)
 
 
-def _resolve_logo(org_logo_url) -> tuple:
-    """(logo_url, dimension_attrs, embed_inline) for the header partial."""
+def _org_logo_for_email(logo_ref) -> Optional[tuple]:
+    """(jpeg_bytes, display_width, display_height) of an organization's
+    uploaded logo, scaled for an email header (2x for high-DPI screens), or
+    None when there is no usable logo: none uploaded, an SVG (email clients
+    do not display SVG), or a file that cannot be read. Never raises - the
+    header then shows the organization's name instead."""
+    if not logo_ref or not str(logo_ref).lower().endswith(_ORG_LOGO_EMAIL_EXT):
+        return None
+    if logo_ref in _ORG_LOGO_CACHE:
+        return _ORG_LOGO_CACHE[logo_ref]
+    result = None
+    try:
+        import io
+
+        from PIL import Image
+
+        from app.core import object_storage
+
+        raw = object_storage.read_bytes(logo_ref)
+        with Image.open(io.BytesIO(raw)) as im:
+            im = im.convert("RGB")
+            scale = min(
+                (2 * ORG_LOGO_HEIGHT_PX) / im.height,
+                (2 * ORG_LOGO_MAX_WIDTH_PX) / im.width,
+                1.0,
+            )
+            width, height = max(1, round(im.width * scale)), max(1, round(im.height * scale))
+            if (width, height) != im.size:
+                im = im.resize((width, height), Image.LANCZOS)
+            out = io.BytesIO()
+            im.save(out, format="JPEG", quality=88, optimize=True)
+        result = (out.getvalue(), max(1, round(width / 2)), max(1, round(height / 2)))
+    except Exception as exc:
+        logger.warning(f"[email] Organization logo {logo_ref} not usable in email: {exc}")
+        result = None
+    if len(_ORG_LOGO_CACHE) >= _ORG_LOGO_CACHE_MAX:
+        _ORG_LOGO_CACHE.clear()
+    _ORG_LOGO_CACHE[logo_ref] = result
+    return result
+
+
+def _apply_brand(context: dict, template_name: Optional[str], organization_id) -> Optional[tuple]:
+    """Fill the wrapper's brand flags in `context` (in place) and return the
+    organization logo to embed (bytes, width, height), if any.
+
+    Exactly one header flag is set: brand_platform (Zoiko Payroll header),
+    brand_org_logo (organization logo) or brand_org_name (organization name
+    as text). brand_org is set for both organization variants (footer)."""
+    from datetime import datetime as _dt
+
+    org_mode = bool(
+        organization_id
+        and context.get("org_found")
+        and (template_name or "") not in PLATFORM_BRANDED_TEMPLATES
+    )
+    for key in ("brand_platform", "brand_org", "brand_org_logo", "brand_org_name"):
+        context.pop(key, None)
+    context["current_year"] = str(_dt.utcnow().year)
+    context["powered_by_logo_width"] = str(POWERED_BY_LOGO_WIDTH_PX)
+    context["powered_by_logo_height"] = str(POWERED_BY_LOGO_HEIGHT_PX)
+    if not org_mode:
+        context["brand_platform"] = True
+        return None
+    context["brand_org"] = True
+    context["brand_org_display_name"] = _html.escape(str(context.get("company_name") or ""))
+    logo = _org_logo_for_email(context.get("logo_ref"))
+    if logo is None:
+        context["brand_org_name"] = True
+        return None
+    _bytes, width, height = logo
+    context["brand_org_logo"] = True
+    context["org_logo_url"] = f"cid:{ORG_LOGO_CID}"
+    context["org_logo_dimension_attrs"] = f' width="{width}" height="{height}"'
+    return logo
+
+
+def _resolve_logo() -> tuple:
+    """(logo_url, dimension_attrs, embed_inline) for the Zoiko Payroll logo
+    (platform header, and the "Powered by" mark in organization emails)."""
     from app.config import settings as _cfg
 
-    if org_logo_url and str(org_logo_url).startswith(("http://", "https://")):
-        return str(org_logo_url), _CUSTOM_LOGO_DIMENSIONS, False
     hosted = (getattr(_cfg, "EMAIL_LOGO_URL", "") or "").strip()
     if hosted.startswith(("http://", "https://")):
         return hosted, _DEFAULT_LOGO_DIMENSIONS, False
@@ -209,9 +319,17 @@ def _render_template(template: str, context: dict) -> str:
     return result
 
 
+_IMG_ALT_RE = re.compile(r'(?is)<img\b[^>]*\balt="([^"]*)"[^>]*>')
+
+
 def _html_to_text(html: str) -> str:
-    text = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>", "\n", html)
-    text = _TAG_RE.sub("", text)
+    # A logo reads as its alt text ("Powered by Zoiko Payroll", the
+    # organization's name) instead of vanishing from the plain-text part.
+    # <style> (mobile CSS) and <title> are not message text.
+    text = re.sub(r"(?is)<(style|title)\b[^>]*>.*?</\1>", "", html)
+    text = _IMG_ALT_RE.sub(lambda m: m.group(1), text)
+    text = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>", "\n", text)
+    text = _html.unescape(_TAG_RE.sub("", text))
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n[ \t]+", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
@@ -267,6 +385,12 @@ def _compose_email_html(template: str, context: dict) -> str:
     fragments are first rendered, then slotted into the shared wrapper."""
     if re.match(r"(?is)^\s*<!doctype\s+html", template):
         return _strip_unresolved(_render_template(template, context))
+    if not any(context.get(k) for k in ("brand_platform", "brand_org")):
+        # Rendered outside send_approval_email (tests, tools): Zoiko header.
+        from datetime import datetime as _dt
+
+        context = {**context, "brand_platform": True}
+        context.setdefault("current_year", str(_dt.utcnow().year))
     wrapper = _load_template(_BASE_WRAPPER_NAME)
     if not wrapper:
         logger.warning(f"Shared email wrapper not found: {_BASE_WRAPPER_NAME}; rendering template body alone")
@@ -420,6 +544,10 @@ _BRANDING_DEFAULTS = {
     "legal_entity": "",
     "billing_address": "",
     "billing_phone": "",
+    # Organization-first branding (see _apply_brand): the stored logo
+    # reference and whether a real organization was resolved.
+    "logo_ref": "",
+    "org_found": False,
 }
 
 
@@ -457,6 +585,8 @@ def _get_org_branding(organization_id=None, db=None) -> dict:
                 "legal_entity": legal_entity,
                 "billing_address": org.address or "",
                 "billing_phone": org.phone or "",
+                "logo_ref": getattr(org, "logo_path", None) or "",
+                "org_found": True,
             }
         finally:
             if own_session:
@@ -523,11 +653,14 @@ def send_approval_email(
 
     branding = _get_org_branding(organization_id, db=db)
     full_context = {**branding, **context}
-    # Logo fallback: absolute URL to the SPA-hosted brand asset (public/ dir),
-    # used by any template referencing {{logo_url}} / {{frontend_url}} when the
-    # org has no configured logo.
+    # Who leads the email: the organization (its logo or name, Zoiko only as
+    # "Powered by" in the footer) or Zoiko Payroll (platform emails).
+    org_logo = _apply_brand(full_context, template_name, organization_id)
+    # Zoiko Payroll logo (platform header / "Powered by" mark): inline CID by
+    # default, the hosted EMAIL_LOGO_URL when set, the SPA-hosted asset when
+    # the bundled file is unreadable.
     frontend_base = _frontend_base()
-    logo_url, logo_dimension_attrs, embed_logo = _resolve_logo(full_context.get("logo_url"))
+    logo_url, logo_dimension_attrs, embed_logo = _resolve_logo()
     if embed_logo and not _email_logo_bytes():
         # Asset unreadable: never reference a CID part that won't exist —
         # fall back to the hosted web logo (alt text covers it if unreachable).
@@ -539,12 +672,14 @@ def send_approval_email(
     if not full_context.get("frontend_url"):
         full_context["frontend_url"] = frontend_base
     full_context.setdefault("security_advisory_block", _SECURITY_ADVISORY_HTML)
-    body = _compose_email_html(template, full_context)
-    smtp = _get_smtp_settings(db=db)
-
+    # Resolve a subject's own placeholders first: the wrapper prints the
+    # subject as the document <title>.
     subject = context.get("subject", "Zoiko Payroll — Notification")
     if "{{" in subject:
         subject = _render_template(subject, full_context)
+    full_context["subject"] = subject
+    body = _compose_email_html(template, full_context)
+    smtp = _get_smtp_settings(db=db)
 
     # Preview (Super Admin "Preview email"): hand back exactly what would be
     # sent and stop - no SMTP, no communication_events row (the caller never
@@ -554,6 +689,12 @@ def send_approval_email(
         html = body
         if embed_logo:
             html = html.replace(f"cid:{LOGO_CID}", f"{frontend_base}/zoikopayroll-logo.png")
+        if org_logo is not None:
+            import base64 as _b64
+
+            html = html.replace(
+                f"cid:{ORG_LOGO_CID}", "data:image/jpeg;base64," + _b64.b64encode(org_logo[0]).decode("ascii"),
+            )
         preview_box.update(subject=subject, html=html, recipient=original_recipient, template=template_name,
                            attachments=[name for name, _ in (attachments or [])])
         return True
@@ -571,13 +712,19 @@ def send_approval_email(
     alternative.attach(MIMEText(_html_to_text(body), "plain", "utf-8"))
     alternative.attach(MIMEText(body, "html", "utf-8"))
     content = alternative
+    inline_images = []
     if embed_logo and f"cid:{LOGO_CID}" in body:
+        inline_images.append((_email_logo_bytes(), "png", LOGO_CID, "zoiko-payroll-logo.png"))
+    if org_logo is not None and f"cid:{ORG_LOGO_CID}" in body:
+        inline_images.append((org_logo[0], "jpeg", ORG_LOGO_CID, "organization-logo.jpg"))
+    if inline_images:
         content = MIMEMultipart("related")
         content.attach(alternative)
-        logo_part = MIMEImage(_email_logo_bytes(), _subtype="png")
-        logo_part.add_header("Content-ID", f"<{LOGO_CID}>")
-        logo_part.add_header("Content-Disposition", "inline", filename="zoiko-payroll-logo.png")
-        content.attach(logo_part)
+        for data, subtype, cid, filename in inline_images:
+            image_part = MIMEImage(data, _subtype=subtype)
+            image_part.add_header("Content-ID", f"<{cid}>")
+            image_part.add_header("Content-Disposition", "inline", filename=filename)
+            content.attach(image_part)
     if attachments:
         msg = MIMEMultipart("mixed")
         msg.attach(content)
@@ -685,8 +832,11 @@ def send_payslip_ready_email(
     attachments = [(pdf_filename or "payslip.pdf", pdf_bytes)] if pdf_bytes else None
     return send_approval_email(email, "payslip_ready.html", {
         "subject": f"Your Payslip is Ready — {pay_period} | Zoiko Payroll",
+        "preheader": f"Your payslip for {pay_period} is ready.",
         "employee_name": employee_name,
         "pay_period": pay_period,
+        # The copy only says "attached" when a PDF really is (generation can fail).
+        "pdf_attached": bool(pdf_bytes),
         "access_url": access_url or "",
         "access_expires": access_expires or "",
     }, db=db, organization_id=organization_id, attachments=attachments,
@@ -1495,6 +1645,7 @@ def send_org_admin_password_reset_email(
     you" copy variant (Super Admin forced reset) instead of "you requested
     this" — same template, same catalog ID, same single-use link."""
     return send_approval_email(email, "org_admin_password_reset.html", {
+        "accent_bar": PALETTE["error"],
         "subject": (
             "A Zoiko Payroll administrator reset your password"
             if admin_initiated else "Reset your Zoiko Payroll password"
@@ -1521,6 +1672,7 @@ def send_password_changed_email(
     Pure notice — password is already changed, so no link/token, and per §07
     prohibited-in-email rules no old/new password and no undo link."""
     return send_approval_email(email, "password_changed.html", {
+        "accent_bar": PALETTE["error"],
         "subject": "Your Zoiko Payroll password was changed",
         "preheader": "Your password was changed on your account.",
         "first_name": first_name,
@@ -1540,6 +1692,7 @@ def send_password_reset_self_service_email(
     self-service random-password replacement. Same
     security-notice shape as IAM-008 — no link, no token."""
     return send_approval_email(email, "password_reset_self_service.html", {
+        "accent_bar": PALETTE["error"],
         "subject": "Your Zoiko Payroll password was replaced",
         "preheader": "A new password was generated for your account.",
         "first_name": first_name,
@@ -1559,6 +1712,7 @@ def send_password_reset_completed_email(
     a password reset (via reset link) just completed.
     Confirmation only — no link, contact support if this wasn't the owner."""
     return send_approval_email(email, "password_reset_completed.html", {
+        "accent_bar": PALETTE["error"],
         "subject": "Your Zoiko Payroll password has been reset",
         "preheader": "Your password was successfully reset.",
         "first_name": first_name,
@@ -1605,6 +1759,7 @@ def send_account_deactivated_email(
     the deactivated user — their email is still a valid delivery target even
     though their account access is revoked (intended, not a bug)."""
     return send_approval_email(email, "account_deactivated.html", {
+        "accent_bar": PALETTE["error"],
         "subject": "Your Zoiko Payroll account has been deactivated",
         "preheader": "Your account access was deactivated.",
         "first_name": first_name,
@@ -1669,7 +1824,7 @@ def send_organization_created_email(
         },
         db=db,
         organization_id=organization_id,
-        from_display_name_override=SECURITY_SENDER,
+        from_display_name_override="Zoiko Payroll",
     )
 
 
@@ -1710,7 +1865,7 @@ def send_trial_organization_created_email(
         },
         db=db,
         organization_id=organization_id,
-        from_display_name_override=SECURITY_SENDER,
+        from_display_name_override="Zoiko Payroll",
     )
 
 
@@ -1780,7 +1935,7 @@ def send_super_admin_org_created_notification_email(
     created_at_display = created_at.strftime("%d %b %Y, %H:%M UTC") if created_at else datetime.utcnow().strftime("%d %b %Y, %H:%M UTC")
 
     context = {
-        "subject": f"Zoiko Payroll Platform: New Organization Created — {getattr(org, 'organization_name', 'Org')}",
+        "subject": f"Zoiko Payroll: New Organization Created — {getattr(org, 'organization_name', 'Org')}",
         "preheader": f"New organization {getattr(org, 'organization_name', '')} ({getattr(org, 'organization_code', '')}) created.",
         "organization_name": getattr(org, "organization_name", ""),
         "organization_code": getattr(org, "organization_code", ""),
@@ -1805,7 +1960,7 @@ def send_super_admin_org_created_notification_email(
             context,
             db=db,
             organization_id=getattr(org, "id", None),
-            from_display_name_override="Zoiko Payroll Platform",
+            from_display_name_override="Zoiko Payroll",
         )
         if not ok:
             success = False
@@ -1879,6 +2034,7 @@ def send_handoff_support_notification_email(
     reason_label = reason_code.replace("_", " ").title() if reason_code else "Not specified"
     return send_approval_email(support_email, "assist_handoff_support_notification.html", {
         "subject": f"[Assist] New {destination_label} case — {case_id}",
+        "preheader": f"New {destination_label} case {case_id} needs follow-up.",
         "requester_name": requester_name or "Unknown user",
         "requester_email": requester_email or "",
         "case_id": case_id,
@@ -1898,6 +2054,7 @@ def send_employee_welcome_email(
 ) -> bool:
     return send_approval_email(email, "welcome.html", {
         "subject": f"Welcome to {{{{company_name}}}} — Your Account Is Ready",
+        "preheader": "Your Zoiko Payroll account is ready.",
         "employee_name": employee_name,
         "login_url": login_url,
     }, db=db, organization_id=organization_id)
@@ -2183,6 +2340,64 @@ def send_order_form_issued_email(
         ]),
     }, organization_id=organization_id, db=db, accent=PALETTE["cta"],
         attachments=[(f"{document_number}.pdf", pdf_bytes)] if pdf_bytes else None)
+
+
+def send_contract_invoice_email(
+    email: str, organization_name: str, document_number: str, contract_reference: str, amount_display: str,
+    status_label: str = "open", pdf_bytes: Optional[bytes] = None, organization_id=None, db=None,
+) -> bool:
+    """BIL-008: an invoice for an Enterprise contract period (ZP-INV PDF attached)."""
+    return _billing_send(email, "contract_invoice_issued.html", {
+        "subject": f"Invoice {document_number} — {amount_display} | Zoiko Payroll",
+        "preheader": f"Invoice {document_number} for contract {contract_reference}.",
+        "heading": f"Invoice {document_number}",
+        "organization_name": organization_name,
+        "document_number": document_number,
+        "contract_reference": contract_reference,
+        "amount_display": amount_display,
+        "pdf_attached": bool(pdf_bytes),
+        "cta_url": _subscription_url(),
+        "cta_label": "Open Subscription & Billing",
+        "details_panel": _details_rows([
+            ("Invoice", document_number),
+            ("Contract reference", contract_reference),
+            ("Organization", organization_name),
+            ("Amount", amount_display),
+            ("Status", status_label),
+        ]),
+    }, organization_id=organization_id, db=db, accent=PALETTE["cta"],
+        attachments=[(f"{document_number}.pdf", pdf_bytes)] if pdf_bytes else None)
+
+
+def send_contract_expiring_email(
+    email: str, organization_name: str, contract_reference: str, term_end_label: str, days_left: int,
+    audience: str = "customer", organization_id=None, db=None,
+) -> bool:
+    """BIL-009: an Enterprise contract ends in `days_left` days. The customer
+    copy asks them to talk to Zoiko about renewal; the Zoiko copy (Super
+    Admins) asks them to follow up and links to Order Forms."""
+    when = "today" if days_left == 0 else ("tomorrow" if days_left == 1 else f"in {days_left} days")
+    internal = audience == "zoiko"
+    return _billing_send(email, "contract_expiring.html", {
+        "subject": (f"Contract {contract_reference} for {organization_name} ends {when}"
+                    if internal else f"Your Zoiko Payroll contract ends {when} ({term_end_label})")
+                   + " | Zoiko Payroll",
+        "preheader": f"Contract {contract_reference} ends on {term_end_label}.",
+        "heading": f"Contract ends {when}",
+        "organization_name": organization_name,
+        "contract_reference": contract_reference,
+        "term_end_label": term_end_label,
+        "when": when,
+        "internal": internal,
+        "customer": not internal,
+        "cta_url": f"{_frontend_base()}/super-admin/order-forms" if internal else _subscription_url(),
+        "cta_label": "Open Order Forms" if internal else "Open Subscription & Billing",
+        "details_panel": _details_rows([
+            ("Organization", organization_name),
+            ("Contract reference", contract_reference),
+            ("Term ends", term_end_label),
+        ]),
+    }, organization_id=organization_id, db=db, accent=PALETTE["warning"])
 
 
 def send_credit_note_issued_email(

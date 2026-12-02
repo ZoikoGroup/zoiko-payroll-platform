@@ -12,11 +12,38 @@ const STATUS_PILL_MAP = { Paid: "active", Closed: "active", Approved: "approved"
 
 const SECTION_LABEL_CLS = "text-xs font-semibold uppercase tracking-wider text-foreground-muted";
 
-const EMPTY_DATA = { by_status: [], at_risk: { run_count: 0, organization_count: 0 }, at_risk_window_days: 5, privacy_note: "" };
+const EMPTY_DATA = {
+  by_status: [],
+  at_risk: { run_count: 0, organization_count: 0 },
+  overdue: { run_count: 0, organization_count: 0 },
+  at_risk_window_days: 5,
+  privacy_note: "",
+};
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// Runs past their pay date and still not authorized - usually abandoned
+// drafts. Shown separately from "at risk" so they don't read as due soon.
+function OverdueNote({ overdue }) {
+  const runs = overdue?.run_count || 0;
+  if (!runs) return null;
+  const orgs = overdue?.organization_count || 0;
+  return (
+    <div className="mb-6 flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface p-4 shadow-sm">
+      <AlertTriangle size={18} className="shrink-0 text-foreground-muted" />
+      <p className="min-w-0 flex-1 text-sm text-foreground">
+        {plural(runs, "payroll run")} across {plural(orgs, "organization")} {runs === 1 ? "is" : "are"} past the pay date and
+        still not Authorized. These are often abandoned drafts; the organization can delete or complete them.
+      </p>
+      <StatusPill status="inactive" label={`${runs} overdue`} />
+    </div>
+  );
+}
 
 // At-Risk gets a structurally distinct shell: an amber escalation card when
 // something needs attention, or a calm reassuring panel when nothing does.
 // Counts only (ZP-PRIV B.1) — which runs/organizations is tenant data.
+// Platform-wide: the status filter above narrows the table, not this.
 function AtRiskSection({ atRisk, windowDays }) {
   const runs = atRisk?.run_count || 0;
   const orgs = atRisk?.organization_count || 0;
@@ -26,7 +53,7 @@ function AtRiskSection({ atRisk, windowDays }) {
         <ShieldCheck size={26} className="text-success" />
         <p className="text-sm font-medium text-foreground">Nothing at risk right now.</p>
         <p className="text-xs text-foreground-disabled">
-          Every run due within {windowDays} day(s) is already Authorized or Paid.
+          No run paid within the next {windowDays} days is waiting for authorization.
         </p>
       </div>
     );
@@ -139,6 +166,7 @@ export default function PayrollRunsMonitorPage() {
       <LoadError message={error} onRetry={load} />
       {!loaded && !error && <LoadingBlocks count={3} />}
       {loaded && <AtRiskSection atRisk={data.at_risk} windowDays={data.at_risk_window_days} />}
+      {loaded && <OverdueNote overdue={data.overdue} />}
 
       <div className="mb-6">
         <h2 className={`${SECTION_LABEL_CLS} mb-3`}>Runs by Status ({totalRuns} total)</h2>

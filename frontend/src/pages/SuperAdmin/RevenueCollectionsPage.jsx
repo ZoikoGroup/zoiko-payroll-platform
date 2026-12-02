@@ -29,7 +29,7 @@ import { parseUtc } from "../../utils/time";
 // Every figure on this page is defined once, here and in
 // backend billing/revenue_report.py, and shown to the reader as-is.
 const DEFINITIONS = {
-  mrr: "Paying (active) subscriptions only: each one's monthly catalog price. Trials, pending payments and enterprise order forms are not included.",
+  mrr: "Paying (active) subscriptions only: each one's monthly catalog price. An Enterprise order form counts with its contract fee per month (annual / 12, quarterly / 3, a one-time fee spread over the term). Trials and pending payments are not included.",
   pipeline: "Organizations in a free trial (in trial or grace): the monthly price of the plan they move to at their first charge. Not revenue yet.",
   collected: "Paid invoices issued in the selected period.",
   outstanding: "Open, past-due and failed invoices issued in the selected period.",
@@ -345,7 +345,7 @@ export default function RevenueCollectionsPage() {
         country: p.jurisdiction || "",
         plan: p.plan_name || p.plan_code || "",
         status: p.renewal_overdue ? "Paying · renewal overdue" : "Paying",
-        amount: p.negotiated ? "Negotiated" : (p.monthly_amounts || []).map((m) => money(m.total, m.currency)).join(" + "),
+        amount: (p.monthly_amounts || []).map((m) => money(m.total, m.currency)).join(" + ") || (p.negotiated ? "Per contract" : ""),
         currency: p.billing_currency || "",
         date: formatDate(p.current_period_end),
         detail: `${ROUTE_LABEL[p.billing_route] || p.billing_route || ""} · ${p.invoices_total} invoice(s)`,
@@ -509,7 +509,7 @@ export default function RevenueCollectionsPage() {
               detail={mrr.length
                 ? [
                   `${data?.active_subscriptions || 0} paying subscription(s)`,
-                  negotiated ? `${negotiated} order form(s) negotiated, not included` : null,
+                  negotiated ? `incl. ${negotiated} Enterprise order form(s) at their contract fee` : null,
                   unpriced ? `${unpriced} without a catalog price` : null,
                 ].filter(Boolean).join(" · ")
                 : (data?.trialing_subscriptions ? "Nobody is paying yet — see the trial pipeline." : "Appears once a subscription is paid.")}
@@ -667,11 +667,14 @@ export default function RevenueCollectionsPage() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {p.negotiated
-                        ? <span className="text-xs text-foreground-muted">Negotiated</span>
-                        : p.monthly_amounts?.length
-                          ? <Amounts rows={p.monthly_amounts} size="text-sm" />
-                          : <span className="text-xs text-foreground-muted">No catalog price</span>}
+                      {p.monthly_amounts?.length
+                        ? (
+                          <>
+                            <Amounts rows={p.monthly_amounts} size="text-sm" />
+                            {p.negotiated && <span className="block text-xs text-foreground-muted">per contract, monthly</span>}
+                          </>
+                        )
+                        : <span className="text-xs text-foreground-muted">{p.negotiated ? "Per contract (no price on file)" : "No catalog price"}</span>}
                     </td>
                     <td className="px-4 py-3">
                       <span className={p.renewal_overdue ? "font-semibold text-error" : "text-foreground-secondary"}>{formatDate(p.current_period_end)}</span>
@@ -834,9 +837,8 @@ export default function RevenueCollectionsPage() {
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          {row.negotiated
-                            ? <span className="text-xs text-foreground-muted">Negotiated</span>
-                            : <Amounts rows={row.mrr_by_currency || []} size="text-sm" empty="No catalog price" />}
+                          <Amounts rows={row.mrr_by_currency || []} size="text-sm"
+                                   empty={row.negotiated ? "Per contract (no price on file)" : "No catalog price"} />
                         </td>
                       </tr>
                     )) : <Empty colSpan={4}>No paying subscriptions{filterCount ? " match these filters" : " yet"}.</Empty>}

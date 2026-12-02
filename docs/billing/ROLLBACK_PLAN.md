@@ -55,7 +55,10 @@ python -m scripts.export_billing_documents --out <safe folder>
 BILLING_DOCUMENTS_DOWNGRADE_CONFIRMED=1 alembic downgrade b6d41e9a2c73
 ```
 
-Without the variable the downgrade refuses while Zoiko-issued documents exist.
+Without the variable the downgrade refuses while Zoiko-issued documents exist. Customer-signed
+contract PDFs uploaded on the Order Forms page (`kind = signed_contract`, `source = upload`) are
+stored in the same table and are NOT counted by that check: the export above includes them, so
+always run it first.
 
 **P1 - `b6d41e9a2c73`.** Drops `organizations.signup_*` and
 `billing_subscriptions.scheduled_plan_version_id`. The recorded sign-up intent is lost (it

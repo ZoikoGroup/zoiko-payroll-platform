@@ -420,55 +420,83 @@ DANGER_ACCENT_TEMPLATES = {
     "org_admin_password_reset.html",
 }
 CALM_TEMPLATES = {"role_changed.html", "org_admin_invite.html"}
-PALETTE = ("#0B2D5C", "#1E4FA0", "#D8E4F5", "#F3F8FF")
+# The retired auth-only palette and the dark-slate theme: neither may return.
+LEGACY_TOKENS = ("#0B2D5C", "#1E4FA0", "#D8E4F5", "#F3F8FF", "#C0392B",
+                 "#020617", "#0f172a", "#1e293b", "#4f46e5", "#94a3b8")
 
 
-def test_blue_white_palette_across_all_notification_templates():
+def _sender_contexts():
+    """Context each auth sender hands to send_approval_email, by template."""
+    from app.services import email_service
+
+    captured = {}
+    original = email_service.send_approval_email
+    email_service.send_approval_email = (
+        lambda email, template_name, context, **kw: captured.__setitem__(template_name, context) or True
+    )
+    try:
+        email_service.send_user_invite_email("u@x.test", "U", "https://x/i", organization_name="Org")
+        email_service.send_org_admin_password_reset_email("u@x.test", "U", "https://x/r")
+        email_service.send_password_changed_email("u@x.test", "U", "now")
+        email_service.send_password_reset_self_service_email("u@x.test", "U", "now")
+        email_service.send_password_reset_completed_email("u@x.test", "U", "now")
+        email_service.send_role_changed_email("u@x.test", "U", "A", "B", "Admin", "now")
+        email_service.send_account_deactivated_email("u@x.test", "U", "Admin", "now")
+    finally:
+        email_service.send_approval_email = original
+    return captured
+
+
+def test_notification_templates_use_the_shared_palette_only():
     for name in DANGER_ACCENT_TEMPLATES | CALM_TEMPLATES:
         html = _read_template(name)
-        for token in PALETTE:
-            assert token in html, f"{name} missing palette token {token}"
-        assert "{{security_advisory_block}}" in html, name
+        assert not html.lstrip().lower().startswith("<!doctype"), f"{name} must be a body fragment"
+        for token in LEGACY_TOKENS:
+            assert token.lower() not in html.lower(), f"{name} still has legacy token {token}"
+        assert "#0b1f3a" in html, name  # canonical heading colour
 
 
 def test_danger_accent_only_on_attention_templates():
+    from app.services.email_service import PALETTE as EMAIL_PALETTE
+
+    contexts = _sender_contexts()
     for name in DANGER_ACCENT_TEMPLATES:
-        assert "#C0392B" in _read_template(name), f"{name} should carry the danger accent"
+        assert contexts[name].get("accent_bar") == EMAIL_PALETTE["error"], f"{name} should carry the danger accent"
     for name in CALM_TEMPLATES:
-        assert "#C0392B" not in _read_template(name), f"{name} must NOT carry the danger accent"
-
-
-def test_no_legacy_dark_slate_theme_in_ported_templates():
-    for name in ("org_admin_invite.html", "org_admin_password_reset.html"):
-        html = _read_template(name)
-        for legacy in ("#020617", "#0f172a", "#1e293b", "#4f46e5", "#94a3b8"):
-            assert legacy not in html, f"{name} still has legacy slate token {legacy}"
+        assert not contexts[name].get("accent_bar"), f"{name} must NOT carry the danger accent"
 
 
 def test_ported_templates_keep_test_asserted_copy():
     invite = _read_template("org_admin_invite.html")
-    assert "Accept the invitation to access {{organization_name}}." in invite
     assert re.search(r"\{\{inviter_name\}\}</span>\s*invited you to access Zoiko Payroll for", invite)
     assert "Effective permissions are confirmed after sign-in." in invite
     assert ">Accept invitation</a>" in invite
     assert "{{role_name}}" in invite and "{{organization_name}}" in invite
 
     reset = _read_template("org_admin_password_reset.html")
-    assert "Use the secure link only if you requested a reset." in reset
     assert ">Reset password</a>" in reset
     assert "{{expires_at_local}}" in reset
     assert "If this was not you" in reset
-    # Header brand mark is the single-source logo partial (a real <img> of
-    # the hosted logo); the old text lockup must be gone, not stacked.
-    assert "{{logo_header_block}}" in reset
+    # The header (logo) comes from the shared wrapper, never the file.
+    assert "{{logo_header_block}}" not in reset
     assert '<span style="color:#ffffff;">Zoiko</span>' not in reset
     assert "temporary_password" not in reset
 
+    contexts = _sender_contexts()
+    assert contexts["org_admin_invite.html"]["preheader"] == "Accept the invitation to access Org."
+    assert contexts["org_admin_password_reset.html"]["preheader"] == "Use the secure link only if you requested a reset."
+
 
 def test_partial_text_exact_and_no_duplication_in_templates():
-    from app.services.email_service import SECURITY_ADVISORY_TEXT
+    from app.services.email_service import (
+        SECURITY_ADVISORY_TEXT,
+        _SECURITY_ADVISORY_HTML,
+        _compose_email_html,
+    )
 
     for name in DANGER_ACCENT_TEMPLATES | CALM_TEMPLATES:
         html = _read_template(name)
-        assert html.count("{{security_advisory_block}}") == 1, name
+        assert "{{security_advisory_block}}" not in html, name  # the wrapper owns it
+        composed = _compose_email_html(html, {"security_advisory_block": _SECURITY_ADVISORY_HTML})
+        assert composed.count(SECURITY_ADVISORY_TEXT) == 1, name
     assert "never ask you to send your password" in SECURITY_ADVISORY_TEXT

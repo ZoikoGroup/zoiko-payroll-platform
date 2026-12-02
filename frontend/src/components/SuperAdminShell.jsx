@@ -71,7 +71,8 @@ function NavSection({ title, items, pathname, onNavigate, collapsed, badges }) {
               {!collapsed && (badges?.[item.href] || 0) > 0 && (
                 <span
                   className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-error px-1.5 text-[11px] font-bold leading-none text-white"
-                  aria-label={`${badges[item.href]} high-severity alert${badges[item.href] === 1 ? "" : "s"}`}
+                  title={`${badges[item.href]} open high-severity issue${badges[item.href] === 1 ? "" : "s"}. It stays until the issue is resolved at its source.`}
+                  aria-label={`${badges[item.href]} open high-severity alert${badges[item.href] === 1 ? "" : "s"}`}
                 >
                   {badges[item.href]}
                 </span>
@@ -409,23 +410,17 @@ export default function SuperAdminShell({ children }) {
     const id = setInterval(refreshAlerts, ALERTS_POLL_INTERVAL_MS);
     window.addEventListener("focus", refreshAlerts);
 
-    // Clearing the badge when the Command Center is opened: the dashboard
-    // page dispatches "alerts-viewed" on mount, and we reset the count so
-    // the "2 new updates" indicator doesn't persist after viewing.
-    const onAlertsViewed = () => {
-      if (!cancelled) setAlertCount(0);
-    };
-    window.addEventListener("alerts-viewed", onAlertsViewed);
-
     return () => {
       cancelled = true;
       clearInterval(id);
       window.removeEventListener("focus", refreshAlerts);
-      window.removeEventListener("alerts-viewed", onAlertsViewed);
     };
   }, []);
 
-  const navBadges = { "/super-admin/dashboard": alertCount };
+  // The count of OPEN high-severity issues (not "new" notifications): it
+  // sits on Alerts & Incidents, the page that lists them, and only drops
+  // when an issue is resolved at its source page.
+  const navBadges = { "/super-admin/alerts": alertCount };
 
   function toggleCollapse() {
     setCollapsed((prev) => {

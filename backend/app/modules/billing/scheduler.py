@@ -181,6 +181,13 @@ def _run_trial_reminders() -> None:
         result = run_trial_reminders(db, days=trial_reminder_days())
         if result["sent"]:
             logger.info("[trial-reminder] scanned=%s sent=%s", result["scanned"], len(result["sent"]))
+        # Enterprise contracts ending in 60 / 30 / 7 days (BIL-009) ride the
+        # same job: same cadence, same idempotent email keys.
+        from app.modules.billing.enterprise_order_form import run_contract_expiry_reminders
+
+        contracts = run_contract_expiry_reminders(db)
+        if contracts["sent"]:
+            logger.info("[contract-expiry] scanned=%s sent=%s", contracts["scanned"], len(contracts["sent"]))
         trial_reminder_last_run_status["last_success_at"] = datetime.utcnow()
         trial_reminder_last_run_status["last_error"] = None
     except Exception as exc:  # noqa: BLE001

@@ -254,7 +254,7 @@ def test_admin_variant_renders_distinct_copy():
     template = _load_template("org_admin_password_reset.html")
     admin = _compose_email_html(template, {"admin_initiated": True, "self_requested": False, "expires_at_local": "X"})
     self_req = _compose_email_html(template, {"admin_initiated": False, "self_requested": True, "expires_at_local": "X"})
-    assert "platform administrator started a password reset" in admin
+    assert "Zoiko Payroll administrator started a password reset" in admin
     assert "A password reset was requested for your account" not in admin
     assert "A password reset was requested for your account" in self_req
     assert "started a password reset for your account" not in self_req

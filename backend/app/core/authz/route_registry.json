@@ -24419,6 +24419,22 @@
   },
   {
    "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/invoices/{invoice_id}/mark-paid",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "mark-paid",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/super-admin/billing/organizations/{organization_id}/invoices/{invoice_id}/resend",
    "data_class": "platform",
    "action": "create",
@@ -24455,6 +24471,86 @@
    "data_class": "platform",
    "action": "create",
    "resource": "order-form",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/change",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "change",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/end",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "end",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/history",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "history",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/invoice",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "invoice",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/signed-contract",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "signed-contract",
    "principals": [
     "super_admin"
    ],

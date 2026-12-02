@@ -216,6 +216,16 @@ function SkeletonRows() {
 }
 
 // URL-backed filters, so a filtered view can be bookmarked or shared.
+// Module level (not inside the component): visibleRows' useMemo calls it during
+// render, so a `const` declared later in the component body was still in its
+// temporal dead zone ("Cannot access 'P' before initialization" in production).
+function matchesSearch(r, query) {
+  if (!query) return true;
+  const q = query.toLowerCase();
+  return [r.organization_name, r.organization_code, r.organization_email, r.plan_name, r.plan_code, r.jurisdiction]
+    .some((v) => String(v || "").toLowerCase().includes(q));
+}
+
 const FILTER_KEYS = ["segment", "search", "status", "plan", "jurisdiction", "workspace", "classification", "charge", "dunning", "currency", "limit", "renewal", "signup_path"];
 
 export default function SubscriptionsBillingPage() {
@@ -345,16 +355,9 @@ export default function SubscriptionsBillingPage() {
       if (va > vb) return 1 * dir;
       return 0;
     });
-  }, [rows, segment, f.search, f.status, f.plan, f.jurisdiction, f.workspace, f.classification, f.charge, f.dunning, f.currency, f.limit, sort, now]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rows, segment, f.search, f.status, f.plan, f.jurisdiction, f.workspace, f.classification, f.charge, f.dunning, f.currency, f.limit, f.renewal, f.signup_path, sort, now]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onSort = (key) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
-
-  const matchesSearch = (r, query) => {
-    if (!query) return true;
-    const q = query.toLowerCase();
-    return [r.organization_name, r.organization_code, r.organization_email, r.plan_name, r.plan_code, r.jurisdiction]
-      .some((v) => String(v || "").toLowerCase().includes(q));
-  };
 
   const advancedCount = ["workspace", "classification", "charge", "dunning", "currency", "limit", "renewal", "signup_path"].filter((k) => f[k]).length;
   const activeFilterCount = FILTER_KEYS.filter((k) => f[k] && !(k === "segment" && f[k] === "all")).length;
