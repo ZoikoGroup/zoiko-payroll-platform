@@ -355,9 +355,22 @@ def revenue_collections(
 AT_RISK_STATUSES = {PayrollStatus.DRAFT.value, PayrollStatus.REVIEW.value, PayrollStatus.APPROVED.value}
 
 
+def _run_due_state(run_status, pay_date, today: date, cutoff: date) -> Optional[str]:
+    """"at_risk": not yet authorized and paid between today and the window
+    end. "overdue": not yet authorized and its pay date has already passed
+    (often an abandoned draft - counting it as "due soon" kept the alert,
+    and the sidebar badge, on for ever). None otherwise."""
+    if run_status not in AT_RISK_STATUSES or pay_date is None:
+        return None
+    if pay_date < today:
+        return "overdue"
+    return "at_risk" if pay_date <= cutoff else None
+
+
 def _load_payroll_runs(db: Session, status: Optional[str] = None, at_risk_window_days: int = 5) -> tuple[list, list]:
-    """Shared query behind list_all_payroll_runs AND the alerts feed — the
-    at-risk derivation exists once, not copied per caller."""
+    """Shared query behind the alerts feed — the at-risk derivation
+    (_run_due_state) exists once, not copied per caller. at_risk excludes
+    runs already past their pay date (see _overdue_payroll_runs)."""
     q = db.query(PayrollRun, Organization).join(Organization, Organization.id == PayrollRun.organization_id)
     if status:
         q = q.filter(PayrollRun.status == status)
@@ -379,16 +392,23 @@ def _load_payroll_runs(db: Session, status: Optional[str] = None, at_risk_window
             "total_net": str(run.total_net) if run.total_net is not None else None,
         }
         all_runs.append(row)
-        if run.status in AT_RISK_STATUSES and run.pay_date <= at_risk_cutoff:
+        if _run_due_state(run.status, run.pay_date, today, at_risk_cutoff) == "at_risk":
             at_risk.append(row)
     return at_risk, all_runs
 
 
 def _at_risk_payroll_runs(db: Session, at_risk_window_days: int = 5) -> list[dict]:
     """Just the at-risk subset — used by the /alerts feed (payroll_run
-    category), sharing list_all_payroll_runs' query."""
+    category)."""
     at_risk, _ = _load_payroll_runs(db, at_risk_window_days=at_risk_window_days)
     return at_risk
+
+
+def _overdue_payroll_runs(db: Session) -> list[dict]:
+    """Runs not yet authorized whose pay date has already passed."""
+    today = date.today()
+    _, all_runs = _load_payroll_runs(db)
+    return [r for r in all_runs if _run_due_state(r["status"], r["pay_date"], today, today) == "overdue"]
 
 
 def _payroll_run_aggregates(db: Session, status: Optional[str], at_risk_window_days: int) -> dict:
@@ -399,21 +419,24 @@ def _payroll_run_aggregates(db: Session, status: Optional[str], at_risk_window_d
     jurisdictions = dict(
         db.query(CompanyComplianceDetails.organization_id, CompanyComplianceDetails.jurisdiction_country).all()
     )
+    # The status filter narrows the table only: at-risk / overdue are
+    # platform-wide signals and must not vanish when a status is picked.
     q = db.query(PayrollRun.organization_id, PayrollRun.status, PayrollRun.pay_date)
-    if status:
-        q = q.filter(PayrollRun.status == status)
     today = date.today()
     cutoff = today + timedelta(days=at_risk_window_days)
     cells: dict = {}
-    at_risk_runs, at_risk_orgs = 0, set()
+    due = {"at_risk": [0, set()], "overdue": [0, set()]}
     for org_id, run_status, pay_date in q.all():
+        state = _run_due_state(run_status, pay_date, today, cutoff)
+        if state:
+            due[state][0] += 1
+            due[state][1].add(org_id)
+        if status and run_status != status:
+            continue
         country = ((jurisdictions.get(org_id) or "").strip().upper()) or "UNASSIGNED"
         cell = cells.setdefault((country, run_status), {"runs": 0, "orgs": set()})
         cell["runs"] += 1
         cell["orgs"].add(org_id)
-        if run_status in AT_RISK_STATUSES and pay_date is not None and pay_date <= cutoff:
-            at_risk_runs += 1
-            at_risk_orgs.add(org_id)
     by_status = [
         {"jurisdiction": country, "status": run_status, "run_count": c["runs"],
          "organization_count": len(c["orgs"])}
@@ -421,7 +444,8 @@ def _payroll_run_aggregates(db: Session, status: Optional[str], at_risk_window_d
     ]
     return {
         "by_status": by_status,
-        "at_risk": {"run_count": at_risk_runs, "organization_count": len(at_risk_orgs)},
+        "at_risk": {"run_count": due["at_risk"][0], "organization_count": len(due["at_risk"][1])},
+        "overdue": {"run_count": due["overdue"][0], "organization_count": len(due["overdue"][1])},
         "at_risk_window_days": at_risk_window_days,
     }
 
@@ -1157,7 +1181,8 @@ def list_alerts(
     replaces them.
 
     Severity derives from the source signal, not repackaged here:
-      payroll_run  high   run due soon, not yet AUTHORIZED
+      payroll_run  high   run due within 5 days, not yet AUTHORIZED;
+                   medium run past its pay date, still not AUTHORIZED
       filing       high   transmission BLOCKED_EXTERNAL / REJECTED
       platform     medium scheduler job errored or never ran, or DB down
       billing      high   dunning-restricted with NO in-flight run to
@@ -1175,7 +1200,20 @@ def list_alerts(
         alerts.append({
             "severity": "high",
             "category": "payroll_run",
-            "message": f"{len(at_risk)} payroll run(s) across {orgs} organization(s) are due soon and not yet authorized",
+            "message": f"{len(at_risk)} payroll run(s) across {orgs} organization(s) are due within 5 days and not yet authorized",
+            "link": "/super-admin/payroll-runs",
+        })
+
+    # Past their pay date and still not authorized: usually abandoned drafts.
+    # Visible here (medium) but not in the sidebar's high-severity count.
+    overdue = _overdue_payroll_runs(db)
+    if overdue:
+        orgs = len({r["organization_id"] for r in overdue})
+        alerts.append({
+            "severity": "medium",
+            "category": "payroll_run",
+            "message": (f"{len(overdue)} payroll run(s) across {orgs} organization(s) are past their pay date and "
+                        "still not authorized (often abandoned drafts)"),
             "link": "/super-admin/payroll-runs",
         })
 
