@@ -815,7 +815,9 @@ _JOB_INFO = {
     "assist_sweep": ("Assist maintenance", "Knowledge expiry and Assist retention clean-up."),
     "support_access_sweep": ("Support access sweep", "Ends expired support grants and escalates overdue reviews."),
     "token_cleanup_sweep": ("Token clean-up", "Removes expired revoked tokens and one-time links."),
-    "trial_reminder": ("Trial reminders", "Emails no-card trials 7 and 1 days before they end (BIL-005)."),
+    "trial_reminder": ("Trial & contract reminders",
+                       "Emails no-card trials 7 and 1 days before they end (BIL-005), and Enterprise contracts "
+                       "60, 30 and 7 days before their term ends (BIL-009)."),
 }
 
 
@@ -1290,6 +1292,30 @@ def list_alerts(
             + (" (protected)" if protected else ""),
             "link": "/super-admin/subscriptions-billing",
         })
+
+    # Enterprise contracts: a term that already ended while the customer is
+    # still active needs a renew-or-end decision (high); one ending within
+    # 30 days needs a renewal conversation (medium).
+    from app.modules.billing import enterprise_order_form as eof
+
+    for contract in eof.order_form_summaries(db):
+        days_left = contract["days_left"]
+        if contract["status"] == eof.STATUS_EXPIRED:
+            alerts.append({
+                "severity": "high",
+                "category": "billing",
+                "message": (f"{contract['organization_name']}: Enterprise contract {contract['contract_reference']} "
+                            f"ended {abs(days_left)} day(s) ago and is still active - renew or end it"),
+                "link": "/super-admin/order-forms",
+            })
+        elif contract["status"] == eof.STATUS_EXPIRING and days_left is not None and days_left <= 30:
+            alerts.append({
+                "severity": "medium",
+                "category": "billing",
+                "message": (f"{contract['organization_name']}: Enterprise contract {contract['contract_reference']} "
+                            f"ends in {days_left} day(s)"),
+                "link": "/super-admin/order-forms",
+            })
 
     alerts.sort(key=lambda a: SEVERITY_ORDER.get(a["severity"], 9))
     high_severity_count = sum(1 for a in alerts if a["severity"] == "high")

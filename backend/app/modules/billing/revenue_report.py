@@ -11,9 +11,10 @@ Definitions (shown on the page, enforced here):
                      currency of its subscription price (catalog / Stripe),
                      never its payroll currency. Unpriced orgs have none.
   MRR                Paying (ACTIVE) subscriptions only: their monthly
-                     catalog price, per currency. Enterprise order forms are
-                     negotiated and listed separately. Never summed across
-                     currencies.
+                     catalog price, per currency. An Enterprise order form
+                     counts with its contract fee as a monthly amount (annual
+                     / 12, quarterly / 3, a one-time fee spread over the
+                     term). Never summed across currencies.
   Trial pipeline     Organizations in a free trial (in trial or grace): the
                      monthly price of the plan they are scheduled to move to
                      (billing/plan_resolver.py), per currency. Not revenue.
@@ -148,7 +149,8 @@ def build_revenue_report(
     # ── Batched reads ────────────────────────────────────────────────────
     orgs = db.query(Organization).order_by(Organization.organization_name.asc()).all()
     subs = {s.organization_id: s for s in db.query(BillingSubscription).all()}
-    order_form_orgs = {o for (o,) in db.query(EnterpriseOrderForm.organization_id).all()}
+    order_form_by_org = {f.organization_id: f for f in db.query(EnterpriseOrderForm).all()}
+    order_form_orgs = set(order_form_by_org)
     plan_by_version = {
         v.id: (p.code, p.name)
         for v, p in db.query(BillingPlanVersion, BillingPlan).join(BillingPlan, BillingPlan.id == BillingPlanVersion.plan_id)
@@ -229,6 +231,14 @@ def build_revenue_report(
             if not monthly:
                 cur, amount = _price_for_plan(items_by_plan, effective_code, preferred)
                 _add(monthly, cur, amount)
+        elif is_enterprise and order_form_by_org.get(org.id) is not None and (
+                sub is None or sub_status == SubscriptionStatus.ACTIVE.value):
+            from app.modules.billing.enterprise_order_form import contract_terms
+
+            form = order_form_by_org[org.id]
+            terms = contract_terms(form.negotiated_price_terms, form.term_start, form.term_end)
+            if terms["monthly"] is not None:
+                _add(monthly, terms["currency"], terms["monthly"])
         billing_currency = sorted(monthly)[0] if monthly else None
         scheduled_cur, scheduled_amount = (None, None)
         if scheduled:
@@ -270,14 +280,14 @@ def build_revenue_report(
             pbucket["subscriptions"] += 1
             if is_enterprise:
                 counts["negotiated"] += 1
-            elif monthly:
+            if monthly:
                 for cur, amount in monthly.items():
                     _add(mrr, cur, amount)
                     mrr_subs[cur] = mrr_subs.get(cur, 0) + 1
                     _add(pbucket["mrr"], cur, amount)
                     if cur == billing_currency:
                         crow["mrr"] += amount
-            else:
+            elif not is_enterprise:
                 counts["unpriced_paying"] += 1
             renewal_overdue = bool(
                 sub is not None and not is_enterprise and sub.current_period_end
@@ -291,7 +301,7 @@ def build_revenue_report(
                 "plan_code": effective_code,
                 "plan_name": effective_name,
                 "billing_route": route,
-                "monthly_amounts": [] if is_enterprise else _money_rows(monthly),
+                "monthly_amounts": _money_rows(monthly),
                 "negotiated": is_enterprise,
                 "billing_currency": billing_currency,
                 "current_period_end": _z(sub.current_period_end) if sub is not None else None,

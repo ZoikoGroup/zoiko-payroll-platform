@@ -1,0 +1,248 @@
+"""
+tests/test_order_form_lifecycle.py
+----------------------------------
+Enterprise order form contract lifecycle (billing/enterprise_order_form.py):
+structured price terms, contract status, amend / renew / end, contract
+invoices + mark paid, the signed-contract upload, the page's read models,
+contract-ending reminders and Enterprise MRR in Revenue & Collections.
+
+Uses the shared SQLite `db` / `organization` fixtures (tests/conftest.py).
+"""
+
+from datetime import date, timedelta
+from decimal import Decimal
+
+import pytest
+
+from app.core.exceptions import ZoikoException as AppException
+from app.modules.billing import enterprise_order_form as eof
+from app.modules.billing.models import (
+    BillingCommercialAuditEvent,
+    BillingDocument,
+    BillingInvoice,
+    BillingSubscription,
+    EnterpriseOrderForm,
+    SubscriptionStatus,
+)
+
+PRICE = {"amount": 120000, "currency": "USD", "billing_frequency": "annual"}
+LIMITS = {"max_jurisdictions": 3, "max_entities": None, "assist": None, "api_access": 0}
+
+
+@pytest.fixture()
+def actor(db):
+    from app.core.security import hash_password
+    from app.modules.auth.models import User, UserRole
+
+    user = User(email="contracts@example.com", hashed_password=hash_password("a-strong-password-1"),
+                role=UserRole.SUPER_ADMIN, first_name="Contract", last_name="Owner", phone="",
+                is_active=True, is_verified=True)
+    db.add(user)
+    db.commit()
+    return user
+
+
+@pytest.fixture()
+def contract(db, organization, actor):
+    today = date.today()
+    return eof.record_order_form(
+        db, organization_id=organization.id, contract_reference="OF-2026-0001",
+        negotiated_scale_limits=LIMITS, negotiated_price_terms=PRICE,
+        term_start=today - timedelta(days=30), term_end=today + timedelta(days=335),
+        signed_by_user_id=actor.id,
+    )
+
+
+def _sub(db, org_id):
+    return db.query(BillingSubscription).filter(BillingSubscription.organization_id == org_id).one()
+
+
+def _events(db, org_id, event_type):
+    return (db.query(BillingCommercialAuditEvent)
+            .filter(BillingCommercialAuditEvent.organization_id == org_id,
+                    BillingCommercialAuditEvent.event_type == event_type).all())
+
+
+# ── Price terms ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("terms, start, end, expected", [
+    (PRICE, None, None, ("USD", Decimal("120000"), "annual", Decimal("10000.00"))),
+    ({"amount": 3000, "currency": "gbp", "billing_frequency": "quarterly"}, None, None,
+     ("GBP", Decimal("3000"), "quarterly", Decimal("1000.00"))),
+    ({"annual_usd": 60000}, None, None, ("USD", Decimal("60000"), "annual", Decimal("5000.00"))),
+    ({"monthly_inr": 50000}, None, None, ("INR", Decimal("50000"), "monthly", Decimal("50000.00"))),
+    ({"amount": 24000, "currency": "EUR", "billing_frequency": "one_time"},
+     date(2026, 1, 1), date(2027, 1, 1), ("EUR", Decimal("24000"), "one_time", Decimal("2000.00"))),
+    ({"amount": 24000, "currency": "EUR", "billing_frequency": "one_time"}, date(2026, 1, 1), None,
+     ("EUR", Decimal("24000"), "one_time", None)),
+    ({}, None, None, (None, None, None, None)),
+])
+def test_contract_terms(terms, start, end, expected):
+    t = eof.contract_terms(terms, start, end)
+    assert (t["currency"], t["amount"], t["frequency"], t["monthly"]) == expected
+
+
+def test_order_form_document_uses_structured_price(db, contract):
+    doc = db.query(BillingDocument).filter(BillingDocument.order_form_id == contract.id,
+                                           BillingDocument.kind == "order_form").one()
+    assert doc.number.startswith("ZP-OF-") and doc.currency == "USD" and doc.total == Decimal("120000")
+
+
+# ── Status ───────────────────────────────────────────────────────────────
+
+def test_contract_status_variants(db, contract):
+    today = date.today()
+    sub = _sub(db, contract.organization_id)
+    assert eof.contract_status(contract, sub, today)[0] == eof.STATUS_ACTIVE
+    assert eof.contract_status(contract, sub, contract.term_end - timedelta(days=10)) == (eof.STATUS_EXPIRING, 10)
+    assert eof.contract_status(contract, sub, contract.term_end + timedelta(days=3)) == (eof.STATUS_EXPIRED, -3)
+    assert eof.contract_status(contract, sub, contract.term_start - timedelta(days=1))[0] == eof.STATUS_NOT_STARTED
+
+
+# ── Amend / renew / end ──────────────────────────────────────────────────
+
+def test_amend_updates_terms_audits_before_after_and_issues_a_new_document(db, contract, actor):
+    form = eof.change_order_form(
+        db, contract.organization_id, change=eof.CHANGE_AMENDED, actor_user_id=actor.id,
+        reason="Addendum 1", negotiated_price_terms={**PRICE, "amount": 150000},
+    )
+    assert form.negotiated_price_terms["amount"] == 150000
+    (event,) = _events(db, contract.organization_id, "ENTERPRISE_ORDER_FORM_AMENDED")
+    assert event.payload["reason"] == "Addendum 1"
+    assert event.payload["before"]["negotiated_price_terms"]["amount"] == 120000
+    assert event.payload["after"]["negotiated_price_terms"]["amount"] == 150000
+    docs = db.query(BillingDocument).filter(BillingDocument.order_form_id == contract.id,
+                                            BillingDocument.kind == "order_form").all()
+    assert len(docs) == 2
+
+
+def test_change_requires_a_reason_and_a_valid_term(db, contract, actor):
+    with pytest.raises(AppException):
+        eof.change_order_form(db, contract.organization_id, change=eof.CHANGE_AMENDED, actor_user_id=actor.id, reason=" ")
+    with pytest.raises(AppException):
+        eof.change_order_form(db, contract.organization_id, change=eof.CHANGE_AMENDED, actor_user_id=actor.id,
+                              reason="x", term_end=contract.term_start)
+
+
+def test_end_cancels_now_and_counts_as_churn_then_renew_reactivates(db, contract, actor):
+    eof.end_order_form(db, contract.organization_id, actor_user_id=actor.id, reason="Customer left")
+    sub = _sub(db, contract.organization_id)
+    assert sub.status == SubscriptionStatus.CANCELLED.value
+    form = db.query(EnterpriseOrderForm).filter(EnterpriseOrderForm.id == contract.id).one()
+    assert form.term_end == date.today()
+    assert eof.contract_status(form, sub)[0] == eof.STATUS_ENDED
+    assert _events(db, contract.organization_id, "SUBSCRIPTION_CANCELLED")
+    with pytest.raises(AppException):  # amend an ended contract: no
+        eof.change_order_form(db, contract.organization_id, change=eof.CHANGE_AMENDED, actor_user_id=actor.id, reason="x")
+    with pytest.raises(AppException):  # end twice: no
+        eof.end_order_form(db, contract.organization_id, actor_user_id=actor.id, reason="again")
+
+    start = date.today() + timedelta(days=1)
+    eof.change_order_form(db, contract.organization_id, change=eof.CHANGE_RENEWED, actor_user_id=actor.id,
+                          reason="Renewed", term_start=start, term_end=start + timedelta(days=364))
+    assert _sub(db, contract.organization_id).status == SubscriptionStatus.ACTIVE.value
+
+
+# ── Invoices ─────────────────────────────────────────────────────────────
+
+def test_contract_invoice_is_outstanding_until_marked_paid(db, contract, actor):
+    start = contract.term_start
+    invoice, document = eof.issue_contract_invoice(
+        db, contract.organization_id, actor_user_id=actor.id, period_start=start,
+        period_end=start + timedelta(days=364),
+    )
+    assert invoice.status == "OPEN" and invoice.total == Decimal("120000") and invoice.currency == "USD"
+    assert invoice.stripe_invoice_id is None
+    assert document.number.startswith("ZP-INV-") and document.billing_invoice_id == invoice.id
+    assert document.order_form_id == contract.id
+
+    paid = eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id,
+                                 payment_reference="TRX-1")
+    assert paid.status == "PAID"
+    assert _events(db, contract.organization_id, "CONTRACT_INVOICE_PAID")[0].payload["payment_reference"] == "TRX-1"
+    with pytest.raises(AppException):
+        eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id)
+
+
+def test_card_invoices_cannot_be_marked_paid(db, contract, actor):
+    card = BillingInvoice(organization_id=contract.organization_id, stripe_invoice_id="in_123", status="OPEN",
+                          total=Decimal("10"), currency="USD")
+    db.add(card)
+    db.commit()
+    with pytest.raises(AppException):
+        eof.mark_invoice_paid(db, contract.organization_id, card.id, actor_user_id=actor.id)
+
+
+def test_invoice_without_a_readable_price_needs_an_amount(db, organization, actor):
+    eof.record_order_form(db, organization_id=organization.id, contract_reference="OF-NOPRICE",
+                          negotiated_scale_limits={}, negotiated_price_terms={},
+                          term_start=date.today(), term_end=None, signed_by_user_id=actor.id)
+    with pytest.raises(AppException):
+        eof.issue_contract_invoice(db, organization.id, actor_user_id=actor.id,
+                                   period_start=date.today(), period_end=date.today())
+    invoice, _ = eof.issue_contract_invoice(db, organization.id, actor_user_id=actor.id, period_start=date.today(),
+                                            period_end=date.today(), amount=Decimal("500"), currency="gbp")
+    assert invoice.total == Decimal("500") and invoice.currency == "GBP"
+
+
+# ── Signed contract ──────────────────────────────────────────────────────
+
+def test_signed_contract_upload_accepts_pdf_only(db, contract, actor):
+    with pytest.raises(AppException):
+        eof.store_signed_contract(db, contract.organization_id, data=b"not a pdf", filename="x.txt",
+                                  actor_user_id=actor.id)
+    doc = eof.store_signed_contract(db, contract.organization_id, data=b"%PDF-1.4 signed", filename="signed.pdf",
+                                    actor_user_id=actor.id)
+    assert doc.kind == eof.SIGNED_CONTRACT_KIND and doc.number is None and doc.source == eof.SIGNED_CONTRACT_SOURCE
+
+
+# ── Read models ──────────────────────────────────────────────────────────
+
+def test_summaries_and_history(db, contract, actor):
+    eof.store_signed_contract(db, contract.organization_id, data=b"%PDF-1.4", filename="s.pdf", actor_user_id=actor.id)
+    eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id,
+                               period_start=contract.term_start, period_end=contract.term_end)
+    (row,) = eof.order_form_summaries(db)
+    assert row["status"] == eof.STATUS_ACTIVE
+    assert row["price"] == {"currency": "USD", "amount": "120000", "frequency": "annual",
+                            "monthly": "10000.00", "annual": "120000.00"}
+    assert row["has_signed_contract"] is True and row["invoice_count"] == 1
+    assert row["outstanding"] == [{"currency": "USD", "total": "120000.00"}]
+    assert row["signed_by_name"] == "Contract Owner"
+
+    history = eof.order_form_history(db, contract.organization_id)
+    types = [e["event_type"] for e in history["events"]]
+    assert {"ENTERPRISE_ORDER_FORM_RECORDED", "SIGNED_CONTRACT_UPLOADED", "CONTRACT_INVOICE_ISSUED"} <= set(types)
+    assert history["invoices"][0]["document_number"].startswith("ZP-INV-")
+    kinds = {d["kind"] for d in history["documents"]}
+    assert {"order_form", "invoice", eof.SIGNED_CONTRACT_KIND} <= kinds
+
+
+def test_eligibility_reports_countries_in_use(db, organization):
+    (item,) = [i for i in eof.list_order_form_eligibility(db) if i["organization_id"] == organization.id]
+    assert item["countries_in_use"] >= 1 and item["organization_code"] == "TESTORG"
+
+
+# ── Reminders ────────────────────────────────────────────────────────────
+
+def test_expiry_reminders_fire_on_the_configured_days_only(db, contract, monkeypatch):
+    from app.modules.billing import notifications
+
+    calls = []
+    monkeypatch.setattr(notifications, "notify_contract_expiring",
+                        lambda db, form, days_left: calls.append(days_left) or 1)
+    end = contract.term_end
+    assert eof.run_contract_expiry_reminders(db, today=end - timedelta(days=30))["sent"] == [
+        {"organization_id": contract.organization_id, "days_left": 30}]
+    eof.run_contract_expiry_reminders(db, today=end - timedelta(days=29))
+    assert calls == [30]
+
+
+# ── Revenue ──────────────────────────────────────────────────────────────
+
+def test_enterprise_contract_counts_in_mrr(db, contract):
+    from app.modules.billing.revenue_report import build_revenue_report
+
+    report = build_revenue_report(db)
+    text = repr(report)
+    assert "10000" in text, "the contract's monthly fee (120000 / 12) should be in MRR"

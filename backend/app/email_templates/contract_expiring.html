@@ -1,0 +1,22 @@
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 12px 0;">Hello,</p>
+{{#if customer}}
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 16px 0;">
+  The Enterprise contract <span style="color:#0b1f3a; font-weight:bold;">{{contract_reference}}</span> for
+  <span style="color:#0b1f3a; font-weight:bold;">{{organization_name}}</span> ends {{when}}, on
+  <span style="color:#0b1f3a; font-weight:bold;">{{term_end_label}}</span>.
+</p>
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0;">
+  To keep using Zoiko Payroll without interruption, please contact your Zoiko account manager about renewing it.
+</p>
+{{/if}}
+{{#if internal}}
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 16px 0;">
+  The Enterprise contract <span style="color:#0b1f3a; font-weight:bold;">{{contract_reference}}</span> for
+  <span style="color:#0b1f3a; font-weight:bold;">{{organization_name}}</span> ends {{when}}, on
+  <span style="color:#0b1f3a; font-weight:bold;">{{term_end_label}}</span>.
+</p>
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0;">
+  Please follow up with the customer: renew the contract, or end it, from Super Admin &gt; Order Forms.
+  Nothing changes automatically when the term ends.
+</p>
+{{/if}}

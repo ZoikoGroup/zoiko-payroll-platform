@@ -61,6 +61,52 @@ export const createOrderForm = (organizationId, payload) =>
     body: payload,
   });
 
+// -> { events: [...], invoices: [...], documents: [...] }
+export const getOrderFormHistory = (organizationId) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/history`);
+
+// payload.change = "AMENDED" | "RENEWED"; omitted fields keep their value.
+export const changeOrderForm = (organizationId, payload) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/change`, {
+    method: "POST",
+    body: payload,
+  });
+
+export const endOrderForm = (organizationId, reason) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/end`, {
+    method: "POST",
+    body: { reason },
+  });
+
+export const issueContractInvoice = (organizationId, payload) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/invoice`, {
+    method: "POST",
+    body: payload,
+  });
+
+export const markInvoicePaid = (organizationId, invoiceId, payload = {}) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/invoices/${invoiceId}/mark-paid`, {
+    method: "POST",
+    body: payload,
+  });
+
+// Multipart upload (apiFetch only sends JSON).
+export async function uploadSignedContract(organizationId, file) {
+  const form = new FormData();
+  form.append("file", file);
+  const token = getAccessToken();
+  const res = await fetch(
+    `${API_BASE_URL}/api/super-admin/billing/organizations/${organizationId}/order-form/signed-contract`,
+    { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: form },
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = data?.detail;
+    throw new Error((Array.isArray(detail) ? detail.map((d) => d.msg).join("; ") : detail) || "Upload failed.");
+  }
+  return data;
+}
+
 // ── Zoiko Commercial — Revenue & Collections (Step 5) ─────────────────────
 // Zoiko's own subscription revenue (PAID BillingInvoice rows), distinct
 // from /finance/* which reports customer payroll money movement. See the

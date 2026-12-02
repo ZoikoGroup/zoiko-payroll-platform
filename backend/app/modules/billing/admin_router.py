@@ -16,7 +16,7 @@ check to any OTHER module's router — that wiring is a separate, later task.
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy.orm import Session
 
 import stripe
@@ -50,11 +50,14 @@ from app.modules.billing.schemas import (
     BillingPlanVersionStatusTransition,
     BillingRefundRequest,
     BillingSubscriptionResponse,
+    ContractInvoiceCreate,
     ConvertTrialRequest,
+    EnterpriseOrderFormChange,
     EnterpriseOrderFormCreate,
     EnterpriseOrderFormDetailResponse,
-    EnterpriseOrderFormListResponse,
+    EnterpriseOrderFormEnd,
     EnterpriseOrderFormResponse,
+    InvoiceMarkPaid,
     TrialExpirySweepResult,
 )
 
@@ -598,17 +601,8 @@ def create_enterprise_order_form(
     from app.modules.billing import jurisdiction_entitlement
     from app.modules.billing.feature_keys import MAX_JURISDICTIONS
 
-    limits = data.negotiated_scale_limits or {}
-    if MAX_JURISDICTIONS in limits:
-        raw = limits[MAX_JURISDICTIONS]
-        new_limit = None if raw is None else max(int(raw), 1)
-    else:
-        new_limit = 1  # not negotiated = not granted; the primary country still counts
-    jurisdiction_entitlement.guard_country_downgrade(
-        db, organization_id, new_limit, "Enterprise order form", source="super_admin_order_form",
-        actor_user_id=current_user.id,
-        override=data.override_country_limit, override_reason=data.override_reason,
-    )
+    _guard_contract_countries(db, organization_id, data.negotiated_scale_limits, current_user,
+                              data.override_country_limit, data.override_reason)
     return record_order_form(
         db,
         organization_id=organization_id,
@@ -621,39 +615,145 @@ def create_enterprise_order_form(
     )
 
 
-@router.get("/order-forms", response_model=EnterpriseOrderFormListResponse)
+def _guard_contract_countries(db: Session, organization_id: int, limits: Optional[dict], current_user,
+                              override: bool, override_reason: Optional[str]) -> None:
+    """Negotiated max_jurisdictions below the org's active countries is
+    refused (409) unless overridden with a reason (audited). A contract that
+    does not mention countries grants one (the primary country)."""
+    from app.modules.billing import jurisdiction_entitlement
+    from app.modules.billing.feature_keys import MAX_JURISDICTIONS
+
+    limits = limits or {}
+    if MAX_JURISDICTIONS in limits:
+        raw = limits[MAX_JURISDICTIONS]
+        new_limit = None if raw is None else max(int(raw), 1)
+    else:
+        new_limit = 1  # not negotiated = not granted; the primary country still counts
+    jurisdiction_entitlement.guard_country_downgrade(
+        db, organization_id, new_limit, "Enterprise order form", source="super_admin_order_form",
+        actor_user_id=current_user.id, override=override, override_reason=override_reason,
+    )
+
+
+@router.get("/order-forms")
 def list_enterprise_order_forms(
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
-    """Every recorded Enterprise Order Form, newest first (one per org —
-    organization_id is unique on the table itself). Cross-tenant read for
-    the Order Forms section of the Super Admin Command Center."""
-    from app.modules.organizations.models import Organization
-    from app.modules.billing.models import EnterpriseOrderForm
+    """Every recorded Enterprise Order Form, newest first (one per org),
+    with its contract status (active / expiring / expired / ended /
+    not started), price per period and per month, invoices outstanding,
+    whether the signed contract is on file and who recorded it."""
+    from app.modules.billing.enterprise_order_form import order_form_summaries
 
-    rows = (
-        db.query(EnterpriseOrderForm, Organization)
-        .join(Organization, Organization.id == EnterpriseOrderForm.organization_id)
-        .order_by(EnterpriseOrderForm.created_at.desc())
-        .all()
+    items = order_form_summaries(db)
+    return {"order_forms": items, "total": len(items)}
+
+
+@router.get("/organizations/{organization_id}/order-form/history")
+def get_order_form_history(
+    organization_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """The contract's timeline (recorded / amended / renewed / ended,
+    invoices, uploads), its manual invoices and its documents."""
+    from app.modules.billing.enterprise_order_form import order_form_history
+
+    return order_form_history(db, organization_id)
+
+
+@router.post("/organizations/{organization_id}/order-form/change")
+def change_enterprise_order_form(
+    organization_id: int,
+    data: EnterpriseOrderFormChange,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Amend the contract mid-term or renew it for a new term. Issues a new
+    ZP-OF document; the before/after terms and the reason are audited."""
+    from app.modules.billing.enterprise_order_form import change_order_form
+
+    if data.negotiated_scale_limits is not None:
+        _guard_contract_countries(db, organization_id, data.negotiated_scale_limits, current_user,
+                                  data.override_country_limit, data.override_reason)
+    form = change_order_form(
+        db, organization_id, change=data.change, actor_user_id=current_user.id, reason=data.reason,
+        contract_reference=data.contract_reference, negotiated_scale_limits=data.negotiated_scale_limits,
+        negotiated_price_terms=data.negotiated_price_terms, term_start=data.term_start, term_end=data.term_end,
+        clear_term_end=data.clear_term_end,
     )
-    items = [
-        EnterpriseOrderFormDetailResponse(
-            id=form.id,
-            organization_id=form.organization_id,
-            organization_name=org.organization_name,
-            contract_reference=form.contract_reference,
-            negotiated_scale_limits=form.negotiated_scale_limits,
-            negotiated_price_terms=form.negotiated_price_terms,
-            term_start=form.term_start,
-            term_end=form.term_end,
-            signed_by=form.signed_by,
-            created_at=form.created_at,
-        )
-        for form, org in rows
-    ]
-    return EnterpriseOrderFormListResponse(order_forms=items, total=len(items))
+    return {"id": form.id, "organization_id": form.organization_id, "contract_reference": form.contract_reference}
+
+
+@router.post("/organizations/{organization_id}/order-form/end")
+def end_enterprise_order_form(
+    organization_id: int,
+    data: EnterpriseOrderFormEnd,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Terminate the contract now: the subscription is cancelled and the
+    organization loses paid access. Renewing later re-activates it."""
+    from app.modules.billing.enterprise_order_form import end_order_form
+
+    form = end_order_form(db, organization_id, actor_user_id=current_user.id, reason=data.reason)
+    return {"id": form.id, "organization_id": form.organization_id,
+            "term_end": form.term_end.isoformat() if form.term_end else None}
+
+
+@router.post("/organizations/{organization_id}/order-form/invoice")
+def issue_enterprise_contract_invoice(
+    organization_id: int,
+    data: ContractInvoiceCreate,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """A Zoiko invoice (ZP-INV) for one contract period, emailed to the
+    organization's billing contacts. Outstanding until marked paid."""
+    from app.modules.billing import documents
+    from app.modules.billing.enterprise_order_form import issue_contract_invoice
+
+    invoice, document = issue_contract_invoice(
+        db, organization_id, actor_user_id=current_user.id, period_start=data.period_start,
+        period_end=data.period_end, amount=data.amount, currency=data.currency, note=data.note or "",
+    )
+    return {"invoice_id": invoice.id, "status": invoice.status, "document": documents.document_summary(document)}
+
+
+@router.post("/organizations/{organization_id}/invoices/{invoice_id}/mark-paid")
+def mark_manual_invoice_paid(
+    organization_id: int,
+    invoice_id: int,
+    data: InvoiceMarkPaid,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """A manually billed invoice (contract invoice) was paid: OPEN -> PAID.
+    Card invoices are settled by Stripe and refused here."""
+    from app.modules.billing.enterprise_order_form import mark_invoice_paid
+
+    invoice = mark_invoice_paid(db, organization_id, invoice_id, actor_user_id=current_user.id,
+                                paid_on=data.paid_on, payment_reference=data.payment_reference or "")
+    return {"invoice_id": invoice.id, "status": invoice.status}
+
+
+@router.post("/organizations/{organization_id}/order-form/signed-contract")
+async def upload_signed_contract(
+    organization_id: int,
+    file: UploadFile = File(...),
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Keep the customer-signed contract (PDF, max 10 MB) with the
+    organization's billing documents."""
+    from app.modules.billing import documents
+    from app.modules.billing.enterprise_order_form import SIGNED_CONTRACT_MAX_BYTES, store_signed_contract
+
+    data = await file.read(SIGNED_CONTRACT_MAX_BYTES + 1)
+    document = store_signed_contract(db, organization_id, data=data, filename=file.filename or "signed-contract.pdf",
+                                     actor_user_id=current_user.id)
+    return {"document": documents.document_summary(document)}
 
 
 @router.get(

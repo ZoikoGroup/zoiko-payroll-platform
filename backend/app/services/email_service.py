@@ -143,6 +143,7 @@ PLATFORM_BRANDED_TEMPLATES = frozenset({
     "payment_succeeded.html", "invoice_issued.html", "payment_failed.html",
     "subscription_renewal_reminder.html", "trial_ending_reminder.html",
     "order_form_issued.html", "credit_note_issued.html", "entitlement_override_granted.html",
+    "contract_invoice_issued.html", "contract_expiring.html",
     # Account security
     "org_admin_password_reset.html", "password_changed.html", "password_reset_self_service.html",
     "password_reset_completed.html", "account_deactivated.html", "user_status_changed.html",
@@ -2339,6 +2340,64 @@ def send_order_form_issued_email(
         ]),
     }, organization_id=organization_id, db=db, accent=PALETTE["cta"],
         attachments=[(f"{document_number}.pdf", pdf_bytes)] if pdf_bytes else None)
+
+
+def send_contract_invoice_email(
+    email: str, organization_name: str, document_number: str, contract_reference: str, amount_display: str,
+    status_label: str = "open", pdf_bytes: Optional[bytes] = None, organization_id=None, db=None,
+) -> bool:
+    """BIL-008: an invoice for an Enterprise contract period (ZP-INV PDF attached)."""
+    return _billing_send(email, "contract_invoice_issued.html", {
+        "subject": f"Invoice {document_number} — {amount_display} | Zoiko Payroll",
+        "preheader": f"Invoice {document_number} for contract {contract_reference}.",
+        "heading": f"Invoice {document_number}",
+        "organization_name": organization_name,
+        "document_number": document_number,
+        "contract_reference": contract_reference,
+        "amount_display": amount_display,
+        "pdf_attached": bool(pdf_bytes),
+        "cta_url": _subscription_url(),
+        "cta_label": "Open Subscription & Billing",
+        "details_panel": _details_rows([
+            ("Invoice", document_number),
+            ("Contract reference", contract_reference),
+            ("Organization", organization_name),
+            ("Amount", amount_display),
+            ("Status", status_label),
+        ]),
+    }, organization_id=organization_id, db=db, accent=PALETTE["cta"],
+        attachments=[(f"{document_number}.pdf", pdf_bytes)] if pdf_bytes else None)
+
+
+def send_contract_expiring_email(
+    email: str, organization_name: str, contract_reference: str, term_end_label: str, days_left: int,
+    audience: str = "customer", organization_id=None, db=None,
+) -> bool:
+    """BIL-009: an Enterprise contract ends in `days_left` days. The customer
+    copy asks them to talk to Zoiko about renewal; the Zoiko copy (Super
+    Admins) asks them to follow up and links to Order Forms."""
+    when = "today" if days_left == 0 else ("tomorrow" if days_left == 1 else f"in {days_left} days")
+    internal = audience == "zoiko"
+    return _billing_send(email, "contract_expiring.html", {
+        "subject": (f"Contract {contract_reference} for {organization_name} ends {when}"
+                    if internal else f"Your Zoiko Payroll contract ends {when} ({term_end_label})")
+                   + " | Zoiko Payroll",
+        "preheader": f"Contract {contract_reference} ends on {term_end_label}.",
+        "heading": f"Contract ends {when}",
+        "organization_name": organization_name,
+        "contract_reference": contract_reference,
+        "term_end_label": term_end_label,
+        "when": when,
+        "internal": internal,
+        "customer": not internal,
+        "cta_url": f"{_frontend_base()}/super-admin/order-forms" if internal else _subscription_url(),
+        "cta_label": "Open Order Forms" if internal else "Open Subscription & Billing",
+        "details_panel": _details_rows([
+            ("Organization", organization_name),
+            ("Contract reference", contract_reference),
+            ("Term ends", term_end_label),
+        ]),
+    }, organization_id=organization_id, db=db, accent=PALETTE["warning"])
 
 
 def send_credit_note_issued_email(

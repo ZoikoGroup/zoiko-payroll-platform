@@ -1,0 +1,16 @@
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 12px 0;">Hello,</p>
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 16px 0;">
+  Invoice <span style="color:#0b1f3a; font-weight:bold;">{{document_number}}</span> for
+  <span style="color:#0b1f3a; font-weight:bold;">{{amount_display}}</span> has been issued to
+  <span style="color:#0b1f3a; font-weight:bold;">{{organization_name}}</span> under your Enterprise contract
+  <span style="color:#0b1f3a; font-weight:bold;">{{contract_reference}}</span>.
+  Please pay it on the terms of that contract.
+</p>
+{{#if pdf_attached}}
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 16px 0;">
+  The invoice is attached to this email as a PDF.
+</p>
+{{/if}}
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0;">
+  It is also listed under Subscription &amp; Billing, where you can download it at any time.
+</p>
