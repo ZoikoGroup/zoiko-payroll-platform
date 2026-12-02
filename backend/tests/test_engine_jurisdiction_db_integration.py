@@ -1257,7 +1257,7 @@ def test_resolve_employee_calc_inputs_poe_reason_none_for_non_ca(db, organizatio
     assert poe_reason is None
 
 
-def test_generate_payslips_for_run_persists_poe_snapshot_for_ca(db, organization, monkeypatch):
+def test_generate_payslips_for_run_persists_poe_snapshot_for_ca(db, organization, monkeypatch, ca_zero_provincial_brackets):
     _stub_business_code_generation(monkeypatch)
     employee = _make_employee(db, organization.id, "EMP-CA-POE-2", country="CA", work_state="BC")
     run = _make_run(db, organization.id, date(2026, 1, 1), date(2026, 1, 31), date(2026, 2, 1))
@@ -1613,7 +1613,7 @@ def test_regenerate_replays_original_rate_after_canonical_rate_edited(db, organi
     assert Decimal(replayed_rate_entry["employeeRatePct"]) == Decimal("12")
 
 
-def test_regenerate_replays_original_wcb_rate_after_employer_profile_edited(db, organization, monkeypatch):
+def test_regenerate_replays_original_wcb_rate_after_employer_profile_edited(db, organization, monkeypatch, ca_zero_provincial_brackets):
     # AC-32's previously-disclosed narrower gap (ZP-TAX-CA-2026-001):
     # state_rate_map/employer_tax_profiles/reciprocity/locality_rate were
     # NOT captured in the snapshot at all, so unlike the country-level
@@ -2832,7 +2832,7 @@ def _seed_ca_ei_rate(db, employer_rate_pct=Decimal("3.00")):
     db.commit()
 
 
-def test_generate_payslips_for_run_ei_reduced_rate_is_country_level_not_state_scoped(db, organization, monkeypatch):
+def test_generate_payslips_for_run_ei_reduced_rate_is_country_level_not_state_scoped(db, organization, monkeypatch, ca_zero_provincial_brackets):
     import app.modules.payroll.engine.countries.shared as shared
 
     _stub_business_code_generation(monkeypatch)
