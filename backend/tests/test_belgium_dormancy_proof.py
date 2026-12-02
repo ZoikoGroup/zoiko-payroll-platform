@@ -189,7 +189,7 @@ def _engine_result(country):
     return json.dumps(data, sort_keys=True, default=str)
 
 
-def test_other_countries_are_identical_with_empty_or_full_belgian_tables(db, organization, dormant, monkeypatch):
+def test_other_countries_are_identical_with_empty_or_full_belgian_tables(db, organization, dormant, monkeypatch, au_zero_payg_bands):
     from app.modules.payroll.engine.jurisdictions.malaysia import pcb
 
     # Malaysia's PCB is not built yet (it blocks until the HASiL specification is archived); the Malaysia tests'
