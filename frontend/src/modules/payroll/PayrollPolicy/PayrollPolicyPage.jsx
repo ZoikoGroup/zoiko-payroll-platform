@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
-import { Settings, ChevronDown, Users, Plug, CalendarClock, Lock, Info } from "lucide-react";
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { Settings, ChevronDown, Users, Plug, CalendarClock, Lock, Info, AlertTriangle, Loader2, RotateCcw, Save } from "lucide-react";
 import { useToast } from "../ToastContext";
 import PayrollEmailSettingsPanel from "./PayrollEmailSettingsPanel";
 import {
@@ -193,6 +193,149 @@ function InheritedDefaultsNote({ hasLock }) {
   );
 }
 
+// ── Unsaved changes (General, Employee Categories, Leave & Overtime) ───
+// Edits on these tabs are kept as a draft and saved together with one
+// "Save changes" click (one PATCH). Calculation mode and the CTC rule keep
+// saving on their own confirmation dialog; the Integrations tab's switches
+// save immediately.
+
+const DRAFT_TAB_KEYS = [
+  ["name", "description", "status", "effectiveDate", "basicPct", "hraPct", "allowanceComponents"],
+  ["employeeCategories"],
+  ["overtimeRule"],
+  [],
+];
+const DRAFT_SECTION_LABELS = {
+  name: "Policy name", description: "Description", status: "Status", effectiveDate: "Effective date",
+  basicPct: "Basic %", hraPct: "HRA %", allowanceComponents: "Allowances",
+  employeeCategories: "Employee categories", overtimeRule: "Overtime rules",
+};
+
+// Comparable form: "40.00" and "40" are the same value, "" is "not set".
+function normalized(value) {
+  return JSON.stringify(value ?? null, (_k, x) => {
+    if (x === "") return null;
+    if (typeof x === "string" && x.trim() !== "" && !Number.isNaN(Number(x))) return Number(x);
+    return x;
+  });
+}
+
+const toNumberOrNull = (v) => (v === "" || v === null || v === undefined ? null : Number(v));
+
+function isNumberIn(value, min, max) {
+  if (value === "" || value === null || value === undefined) return false;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= min && n <= max;
+}
+
+// Field errors for the drafted sections only (an untouched section is never
+// blocked by data the server already holds).
+function validateDraft(view, draft, policyLocks) {
+  const errors = {};
+  if ("name" in draft && !String(view.name || "").trim()) errors.name = "Enter a policy name.";
+  if ("effectiveDate" in draft && !view.effectiveDate) errors.effectiveDate = "Choose the effective date.";
+  const salaryTouched = ["basicPct", "hraPct", "allowanceComponents"].some((k) => k in draft);
+  if (salaryTouched) {
+    if (!getLock(policyLocks, ["basic_pct"]) && !isNumberIn(view.basicPct, 0, 100)) errors.basicPct = "Enter a percentage from 0 to 100.";
+    if (!getLock(policyLocks, ["hra_pct"]) && !isNumberIn(view.hraPct, 0, 100)) errors.hraPct = "Enter a percentage from 0 to 100.";
+    let allowancePct = 0;
+    for (const c of view.allowanceComponents || []) {
+      if (c.pct !== null && c.pct !== undefined && c.pct !== "") {
+        if (!isNumberIn(c.pct, 0, 100)) errors[`alloc:${c.key}`] = "Enter a percentage from 0 to 100.";
+        else allowancePct += Number(c.pct);
+      } else if (c.flatAmount !== null && c.flatAmount !== undefined && c.flatAmount !== "" && !isNumberIn(c.flatAmount, 0, Number.MAX_SAFE_INTEGER)) {
+        errors[`alloc:${c.key}`] = "Enter an amount of 0 or more.";
+      }
+    }
+    const total = Number(view.basicPct || 0) + Number(view.hraPct || 0) + allowancePct;
+    if (!errors.basicPct && !errors.hraPct && total > 100) {
+      errors.salary = `Basic, HRA and the allowance percentages add up to ${Math.round(total * 100) / 100}% of gross; they can be at most 100%.`;
+    }
+  }
+  if ("overtimeRule" in draft && view.overtimeRule) {
+    const m = view.overtimeRule.minimumOvertimeMinutes;
+    if (!isNumberIn(m, 0, 1440) || !Number.isInteger(Number(m))) errors.overtimeMinutes = "Enter whole minutes from 0 to 1440.";
+  }
+  if ("employeeCategories" in draft) {
+    for (const c of view.employeeCategories || []) {
+      const bad = [
+        !isNumberIn(c.workingDays, 0, 31) && "working days (0–31)",
+        !isNumberIn(c.expectedHours, 0, 744) && "expected hours",
+        !isNumberIn(c.minimumHours, 0, 744) && "minimum hours",
+        !isNumberIn(c.graceTimeMinutes, 0, 1440) && "grace time",
+      ].filter(Boolean);
+      if (bad.length) errors[`cat:${c.category}`] = `Check ${bad.join(", ")}.`;
+    }
+  }
+  return errors;
+}
+
+// Draft -> the update API's shape (numbers as numbers).
+function draftPayload(draft) {
+  const payload = { ...draft };
+  if ("basicPct" in payload) payload.basicPct = toNumberOrNull(payload.basicPct);
+  if ("hraPct" in payload) payload.hraPct = toNumberOrNull(payload.hraPct);
+  if (payload.allowanceComponents) {
+    payload.allowanceComponents = payload.allowanceComponents.map((c) => ({
+      ...c, pct: toNumberOrNull(c.pct), flatAmount: toNumberOrNull(c.flatAmount),
+    }));
+  }
+  if (payload.overtimeRule) {
+    payload.overtimeRule = { ...payload.overtimeRule, minimumOvertimeMinutes: Number(payload.overtimeRule.minimumOvertimeMinutes) };
+  }
+  if (payload.employeeCategories) {
+    payload.employeeCategories = payload.employeeCategories.map((c) => ({
+      ...c,
+      workingDays: Number(c.workingDays), expectedHours: Number(c.expectedHours),
+      minimumHours: Number(c.minimumHours), graceTimeMinutes: Number(c.graceTimeMinutes),
+    }));
+  }
+  if ("name" in payload) payload.name = String(payload.name).trim();
+  return payload;
+}
+
+function FieldError({ message }) {
+  if (!message) return null;
+  return <p className="mt-1 text-[11px] font-medium text-error">{message}</p>;
+}
+
+function SaveBar({ changes, errorCount, saving, saveError, onSave, onDiscard }) {
+  return (
+    <div className="sticky bottom-4 z-20">
+      <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-3 rounded-[14px] border border-border bg-surface px-4 py-3 shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
+        <AlertTriangle size={16} className={errorCount || saveError ? "text-error" : "text-warning"} />
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-semibold text-foreground">
+            {changes.length} unsaved change{changes.length === 1 ? "" : "s"}
+            <span className="font-normal text-foreground-muted"> · {changes.join(", ")}</span>
+          </p>
+          {errorCount > 0 && (
+            <p className="text-[11px] text-error">Fix {errorCount} problem{errorCount === 1 ? "" : "s"} marked in red before saving.</p>
+          )}
+          {saveError && !errorCount && <p className="text-[11px] text-error">Not saved: {saveError}</p>}
+        </div>
+        <button
+          type="button"
+          onClick={onDiscard}
+          disabled={saving}
+          className="inline-flex items-center gap-1.5 rounded-[10px] border border-border px-3.5 py-2 text-[13px] font-semibold text-foreground-muted hover:text-foreground disabled:opacity-50"
+        >
+          <RotateCcw size={14} /> Discard
+        </button>
+        <button
+          type="button"
+          onClick={onSave}
+          disabled={saving || errorCount > 0}
+          className="inline-flex items-center gap-1.5 rounded-[10px] bg-error px-4 py-2 text-[13px] font-bold text-white shadow-[0_2px_8px_rgba(255,110,134,0.3)] disabled:opacity-50"
+        >
+          {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+          {saving ? "Saving…" : "Save changes"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ── Main page ─────────────────────────────────────────────────────────
 
 export default function PayrollPolicyPage() {
@@ -217,6 +360,7 @@ export default function PayrollPolicyPage() {
   }, [addToast]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     load();
   }, [load]);
 
@@ -253,16 +397,79 @@ export default function PayrollPolicyPage() {
     handleSaveGeneral({ calculationMode: mode });
   };
 
-  const handleCategoryChange = (category, field, value) => {
-    const next = policy.employeeCategories.map((c) =>
-      c.category === category ? { ...c, [field]: value } : c
-    );
-    setPolicy({ ...policy, employeeCategories: next });
+  // ── Draft (unsaved edits) ──
+  const [draft, setDraft] = useState({});
+  const [saveError, setSaveError] = useState("");
+  const view = useMemo(() => (policy ? { ...policy, ...draft } : null), [policy, draft]);
+  const dirtyKeys = Object.keys(draft);
+  const isDirty = dirtyKeys.length > 0;
+  const errors = useMemo(
+    () => (view && isDirty ? validateDraft(view, draft, policy?.policyLocks) : {}),
+    [view, draft, isDirty, policy],
+  );
+  const errorCount = Object.keys(errors).length;
+
+  // Set a drafted field; going back to the saved value drops it from the draft.
+  const setDraftField = (key, value) => {
+    setSaveError("");
+    setDraft((prev) => {
+      const next = { ...prev };
+      if (normalized(value) === normalized(policy[key])) delete next[key];
+      else next[key] = value;
+      return next;
+    });
   };
 
-  const handleSaveCategories = async () => {
-    await handleSaveGeneral({ employeeCategories: policy.employeeCategories });
+  const handleCategoryChange = (category, field, value) => {
+    const base = view.employeeCategories || [];
+    setDraftField("employeeCategories", base.map((c) => (c.category === category ? { ...c, [field]: value } : c)));
   };
+
+  const setOvertime = (patch) => setDraftField("overtimeRule", { ...view.overtimeRule, ...patch });
+
+  const setAllowance = (key, patch) =>
+    setDraftField("allowanceComponents", (view.allowanceComponents || []).map((c) => (c.key === key ? { ...c, ...patch } : c)));
+
+  const discardDraft = () => {
+    setDraft({});
+    setSaveError("");
+  };
+
+  const saveDraft = async () => {
+    if (!isDirty || errorCount) return;
+    if ("status" in draft && draft.status !== "active") {
+      const ok = window.confirm(
+        `Set this payroll policy to "${draft.status}"? An inactive or draft policy may stop new payroll runs from using it.`,
+      );
+      if (!ok) return;
+    }
+    setSaving(true);
+    setSaveError("");
+    try {
+      const updated = await updatePolicy(policy.id, draftPayload(draft));
+      setPolicy((prev) => ({ ...prev, ...updated }));
+      setDraft({});
+      if (updated?.calculationMode) localStorage.setItem("zoiko_payroll_calc_mode", updated.calculationMode);
+      refreshPayrollSetup();
+      addToast?.("Payroll policy saved.", "success");
+    } catch (err) {
+      setSaveError(err?.message || "The server refused the change.");
+      addToast?.(err?.message ? `Failed to save policy: ${err.message}` : "Failed to save policy.", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Closing the tab / reloading with unsaved edits asks first.
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [isDirty]);
 
   const handleToggleIntegration = async (category, providerKey, currentlyEnabled) => {
     // Optimistic update so the toggle feels instant, reverted on failure.
@@ -324,19 +531,23 @@ export default function PayrollPolicyPage() {
 
       {/* Tabs */}
       <div className="flex gap-1 bg-surface-muted rounded-[14px] p-1 w-fit flex-wrap">
-        {tabs.map((t, i) => (
-          <button
-            key={t}
-            onClick={() => setActiveTab(i)}
-            className={`px-4 py-2 rounded-[12px] text-[13px] font-semibold transition-all duration-200 ${
-              activeTab === i
-                ? "bg-surface text-error shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            {t}
-          </button>
-        ))}
+        {tabs.map((t, i) => {
+          const tabDirty = DRAFT_TAB_KEYS[i].some((k) => k in draft);
+          return (
+            <button
+              key={t}
+              onClick={() => setActiveTab(i)}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-[12px] text-[13px] font-semibold transition-all duration-200 ${
+                activeTab === i
+                  ? "bg-surface text-error shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
+                  : "text-foreground-muted hover:text-foreground"
+              }`}
+            >
+              {t}
+              {tabDirty && <span className="h-1.5 w-1.5 rounded-full bg-warning" title="Unsaved changes" />}
+            </button>
+          );
+        })}
       </div>
 
       {/* General */}
@@ -344,21 +555,26 @@ export default function PayrollPolicyPage() {
         <Card className="space-y-5">
           <div className="rounded-[12px] bg-info/5 border border-info/15 px-4 py-3 text-[12px] text-foreground-muted flex items-center gap-2">
             <Info size={14} className="text-info shrink-0" />
-            <span>Values below are inherited from the <strong>Super Admin&apos;s</strong> master configuration. You can overwrite any unlocked field — changes apply only to your organization.</span>
+            <span>
+              Values below are inherited from the <strong>Super Admin&apos;s</strong> master configuration. You can overwrite any unlocked field — changes apply only to your organization.
+              {" "}Edit the fields, then click <strong>Save changes</strong> at the bottom of the page.
+            </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label={<span className="flex items-center gap-1">Policy Name <InheritedDefaultsNote /></span>}>
               <input
                 className={inputClass}
-                defaultValue={policy.name}
-                onBlur={(e) => e.target.value !== policy.name && handleSaveGeneral({ name: e.target.value })}
+                value={view.name ?? ""}
+                onChange={(e) => setDraftField("name", e.target.value)}
+                aria-invalid={Boolean(errors.name)}
               />
+              <FieldError message={errors.name} />
             </Field>
             <Field label="Status">
               <select
                 className={inputClass}
-                value={policy.status}
-                onChange={(e) => handleSaveGeneral({ status: e.target.value })}
+                value={view.status}
+                onChange={(e) => setDraftField("status", e.target.value)}
               >
                 <option value="active">Active</option>
                 <option value="inactive">Inactive</option>
@@ -370,19 +586,18 @@ export default function PayrollPolicyPage() {
             <textarea
               className={inputClass}
               rows={2}
-              defaultValue={policy.description || ""}
-              onBlur={(e) =>
-                e.target.value !== (policy.description || "") && handleSaveGeneral({ description: e.target.value })
-              }
+              value={view.description ?? ""}
+              onChange={(e) => setDraftField("description", e.target.value)}
             />
           </Field>
           <Field label="Effective Date">
             <input
               type="date"
               className={inputClass}
-              value={policy.effectiveDate}
-              onChange={(e) => handleSaveGeneral({ effectiveDate: e.target.value })}
+              value={view.effectiveDate ?? ""}
+              onChange={(e) => setDraftField("effectiveDate", e.target.value)}
             />
+            <FieldError message={errors.effectiveDate} />
           </Field>
 
           <div>
@@ -421,6 +636,7 @@ export default function PayrollPolicyPage() {
             </div>
             <p className="text-[11px] text-foreground-muted mt-2">
               Switching modes only affects future payroll runs — never already-approved or paid ones.
+              {" "}A mode change is saved as soon as you confirm it.
             </p>
           </div>
 
@@ -442,34 +658,29 @@ export default function PayrollPolicyPage() {
                   <>
                     <Field label={<span className="flex items-center gap-1">Basic % of Gross <LockNote lock={basicLock} formatValue={(v) => `${v}%`} /><InheritedDefaultsNote hasLock={!!basicLock} /></span>}>
                       <input
-                        type="number" step="0.01" className={inputClass}
-                        defaultValue={policy.basicPct}
+                        type="number" step="0.01" min="0" max="100" className={inputClass}
+                        value={view.basicPct ?? ""}
                         disabled={!!basicLock}
-                        onBlur={(e) => {
-                          const value = e.target.value;
-                          if (value !== "" && Number(value) !== Number(policy.basicPct)) {
-                            handleSaveGeneral({ basicPct: Number(value) });
-                          }
-                        }}
+                        onChange={(e) => setDraftField("basicPct", e.target.value)}
+                        aria-invalid={Boolean(errors.basicPct)}
                       />
+                      <FieldError message={errors.basicPct} />
                     </Field>
                     <Field label={<span className="flex items-center gap-1">HRA % of Gross <LockNote lock={hraLock} formatValue={(v) => `${v}%`} /><InheritedDefaultsNote hasLock={!!hraLock} /></span>}>
                       <input
-                        type="number" step="0.01" className={inputClass}
-                        defaultValue={policy.hraPct}
+                        type="number" step="0.01" min="0" max="100" className={inputClass}
+                        value={view.hraPct ?? ""}
                         disabled={!!hraLock}
-                        onBlur={(e) => {
-                          const value = e.target.value;
-                          if (value !== "" && Number(value) !== Number(policy.hraPct)) {
-                            handleSaveGeneral({ hraPct: Number(value) });
-                          }
-                        }}
+                        onChange={(e) => setDraftField("hraPct", e.target.value)}
+                        aria-invalid={Boolean(errors.hraPct)}
                       />
+                      <FieldError message={errors.hraPct} />
                     </Field>
                   </>
                 );
               })()}
             </div>
+            <FieldError message={errors.salary} />
           </div>
 
           {/* India CTC convention (policy ctc_includes_employer_contributions). */}
@@ -506,11 +717,11 @@ export default function PayrollPolicyPage() {
               Special Allowance is always whatever&apos;s left of gross after Basic, HRA, and any named components below.
               Components are defined by your <strong>Super Admin</strong> — you can adjust the value where override is allowed.
             </p>
-            {policy.allowanceComponents.length === 0 ? (
+            {(view.allowanceComponents || []).length === 0 ? (
               <p className="text-[11px] text-foreground-disabled italic">No named allowance components configured.</p>
             ) : (
               <div className="space-y-2">
-                {policy.allowanceComponents.map((comp) => {
+                {view.allowanceComponents.map((comp) => {
                   const lock = getLock(policy.policyLocks, ["allowance_components", comp.key]);
                   const formatComp = (v) => (v?.pct != null ? `${v.pct}% of gross` : v?.flat_amount != null ? `flat ${v.flat_amount}` : "fixed");
                   return (
@@ -519,39 +730,27 @@ export default function PayrollPolicyPage() {
                       label={<span className="flex items-center gap-1">{comp.label} <LockNote lock={lock} formatValue={formatComp} /><InheritedDefaultsNote hasLock={!!lock} /></span>}
                     >
                       <div className="flex items-center gap-2">
+                        {/* A component is either a % of gross or a flat amount: typing one clears the other. */}
                         <input
-                          type="number" step="0.01" className={inputClass}
-                          defaultValue={comp.pct ?? ""}
+                          type="number" step="0.01" min="0" max="100" className={inputClass}
+                          value={comp.pct ?? ""}
                           disabled={!!lock}
                           placeholder="% of gross"
-                          onBlur={(e) => {
-                            const value = e.target.value;
-                            const pct = value === "" ? null : Number(value);
-                            if (pct === (comp.pct != null ? Number(comp.pct) : null)) return;
-                            handleSaveGeneral({
-                              allowanceComponents: policy.allowanceComponents.map((c) =>
-                                c.key === comp.key ? { ...c, pct, flatAmount: pct != null ? null : c.flatAmount } : c
-                              ),
-                            });
-                          }}
+                          onChange={(e) => setAllowance(comp.key, e.target.value === ""
+                            ? { pct: null }
+                            : { pct: e.target.value, flatAmount: null })}
                         />
                         <input
-                          type="number" step="0.01" className={inputClass}
-                          defaultValue={comp.flatAmount ?? ""}
+                          type="number" step="0.01" min="0" className={inputClass}
+                          value={comp.flatAmount ?? ""}
                           disabled={!!lock}
                           placeholder="Flat amount"
-                          onBlur={(e) => {
-                            const value = e.target.value;
-                            const flatAmount = value === "" ? null : Number(value);
-                            if (flatAmount === (comp.flatAmount != null ? Number(comp.flatAmount) : null)) return;
-                            handleSaveGeneral({
-                              allowanceComponents: policy.allowanceComponents.map((c) =>
-                                c.key === comp.key ? { ...c, flatAmount, pct: flatAmount != null ? null : c.pct } : c
-                              ),
-                            });
-                          }}
+                          onChange={(e) => setAllowance(comp.key, e.target.value === ""
+                            ? { flatAmount: null }
+                            : { flatAmount: e.target.value, pct: null })}
                         />
                       </div>
+                      <FieldError message={errors[`alloc:${comp.key}`]} />
                     </Field>
                   );
                 })}
@@ -565,7 +764,7 @@ export default function PayrollPolicyPage() {
       {activeTab === 1 && (
         <div className="space-y-4">
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
-          {policy.employeeCategories.map((cat) => {
+          {(view.employeeCategories || []).map((cat) => {
             const isIntern = cat.category === "intern";
             const wdLock = getLock(policy.policyLocks, ["employee_categories", cat.category, "working_days"]);
             const ehLock = getLock(policy.policyLocks, ["employee_categories", cat.category, "expected_hours"]);
@@ -636,19 +835,14 @@ export default function PayrollPolicyPage() {
                     Interns never receive paid leave — this is enforced by the backend regardless of this toggle.
                   </p>
                 )}
+                <FieldError message={errors[`cat:${cat.category}`]} />
               </ExpandableCard>
             );
           })}
         </div>
-          <div className="flex justify-end">
-            <button
-              onClick={handleSaveCategories}
-              disabled={saving}
-              className="rounded-[12px] bg-error px-5 py-2.5 text-[13px] font-bold text-white shadow-[0_2px_8px_rgba(255,110,134,0.3)] disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Save Categories"}
-            </button>
-          </div>
+          <p className="text-[11px] text-foreground-muted">
+            Changes here are saved together with the other policy changes: click <strong>Save changes</strong> at the bottom of the page.
+          </p>
         </div>
       )}
 
@@ -660,7 +854,7 @@ export default function PayrollPolicyPage() {
               <CalendarClock size={16} className="text-foreground-muted" />
               <p className="text-[14px] font-bold text-foreground">Overtime Rules</p>
             </div>
-            {policy.overtimeRule ? (() => {
+            {view.overtimeRule ? (() => {
               const enabledLock = getLock(policy.policyLocks, ["overtime_rule", "enabled"]);
               const approvalLock = getLock(policy.policyLocks, ["overtime_rule", "approval_required"]);
               const minutesLock = getLock(policy.policyLocks, ["overtime_rule", "minimum_overtime_minutes"]);
@@ -671,12 +865,10 @@ export default function PayrollPolicyPage() {
                     Enable Overtime <LockNote lock={enabledLock} formatValue={(v) => (v ? "on" : "off")} />
                   </span>
                   <Toggle
-                    checked={policy.overtimeRule.enabled}
+                    checked={view.overtimeRule.enabled}
                     disabled={!!enabledLock}
                     title={enabledLock ? "Locked by your organization's compliance policy" : undefined}
-                    onChange={(val) =>
-                      handleSaveGeneral({ overtimeRule: { ...policy.overtimeRule, enabled: val } })
-                    }
+                    onChange={(val) => setOvertime({ enabled: val })}
                   />
                 </div>
                 <div className="flex items-center justify-between">
@@ -684,27 +876,25 @@ export default function PayrollPolicyPage() {
                     Approval Required <LockNote lock={approvalLock} formatValue={(v) => (v ? "on" : "off")} />
                   </span>
                   <Toggle
-                    checked={policy.overtimeRule.approvalRequired}
-                    disabled={!policy.overtimeRule.enabled || !!approvalLock}
+                    checked={view.overtimeRule.approvalRequired}
+                    disabled={!view.overtimeRule.enabled || !!approvalLock}
                     title={approvalLock ? "Locked by your organization's compliance policy" : undefined}
-                    onChange={(val) =>
-                      handleSaveGeneral({ overtimeRule: { ...policy.overtimeRule, approvalRequired: val } })
-                    }
+                    onChange={(val) => setOvertime({ approvalRequired: val })}
                   />
                 </div>
                 <Field label={<span className="flex items-center gap-1">Minimum Overtime (minutes) <LockNote lock={minutesLock} /></span>}>
                   <input
                     type="number"
-                    disabled={!policy.overtimeRule.enabled || !!minutesLock}
+                    min="0"
+                    step="1"
+                    disabled={!view.overtimeRule.enabled || !!minutesLock}
                     className={`${inputClass} ${minutesLock ? "opacity-60 cursor-not-allowed" : ""}`}
-                    value={policy.overtimeRule.minimumOvertimeMinutes}
-                    onChange={(e) =>
-                      handleSaveGeneral({
-                        overtimeRule: { ...policy.overtimeRule, minimumOvertimeMinutes: Number(e.target.value) },
-                      })
-                    }
+                    value={view.overtimeRule.minimumOvertimeMinutes ?? ""}
+                    onChange={(e) => setOvertime({ minimumOvertimeMinutes: e.target.value })}
                   />
+                  <FieldError message={errors.overtimeMinutes} />
                 </Field>
+                <p className="text-[11px] text-foreground-muted">Saved with <strong>Save changes</strong> at the bottom of the page.</p>
               </div>
               );
             })() : (
@@ -724,6 +914,12 @@ export default function PayrollPolicyPage() {
       )}
 
       {/* Integrations */}
+      {activeTab === 3 && (
+        <p className="flex items-center gap-2 text-[12px] text-foreground-muted">
+          <Info size={13} className="shrink-0 text-info" />
+          Settings on this tab are saved as soon as you change them.
+        </p>
+      )}
       {activeTab === 3 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
           {INTEGRATION_CATEGORY_ORDER.map((cat) => {
@@ -860,6 +1056,17 @@ export default function PayrollPolicyPage() {
             );
           })}
         </div>
+      )}
+
+      {(isDirty || saveError) && (
+        <SaveBar
+          changes={dirtyKeys.map((k) => DRAFT_SECTION_LABELS[k] || k)}
+          errorCount={errorCount}
+          saving={saving}
+          saveError={saveError}
+          onSave={saveDraft}
+          onDiscard={discardDraft}
+        />
       )}
     </div>
   );
