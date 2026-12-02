@@ -4,7 +4,7 @@ import { getAccessToken, getStoredUser, setStoredUser, clearSession } from "../a
 import { AUTH_INVALID_EVENT, resetSessionInvalidNotice } from "../service/api";
 
 // Pages that never need a session — a dead session is not redirected from these.
-const PUBLIC_PATHS = ["/login", "/register", "/trial-register", "/forgot-password", "/reset-password", "/accept-invite", "/forms/fill"];
+const PUBLIC_PATHS = ["/login", "/register", "/trial-register", "/forgot-password", "/reset-password", "/accept-invite", "/forms/fill", "/payslips/view"];
 import { ROLES, VALID_ROLES } from "../config/roles";
 
 export const AuthContext = createContext(null);
@@ -19,11 +19,16 @@ export function AuthProvider({ children }) {
   // were cleared but the page stayed put, every request failing with
   // "Your session has expired" until the user found the login page alone.
   useEffect(() => {
-    const onSessionInvalid = () => {
+    const onSessionInvalid = (event) => {
       clearSession();
       setUser(null);
       if (PUBLIC_PATHS.some((p) => location.pathname.startsWith(p))) return;
-      navigate("/login", { replace: true, state: { from: location, sessionExpired: true } });
+      // Why it ended travels to the sign-in page (shown there).
+      navigate("/login", { replace: true, state: {
+        from: location, sessionExpired: true,
+        sessionEndReason: event?.detail?.reason || null,
+        sessionEndMessage: event?.detail?.message || null,
+      } });
     };
     window.addEventListener(AUTH_INVALID_EVENT, onSessionInvalid);
     return () => window.removeEventListener(AUTH_INVALID_EVENT, onSessionInvalid);

@@ -104,6 +104,7 @@ async def lifespan(app: FastAPI):
         start_trial_scheduler, stop_trial_scheduler,
         start_dunning_scheduler, stop_dunning_scheduler,
         start_bwm_aggregation_scheduler, stop_bwm_aggregation_scheduler,
+        start_trial_reminder_scheduler, stop_trial_reminder_scheduler,
     )
     from app.modules.support_access.scheduler import (
         retire_legacy_assisted_access, start_support_access_scheduler, stop_support_access_scheduler,
@@ -113,6 +114,7 @@ async def lifespan(app: FastAPI):
     start_trial_scheduler(run_now=True)
     start_dunning_scheduler(run_now=True)
     start_bwm_aggregation_scheduler(run_now=True)
+    start_trial_reminder_scheduler(run_now=True)
     start_token_cleanup_scheduler(run_now=True)
     ensure_tables()
     # ZP-PRIV Part D supersedes Assisted Access: close any legacy session
@@ -146,6 +148,7 @@ async def lifespan(app: FastAPI):
     stop_trial_scheduler()
     stop_dunning_scheduler()
     stop_bwm_aggregation_scheduler()
+    stop_trial_reminder_scheduler()
     stop_support_access_scheduler()
 
 
@@ -218,6 +221,7 @@ from app.modules.payroll.netherlands_router import router as netherlands_router
 from app.modules.payroll.mexico_router import router as mexico_router
 from app.modules.payroll.brazil_router import router as brazil_router
 from app.modules.payroll.forms.router import public_forms_router
+from app.modules.payroll.payslip_access_router import public_payslips_router
 from app.modules.assist.router import assist_router
 from app.modules.assist.public_router import assist_public_router
 from app.modules.billing.router import router as billing_router
@@ -236,6 +240,7 @@ app.include_router(brazil_router, prefix="/api")
 app.include_router(super_admin_command_center_router, prefix="/api")
 app.include_router(payroll_router, prefix="/api")
 app.include_router(public_forms_router, prefix="/api/payroll")
+app.include_router(public_payslips_router, prefix="/api/payroll")
 app.include_router(assist_router, prefix="/api")
 app.include_router(assist_public_router, prefix="/api")
 app.include_router(billing_router, prefix="/api")

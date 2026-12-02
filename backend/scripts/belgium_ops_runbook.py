@@ -200,9 +200,9 @@ CATALOGUE = {
                                                    "yet.", "The combined code is employee-borne.", ENGINEERING,
                                           "Escalate; do not mark this code live."),
     "BE_ONSS_FACT_MISSING": ("BLOCK", "An employer fact selecting the ContributionType (closure-fund sector, "
-                                      "workforce class, wage moderation) or its evidence is missing.",
-                             "Registration recorded without the fact or its evidence reference.", SETUP,
-                             "Employer registration: record the fact with its evidence reference (four-eyes)."),
+                                      "workforce class, wage moderation) is missing or UNKNOWN.",
+                             "Registration recorded without the fact.", SETUP,
+                             "Employer registration: record the fact (an evidence reference is optional)."),
     "BE_ONSS_TYPE_UNRESOLVED": ("BLOCK", "No signed type rule gives the code's ContributionType for these facts.",
                                 "Type rules missing for this combination of facts.", CONTENT,
                                 "Super Admin: add the rule from the DmfA glossary annex 3; another signs it."),

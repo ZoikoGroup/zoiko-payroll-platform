@@ -775,8 +775,21 @@ def delete_organization(
         "payroll_ch_family_allowance_entitlements",
         "payroll_ch_elm_submissions",
         "payroll_ch_entity_profiles",
+        # Payslip audit events (c7e2a9d4f1b6): before the payslips / runs.
+        "payslip_audit_events",
+        # Cancelled / superseded payslips (9a4f6c2d8b31): before the payslips.
+        "payslip_revisions",
+        # Employee payslip links (7d2b9e4c1a60): events and requests before the
+        # links, all before the payslips / employees they point at.
+        "payslip_access_events",
+        "payslip_requests",
+        "payslip_access_links",
+        # Payslip email history (3c8e1a5f7b20): before the payslips it points at.
+        "payslip_distributions",
         "payslip_items",
         "payroll_attendance_records",
+        # Approval history (f6a9c4a63f0d): before the runs it belongs to.
+        "payroll_run_status_events",
         "payroll_runs",
         "payroll_employees",
         # Payslip templates (f3a9c1d7e2b4): after payslip_items (which point at

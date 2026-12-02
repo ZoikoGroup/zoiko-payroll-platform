@@ -1115,6 +1115,17 @@ def confirm_mfa_enrollment_at_login(db: Session, mfa_token: str, code: str, requ
     return session
 
 
+_REAUTH_MESSAGES = {
+    "IDLE": (f"For your security, admin sessions end after {settings.PRIVILEGED_REFRESH_IDLE_MINUTES} minutes "
+             "without activity. Please sign in again."),
+    "NEW_DEVICE": ("For your security, please sign in again: this browser looks different from the one you "
+                   "signed in with (for example after a browser update)."),
+    "MFA_MISSING": "For your security, please sign in again with two-factor authentication.",
+}
+REUSE_MESSAGE = ("Please sign in again: this session was ended because an older copy of it was used "
+                 "(for example a restored tab or a second browser window).")
+
+
 def refresh_user_token(db: Session, refresh_token: str, request=None) -> dict:
     """Rotate a refresh token (ZP-PRIV B08).
 
@@ -1171,7 +1182,7 @@ def refresh_user_token(db: Session, refresh_token: str, request=None) -> dict:
         _revoke_family(db, record.family_id, "REUSE_DETECTED")
         auth_audit.record(db, auth_audit.REFRESH_REUSE_DETECTED, request=request,
                           user=db.query(User).filter(User.id == record.user_id).first(), reason="REUSE")
-        raise UnauthorizedException("Please sign in again.")
+        raise UnauthorizedException(REUSE_MESSAGE)
 
     user = db.query(User).filter(User.id == payload.get("user_id")).first()
     if user is None or not user.is_active:
@@ -1212,7 +1223,9 @@ def refresh_user_token(db: Session, refresh_token: str, request=None) -> dict:
             reason = "IDLE" if not (new_device or missing_mfa) else ("NEW_DEVICE" if new_device else "MFA_MISSING")
             _revoke_family(db, record.family_id, f"REAUTH_{reason}")
             auth_audit.record(db, auth_audit.REAUTH_REQUIRED, user=user, request=request, reason=reason)
-            raise UnauthorizedException("For your security, please sign in again.")
+            # Say which rule ended the session: the client shows this on the
+            # sign-in page (one generic message made every case look alike).
+            raise UnauthorizedException(_REAUTH_MESSAGES[reason])
 
     record.used_at = datetime.utcnow()
     db.commit()
@@ -1314,6 +1327,11 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
         is_active=True,
         billing_onboarding_status="PENDING_CHECKOUT",
         terms_accepted_at=datetime.utcnow(),
+        # Registration intent: the plan picked on the sign-up form, recorded
+        # now so it is never inferred later. signup_path (trial vs paid) is
+        # recorded when the admin takes one (billing/plan_resolver.py).
+        signup_plan_code=(getattr(data, "plan_code", None) or "").strip().upper()[:30] or None,
+        signup_at=datetime.utcnow(),
     )
     db.add(org)
     db.flush()
@@ -1453,7 +1471,8 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
 
 
 def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Optional[BackgroundTasks] = None) -> dict:
-    """30-day Professional Evaluation signup (/auth/register-trial).
+    """30-day free trial signup (/auth/register-trial): Core now, Professional
+    scheduled (billing/plan_resolver.py).
 
     Same JWT + email pipeline as register_enterprise, but the evaluation path
     is exempt from the production jurisdiction readiness gate — it may onboard
@@ -1463,11 +1482,13 @@ def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Op
     here can persist compliance data by mistake.
 
     The org is also wired into the billing layer in the same transaction: a
-    BillingSubscription (TRIALING, 30 days) is attached to the latest
-    PUBLISHED PROFESSIONAL plan version and a TRIAL_SUBSCRIPTION_CREATED
-    billing_commercial_audit_events row is recorded. If no PUBLISHED
-    PROFESSIONAL version exists the signup fails loudly rather than
-    committing an org with no commercial relationship.
+    BillingSubscription (TRIALING, 30 days) whose effective plan is the
+    latest PUBLISHED CORE version and whose scheduled plan is PROFESSIONAL,
+    plus a TRIAL_SUBSCRIPTION_CREATED billing_commercial_audit_events row.
+    If no PUBLISHED PROFESSIONAL version exists the signup fails loudly
+    rather than committing an org with no commercial relationship; if CORE
+    has none, the trial runs on Professional and TRIAL_CORE_PLAN_UNAVAILABLE
+    is audited.
     """
     from app.core.jurisdiction import REGISTRATION_COUNTRIES
 
@@ -1532,21 +1553,24 @@ def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Op
         BillingSubscription,
         SubscriptionStatus,
     )
+    from app.modules.billing import plan_resolver
     from app.modules.billing.plan_catalog import get_published_plan_version
 
-    plan_version = get_published_plan_version(db, "PROFESSIONAL")
-    if plan_version is None:
+    scheduled_version = get_published_plan_version(db, "PROFESSIONAL")
+    if scheduled_version is None:
         db.rollback()
         raise BadRequestException(
             "The Professional plan is not available for evaluation yet — "
             "please try again later."
         )
+    plan_version, core_missing = plan_resolver.trial_effective_version(db, scheduled_version)
 
     trial_start = datetime.utcnow()
     trial_end = trial_start + timedelta(days=30)
     subscription = BillingSubscription(
         organization_id=org.id,
         plan_version_id=plan_version.id,
+        scheduled_plan_version_id=scheduled_version.id if scheduled_version.id != plan_version.id else None,
         billing_authority=BillingAuthority.STANDALONE.value,
         status=SubscriptionStatus.TRIALING.value,
         current_period_start=trial_start,
@@ -1554,6 +1578,7 @@ def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Op
     )
     db.add(subscription)
     org.billing_onboarding_status = "TRIALING"
+    plan_resolver.record_signup_path(org, plan_resolver.SIGNUP_PATH_TRIAL, "PROFESSIONAL")
     db.flush()
 
     db.add(
@@ -1563,13 +1588,21 @@ def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Op
             event_type="TRIAL_SUBSCRIPTION_CREATED",
             payload={
                 "subscription_id": subscription.id,
-                "plan_code": "PROFESSIONAL",
+                "plan_code": "PROFESSIONAL" if core_missing else plan_resolver.TRIAL_EFFECTIVE_PLAN_CODE,
                 "plan_version_id": plan_version.id,
+                "scheduled_plan_code": "PROFESSIONAL",
+                "scheduled_plan_version_id": scheduled_version.id,
                 "trial_days": 30,
                 "current_period_end": trial_end.isoformat(),
             },
         )
     )
+    if core_missing:
+        db.add(BillingCommercialAuditEvent(
+            organization_id=org.id, actor_user_id=admin.id,
+            event_type="TRIAL_CORE_PLAN_UNAVAILABLE",
+            payload={"used_plan_version_id": plan_version.id, "source": "register_trial"},
+        ))
     db.commit()
     db.refresh(admin)
     db.refresh(org)

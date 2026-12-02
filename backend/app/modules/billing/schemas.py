@@ -157,6 +157,9 @@ class BillingSubscriptionResponse(BaseModel):
     organization_id: int
     # None on the ENTERPRISE_ORDER_FORM route — Enterprise is never plan-versioned.
     plan_version_id: Optional[int] = None
+    # The plan that takes over at the first successful charge (trial /
+    # incomplete sign-up); plan_version_id is the effective plan.
+    scheduled_plan_version_id: Optional[int] = None
     billing_authority: str
     status: str
     current_period_start: datetime
@@ -460,20 +463,24 @@ class BillingMySubscriptionResponse(BaseModel):
     # "countries": [{code, name, status, isPrimary}]} — see
     # billing/jurisdiction_entitlement.py.
     country_usage: Optional[dict] = None
-    # Resolved server-side so the Subscription page never has to infer the
-    # plan by joining on plan_version_id (which broke after the v2 version
-    # migration) or present a trial as a paid plan.
+    # Resolved server-side (billing/plan_resolver.py) so the Subscription page
+    # never infers the plan itself. These describe the EFFECTIVE plan - what
+    # the org gets now (Core during a trial or an unpaid sign-up).
     plan_code: Optional[str] = None
     plan_name: Optional[str] = None
-    # Current catalog list price per month; None for Enterprise (negotiated).
+    # Effective plan's catalog list price per month; None for Enterprise.
     monthly_price_usd: Optional[Decimal] = None
+    # plan_resolver.resolve_commercial_state(): status, effective_plan,
+    # entitlements, scheduled_plan, scheduled_price, currency, trial_end,
+    # next_charge_date, signup_path (+ *_inferred flags), ...
+    commercial_state: Optional[dict] = None
     # TRIALING — a no-card evaluation, or a paid plan whose first charge is
     # deferred (has_payment_method tells the two apart).
     is_trial: bool = False
     # A Stripe subscription (card on file) exists for this organization.
     has_payment_method: bool = False
     # The plan the admin was looking at when they started the evaluation
-    # (the evaluation itself always runs on Professional features).
+    # (recorded on the audit event; superseded by commercial_state.scheduled_plan).
     intended_plan_code: Optional[str] = None
 
 
@@ -485,7 +492,9 @@ class BillingTrialStatusResponse(BaseModel):
     status: str
     current_period_start: datetime
     current_period_end: datetime
+    # Effective plan (Core during a trial) and the plan scheduled after it.
     plan_code: Optional[str] = None
+    scheduled_plan_code: Optional[str] = None
     # Card on file (Stripe subscription) — the banner must not ask an org
     # that already chose and paid for a plan to "Choose Plan" again.
     has_payment_method: bool = False
@@ -540,9 +549,9 @@ class ConvertTrialRequest(BaseModel):
 class BillingCheckoutRequest(BaseModel):
     """POST /billing/checkout — tenant-facing checkout request."""
     plan_code: str = Field(..., min_length=1, max_length=30)
-    # Part 2 — optional negotiated delayed start; defaults to immediate
-    # (now) for self-service Core/Professional. Never inferred from
-    # checkout completing — see Organization.service_commencement_at.
+    # Legacy, ignored: a paid sign-up is charged now; only an organization
+    # already in a free trial has its first charge at the trial end (decided
+    # server-side). Kept so older clients' requests still validate.
     service_commencement_at: Optional[datetime] = None
     # Legacy, ignored: a plan with fewer countries than the org uses is now
     # refused outright (409 downgrade_exceeds_country_limit) — remove
@@ -585,17 +594,18 @@ class BillingCheckoutConfirmResponse(BaseModel):
 
 
 class BillingStartTrialRequest(BaseModel):
-    """POST /billing/start-trial — optional: the plan the admin was reviewing.
-    Recorded so the Subscription page can show what they picked; the
-    evaluation itself is always Professional."""
+    """POST /billing/start-trial — optional: the plan the admin chose. It
+    becomes the trial's scheduled plan; the trial itself runs on Core."""
     plan_code: Optional[str] = Field(None, max_length=30)
 
 
 class BillingStartTrialResponse(BaseModel):
-    """POST /billing/start-trial — response confirming the org's conversion
-    to a 30-day Professional Evaluation, no Stripe/card involved."""
+    """POST /billing/start-trial — response confirming the org's 30-day free
+    trial (Core now, the chosen plan scheduled), no Stripe/card involved."""
     workspace_type: str
     trial_ends_at: datetime
+    effective_plan_code: Optional[str] = None
+    scheduled_plan_code: Optional[str] = None
 
 
 class BillingCancelRequest(BaseModel):

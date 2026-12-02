@@ -34,11 +34,11 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, text
+from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_super_admin
-from app.core.jurisdiction import CODE_TO_COUNTRY_NAME
+from app.core.jurisdiction import CODE_TO_COUNTRY_NAME, COUNTRY_NAME_TO_CODE, JURISDICTION_TAX_SCHEMAS
 from app.database import get_db
 from app.modules.organizations.models import Organization
 from app.modules.billing import jurisdiction_entitlement
@@ -76,14 +76,32 @@ def _resolve_plan_label(db: Session, plan_version_id: int) -> tuple[Optional[str
     return (plan.code if plan else None), (plan.name if plan else None)
 
 
+def _organization_billing_currency(org: Organization) -> str:
+    if org.currency:
+        return org.currency.upper()
+    country = (org.country or "").strip()
+    if not country:
+        return "USD"
+    code = country.upper()
+    if len(code) != 2:
+        code = COUNTRY_NAME_TO_CODE.get(country.lower(), code)
+    if code == "GB":
+        code = "UK"
+    schema = JURISDICTION_TAX_SCHEMAS.get(code)
+    return schema["currency"] if schema else "USD"
+
+
 @router.get("/billing/subscriptions")
 def list_all_subscriptions(
-    status: Optional[str] = Query(None, description="Filter by SubscriptionStatus value, or 'NONE' for organizations with no subscription row at all"),
+    status: Optional[str] = Query(None, description="Filter by SubscriptionStatus value, resolved status, or 'NONE'"),
     workspace_type: Optional[str] = Query(None, description="Filter by Organization.workspace_type"),
     billing_classification: Optional[str] = Query(None, description="Filter by Organization.billing_classification"),
     charge_enabled: Optional[bool] = Query(None, description="Filter by Organization.charge_enabled"),
     dunning_stage: Optional[str] = Query(None, description="Filter by BillingDunningState.stage, or 'NONE' for organizations with no dunning row at all"),
     country_limit: Optional[str] = Query(None, description="'OVER' for organizations with OVER_LIMIT countries or more countries than their plan allows"),
+    renewal: Optional[str] = Query(None, description="'OVERDUE' for ACTIVE subscriptions past current_period_end"),
+    signup_path: Optional[str] = Query(None, description="Filter by resolved signup path"),
+    search: Optional[str] = Query(None, description="Search organization name, code or email"),
     db: Session = Depends(get_db),
     _admin=Depends(get_current_super_admin),
 ):
@@ -93,17 +111,8 @@ def list_all_subscriptions(
     hides every PRODUCTION org that predates the trial/billing feature (they
     were created via /auth/register, which never creates a subscription
     row). Read-only; plan/subscription mutation stays in
-    billing/admin_router.py's existing endpoints.
-
-    billing_classification/charge_enabled filters exist specifically so
-    "show me every non-chargeable org with an active subscription" — a
-    real inconsistency worth surfacing — is answerable from this one page.
-
-    dunning_stage/dunning_in_flight_run_guard (Step 4 / blocker #17) exist
-    so a Super Admin can tell a correctly-protected org (PAST_DUE, dunning
-    frozen because a run is genuinely in flight) apart from a mistakenly-
-    unrestricted one at a glance, without cross-referencing the payroll
-    runs list."""
+    billing/admin_router.py's existing endpoints."""
+    from app.modules.billing import plan_resolver
     from app.modules.billing.trial_lifecycle import resolve_trial_stage
 
     q = db.query(Organization, BillingSubscription).outerjoin(
@@ -115,16 +124,50 @@ def list_all_subscriptions(
         q = q.filter(Organization.billing_classification == billing_classification)
     if charge_enabled is not None:
         q = q.filter(Organization.charge_enabled == charge_enabled)
-    if status:
-        if status == "NONE":
-            q = q.filter(BillingSubscription.id.is_(None))
-        else:
-            q = q.filter(BillingSubscription.status == status)
+    if search:
+        needle = f"%{search.strip().lower()}%"
+        q = q.filter(or_(func.lower(Organization.organization_name).like(needle),
+                         func.lower(func.coalesce(Organization.organization_code, "")).like(needle),
+                         func.lower(func.coalesce(Organization.email, "")).like(needle)))
 
     dunning_states = {s.organization_id: s for s in db.query(BillingDunningState).all()}
+    paid_invoice_statuses = ("PAID", "PARTIALLY_REFUNDED")
+    invoice_stats_rows = (
+        db.query(
+            BillingInvoice.organization_id,
+            func.count(BillingInvoice.id).label("invoice_count"),
+            func.sum(case((BillingInvoice.status.in_(paid_invoice_statuses), 1), else_=0)).label("paid_invoice_count"),
+            func.max(BillingInvoice.issued_at).label("last_invoice_at"),
+        )
+        .group_by(BillingInvoice.organization_id)
+        .all()
+    )
+    invoice_stats = {
+        row.organization_id: {
+            "invoice_count": int(row.invoice_count or 0),
+            "paid_invoice_count": int(row.paid_invoice_count or 0),
+            "last_invoice_at": row.last_invoice_at,
+        }
+        for row in invoice_stats_rows
+    }
 
+    pairs = q.order_by(Organization.organization_name.asc()).all()
+    org_ids = [org.id for org, _ in pairs]
+
+    country_usage_by_org = jurisdiction_entitlement.bulk_org_country_usage(
+        db, {org.id: sub for org, sub in pairs}
+    )
+    commercial_by_org = plan_resolver.resolve_commercial_states(db, org_ids, include_entitlements=False)
+    # Duplicate names are counted across ALL organizations, not just the rows
+    # left after filtering - a search must not hide that a name is shared.
+    name_counts: dict[str, int] = {}
+    for (name,) in db.query(Organization.organization_name).all():
+        key = (name or "").strip().lower()
+        name_counts[key] = name_counts.get(key, 0) + 1
+
+    now = datetime.utcnow()
     rows = []
-    for org, sub in q.order_by(Organization.organization_name.asc()).all():
+    for org, sub in pairs:
         dunning_row = dunning_states.get(org.id)
         row_dunning_stage = dunning_row.stage if dunning_row else None
         if dunning_stage:
@@ -133,8 +176,7 @@ def list_all_subscriptions(
             if dunning_stage != "NONE" and row_dunning_stage != dunning_stage:
                 continue
 
-        # Country entitlement usage (billing/jurisdiction_entitlement.py).
-        country_usage = jurisdiction_entitlement.org_country_usage(db, org.id)
+        country_usage = country_usage_by_org[org.id]
         if country_limit == "OVER":
             limit_value = country_usage["countries_limit"]
             over = country_usage["countries_over_limit"] > 0 or (
@@ -143,150 +185,169 @@ def list_all_subscriptions(
             if not over:
                 continue
 
-        if sub is None:
-            rows.append({
-                "subscription_id": None,
-                "organization_id": org.id,
-                "organization_name": org.organization_name,
-                "workspace_type": org.workspace_type,
-                "billing_classification": org.billing_classification,
-                "charge_enabled": org.charge_enabled,
-                "billing_authority": None,
-                "status": "NONE",
-                "trial_stage": None,
-                "plan_code": None,
-                "plan_name": None,
-                "current_period_start": None,
-                "current_period_end": None,
-                "grace_period_ends_at": None,
-                "dunning_stage": row_dunning_stage,
-                "dunning_in_flight_run_guard": dunning_row.in_flight_run_guard if dunning_row else False,
-                **country_usage,
-            })
+        comm = commercial_by_org.get(org.id, {})
+        resolved_status = comm.get("status") or ("NONE" if sub is None else sub.status)
+        if status:
+            if status == "NONE" and resolved_status != "NONE":
+                continue
+            if status != "NONE" and resolved_status != status and (sub is None or sub.status != status):
+                continue
+
+        resolved_signup_path = comm.get("signup_path")
+        if signup_path and resolved_signup_path != signup_path:
             continue
 
-        plan_code, plan_name = _resolve_plan_label(db, sub.plan_version_id)
-        rows.append({
-            "subscription_id": sub.id,
-            "organization_id": org.id,
-            "organization_name": org.organization_name,
-            "workspace_type": org.workspace_type,
-            "billing_classification": org.billing_classification,
-            "charge_enabled": org.charge_enabled,
-            "billing_authority": sub.billing_authority,
-            "status": sub.status,
-            # Derived stage (ACTIVE/GRACE_READONLY/CLOSED), same pure
-            # function the expiry sweep uses — the raw `status` column
-            # stays "TRIALING" through grace and closure, so the table
-            # would otherwise show a stale trial as still-active.
-            "trial_stage": resolve_trial_stage(sub),
-            "plan_code": plan_code,
-            "plan_name": plan_name,
-            "current_period_start": sub.current_period_start,
-            "current_period_end": sub.current_period_end,
-            "grace_period_ends_at": sub.grace_period_ends_at,
-            "dunning_stage": row_dunning_stage,
-            "dunning_in_flight_run_guard": dunning_row.in_flight_run_guard if dunning_row else False,
-            **country_usage,
-        })
+        row = _build_subscription_registry_row(
+            org=org, sub=sub, comm=comm, country_usage=country_usage,
+            dunning_row=dunning_row, invoice_stats=invoice_stats.get(org.id),
+            duplicate_name_count=max(0, name_counts.get((org.organization_name or "").strip().lower(), 0) - 1),
+            now=now,
+        )
+        if renewal == "OVERDUE" and not row["renewal_overdue"]:
+            continue
+        rows.append(row)
+
+    # Response shape is a contract: the registry page reads `subscriptions`.
     return {"subscriptions": rows, "total": len(rows)}
+
+
+def _build_subscription_registry_row(*, org, sub, comm, country_usage, dunning_row, invoice_stats, duplicate_name_count, now):
+    from app.modules.billing.trial_lifecycle import resolve_trial_stage
+
+    resolved_status = comm.get("status") or ("NONE" if sub is None else sub.status)
+    effective_plan = comm.get("effective_plan") or {}
+    scheduled_plan = comm.get("scheduled_plan") or {}
+    billing_route = None
+    if comm.get("billing_authority") == "ENTERPRISE_ORDER_FORM":
+        billing_route = "order_form"
+    elif sub is not None and sub.stripe_subscription_id:
+        billing_route = "stripe"
+    elif sub is not None:
+        billing_route = "manual"
+    renewal_overdue = bool(
+        resolved_status == "ACTIVE"
+        and sub is not None
+        and sub.current_period_end
+        and sub.current_period_end < now
+        and not sub.cancel_requested_at
+        and billing_route != "order_form"
+    )
+    inv = invoice_stats or {"invoice_count": 0, "paid_invoice_count": 0, "last_invoice_at": None}
+    return {
+        "subscription_id": sub.id if sub is not None else None,
+        "organization_id": org.id,
+        "organization_name": org.organization_name,
+        "organization_code": org.organization_code,
+        "organization_email": org.email,
+        "organization_created_at": _z(org.created_at),
+        "duplicate_name_count": duplicate_name_count,
+        "jurisdiction": org.country,
+        "billing_currency": _organization_billing_currency(org),
+        "invoice_count": inv.get("invoice_count", 0),
+        "paid_invoice_count": inv.get("paid_invoice_count", 0),
+        "last_invoice_at": _z(inv.get("last_invoice_at")),
+        "workspace_type": org.workspace_type,
+        "billing_classification": org.billing_classification,
+        "charge_enabled": org.charge_enabled,
+        "billing_authority": comm.get("billing_authority"),
+        "status": sub.status if sub is not None else "NONE",
+        "resolved_status": resolved_status,
+        "trial_stage": resolve_trial_stage(sub) if sub is not None else None,
+        "plan_code": effective_plan.get("code"),
+        "plan_name": effective_plan.get("name"),
+        "effective_plan_code": effective_plan.get("code"),
+        "effective_plan_name": effective_plan.get("name"),
+        "scheduled_plan_code": scheduled_plan.get("code"),
+        "scheduled_plan_name": scheduled_plan.get("name"),
+        "scheduled_plan_inferred": comm.get("scheduled_plan_inferred", False),
+        "signup_path": comm.get("signup_path"),
+        "signup_path_inferred": comm.get("signup_path_inferred", False),
+        "next_charge_date": _z(comm.get("next_charge_date")),
+        "billing_route": billing_route,
+        "renewal_overdue": renewal_overdue,
+        "current_period_start": _z(sub.current_period_start) if sub is not None else None,
+        "current_period_end": _z(sub.current_period_end) if sub is not None else None,
+        "grace_period_ends_at": _z(sub.grace_period_ends_at) if sub is not None else None,
+        "dunning_stage": dunning_row.stage if dunning_row else None,
+        "dunning_in_flight_run_guard": dunning_row.in_flight_run_guard if dunning_row else False,
+        **country_usage,
+    }
+
+
+def get_subscription_registry_row(db: Session, organization_id: int) -> Optional[dict]:
+    from app.modules.billing import plan_resolver
+
+    org = db.query(Organization).filter(Organization.id == organization_id).first()
+    if org is None:
+        return None
+    sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
+    dunning_row = db.query(BillingDunningState).filter(BillingDunningState.organization_id == organization_id).first()
+    country_usage = jurisdiction_entitlement.bulk_org_country_usage(db, {org.id: sub})[org.id]
+    comm = plan_resolver.resolve_commercial_states(db, [org.id], include_entitlements=False).get(org.id, {})
+    paid_invoice_statuses = ("PAID", "PARTIALLY_REFUNDED")
+    inv_row = (
+        db.query(
+            func.count(BillingInvoice.id).label("invoice_count"),
+            func.sum(case((BillingInvoice.status.in_(paid_invoice_statuses), 1), else_=0)).label("paid_invoice_count"),
+            func.max(BillingInvoice.issued_at).label("last_invoice_at"),
+        )
+        .filter(BillingInvoice.organization_id == organization_id)
+        .first()
+    )
+    invoice_stats = {
+        "invoice_count": int(getattr(inv_row, "invoice_count", 0) or 0),
+        "paid_invoice_count": int(getattr(inv_row, "paid_invoice_count", 0) or 0),
+        "last_invoice_at": getattr(inv_row, "last_invoice_at", None),
+    }
+    dup = (
+        db.query(func.count(Organization.id))
+        .filter(func.lower(func.trim(Organization.organization_name)) == (org.organization_name or "").strip().lower(),
+                Organization.id != org.id)
+        .scalar()
+    ) or 0
+    return _build_subscription_registry_row(
+        org=org, sub=sub, comm=comm, country_usage=country_usage, dunning_row=dunning_row,
+        invoice_stats=invoice_stats, duplicate_name_count=int(dup), now=datetime.utcnow(),
+    )
 
 
 # ── Zoiko Commercial: Revenue & Collections ───────────────────────────────
 
 def _suspended_dunning_orgs(db: Session) -> list[dict]:
-    """Organizations currently suspended/restricted by dunning — shared by
-    revenue-collections' past_due list AND the alerts feed (billing
-    category). A restricted org with in_flight_run_guard True is NOT
-    treated as at-risk: the guard means an actual payroll run is in flight
-    and the restriction isn't imminently destructive (see dunning.py)."""
-    rows = (
-        db.query(BillingDunningState, Organization)
-        .join(Organization, Organization.id == BillingDunningState.organization_id)
-        .order_by(Organization.organization_name.asc())
-        .all()
-    )
-    return [
-        {
-            "organization_id": org.id,
-            "organization_name": org.organization_name,
-            "dunning_stage": state.stage,
-            "in_flight_run_guard": state.in_flight_run_guard,
-        }
-        for state, org in rows
-    ]
+    """Organizations whose subscription is PAST_DUE (with their dunning
+    state when one exists) - shared by Revenue & Collections and the alerts
+    feed. See billing/revenue_report.past_due_organizations."""
+    from app.modules.billing.revenue_report import past_due_organizations
+
+    return past_due_organizations(db)
 
 
 @router.get("/commercial/revenue-collections")
 def revenue_collections(
+    period: str = "this_month",
+    jurisdiction: Optional[str] = None,
+    plan: Optional[str] = None,
+    currency: Optional[str] = None,
+    status: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
     db: Session = Depends(get_db),
     _admin=Depends(get_current_super_admin),
 ):
-    """Zoiko's own subscription revenue — deliberately named and placed
-    under /commercial (Zoiko Commercial), NOT under /finance, and never to
-    be merged with GET /super-admin/finance/overview or /finance/summary
-    (service.py), which sum customer PAYROLL money movement across orgs.
-    These are two different legal-entity ledgers: this endpoint reports
-    what customers pay Zoiko (BillingInvoice rows); the finance endpoints
-    report payroll net totals that belong to the customers themselves.
-    Mixing them mislabels either one.
+    """Zoiko's own subscription revenue — deliberately under /commercial
+    (Zoiko Commercial), NOT /finance, and never merged with the finance
+    endpoints, which sum customer PAYROLL money movement. Two different
+    ledgers; mixing them mislabels either one.
 
-    MRR here is the sum of PAID BillingInvoice totals issued since the
-    first of this month — populated by the real Stripe invoice.paid
-    webhook path (billing/router.py:_write_invoice_from_stripe), never a
-    placeholder. Split by currency because Zoiko invoices carry a currency
-    column and a cross-currency aggregate without that breakdown silently
-    implies a single denomination."""  # noqa: E501
-    current_month_start = date.today().replace(day=1)
+    Definitions (MRR = paying subscriptions only, trial pipeline, pending
+    payment, collected/outstanding, churn, billing currency) live in
+    billing/revenue_report.py. Amounts are always per currency."""
+    from app.modules.billing.revenue_report import build_revenue_report
 
-    paid_invoices = (
-        db.query(BillingInvoice)
-        .filter(BillingInvoice.status == "PAID", BillingInvoice.issued_at >= current_month_start)
-        .all()
+    return build_revenue_report(
+        db, period=period, jurisdiction=jurisdiction, plan=plan, currency=currency,
+        status=status, start_date=start_date, end_date=end_date,
     )
-    mrr_total = sum((inv.total or 0) for inv in paid_invoices)
-    mrr_by_currency: dict[str, dict] = {}
-    for inv in paid_invoices:
-        bucket = mrr_by_currency.setdefault(inv.currency or "UNK", {"total": 0, "invoices": 0})
-        bucket["total"] += inv.total or 0
-        bucket["invoices"] += 1
-
-    active_subs = (
-        db.query(func.count(BillingSubscription.id))
-        .filter(BillingSubscription.status == "ACTIVE")
-        .scalar()
-    ) or 0
-    cancelled_this_month = (
-        db.query(func.count(BillingSubscription.id))
-        .filter(
-            BillingSubscription.status == "CANCELLED",
-            BillingSubscription.updated_at >= current_month_start,
-        )
-        .scalar()
-    ) or 0
-
-    # Simple churn: cancelled-this-month over the base that could have
-    # churned (cancelled + still active). Computed in the response, not a
-    # separate endpoint — it's a ratio of the two counts right above.
-    churn_base = active_subs + cancelled_this_month
-    churn_pct = round((cancelled_this_month / churn_base) * 100, 2) if churn_base else 0.0
-
-    return {
-        "mrr_this_month": str(mrr_total),
-        "mrr_by_currency": [
-            {
-                "currency": cur,
-                "total": str(bucket["total"]),
-                "invoices": bucket["invoices"],
-            }
-            for cur, bucket in mrr_by_currency.items()
-        ],
-        "paid_invoices_this_month": len(paid_invoices),
-        "active_subscriptions": active_subs,
-        "cancelled_this_month": cancelled_this_month,
-        "churn_pct": churn_pct,
-        "past_due": _suspended_dunning_orgs(db),
-    }
 
 
 # ── Payroll Operations: cross-tenant Payroll Runs monitor ─────────────────
@@ -719,13 +780,7 @@ def list_exceptions(
 
 # ── Platform: Service Health ───────────────────────────────────────────────
 
-def _z(ts: Optional[datetime]) -> Optional[str]:
-    """UTC timestamp with an explicit Z (naive values are UTC by convention)."""
-    if ts is None:
-        return None
-    if ts.tzinfo is not None:
-        ts = ts.astimezone(timezone.utc).replace(tzinfo=None)
-    return ts.replace(microsecond=0).isoformat() + "Z"
+from app.core.time_utils import utc_iso_z as _z
 
 
 # job key -> (label, what it does)
@@ -736,6 +791,7 @@ _JOB_INFO = {
     "assist_sweep": ("Assist maintenance", "Knowledge expiry and Assist retention clean-up."),
     "support_access_sweep": ("Support access sweep", "Ends expired support grants and escalates overdue reviews."),
     "token_cleanup_sweep": ("Token clean-up", "Removes expired revoked tokens and one-time links."),
+    "trial_reminder": ("Trial reminders", "Emails no-card trials 7 and 1 days before they end (BIL-005)."),
 }
 
 
@@ -749,6 +805,7 @@ def _job_interval_seconds(name: str) -> int:
         "assist_sweep": settings.ASSIST_SWEEP_INTERVAL_HOURS * 3600,
         "support_access_sweep": settings.SUPPORT_ACCESS_SWEEP_INTERVAL_SECONDS,
         "token_cleanup_sweep": settings.TOKEN_CLEANUP_SWEEP_INTERVAL_HOURS * 3600,
+        "trial_reminder": settings.TRIAL_REMINDER_INTERVAL_HOURS * 3600,
     }.get(name, 86400)
 
 
@@ -798,6 +855,7 @@ def _service_health_report(db: Session) -> dict:
         _job_health("trial_expiry_sweep", billing_scheduler.last_run_status, now),
         _job_health("dunning_sweep", billing_scheduler.dunning_last_run_status, now),
         _job_health("bwm_aggregation", billing_scheduler.bwm_last_run_status, now),
+        _job_health("trial_reminder", billing_scheduler.trial_reminder_last_run_status, now),
         _job_health("assist_sweep", assist_scheduler.last_run_status, now),
         _job_health("support_access_sweep", support_access_scheduler.last_run_status, now),
         _job_health("token_cleanup_sweep", auth_scheduler.last_run_status, now),
@@ -843,6 +901,40 @@ def service_health(
 def _integration(slug, name, category, configured, status, description, optional=False):
     return {"slug": slug, "name": name, "category": category, "configured": bool(configured),
             "optional": optional, "status": status, "description": description}
+
+
+@router.get("/platform/email-health")
+def email_health(db: Session = Depends(get_db), _admin=Depends(get_current_super_admin)):
+    """Email delivery configuration health (billing overhaul P4). Names,
+    modes and yes/no facts only - never a password, key or full SMTP
+    credential.
+
+    mode: production (real delivery) | local (blocked unless the Mailpit
+    sandbox is on) | test. See docs/billing/EMAIL_AND_BILLING_SETTINGS.md."""
+    from app.config import settings
+    from app.core import outbound
+    from app.services import email_service
+
+    smtp = email_service._get_smtp_settings(db=db)
+    mode = {outbound.PRODUCTION_LIKE: "production", outbound.LOCAL: "local", outbound.TEST: "test"}.get(
+        outbound.delivery_mode(), outbound.delivery_mode())
+    from_address = (smtp.get("from_email") or "").strip()
+    domain = from_address.rsplit("@", 1)[-1].lower() if "@" in from_address else ""
+    target = outbound.smtp_target(smtp) if smtp.get("host") else None
+    sandbox = outbound.sandbox_enabled()
+    return {
+        "mode": mode,
+        "smtp_host_set": bool((smtp.get("host") or "").strip()),
+        "from_address": from_address,
+        "from_domain_valid": bool(domain) and not domain.endswith((".example", ".invalid", ".test", ".local", "localhost")),
+        "sandbox_enabled": sandbox,
+        "sandbox_target": (f"{settings.LOCAL_MAIL_SANDBOX_HOST}:{settings.LOCAL_MAIL_SANDBOX_PORT}"
+                           if sandbox else None),
+        "emails_leave_this_server": target is not None,
+        "stripe_webhook_secret_set": bool(settings.STRIPE_WEBHOOK_SECRET),
+        "delivered_status_available": False,   # D7: needs the mail provider's delivery webhooks
+        "problems": email_service.email_delivery_problems(db),
+    }
 
 
 @router.get("/platform/integrations")
@@ -1156,7 +1248,7 @@ def list_alerts(
         alerts.append({
             "severity": "medium" if protected else "high",
             "category": "billing",
-            "message": f"{org['organization_name']}: {org['dunning_stage']}"
+            "message": f"{org['organization_name']}: {org['dunning_stage'] or 'PAST_DUE'}"
             + (" (protected)" if protected else ""),
             "link": "/super-admin/subscriptions-billing",
         })

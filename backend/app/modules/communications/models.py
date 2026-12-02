@@ -54,6 +54,10 @@ class CommunicationEvent(Base):
     provider_response = Column(Text, nullable=True)
     # Real number of delivery attempts (retries on transient failures count).
     attempt_count = Column(Integer, nullable=False, default=1)
+    # The billing document (billing_documents.id) this email delivered, when
+    # it delivered one. Plain integer like organization_id: the audit row must
+    # outlive what it describes.
+    billing_document_id = Column(Integer, nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     def __repr__(self):

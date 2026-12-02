@@ -90,13 +90,13 @@ export default function TrialSignupPage() {
               marginBottom: "14px"
             }}>
               <Zap size={13} />
-              30-DAY PROFESSIONAL EVALUATION
+              30-DAY FREE TRIAL · CORE FEATURES
             </div>
             <h1 style={{ fontSize: "26px", fontWeight: "800", color: "#111827", margin: 0, letterSpacing: "-0.5px" }}>
               Try Zoiko Payroll free
             </h1>
             <p style={{ fontSize: "14px", color: "#6B7280", margin: "8px 0 0 0" }}>
-              Explore pay runs, statutory rates and payslips for 30 days. No tax identifiers required.
+              Explore pay runs, statutory rates and payslips for 30 days on Core features. Choose Professional (or another plan) whenever you are ready. No tax identifiers required.
             </p>
           </div>
 

@@ -234,6 +234,8 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                 <dl className="divide-y divide-border">
                   <DetailRow label="Bank name" value={employee.bankName} />
                   <DetailRow label="Bank account" value={employee.bankAccountNumber} />
+                  <DetailRow label="Account holder" value={employee.accountHolderName} />
+                  <DetailRow label="Bank branch" value={employee.bankBranch} />
                   {/* PAN is India's tax ID — a Hong Kong employee shows their HK
                       identifiers and HKICL routing in the block below instead. */}
                   {employee.countryCode !== "HK" && <DetailRow label="PAN" value={employee.panNumber} />}

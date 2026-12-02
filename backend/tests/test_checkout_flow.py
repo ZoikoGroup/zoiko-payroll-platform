@@ -1150,9 +1150,14 @@ def test_trialing_subscription_with_card_changes_plan_in_place_not_second_checko
     assert r.json()["plan_changed"] is True
     session_create.assert_not_called()
     assert modify.call_args.args[0] == "sub_FAKE_DEFERRED"
+    # Before the first charge only the SCHEDULED plan changes (no proration);
+    # the trial keeps its effective plan until Stripe charges.
+    assert modify.call_args.kwargs["proration_behavior"] == "none"
     _db.expire_all()
-    assert _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).one() \
-        .plan_version_id == _business_version.id
+    row = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).one()
+    assert row.scheduled_plan_version_id == _business_version.id
+    assert row.plan_version_id == sub.plan_version_id
+    assert "scheduled" in r.json()["message"]
 
 
 def test_no_card_trial_upgrade_defers_first_charge_to_trial_end(client):
@@ -1266,8 +1271,13 @@ def test_start_trial_records_the_plan_the_admin_picked(client):
     r = client.post("/api/billing/start-trial", json={"plan_code": "business"}, headers=_auth(token))
     assert r.status_code == 200, r.text
     body = client.get("/api/billing/my-subscription", headers=_auth(token)).json()
-    # The evaluation runs on Professional features; the choice is remembered.
-    assert body["plan_code"] == "PROFESSIONAL" and body["is_trial"] is True
+    # The trial runs on Core (Professional when Core isn't published, as in
+    # parts of this module) - never on the bigger chosen plan, which is the
+    # SCHEDULED plan.
+    assert body["is_trial"] is True
+    assert body["plan_code"] in ("CORE", "PROFESSIONAL")
+    assert body["commercial_state"]["scheduled_plan"]["code"] == "BUSINESS"
+    assert body["commercial_state"]["signup_path"] == "trial"
     assert body["intended_plan_code"] == "BUSINESS"
 
 
@@ -1277,3 +1287,46 @@ def test_start_trial_still_works_without_a_body(client):
     r = client.post("/api/billing/start-trial", headers=_auth(token))
     assert r.status_code == 200, r.text
     assert client.get("/api/billing/my-subscription", headers=_auth(token)).json()["intended_plan_code"] is None
+
+
+# ── Stripe event aliases ────────────────────────────────────────────────────
+# Stripe accounts on different API versions emit async_payment_succeeded for
+# delayed payment methods and payment_succeeded instead of invoice.paid. Both
+# carry the same payload as their better-known counterparts, so they must
+# activate/recover a subscription identically.
+
+def test_webhook_async_payment_succeeded_activates_checkout(client):
+    org, _ = _make_org_with_admin("ASYNCPAY", "async-pay-admin@example.com")
+    r = _post_webhook(client, "checkout.session.async_payment_succeeded", {
+        "metadata": {"organization_id": str(org.id), "plan_version_id": str(_version.id)},
+        "subscription": "sub_ASYNC_PAY_001",
+    }, event_id="evt_async_pay_001")
+    assert r.status_code == 200, r.text
+    _db.expire_all()
+    sub = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).one()
+    assert sub.status == SubscriptionStatus.ACTIVE.value
+    assert sub.stripe_subscription_id == "sub_ASYNC_PAY_001"
+
+
+def test_webhook_invoice_payment_succeeded_recovers_to_active(client):
+    org, _ = _make_org_with_admin("INVSUCC", "inv-succ-admin@example.com")
+    token = _token_for("inv-succ-admin@example.com")
+    r = _confirm(client, "inv-succ-admin@example.com",
+                 _stripe_session(org.id, subscription="sub_INV_SUCC_001"), token=token)
+    assert r.status_code == 200, r.text
+
+    failed = _post_webhook(client, "invoice.payment_failed", {
+        "subscription": "sub_INV_SUCC_001", "id": "in_INV_SUCC_FAILED",
+    }, event_id="evt_inv_succ_failed_001")
+    assert failed.status_code == 200, failed.text
+    _db.expire_all()
+    assert _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).one() \
+        .status == SubscriptionStatus.PAST_DUE.value
+
+    paid = _post_webhook(client, "invoice.payment_succeeded", {
+        "subscription": "sub_INV_SUCC_001", "id": "in_INV_SUCC_PAID", "amount_paid": 5000,
+    }, event_id="evt_inv_succ_paid_001")
+    assert paid.status_code == 200, paid.text
+    _db.expire_all()
+    assert _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).one() \
+        .status == SubscriptionStatus.ACTIVE.value

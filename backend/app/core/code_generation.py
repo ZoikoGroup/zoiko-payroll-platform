@@ -16,7 +16,7 @@ import re
 from datetime import datetime
 from typing import Optional, Type
 
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 
@@ -51,6 +51,7 @@ def generate_employee_code(db: Session, organization_id: int) -> str:
     counted both HR Employee and payroll rows).
     """
     from app.modules.organizations.models import Organization
+    from app.core.authz.scopes import organization_scoped
     from app.modules.payroll.models import PayrollEmployee
 
     db.execute(
@@ -67,7 +68,19 @@ def generate_employee_code(db: Session, organization_id: int) -> str:
         PayrollEmployee.employee_code.like(f"{org_code}E%"),
     ).count()
 
-    return f"{org_code}E{payroll_count + 1:05d}"
+    # The count is only a starting point: a deleted employee, or a company's
+    # own employee ID that happens to look like a generated one, can leave
+    # count+1 already in use. Skip forward to the first free code
+    # (compared case-insensitively, as employee IDs are).
+    seq = payroll_count + 1
+    while True:
+        candidate = f"{org_code}E{seq:05d}"
+        taken = organization_scoped(db, PayrollEmployee, organization_id).with_entities(PayrollEmployee.id).filter(
+            func.upper(PayrollEmployee.employee_code) == candidate.upper(),
+        ).first()
+        if not taken:
+            return candidate
+        seq += 1
 
 
 def generate_business_code(

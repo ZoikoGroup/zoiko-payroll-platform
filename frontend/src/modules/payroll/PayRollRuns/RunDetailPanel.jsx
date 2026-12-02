@@ -5,7 +5,8 @@ import { useToast } from "../ToastContext";
 import { getPayrollLabels, getIncomeTaxLines } from "../../../utils/jurisdictionLabels";
 import { formatCurrency, createCurrencyFormatterForCode, getCountryNameFromCode, getCurrencyForJurisdiction } from "../../../utils/currency";
 import CountryTotalsTable from "../../../components/payroll/CountryTotalsTable";
-import RunStatusTimeline from "./RunStatusTimeline";
+import { RunHeaderAction } from "./RunWorkflowTracker";
+import useRunAdvance from "./useRunAdvance";
 import AssistInlinePanel from "../../assist/AssistInlinePanel";
 import SGRunPreflightPanel from "./SGRunPreflightPanel";
 import HKRunPreflightPanel from "./HKRunPreflightPanel";
@@ -431,7 +432,7 @@ function EmployeeRow({ item, leave, fmtCurrency: orgFmtCurrency, currencyByCount
   );
 }
 
-export default function RunDetailPanel({ run, onClose, fmtCurrency }) {
+export default function RunDetailPanel({ run, onClose, fmtCurrency, canOperate = false, onRunChanged }) {
   const [detail, setDetail] = useState(null);
   const [items, setItems] = useState([]);
   const [leaveSummary, setLeaveSummary] = useState({});
@@ -464,6 +465,13 @@ export default function RunDetailPanel({ run, onClose, fmtCurrency }) {
     load();
   }, [load]);
 
+  // Move this run forward from here, with the same dialogs and server checks
+  // as the Payroll Runs list (useRunAdvance); refresh this view and the list.
+  const { requestAdvance, advancingId, dialog: advanceDialog } = useRunAdvance({
+    fmtCurrency,
+    onAdvanced: () => { load(); onRunChanged?.(); },
+  });
+
   const totalsByCountry = detail?.totalsByCountry || [];
   const isMultiCountry = totalsByCountry.length > 1;
   const currencyByCountry = Object.fromEntries(
@@ -481,14 +489,15 @@ export default function RunDetailPanel({ run, onClose, fmtCurrency }) {
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center p-2 sm:p-4 md:p-6 bg-slate-950/60" onClick={onClose}>
+      {advanceDialog && <div onClick={(e) => e.stopPropagation()}>{advanceDialog}</div>}
       <div
         className="flex h-full max-h-[96vh] w-full max-w-[96vw] xl:max-w-7xl 2xl:max-w-[1560px] flex-col rounded-2xl bg-surface border border-border shadow-[0_24px_60px_rgba(0,0,0,0.25)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-surface">
-          <div className="flex items-center gap-3">
-            <div>
-              <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-4 sm:px-6 py-4 border-b border-border bg-surface">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold text-foreground">
                   Payroll Run &middot; {detail?.period || run.period}
                 </h2>
@@ -497,7 +506,17 @@ export default function RunDetailPanel({ run, onClose, fmtCurrency }) {
               <p className="text-xs text-foreground-muted mt-0.5">Run details and employee-level breakdown</p>
             </div>
           </div>
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2 sm:gap-3">
+            {/* The run's next step, with the same confirmation dialogs and
+                server-side permission checks as the list (useRunAdvance). */}
+            {!loading && (
+              <RunHeaderAction
+                run={detail || run}
+                canOperate={canOperate}
+                onAdvance={requestAdvance}
+                busy={advancingId === (detail || run).id}
+              />
+            )}
             <button
               type="button"
               onClick={() => setShowAssist((prev) => !prev)}
@@ -529,8 +548,6 @@ export default function RunDetailPanel({ run, onClose, fmtCurrency }) {
             </div>
           ) : (
             <>
-              <RunStatusTimeline run={detail || run} />
-
               {detail?.attendanceOverrideReason && (
                 <div className="rounded-[14px] border border-warning/30 bg-warning/10 px-4 py-3 mb-5 text-[13px] text-foreground">
                   <strong>Run with incomplete attendance (admin override).</strong> Employees without attendance were paid as present for those days.

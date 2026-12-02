@@ -1,21 +1,16 @@
+import { formatBillingDate, calendarDaysUntil } from "../../../utils/billingDates";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Hourglass } from "lucide-react";
 
 import { apiFetch } from "../../../api/client";
+import { parseUtc } from "../../../utils/time";
 
 const DAY_MS = 86400000;
 const WARN_BELOW_DAYS = 7;
 
 function clamp01(value) {
   return Math.max(0, Math.min(1, value));
-}
-
-function daysBetween(isoEnd) {
-  if (!isoEnd) return null;
-  const end = new Date(isoEnd).getTime();
-  if (Number.isNaN(end)) return null;
-  return (end - Date.now()) / DAY_MS;
 }
 
 export default function TrialProgressBar() {
@@ -38,15 +33,17 @@ export default function TrialProgressBar() {
 
   if (!trial || !trial.trial_expires_at) return null;
 
-  const end = new Date(trial.trial_expires_at).getTime();
+  // API timestamps are naive UTC: parse them as UTC, not local time.
+  const end = parseUtc(trial.trial_expires_at)?.getTime() ?? NaN;
   const start = trial.trial_started_at
-    ? new Date(trial.trial_started_at).getTime()
+    ? parseUtc(trial.trial_started_at)?.getTime() ?? NaN
     : end - 30 * DAY_MS;
   const now = Date.now();
   const totalMs = end - start;
   if (Number.isNaN(start) || Number.isNaN(end) || totalMs <= 0) return null;
 
-  const remainingDays = Math.max(0, Math.ceil(daysBetween(trial.trial_expires_at) ?? 0));
+  // Calendar days, same as the trial banner and the subscription page.
+  const remainingDays = Math.max(0, calendarDaysUntil(trial.trial_expires_at, now) ?? 0);
   const remainingFraction = clamp01((end - now) / totalMs);
 
   const isClosed = trial.trial_status === "CLOSED";
@@ -66,20 +63,13 @@ export default function TrialProgressBar() {
       ? "var(--color-warning-light)"
       : "var(--color-primary-light)";
 
-  const expiresLabel = new Date(trial.trial_expires_at).toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
+  const expiresLabel = formatBillingDate(trial.trial_expires_at);
 
   const subtitle = isGrace
     ? "Your evaluation has ended — this workspace is read-only."
     : isClosed
       ? "Your evaluation is closed."
-      : `Evaluating since ${new Date(trial.trial_started_at).toLocaleDateString(undefined, {
-          month: "short",
-          day: "numeric",
-        })} · ends ${expiresLabel}`;
+      : `Evaluating since ${formatBillingDate(trial.trial_started_at)} · ends ${expiresLabel}`;
 
   return (
     <div

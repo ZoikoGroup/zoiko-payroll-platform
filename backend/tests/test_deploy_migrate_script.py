@@ -14,7 +14,9 @@ docs/SINGAPORE_FINAL_IMPLEMENTATION_STATUS.md §17). No database is touched.
 
 import re
 from pathlib import Path
-from tests._mx_lifecycle_pending import CERT_RUN_PACK_COLUMNS, MX_LIFECYCLE_COLUMNS, MX_LIFECYCLE_TABLES  # noqa: E402
+from tests._mx_lifecycle_pending import (  # noqa: E402
+    BILLING_OVERHAUL_TABLES, CERT_RUN_PACK_COLUMNS, MX_LIFECYCLE_COLUMNS, MX_LIFECYCLE_TABLES, PAYSLIPS_MODULE_TABLES,
+)
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "deploy_migrate.sh"
 
@@ -95,10 +97,11 @@ def test_pending_objects_are_read_from_the_real_migration_chain():
     def pending_objects(stamp):
         tables, columns = _pending_objects(stamp)
         assert MX_LIFECYCLE_TABLES <= tables
+        assert PAYSLIPS_MODULE_TABLES <= tables   # Payslips module (f6a9c4a63f0d, 3c8e1a5f7b20)
         assert {table: columns.get(table) for table in MX_LIFECYCLE_COLUMNS} == MX_LIFECYCLE_COLUMNS
         # e4b7c2a9d1f3 (certification runs tied to a pack) is pending on top of every stamp checked here.
         assert {table: columns.get(table) for table in CERT_RUN_PACK_COLUMNS} == CERT_RUN_PACK_COLUMNS
-        return tables - MX_LIFECYCLE_TABLES, {table: value for table, value in columns.items()
+        return tables - MX_LIFECYCLE_TABLES - PAYSLIPS_MODULE_TABLES - BILLING_OVERHAUL_TABLES, {table: value for table, value in columns.items()
                                                if table not in MX_LIFECYCLE_COLUMNS and table not in CERT_RUN_PACK_COLUMNS}
 
     here = os.getcwd()

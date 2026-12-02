@@ -314,9 +314,10 @@ def test_alembic_heads_is_single_head():
     # Both grow from c3e8a1d5f7b2; the no-op merge b5f3e8a1c6d9 joins them (PR #179 two-heads deploy failure).
     # Spain (ZP-ES-ENG-001) 86f1ec062709 (payslip_items.es_calculation_snapshot) and e4b7c2a9d1f3
     # (certification runs tied to a pack) both grow from merge b5f3e8a1c6d9; the no-op merge
-    # c8d2f6a4e1b9 joins them. d3f5a7c9e2b1 (Microsoft / Apple sign-in and Company SSO domain
-    # tables) grows from that merge and is the single head.
-    assert heads == ["d3f5a7c9e2b1"]   # social sign-in tables on merge c8d2f6a4e1b9
+    # c8d2f6a4e1b9 joins them; d3f5a7c9e2b1 (social sign-in) grows from it and the Payslips /
+    # India CTC chain (9ffb5ff78e85 ... c7e2a9d4f1b6) then employee bank holder/branch 49a6301fb17b,
+    # then billing signup intent + scheduled plan b6d41e9a2c73, then billing documents d304f3ca7228: the single head.
+    assert heads == ["d304f3ca7228"]
 
 
 def test_real_alembic_script_directory_loads_single_head():
@@ -328,8 +329,11 @@ def test_real_alembic_script_directory_loads_single_head():
     cfg = Config(str(_BACKEND_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(_BACKEND_ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert list(script.get_heads()) == ["d3f5a7c9e2b1"]   # social sign-in tables
+    assert list(script.get_heads()) == ["d304f3ca7228"]   # billing documents
+    assert script.get_revision("d304f3ca7228").down_revision == "b6d41e9a2c73"
+    assert script.get_revision("b6d41e9a2c73").down_revision == "49a6301fb17b"
     assert script.get_revision("d3f5a7c9e2b1").down_revision == "c8d2f6a4e1b9"
+    assert script.get_revision("9ffb5ff78e85").down_revision == "d3f5a7c9e2b1"
     assert script.get_revision("c8d2f6a4e1b9").down_revision == ("86f1ec062709", "e4b7c2a9d1f3")
     assert script.get_revision("e4b7c2a9d1f3").down_revision == "b5f3e8a1c6d9"
     assert script.get_revision("86f1ec062709").down_revision == "b5f3e8a1c6d9"
@@ -411,7 +415,7 @@ def test_alembic_branchpoints_are_only_the_known_existing_ones():
 def test_no_duplicate_revision_ids_in_versions_directory():
     revs = _parse_revisions()
     assert len(revs) == len(set(revs))
-    assert len(revs) == 284   # + certification runs e4b7c2a9d1f3 + merge c8d2f6a4e1b9 + social sign-in d3f5a7c9e2b1
+    assert len(revs) == 293   # ... + billing documents d304f3ca7228 + billing signup intent/scheduled plan b6d41e9a2c73 + employee bank holder/branch 49a6301fb17b + social sign-in d3f5a7c9e2b1 (main) + CTC policy 9ffb5ff78e85 + run status events f6a9c4a63f0d + payslip distributions 3c8e1a5f7b20 + employee links 7d2b9e4c1a60 + revisions 9a4f6c2d8b31 + settings/audit c7e2a9d4f1b6
                               # + Spain es_foundation 86f1ec062709; rugvedh's 272 (Mexico lifecycle + Belgium + Malaysia + merges) + UAE ad01fc67ce44
                               # + Belgium Block K b7e4c2a9d5f1 + merge e3f9a7c1b5d2 + Belgium M-ECWC e9c4b7a2d6f3
                               # + report-field source_column widening a4c7e1f9b3d8

@@ -317,6 +317,14 @@ class Settings(BaseSettings):
     # trial-expiry-run) on a timer — same pattern as ASSIST_SWEEP_ENABLED.
     TRIAL_SWEEP_ENABLED: bool = True
     TRIAL_SWEEP_INTERVAL_HOURS: int = 24
+    # BIL-005 "your free trial ends soon" for NO-CARD trials, N calendar days
+    # (UTC) before the trial end (comma-separated). Trials with a card get it
+    # from Stripe's customer.subscription.trial_will_end event instead.
+    # Idempotent: each (trial, N) is emailed once however often the job runs.
+    # Also off whenever TRIAL_SWEEP_ENABLED is off (same trial automation).
+    TRIAL_REMINDER_ENABLED: bool = True
+    TRIAL_REMINDER_DAYS: str = "7,1"
+    TRIAL_REMINDER_INTERVAL_HOURS: int = 6
 
     # ── Revoked-token cleanup (modules/auth/scheduler.py) ───────────────
     # Deletes revoked_tokens rows once their own expires_at has passed --

@@ -18,6 +18,8 @@ export const STANDARD_EMPLOYEE_FIELDS = [
   { key: "ctc", label: "CTC (annual)", type: "number" },
   { key: "bankName", label: "Bank name", type: "text" },
   { key: "bankAccountNumber", label: "Bank account number", type: "text" },
+  { key: "accountHolderName", label: "Account holder name", type: "text" },
+  { key: "bankBranch", label: "Bank branch", type: "text" },
   { key: "ifscCode", label: "IFSC code", type: "text", uppercase: true },
   { key: "panNumber", label: "PAN number", type: "text", uppercase: true },
   { key: "uan", label: "UAN (PF)", type: "text" },

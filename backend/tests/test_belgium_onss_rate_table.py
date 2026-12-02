@@ -101,16 +101,17 @@ def _blocked(table, decision):
     return caught.value.key
 
 
-def test_a_signed_file_does_not_sign_its_rows_an_unsigned_row_blocks():
-    assert _blocked(_table(rate_status="PENDING", attested=True), _decision()).startswith("BE_ONSS_RATE_UNSIGNED:")
+def test_an_unsigned_live_row_is_used_since_the_gate_removal():
+    """Owner decision 2026-11-26 (C2): row signing is optional; a live (PENDING) row calculates like a signed one."""
+    assert _compute(_table(rate_status="PENDING", attested=True), _decision()) == _compute(_table(), _decision())
 
 
 def test_a_signed_row_in_an_unattested_file_blocks():
     assert _blocked(_table(attested=False), _decision()).startswith("BE_ONSS_RATE_FILE_UNATTESTED:")
 
 
-def test_an_unsigned_combination_in_use_blocks():
-    assert _blocked(_table(comb_status="PENDING"), _decision()).startswith("BE_ONSS_RATE_UNSIGNED:combination")
+def test_an_unsigned_combination_in_use_is_used():
+    assert _compute(_table(comb_status="PENDING"), _decision()) == _compute(_table(), _decision())
 
 
 @pytest.mark.parametrize("fact", ["sector", "workforce", "moderation"])
@@ -118,8 +119,9 @@ def test_a_missing_employer_fact_blocks(fact):
     assert _blocked(_table(), _decision(**{fact: "UNKNOWN"})).startswith("BE_ONSS_FACT_MISSING:")
 
 
-def test_a_fact_without_its_evidence_blocks_like_a_missing_value():
-    assert _blocked(_table(), _decision(evidence=False)).startswith("BE_ONSS_FACT_MISSING:")
+def test_a_fact_without_its_evidence_reference_is_used():
+    """Owner decision 2026-11-27: the evidence reference is optional; only a missing fact blocks."""
+    assert _compute(_table(), _decision(evidence=False)) == _compute(_table(), _decision())
 
 
 @pytest.mark.parametrize("sector,workforce,moderation,expected", [
@@ -145,14 +147,14 @@ def test_the_base_follows_the_worker_pay_basis_and_adds_the_combined_moderation(
     assert white["lines"]["WAGE_MODERATION"] == Decimal("4.40") + Decimal("0.10")   # base 0.44 % + 809 type 0 0.01 %
 
 
-def test_no_rule_an_ambiguous_rule_or_a_pending_rule_blocks():
+def test_no_rule_or_an_ambiguous_rule_blocks_a_pending_rule_is_used():
     no_rule = [r for r in RULES_809 + RULES_WORKER if r["code"] != "809"]
     assert _blocked(_table(rules=no_rule), _decision()).startswith("BE_ONSS_TYPE_UNRESOLVED:809")
     clash = RULES_809 + RULES_WORKER + [{"code": "809", "closureFundSector": "COMMERCIAL", "outcome": "4"}]
     assert _blocked(_table(rules=clash), _decision()).startswith("BE_ONSS_TYPE_AMBIGUOUS:809")
     table = _table()
     table["typeRules"] = [dict(r, status="PENDING") if r["code"] == "809" else r for r in table["typeRules"]]
-    assert _blocked(table, _decision()).startswith("BE_ONSS_RATE_UNSIGNED:type_rule:809")
+    assert _compute(table, _decision()) == _compute(_table(), _decision())
 
 
 def test_flat_rates_and_quarterly_minimums_block():
@@ -328,7 +330,8 @@ def test_type_rule_validation(db, seeded_be):
 
 
 # ── employer facts on the registration ────────────────────────────────────────
-def test_an_employer_fact_needs_its_evidence_reference(db):
+def test_an_employer_fact_is_accepted_with_or_without_its_evidence_reference(db):
+    """Owner decision 2026-11-27: the evidence reference is optional; a recorded one is still stored."""
     from app.modules.payroll import belgium_service as be
     from tests._mx_employer_helpers import make_org
 
@@ -337,11 +340,12 @@ def test_an_employer_fact_needs_its_evidence_reference(db):
     for fact, evidence, value in (("closure_fund_sector", "closure_fund_sector_evidence_ref", "COMMERCIAL"),
                                   ("workforce_class", "workforce_class_evidence_ref", "FROM_20"),
                                   ("wage_moderation_status", "wage_moderation_evidence_ref", "APPLIES")):
-        with pytest.raises(BadRequestException):
-            be.record_be_employer_registration(db, org.id, {**base, fact: value}, REGISTRAR, "TEST ONLY")
+        row = be.record_be_employer_registration(db, org.id, {**base, fact: value}, REGISTRAR, "TEST ONLY")
+        assert getattr(row, fact) == value and getattr(row, evidence) is None
+        db.rollback()
         row = be.record_be_employer_registration(db, org.id, {**base, fact: value, evidence: "TEST ONLY doc"},
                                                  REGISTRAR, "TEST ONLY")
-        assert getattr(row, fact) == value
+        assert getattr(row, fact) == value and getattr(row, evidence) == "TEST ONLY doc"
         db.rollback()
     with pytest.raises(BadRequestException):
         be.record_be_employer_registration(db, org.id, {**base, "workforce_class": "HUGE"}, REGISTRAR, "TEST ONLY")

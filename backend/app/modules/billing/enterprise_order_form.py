@@ -75,6 +75,9 @@ def record_order_form(
     org.billing_classification = "COMMERCIAL_ACTIVE"
     org.charge_enabled = True
     org.billing_onboarding_status = "ACTIVE"
+    from app.modules.billing import plan_resolver
+
+    plan_resolver.record_signup_path(org, plan_resolver.SIGNUP_PATH_ENTERPRISE, "ENTERPRISE")
     from datetime import datetime as _dt
 
     org.service_commencement_at = _dt.combine(term_start, _dt.min.time())
@@ -98,6 +101,7 @@ def record_order_form(
         # order form recording that was later superseded), never a
         # STANDALONE/ZOIKO_ONE_BUNDLE one.
         sub.plan_version_id = None
+        sub.scheduled_plan_version_id = None
         sub.status = SubscriptionStatus.ACTIVE.value
         sub.current_period_start = _dt.combine(term_start, _dt.min.time())
         sub.current_period_end = period_end
@@ -123,6 +127,22 @@ def record_order_form(
                                             reason="enterprise_order_form")
     db.commit()
     db.refresh(order_form)
+
+    # P4 - the order form document (ZP-OF number + stored PDF) and its email
+    # (BIL-006). The order form itself is already committed: a document or
+    # email failure is logged and never undoes it.
+    try:
+        from app.modules.billing import documents, notifications
+
+        document = documents.issue_order_form_document(db, order_form, actor_user_id=signed_by_user_id)
+        notifications.safe_notify(notifications.notify_order_form_issued, db, document, order_form,
+                                  actor_user_id=signed_by_user_id)
+    except Exception:  # noqa: BLE001
+        import logging
+
+        db.rollback()
+        logging.getLogger("zoiko_payroll.billing.documents").exception(
+            "[order-form] document/email failed for organization_id=%s", organization_id)
     return order_form
 
 

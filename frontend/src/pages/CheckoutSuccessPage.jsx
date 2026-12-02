@@ -17,6 +17,7 @@ import { useState, useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 import { confirmCheckoutSession, getMySubscription } from "../service/billingService";
+import { useOrganization } from "../context/OrganizationContext";
 
 const MAX_ATTEMPTS = 10;
 const RETRY_INTERVAL_MS = 2000;
@@ -68,6 +69,7 @@ const buttonStyle = {
 export default function CheckoutSuccessPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { refresh: refreshOrganization } = useOrganization();
   const sessionId = searchParams.get("session_id");
   // "polling" | "active" | "deferred" | "pending" | "error"
   const [status, setStatus] = useState("polling");
@@ -100,6 +102,11 @@ export default function CheckoutSuccessPage() {
           const result = await attempt();
           if (cancelled) return;
           if (SUCCESS_STATUSES.includes(result.status)) {
+            // The org context was loaded before payment (no plan / evaluation
+            // workspace). Re-fetch it before showing success so navigating to
+            // the dashboard cannot restore stale plan or workspace state.
+            await refreshOrganization();
+            if (cancelled) return;
             setDetail({ planCode: result.planCode, trialEndsAt: result.trialEndsAt, message: "" });
             setStatus(result.deferred ? "deferred" : "active");
             return;
@@ -125,7 +132,7 @@ export default function CheckoutSuccessPage() {
     })();
 
     return () => { cancelled = true; };
-  }, [sessionId]);
+  }, [sessionId, refreshOrganization]);
 
   const trialEndsLabel = detail.trialEndsAt
     ? new Date(detail.trialEndsAt.endsWith("Z") ? detail.trialEndsAt : `${detail.trialEndsAt}Z`).toLocaleDateString()
