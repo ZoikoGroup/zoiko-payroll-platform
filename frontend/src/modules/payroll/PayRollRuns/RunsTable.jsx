@@ -7,8 +7,9 @@ import RunCurrencyAmount from "../../../components/payroll/RunCurrencyAmount";
 import { getPayrollLabels } from "../../../utils/jurisdictionLabels";
 
 function fmtCurrencyLocal(n, fmtCurrency) {
-  if (fmtCurrency) return fmtCurrency(n);
+  // A missing figure is "not calculated", never 0.
   if (n == null) return "\u2014";
+  if (fmtCurrency) return fmtCurrency(n);
   return formatCurrency(n);
 }
 
@@ -229,14 +230,14 @@ export default function RunsTable({
                               <span className={`text-xs font-semibold ${emp.prorated ? "text-amber-500" : "text-foreground-muted"}`}>
                                 {emp.payableDays}/{emp.totalWorkingDays}{emp.prorated ? " \u26a0" : ""}
                               </span>
-                            ) : <span className="text-xs text-foreground-muted">\u2014</span>}
+                            ) : <span className="text-xs text-foreground-muted">{"\u2014"}</span>}
                           </td>
                           <td className="px-3 py-2.5 text-right text-xs font-semibold text-foreground whitespace-nowrap">
                             {fmtCurrencyLocal(emp.monthlyGross, empFmt)}
                           </td>
                           {!isSimple && contributionColumns.map((col) => (
                             <td key={col.id} className="px-3 py-2.5 text-right text-xs font-semibold text-category-teal whitespace-nowrap">
-                              {fmtCurrencyLocal(empContribs[col.id] ?? 0, empFmt)}
+                              {fmtCurrencyLocal(emp.blocked || emp.notCalculated ? null : (empContribs[col.id] ?? 0), empFmt)}
                             </td>
                           ))}
                           {!isSimple && (
@@ -250,18 +251,33 @@ export default function RunsTable({
                             </td>
                           )}
                           <td className="px-3 py-2.5 text-right text-xs font-semibold text-category-teal whitespace-nowrap">
-                            {isSimple
-                              ? fmtCurrencyLocal((emp.monthlyGross || 0) - (emp.monthlyNet || 0), empFmt)
-                              : fmtCurrencyLocal(extraBenefits, empFmt)}
+                            {emp.blocked || emp.notCalculated
+                              ? "—"
+                              : isSimple
+                                ? fmtCurrencyLocal((emp.monthlyGross || 0) - (emp.monthlyNet || 0), empFmt)
+                                : fmtCurrencyLocal(extraBenefits, empFmt)}
                           </td>
                           <td className="px-3 py-2.5 text-right text-xs font-bold text-info whitespace-nowrap">
                             {fmtCurrencyLocal(emp.monthlyNet, empFmt)}
                           </td>
                           <td className="px-3 py-2.5 text-center">
-                            <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-primary/10 text-primary">
-                              <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-                              Ready
-                            </span>
+                            {emp.blocked || emp.notCalculated ? (
+                              <span
+                                title={emp.blockedReasonMessage || emp.blockedReasonCode || "No calculation result"}
+                                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-error/10 text-error cursor-help"
+                              >
+                                <span className="h-1.5 w-1.5 rounded-full bg-error" />
+                                {emp.blocked ? "Blocked" : "Not calculated"}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-primary/10 text-primary">
+                                <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                                Ready
+                              </span>
+                            )}
+                            {emp.blocked && emp.blockedReasonMessage && (
+                              <p className="mt-1 max-w-[220px] text-[10px] leading-tight text-error">{emp.blockedReasonMessage}</p>
+                            )}
                           </td>
                         </tr>
                       );

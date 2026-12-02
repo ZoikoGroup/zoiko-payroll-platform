@@ -21374,6 +21374,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     from app.modules.payroll.engine.resolver import calculate_payroll, build_context_from_employee
     from app.modules.payroll.engine.jurisdictions.germany.pap.core import GermanyCalculationError
     from app.modules.payroll.engine.countries.france import FranceCalculationBlockedError
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError as _HongKongBlocked
 
     country = _normalize_country(country)
     if country == "MX":
@@ -21570,6 +21571,31 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             _resolve_france_calc_inputs(db, organization_id, emp, period_end or date.today())
             if emp_country == "FR" else None
         )
+        # Hong Kong (ZP-HK-ENG-001): worker facts, verified hours, prior-period
+        # MPF state and the pinned pack's rule rows. generate_payslips_for_run
+        # always supplied these; the preview never did, so EVERY HK row blocked
+        # on "no statutory profile" even with a profile in force (QA Bug 5).
+        # Read-only: a transient run object stands in for the not-yet-created
+        # run (id 0 matches no persisted run).
+        hk_inputs = {}
+        if emp_country == "HK":
+            from types import SimpleNamespace as _NS
+
+            _hk_run = _NS(id=0, organization_id=organization_id, period_start=period_start,
+                          period_end=period_end, pay_date=period_end or date.today())
+            try:
+                hk_inputs = jurisdiction_hooks.call(
+                    "HK", "calc_inputs", db, _hk_run, emp, (_emp_canonical_rates, emp_slabs, _emp_pack))
+            except _HongKongBlocked as exc:
+                results.append({
+                    "employeeId": emp.id, "country": emp_country, "employeeName": employee_name,
+                    "department": getattr(emp, "department", None),
+                    "attendanceStatus": "active" if is_active else "inactive",
+                    "blocked": True,
+                    "blockedReasonCode": f"HK_{str(getattr(exc, 'key', 'BLOCKED')).upper()}",
+                    "blockedReasonMessage": str(exc), "calculationTrace": None,
+                })
+                continue
         # Ireland (ZP-IE-ENG-001): frozen RPN + NAERSA MyFutureFund status +
         # independent cumulative bases. Read-only here — IE-032 forbids a
         # preview from advancing any Ireland YTD figure.
@@ -21831,6 +21857,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             work_state=work_state, state_rate_map=state_rate_map, state_slabs=state_slabs,
             **germany_kwargs,
             france_inputs=france_inputs,
+            **hk_inputs,
         ireland_inputs=ireland_inputs,
             sweden_inputs=sweden_inputs,
             italy_inputs=italy_inputs,
@@ -21859,6 +21886,25 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             _switzerland_service.apply_ch_context(ctx, switzerland_attrs)
         try:
             calc = calculate_payroll(ctx, calculation_mode)
+        except _HongKongBlocked as exc:
+            # Hong Kong fail-closed (no Active pack / missing statutory row /
+            # missing worker fact). Must precede the generic handler below
+            # (HongKongCalculationBlockedError subclasses it). Before this the
+            # error aborted the WHOLE preview, the UI fell back to "CTC/12"
+            # placeholder rows with 0 totals and a fake Ready status. Surface
+            # the named reason per employee instead, like France/Germany.
+            results.append({
+                "employeeId": emp.id,
+                "country": emp_country,
+                "employeeName": employee_name,
+                "department": getattr(emp, "department", None),
+                "attendanceStatus": "active" if is_active else "inactive",
+                "blocked": True,
+                "blockedReasonCode": f"HK_{str(getattr(exc, 'key', 'BLOCKED')).upper()}",
+                "blockedReasonMessage": str(exc),
+                "calculationTrace": None,
+            })
+            continue
         except MissingComplianceConfigurationError as exc:
             # Mexico: a statutory block refuses the preview with the employee and
             # every reason named (see the calc_inputs refusal above). Other
@@ -22002,6 +22048,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             "totalTax": float(totals["totalTax"]),
             "totalContributions": float(totals["totalContributions"]),
             "totalNet": float(totals["totalNet"]),
+            "blockedCount": sum(1 for r in results if r.get("blocked")),
         },
         # Mixed-country preview: `totals` adds currencies together; these
         # are the per-country figures, each in that country's currency.
