@@ -29,11 +29,15 @@ export const JURISDICTION_TAX_SCHEMAS = {
       { key: "vat_number", label: "VAT Number", pattern: "^\\s*(GB\\s*)?[0-9]{3}\\s?[0-9]{4}\\s?[0-9]{2}\\s*$", example: "GB 123 4567 89", primary: false },
     ],
   },
+  // Steuernummer is the only required German ID (payroll files wage tax
+  // under it); USt-IdNr. and HRB are optional. It takes every state's layout
+  // (digit groups split by "/" or a space) and the 13-digit ELSTER form:
+  // 10-13 digits in all. `required` (not `primary`) drives the asterisk.
   DE: {
-    label: "USt-IdNr / Steuernummer / HRB",
+    label: "Steuernummer / USt-IdNr. / HRB",
     fields: [
-      { key: "ust_idnr", label: "USt-IdNr.", pattern: "^DE[0-9]{9}$", example: "DE312345678", primary: true },
-      { key: "steuernummer", label: "Steuernummer", pattern: "^[0-9]{2,4}/[0-9]{3,5}/[0-9]{4,5}$", example: "143/123/45678", primary: false },
+      { key: "steuernummer", label: "Steuernummer", pattern: "^(?=(?:\\D*\\d){10,13}\\D*$)\\d+(?:[/ ]\\d+)*$", example: "143/123/45678", primary: true, required: true },
+      { key: "ust_idnr", label: "USt-IdNr.", pattern: "^DE[0-9]{9}$", example: "DE312345678", primary: false },
       { key: "hrb", label: "HRB", pattern: "^HRB\\s?[0-9]{1,6}$", example: "HRB 123456", primary: false },
     ],
   },

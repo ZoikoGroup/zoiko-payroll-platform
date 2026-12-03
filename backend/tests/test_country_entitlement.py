@@ -670,7 +670,9 @@ def test_register_enterprise_creates_primary_row():
 
     register_enterprise(_db, RegisterRequest(organization="Registered Country Co", name="Reg Ister",
                                              email="registered-country@example.com", password="a-strong-password-1",
-                                             country="Germany", terms_accepted=True))
+                                             country="Germany", terms_accepted=True,
+                                             # Germany requires the Steuernummer at sign-up (2026-12-03).
+                                             tax_identifiers={"steuernummer": "143/123/45678"}))
     org = _db.query(Organization).filter(Organization.organization_name == "Registered Country Co").first()
     rows = _db.query(OrganizationJurisdiction).filter(OrganizationJurisdiction.organization_id == org.id).all()
     assert [(r.country_code, r.is_primary) for r in rows] == [("DE", True)]
