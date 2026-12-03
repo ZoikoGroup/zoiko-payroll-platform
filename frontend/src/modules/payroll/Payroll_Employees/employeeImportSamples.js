@@ -13,7 +13,7 @@ export const COMPLIANCE_SAMPLE_VALUES = {
   w4_filing_status: "Single",
   aba_routing_number: "123456789",
   state_tax_jurisdiction: "CA",
-  nino: "AB123456C",
+  nino: "AB123456C", // privacy-scan: allow (published example ID for the import template, not personal data)
   paye_tax_code: "1257L",
   student_loan_plan: "Plan 1",
   auto_enrolment_pension: "true",
@@ -51,24 +51,24 @@ export const COMPLIANCE_SAMPLE_VALUES = {
 // identifier a template used to leave blank. Identifiers that carry check
 // digits (NIR key, PPSN letter, AHV, BSN eleven-test, CPF / PIS) are valid
 // examples. Kept in step with countryFieldSpecs.js by
-// employeeCountryLists.test.js.
+// scripts/employee-import-headers-validation.mjs.
 export const COUNTRY_COMPLIANCE_SAMPLES = {
-  DE: { iban: "DE89370400440532013000" },
-  FR: { nir: "185057800608491", iban: "FR1420041010050500013M02606" },
-  IE: { ppsn: "1234567T", employer_reference: "8123456A", contracted_weekly_hours: "39", iban: "IE29AIBK93115212345678" },
-  CH: { ahv_number: "7569217076985", iban: "CH9300762011623852957" },
+  DE: { iban: "DE89370400440532013000" }, // privacy-scan: allow (published example ID for the import template, not personal data)
+  FR: { nir: "185057800608491", iban: "FR1420041010050500013M02606" }, // privacy-scan: allow (published example ID for the import template, not personal data)
+  IE: { ppsn: "1234567T", employer_reference: "8123456A", contracted_weekly_hours: "39", iban: "IE29AIBK93115212345678" }, // privacy-scan: allow (published example ID for the import template, not personal data)
+  CH: { ahv_number: "7569217076985", iban: "CH9300762011623852957" }, // privacy-scan: allow (published example ID for the import template, not personal data)
   // 1012345672 passes the server's National ID mod-10 check digit too.
-  SA: { national_id_iqama: "1012345672", iban: "SA0380000000608010167519" },
+  SA: { national_id_iqama: "1012345672", iban: "SA0380000000608010167519" }, // privacy-scan: allow (published example ID for the import template, not personal data)
   // The server needs a national ID or a passport number for South Africa.
   ZA: { national_id: "8001015009087" },
-  NL: { bsn: "111222333", iban: "NL91ABNA0417164300" },
+  NL: { bsn: "111222333", iban: "NL91ABNA0417164300" }, // privacy-scan: allow (published example ID for the import template, not personal data)
   MX: { rfc: "GODE561231GR8", curp: "GODE561231HDFRRN09", nss: "12345678901", clabe: "002010077777777771" },
   BR: { cpf: "52998224725", pis_nis: "12056518939" },
-  PL: { iban: "PL61109010140000071219812874" },
-  BE: { iban: "BE68539007547034" },
+  PL: { iban: "PL61109010140000071219812874" }, // privacy-scan: allow (published example ID for the import template, not personal data)
+  BE: { iban: "BE68539007547034" }, // privacy-scan: allow (published example ID for the import template, not personal data)
   // An expatriate (the first nationality choice) also needs an end-of-service regime.
-  AE: { iban: "AE070331234567890123456", eos_regime: "TRADITIONAL" },
-  ES: { iban: "ES9121000418450200051332" },
+  AE: { iban: "AE070331234567890123456", eos_regime: "TRADITIONAL" }, // privacy-scan: allow (published example ID for the import template, not personal data)
+  ES: { iban: "ES9121000418450200051332" }, // privacy-scan: allow (published example ID for the import template, not personal data)
 };
 
 // The sample for one template column: the country's own value, else the

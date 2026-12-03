@@ -33695,11 +33695,12 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     pay_schedule = _normalize_run_schedule(data.schedule)
     _validate_run_schedule_period(pay_schedule, data.period_start, data.period_end)
     if pay_schedule != "Monthly" and target_employee_ids:
+        from app.core.authz.scopes import organization_scoped
+
         country_codes = {
-            row.country_code for row in db.query(PayrollEmployee.country_code).filter(
-                PayrollEmployee.organization_id == organization_id,
-                PayrollEmployee.id.in_(list(target_employee_ids)),
-            ).all()
+            row.country_code for row in organization_scoped(db, PayrollEmployee, organization_id)
+            .with_entities(PayrollEmployee.country_code)
+            .filter(PayrollEmployee.id.in_(list(target_employee_ids))).all()
         }
         _check_run_schedule_countries(
             pay_schedule, {_resolve_employee_country(db, organization_id, code) for code in country_codes},
@@ -38635,9 +38636,9 @@ def _leave_dates(db: Session, organization_id: int, employee_id: int, leave_type
     all_days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
     if leave_type not in _WORKING_DAY_LEAVE_TYPES:
         return all_days
-    employee = db.query(PayrollEmployee).filter(
-        PayrollEmployee.id == employee_id, PayrollEmployee.organization_id == organization_id,
-    ).first()
+    from app.core.authz.scopes import organization_scoped
+    employee = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id == employee_id).first() if organization_id else None
     if employee is None:
         return all_days
     from app.modules.payroll.nz_leave_service import is_nz_employee
@@ -41945,9 +41946,10 @@ def _check_paid_leave_eligible(db: Session, organization_id: int, employee_id: i
     turned off. No matching category = no restriction (unchanged)."""
     if leave_type != "paid":
         return
-    employee = db.query(PayrollEmployee).filter(
-        PayrollEmployee.id == employee_id, PayrollEmployee.organization_id == organization_id,
-    ).first()
+    from app.core.authz.scopes import organization_scoped
+
+    employee = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id == employee_id).first() if organization_id else None
     if employee is None or not employee.employment_type:
         return
     from app.modules.payroll.policy.service import get_active_policy
@@ -41977,7 +41979,10 @@ def _check_leave_balance(db: Session, organization_id: int, record: PayrollLeave
     lt = record.leave_type
     if lt not in _BALANCE_LIMITED_LEAVE_TYPES:
         return
-    employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == record.employee_id).first()
+    from app.core.authz.scopes import organization_scoped
+
+    employee = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id == record.employee_id).first() if organization_id else None
     from app.modules.payroll.nz_leave_service import is_nz_employee
     if is_nz_employee(db, organization_id, employee):
         return

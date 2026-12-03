@@ -427,7 +427,7 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "pension_qualifying_exemption_effective_from", label: "Qualifying Pension Exemption Effective From", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "Qualifying pension exemption effective date must be YYYY-MM-DD." },
     { key: "contracted_weekly_hours", label: "Contracted Weekly Hours", type: "text", required: true, strip: " ", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "Contracted weekly hours must be a number (IE-035 requires working-hours evidence for the minimum-wage check)." },
     { key: "sector_wage_order", label: "Sector Wage Order", type: "select", choices: ["NONE", "ERO", "SEO"] },
-    { key: "iban", label: "IBAN", type: "text", placeholder: "IE + 20 characters", upper: true, strip: " ", pattern: /^IE\d{2}[A-Z]{4}\d{6}\d{8}$/, check: ibanPassesMod97, error: "Irish IBAN must be 22 characters: IE, 2 check digits, a 4-letter bank code, the 6-digit sort code and the 8-digit account number (e.g. IE29 AIBK 9311 5212 3456 78), with valid check digits." },
+    { key: "iban", label: "IBAN", type: "text", placeholder: "IE + 20 characters", upper: true, strip: " ", pattern: /^IE\d{2}[A-Z]{4}\d{6}\d{8}$/, check: ibanPassesMod97, error: "Irish IBAN must be 22 characters: IE, 2 check digits, a 4-letter bank code, the 6-digit sort code and the 8-digit account number (e.g. IE29 AIBK 9311 5212 3456 78), with valid check digits." }, // privacy-scan: allow (published IBAN-registry example)
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
   ],
   // Caribbean production jurisdictions (2026-09-21, fields added

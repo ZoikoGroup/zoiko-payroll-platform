@@ -14,8 +14,8 @@ BASE = {"ppsn": "1234567T", "employer_reference": "8123456A", "prsi_class": "A1"
 
 
 def test_real_irish_iban_is_accepted():
-    cleaned = IEEmployeeValidation.validate({**BASE, "iban": "IE29 AIBK 9311 5212 3456 78"})
-    assert cleaned["iban"] == "IE29AIBK93115212345678"
+    cleaned = IEEmployeeValidation.validate({**BASE, "iban": "IE29 AIBK 9311 5212 3456 78"})  # privacy-scan: allow (published IBAN-registry example, not personal data)
+    assert cleaned["iban"] == "IE29AIBK93115212345678"  # privacy-scan: allow (published IBAN-registry example, not personal data)
 
 
 def test_old_24_character_shape_is_refused():
