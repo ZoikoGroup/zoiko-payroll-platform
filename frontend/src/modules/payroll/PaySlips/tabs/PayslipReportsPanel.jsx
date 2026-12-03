@@ -5,6 +5,7 @@ import { getPayslipReport, getPayslipReportCatalog } from "../../../../service/p
 import { exportToCsv, exportToExcel, exportToPdf } from "../../../../utils/exportTable";
 import { useToast } from "../../ToastContext";
 import { btnGhost, btnPrimary, cardCls, EmptyRow, SectionHeader, selectCls } from "../PayslipsUi";
+import { getCountryNameFromCode } from "../../../../utils/currency";
 
 // Reports › Payslip reports (Payslips phase 7). Every report is built by the
 // server from stored figures — live published payslips only, money per
@@ -90,7 +91,7 @@ export default function PayslipReportsPanel({ data }) {
         {(facets.countries || []).length > 1 && (
           <select aria-label="Jurisdiction" value={filters.country} onChange={set("country")} className={selectCls}>
             <option value="">All jurisdictions</option>
-            {facets.countries.map((p) => <option key={p} value={p}>{p}</option>)}
+            {facets.countries.map((p) => <option key={p} value={p}>{getCountryNameFromCode(p) || p}</option>)}
           </select>
         )}
         <select aria-label="Employee" value={filters.employeeId} onChange={set("employeeId")} className={selectCls}>

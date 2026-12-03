@@ -57,6 +57,8 @@ KIND_TITLE = {
     BillingDocumentKind.RECEIPT.value: "Receipt",
     BillingDocumentKind.CREDIT_NOTE.value: "Credit note",
     BillingDocumentKind.ORDER_FORM.value: "Order form",
+    # Uploaded by a Super Admin (source "upload", no Zoiko number).
+    "signed_contract": "Signed contract",
 }
 
 SELLER_LINES = ("Zoiko Payroll", "Subscription billing")
@@ -261,10 +263,19 @@ _AMOUNT_KEY = re.compile(r"^(annual|yearly|monthly|total|amount|fee|annual_fee|m
 
 
 def order_form_lines(price_terms: Optional[dict], contract_reference: str) -> tuple[str, list[dict]]:
-    """(currency, lines) read from an order form's negotiated_price_terms,
-    e.g. {"annual_usd": 100000} -> USD, "Annual fee (per order form)". When
-    no amount can be read: one zero line pointing at the signed contract."""
+    """(currency, lines) read from an order form's negotiated_price_terms:
+    structured {"amount", "currency", "billing_frequency"} -> one line
+    labelled by frequency, or legacy keys such as {"annual_usd": 100000}.
+    When no amount can be read: one zero line pointing at the contract."""
     terms = price_terms or {}
+    if terms.get("amount") is not None and terms.get("billing_frequency"):
+        from app.modules.billing.enterprise_order_form import FREQUENCY_LABEL, contract_terms
+
+        parsed = contract_terms(terms)
+        if parsed["amount"] is not None:
+            label = FREQUENCY_LABEL.get(parsed["frequency"], "Fee")
+            return parsed["currency"], [{"description": f"{label} (per signed order form {contract_reference})",
+                                         "quantity": 1, "amount": parsed["amount"]}]
     explicit = str(terms.get("currency") or "").upper() or None
     lines, currency = [], None
     for key, value in terms.items():
@@ -289,9 +300,12 @@ def order_form_lines(price_terms: Optional[dict], contract_reference: str) -> tu
     return currency, lines
 
 
-def issue_order_form_document(db: Session, order_form, *, actor_user_id: Optional[int] = None) -> BillingDocument:
+def issue_order_form_document(db: Session, order_form, *, actor_user_id: Optional[int] = None,
+                              note_prefix: str = "") -> BillingDocument:
     currency, lines = order_form_lines(order_form.negotiated_price_terms, order_form.contract_reference)
     term = f"Term {order_form.term_start.isoformat()}" + (f" to {order_form.term_end.isoformat()}" if order_form.term_end else "")
+    if note_prefix:
+        term = f"{note_prefix} order form. {term}"
     return issue_document(
         db, organization_id=order_form.organization_id, kind=BillingDocumentKind.ORDER_FORM.value,
         currency=currency, lines=lines, reference=order_form.contract_reference, note=term,

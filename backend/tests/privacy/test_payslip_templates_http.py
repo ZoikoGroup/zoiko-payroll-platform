@@ -57,7 +57,7 @@ def test_owner_builds_publishes_assigns_and_renders(client, world):
     assert r.status_code == 200, r.text
     body = r.json()
     assert "73,000.00" in body["renderedHtml"] and "#123456" in body["renderedHtml"]
-    assert "EVALUATION ONLY" in body["renderedHtml"]          # world orgs are EVALUATION workspaces
+    assert "EVALUATION ONLY" not in body["renderedHtml"]      # no free-trial watermark (removed 2026-12-02)
     assert "default-src 'none'" in body["renderedHtml"]
 
     r = client.post("/api/payroll/payslip-templates/preview", headers=ta,

@@ -71,6 +71,8 @@ key or secret value.
 | BIL-005 | `billing.trial_ending` | No-card trial: the reminder job, 7 and 1 days before the end. Card trial: Stripe `customer.subscription.trial_will_end` | - |
 | BIL-006 | `billing.order_form_issued` | A Super Admin records an Enterprise order form | ZP-OF PDF |
 | BIL-007 | `billing.credit_note_issued` | A Super Admin issues a credit note | ZP-CN PDF |
+| BIL-008 | `billing.contract_invoice_issued` | A Super Admin issues an invoice for an Enterprise contract (Order Forms) | ZP-INV PDF |
+| BIL-009 | `billing.contract_expiring` | Reminder job: an Enterprise contract ends in 60 / 30 / 7 days (customer billing contacts + Super Admins; the Super Admin copies are not logged against the customer) | - |
 
 Recipients: the organization's active Org Admins; else its registered email; else the
 email Stripe has for the customer.

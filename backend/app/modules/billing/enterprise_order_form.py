@@ -1,17 +1,38 @@
 """
 modules/billing/enterprise_order_form.py
 -------------------------------------------
-Part 12 — recording a signed Enterprise Order Form. The ONE path that
-directly sets an org billable by human decision, mirroring how this whole
-ledger already treats Enterprise as outside self-service entirely.
+Part 12 — Enterprise Order Forms (signed contracts). Recording one is the ONE
+path that directly sets an org billable by human decision, mirroring how this
+whole ledger already treats Enterprise as outside self-service entirely.
+
+The contract lifecycle on top of that (no extra tables - history is the
+billing audit log, files and invoices are billing documents / invoices):
+
+  record     first signed order form: org commercially active on its terms
+  amend      change limits, price, reference or dates mid-term
+  renew      a new term (same organization, same order form row)
+  end        terminate now: the subscription is cancelled
+  invoice    a Zoiko invoice (ZP-INV) for a contract period, OPEN until a
+             Super Admin marks it paid - so Revenue & Collections counts it
+  upload     the customer-signed contract PDF, kept with the documents
+
+Price terms. New order forms store
+    {"amount": 100000, "currency": "USD", "billing_frequency": "annual"}
+(frequency: monthly | quarterly | annual | one_time). Older rows such as
+{"annual_usd": 100000} are still read (contract_terms below).
 """
 
-from datetime import date
+from __future__ import annotations
+
+import logging
+import re
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import AlreadyExistsException
+from app.core.exceptions import AlreadyExistsException, BadRequestException, NotFoundException
 from app.modules.billing import entitlements, jurisdiction_entitlement
 from app.modules.billing.models import (
     BillingAuthority,
@@ -21,6 +42,172 @@ from app.modules.billing.models import (
     SubscriptionStatus,
 )
 
+logger = logging.getLogger("zoiko_payroll.billing.order_form")
+
+# ── Price terms ──────────────────────────────────────────────────────────
+
+FREQUENCY_MONTHS = {"monthly": 1, "quarterly": 3, "annual": 12, "one_time": None}
+FREQUENCY_LABEL = {"monthly": "Monthly fee", "quarterly": "Quarterly fee", "annual": "Annual fee",
+                   "one_time": "One-time fee"}
+_LEGACY_KEY = re.compile(r"^(annual|yearly|monthly|quarterly|total|amount|fee|annual_fee|monthly_fee)(?:_([a-z]{3}))?$")
+_LEGACY_FREQUENCY = {"annual": "annual", "yearly": "annual", "annual_fee": "annual", "monthly": "monthly",
+                     "monthly_fee": "monthly", "quarterly": "quarterly", "total": "one_time"}
+
+
+def _decimal(value) -> Optional[Decimal]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _term_months(term_start: Optional[date], term_end: Optional[date]) -> Optional[int]:
+    if not term_start or not term_end or term_end <= term_start:
+        return None
+    # 1 Jan -> 1 Jan next year = 12; 1 Jan -> 31 Dec = 12 (a partial month counts).
+    months = (term_end.year - term_start.year) * 12 + (term_end.month - term_start.month)
+    if term_end.day > term_start.day:
+        months += 1
+    return max(1, months)
+
+
+def contract_terms(price_terms: Optional[dict], term_start: Optional[date] = None,
+                   term_end: Optional[date] = None) -> dict:
+    """{currency, amount, frequency, monthly, annual} from an order form's
+    price terms (structured or legacy). Amounts are Decimal or None; a
+    one-time fee is spread over the term when the term has an end."""
+    terms = price_terms or {}
+    currency = str(terms.get("currency") or "").upper() or None
+    amount = _decimal(terms.get("amount"))
+    frequency = str(terms.get("billing_frequency") or "").lower() or None
+    if amount is None:
+        for key, value in terms.items():
+            match = _LEGACY_KEY.match(str(key).lower())
+            if not match or _decimal(value) is None:
+                continue
+            amount = _decimal(value)
+            currency = currency or (match.group(2) or "").upper() or None
+            frequency = frequency or _LEGACY_FREQUENCY.get(match.group(1))
+            break
+    if frequency not in FREQUENCY_MONTHS:
+        frequency = None
+    monthly = None
+    if amount is not None and frequency:
+        months = FREQUENCY_MONTHS[frequency]
+        if months:
+            monthly = (amount / months).quantize(Decimal("0.01"))
+        else:
+            span = _term_months(term_start, term_end)
+            monthly = (amount / span).quantize(Decimal("0.01")) if span else None
+    return {
+        "currency": currency or ("USD" if amount is not None else None),
+        "amount": amount,
+        "frequency": frequency,
+        "monthly": monthly,
+        "annual": (monthly * 12).quantize(Decimal("0.01")) if monthly is not None else None,
+    }
+
+
+def invoice_amount_for_period(form: EnterpriseOrderForm) -> tuple[Optional[str], Optional[Decimal]]:
+    """(currency, amount) one contract invoice bills: the fee per billing
+    period (the whole fee for one_time)."""
+    terms = contract_terms(form.negotiated_price_terms, form.term_start, form.term_end)
+    return terms["currency"], terms["amount"]
+
+
+# ── Contract status ──────────────────────────────────────────────────────
+
+STATUS_ACTIVE = "active"
+STATUS_EXPIRING = "expiring"        # ends within EXPIRING_DAYS
+STATUS_EXPIRED = "expired"          # term_end passed, never renewed or ended
+STATUS_NOT_STARTED = "not_started"
+STATUS_ENDED = "ended"              # terminated: subscription cancelled
+EXPIRING_DAYS = 60
+
+
+def contract_status(form: EnterpriseOrderForm, subscription: Optional[BillingSubscription],
+                    today: Optional[date] = None) -> tuple[str, Optional[int]]:
+    """(status, days until term end or None)."""
+    today = today or date.today()
+    days_left = (form.term_end - today).days if form.term_end else None
+    if subscription is not None and subscription.status == SubscriptionStatus.CANCELLED.value:
+        return STATUS_ENDED, days_left
+    if form.term_start and form.term_start > today:
+        return STATUS_NOT_STARTED, days_left
+    if days_left is not None and days_left < 0:
+        return STATUS_EXPIRED, days_left
+    if days_left is not None and days_left <= EXPIRING_DAYS:
+        return STATUS_EXPIRING, days_left
+    return STATUS_ACTIVE, days_left
+
+
+# ── Shared steps ─────────────────────────────────────────────────────────
+
+def _midnight(d: date) -> datetime:
+    return datetime.combine(d, datetime.min.time())
+
+
+def _snapshot(form: EnterpriseOrderForm) -> dict:
+    return {
+        "contract_reference": form.contract_reference,
+        "negotiated_scale_limits": form.negotiated_scale_limits,
+        "negotiated_price_terms": form.negotiated_price_terms,
+        "term_start": form.term_start.isoformat() if form.term_start else None,
+        "term_end": form.term_end.isoformat() if form.term_end else None,
+    }
+
+
+def _sync_subscription(db: Session, form: EnterpriseOrderForm) -> BillingSubscription:
+    """The org's ENTERPRISE_ORDER_FORM subscription, ACTIVE over the term
+    (an open-ended term runs 100 years)."""
+    period_end = (_midnight(form.term_end) if form.term_end
+                  else _midnight(form.term_start.replace(year=form.term_start.year + 100)))
+    sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == form.organization_id).first()
+    if sub is None:
+        sub = BillingSubscription(
+            organization_id=form.organization_id,
+            plan_version_id=None,
+            billing_authority=BillingAuthority.ENTERPRISE_ORDER_FORM.value,
+            status=SubscriptionStatus.ACTIVE.value,
+            current_period_start=_midnight(form.term_start),
+            current_period_end=period_end,
+        )
+    else:
+        sub.plan_version_id = None
+        sub.scheduled_plan_version_id = None
+        sub.status = SubscriptionStatus.ACTIVE.value
+        sub.current_period_start = _midnight(form.term_start)
+        sub.current_period_end = period_end
+        sub.cancel_requested_at = None
+    db.add(sub)
+    return sub
+
+
+def _issue_order_form_document(db: Session, form: EnterpriseOrderForm, actor_user_id: Optional[int],
+                               note_prefix: str = "") -> None:
+    """ZP-OF document + BIL-006 email, after the contract change committed:
+    a document or email failure is logged and never undoes the change."""
+    try:
+        from app.modules.billing import documents, notifications
+
+        document = documents.issue_order_form_document(db, form, actor_user_id=actor_user_id, note_prefix=note_prefix)
+        notifications.safe_notify(notifications.notify_order_form_issued, db, document, form,
+                                  actor_user_id=actor_user_id)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.exception("[order-form] document/email failed for organization_id=%s", form.organization_id)
+
+
+def _get_form(db: Session, organization_id: int) -> EnterpriseOrderForm:
+    form = db.query(EnterpriseOrderForm).filter(EnterpriseOrderForm.organization_id == organization_id).first()
+    if form is None:
+        raise NotFoundException("Enterprise Order Form", organization_id)
+    return form
+
+
+# ── Record ───────────────────────────────────────────────────────────────
 
 def record_order_form(
     db: Session,
@@ -36,11 +223,10 @@ def record_order_form(
       - sets Organization.commercial_route = ENTERPRISE_ORDER_FORM,
         billing_classification = COMMERCIAL_ACTIVE, charge_enabled = True
       - creates/updates the matching BillingSubscription with
-        billing_authority = ENTERPRISE_ORDER_FORM (no plan_version_id — see
-        BillingSubscription.plan_version_id's own nullable requirement note
-        below; Enterprise orgs are never plan-versioned)
-      - sets service_commencement_at = term_start (Part 2 — an Enterprise
-        deal's commencement is whatever the contract says, not "now")
+        billing_authority = ENTERPRISE_ORDER_FORM (no plan_version_id:
+        Enterprise limits come from negotiated_scale_limits)
+      - sets service_commencement_at = term_start (an Enterprise deal's
+        commencement is whatever the contract says, not "now")
     """
     from app.modules.organizations.models import Organization
 
@@ -50,15 +236,12 @@ def record_order_form(
 
     org = db.query(Organization).filter(Organization.id == organization_id).first()
     if org is None:
-        from app.core.exceptions import NotFoundException
-
         raise NotFoundException("Organization", organization_id)
+    if term_end is not None and term_end <= term_start:
+        raise BadRequestException("The term end must be after the term start.")
 
-    # §12 — refuse rather than silently overwrite if this org already has a
-    # BillingSubscription under a DIFFERENT commercial route (e.g. an
-    # existing STANDALONE self-service Stripe customer). Without this, the
-    # code below would silently clobber that subscription's
-    # billing_authority/plan_version_id/status with Enterprise terms.
+    # §12 — refuse rather than silently overwrite a BillingSubscription under
+    # a DIFFERENT commercial route (e.g. an existing self-service customer).
     entitlements.assert_no_overlapping_billable_ownership(db, organization_id, BillingAuthority.ENTERPRISE_ORDER_FORM.value)
 
     order_form = EnterpriseOrderForm(
@@ -75,80 +258,429 @@ def record_order_form(
     org.billing_classification = "COMMERCIAL_ACTIVE"
     org.charge_enabled = True
     org.billing_onboarding_status = "ACTIVE"
+    # A paying customer: an org coming from a free trial leaves EVALUATION
+    # (same as convert_trial_to_paid and the first real Stripe charge), so
+    # production-only actions (authority filings, ...) are no longer refused.
+    org.workspace_type = "PRODUCTION"
     from app.modules.billing import plan_resolver
 
     plan_resolver.record_signup_path(org, plan_resolver.SIGNUP_PATH_ENTERPRISE, "ENTERPRISE")
-    from datetime import datetime as _dt
-
-    org.service_commencement_at = _dt.combine(term_start, _dt.min.time())
+    org.service_commencement_at = _midnight(term_start)
     db.add(org)
 
-    sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
-    period_end = _dt.combine(term_end, _dt.min.time()) if term_end else _dt.combine(term_start.replace(year=term_start.year + 100), _dt.min.time())
-    if sub is None:
-        sub = BillingSubscription(
-            organization_id=organization_id,
-            plan_version_id=None,
-            billing_authority=BillingAuthority.ENTERPRISE_ORDER_FORM.value,
-            status=SubscriptionStatus.ACTIVE.value,
-            current_period_start=_dt.combine(term_start, _dt.min.time()),
-            current_period_end=period_end,
-        )
-        db.add(sub)
-    else:
-        # Guarded above — the only way to reach here with an existing `sub`
-        # is one already on the ENTERPRISE_ORDER_FORM route (e.g. a prior
-        # order form recording that was later superseded), never a
-        # STANDALONE/ZOIKO_ONE_BUNDLE one.
-        sub.plan_version_id = None
-        sub.scheduled_plan_version_id = None
-        sub.status = SubscriptionStatus.ACTIVE.value
-        sub.current_period_start = _dt.combine(term_start, _dt.min.time())
-        sub.current_period_end = period_end
-        db.add(sub)
-
-    # §12 — the single place commercial_route/billing_authority are set
-    # together; must run after `sub` exists (get_active_subscription needs
-    # to find it) so the subscription's billing_authority is stamped
-    # explicitly here too, not left to rely on either branch above alone.
+    _sync_subscription(db, order_form)
+    # §12 — the single place commercial_route/billing_authority are set together.
     entitlements.resolve_commercial_route(db, org, BillingAuthority.ENTERPRISE_ORDER_FORM.value)
 
-    db.add(
-        BillingCommercialAuditEvent(
-            organization_id=organization_id,
-            actor_user_id=signed_by_user_id,
-            event_type="ENTERPRISE_ORDER_FORM_RECORDED",
-            payload={"contract_reference": contract_reference, "term_start": term_start.isoformat()},
-        )
-    )
-    # negotiated_scale_limits may set a different max_jurisdictions.
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id,
+        actor_user_id=signed_by_user_id,
+        event_type="ENTERPRISE_ORDER_FORM_RECORDED",
+        payload={"contract_reference": contract_reference, "term_start": term_start.isoformat(),
+                 "after": _snapshot(order_form)},
+    ))
     db.flush()
     jurisdiction_entitlement.safe_reconcile(db, organization_id, actor_user_id=signed_by_user_id,
                                             reason="enterprise_order_form")
     db.commit()
     db.refresh(order_form)
 
-    # P4 - the order form document (ZP-OF number + stored PDF) and its email
-    # (BIL-006). The order form itself is already committed: a document or
-    # email failure is logged and never undoes it.
-    try:
-        from app.modules.billing import documents, notifications
-
-        document = documents.issue_order_form_document(db, order_form, actor_user_id=signed_by_user_id)
-        notifications.safe_notify(notifications.notify_order_form_issued, db, document, order_form,
-                                  actor_user_id=signed_by_user_id)
-    except Exception:  # noqa: BLE001
-        import logging
-
-        db.rollback()
-        logging.getLogger("zoiko_payroll.billing.documents").exception(
-            "[order-form] document/email failed for organization_id=%s", organization_id)
+    _issue_order_form_document(db, order_form, signed_by_user_id)
     return order_form
 
 
+# ── Amend / renew / end ──────────────────────────────────────────────────
+
+CHANGE_AMENDED = "AMENDED"
+CHANGE_RENEWED = "RENEWED"
+
+
+def change_order_form(
+    db: Session,
+    organization_id: int,
+    *,
+    change: str,
+    actor_user_id: int,
+    reason: str,
+    contract_reference: Optional[str] = None,
+    negotiated_scale_limits: Optional[dict] = None,
+    negotiated_price_terms: Optional[dict] = None,
+    term_start: Optional[date] = None,
+    term_end: Optional[date] = None,
+    clear_term_end: bool = False,
+) -> EnterpriseOrderForm:
+    """Amend (mid-term change) or renew (a new term) the org's order form.
+    Fields left None keep their value. A renewal re-activates an ended or
+    expired contract. Audited with the before/after terms; a new ZP-OF
+    document is issued. The caller runs the country-limit guard first."""
+    if change not in (CHANGE_AMENDED, CHANGE_RENEWED):
+        raise BadRequestException("change must be AMENDED or RENEWED")
+    if not (reason or "").strip():
+        raise BadRequestException("A reason is required.")
+    form = _get_form(db, organization_id)
+    sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
+    status, _ = contract_status(form, sub)
+    if change == CHANGE_AMENDED and status == STATUS_ENDED:
+        raise BadRequestException("This contract has ended. Renew it to start a new term.")
+
+    before = _snapshot(form)
+    if contract_reference is not None:
+        form.contract_reference = contract_reference
+    if negotiated_scale_limits is not None:
+        form.negotiated_scale_limits = negotiated_scale_limits
+    if negotiated_price_terms is not None:
+        form.negotiated_price_terms = negotiated_price_terms
+    if term_start is not None:
+        form.term_start = term_start
+    if clear_term_end:
+        form.term_end = None
+    elif term_end is not None:
+        form.term_end = term_end
+    if form.term_end is not None and form.term_end <= form.term_start:
+        raise BadRequestException("The term end must be after the term start.")
+    if change == CHANGE_RENEWED and form.term_end is not None and form.term_end <= date.today():
+        raise BadRequestException("A renewed term must end in the future.")
+    db.add(form)
+
+    _sync_subscription(db, form)
+    from app.modules.organizations.models import Organization
+
+    org = db.query(Organization).filter(Organization.id == organization_id).first()
+    if org is not None:
+        org.charge_enabled = True
+        org.billing_classification = "COMMERCIAL_ACTIVE"
+        org.workspace_type = "PRODUCTION"
+        db.add(org)
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id, actor_user_id=actor_user_id,
+        event_type=f"ENTERPRISE_ORDER_FORM_{change}",
+        payload={"reason": reason.strip(), "before": before, "after": _snapshot(form)},
+    ))
+    db.flush()
+    jurisdiction_entitlement.safe_reconcile(db, organization_id, actor_user_id=actor_user_id,
+                                            reason=f"enterprise_order_form_{change.lower()}")
+    db.commit()
+    db.refresh(form)
+    _issue_order_form_document(db, form, actor_user_id,
+                               note_prefix="Amended" if change == CHANGE_AMENDED else "Renewed")
+    return form
+
+
+def end_order_form(db: Session, organization_id: int, *, actor_user_id: int, reason: str) -> EnterpriseOrderForm:
+    """Terminate the contract now: the subscription is cancelled (the org
+    loses paid access, exactly like a cancelled card subscription) and the
+    term ends today. Renewing later re-activates it."""
+    if not (reason or "").strip():
+        raise BadRequestException("A reason is required.")
+    form = _get_form(db, organization_id)
+    sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
+    status, _ = contract_status(form, sub)
+    if status == STATUS_ENDED:
+        raise BadRequestException("This contract has already ended.")
+    before = _snapshot(form)
+    today = date.today()
+    # The term ends today (a not-yet-started contract: the day after it starts).
+    form.term_end = max(today, form.term_start + timedelta(days=1))
+    db.add(form)
+    now = datetime.utcnow()
+    if sub is not None:
+        sub.status = SubscriptionStatus.CANCELLED.value
+        sub.current_period_end = now
+        db.add(sub)
+    from app.modules.organizations.models import Organization
+
+    org = db.query(Organization).filter(Organization.id == organization_id).first()
+    if org is not None:
+        org.charge_enabled = False
+        db.add(org)
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id, actor_user_id=actor_user_id, event_type="ENTERPRISE_ORDER_FORM_ENDED",
+        payload={"reason": reason.strip(), "before": before, "after": _snapshot(form)},
+    ))
+    # Churn in Revenue & Collections counts SUBSCRIPTION_CANCELLED events.
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id, actor_user_id=actor_user_id, event_type="SUBSCRIPTION_CANCELLED",
+        payload={"source": "enterprise_order_form", "reason": reason.strip()},
+    ))
+    db.commit()
+    db.refresh(form)
+    return form
+
+
+# ── Contract invoices ────────────────────────────────────────────────────
+
+def issue_contract_invoice(
+    db: Session, organization_id: int, *, actor_user_id: int, period_start: date, period_end: date,
+    amount: Optional[Decimal] = None, currency: Optional[str] = None, note: str = "",
+):
+    """A Zoiko invoice (ZP-INV) for one contract period: a BillingInvoice row
+    (OPEN - outstanding until marked paid) plus its numbered PDF, emailed to
+    the org's billing contacts. Amount/currency default to the contract's
+    fee per billing period."""
+    from app.modules.billing import documents, notifications
+    from app.modules.billing.models import BillingDocumentKind, BillingInvoice, BillingInvoiceLine
+
+    form = _get_form(db, organization_id)
+    if period_end < period_start:
+        raise BadRequestException("The period end must not be before the period start.")
+    default_currency, default_amount = invoice_amount_for_period(form)
+    amount = _decimal(amount) if amount is not None else default_amount
+    currency = (currency or default_currency or "").upper() or None
+    if amount is None or amount <= 0:
+        raise BadRequestException("Enter the invoice amount: the contract has no readable price.")
+    if not currency:
+        raise BadRequestException("Choose the invoice currency.")
+    sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
+    description = (f"Enterprise contract {form.contract_reference} - "
+                   f"{period_start.strftime('%d %b %Y')} to {period_end.strftime('%d %b %Y')}")
+    invoice = BillingInvoice(
+        organization_id=organization_id, subscription_id=sub.id if sub else None, stripe_invoice_id=None,
+        status="OPEN", total=amount, tax_amount=Decimal("0"), currency=currency, issued_at=datetime.utcnow(),
+    )
+    db.add(invoice)
+    db.flush()
+    db.add(BillingInvoiceLine(invoice_id=invoice.id, description=description[:255], component_type="CONTRACT",
+                              quantity=1, unit_amount=amount, line_total=amount))
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id, actor_user_id=actor_user_id, event_type="CONTRACT_INVOICE_ISSUED",
+        payload={"invoice_id": invoice.id, "contract_reference": form.contract_reference,
+                 "period_start": period_start.isoformat(), "period_end": period_end.isoformat(),
+                 "amount": str(amount), "currency": currency},
+    ))
+    db.commit()
+    document = documents.issue_document(
+        db, organization_id=organization_id, kind=BillingDocumentKind.INVOICE.value, currency=currency,
+        lines=[{"description": description, "quantity": 1, "amount": amount}], reference=form.contract_reference,
+        note=(note or "").strip() or "Payable per the terms of the signed order form.",
+        billing_invoice_id=invoice.id, order_form_id=form.id, actor_user_id=actor_user_id,
+    )
+    notifications.safe_notify(notifications.notify_contract_invoice_issued, db, document,
+                              actor_user_id=actor_user_id)
+    return invoice, document
+
+
+def mark_invoice_paid(db: Session, organization_id: int, invoice_id: int, *, actor_user_id: int,
+                      paid_on: Optional[date] = None, payment_reference: str = ""):
+    """A manually billed invoice (no Stripe id) was paid: OPEN -> PAID."""
+    from app.modules.billing.models import BillingInvoice
+
+    invoice = (db.query(BillingInvoice)
+               .filter(BillingInvoice.id == invoice_id, BillingInvoice.organization_id == organization_id).first())
+    if invoice is None:
+        raise NotFoundException("Invoice", invoice_id)
+    if invoice.stripe_invoice_id:
+        raise BadRequestException("Card invoices are settled by Stripe; they cannot be marked paid here.")
+    if invoice.status == "PAID":
+        raise BadRequestException("This invoice is already paid.")
+    if invoice.status not in ("OPEN", "PAST_DUE", "OVERDUE"):
+        raise BadRequestException(f"An invoice in status {invoice.status} cannot be marked paid.")
+    invoice.status = "PAID"
+    db.add(invoice)
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id, actor_user_id=actor_user_id, event_type="CONTRACT_INVOICE_PAID",
+        payload={"invoice_id": invoice.id, "paid_on": (paid_on or date.today()).isoformat(),
+                 "payment_reference": (payment_reference or "").strip()[:200]},
+    ))
+    db.commit()
+    db.refresh(invoice)
+    return invoice
+
+
+# ── Signed contract file ─────────────────────────────────────────────────
+
+SIGNED_CONTRACT_KIND = "signed_contract"
+SIGNED_CONTRACT_SOURCE = "upload"
+SIGNED_CONTRACT_MAX_BYTES = 10 * 1024 * 1024
+
+
+def store_signed_contract(db: Session, organization_id: int, *, data: bytes, filename: str,
+                          actor_user_id: int):
+    """Keep the customer-signed contract PDF with the org's billing
+    documents (no Zoiko number: it is the customer's document)."""
+    import hashlib
+
+    from app.modules.billing.models import BillingDocument
+
+    form = _get_form(db, organization_id)
+    if not data or not data.startswith(b"%PDF"):
+        raise BadRequestException("The signed contract must be a PDF file.")
+    if len(data) > SIGNED_CONTRACT_MAX_BYTES:
+        raise BadRequestException("The signed contract must be smaller than 10 MB.")
+    currency = contract_terms(form.negotiated_price_terms)["currency"] or "USD"
+    document = BillingDocument(
+        organization_id=organization_id, kind=SIGNED_CONTRACT_KIND, number=None, source=SIGNED_CONTRACT_SOURCE,
+        order_form_id=form.id, currency=currency, issued_at=datetime.utcnow(), pdf_bytes=data,
+        pdf_sha256=hashlib.sha256(data).hexdigest(), status="issued", created_by_user_id=actor_user_id,
+        stripe_object_id=(filename or "signed-contract.pdf")[:100],
+    )
+    db.add(document)
+    db.flush()
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id, actor_user_id=actor_user_id, event_type="SIGNED_CONTRACT_UPLOADED",
+        payload={"document_id": document.id, "filename": filename, "sha256": document.pdf_sha256,
+                 "contract_reference": form.contract_reference},
+    ))
+    db.commit()
+    db.refresh(document)
+    return document
+
+
+# ── Read models for the Order Forms page ─────────────────────────────────
+
+HISTORY_EVENTS = (
+    "ENTERPRISE_ORDER_FORM_RECORDED", "ENTERPRISE_ORDER_FORM_AMENDED", "ENTERPRISE_ORDER_FORM_RENEWED",
+    "ENTERPRISE_ORDER_FORM_ENDED", "CONTRACT_INVOICE_ISSUED", "CONTRACT_INVOICE_PAID", "SIGNED_CONTRACT_UPLOADED",
+    "COUNTRY_LIMIT_DOWNGRADE_OVERRIDE",
+)
+
+
+def _user_names(db: Session, ids) -> dict:
+    from app.modules.auth.models import User
+
+    ids = {i for i in ids if i}
+    if not ids:
+        return {}
+    out = {}
+    for u in db.query(User).filter(User.id.in_(ids)).all():
+        name = " ".join(x for x in (u.first_name, u.last_name) if x).strip()
+        out[u.id] = name or u.email
+    return out
+
+
+def _money(value) -> Optional[str]:
+    return str(value) if value is not None else None
+
+
+def order_form_summaries(db: Session, today: Optional[date] = None) -> list[dict]:
+    """Every order form with its contract status, value, invoices and the
+    name of whoever recorded it - newest first."""
+    from app.modules.billing.models import BillingDocument, BillingInvoice
+    from app.modules.organizations.models import Organization
+
+    today = today or date.today()
+    rows = (db.query(EnterpriseOrderForm, Organization)
+            .join(Organization, Organization.id == EnterpriseOrderForm.organization_id)
+            .order_by(EnterpriseOrderForm.created_at.desc()).all())
+    org_ids = [form.organization_id for form, _ in rows]
+    subs = {s.organization_id: s for s in db.query(BillingSubscription)
+            .filter(BillingSubscription.organization_id.in_(org_ids)).all()} if org_ids else {}
+    invoices: dict[int, list] = {}
+    for inv in (db.query(BillingInvoice).filter(BillingInvoice.organization_id.in_(org_ids),
+                                                BillingInvoice.stripe_invoice_id.is_(None)).all() if org_ids else []):
+        invoices.setdefault(inv.organization_id, []).append(inv)
+    signed = {d.organization_id for d in (db.query(BillingDocument.organization_id)
+                                          .filter(BillingDocument.kind == SIGNED_CONTRACT_KIND,
+                                                  BillingDocument.organization_id.in_(org_ids)).all()
+                                          if org_ids else [])}
+    names = _user_names(db, [form.signed_by for form, _ in rows])
+    out = []
+    for form, org in rows:
+        status, days_left = contract_status(form, subs.get(form.organization_id), today)
+        terms = contract_terms(form.negotiated_price_terms, form.term_start, form.term_end)
+        org_invoices = invoices.get(form.organization_id, [])
+        outstanding: dict[str, Decimal] = {}
+        for inv in org_invoices:
+            if inv.status in ("OPEN", "PAST_DUE", "OVERDUE"):
+                cur = (inv.currency or "").upper()
+                outstanding[cur] = outstanding.get(cur, Decimal("0")) + Decimal(inv.total or 0)
+        out.append({
+            "id": form.id,
+            "organization_id": form.organization_id,
+            "organization_name": org.organization_name,
+            "organization_code": org.organization_code,
+            "contract_reference": form.contract_reference,
+            "negotiated_scale_limits": form.negotiated_scale_limits or {},
+            "negotiated_price_terms": form.negotiated_price_terms or {},
+            "term_start": form.term_start.isoformat() if form.term_start else None,
+            "term_end": form.term_end.isoformat() if form.term_end else None,
+            "status": status,
+            "days_left": days_left,
+            "price": {"currency": terms["currency"], "amount": _money(terms["amount"]),
+                      "frequency": terms["frequency"], "monthly": _money(terms["monthly"]),
+                      "annual": _money(terms["annual"])},
+            "invoice_count": len(org_invoices),
+            "outstanding": [{"currency": c, "total": str(v)} for c, v in sorted(outstanding.items())],
+            "has_signed_contract": form.organization_id in signed,
+            "signed_by": form.signed_by,
+            "signed_by_name": names.get(form.signed_by),
+            "created_at": form.created_at.isoformat() + "Z" if form.created_at else None,
+        })
+    return out
+
+
+def order_form_history(db: Session, organization_id: int) -> dict:
+    """The contract's timeline (audit events), its invoices and documents."""
+    from app.modules.billing import documents
+    from app.modules.billing.models import BillingDocument, BillingInvoice
+
+    _get_form(db, organization_id)
+    events = (db.query(BillingCommercialAuditEvent)
+              .filter(BillingCommercialAuditEvent.organization_id == organization_id,
+                      BillingCommercialAuditEvent.event_type.in_(HISTORY_EVENTS))
+              .order_by(BillingCommercialAuditEvent.created_at.desc(), BillingCommercialAuditEvent.id.desc()).all())
+    names = _user_names(db, [e.actor_user_id for e in events])
+    invoices = (db.query(BillingInvoice)
+                .filter(BillingInvoice.organization_id == organization_id, BillingInvoice.stripe_invoice_id.is_(None))
+                .order_by(BillingInvoice.issued_at.desc()).all())
+    inv_docs = {d.billing_invoice_id: d for d in db.query(BillingDocument)
+                .filter(BillingDocument.organization_id == organization_id,
+                        BillingDocument.billing_invoice_id.isnot(None)).all()}
+    docs = (db.query(BillingDocument)
+            .filter(BillingDocument.organization_id == organization_id,
+                    BillingDocument.kind.in_(("order_form", SIGNED_CONTRACT_KIND, "invoice")),
+                    BillingDocument.source != "stripe")
+            .order_by(BillingDocument.issued_at.desc(), BillingDocument.id.desc()).all())
+    return {
+        "events": [{
+            "id": e.id, "event_type": e.event_type, "actor_user_id": e.actor_user_id,
+            "actor_name": names.get(e.actor_user_id), "payload": e.payload or {},
+            "created_at": e.created_at.isoformat() + "Z" if e.created_at else None,
+        } for e in events],
+        "invoices": [{
+            "id": i.id, "status": i.status, "total": str(i.total), "currency": i.currency,
+            "issued_at": i.issued_at.isoformat() + "Z" if i.issued_at else None,
+            "document_id": inv_docs[i.id].id if i.id in inv_docs else None,
+            "document_number": inv_docs[i.id].number if i.id in inv_docs else None,
+        } for i in invoices],
+        "documents": [{
+            **documents.document_summary(d),
+            "filename": d.stripe_object_id if d.kind == SIGNED_CONTRACT_KIND else None,
+        } for d in docs],
+    }
+
+
+# ── Expiry reminders ─────────────────────────────────────────────────────
+
+def run_contract_expiry_reminders(db: Session, *, days=(60, 30, 7), today: Optional[date] = None) -> dict:
+    """Once per (contract end date, days-before): the customer's billing
+    contacts and Zoiko's Super Admins get a contract-ending email. Idempotent
+    through the email key, so it is safe on every reminder-job run."""
+    from app.modules.billing import notifications
+
+    today = today or date.today()
+    wanted = {int(d) for d in days}
+    sent, scanned = [], 0
+    subs = {s.organization_id: s for s in db.query(BillingSubscription).filter(
+        BillingSubscription.billing_authority == BillingAuthority.ENTERPRISE_ORDER_FORM.value).all()}
+    for form in db.query(EnterpriseOrderForm).filter(EnterpriseOrderForm.term_end.isnot(None)).all():
+        scanned += 1
+        status, days_left = contract_status(form, subs.get(form.organization_id), today)
+        if status == STATUS_ENDED or days_left not in wanted:
+            continue
+        try:
+            if notifications.notify_contract_expiring(db, form, days_left=days_left):
+                sent.append({"organization_id": form.organization_id, "days_left": days_left})
+        except Exception:  # noqa: BLE001
+            logger.exception("[contract-expiry] failed for organization_id=%s", form.organization_id)
+    return {"scanned": scanned, "sent": sent}
+
+
+# ── Eligibility ──────────────────────────────────────────────────────────
+
 def list_order_form_eligibility(db: Session) -> list[dict]:
     """For every organization: can a signed Enterprise Order Form be
-    recorded for it today, and if not, why?
+    recorded for it today, and if not, why? Plus what the form needs to
+    know up front (countries in use, default country).
 
     Mirrors exactly the two refusal paths in record_order_form / §12's
     assert_no_overlapping_billable_ownership so the picker can never offer
@@ -160,10 +692,15 @@ def list_order_form_eligibility(db: Session) -> list[dict]:
     but no Order Form row is eligible (record_order_form would update it).
     """
     from app.modules.billing.models import EnterpriseOrderForm as Eof
+    from app.modules.billing.models import OrganizationJurisdiction, OrganizationJurisdictionStatus
     from app.modules.organizations.models import Organization
 
     subs = {s.organization_id: s for s in db.query(BillingSubscription).all()}
     forms = {f.organization_id for f in db.query(Eof).all()}
+    countries_in_use: dict[int, int] = {}
+    for (org_id,) in db.query(OrganizationJurisdiction.organization_id).filter(
+            OrganizationJurisdiction.status == OrganizationJurisdictionStatus.ACTIVE.value).all():
+        countries_in_use[org_id] = countries_in_use.get(org_id, 0) + 1
 
     items = []
     for org in db.query(Organization).order_by(Organization.organization_name).all():
@@ -181,6 +718,10 @@ def list_order_form_eligibility(db: Session) -> list[dict]:
             {
                 "organization_id": org.id,
                 "organization_name": org.organization_name,
+                "organization_code": org.organization_code,
+                "country": org.country,
+                "currency": org.currency,
+                "countries_in_use": max(1, countries_in_use.get(org.id, 0)),
                 "eligible": reason is None,
                 "block_reason": reason,
             }

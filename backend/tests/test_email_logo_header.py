@@ -3,7 +3,7 @@ tests/test_email_logo_header.py
 -------------------------------
 Every email carries the real Zoiko Payroll logo image in its header, from one
 single-source partial (email_service.LOGO_HEADER_HTML), and the Super Admin
-new-organization alert is branded "Zoiko Payroll Platform", not
+new-organization alert is branded "Zoiko Payroll", not
 "[Platform Alert]".
 
 Pass/fail per template, not a percentage: every file in app/email_templates
@@ -135,18 +135,22 @@ def test_hosted_logo_url_override_sends_remote_image_without_attachment(wire, mo
     assert msg.get_content_type() == "multipart/alternative"
 
 
-def test_org_custom_logo_is_used_and_header_link_still_set(wire, monkeypatch):
+def test_platform_email_for_an_organization_keeps_zoiko_header(wire, monkeypatch):
+    # A security email Zoiko sends about an organization's user keeps the
+    # Zoiko Payroll header (organization-first branding is for the org's own
+    # emails - tests/test_email_branding.py).
     monkeypatch.setattr(
         email_service, "_get_org_branding",
-        lambda organization_id=None, db=None: dict(email_service._BRANDING_DEFAULTS, logo_url="https://cdn.acme.test/logo.png"),
+        lambda organization_id=None, db=None: dict(
+            email_service._BRANDING_DEFAULTS, company_name="Acme", org_found=True, logo_ref="logos/acme.jpg",
+        ),
     )
     email_service.send_approval_email("r@x.test", "password_changed.html", {"subject": "S"}, organization_id=1)
     (msg,) = wire
     html = _html_part(msg)
     tag = _header_logo(html)
-    assert 'src="https://cdn.acme.test/logo.png"' in tag
-    assert 'width=' not in tag  # unknown aspect ratio: height pinned only
-    assert _inline_logo_parts(msg) == []
+    assert f'src="{CID_SRC}"' in tag
+    assert "Powered by" not in html
     # frontend_url was previously only set on the fallback branch — an org
     # with its own logo got an empty header link.
     assert 'href="https://app.zoikopayroll.test"' in html
@@ -194,18 +198,13 @@ def test_logo_alt_text_is_visible_when_images_are_blocked():
     assert "display:none" not in tag and 'height="1"' not in tag  # never a tracking pixel
 
 
-@pytest.mark.parametrize("template_name", [
-    "payslip_ready.html", "welcome.html", "assist_handoff_support_notification.html", "registration_received.html",
-])
-def test_legacy_gradient_headers_have_outlook_solid_fallback(template_name):
+@pytest.mark.parametrize("template_name", TEMPLATES)
+def test_no_template_carries_its_own_header_theme(template_name):
+    # One theme: every template is a body fragment inside _base_wrapper.html
+    # (the old green / orange / dark-slate gradient headers are gone).
     raw = email_service._load_template(template_name)
-    header = re.search(r"<td[^>]*linear-gradient[^>]*>", raw).group(0)
-    solid = re.search(r'bgcolor="(#[0-9A-Fa-f]{6})"', header)
-    assert solid, "Outlook desktop ignores gradients: header needs a bgcolor attribute"
-    assert f"background-color:{solid.group(1)}" in header
-    assert "background: linear-gradient" not in header  # gradient only as background-image, over the fallback
-    chip = re.search(r'<td[^>]*>\{\{logo_header_block\}\}', raw).group(0)
-    assert 'bgcolor="#ffffff"' in chip  # white chip so the full-colour navy+blue logo is visible on any header bg
+    assert not re.match(r"(?is)^\s*<!doctype", raw), template_name
+    assert "linear-gradient" not in raw and "{{logo_header_block}}" not in raw, template_name
 
 
 def test_every_logo_header_cell_has_a_solid_bgcolor():
@@ -218,7 +217,7 @@ def test_every_logo_header_cell_has_a_solid_bgcolor():
         assert any("bgcolor=" in cell for cell in cells), name
 
 
-def test_super_admin_alert_is_branded_zoiko_payroll_platform(monkeypatch):
+def test_super_admin_alert_is_branded_zoiko_payroll(monkeypatch):
     from types import SimpleNamespace
 
     calls = []
@@ -232,9 +231,10 @@ def test_super_admin_alert_is_branded_zoiko_payroll_platform(monkeypatch):
     ((template_name, context, kw),) = calls
     assert template_name == "super_admin_org_created.html"
     assert "[Platform Alert]" not in context["subject"]
-    assert context["subject"] == "Zoiko Payroll Platform: New Organization Created — Acme GmbH"
-    assert kw["from_display_name_override"] == "Zoiko Payroll Platform"
+    assert context["subject"] == "Zoiko Payroll: New Organization Created — Acme GmbH"
+    assert kw["from_display_name_override"] == "Zoiko Payroll"
 
     raw = email_service._load_template("super_admin_org_created.html")
     assert "Platform Alert" not in raw
-    assert ">Super Admin Notification</td>" in raw  # audience badge deliberately unchanged
+    assert "Zoiko Payroll Platform" not in raw
+    assert ">Super Admin Notification</p>" in raw  # audience label kept

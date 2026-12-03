@@ -413,8 +413,10 @@ class UpdateCurrencyRequest(BaseModel):
 # ── Dashboard charts (Super Admin) ─────────────────────────────────────────
 
 class DashboardChartsResponse(BaseModel):
+    # One point per currency per month / one row per currency: money is never
+    # added across currencies.
     payrollTrend: list[dict]
-    grossVsNet: dict
+    grossVsNetByCurrency: list[dict]
     organizationsByCountry: list[dict]
     organizationsByStatus: dict
     payrollByJurisdiction: list[dict]

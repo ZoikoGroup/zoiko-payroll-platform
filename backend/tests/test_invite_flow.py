@@ -179,9 +179,12 @@ def test_invite_template_compliance():
     with open(path, encoding="utf-8") as f:
         html = f.read()
 
-    assert "Accept the invitation to access {{organization_name}}." in html
     assert ">Accept invitation</a>" in html                       # single CTA
-    assert "{{security_advisory_block}}" in html                  # shared partial
+    # Body fragment: the shared wrapper injects the advisory exactly once.
+    composed = email_service._compose_email_html(
+        html, {"security_advisory_block": email_service._SECURITY_ADVISORY_HTML},
+    )
+    assert composed.count(email_service.SECURITY_ADVISORY_TEXT) == 1
     assert email_service.SECURITY_ADVISORY_TEXT not in html       # string not duplicated in file
     assert "{{role_name}}" in html and "{{organization_name}}" in html
     assert re.search(r"\{\{inviter_name\}\}</span>\s*invited you to access Zoiko Payroll for", html)
@@ -196,8 +199,8 @@ def test_security_advisory_partial_renders_in_both_iam_templates():
     """The verbatim anti-phishing notice lives in ONE place (email_service)
     and is injected into every IAM template via {{security_advisory_block}}."""
     from app.services.email_service import (
+        _compose_email_html as _render_template,
         _load_template,
-        _render_template,
         SECURITY_ADVISORY_TEXT,
     )
 

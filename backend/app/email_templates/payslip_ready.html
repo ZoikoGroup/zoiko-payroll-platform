@@ -1,33 +1,15 @@
-<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">{{mobile_styles}}
-</head>
-<body style="font-family: Arial, sans-serif; background: #f4f4f4; margin: 0; padding: 0;">
-  <table class="zk-outer" width="100%" cellpadding="0" cellspacing="0" border="0" style="padding:20px 12px;"><tr><td align="center">
-    <table width="600" cellpadding="0" cellspacing="0" border="0" style="word-break:break-word; overflow-wrap:anywhere; max-width:600px; width:100%; background:#ffffff; border-radius:12px;">
-      <tr><td bgcolor="#059669" style="background-color:#059669; background-image: linear-gradient(135deg, #059669, #10B981); border-radius: 12px 12px 0 0; text-align: center; padding: 20px 20px 16px 20px;">
-        <!-- Logo on a white chip: the full-colour navy+blue logo needs a white background to be visible against any header colour. -->
-        <table align="center" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto 10px auto;"><tr><td bgcolor="#ffffff" style="background-color:#ffffff; border-radius:8px; padding:6px 12px; font-size:0; line-height:0;">{{logo_header_block}}</td></tr></table>
-        <h1 class="zk-h1" style="color: #ffffff; margin: 0; font-size: 24px;">{{company_name}}</h1>
-      </td></tr>
-      <tr><td class="zk-px" style="padding: 32px 28px;">
-        <h2 style="color: #059669; margin: 0 0 16px 0; font-size: 20px;">Your Payslip is Ready</h2>
-        <p style="color: #374151; font-size: 14px; line-height: 1.6; margin: 0 0 12px 0;">Dear {{employee_name}},</p>
-        <p style="color: #374151; font-size: 14px; line-height: 1.6; margin: 0 0 24px 0;">
-          Your payslip for the pay period <strong style="color: #059669;">{{pay_period}}</strong> has been generated and is attached to this email.
-        </p>
-        {{#if access_url}}<p style="color: #374151; font-size: 14px; line-height: 1.6; margin: 0 0 16px 0;">
-          You can also view, download and acknowledge your payslips, or ask payroll for a copy or a correction, through your personal link:
-        </p>
-        <p style="margin: 0 0 8px 0;"><a href="{{access_url}}" style="display: inline-block; background: #059669; color: #ffffff; text-decoration: none; font-weight: bold; font-size: 14px; padding: 10px 20px; border-radius: 8px;">View my payslips</a></p>
-        <p style="color: #6B7280; font-size: 12px; line-height: 1.6; margin: 0 0 24px 0;">The link is personal to you and expires on {{access_expires}}. Do not forward this email.</p>{{/if}}
-        <hr style="border: none; border-top: 1px solid #E5E7EB; margin: 24px 0;" />
-        <p style="color: #9CA3AF; font-size: 12px; margin: 0;">
-          This is an automated message from {{company_name}}. Please do not reply directly to this email.
-        </p>
-      </td></tr>
-    </table>
-  </td></tr></table>
-</body>
-</html>
+<!-- Payslip ready (employee). Body only: the organization's logo or name
+     heads the email and "Powered by Zoiko Payroll" sits in the footer
+     (_base_wrapper.html). pdf_attached is set only when a PDF is attached. -->
+<h1 class="zk-h1" style="color:#0b1f3a; font-size:20px; font-weight:bold; margin:0 0 16px 0;">Your Payslip is Ready</h1>
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 12px 0;">Dear {{employee_name}},</p>
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 16px 0;">
+  Your payslip for the pay period <span style="color:#0b1f3a; font-weight:bold;">{{pay_period}}</span> has been generated{{#if pdf_attached}} and is attached to this email{{/if}}.
+</p>
+{{#if access_url}}<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 12px 0;">
+  You can also view, download and acknowledge your payslips, or ask payroll for a copy or a correction, through your personal link:
+</p>
+<table cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 8px 0;"><tr><td>
+  <a class="zk-btn" href="{{access_url}}" target="_blank" style="display:inline-block; background:#1d4ed8; color:#ffffff; font-size:14px; font-weight:bold; text-decoration:none; border-radius:6px; padding:12px 22px;">View my payslips</a>
+</td></tr></table>
+<p style="color:#5b7290; font-size:12px; line-height:1.6; margin:0 0 12px 0;">The link is personal to you and expires on {{access_expires}}. Do not forward this email.</p>{{/if}}

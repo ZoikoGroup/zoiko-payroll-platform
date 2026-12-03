@@ -41,12 +41,15 @@ EVENT_RENEWAL_UPCOMING, TPL_RENEWAL_UPCOMING = "billing.renewal_upcoming", "BIL-
 EVENT_TRIAL_ENDING, TPL_TRIAL_ENDING = "billing.trial_ending", "BIL-005"
 EVENT_ORDER_FORM_ISSUED, TPL_ORDER_FORM_ISSUED = "billing.order_form_issued", "BIL-006"
 EVENT_CREDIT_NOTE_ISSUED, TPL_CREDIT_NOTE_ISSUED = "billing.credit_note_issued", "BIL-007"
+EVENT_CONTRACT_INVOICE, TPL_CONTRACT_INVOICE = "billing.contract_invoice_issued", "BIL-008"
+EVENT_CONTRACT_EXPIRING, TPL_CONTRACT_EXPIRING = "billing.contract_expiring", "BIL-009"
 
 # Events shown in the billing email log (org admin + Super Admin), with the
 # organization-created welcome emails the same customer expects to see.
 BILLING_LOG_EVENTS = (
     EVENT_PAYMENT_SUCCEEDED, EVENT_INVOICE_ISSUED, EVENT_PAYMENT_FAILED, EVENT_RENEWAL_UPCOMING,
     EVENT_TRIAL_ENDING, EVENT_ORDER_FORM_ISSUED, EVENT_CREDIT_NOTE_ISSUED,
+    EVENT_CONTRACT_INVOICE, EVENT_CONTRACT_EXPIRING,
     "commercial.organization_created", "commercial.evaluation_created",
 )
 
@@ -630,6 +633,72 @@ def notify_credit_note_issued(db: Session, document, credit_note, *, recipients:
     return len(to)
 
 
+# ── Enterprise contracts: invoice (BIL-008) and contract ending (BIL-009) ──
+
+def contract_invoice_kwargs(db: Session, document, *, email: str) -> dict:
+    from app.modules.billing.models import BillingInvoice, EnterpriseOrderForm
+
+    form = (db.query(EnterpriseOrderForm).filter(EnterpriseOrderForm.id == document.order_form_id).first()
+            if document.order_form_id else None)
+    invoice = (db.query(BillingInvoice).filter(BillingInvoice.id == document.billing_invoice_id).first()
+               if document.billing_invoice_id else None)
+    return dict(
+        email=email, organization_name=organization_name(db, document.organization_id),
+        document_number=document.number, contract_reference=form.contract_reference if form else "",
+        amount_display=_money_display(document.total, document.currency),
+        status_label=((invoice.status if invoice else "OPEN") or "OPEN").replace("_", " ").lower(),
+        pdf_bytes=document.pdf_bytes, organization_id=document.organization_id,
+    )
+
+
+def notify_contract_invoice_issued(db: Session, document, *, recipients: Optional[List[str]] = None,
+                                   resend_nonce: Optional[str] = None, actor_user_id=None) -> int:
+    """BIL-008: a Zoiko invoice for an Enterprise contract period (ZP-INV PDF attached)."""
+    from app.services.email_service import send_contract_invoice_email
+
+    to = recipients or billing_recipients(db, document.organization_id)
+    for rcpt in to:
+        queue_email(
+            MODULE, EVENT_CONTRACT_INVOICE, TPL_CONTRACT_INVOICE, rcpt,
+            _key(document.organization_id, EVENT_CONTRACT_INVOICE, rcpt, TPL_CONTRACT_INVOICE,
+                 f"doc:{document.number}", resend_nonce),
+            send_contract_invoice_email, send_kwargs=contract_invoice_kwargs(db, document, email=rcpt),
+            organization_id=document.organization_id, actor_user_id=actor_user_id, db=db,
+            billing_document_id=document.id,
+        )
+    return len(to)
+
+
+def notify_contract_expiring(db: Session, form, *, days_left: int) -> int:
+    """BIL-009, once per (term end, days-before): the customer's billing
+    contacts and Zoiko's Super Admins (so someone owns the renewal)."""
+    from app.modules.communications.models import CommunicationEvent
+    from app.services.email_service import resolve_super_admin_alert_recipients, send_contract_expiring_email
+
+    org_name = organization_name(db, form.organization_id)
+    end_label = _billing_day(form.term_end)
+    customer = billing_recipients(db, form.organization_id)
+    internal = [r for r in resolve_super_admin_alert_recipients(db) if r.lower() not in {c.lower() for c in customer}]
+    obj = f"contract:{form.id}:{form.term_end.isoformat()}:d{days_left}"
+    count = 0
+    for rcpt, audience in [(r, "customer") for r in customer] + [(r, "zoiko") for r in internal]:
+        key = _key(form.organization_id, EVENT_CONTRACT_EXPIRING, rcpt, TPL_CONTRACT_EXPIRING, obj)
+        if db.query(CommunicationEvent.id).filter(CommunicationEvent.idempotency_key == key).first() is not None:
+            continue  # the reminder job runs several times a day
+        queue_email(
+            MODULE, EVENT_CONTRACT_EXPIRING, TPL_CONTRACT_EXPIRING, rcpt, key,
+            send_contract_expiring_email,
+            send_kwargs=dict(email=rcpt, organization_name=org_name, contract_reference=form.contract_reference,
+                             term_end_label=end_label, days_left=days_left, audience=audience,
+                             organization_id=form.organization_id),
+            # Zoiko staff copies are not logged against the customer, so the
+            # customer's billing email log never lists Zoiko addresses.
+            organization_id=form.organization_id if audience == "customer" else None, db=db,
+        )
+        count += 1
+    return count
+
+
 # ── Document resend + email preview (Super Admin document center) ──────────
 
 def _document_sources(db: Session, document):
@@ -657,6 +726,8 @@ def resend_document(db: Session, document, *, actor_user_id=None) -> List[dict]:
         fn, args = notify_order_form_issued, (db, document, order_form)
     elif document.kind == "credit_note" and credit_note is not None:
         fn, args = notify_credit_note_issued, (db, document, credit_note)
+    elif document.kind == "invoice" and document.source == "zoiko" and order_form is not None:
+        fn, args = notify_contract_invoice_issued, (db, document)
     elif document.source == "stripe" and invoice is not None:
         return resend_invoice_emails(db, invoice, kinds=("invoice",), actor_user_id=actor_user_id)
     else:

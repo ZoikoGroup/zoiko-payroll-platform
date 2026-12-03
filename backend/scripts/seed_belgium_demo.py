@@ -45,8 +45,8 @@ def seed_demo(db, preparer_id: int, approver_id: int, org_name: str = "DEMO Belg
     pack = belgium_demo.be_seed_demo_pack(db, preparer_id)
     org = db.query(Organization).filter(Organization.organization_code == "BE-DEMO").first()
     if org is None:
-        # EVALUATION workspace: the payroll screens open without a paid plan, and every PDF also carries the
-        # platform's "PREVIEW — EVALUATION ONLY" watermark next to the DEMO one (Block H3).
+        # EVALUATION workspace: the payroll screens open without a paid plan. Its PDFs carry the DEMO
+        # watermark (Block H3); the platform's evaluation watermark was removed on 2026-12-02.
         org = Organization(organization_name=f"{org_name} ({belgium_demo.DEMO_LABEL})", organization_code="BE-DEMO",
                            workspace_type="EVALUATION")
         db.add(org)

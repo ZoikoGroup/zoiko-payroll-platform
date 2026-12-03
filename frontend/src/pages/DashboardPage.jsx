@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
-  Building2, Users, ShieldCheck, CreditCard, RefreshCcw, LayoutGrid, Info,
+  Building2, Users, ShieldCheck, CreditCard, RefreshCcw, LayoutGrid, Info, AlertTriangle, CheckCircle2, ChevronRight,
 } from "lucide-react";
 import {
   ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
@@ -17,6 +17,7 @@ import {
   getDashboardCharts, getDashboardStats, isSuppressed, numericOrNull,
   SUPPRESSED, SUPPRESSED_EXPLANATION, aggregateRefusalMessage,
 } from "../service/superAdminService";
+import { listAlerts } from "../service/commandCenterService";
 
 // Muted chip for a k-suppressed value (ZP-PRIV B.2).
 function SuppressedChip({ large = false }) {
@@ -42,16 +43,84 @@ function HiddenPointsNote({ count }) {
   );
 }
 
+// All-time totals (the date filter applies to the charts only); each card
+// opens the page that lists what it counts.
 const CARDS = [
-  { key: "total_organizations", label: "Organizations", icon: Building2 },
-  { key: "active_organizations", label: "Active Organizations", icon: Building2 },
-  { key: "total_users", label: "Users", icon: Users },
-  { key: "super_admins", label: "Super Admins", icon: ShieldCheck },
-  { key: "org_admins", label: "Org Admins", icon: Users },
-  { key: "payroll_admins", label: "Payroll Admins", icon: Users },
-  { key: "total_payroll_employees", label: "Payroll Employees", icon: CreditCard },
-  { key: "total_payroll_runs", label: "Payroll Runs", icon: RefreshCcw },
+  { key: "total_organizations", label: "Organizations", icon: Building2, to: "/super-admin/organizations" },
+  { key: "active_organizations", label: "Active Organizations", icon: Building2, to: "/super-admin/organizations" },
+  { key: "total_users", label: "Users", icon: Users, to: "/super-admin/users" },
+  { key: "super_admins", label: "Super Admins", icon: ShieldCheck, to: "/super-admin/users" },
+  { key: "org_admins", label: "Org Admins", icon: Users, to: "/super-admin/users" },
+  { key: "payroll_admins", label: "Payroll Admins", icon: Users, to: "/super-admin/users" },
+  { key: "total_payroll_employees", label: "Payroll Employees", icon: CreditCard, to: "/super-admin/finance" },
+  { key: "total_payroll_runs", label: "Payroll Runs", icon: RefreshCcw, to: "/super-admin/payroll-runs" },
 ];
+
+// Axis labels: "12.5M" instead of a 8-digit number that the axis clips.
+const COMPACT = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const compactTick = (value) => (typeof value === "number" ? COMPACT.format(value) : value);
+
+const SEVERITY_STYLE = {
+  high: "bg-error-light text-error",
+  medium: "bg-warning-light text-warning",
+  low: "bg-surface-muted text-foreground-muted",
+};
+
+// What needs a Super Admin's attention right now - the same feed as Alerts &
+// Incidents (and the sidebar badge), each line linking to its source page.
+function NeedsAttention({ alerts, failed }) {
+  if (failed) {
+    return (
+      <p className="mb-6 rounded-xl border border-border bg-surface px-4 py-3 text-sm text-foreground-muted">
+        Open issues could not be loaded. <Link to="/super-admin/alerts" className="font-medium text-primary">Open Alerts &amp; Incidents</Link>
+      </p>
+    );
+  }
+  if (alerts == null) return null;
+  if (alerts.length === 0) {
+    return (
+      <div className="mb-6 flex items-center gap-3 rounded-xl border border-border bg-surface px-4 py-3 shadow-sm">
+        <CheckCircle2 size={18} className="shrink-0 text-success" />
+        <p className="text-sm text-foreground">No open issues across payroll runs, filings, security, platform or billing.</p>
+      </div>
+    );
+  }
+  const high = alerts.filter((a) => a.severity === "high").length;
+  return (
+    <div className="mb-6 overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-light px-4 py-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <AlertTriangle size={16} className={high ? "text-error" : "text-warning"} />
+          Needs attention
+          <span className="text-xs font-normal text-foreground-muted">
+            {alerts.length} open{high ? ` · ${high} high severity` : ""}
+          </span>
+        </h2>
+        <Link to="/super-admin/alerts" className="text-sm font-medium text-primary-hover hover:text-primary-active">
+          All alerts →
+        </Link>
+      </div>
+      <ul>
+        {alerts.slice(0, 5).map((alert, i) => (
+          <li key={`${alert.category}-${i}`} className="border-t border-border-light first:border-t-0">
+            <Link to={alert.link} className="flex items-center gap-3 px-4 py-2.5 hover:bg-surface-muted">
+              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize ${SEVERITY_STYLE[alert.severity] || SEVERITY_STYLE.low}`}>
+                {alert.severity}
+              </span>
+              <span className="min-w-0 flex-1 break-words text-sm text-foreground">{alert.message}</span>
+              <ChevronRight size={16} className="shrink-0 text-foreground-disabled" />
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {alerts.length > 5 && (
+        <p className="border-t border-border-light px-4 py-2 text-xs text-foreground-muted">
+          {alerts.length - 5} more on Alerts &amp; Incidents.
+        </p>
+      )}
+    </div>
+  );
+}
 
 const PIE_COLORS = [
   "var(--color-primary)",
@@ -72,16 +141,19 @@ function CardSkeleton() {
   );
 }
 
-function ChartCard({ title, note, footer, children, height = 280 }) {
+function ChartCard({ title, note, action, footer, children, height = 280 }) {
   return (
     <div className="bg-surface border border-border rounded-xl shadow-sm p-5">
       <div className="mb-4 flex items-start justify-between gap-2">
         <h3 className="text-sm font-semibold text-foreground">{title}</h3>
-        {note && (
-          <span title={note} className="flex items-center gap-1 text-xs text-foreground-disabled">
-            <Info size={13} />
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {action}
+          {note && (
+            <span title={note} className="flex items-center gap-1 text-xs text-foreground-disabled">
+              <Info size={13} />
+            </span>
+          )}
+        </div>
       </div>
       <div style={{ height }}>{children}</div>
       {footer}
@@ -97,20 +169,25 @@ function EmptyChart({ message }) {
   );
 }
 
-function ChartTooltip({ active, payload, label }) {
+function ChartTooltip({ active, payload, label, currency }) {
   if (!active || !payload?.length) return null;
+  // A row may carry its own currency (Payroll by Jurisdiction).
+  const unit = currency || payload[0]?.payload?.currency || "";
   return (
     <div className="rounded-lg border border-border bg-surface-muted px-3 py-2 text-xs shadow-lg">
       {label && <p className="mb-1 font-semibold text-foreground-muted">{label}</p>}
       {payload.map((p) => (
         <p key={p.dataKey || p.name} className="flex items-center gap-1.5" style={{ color: p.color || p.fill }}>
           <span className="inline-block h-2 w-2 rounded-full" style={{ background: p.color || p.fill }} />
-          {p.name}: {typeof p.value === "number" ? p.value.toLocaleString() : p.value}
+          {p.name}: {typeof p.value === "number" ? p.value.toLocaleString() : p.value}{unit && typeof p.value === "number" ? ` ${unit}` : ""}
         </p>
       ))}
     </div>
   );
 }
+
+const UNKNOWN_CURRENCY = "";
+const currencyLabel = (c) => c || "Unknown currency";
 
 export default function DashboardPage() {
   const [stats, setStats] = useState(null);
@@ -119,19 +196,19 @@ export default function DashboardPage() {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [dateRange, setDateRange] = useState({ preset: "thisYear", ...resolveDateRange("thisYear") });
+  const [alerts, setAlerts] = useState(null);
+  const [alertsFailed, setAlertsFailed] = useState(false);
+  const [pickedCurrency, setPickedCurrency] = useState(null);
   const navigate = useNavigate();
-
-  // Mark the Command Center as viewed so the high-severity alert badge in the
-  // shell clears. Alerts remain in the feed (they're computed dynamically),
-  // but the "new updates" indicator is dismissed once the page is opened.
-  useEffect(() => {
-    window.dispatchEvent(new CustomEvent("alerts-viewed"));
-  }, []);
 
   const load = useCallback(() => {
     setLoading(true);
     setError("");
     setNotice("");
+    // Open issues load on their own: a failure here never blanks the dashboard.
+    listAlerts()
+      .then((res) => { setAlerts(res?.alerts || []); setAlertsFailed(false); })
+      .catch(() => setAlertsFailed(true));
     Promise.all([
       getDashboardStats(),
       getDashboardCharts({ start_date: dateRange.startDate || undefined, end_date: dateRange.endDate || undefined }),
@@ -162,14 +239,46 @@ export default function DashboardPage() {
   }, [load]);
 
   const orgCountryData = charts?.organizationsByCountry?.map((r) => ({ name: r.country, value: r.count })) || [];
+
+  // Money is per currency (never added across currencies). The picker lists
+  // every currency with payroll in the period; default = the largest gross.
+  const grossVsNetRows = charts?.grossVsNetByCurrency || [];
+  const currencies = [...new Set([
+    ...grossVsNetRows.map((r) => r.currency ?? UNKNOWN_CURRENCY),
+    ...(charts?.payrollTrend || []).map((p) => p.currency ?? UNKNOWN_CURRENCY),
+  ])];
+  const largestCurrency = [...grossVsNetRows]
+    .sort((a, b) => (numericOrNull(b.gross) ?? -1) - (numericOrNull(a.gross) ?? -1))[0]?.currency ?? currencies[0] ?? null;
+  const currency = currencies.includes(pickedCurrency) ? pickedCurrency : largestCurrency;
+  const inCurrency = (row) => (row.currency ?? UNKNOWN_CURRENCY) === currency;
+
   // Hidden money/headcount points become null so Recharts leaves a gap.
-  const payrollTrend = (charts?.payrollTrend || []).map((p) => ({ ...p, gross: numericOrNull(p.gross), net: numericOrNull(p.net) }));
-  const trendHidden = (charts?.payrollTrend || []).filter((p) => isSuppressed(p.gross) || isSuppressed(p.net)).length;
-  const payrollByJurisdiction = (charts?.payrollByJurisdiction || []).map((p) => ({ ...p, grossPay: numericOrNull(p.grossPay) }));
+  const trendPoints = (charts?.payrollTrend || []).filter(inCurrency);
+  const payrollTrend = trendPoints.map((p) => ({ ...p, gross: numericOrNull(p.gross), net: numericOrNull(p.net) }));
+  const trendHidden = trendPoints.filter((p) => isSuppressed(p.gross) || isSuppressed(p.net)).length;
+  const payrollByJurisdiction = (charts?.payrollByJurisdiction || []).map((p) => ({
+    ...p,
+    label: p.currency ? `${p.country} · ${p.currency}` : p.country,
+    grossPay: numericOrNull(p.grossPay),
+  }));
   const jurisdictionHidden = (charts?.payrollByJurisdiction || []).filter((p) => isSuppressed(p.grossPay)).length;
   const employeesByCountry = (charts?.employeesByCountry || []).map((p) => ({ ...p, employees: numericOrNull(p.employees) }));
   const employeesHidden = (charts?.employeesByCountry || []).filter((p) => isSuppressed(p.employees)).length;
-  const grossVsNetHidden = isSuppressed(charts?.grossVsNet?.gross) || isSuppressed(charts?.grossVsNet?.net);
+  const grossVsNet = grossVsNetRows.find(inCurrency) || null;
+  const grossVsNetHidden = isSuppressed(grossVsNet?.gross) || isSuppressed(grossVsNet?.net);
+
+  const currencyPicker = currencies.length > 1 ? (
+    <select
+      value={currency ?? ""}
+      onChange={(e) => setPickedCurrency(e.target.value)}
+      aria-label="Currency for the payroll charts"
+      className="rounded-lg border border-border bg-surface px-2 py-1 text-xs text-foreground"
+    >
+      {currencies.map((c) => <option key={c || "unknown"} value={c}>{currencyLabel(c)}</option>)}
+    </select>
+  ) : currency != null ? (
+    <span className="rounded-full bg-surface-muted px-2 py-0.5 text-xs font-medium text-foreground-muted">{currencyLabel(currency)}</span>
+  ) : null;
   const complianceByStatus = charts ? Object.entries(charts.complianceOverview?.byStatus || {}).map(([name, value]) => ({ name, value })) : [];
 
   return (
@@ -205,12 +314,19 @@ export default function DashboardPage() {
         </p>
       )}
 
+      <NeedsAttention alerts={alerts} failed={alertsFailed} />
+
+      <p className="mb-2 text-xs text-foreground-muted">All-time totals · the date range applies to the charts below.</p>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {stats == null && loading
           ? CARDS.map(({ key }) => <CardSkeleton key={key} />)
           : stats &&
-            CARDS.map(({ key, label, icon: Icon }) => (
-              <div key={key} className="bg-surface border border-border rounded-xl shadow-sm p-5">
+            CARDS.map(({ key, label, icon: Icon, to }) => (
+              <Link
+                key={key}
+                to={to}
+                className="block bg-surface border border-border rounded-xl shadow-sm p-5 transition hover:border-primary/40 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
+              >
                 <div className="flex items-center justify-between">
                   <div>
                     <div className="text-3xl font-bold text-foreground">
@@ -220,14 +336,15 @@ export default function DashboardPage() {
                   </div>
                   <Icon size={20} className="text-primary" />
                 </div>
-              </div>
+              </Link>
             ))}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 mt-8">
         <ChartCard
           title="Payroll Trend"
-          note="Operational trend only — sums across every organization's currency. For currency-accurate totals, see Funding & Payments. Months with fewer than 5 workers or 2 organizations are hidden."
+          note="Gross and net payroll per month in the selected currency only - amounts are never added across currencies. Months with fewer than 5 workers or 2 organizations are hidden."
+          action={currencyPicker}
           footer={<HiddenPointsNote count={trendHidden} />}
         >
           {payrollTrend.length === 0 ? (
@@ -247,8 +364,8 @@ export default function DashboardPage() {
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--color-border)" />
                 <XAxis dataKey="month" tick={{ fontSize: 11, fill: "var(--color-foreground-muted)" }} axisLine={{ stroke: "var(--color-border)" }} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: "var(--color-foreground-muted)" }} axisLine={false} tickLine={false} width={50} />
-                <Tooltip content={<ChartTooltip />} />
+                <YAxis tick={{ fontSize: 11, fill: "var(--color-foreground-muted)" }} tickFormatter={compactTick} axisLine={false} tickLine={false} width={56} />
+                <Tooltip content={<ChartTooltip currency={currency} />} />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
                 <Area type="monotone" dataKey="gross" name="Gross" stroke="var(--color-primary)" fill="url(#gGross)" strokeWidth={2} />
                 <Area type="monotone" dataKey="net" name="Net" stroke="var(--color-category-teal)" fill="url(#gNet)" strokeWidth={2} strokeDasharray="5 3" />
@@ -259,22 +376,23 @@ export default function DashboardPage() {
 
         <ChartCard
           title="Gross vs Net Pay"
-          note="Operational total for the selected period — sums across every organization's currency."
+          note="Total for the selected period in the selected currency only - amounts are never added across currencies."
+          action={currencyPicker}
         >
-          {charts && grossVsNetHidden ? (
+          {charts && grossVsNet && grossVsNetHidden ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-foreground-disabled">
               <SuppressedChip large />
               <span>Hidden: too few workers or organizations in this period to show a total.</span>
             </div>
-          ) : !charts || (!charts.grossVsNet?.gross && !charts.grossVsNet?.net) ? (
+          ) : !grossVsNet || (!grossVsNet.gross && !grossVsNet.net) ? (
             <EmptyChart message="No payroll data in this period." />
           ) : (
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={[{ name: "Selected Period", gross: charts.grossVsNet.gross, net: charts.grossVsNet.net }]} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+              <BarChart data={[{ name: `Selected period · ${currencyLabel(currency)}`, gross: grossVsNet.gross, net: grossVsNet.net }]} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--color-border)" />
                 <XAxis dataKey="name" tick={{ fontSize: 11, fill: "var(--color-foreground-muted)" }} axisLine={{ stroke: "var(--color-border)" }} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: "var(--color-foreground-muted)" }} axisLine={false} tickLine={false} width={50} />
-                <Tooltip content={<ChartTooltip />} />
+                <YAxis tick={{ fontSize: 11, fill: "var(--color-foreground-muted)" }} tickFormatter={compactTick} axisLine={false} tickLine={false} width={56} />
+                <Tooltip content={<ChartTooltip currency={currency} />} />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
                 <Bar dataKey="gross" name="Gross" fill="var(--color-primary)" radius={[6, 6, 0, 0]} maxBarSize={80} />
                 <Bar dataKey="net" name="Net" fill="var(--color-category-teal)" radius={[6, 6, 0, 0]} maxBarSize={80} />
@@ -294,8 +412,8 @@ export default function DashboardPage() {
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={payrollByJurisdiction} layout="vertical" margin={{ top: 10, right: 20, left: 10, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="var(--color-border)" />
-                <XAxis type="number" tick={{ fontSize: 11, fill: "var(--color-foreground-muted)" }} axisLine={false} tickLine={false} />
-                <YAxis type="category" dataKey="country" tick={{ fontSize: 11, fill: "var(--color-foreground-muted)" }} axisLine={false} tickLine={false} width={70} />
+                <XAxis type="number" tick={{ fontSize: 11, fill: "var(--color-foreground-muted)" }} tickFormatter={compactTick} axisLine={false} tickLine={false} />
+                <YAxis type="category" dataKey="label" tick={{ fontSize: 11, fill: "var(--color-foreground-muted)" }} axisLine={false} tickLine={false} width={90} />
                 <Tooltip content={<ChartTooltip />} />
                 <Bar dataKey="grossPay" name="Gross Pay" fill="var(--color-primary)" radius={[0, 6, 6, 0]} maxBarSize={22} />
               </BarChart>

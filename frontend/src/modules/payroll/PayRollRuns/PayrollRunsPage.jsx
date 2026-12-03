@@ -13,9 +13,9 @@ import {
   previewPayrollRun,
   CALCULATION_MODE_LABELS,
 } from "../../../service/payrollService";
-import { getCurrencyForJurisdiction, formatCurrency } from "../../../utils/currency";
+import { getCurrencyForJurisdiction, formatCurrency, getCountryNameFromCode } from "../../../utils/currency";
 import { usePayrollSetup } from "../PayrollSetupContext";
-import { useEntitledCountries } from "../EntitledCountriesContext";
+import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
 import { ATTENDANCE_OVERRIDE_MIN_REASON } from "./AttendanceReadinessPanel";
 import RunTrackerPanel from "./RunTrackerPanel";
 import useRunAdvance from "./useRunAdvance";
@@ -104,10 +104,64 @@ export default function PayrollRunsPage() {
   const jurisdictionState = company?.jurisdictionState || "";
   // A multi-country org's run covers every active country — each employee is
   // calculated by their own country — so label the run with all of them.
-  const { countries: entitledCountries } = useEntitledCountries();
-  const activeCountries = (entitledCountries || []).filter((c) => c.status === "ACTIVE");
-  const runCountriesLabel = activeCountries.length > 1
-    ? activeCountries.map((c) => c.code).join(", ")
+  const { countries: entitledCountries, primaryEmployeeCode } = useEntitledCountries();
+  const activeCountries = useMemo(
+    () => (entitledCountries || []).filter((c) => c.status === "ACTIVE"),
+    [entitledCountries],
+  );
+
+  // Jurisdiction selector (Configure step): the admin unticks jurisdictions
+  // to leave out of this run. Stored as the EXCLUDED codes (employee
+  // spelling, "UK" not "GB") so "everything ticked" needs no initialisation.
+  const [excludedJurisdictions, setExcludedJurisdictions] = useState(() => new Set());
+  const employeeJurisdiction = useCallback(
+    (emp) => toEmployeeCountryCode(emp?.countryCode || emp?.country_code || emp?.country || primaryEmployeeCode || jurisdictionCountry),
+    [primaryEmployeeCode, jurisdictionCountry],
+  );
+  // Options: the org's chosen (ACTIVE) jurisdictions, plus any country an
+  // active employee is in that isn't on that list, so nobody is silently
+  // dropped from a run.
+  const jurisdictionOptions = useMemo(() => {
+    const counts = new Map();
+    employees.forEach((e) => {
+      const code = employeeJurisdiction(e);
+      counts.set(code, (counts.get(code) || 0) + 1);
+    });
+    const options = activeCountries.map((c) => {
+      const code = toEmployeeCountryCode(c.code);
+      return { code, name: c.name || getCountryNameFromCode(code) || code, count: counts.get(code) || 0 };
+    });
+    counts.forEach((count, code) => {
+      if (!options.some((o) => o.code === code)) {
+        options.push({ code, name: getCountryNameFromCode(code) || code, count });
+      }
+    });
+    return options;
+  }, [activeCountries, employees, employeeJurisdiction]);
+  const selectedJurisdictionOptions = jurisdictionOptions.filter((o) => !excludedJurisdictions.has(o.code));
+  const jurisdictionEmployees = useMemo(
+    () => (excludedJurisdictions.size
+      ? employees.filter((e) => !excludedJurisdictions.has(employeeJurisdiction(e)))
+      : employees),
+    [employees, excludedJurisdictions, employeeJurisdiction],
+  );
+  // Tick / untick a jurisdiction. `mode` is the Configure step's employee
+  // filter: "all" reselects everyone in the ticked jurisdictions, otherwise
+  // only employees from unticked jurisdictions are deselected.
+  const changeJurisdictions = (nextExcluded, mode) => {
+    setExcludedJurisdictions(nextExcluded);
+    const ids = employees.filter((e) => !nextExcluded.has(employeeJurisdiction(e))).map((e) => e.id);
+    if (mode === "all") {
+      setSelectedEmployees(ids);
+    } else {
+      const allowed = new Set(ids);
+      setSelectedEmployees((prev) => prev.filter((id) => allowed.has(id)));
+    }
+  };
+  // A multi-country org's run covers every ticked country — each employee
+  // is calculated by their own country — so label the run with those.
+  const runCountriesLabel = jurisdictionOptions.length > 1
+    ? selectedJurisdictionOptions.map((o) => o.code).join(", ")
     : jurisdictionCountry;
   // loadPreview() below can override this per-preview if the backend's
   // resolved mode differs from the context's — starts from the shared value.
@@ -222,6 +276,7 @@ export default function PayrollRunsPage() {
       }
       setEmployees(list);
       setSelectedEmployees(list.map((e) => e.id));
+      setExcludedJurisdictions(new Set());
       resetReadiness();
       setView("wizard");
       setWizardStep(1);
@@ -325,7 +380,7 @@ export default function PayrollRunsPage() {
     );
   };
 
-  const toggleAllEmployees = (employeeIds = employees.map((e) => e.id)) => {
+  const toggleAllEmployees = (employeeIds = jurisdictionEmployees.map((e) => e.id)) => {
     setSelectedEmployees((prev) => {
       const allSelected = employeeIds.every((id) => prev.includes(id));
       if (allSelected) return prev.filter((id) => !employeeIds.includes(id));
@@ -403,11 +458,11 @@ export default function PayrollRunsPage() {
         {jurisdictionCountry && (
           <div className="mt-4 rounded-[12px] bg-surface-muted border border-border p-3">
             <p className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1">
-              {activeCountries.length > 1 ? "Countries" : "Jurisdiction"}
+              {jurisdictionOptions.length > 1 ? "Countries" : "Jurisdiction"}
             </p>
-            {activeCountries.length > 1 ? (
+            {jurisdictionOptions.length > 1 ? (
               <>
-                {activeCountries.map((c) => (
+                {(isWizard ? selectedJurisdictionOptions : jurisdictionOptions).map((c) => (
                   <p key={c.code} className="text-xs font-bold text-foreground">{c.name}</p>
                 ))}
                 <p className="text-[10px] text-foreground-muted mt-0.5">Each employee is paid under their own country&apos;s rules</p>
@@ -499,7 +554,12 @@ export default function PayrollRunsPage() {
               step={wizardStep}
               config={wizardConfig}
               setConfig={setWizardConfig}
-              employees={employees}
+              employees={jurisdictionEmployees}
+              jurisdiction={{
+                options: jurisdictionOptions,
+                excluded: excludedJurisdictions,
+                onChange: changeJurisdictions,
+              }}
               selectedEmployees={selectedEmployees}
               toggleEmployee={toggleEmployee}
               toggleAllEmployees={toggleAllEmployees}

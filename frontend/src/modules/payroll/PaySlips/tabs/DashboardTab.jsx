@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { LoadError } from "../../../../components/LoadState";
 import { getPayslipSummary } from "../../../../service/payrollService";
-import { formatCurrency } from "../../../../utils/currency";
+import { formatCurrency, getCountryNameFromCode } from "../../../../utils/currency";
 import { LIFECYCLE, LIFECYCLE_ORDER } from "../payslipLifecycle";
 import { btnGhost, btnPrimary, cardCls, EmptyRow, SectionHeader, selectCls, StatCard } from "../PayslipsUi";
 
@@ -65,19 +65,35 @@ export default function DashboardTab({ data, goTo }) {
   const byStatus = LIFECYCLE_ORDER.map((st) => ({ name: st, value: count(st) })).filter((x) => x.value > 0);
   const byDepartment = s?.byDepartment || [];
 
+  // Financial years follow the selected jurisdiction: India runs April–March
+  // ("FY 2025-26"), everywhere else the calendar year ("FY 2026").
+  const isIndiaFy = (label) => /^FY \d{4}-\d{2}$/.test(label);
+  const fyOptions = (facets.financialYears || []).filter((label) => {
+    if (!country) return true;
+    return country === "IN" ? isIndiaFy(label) : !isIndiaFy(label);
+  });
+  const changeCountry = (next) => {
+    setCountry(next);
+    // Drop a financial year that doesn't exist in the new jurisdiction.
+    if (fy && next && (next === "IN") !== isIndiaFy(fy)) setFy("");
+  };
+  const countryName = (code) => getCountryNameFromCode(code) || code;
+
   return (
     <div className="space-y-5">
       <div className={`${cardCls} flex flex-wrap items-end gap-2 p-4`}>
-        <Filter label="Financial year" value={fy} onChange={setFy} options={facets.financialYears || []} />
+        {(facets.countries || []).length > 1 && (
+          <Filter label="Jurisdiction" value={country} onChange={changeCountry} options={facets.countries} format={countryName} />
+        )}
+        <Filter label="Financial year" value={fy} onChange={setFy} options={fyOptions} />
         <Filter label="Payroll month" value={month} onChange={setMonth} options={facets.months || []} format={monthLabel} />
         <Filter label="Department" value={department} onChange={setDepartment} options={facets.departments || []} />
         <Filter label="Employee" value={employeeId} onChange={setEmployeeId}
           options={employees.map((e) => String(e.id))} format={(id) => employees.find((e) => String(e.id) === id)?.name || id} />
-        {(facets.countries || []).length > 1 && (
-          <Filter label="Jurisdiction" value={country} onChange={setCountry} options={facets.countries} />
-        )}
         <p className="basis-full text-[11px] text-foreground-muted">
-          Pay groups are not a concept in Zoiko Payroll yet, so there is no pay-group filter. Financial year: April–March for India, calendar year elsewhere.
+          Pay groups are not a concept in Zoiko Payroll yet, so there is no pay-group filter. {country
+            ? `Financial year for ${countryName(country)}: ${country === "IN" ? "April–March" : "calendar year"}.`
+            : "Financial year: April–March for India, calendar year elsewhere."}
         </p>
       </div>
 

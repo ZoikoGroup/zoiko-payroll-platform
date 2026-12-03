@@ -637,17 +637,34 @@ def rows_to_csv_bytes(columns: List[tuple], rows: List[dict]) -> bytes:
 
 # ── Dashboard charts ───────────────────────────────────────────────────────
 
+# Countries whose default payroll currency is not in JURISDICTION_TAX_SCHEMAS.
+_EXTRA_COUNTRY_CURRENCY = {"CA": "CAD", "GB": "GBP"}
+
+
+def _run_currency(jurisdiction: Optional[str], org_currency: Optional[str]) -> str:
+    """The currency a run's money is in: the organization's explicit currency
+    override, else its jurisdiction's default (the same rule Funding &
+    Payments applies), else "" (unknown - shown as its own group, never
+    merged into another currency)."""
+    if org_currency:
+        return org_currency.strip().upper()
+    from app.core.jurisdiction import JURISDICTION_TAX_SCHEMAS
+
+    code = (jurisdiction or "").strip().upper()
+    return (JURISDICTION_TAX_SCHEMAS.get(code, {}).get("currency")
+            or _EXTRA_COUNTRY_CURRENCY.get(code) or "")
+
+
 def dashboard_charts(db: Session, start_date: Optional[date] = None, end_date: Optional[date] = None) -> dict:
     """Everything the enhanced Super Admin dashboard needs in one round
     trip — payroll trend, gross-vs-net totals, organization distribution,
     payroll-by-jurisdiction, compliance overview, employee distribution.
-    All built directly from existing tables; nothing here is fabricated."""
+    All built directly from existing tables; nothing here is fabricated.
 
-    # Payroll trend — sum across ALL orgs per month, correct because this
-    # is a platform-wide operational trend (run/employee counts and
-    # currency-mixed monetary totals are clearly labelled as such in the
-    # UI), whereas finance_summary's per-country totals are the
-    # currency-safe view used wherever a real amount is displayed.
+    Money is never added across currencies: the trend, gross-vs-net and
+    by-jurisdiction figures are one series / row per currency."""
+
+    # Payroll trend per currency per month.
     # ZP-PRIV B.2: monthly money cells need >= k distinct workers and >= 2
     # organizations, or they would be one tenant's payroll (or one person's
     # pay) whenever a single tenant ran payroll that month.
@@ -655,20 +672,21 @@ def dashboard_charts(db: Session, start_date: Optional[date] = None, end_date: O
     trend_workers = _workers_by_run(db, [r[0].id for r in trend_rows])
     trend_cells = _money_cells(
         trend_rows, trend_workers,
-        lambda run, j, c: run.period_start.replace(day=1) if run.period_start else None,
+        lambda run, j, c: (_run_currency(j, c), run.period_start.replace(day=1) if run.period_start else None),
     )
     payroll_trend = []
-    for month, cell in sorted(trend_cells.items(), key=lambda kv: (kv[0] is None, kv[0])):
-        point = {"month": month.strftime("%b %Y") if month else "—",
+    for (currency, month), cell in sorted(trend_cells.items(), key=lambda kv: (kv[0][0], kv[0][1] is None, kv[0][1])):
+        point = {"currency": currency or None, "month": month.strftime("%b %Y") if month else "—",
                  "gross": cell["grossPay"], "net": cell["netPay"]}
         aggregates.suppress_money_row(point, len(cell["workers"]), len(cell["orgs"]), ("gross", "net"))
         payroll_trend.append(point)
-    all_trend = _money_cells(trend_rows, trend_workers, lambda run, j, c: "all").get("all")
-    gross_vs_net = {"gross": all_trend["grossPay"] if all_trend else 0,
-                    "net": all_trend["netPay"] if all_trend else 0}
-    if all_trend:
-        aggregates.suppress_money_row(gross_vs_net, len(all_trend["workers"]), len(all_trend["orgs"]),
-                                      ("gross", "net"))
+    gross_vs_net = []
+    for currency, cell in sorted(
+        _money_cells(trend_rows, trend_workers, lambda run, j, c: _run_currency(j, c)).items()
+    ):
+        row = {"currency": currency or None, "gross": cell["grossPay"], "net": cell["netPay"]}
+        aggregates.suppress_money_row(row, len(cell["workers"]), len(cell["orgs"]), ("gross", "net"))
+        gross_vs_net.append(row)
 
     # Organization distribution — by jurisdiction and by status.
     org_by_country = dict(
@@ -682,12 +700,13 @@ def dashboard_charts(db: Session, start_date: Optional[date] = None, end_date: O
         db.query(Organization.is_active, sa_func.count(Organization.id)).group_by(Organization.is_active).all()
     )
 
-    # Payroll by jurisdiction — gross pay per operating country, same rule.
+    # Payroll by jurisdiction — gross pay per operating country and currency
+    # (an org may override its jurisdiction's currency), same rule.
     payroll_by_jurisdiction = []
-    for country, cell in sorted(
-        _money_cells(trend_rows, trend_workers, lambda run, j, c: j or "Unassigned").items()
+    for (country, currency), cell in sorted(
+        _money_cells(trend_rows, trend_workers, lambda run, j, c: (j or "Unassigned", _run_currency(j, c))).items()
     ):
-        point = {"country": country, "grossPay": cell["grossPay"]}
+        point = {"country": country, "currency": currency or None, "grossPay": cell["grossPay"]}
         aggregates.suppress_money_row(point, len(cell["workers"]), len(cell["orgs"]), ("grossPay",))
         payroll_by_jurisdiction.append(point)
 
@@ -725,7 +744,7 @@ def dashboard_charts(db: Session, start_date: Optional[date] = None, end_date: O
 
     return {
         "payrollTrend": payroll_trend,
-        "grossVsNet": gross_vs_net,
+        "grossVsNetByCurrency": gross_vs_net,
         "organizationsByCountry": [{"country": k or "Unassigned", "count": v} for k, v in org_by_country.items()],
         "organizationsByStatus": {"active": org_by_status.get(True, 0), "inactive": org_by_status.get(False, 0)},
         "payrollByJurisdiction": payroll_by_jurisdiction,

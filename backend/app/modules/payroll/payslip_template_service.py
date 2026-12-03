@@ -725,22 +725,17 @@ def _render_body(fragment: str, context: dict) -> str:
         raise _bad_request(f"Template could not be rendered: {exc}")
 
 
-def render_document(fragment: str, css: Optional[str], context: dict, watermark: bool = False) -> str:
-    """Render a template fragment into a complete, self-contained HTML document."""
+def render_document(fragment: str, css: Optional[str], context: dict) -> str:
+    """Render a template fragment into a complete, self-contained HTML
+    document. No evaluation watermark (removed 2026-12-02)."""
     body = _render_body(fragment, context)
     cfg = context.get("config") or DEFAULT_CONFIG
     variables = f":root {{ --ps-primary: {cfg['primaryColor']}; --ps-accent: {cfg['accentColor']}; }}"
-    mark = ""
-    if watermark:
-        mark = ("body::after { content: 'PREVIEW \\2014  EVALUATION ONLY'; position: fixed; top: 45%; left: 0; "
-                "right: 0; text-align: center; font: 700 42px Arial, sans-serif; color: rgba(30,58,138,.22); "
-                "transform: rotate(-30deg); pointer-events: none; }")
     safe_css = (css or "").replace("</", "<\\/")
     return (
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
         f"<meta http-equiv=\"Content-Security-Policy\" content=\"{_CSP}\">"
         f"<style>{variables}</style><style>{safe_css}</style>"
-        f"{'<style>' + mark + '</style>' if mark else ''}"
         f"</head><body>{body}</body></html>"
     )
 
@@ -774,27 +769,6 @@ def _pdf_css(css: Optional[str], cfg: dict, has_font: bool) -> str:
     if has_font:
         out = _FONT_DECL.sub(f"font-family: {_PDF_FONT}", out)
     return out.replace("</", "<\\/")
-
-
-def _stamp_evaluation(pdf: bytes) -> bytes:
-    """Overlay the same 'PREVIEW — EVALUATION ONLY' mark the standard PDF uses."""
-    import io
-    from pypdf import PdfReader, PdfWriter
-    from reportlab.pdfgen import canvas
-    from app.modules.payroll import service as payroll_service
-
-    writer = PdfWriter()
-    for page in PdfReader(io.BytesIO(pdf)).pages:
-        width, height = float(page.mediabox.width), float(page.mediabox.height)
-        buf = io.BytesIO()
-        c = canvas.Canvas(buf, pagesize=(width, height))
-        payroll_service._draw_evaluation_watermark(c, width, height)
-        c.save()
-        page.merge_page(PdfReader(io.BytesIO(buf.getvalue())).pages[0])
-        writer.add_page(page)
-    out = io.BytesIO()
-    writer.write(out)
-    return out.getvalue()
 
 
 def _pdf_resource_policy(fonts):
@@ -859,7 +833,7 @@ def _full_font_faces() -> Tuple[str, List[str]]:
     return " ".join(rules) + f" body {{ font-family: {_FULL_SANS}; }} ", files
 
 
-def html_to_pdf(body_html: str, css: Optional[str], cfg: dict, watermark: bool = False) -> bytes:
+def html_to_pdf(body_html: str, css: Optional[str], cfg: dict) -> bytes:
     """A4 PDF of an already-rendered template body."""
     import io
     import os
@@ -906,8 +880,7 @@ def html_to_pdf(body_html: str, css: Optional[str], cfg: dict, watermark: bool =
         raise PdfRenderError(f"PDF engine reported {result.err} error(s)")
     if blocked:
         logger.warning("Payslip template PDF: refused to load %d resource(s)", len(blocked))
-    pdf = buf.getvalue()
-    return _stamp_evaluation(pdf) if watermark else pdf
+    return buf.getvalue()
 
 
 # ── Payslip context ──────────────────────────────────────────────────────────
@@ -1610,10 +1583,8 @@ def preview(html_content: str, css_content: Optional[str], config: Optional[dict
         return {"renderedHtml": "", "warnings": warnings, "diagnostics": diagnostic}
     if payslip_id in (None, ""):
         return {"renderedHtml": render_document(fragment, css, context), "warnings": warnings, "diagnostics": None}
-    from app.modules.payroll import service as payroll_service
     try:
-        html = render_document(fragment, css, context,
-                               watermark=payroll_service._is_evaluation_workspace(db, organization_id))
+        html = render_document(fragment, css, context)
     except HTTPException as exc:
         return {"renderedHtml": "", "warnings": warnings,
                 "diagnostics": _diagnostic("RENDER_ERROR", f"{DIAGNOSTIC_MESSAGES['RENDER_ERROR']} {exc.detail}")}
@@ -1629,12 +1600,8 @@ def preview_pdf(html_content: str, css_content: Optional[str], config: Optional[
     context, diagnostic = _preview_context(db, organization_id, payslip_id, country, config)
     if diagnostic:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=diagnostic)
-    watermark = False
-    if payslip_id not in (None, ""):
-        from app.modules.payroll import service as payroll_service
-        watermark = payroll_service._is_evaluation_workspace(db, organization_id)
     try:
-        return html_to_pdf(_render_body(fragment, context), css, context["config"], watermark=watermark)
+        return html_to_pdf(_render_body(fragment, context), css, context["config"])
     except PdfRenderError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=_diagnostic(
             "ENGINE_FAILURE", f"This template could not be turned into a PDF: {exc}"))
@@ -1692,12 +1659,9 @@ def _payslip_template(db: Session, organization_id: int, payslip_id: int):
 
 def render_payslip(db: Session, organization_id: int, payslip_id: int) -> dict:
     """The payslip rendered through its template, for the on-screen view."""
-    from app.modules.payroll import service as payroll_service
-
     item, version, frozen, context = _payslip_template(db, organization_id, payslip_id)
-    watermark = payroll_service._is_evaluation_workspace(db, organization_id)
     return {
-        "renderedHtml": render_document(version.html_content, version.css_content, context, watermark=watermark),
+        "renderedHtml": render_document(version.html_content, version.css_content, context),
         "metadata": {
             "payslipId": item.id,
             "templateId": version.template_id,
@@ -1711,12 +1675,9 @@ def render_payslip(db: Session, organization_id: int, payslip_id: int) -> dict:
 
 def render_payslip_pdf(db: Session, organization_id: int, payslip_id: int) -> bytes:
     """The payslip as a PDF in its template's layout (same rules as render_payslip)."""
-    from app.modules.payroll import service as payroll_service
-
     _item, version, _frozen, context = _payslip_template(db, organization_id, payslip_id)
-    watermark = payroll_service._is_evaluation_workspace(db, organization_id)
     body = _render_body(version.html_content, context)
-    return html_to_pdf(body, version.css_content, context["config"], watermark=watermark)
+    return html_to_pdf(body, version.css_content, context["config"])
 
 
 def template_pdf_or_none(db: Session, payslip_id: int, organization_id: Optional[int]) -> Optional[bytes]:
