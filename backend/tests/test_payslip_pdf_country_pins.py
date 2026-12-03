@@ -20,14 +20,18 @@ import pytest
 # the Mexican Recibo dispatch still changes none of them. (First recorded at 6d081c9.)
 # Re-recorded again with page compression off and reportlab's bundled Vera font, so
 # the pin depends on neither the zlib build nor the host's installed fonts.
+# Re-recorded 2026-12-03 when Payment Mode was switched from the hard-coded
+# "Bank Transfer (NEFT)" (or "Bank Transfer" for HK) to each country's own rail
+# (DE/NL -> SEPA, US -> ACH, HK -> FPS / Autopay, SG -> GIRO / FAST; IN and UK
+# are unchanged).
 PINNED = {
     "UK": "02c863a3d2c99dee118bd2e29537233767e58cebade6ec09c5a70da515e12722",
-    "US": "e08ec619d609d6741f0b7df40c96c1a5cd74d62ac4dddc51871ce003f2bf2714",
-    "DE": "34f286fb6366a75a1fa050453245ee06cc6a1a71239d5421cbcfb6da8b1f26b1",
-    "HK": "632c8435ac3487a461746d7eebb2244b324f165e57f1b10e644e7f0afdfd344e",
-    "SG": "8962e4c62984a3823378b4295899b4ef8fb807de2ba720a510bafafac920775b",
+    "US": "d91a4a2561112b4d7e4389cf5b03e38025ef565bb7c685226c456d0d84f5efcd",
+    "DE": "3ad8ae4a5565eab9f20adf0213c05f54da72749c360784d80a85bb0057fd8e88",
+    "HK": "8f736f7bbb8014da1c30625d31b9f77972d5114811676cf7d567f4199b03d0e0",
+    "SG": "58cd3834bd3524fdec9f4aeb66ef164259a08e95dd87fcf54082204dec50ae42",
     "IN": "7096ead7a552977d9c384e6b31c19c70e9512866415e46ef43650cc6b584a986",
-    "NL": "a9ce3e9b37cfa933d21e1686b549a8fe61ec4b90d691771521e8ebbf764e45c7",
+    "NL": "40a24788e9f7fb235bdeb38d5615559417832e1272637b7c1340807676d78f1c",
 }
 
 

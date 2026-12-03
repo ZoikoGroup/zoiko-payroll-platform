@@ -104,6 +104,43 @@ check("the registration step refuses an empty required ID",
 check("Compliance form pre-fills the primary field only from a matching legacy tax no.",
   read("modules/payroll/Compliances/ComplianceForm.jsx").includes("isJurisdictionTaxValueValid(f, legacyTaxNo)"));
 
+// ── Payslip Payment Mode labels match backend bank_routing.py ───────────
+{
+  const bankFields = read("modules/payroll/Payroll_Employees/bankFieldsFor.js");
+  const parsePaymentMap = (src) => {
+    const start = src.indexOf("PAYMENT_MODE_LABEL = {");
+    const end = src.indexOf("};", start) === -1 ? src.indexOf("}", start) : src.indexOf("};", start);
+    const block = src.slice(start, end);
+    return Object.fromEntries(
+      [...block.matchAll(/^\s*(?:"([A-Z]{2})"|([A-Z]{2})):\s*"([^"]+)"/gm)].map((m) => [m[1] || m[2], m[3]]),
+    );
+  };
+  const feMap = parsePaymentMap(bankFields);
+  check("frontend PAYMENT_MODE_LABEL includes the 6 added jurisdictions (HK, SG, SE, IT, JP, NZ)",
+    feMap.HK === "FPS / Autopay" && feMap.SG === "GIRO / FAST" && feMap.SE === "Bankgiro"
+    && feMap.IT === "SEPA" && feMap.JP === "Zengin" && feMap.NZ === "Direct Credit");
+
+  const bankRouting = (() => {
+    try { return readFileSync(resolve(__dirname, "..", "..", "backend", "app", "modules", "payroll", "bank_routing.py"), "utf-8"); }
+    catch { return null; }
+  })();
+  if (bankRouting) {
+    const beMap = parsePaymentMap(bankRouting);
+    const beKeys = Object.keys(beMap).sort();
+    const feKeys = Object.keys(feMap).sort();
+    check(`frontend PAYMENT_MODE_LABEL matches backend bank_routing.py (${beKeys.length} countries)`,
+      beKeys.length >= 30 && beKeys.join(",") === feKeys.join(",") && beKeys.every((k) => feMap[k] === beMap[k]));
+  }
+
+  check("bankPaymentModeLabel/payslipPaymentModeText do not gate on BANK_ROUTING_COUNTRIES",
+    !bankFields.includes("PAYMENT_MODE_LABEL[normalizeCountry(country)]")
+    && bankFields.includes("export function payslipPaymentModeText("));
+
+  const stub = read("modules/payroll/PaySlips/PayslipStub.jsx");
+  check("PayslipStub has no UK-only 'BACS' special case and uses payslipPaymentModeText",
+    !/isUk\s*\?\s*["']BACS["']/.test(stub) && stub.includes("payslipPaymentModeText("));
+}
+
 if (failures.length) {
   console.error(`run-preview-batches validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

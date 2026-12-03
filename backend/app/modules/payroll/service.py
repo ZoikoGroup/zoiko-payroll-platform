@@ -37431,7 +37431,8 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     c.drawString(col_mid + 3 * mm, y - pd_row_h + 3.2 * mm, "Salary Credit Date")
 
     c.setFont(F, 10.5)
-    c.drawString(margin_l + 3 * mm, y - 2 * pd_row_h + 3.2 * mm, "Bank Transfer" if country == "HK" else "Bank Transfer (NEFT)")
+    # The country's own payment rail (Direct Entry, BACS, ACH, SEPA, NEFT, ...).
+    c.drawString(margin_l + 3 * mm, y - 2 * pd_row_h + 3.2 * mm, bank_routing.payslip_payment_mode_text(country))
     c.drawString(col_mid + 3 * mm, y - 2 * pd_row_h + 3.2 * mm, fmt_date(data["payDate"]))
     y -= 2 * pd_row_h + gap_after_payment
 
