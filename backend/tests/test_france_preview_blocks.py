@@ -207,7 +207,7 @@ def test_an_unexpected_error_for_one_employee_blocks_only_that_employee(db, fr, 
     assert rows[bad_id]["blockedReasonCode"] == "UNEXPECTED_ERROR"
     assert "secret internals" not in rows[bad_id]["blockedReasonMessage"] and "/srv" not in rows[bad_id]["blockedReasonMessage"]
     assert rows[fr.employees[0].id]["blockedReasonCode"] == "PAS_NOT_RESOLVED"       # the others were still evaluated
-    assert any("deliberate failure" in rec.getMessage() or rec.exc_info for rec in caplog.records)   # logged with a traceback
+    assert any("deliberate failure" in rec.getMessage() or rec.exc_info for rec in caplog.records) or "RuntimeError" in caplog.text   # logged with a traceback
 
 
 def test_a_france_blocked_error_raised_while_building_the_context_is_a_per_employee_block(db, fr, monkeypatch):

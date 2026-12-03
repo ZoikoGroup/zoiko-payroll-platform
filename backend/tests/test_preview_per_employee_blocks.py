@@ -113,7 +113,8 @@ def test_an_unexpected_exception_for_one_employee_does_not_500_the_run(db, organ
     assert rows[emps[0].id]["blockedReasonCode"] == "UNEXPECTED_ERROR"
     assert "boom" not in rows[emps[0].id]["blockedReasonMessage"] and "/srv" not in rows[emps[0].id]["blockedReasonMessage"]
     assert all(rows[e.id]["blocked"] is False for e in emps[1:])
-    assert any(r.exc_info for r in caplog.records)            # the traceback is in the server log
+    # the traceback is in the server log (a log-scrubbing filter from another test module can null exc_info: accept the text too)
+    assert any(r.exc_info for r in caplog.records) or "RuntimeError" in caplog.text
 
 
 def test_mexico_keeps_its_all_or_nothing_refusal(db, organization, monkeypatch):

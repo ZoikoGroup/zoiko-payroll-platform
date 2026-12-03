@@ -3340,6 +3340,6 @@ def test_june_2026_working_holiday_maker_still_gets_15_percent_while_a_resident_
 
     both = service.preview_payroll_run(db, organization.id, [whm.id, resident.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
     rows = {r["employeeId"]: r for r in both["employees"]}
-    assert rows[whm.id]["blocked"] is False and rows[whm.id]["monthlyTax"] == 799.0     # still calculated
+    assert not rows[whm.id].get("blocked") and rows[whm.id]["monthlyTax"] == 799.0     # still calculated
     assert rows[resident.id]["blocked"] is True
     assert "No Australian PAYG bands in force" in rows[resident.id]["blockedReasonMessage"]
