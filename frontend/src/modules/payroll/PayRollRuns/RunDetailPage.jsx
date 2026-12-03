@@ -13,6 +13,7 @@ import {
   Search,
 } from "lucide-react";
 import RunsTable from "./RunsTable";
+import { withDeductionColumns } from "./reviewDeductions";
 import ApproveRunButton from "./ApproveRunButton";
 import AttendanceReadinessPanel from "./AttendanceReadinessPanel";
 import { CALCULATION_MODE_LABELS, getContributionColumns } from "../../../service/payrollService";
@@ -216,7 +217,7 @@ function Step2Review({ employees, selectedEmployees, toggleEmployee, toggleAllEm
   // make their row vanish (which would make the checkboxes impossible to
   // use: once unchecked, there'd be no row left to re-check). Totals reflect
   // whatever set the last preview/Recalculate ran for, same as before.
-  const enrichedEmployees = useMemo(() => {
+  const enrichedRows = useMemo(() => {
     if (previewData?.employees) {
       return previewData.employees.map((e) => ({
         id: e.employeeId,
@@ -238,9 +239,7 @@ function Step2Review({ employees, selectedEmployees, toggleEmployee, toggleAllEm
         totalWorkingDays: e.totalWorkingDays,
         prorated: e.prorated,
         currency: currencyForEmployee(e),
-        contribComponents: getContributionColumns(e.country || e.countryCode || jurisdictionCountry).map((col) => ({
-          id: col.id, label: col.label, value: e[col.previewField] ?? 0,
-        })),
+        raw: e,
         monthlyExtra: 0,
       }));
     }
@@ -256,11 +255,15 @@ function Step2Review({ employees, selectedEmployees, toggleEmployee, toggleAllEm
       monthlyContributions: null,
       monthlyNet: null,
       taxSlabRate: "—",
-      contribComponents: getContributionColumns(emp.countryCode || emp.country_code || emp.country || jurisdictionCountry)
-        .map((col) => ({ id: col.id, label: col.label, value: 0 })),
       monthlyExtra: 0,
     }));
   }, [employees, previewData, jurisdictionCountry, currencyForEmployee]);
+  // QA BUG-001: every deduction the preview returns gets a column (see reviewDeductions.js), so
+  // Gross - income tax - shown deductions = Net for every country, not only those with a fixed list.
+  const enrichedEmployees = useMemo(
+    () => withDeductionColumns(enrichedRows, jurisdictionCountry, getContributionColumns),
+    [enrichedRows, jurisdictionCountry],
+  );
 
   return (
     <div className="space-y-4">

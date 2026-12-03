@@ -1,0 +1,78 @@
+// QA BUG-001: the run review screen shows every deduction, for every country.
+// For each country the employee import supports (the platform's country list) and for three
+// shapes of preview row, Gross - income tax - every shown deduction column = Net, to the cent.
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src");
+const dir = "modules/payroll/PayRollRuns/";
+const rd = await import(pathToFileURL(resolve(SRC, `${dir}reviewDeductions.js`)).href);
+const cfs = await import(pathToFileURL(resolve(SRC, "modules/payroll/Payroll_Employees/countryFieldSpecs.js")).href);
+
+const failures = [];
+const check = (name, ok) => { if (!ok) failures.push(name); };
+const cents = (v) => Math.round(v * 100) / 100;
+
+// A preview row shaped like preview_payroll_run's result (the API contract), with the amounts given.
+const row = (country, id, fields) => {
+  const gross = fields.gross;
+  const named = (fields.pf || 0) + (fields.esi || 0) + (fields.pt || 0) + (fields.ss || 0) + (fields.medicare || 0)
+    + (fields.ni || 0) + (fields.pension || 0) + (fields.loan || 0) + (fields.lop || 0) + (fields.snapshotOnly || 0);
+  const tax = fields.tax || 0;
+  const e = {
+    employeeId: id, country, monthlyGross: gross, monthlyTax: tax, monthlyContributions: cents(named),
+    monthlyNet: cents(gross - tax - named), attendanceDeduction: fields.lop || 0,
+    monthlyPf: fields.pf || 0, monthlyEsi: fields.esi || 0, monthlyPt: fields.pt || 0,
+    monthlySocialSecurity: fields.ss || 0, monthlyMedicare: fields.medicare || 0, monthlyNi: fields.ni || 0,
+    monthlyEmployeePension: fields.pension || 0, monthlyStudyLoanDeduction: fields.loan || 0,
+  };
+  return { id, country, monthlyGross: e.monthlyGross, monthlyTax: e.monthlyTax, monthlyContributions: e.monthlyContributions,
+    monthlyNet: e.monthlyNet, blocked: false, raw: e };
+};
+
+const shapes = {
+  "named generic fields": (c) => [row(c, 1, { gross: 20000, tax: 3125, ss: 678, pt: 33 }), row(c, 2, { gross: 8000, tax: 125, ss: 400, pt: 33 })],
+  "snapshot-only deductions (no named field)": (c) => [row(c, 1, { gross: 5000, tax: 400, snapshotOnly: 612.35 })],
+  "mixed with LOP and a loan": (c) => [row(c, 1, { gross: 4000, tax: 300, pf: 120, pension: 80, loan: 55.5, lop: 133.33, snapshotOnly: 20.1 }), row(c, 2, { gross: 4500, tax: 0 })],
+};
+
+let countries = 0;
+for (const c of cfs.COUNTRIES) {
+  countries += 1;
+  for (const [shape, make] of Object.entries(shapes)) {
+    const rows = rd.withDeductionColumns(make(c.code), c.code, () => []);
+    const bad = rows.filter((r) => rd.reviewRowDifference(r) !== 0);
+    check(`${c.code} / ${shape}: Gross - tax - shown deductions = Net`, bad.length === 0);
+    check(`${c.code} / ${shape}: every column has a label`, rows[0].contribComponents.every((col) => col.label));
+  }
+}
+check("the country list was read", countries >= 30);
+
+// Trinidad and Tobago (the QA report): Anil Ramsaran 20,000 -> PAYE 3,125, NIS 678, Health Surcharge 33, net 16,164
+const tt = rd.withDeductionColumns([row("TT", 651, { gross: 20000, tax: 3125, ss: 678, pt: 33 })], "TT", () => []);
+const labels = tt[0].contribComponents.map((c) => c.label);
+check("TT shows NIS", labels.includes("NIS"));
+check("TT shows Health Surcharge", labels.includes("Health Surcharge"));
+check("TT: 20,000 - 3,125 - 678 - 33 = 16,164", rd.reviewRowDifference(tt[0]) === 0 && tt[0].monthlyNet === 16164);
+check("TT: no 'Other deductions' needed when every amount is named", !labels.includes("Other deductions"));
+
+// A country's explicit list is kept as is
+const inRows = rd.withDeductionColumns([row("IN", 1, { gross: 50000, tax: 2000, pf: 1800, esi: 0, pt: 200 })], "IN",
+  () => [{ id: "pf", label: "PF", previewField: "monthlyPf" }, { id: "esi", label: "ESI", previewField: "monthlyEsi" }, { id: "pt", label: "PT", previewField: "monthlyPt" }]);
+check("explicit list kept (IN: PF, ESI, PT)", JSON.stringify(inRows[0].contribComponents.map((c) => c.label)) === JSON.stringify(["PF", "ESI", "PT"]));
+check("explicit list still reconciles", rd.reviewRowDifference(inRows[0]) === 0);
+
+// Blocked / not-calculated rows get no figures
+const blocked = rd.withDeductionColumns([{ id: 9, country: "FR", blocked: true, monthlyGross: null }], "FR", () => []);
+check("blocked row has no deduction values", blocked[0].contribComponents.every((c) => c.value === null));
+
+// The screen is wired to the module
+const detail = readFileSync(resolve(SRC, `${dir}RunDetailPage.jsx`), "utf-8");
+check("RunDetailPage uses withDeductionColumns", detail.includes("withDeductionColumns(enrichedRows"));
+
+if (failures.length) {
+  console.error(`run-review-deductions validation FAILED (${failures.length}):\n- ${failures.join("\n- ")}`);
+  process.exit(1);
+}
+console.log(`run-review-deductions validation passed (${countries} countries x ${Object.keys(shapes).length} shapes)`);
