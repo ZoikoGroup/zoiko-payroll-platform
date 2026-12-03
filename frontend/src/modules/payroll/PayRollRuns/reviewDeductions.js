@@ -1,0 +1,100 @@
+// Deduction columns of the payroll-run review screen (Step 2 "Review Calculations").
+//
+// Plain JS (no JSX, no API imports) so scripts/run-review-deductions-validation.mjs can run it under Node.
+//
+// Why this exists (QA BUG-001): the screen used to show only the deductions listed per country in
+// CONTRIBUTION_COLUMNS_BY_COUNTRY (payrollService.js). A country with no entry (Trinidad and Tobago and
+// ~25 others) showed PAYE only, so Gross - PAYE did not equal Net. Now every employee deduction the
+// preview API already returns gets a column, labelled with the country's own payslip label
+// (getPayrollLabels), and whatever the API reports as a deduction but has no named field (snapshot-only
+// countries) is shown as one "Other deductions" column. So per row:
+//   Gross - income tax - every shown deduction column = Net   (to the cent)
+// A country that has an explicit list keeps exactly that list (unchanged), plus the same residual
+// guard if - and only if - its list does not cover everything.
+import { getPayrollLabels } from "../../../utils/jurisdictionLabels.js";
+
+// Preview-API field -> the payslip label key it is labelled with. This is the SHAPE of the API
+// response (the engine's generic result fields), not a per-country list.
+const GENERIC_DEDUCTION_FIELDS = [
+  { previewField: "monthlyPf", labelKey: "pf" },
+  { previewField: "monthlyEsi", labelKey: "esi" },
+  { previewField: "monthlyPt", labelKey: "professionalTax" },
+  { previewField: "monthlySocialSecurity", labelKey: "socialSecurity" },
+  { previewField: "monthlyMedicare", labelKey: "medicare" },
+  { previewField: "monthlyNi", labelKey: "niEmployee" },
+  { previewField: "monthlyEmployeePension", labelKey: "employeePension" },
+  { previewField: "monthlyStudyLoanDeduction", label: "Student Loan Deduction" },
+  { previewField: "monthlyPostgradLoanDeduction", label: "Postgraduate Loan Deduction" },
+];
+
+export const OTHER_DEDUCTIONS_ID = "other-deductions";
+const EPS = 0.005;
+const num = (v) => Number(v) || 0;
+const cents = (v) => Math.round(v * 100) / 100;
+
+const isCalculated = (row) => !row.blocked && !row.notCalculated && row.monthlyGross != null;
+
+// The row's own raw preview values (the API row) - `raw` when present, else the row itself.
+const rawOf = (row) => row.raw || row;
+
+/**
+ * Columns for ONE country group. `explicitColumns` = the existing per-country list ([] when none).
+ * Returns [{ id, label, previewField, value(row) }] in display order.
+ */
+export function deductionColumnsFor(country, rows, explicitColumns = []) {
+  const labels = getPayrollLabels(country);
+  const calculated = rows.filter(isCalculated);
+  let columns;
+  if (explicitColumns.length) {
+    columns = explicitColumns.map((c) => ({ ...c, value: (row) => num(rawOf(row)[c.previewField]) }));
+  } else {
+    const generic = GENERIC_DEDUCTION_FIELDS
+      .filter((f) => calculated.some((r) => Math.abs(num(rawOf(r)[f.previewField])) > EPS))
+      .map((f) => ({ id: f.previewField, label: f.label || labels[f.labelKey], previewField: f.previewField,
+        value: (row) => num(rawOf(row)[f.previewField]) }));
+    columns = generic;
+  }
+  // LOP (unpaid-leave) deduction is part of total deductions too.
+  if (!columns.some((c) => c.previewField === "attendanceDeduction")
+      && calculated.some((r) => num(rawOf(r).attendanceDeduction) > EPS)) {
+    columns.push({ id: "attendanceDeduction", label: "LOP Deduction", previewField: "attendanceDeduction",
+      value: (row) => num(rawOf(row).attendanceDeduction) });
+  }
+  // Residual: what the API counts as a deduction (monthlyContributions = total deductions - income tax)
+  // but no column above names - so the row always adds up, whatever the country.
+  const namedColumns = [...columns];     // frozen: the residual column must not sum itself
+  const named = (row) => namedColumns.reduce((s, c) => s + c.value(row), 0);
+  const residual = (row) => cents(num(rawOf(row).monthlyContributions) - named(row));
+  if (calculated.some((r) => residual(r) > EPS)) {
+    columns.push({ id: OTHER_DEDUCTIONS_ID, label: "Other deductions", previewField: "monthlyContributions",
+      value: (row) => Math.max(0, residual(row)) });
+  }
+  return columns;
+}
+
+/**
+ * Sets `contribComponents` ({id,label,value}) on every row from its country group's columns.
+ * `explicitFor(country)` returns the existing explicit list for a country ([] if none).
+ */
+export function withDeductionColumns(rows, defaultCountry, explicitFor = () => []) {
+  const groups = new Map();
+  for (const row of rows) {
+    const country = String(row.country || defaultCountry || "").toUpperCase();
+    if (!groups.has(country)) groups.set(country, []);
+    groups.get(country).push(row);
+  }
+  const byRow = new Map();
+  for (const [country, groupRows] of groups) {
+    const columns = deductionColumnsFor(country, groupRows, explicitFor(country));
+    for (const row of groupRows) {
+      byRow.set(row, columns.map((c) => ({ id: c.id, label: c.label, value: isCalculated(row) ? c.value(row) : null })));
+    }
+  }
+  return rows.map((row) => ({ ...row, contribComponents: byRow.get(row) || [] }));
+}
+
+/** Gross - income tax - shown deductions - Net for one calculated row (0 when the row adds up). */
+export function reviewRowDifference(row) {
+  const shown = (row.contribComponents || []).reduce((s, c) => s + num(c.value), 0);
+  return cents(num(row.monthlyGross) - num(row.monthlyTax) - shown - num(row.monthlyNet));
+}

@@ -92,12 +92,10 @@ export const COUNTRIES = [
   // statutory fact lives on the country's statutory records (employee detail).
   { code: "JP", name: "Japan" },
   { code: "NZ", name: "New Zealand" },
-  // Saudi Arabia (ZP-SA-ENG-001) and Mexico (ZP-MX-ENG-001) — both have a
-  // backend employee validation strategy and field specs below (SA / MX),
-  // but were missing here, so the bulk-import country list dropped them:
-  // no template download, no upload, and every row "has no payroll engine".
-  // scripts/employee-import-headers-validation.mjs now keeps this list in
-  // step with the specs and the backend validator registry.
+  // Saudi Arabia and Mexico were never added to this list although both have employee field specs below and an
+  // employee-validation strategy on the server. Every consumer (the import's country selector, the employee form, the
+  // table) filters through COUNTRIES, so an org whose entitled country is SA or MX saw "no active countries" (QA BUG-9).
+  // scripts/employee-import-template-validation.mjs now requires every registration country to be listed.
   { code: "SA", name: "Saudi Arabia" },
   { code: "MX", name: "Mexico" },
 ];

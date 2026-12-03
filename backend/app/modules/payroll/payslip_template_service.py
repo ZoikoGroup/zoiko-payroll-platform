@@ -1084,7 +1084,9 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
         logo = _read_logo_data_uri(org.logo_path)
 
     identifiers = [{"label": label, "value": value or ""}
-                   for label, value in payroll_service._payslip_identity_rows(country, data)]
+                   for label, value in payroll_service._payslip_identity_rows(country, data)
+                   # QA BUG-004: another country's payslip never shows an identifier row with no value.
+                   if country == "IN" or value not in (None, "", "-")]
     net = data.get("netPay") or 0
     earnings = [_coded_line(symbol, code, label, amount) for code, label, amount in earnings_items]
     deductions = [_coded_line(symbol, code, label, amount) for code, label, amount in deduction_items]

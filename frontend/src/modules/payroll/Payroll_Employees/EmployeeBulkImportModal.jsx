@@ -5,72 +5,23 @@ import * as XLSX from "xlsx";
 import { bulkCreateEmployees, EMPLOYMENT_TYPES, EMPLOYEE_STATUSES, DEPARTMENTS } from "../../../service/payrollService";
 import { COUNTRIES, COUNTRY_FIELD_SPECS, COMPLIANCE_SPECS, DUPLICATE_ID_FIELDS, complianceColumnHeader, normalizeComplianceFields, validateComplianceFields } from "./countryFieldSpecs";
 import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
-import { getCurrencyForJurisdiction } from "../../../utils/currency";
 import PlanLimitMessage, { isPlanLimitError, PLAN_SELECTION_ROUTE } from "../../../components/PlanLimitMessage";
 import { emailError, phoneError } from "../../../utils/contactValidation";
 import {
-  acceptedComplianceHeadings, acceptedHeadings, buildFieldLookup, complianceLookupFor, FIELD_LABELS,
+  acceptedHeadings, buildFieldLookup, complianceLookupFor, FIELD_LABELS,
   INDIA_ONLY_FIELDS, isIgnoredHeading, missingColumnHint, normalizeHeader, REQUIRED_FIELDS, suggestField,
 } from "./employeeImportHeaders";
 import { normalizeDateValue, normalizeEmploymentType, normalizeStatus, parseAmount } from "./employeeImportValues";
 import { ACCEPT_ATTRIBUTE, applyTextFormat, fileTypeError, friendlyReadError, rowCountError, TEXT_BASE_HEADINGS } from "./employeeImportFile";
 import { findHeaderRow, HEADER_SCAN_ROWS, hiddenRowIndexes, pickSheet, rowPreview, tableFromHeaderRow } from "./employeeImportSheet";
 import ImportColumnMapping from "./ImportColumnMapping";
-import { complianceSampleFor } from "./employeeImportSamples";
-
-const COLUMN_MAP = {
-  "Employee ID": "employeeCode",
-  "Employee Name": "name",
-  "Email": "email",
-  "Phone": "phone",
-  "Department": "department",
-  "Designation": "designation",
-  "Employment Type": "employmentType",
-  "Status": "status",
-  "Date of Joining (YYYY-MM-DD)": "dateOfJoining",
-  "CTC": "ctc",
-  "Bank Name": "bankName",
-  "Bank Account Number": "bankAccountNumber",
-  "Account Holder Name": "accountHolderName",
-  "Bank Branch": "bankBranch",
-  "Country": "countryCode",
-  "IFSC Code": "ifscCode",
-  "PAN Number": "panNumber",
-  "UAN": "uan",
-};
-
-// Accepted alternative headings ("Emp Name", "Mobile No.", "D.O.J.", "PAN No",
-// "Annual CTC"...) live in employeeImportHeaders.js, shared with the tests.
-
-// Employees are imported one country at a time: the admin picks the
-// country, downloads that country's template (its own statutory columns
-// only), and every row in the file is an employee of that country. The
-// template has no Country column — the import itself names the country —
-// but a Country column in an older or exported sheet is still read, and a
-// row for another country is flagged instead of imported.
-//
-// IFSC/PAN/UAN are India's dedicated columns, so only India's template has them.
-const IN_DEDICATED_HEADERS = ["IFSC Code", "PAN Number", "UAN"];
-const BASE_TEMPLATE_HEADERS = Object.keys(COLUMN_MAP)
-  .filter((h) => h !== "Country")
-  .filter((h) => !IN_DEDICATED_HEADERS.includes(h));
-const REQUIRED_BASE_HEADERS = ["Employee Name", "Email", "Designation", "Date of Joining (YYYY-MM-DD)", "CTC"];
-
-// A sample employee per country, so each template reads like that
-// country's own payroll (salary in its currency, a local bank).
-const COUNTRY_SAMPLES = {
-  IN: { name: "Asha Rao", email: "asha.rao@example.com", phone: "+91 98765 43210", bank: "HDFC Bank", account: "123456789012", branch: "MG Road, Bengaluru", ctc: 1200000 },
-  US: { name: "Jordan Lee", email: "jordan.lee@example.com", phone: "+1 415 555 0123", bank: "Chase", account: "000123456789", branch: "Market Street, San Francisco", ctc: 85000 },
-  UK: { name: "Oliver Smith", email: "oliver.smith@example.com", phone: "+44 7700 900123", bank: "Barclays", account: "12345678", branch: "Oxford Street, London", ctc: 45000 },
-};
-// Phone samples carry the country code ("+..."): Excel keeps them as text, so
-// the leading + and 0 are not lost the way a plain number cell loses them.
-const GENERIC_SAMPLE = { name: "Alex Morgan", email: "alex.morgan@example.com", phone: "+44 20 7946 0123", bank: "Example Bank", account: "12345678", branch: "Main Branch", ctc: 60000 };
+import {
+  BANK_TEXT_MAX_LENGTH, COLUMN_MAP, EMPLOYEE_CODE_MAX_LENGTH, countryName, countrySpecs, currencyCode,
+  instructionRowsFor, sampleRowFor, templateHeadersFor,
+} from "./employeeImportTemplate";
 
 // The company's own employee ID - same rule as the server (service.employee_code_error).
-const EMPLOYEE_CODE_MAX_LENGTH = 20;
 const EMPLOYEE_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9\-_/.]*$/;
-const BANK_TEXT_MAX_LENGTH = 150;
 
 // PAN / IFSC / bank account - same rules as the server (bank_validation.py).
 const PAN_PLACEHOLDER_RE = /^(N\s*\/?\s*\.?\s*A\.?|NIL|NONE|NULL|NOT\s+(AVAILABLE|APPLICABLE)|-+|0+)$/i;
@@ -86,101 +37,6 @@ function employeeCodeError(code) {
   if (code.length > EMPLOYEE_CODE_MAX_LENGTH) return `Employee ID "${code}" is longer than ${EMPLOYEE_CODE_MAX_LENGTH} characters`;
   if (!EMPLOYEE_CODE_RE.test(code)) return `Employee ID "${code}" may only use letters, digits and - _ / . (starting with a letter or digit)`;
   return null;
-}
-
-function countryName(countryCode) {
-  return COUNTRIES.find((c) => c.code === countryCode)?.name || countryCode;
-}
-
-function currencyCode(countryCode) {
-  return getCurrencyForJurisdiction(countryCode)?.code || "";
-}
-
-// "CTC (annual, GBP)" — the parser strips the parenthetical, so it still maps to CTC.
-function ctcHeader(countryCode) {
-  const currency = currencyCode(countryCode);
-  return currency ? `CTC (annual, ${currency})` : "CTC";
-}
-
-function countrySpecs(countryCode) {
-  return (COUNTRY_FIELD_SPECS[countryCode] || []).map((spec) => ({ ...spec, country: countryCode }));
-}
-
-function templateHeadersFor(countryCode) {
-  const base = (countryCode === "IN" ? [...BASE_TEMPLATE_HEADERS, ...IN_DEDICATED_HEADERS] : BASE_TEMPLATE_HEADERS)
-    .map((h) => (h === "CTC" ? ctcHeader(countryCode) : h));
-  return [...base, ...countrySpecs(countryCode).map(complianceColumnHeader)];
-}
-
-function sampleRowFor(countryCode) {
-  const sample = COUNTRY_SAMPLES[countryCode] || GENERIC_SAMPLE;
-  const row = {
-    "Employee ID": "EMP001",
-    "Employee Name": sample.name,
-    "Email": sample.email,
-    "Phone": sample.phone,
-    "Department": DEPARTMENTS[0],
-    "Designation": "Software Engineer",
-    "Employment Type": EMPLOYMENT_TYPES[0],
-    "Status": "Active",
-    "Date of Joining (YYYY-MM-DD)": "2026-01-15",
-    [ctcHeader(countryCode)]: sample.ctc,
-    "Bank Name": sample.bank,
-    "Bank Account Number": sample.account,
-    "Account Holder Name": sample.name,
-    "Bank Branch": sample.branch,
-  };
-  if (countryCode === "IN") {
-    row["IFSC Code"] = "HDFC0001234";
-    row["PAN Number"] = "ABCDE1234F";
-    row["UAN"] = "101234567890";
-  }
-  for (const spec of countrySpecs(countryCode)) {
-    const sample = complianceSampleFor(countryCode, spec);
-    if (sample) row[complianceColumnHeader(spec)] = sample;
-  }
-  return row;
-}
-
-// One row per template column: whether it's required and what it accepts.
-function instructionRowsFor(countryCode) {
-  const rows = templateHeadersFor(countryCode).map((header) => {
-    const base = header.startsWith("CTC") ? "CTC" : header;
-    const spec = countrySpecs(countryCode).find((sp) => complianceColumnHeader(sp) === header);
-    let accepts = "";
-    if (base === "CTC") accepts = `Annual cost to company in ${currencyCode(countryCode) || "local currency"}, e.g. 1200000, 12,00,000, ${currencyCode(countryCode) || ""} 1200000 or 12 lakh`.replace(/\s+/g, " ");
-    else if (base === "Employment Type") accepts = `${EMPLOYMENT_TYPES.join(", ")} (also FT, PT, Permanent, Contractual, Trainee…)`;
-    else if (base === "Status") accepts = `${EMPLOYEE_STATUSES.join(", ")} (also Working, Resigned, Left…)`;
-    else if (base === "Date of Joining (YYYY-MM-DD)") accepts = ["US", "PR", "PH"].includes(countryCode)
-      ? "Date, e.g. 2026-01-15, 01/15/2026 (month first) or Jan 15, 2026"
-      : "Date, e.g. 2026-01-15, 15/01/2026 (day first) or 15-Jan-2026";
-    else if (base === "Email") accepts = "A valid email address, e.g. name@company.com";
-    else if (base === "Employee ID") accepts = `Your own employee ID - up to ${EMPLOYEE_CODE_MAX_LENGTH} letters, digits and - _ / . Leave blank and the system creates one. An ID that matches an existing employee skips that row`;
-    else if (base === "Account Holder Name") accepts = `Name on the salary account, up to ${BANK_TEXT_MAX_LENGTH} characters`;
-    else if (base === "Bank Branch") accepts = `The bank's branch, up to ${BANK_TEXT_MAX_LENGTH} characters`;
-    else if (base === "Phone") accepts = "Digits with the country code, e.g. +44 7700 900123 (a number without + is read as a number of this country)";
-    else if (spec?.choices && spec.choices.every((c) => ["true", "false"].includes(c.toLowerCase()))) accepts = "Yes or No";
-    else if (spec?.choices) accepts = `${[...new Set(spec.choices)].join(", ")} (any capitalisation)`;
-    else if (spec?.type === "date") accepts = "Date, e.g. 2026-01-15";
-    else if (spec?.placeholder) accepts = `e.g. ${spec.placeholder}`;
-    else if (spec?.showWhen) accepts = "Only when it applies (see column name)";
-    const required = REQUIRED_BASE_HEADERS.includes(base) || spec?.required;
-    const field = COLUMN_MAP[header] || (base === "CTC" ? "ctc" : null);
-    const also = (spec ? acceptedComplianceHeadings(countryCode, spec) : acceptedHeadings(field))
-      .filter((h) => normalizeHeader(h) !== normalizeHeader(header));
-    return { Column: header, Required: required ? "Yes" : "No", "Accepted values": accepts,
-      "Also accepted headings": also.join(", ") };
-  });
-  return [
-    { Column: `Every employee in this file is paid in ${countryName(countryCode)} (${countryCode}).`, Required: "", "Accepted values": "", "Also accepted headings": "" },
-    { Column: "Import other countries' employees separately, each with its own template.", Required: "", "Accepted values": "", "Also accepted headings": "" },
-    { Column: "Leave a column that doesn't apply blank (N/A is fine too).", Required: "", "Accepted values": "", "Also accepted headings": "" },
-    { Column: "Your own sheet's headings work too - capitals, dots, dashes and underscores don't matter (\"D.O.J.\", \"Date_of_Joining\", \"PAN No.\").", Required: "", "Accepted values": "", "Also accepted headings": "" },
-    { Column: "ID numbers (Employee ID, account, PAN, UAN, ESI...) are Text cells in this template, so long numbers and leading zeros are kept. If you paste from another sheet, use Paste Special > Values.", Required: "", "Accepted values": "", "Also accepted headings": "" },
-    { Column: "Saving as CSV? Choose \"CSV UTF-8\" so names and the currency symbol are kept.", Required: "", "Accepted values": "", "Also accepted headings": "" },
-    { Column: "", Required: "", "Accepted values": "", "Also accepted headings": "" },
-    ...rows,
-  ];
 }
 
 // The template for one country: its own statutory columns, a sample
@@ -900,9 +756,16 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
             <div className="mb-4">
               <label htmlFor="import-country" className="mb-2 block text-[13px] font-bold text-foreground">1. Country template — which country are these employees paid in?</label>
               {countryChoices.length === 0 ? (
-                <p className="text-[13px] text-foreground-muted">
-                  {entitlement.loaded ? "Your organization has no active countries yet — add one under Compliance → Countries." : "Loading your countries…"}
-                </p>
+                entitlement.error && !entitlement.loaded ? (
+                  <div role="alert" data-testid="entitled-countries-error" className="rounded-[12px] border border-error/30 bg-error/10 px-3.5 py-2.5 text-[13px] text-error">
+                    Couldn&apos;t load your countries{entitlement.error?.message ? ` (${entitlement.error.message})` : ""}.{" "}
+                    <button type="button" onClick={() => entitlement.refresh()} className="font-bold underline">Retry</button>
+                  </div>
+                ) : (
+                  <p className="text-[13px] text-foreground-muted" data-testid="entitled-countries-empty">
+                    {entitlement.loaded ? "Your organization has no active countries yet — add one under Compliance → Countries." : "Loading your countries…"}
+                  </p>
+                )
               ) : (
                 <select
                   id="import-country"

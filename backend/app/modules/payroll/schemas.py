@@ -1266,8 +1266,14 @@ class PayrollRunPreviewEmployee(BaseModel):
     country: Optional[str] = None
     department: Optional[str] = None
     attendanceStatus: str = "active"
-    # Blocked employees return blocked=True + reason fields with no fabricated
-    # money figures (so these stay None rather than 0).
+    # A blocked employee (Germany PAP, France PAS, Hong Kong ... or an unexpected error) is returned WITHOUT figures:
+    # the amounts below are then absent (None), never 0, and these three say why. They used to be required floats with
+    # no blocked fields, so one blocked employee failed response validation and the whole preview returned HTTP 500
+    # (QA BUG-10); the blocked fields were also silently stripped from the response.
+    blocked: bool = False
+    blockedReasonCode: Optional[str] = None
+    blockedReasonMessage: Optional[str] = None
+    calculationTrace: Optional[dict] = None
     monthlyGross: Optional[float] = None
     monthlyTax: Optional[float] = None
     monthlyPf: Optional[float] = None
@@ -1311,10 +1317,6 @@ class PayrollRunPreviewEmployee(BaseModel):
     payableDays: Optional[float] = None
     totalWorkingDays: Optional[float] = None
     prorated: bool = False
-    blocked: bool = False
-    blockedReasonCode: Optional[str] = None
-    blockedReasonMessage: Optional[str] = None
-    calculationTrace: Optional[dict] = None
     # Mexico (Phase 6): the preview trace (MX-063) of a Mexican employee -
     # declared so the response model does not strip it; absent elsewhere.
     mxPreview: Optional[dict] = None
@@ -1334,6 +1336,8 @@ class PayrollRunPreviewTotals(BaseModel):
 class PayrollRunPreviewResponse(BaseModel):
     employees: List[PayrollRunPreviewEmployee]
     totals: PayrollRunPreviewTotals
+    # Blocked employees grouped by reason: [{code, count, message}], most frequent first (empty when none).
+    blockedSummary: List[dict] = []
     # Per employee country, each in its own currency (mixed-country preview).
     totalsByCountry: List[dict] = []
     calculationMode: Optional[str] = Field(None, alias="calculationMode")

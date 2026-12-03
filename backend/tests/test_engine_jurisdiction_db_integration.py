@@ -3268,12 +3268,10 @@ def test_au_june_2026_pay_date_blocks_before_the_2026_27_pack_starts_but_july_ge
     db.commit()
     emp = _au_employee(db, organization.id, "AU-RES")
 
-    # Since 2026-12-03 a blocked employee is a blocked preview row with the
-    # reason, not an error for the whole preview.
-    blocked = service.preview_payroll_run(db, organization.id, [emp.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
-    blocked_row = blocked["employees"][0]
-    assert blocked_row["blocked"] is True
-    assert "No Australian PAYG bands in force for 2026-06-30" in blocked_row["blockedReasonMessage"]
+    june = service.preview_payroll_run(db, organization.id, [emp.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
+    row = june["employees"][0]                    # QA BUG-8/10: a per-employee block, not a refusal of the whole run
+    assert row["blocked"] is True and "No Australian PAYG bands in force for 2026-06-30" in row["blockedReasonMessage"]
+    assert june["totals"]["count"] == 0 and june["totals"]["blockedCount"] == 1
 
     out = service.preview_payroll_run(db, organization.id, [emp.id], "AU", date(2026, 7, 1), date(2026, 7, 31))
     row = out["employees"][0]
@@ -3338,9 +3336,8 @@ def test_june_2026_working_holiday_maker_still_gets_15_percent_while_a_resident_
     assert row["taxSlabRate"] == "Working holiday maker"
     assert row["monthlyTax"] == 799.0          # floor(floor(5333.33) x 15%)
 
-    # The resident is blocked on its own row; the WHM is still calculated.
-    mixed = service.preview_payroll_run(db, organization.id, [whm.id, resident.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
-    rows = {r["employeeId"]: r for r in mixed["employees"]}
+    both = service.preview_payroll_run(db, organization.id, [whm.id, resident.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
+    rows = {r["employeeId"]: r for r in both["employees"]}
+    assert not rows[whm.id].get("blocked") and rows[whm.id]["monthlyTax"] == 799.0     # still calculated
     assert rows[resident.id]["blocked"] is True
     assert "No Australian PAYG bands in force" in rows[resident.id]["blockedReasonMessage"]
-    assert not rows[whm.id].get("blocked") and rows[whm.id]["monthlyTax"] == 799.0

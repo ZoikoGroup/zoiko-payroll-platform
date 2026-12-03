@@ -159,7 +159,7 @@ def test_generation_needs_an_active_template_and_supersedes_never_edits(db, worl
 
     t, _out, employee = world
     params = {"employeeId": employee.id, "year": YEAR}
-    with pytest.raises(Exception, match="(?i)active"):
+    with pytest.raises(Exception, match="(?i)activ(e|ate)"):          # BUG-003 message: "...must activate the ... template"
         _rep().be_report_generate(db, t.org.id, "INDIVIDUAL_ACCOUNT", params, t.users[0].id)
     db.rollback()
     # test-only: stand in for a completed approval workflow (the real activation stays with the hook)

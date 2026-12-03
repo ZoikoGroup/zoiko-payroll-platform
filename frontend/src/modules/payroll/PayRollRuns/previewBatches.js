@@ -36,6 +36,19 @@ export function mergePreviewResults(parts) {
     totalsByCountry: [],
   };
   const byCountry = new Map();
+  // blockedSummary ([{code, count, message}], most frequent first): counts are
+  // added up per reason code across batches, then re-sorted the same way.
+  const blockedByCode = new Map();
+  for (const part of valid) {
+    for (const g of part.blockedSummary || []) {
+      const prev = blockedByCode.get(g.code);
+      blockedByCode.set(g.code, prev ? { ...prev, count: prev.count + (Number(g.count) || 0) } : { ...g, count: Number(g.count) || 0 });
+    }
+  }
+  if (valid.some((p) => Array.isArray(p.blockedSummary))) {
+    merged.blockedSummary = [...blockedByCode.values()]
+      .sort((a, b) => (b.count - a.count) || String(a.code).localeCompare(String(b.code)));
+  }
   for (const part of valid) {
     merged.employees.push(...(part.employees || []));
     addTotals(merged.totals, part.totals);

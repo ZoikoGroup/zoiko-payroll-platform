@@ -26,6 +26,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 # Mon 2026-09-07 .. Mon 2026-09-14.
 MON = date(2026, 9, 7)
@@ -125,8 +126,13 @@ def test_flat_allowances_scale_to_the_period():
 
 # ── preview: what the wizard's Calculate step shows ──────────────────────
 
-class _Captured(Exception):
-    pass
+class _Captured(HTTPException):
+    """Stops the preview at the context build. An HTTPException because the
+    preview turns any other exception into that employee's blocked row (QA
+    BUG-10) and re-raises only intentional HTTP refusals."""
+
+    def __init__(self):
+        super().__init__(status_code=499, detail="captured")
 
 
 def _capture_context(monkeypatch):

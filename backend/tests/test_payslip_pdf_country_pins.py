@@ -26,12 +26,17 @@ import pytest
 # are unchanged).
 PINNED = {
     "UK": "02c863a3d2c99dee118bd2e29537233767e58cebade6ec09c5a70da515e12722",
-    "US": "d91a4a2561112b4d7e4389cf5b03e38025ef565bb7c685226c456d0d84f5efcd",
-    "DE": "3ad8ae4a5565eab9f20adf0213c05f54da72749c360784d80a85bb0057fd8e88",
-    "HK": "8f736f7bbb8014da1c30625d31b9f77972d5114811676cf7d567f4199b03d0e0",
-    "SG": "58cd3834bd3524fdec9f4aeb66ef164259a08e95dd87fcf54082204dec50ae42",
+    # US / DE / HK / SG / NL re-recorded for QA BUG-004 (5e06cb42, 385e5f30): country payslip profiles, earnings labels,
+    # amount in words with the currency, "Bank Transfer". The pins passed at 1d7ff782 (just before BUG-004). UK and IN are
+    # the golden-text countries and did not change.
+    "US": "ae4a6106e2f65feb79010d800488f0b9ae7744f94484c2df6389e1695fbc034d",
+    "DE": "9e753f1fe56590c8b3d7e2bb161bcb4c66be8c80dcb56a569220fd25fad75a2a",
+    # HK / SG re-recorded 2026-12-03 (venu merge): Payment Mode names their rail
+    # (FPS / Autopay, GIRO / FAST) instead of a plain "Bank Transfer".
+    "HK": "e05fcfcd636d56e8c57325ff30e8461305e841b94072adfc5b22423c1e4fb31f",
+    "SG": "8d71b0606e2f12ba11211cac6af2c5f6d5480a65cec6d5fb9af9cd287b645fe8",
     "IN": "7096ead7a552977d9c384e6b31c19c70e9512866415e46ef43650cc6b584a986",
-    "NL": "40a24788e9f7fb235bdeb38d5615559417832e1272637b7c1340807676d78f1c",
+    "NL": "0e5aa52ce13d94653c9b41c5cce6fdf8b2c2ce35865254d1e0607a0ecabda8e9",
 }
 
 

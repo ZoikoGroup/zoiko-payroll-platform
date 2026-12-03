@@ -626,17 +626,10 @@ export const bulkUpdateEmployees = async (employees) => {
   return await api.post("/api/payroll/employees/bulk-update", { employees });
 };
 
-export const EMPLOYMENT_TYPES = ["Full-time", "Part-time", "Contract", "Intern"];
-export const EMPLOYEE_STATUSES = ["Active", "On Leave", "Inactive"];
-export const DEPARTMENTS = [
-  "Engineering",
-  "Sales",
-  "Marketing",
-  "Finance",
-  "Human Resources",
-  "Operations",
-  "Support",
-];
+// Defined in employeeConstants.js (a plain module, so the employee-import template can be built and tested
+// without the API client); re-exported here under the same names.
+import { EMPLOYMENT_TYPES, EMPLOYEE_STATUSES, DEPARTMENTS } from "./employeeConstants";
+export { EMPLOYMENT_TYPES, EMPLOYEE_STATUSES, DEPARTMENTS };
 
 // ── Payroll Runs ───────────────────────────────────────
 export const fetchRuns = async (params) => {

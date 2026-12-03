@@ -114,7 +114,9 @@ def test_malaysian_employee_without_profile_is_one_blocked_row(db, organization,
     rows = {r["employeeId"]: r for r in out["employees"]}
     assert not rows[ok.id].get("blocked")
     assert rows[my_emp.id]["blocked"] is True
-    assert rows[my_emp.id]["blockedReasonCode"].startswith("MY")
+    # With no Active Malaysian pack in this test DB, the reason is the missing pack (MY).
+    assert rows[my_emp.id]["blockedReasonCode"]
+    assert "(MY)" in rows[my_emp.id]["blockedReasonMessage"] or "Malaysia" in rows[my_emp.id]["blockedReasonMessage"]
 
 
 def test_ireland_block_and_unexpected_errors_become_blocked_rows(db, organization, monkeypatch):

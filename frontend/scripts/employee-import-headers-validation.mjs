@@ -10,7 +10,10 @@ const DIR = "modules/payroll/Payroll_Employees/";
 const h = await import(pathToFileURL(resolve(SRC, `${DIR}employeeImportHeaders.js`)).href);
 const v = await import(pathToFileURL(resolve(SRC, `${DIR}employeeImportValues.js`)).href);
 const mapping = readFileSync(resolve(SRC, `${DIR}ImportColumnMapping.jsx`), "utf-8");
-const modal = readFileSync(resolve(SRC, `${DIR}EmployeeBulkImportModal.jsx`), "utf-8");
+// The template builder moved out of the modal into employeeImportTemplate.js (QA BUG-9, so it can be tested for every
+// country); these text checks look at both files.
+const modal = readFileSync(resolve(SRC, `${DIR}EmployeeBulkImportModal.jsx`), "utf-8")
+  + "\n" + readFileSync(resolve(SRC, `${DIR}employeeImportTemplate.js`), "utf-8");
 const f = await import(pathToFileURL(resolve(SRC, `${DIR}employeeImportFile.js`)).href);
 const XLSX = await import("xlsx");
 
@@ -469,9 +472,12 @@ check("import page reads hidden rows and offers 'Include hidden rows'",
   check("a Saudi National ID with a valid check digit is accepted", saErrors("NATIONAL_ID", "1012345672").length === 0);
   check("a Saudi National ID with a wrong check digit is refused", saErrors("NATIONAL_ID", "1012345678").length === 1);
   check("an Iqama number under identity type NATIONAL_ID is refused", saErrors("NATIONAL_ID", "2012345670").length === 1);
-  check("import modal takes its samples from employeeImportSamples.js",
-    modal.includes('import { complianceSampleFor } from "./employeeImportSamples"')
-    && modal.includes("complianceSampleFor(countryCode, spec)") && !modal.includes("const COMPLIANCE_SAMPLE_VALUES"));
+  // The template is built in employeeImportTemplate.js (shared with the modal since QA BUG-9).
+  const templateSrc = readFileSync(resolve(SRC, `${DIR}employeeImportTemplate.js`), "utf-8");
+  check("the import template takes its samples from employeeImportSamples.js",
+    templateSrc.includes('import { COMPLIANCE_SAMPLE_VALUES, complianceSampleFor } from "./employeeImportSamples.js"')
+    && templateSrc.includes("complianceSampleFor(countryCode, spec)")
+    && !templateSrc.includes("export const COMPLIANCE_SAMPLE_VALUES") && !modal.includes("const COMPLIANCE_SAMPLE_VALUES"));
 }
 
 // ── QA Bug 3: labels shared by several countries (IBAN, BIC, Employer

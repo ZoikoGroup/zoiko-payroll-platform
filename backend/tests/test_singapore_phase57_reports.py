@@ -179,7 +179,7 @@ def test_generators_refuse_wrong_type_non_singapore_and_non_active_templates(db,
 
     fn = getattr(service, generator)
     draft = _template(db, f"SG-{report_type}-D", report_type, status="Draft")
-    with pytest.raises(BadRequestException, match="not Active"):
+    with pytest.raises(BadRequestException, match="isn.t available yet"):
         fn(db, organization.id, draft.id, *args)
     wrong = _template(db, "SG-SDL-X", "SG_SDL_MONTHLY")
     with pytest.raises(BadRequestException, match="only for Singapore"):

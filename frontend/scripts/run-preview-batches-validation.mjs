@@ -44,6 +44,13 @@ check("merge sums per country in first-seen order",
   merged.totalsByCountry.map((r) => `${r.country}:${r.count}:${r.totalGross}:${r.currency}`).join("|") === "DE:3:130:EUR|MY:1:50:MYR");
 check("merge keeps calculationMode", merged.calculationMode === "standard");
 check("merge of nothing is null", b.mergePreviewResults([]) === null);
+const summaries = b.mergePreviewResults([
+  { ...part([1, 2], "DE", 0, 2), blockedSummary: [{ code: "DE_PAP", count: 2, message: "PAP missing" }] },
+  { ...part([3, 4, 5], "DE", 0, 3), blockedSummary: [{ code: "DE_PAP", count: 1, message: "PAP missing" },
+    { code: "UNEXPECTED_ERROR", count: 2, message: "unexpected" }] },
+]);
+check("blockedSummary counts are added up per reason across batches",
+  summaries.blockedSummary.map((g) => `${g.code}:${g.count}`).join(",") === "DE_PAP:3,UNEXPECTED_ERROR:2");
 
 let calls = 0;
 const progress = [];

@@ -13,7 +13,7 @@ export const COMPLIANCE_SAMPLE_VALUES = {
   w4_filing_status: "Single",
   aba_routing_number: "123456789",
   state_tax_jurisdiction: "CA",
-  nino: "AB123456C", // privacy-scan: allow (published example ID for the import template, not personal data)
+  nino: "NT123456C", // NT is an unissued prefix (synthetic, scripts/scan_test_data.py); still matches the form pattern
   paye_tax_code: "1257L",
   student_loan_plan: "Plan 1",
   auto_enrolment_pension: "true",
