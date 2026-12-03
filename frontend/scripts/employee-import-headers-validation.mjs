@@ -416,6 +416,64 @@ check("import page reads hidden rows and offers 'Include hidden rows'",
   modal.includes("cellDates: true, cellStyles: true") && modal.includes("hiddenRows: sheet ? hiddenRowIndexes(sheet, XLSX)")
   && modal.includes('aria-label="Include hidden rows"') && modal.includes("hidden row${skippedHidden === 1"));
 
+// ── country list + per-country template samples (2026-12-03) ─────────────
+// Saudi Arabia and Mexico had field specs and a backend validator but were
+// missing from COUNTRIES, so the import page dropped them (no template, no
+// upload). Every country with specs must be listed, and — when the backend
+// source is next to this repo — every backend employee country too.
+{
+  const specs = await import(pathToFileURL(resolve(SRC, `${DIR}countryFieldSpecs.js`)).href);
+  const samples = await import(pathToFileURL(resolve(SRC, `${DIR}employeeImportSamples.js`)).href);
+  const listed = new Set(specs.COUNTRIES.map((c) => c.code));
+  const unlisted = Object.keys(specs.COUNTRY_FIELD_SPECS).filter((code) => !listed.has(code));
+  check(`every country with field specs is in COUNTRIES (missing: ${unlisted.join(", ") || "none"})`, unlisted.length === 0);
+  check("Saudi Arabia and Mexico can be imported", listed.has("SA") && listed.has("MX"));
+
+  const backendFile = resolve(__dirname, "..", "..", "backend", "app", "modules", "payroll", "employee_validation.py");
+  let backendSource = null;
+  try { backendSource = readFileSync(backendFile, "utf-8"); } catch { /* frontend-only checkout */ }
+  if (backendSource) {
+    const registryBlocks = [...backendSource.matchAll(/^(?:_STRATEGIES = \{|_STRATEGIES\.update\(\{|_DORMANT_STRATEGIES = \{)([\s\S]*?)^\}/gm)]
+      .map((m) => m[1]).join("\n");
+    const backendCodes = [...registryBlocks.matchAll(/^\s*"([A-Z]{2})":/gm)].map((m) => m[1]);
+    const missing = backendCodes.filter((code) => !listed.has(code));
+    check(`backend registry parsed (${backendCodes.length} countries)`, backendCodes.length >= 30);
+    check(`every backend employee country is in COUNTRIES (missing: ${missing.join(", ") || "none"})`, missing.length === 0);
+  }
+
+  // Each country's template sample row must pass that country's own rules —
+  // the same validator the import preview runs — so copying the sample row
+  // never produces a row that fails. (Required dropdowns use their first choice.)
+  for (const { code } of specs.COUNTRIES) {
+    const fields = {};
+    for (const spec of specs.COUNTRY_FIELD_SPECS[code] || []) {
+      const value = samples.complianceSampleFor(code, spec);
+      if (value) fields[spec.key] = value;
+    }
+    const problems = specs.validateComplianceFields(code, fields);
+    check(`${code} template sample row passes ${code}'s own field rules${problems.length ? `: ${problems.join(" | ")}` : ""}`,
+      problems.length === 0);
+  }
+  check("no non-German IBAN column gets the German sample IBAN",
+    specs.COUNTRIES.every(({ code }) => (specs.COUNTRY_FIELD_SPECS[code] || []).every((spec) =>
+      spec.key !== "iban" || String(samples.complianceSampleFor(code, spec) || code).startsWith(code === "UK" ? "GB" : code))));
+  // Irish IBAN is 22 characters (the rule used to demand 24, refusing every
+  // real one); Saudi National ID / Iqama carry a mod-10 check digit.
+  const ieErrors = (iban) => specs.validateComplianceFields("IE", { ...Object.fromEntries((specs.COUNTRY_FIELD_SPECS.IE || [])
+    .map((sp) => [sp.key, samples.complianceSampleFor("IE", sp)]).filter(([, v]) => v)), iban });
+  check("a real Irish IBAN is accepted", ieErrors("IE29 AIBK 9311 5212 3456 78").length === 0);
+  check("a 24-character 'Irish IBAN' is refused", ieErrors("IE29AIBK9311521234567800").length === 1);
+  check("an Irish IBAN with wrong check digits is refused", ieErrors("IE30AIBK93115212345678").length === 1);
+  const saErrors = (identity_type, national_id_iqama) =>
+    specs.validateComplianceFields("SA", { identity_type, national_id_iqama, iban: "SA0380000000608010167519" });
+  check("a Saudi National ID with a valid check digit is accepted", saErrors("NATIONAL_ID", "1012345672").length === 0);
+  check("a Saudi National ID with a wrong check digit is refused", saErrors("NATIONAL_ID", "1012345678").length === 1);
+  check("an Iqama number under identity type NATIONAL_ID is refused", saErrors("NATIONAL_ID", "2012345670").length === 1);
+  check("import modal takes its samples from employeeImportSamples.js",
+    modal.includes('import { complianceSampleFor } from "./employeeImportSamples"')
+    && modal.includes("complianceSampleFor(countryCode, spec)") && !modal.includes("const COMPLIANCE_SAMPLE_VALUES"));
+}
+
 if (failures.length) {
   console.error(`employee-import-headers validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);
