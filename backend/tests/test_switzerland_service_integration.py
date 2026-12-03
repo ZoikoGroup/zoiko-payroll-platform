@@ -204,6 +204,28 @@ def test_a_blocked_worker_surfaces_like_italy(db, ch):
     assert not item.net_pay
 
 
+def test_preview_shows_a_blocked_swiss_worker_with_every_reason(db, ch):
+    """Production 2026-12-03 (Tester_switzerland): a worker the Swiss resolver
+    blocks — no Approved earning classification, no employer / worker
+    profile — emptied the whole preview (0 employees, CHF 0.00, "did not
+    return a result"). The worker is now one blocked row naming every reason."""
+    from app.modules.payroll.models import PayrollEmployee
+
+    db.query(TaxabilityRule).filter(TaxabilityRule.tax_component == "ch_ahv").update({"status": "Draft"})
+    other = PayrollEmployee(organization_id=ch.org.id, employee_code="CH-BARE", name="Bare Swiss Worker",
+                            country_code="CH", ctc=D("78000"), compliance_fields={})
+    db.add(other)
+    db.commit()
+    out = service.preview_payroll_run(db, ch.org.id, [ch.emp.id, other.id], "CH", date(2026, 3, 1), date(2026, 3, 31))
+    rows = {r["employeeId"]: r for r in out["employees"]}
+    assert set(rows) == {ch.emp.id, other.id}
+    for row in rows.values():
+        assert row["blocked"] is True and row["blockedReasonCode"].upper().startswith("CH_")
+    assert "no Approved CH earning classification for ch_ahv" in rows[ch.emp.id]["blockedReasonMessage"]
+    assert "no CH statutory profile is in force" in rows[other.id]["blockedReasonMessage"]
+    assert out["totals"]["count"] == 0
+
+
 def test_canton_work_state_never_replaces_the_federal_rate_map(db, ch):
     ch.emp.work_state = "CH-ZH"                                       # legacy field, never used for CH
     db.commit()
