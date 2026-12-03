@@ -1,0 +1,60 @@
+GOLDEN CO
+1 Test Street
+PAYSLIP
+Salary Month : November 2026
+Employee Details
+Employee Name
+Golden Employee
+Employee ID
+1
+Department
+Ops
+Designation
+Analyst
+Date of Joining
+01-Apr-2024
+PAN / Tax ID
+ABCDE1234F
+UAN
+100200300400
+Bank
+Test Bank
+Account No.
+XXXXXXXX9012
+IFSC
+HDFC0001234
+Earnings
+Deductions
+Component
+Amount (₹)
+Basic Salary
+10,000.00
+House Rent Allowance (HRA)
+4,000.00
+Special Allowance
+6,000.00
+Total Earnings
+20,000.00
+Component
+Amount (₹)
+Provident Fund (PF)
+1,200.00
+Employee State Insurance (ESI)
+150.00
+Professional Tax
+200.00
+Total Deductions
+1,550.00
+Gross Salary
+₹ 20,000.00
+Total Deductions
+₹ 1,550.00
+NET PAY
+₹ 18,450.00
+Net Salary in Words
+Eighteen Thousand Four Hundred Fifty Rupees Only.
+Payment Mode
+Salary Credit Date
+Bank Transfer (NEFT)
+30-Nov-2026
+This is a computer-generated payslip and does not require a signature.

@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, ListTree, LayoutTemplate, Table } from "lucide-react";
 import StatutoryTraceDrawer from "../../../components/payroll/StatutoryTraceDrawer";
-import { formatCurrency } from "../../../utils/currency";
+import { formatCurrency, getCurrencyForJurisdiction } from "../../../utils/currency";
+import { earningLabels, netInWordsLine } from "../../../utils/payslipProfile";
 import { getPayrollLabels, getIdentityField, getIncomeTaxLines } from "../../../utils/jurisdictionLabels";
 import { bankPaymentModeLabel, bankBtfLabel, combineRoutingValue } from "../Payroll_Employees/bankFieldsFor";
 import { nlEmployeeLines, nlEmployerLines } from "../PayRollRuns/nlPayslipLines";
@@ -138,6 +139,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     { label: "Absence benefit allowances", amount: chTotals.ch_absence_earnings_total || chSnapshot.totals?.ch_absence_earnings_total || 0 },
   ].filter((r) => Number(r.amount) > 0) : [];
 
+  const earnLabels = earningLabels(payslip.country || payslip.countryCode);
   const earningsRows = isUk ? [
     { label: "Basic pay", amount: payslip.basicPay },
     ...(payslip.allowanceItems || []).map((a) => ({ label: a.label, amount: a.amount })),
@@ -145,10 +147,10 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     { label: "Overtime", amount: payslip.overtime || 0 },
     { label: "Bonus / additional pay", amount: payslip.additionalCompensation || 0 },
   ].filter((r) => Number(r.amount) > 0) : [
-    { label: "Basic Pay", amount: payslip.basicPay },
-    { label: "HRA", amount: payslip.hra },
+    { label: earnLabels.basic, amount: payslip.basicPay },
+    { label: earnLabels.hra, amount: payslip.hra },
     ...(payslip.allowanceItems || []).map((a) => ({ label: a.label, amount: a.amount })),
-    { label: "Special Allowance", amount: payslip.specialAllowance },
+    { label: earnLabels.special, amount: payslip.specialAllowance },
     { label: "Overtime", amount: payslip.overtime || 0 },
     { label: "Additional Compensation", amount: payslip.additionalCompensation || 0 },
     ...chPaidOnTop,
@@ -255,7 +257,10 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     [identity.label, identity.value],
     ["Payable Days", payslip.payableDays != null && payslip.totalWorkingDays != null
       ? `${payslip.payableDays} / ${payslip.totalWorkingDays}` : null],
-  ].filter(([, val]) => val !== null);
+  ].filter(([, val]) => (String(payslip.country || payslip.countryCode || "IN").toUpperCase() === "IN"
+    ? val !== null
+    // QA BUG-004: another country's payslip never shows an empty field.
+    : val !== null && val !== undefined && String(val).trim() !== "" && val !== "—"));
 
   const half = Math.ceil(employeeFields.length / 2);
   const leftFields = employeeFields.slice(0, half);
@@ -625,7 +630,9 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             {!isBlocked && !isUk && (
             <div className="mb-5">
               <p className="text-[13px] font-bold text-foreground mb-2">Net Salary in Words</p>
-              <p className="text-[13px] text-foreground-muted">{netInWords} Only.</p>
+              <p className="text-[13px] text-foreground-muted">
+                {netInWordsLine(payslip.country || payslip.countryCode, netInWords, getCurrencyForJurisdiction(payslip.country || payslip.countryCode)?.name)}
+              </p>
             </div>
             )}
 

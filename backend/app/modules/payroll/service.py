@@ -36462,9 +36462,11 @@ def payslip_line_items_coded(data: dict, country: str):
     ...), so a payslip template can place a line by code. Same lines, labels,
     amounts and order as payslip_line_items — nothing is computed here."""
     # ── Build earnings & deduction items (pre-computed for layout) ──
+    from app.modules.payroll import payslip_profile as _profile      # QA BUG-004: per-country payslip profile
+    _earning_labels = _profile.earning_labels(country)
     earnings_items = [
-        ("basic", "Basic Salary", data["basicPay"]),
-        ("hra", "Housing Allowance" if country == "HK" else "House Rent Allowance (HRA)", data["hra"]),
+        ("basic", _earning_labels["basic"], data["basicPay"]),
+        ("hra", _earning_labels["hra"], data["hra"]),
     ]
     # Named allowance components (Transport/Medical/Other/...), if this org
     # has any configured — shown as their own line items, same as Overtime/
@@ -36473,7 +36475,7 @@ def payslip_line_items_coded(data: dict, country: str):
     for allowance in data.get("allowanceItems") or []:
         earnings_items.append((_allowance_code(allowance.get("key") or allowance.get("label")),
                                allowance["label"], allowance["amount"]))
-    earnings_items.append(("special", "Special Allowance", data["specialAllowance"]))
+    earnings_items.append(("special", _earning_labels["special"], data["specialAllowance"]))
     ov = float(data.get("overtime", 0) or 0)
     if ov > 0:
         earnings_items.append(("overtime", "Overtime", ov))
@@ -36484,6 +36486,9 @@ def payslip_line_items_coded(data: dict, country: str):
         earnings_items.append(("additional_compensation",
                                "Additional Wages (AW)" if country == "SG" else "Additional Compensation", add_comp))
 
+    if _profile.hides_zero_lines(country):
+        # Non-India payslips show no line whose amount is 0 (India keeps its fixed Basic / HRA / Special lines).
+        earnings_items = [e for e in earnings_items if float(e[2] or 0) != 0]
     deduction_items = []
     attendance_ded = float(data.get("attendanceDeduction", 0) or 0)
     if attendance_ded > 0:
@@ -36883,6 +36888,23 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     min_gap_after_net_words = 7 * mm
     min_gap_after_payment = 3 * mm
 
+    # Employee-details grid. India keeps its five fixed rows; every other country shows only the cells it has a
+    # value for (QA BUG-004: no blank "-" rows).
+    from app.modules.payroll import payslip_profile as _payslip_profile
+    _id_rows = _payslip_identity_rows(country, data)
+    if country == "IN":
+        emp_rows = [
+            [("Employee Name", data["employee"]), ("Employee ID", str(data["employeeId"]))],
+            [("Department", data["department"] or "-"), ("Designation", data.get("designation") or "-")],
+            [("Date of Joining", fmt_date(data.get("dateOfJoining"))), (_id_rows[0][0], _id_rows[0][1] or "-")],
+            [(_id_rows[1][0], _id_rows[1][1] or "-"), ("Bank", data.get("bankName") or "-")],
+            [("Account No.", mask_account(data["bankAccount"])), (_id_rows[2][0], _id_rows[2][1] or "-")],
+        ]
+    else:
+        _cells = _payslip_profile.employee_detail_cells(
+            country, {**data, "dateOfJoining": fmt_date(data.get("dateOfJoining"))}, _id_rows, mask_account)
+        emp_rows = [_cells[i:i + 2] for i in range(0, len(_cells), 2)]
+
     earnings_table_h = hdr_h + len(earnings_items) * cell_h + cell_h
     deductions_table_h = hdr_h + len(deduction_items) * cell_h + cell_h
     table_h = max(earnings_table_h, deductions_table_h)
@@ -36891,7 +36913,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         24 * mm +           # header
         14 * mm +           # sub-header
         6 * mm +            # employee details heading
-        5 * row_h +         # 5 employee rows
+        len(emp_rows) * row_h +   # employee rows (5 for India)
         6 * mm +            # earnings heading
         table_h +
         3 * sum_row_h +     # summary
@@ -36974,14 +36996,6 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
             c.setFont(F, 10)
             c.drawString(vx + 3 * mm, baseline, str(val))
 
-    id_row1, id_row2, id_row3 = _payslip_identity_rows(country, data)
-    emp_rows = [
-        [("Employee Name", data["employee"]), ("Employee ID", str(data["employeeId"]))],
-        [("Department", data["department"] or "-"), ("Designation", data.get("designation") or "-")],
-        [("Date of Joining", fmt_date(data.get("dateOfJoining"))), (id_row1[0], id_row1[1] or "-")],
-        [(id_row2[0], id_row2[1] or "-"), ("Bank", data.get("bankName") or "-")],
-        [("Account No.", mask_account(data["bankAccount"])), (id_row3[0], id_row3[1] or "-")],
-    ]
     for row in emp_rows:
         draw_detail_row(y, row_h, row)
         y -= row_h
@@ -37104,14 +37118,19 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # ══════════════════════════════════════════════════════════════════════
     # 6. NET SALARY IN WORDS
     # ══════════════════════════════════════════════════════════════════════
-    words = _amount_to_words(float(data["netPay"] or 0))
     c.setFillColor(gray_900)
     c.setFont(FB, 12)
     c.drawString(margin_l, y, "Net Salary in Words")
     y -= 6 * mm
     c.setFont(F, 12)
-    suffix = f"{currency_word} Only." if currency_word else "Only."
-    c.drawString(margin_l, y, f"{words} {suffix}")
+    if country == "IN":
+        words = _amount_to_words(float(data["netPay"] or 0))
+        suffix = f"{currency_word} Only." if currency_word else "Only."
+        net_words_line = f"{words} {suffix}"
+    else:
+        # International wording with the country's currency name (India keeps lakh / crore).
+        net_words_line = _payslip_profile.net_in_words(data["netPay"], country, _get_currency_code(country)) + "."
+    c.drawString(margin_l, y, net_words_line)
     y -= gap_after_net_words
 
     # ══════════════════════════════════════════════════════════════════════
@@ -37124,14 +37143,19 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     c.line(col_mid, y, col_mid, y - 2 * pd_row_h)
     c.line(margin_l, y - pd_row_h, margin_r, y - pd_row_h)
 
+    if country == "IN":
+        pay_cells = [("Payment Mode", "Bank Transfer (NEFT)"), ("Salary Credit Date", fmt_date(data["payDate"]))]
+    else:
+        # The country's own payment rail from bank_routing.py; no rail on record -> no Payment Mode cell.
+        _mode = _payslip_profile.payment_mode(country)
+        pay_cells = ([("Payment Mode", _mode)] if _mode else []) + [("Salary Credit Date", fmt_date(data["payDate"]))]
     c.setFillColor(gray_900)
     c.setFont(FB, 10)
-    c.drawString(margin_l + 3 * mm, y - pd_row_h + 3.2 * mm, "Payment Mode")
-    c.drawString(col_mid + 3 * mm, y - pd_row_h + 3.2 * mm, "Salary Credit Date")
-
+    for _i, (_label, _value) in enumerate(pay_cells):          # label row first, then the value row (as before)
+        c.drawString((margin_l if _i == 0 else col_mid) + 3 * mm, y - pd_row_h + 3.2 * mm, _label)
     c.setFont(F, 10.5)
-    c.drawString(margin_l + 3 * mm, y - 2 * pd_row_h + 3.2 * mm, "Bank Transfer" if country == "HK" else "Bank Transfer (NEFT)")
-    c.drawString(col_mid + 3 * mm, y - 2 * pd_row_h + 3.2 * mm, fmt_date(data["payDate"]))
+    for _i, (_label, _value) in enumerate(pay_cells):
+        c.drawString((margin_l if _i == 0 else col_mid) + 3 * mm, y - 2 * pd_row_h + 3.2 * mm, _value)
     y -= 2 * pd_row_h + gap_after_payment
 
     # ══════════════════════════════════════════════════════════════════════
