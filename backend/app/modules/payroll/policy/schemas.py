@@ -108,7 +108,7 @@ class PayrollPolicyResponse(BaseModel):
     def _enterprise_reads_as_standard(cls, value):
         return "standard" if value == "enterprise" else value
 
-    basic_pct: Decimal = Field(Decimal("40"), alias="basicPct")
+    basic_pct: Decimal = Field(Decimal("50"), alias="basicPct")
     hra_pct: Decimal = Field(Decimal("20"), alias="hraPct")
     bank_export_format: str = Field("csv", alias="bankExportFormat")
     attendance_required: bool = Field(True, alias="attendanceRequired")

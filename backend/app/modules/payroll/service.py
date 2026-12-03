@@ -32071,7 +32071,7 @@ def _resolve_salary_split_pct(db: Session, organization_id: Optional[int]) -> tu
     the org's own PayrollPolicy (basic_pct/hra_pct — Super Admin can set a
     default and lock it via policy_defaults, same mechanism as
     calculation_mode; the org can override when allowed). Falls back to
-    the platform default 50%/40% split (Special Allowance remainder: 10%) if no
+    the platform default 50%/20% split (Special Allowance remainder: 30%) if no
     policy exists yet or organization_id is unavailable — every org with its
     own PayrollPolicy basic_pct/hra_pct is unaffected by this constant either way."""
     if not organization_id:

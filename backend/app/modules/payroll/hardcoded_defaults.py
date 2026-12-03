@@ -3752,18 +3752,18 @@ _US_LOCALITY_DATA = {
 # PayrollPolicy.basic_pct/hra_pct — what share of monthly gross becomes
 # Basic vs HRA (Special Allowance is always the remainder). Only applies
 # to employees who don't have their own explicit Basic/HRA amounts set.
-_POLICY_DEFAULT_BASIC_PCT = 40
+# 50 / 20 / 30 (Basic / HRA / Special Allowance) since 2026-12-02 (was
+# 40 / 20 / 40); existing policies keep their stored values -
+# scripts/policy_salary_split_backfill.py moves those still on 40/20.
+_POLICY_DEFAULT_BASIC_PCT = 50
 _POLICY_DEFAULT_HRA_PCT = 20
 
 # service.py's _resolve_salary_split_pct fallback — used at PAYROLL RUN
 # time when an org has no PayrollPolicy row at all (or organization_id is
-# unavailable). Every org with its own PayrollPolicy.basic_pct/hra_pct is
-# unaffected by this constant either way; see _POLICY_DEFAULT_BASIC_PCT/
-# _POLICY_DEFAULT_HRA_PCT above for that path. Deliberately a different
-# value (50/40, not 40/20) — set directly by Venu in this file's previous
-# location; not the same default as the PayrollPolicy column default.
+# unavailable). Same split as the policy default above (it used to be
+# 50/40, which disagreed with the 40/20 policy default).
 _DEFAULT_BASIC_PCT = Decimal("50")
-_DEFAULT_HRA_PCT = Decimal("40")
+_DEFAULT_HRA_PCT = Decimal("20")
 
 # PolicyEmployeeCategory defaults (Full Time, Part Time, Intern, ...).
 _POLICY_DEFAULT_WORKING_DAYS = 5
