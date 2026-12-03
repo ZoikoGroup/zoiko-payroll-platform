@@ -1266,11 +1266,13 @@ class PayrollRunPreviewEmployee(BaseModel):
     country: Optional[str] = None
     department: Optional[str] = None
     attendanceStatus: str = "active"
-    monthlyGross: float
-    monthlyTax: float
-    monthlyPf: float
-    monthlyEsi: float
-    monthlyPt: float
+    # Blocked employees return blocked=True + reason fields with no fabricated
+    # money figures (so these stay None rather than 0).
+    monthlyGross: Optional[float] = None
+    monthlyTax: Optional[float] = None
+    monthlyPf: Optional[float] = None
+    monthlyEsi: Optional[float] = None
+    monthlyPt: Optional[float] = None
     monthlyEmployeeLwf: float = 0.0
     monthlyEmployerLwf: float = 0.0
     monthlySocialSecurity: float = 0.0
@@ -1288,8 +1290,8 @@ class PayrollRunPreviewEmployee(BaseModel):
     # here so response_model filtering silently stripped it" gap as
     # monthlyStudyLoanDeduction above, found 2026-09-09 gap-closure Phase 3.
     monthlyPostgradLoanDeduction: float = 0.0
-    monthlyContributions: float
-    monthlyNet: float
+    monthlyContributions: Optional[float] = None
+    monthlyNet: Optional[float] = None
     employerPf: float = 0.0
     employerEps: float = 0.0
     employerPfResidual: float = 0.0
@@ -1309,6 +1311,10 @@ class PayrollRunPreviewEmployee(BaseModel):
     payableDays: Optional[float] = None
     totalWorkingDays: Optional[float] = None
     prorated: bool = False
+    blocked: bool = False
+    blockedReasonCode: Optional[str] = None
+    blockedReasonMessage: Optional[str] = None
+    calculationTrace: Optional[dict] = None
     # Mexico (Phase 6): the preview trace (MX-063) of a Mexican employee -
     # declared so the response model does not strip it; absent elsewhere.
     mxPreview: Optional[dict] = None
@@ -1321,6 +1327,7 @@ class PayrollRunPreviewTotals(BaseModel):
     totalTax: float
     totalContributions: float
     totalNet: float
+    blockedCount: int = 0
     model_config = ConfigDict(populate_by_name=True)
 
 
