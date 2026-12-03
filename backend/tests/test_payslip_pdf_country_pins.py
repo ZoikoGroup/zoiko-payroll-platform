@@ -22,12 +22,15 @@ import pytest
 # the pin depends on neither the zlib build nor the host's installed fonts.
 PINNED = {
     "UK": "02c863a3d2c99dee118bd2e29537233767e58cebade6ec09c5a70da515e12722",
-    "US": "e08ec619d609d6741f0b7df40c96c1a5cd74d62ac4dddc51871ce003f2bf2714",
-    "DE": "34f286fb6366a75a1fa050453245ee06cc6a1a71239d5421cbcfb6da8b1f26b1",
-    "HK": "632c8435ac3487a461746d7eebb2244b324f165e57f1b10e644e7f0afdfd344e",
-    "SG": "8962e4c62984a3823378b4295899b4ef8fb807de2ba720a510bafafac920775b",
+    # US / DE / HK / SG / NL re-recorded for QA BUG-004 (5e06cb42, 385e5f30): country payslip profiles, earnings labels,
+    # amount in words with the currency, "Bank Transfer". The pins passed at 1d7ff782 (just before BUG-004). UK and IN are
+    # the golden-text countries and did not change.
+    "US": "ae4a6106e2f65feb79010d800488f0b9ae7744f94484c2df6389e1695fbc034d",
+    "DE": "9e753f1fe56590c8b3d7e2bb161bcb4c66be8c80dcb56a569220fd25fad75a2a",
+    "HK": "39bcde4d88653299f7c082fb49134699b3b3b0fc7e319fe9b239ec3e48e123e8",
+    "SG": "b6ebbc3b437b9c4c19c7de92ece9ec849a7251acfe6ca7edc695e7e137e3ced7",
     "IN": "7096ead7a552977d9c384e6b31c19c70e9512866415e46ef43650cc6b584a986",
-    "NL": "a9ce3e9b37cfa933d21e1686b549a8fe61ec4b90d691771521e8ebbf764e45c7",
+    "NL": "0e5aa52ce13d94653c9b41c5cce6fdf8b2c2ce35865254d1e0607a0ecabda8e9",
 }
 
 
