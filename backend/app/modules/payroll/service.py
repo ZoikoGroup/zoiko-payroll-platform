@@ -37144,7 +37144,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         net_words_line = f"{words} {suffix}"
     else:
         # International wording with the country's currency name (India keeps lakh / crore).
-        net_words_line = _payslip_profile.net_in_words(data["netPay"], country, _get_currency_code(country)) + "."
+        net_words_line = _payslip_profile.net_in_words(data["netPay"], country, _get_currency_code(country))
     c.drawString(margin_l, y, net_words_line)
     y -= gap_after_net_words
 
@@ -37161,9 +37161,8 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     if country == "IN":
         pay_cells = [("Payment Mode", "Bank Transfer (NEFT)"), ("Salary Credit Date", fmt_date(data["payDate"]))]
     else:
-        # The country's own payment rail from bank_routing.py; no rail on record -> no Payment Mode cell.
-        _mode = _payslip_profile.payment_mode(country)
-        pay_cells = ([("Payment Mode", _mode)] if _mode else []) + [("Salary Credit Date", fmt_date(data["payDate"]))]
+        # The country's own payment rail from bank_routing.py, or plain "Bank Transfer" when it has no scheme.
+        pay_cells = [("Payment Mode", _payslip_profile.payment_mode(country)), ("Salary Credit Date", fmt_date(data["payDate"]))]
     c.setFillColor(gray_900)
     c.setFont(FB, 10)
     for _i, (_label, _value) in enumerate(pay_cells):          # label row first, then the value row (as before)

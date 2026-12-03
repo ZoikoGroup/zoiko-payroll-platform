@@ -631,7 +631,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             <div className="mb-5">
               <p className="text-[13px] font-bold text-foreground mb-2">Net Salary in Words</p>
               <p className="text-[13px] text-foreground-muted">
-                {netInWordsLine(payslip.country || payslip.countryCode, netInWords, getCurrencyForJurisdiction(payslip.country || payslip.countryCode)?.name)}
+                {netInWordsLine(payslip.country || payslip.countryCode, netInWords, netPay, getCurrencyForJurisdiction(payslip.country || payslip.countryCode)?.code)}
               </p>
             </div>
             )}

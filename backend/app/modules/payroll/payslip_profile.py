@@ -22,13 +22,38 @@ INDIA = "IN"
 _OTHER_EARNING_LABELS = {"basic": "Basic Salary", "hra": "Housing Allowance", "special": "Other Allowances"}
 _INDIA_EARNING_LABELS = {"basic": "Basic Salary", "hra": "House Rent Allowance (HRA)", "special": "Special Allowance"}
 
-# ISO 4217 names, copied from the frontend currency table (frontend/src/utils/currency.js) so the backend PDF and
-# the on-screen payslip name a currency the same way.
-CURRENCY_NAMES = {
-    "INR": "Indian Rupee", "USD": "US Dollar", "EUR": "Euro", "GBP": "Pound Sterling", "CAD": "Canadian Dollar",
-    "AUD": "Australian Dollar", "BBD": "Barbadian Dollar", "KYD": "Cayman Islands Dollar", "DOP": "Dominican Peso",
-    "GYD": "Guyanese Dollar", "JMD": "Jamaican Dollar", "BSD": "Bahamian Dollar", "TTD": "Trinidad and Tobago Dollar",
-    "BRL": "Brazilian Real", "SAR": "Saudi Riyal", "CHF": "Swiss Franc", "MXN": "Mexican Peso", "ZAR": "South African Rand",
+# Currency wording for "amount in words": (major singular, major plural, minor singular, minor plural); minor is
+# None for a currency with no minor unit in use (yen). Names follow the frontend currency table
+# (frontend/src/utils/currency.js) where it has one; singular/plural and minor-unit names are ISO 4217
+# conventions, not statutory text. frontend/src/utils/payslipProfile.js carries the same table
+# (tests/test_payslip_country_profile.py checks the two agree).
+CURRENCIES = {
+    "INR": ("Indian Rupee", "Indian Rupees", "Paisa", "Paise"),
+    "USD": ("US Dollar", "US Dollars", "Cent", "Cents"),
+    "EUR": ("Euro", "Euros", "Cent", "Cents"),
+    "GBP": ("Pound Sterling", "Pounds Sterling", "Penny", "Pence"),
+    "CAD": ("Canadian Dollar", "Canadian Dollars", "Cent", "Cents"),
+    "AUD": ("Australian Dollar", "Australian Dollars", "Cent", "Cents"),
+    "BBD": ("Barbadian Dollar", "Barbadian Dollars", "Cent", "Cents"),
+    "KYD": ("Cayman Islands Dollar", "Cayman Islands Dollars", "Cent", "Cents"),
+    "DOP": ("Dominican Peso", "Dominican Pesos", "Centavo", "Centavos"),
+    "GYD": ("Guyanese Dollar", "Guyanese Dollars", "Cent", "Cents"),
+    "JMD": ("Jamaican Dollar", "Jamaican Dollars", "Cent", "Cents"),
+    "BSD": ("Bahamian Dollar", "Bahamian Dollars", "Cent", "Cents"),
+    "TTD": ("Trinidad and Tobago Dollar", "Trinidad and Tobago Dollars", "Cent", "Cents"),
+    "BRL": ("Brazilian Real", "Brazilian Reais", "Centavo", "Centavos"),
+    "SAR": ("Saudi Riyal", "Saudi Riyals", "Halala", "Halalas"),
+    "CHF": ("Swiss Franc", "Swiss Francs", "Rappen", "Rappen"),
+    "MXN": ("Mexican Peso", "Mexican Pesos", "Centavo", "Centavos"),
+    "ZAR": ("South African Rand", "South African Rand", "Cent", "Cents"),
+    "SEK": ("Swedish Krona", "Swedish Kronor", "Ore", "Ore"),
+    "HKD": ("Hong Kong Dollar", "Hong Kong Dollars", "Cent", "Cents"),
+    "SGD": ("Singapore Dollar", "Singapore Dollars", "Cent", "Cents"),
+    "AED": ("UAE Dirham", "UAE Dirhams", "Fils", "Fils"),
+    "JPY": ("Japanese Yen", "Japanese Yen", None, None),
+    "NZD": ("New Zealand Dollar", "New Zealand Dollars", "Cent", "Cents"),
+    "PLN": ("Polish Zloty", "Polish Zlotys", "Grosz", "Groszy"),
+    "MYR": ("Malaysian Ringgit", "Malaysian Ringgit", "Sen", "Sen"),
 }
 
 
@@ -46,27 +71,71 @@ def hides_zero_lines(country: Optional[str]) -> bool:
 
 
 def currency_name(currency_code: Optional[str]) -> Optional[str]:
-    return CURRENCY_NAMES.get((currency_code or "").upper())
+    spec = CURRENCIES.get((currency_code or "").upper())
+    return spec[0] if spec else None
+
+
+_ONES = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve",
+         "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"]
+_TENS = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"]
+
+
+def _below_thousand(n: int) -> str:
+    parts = []
+    if n >= 100:
+        parts.append(f"{_ONES[n // 100]} Hundred")
+        n %= 100
+    if n >= 20:
+        parts.append(_TENS[n // 10] + (f"-{_ONES[n % 10]}" if n % 10 else ""))
+    elif n:
+        parts.append(_ONES[n])
+    return " ".join(parts)
+
+
+def words(n: int) -> str:
+    """International wording with hyphenated tens-and-units: 16,164 -> "Sixteen Thousand One Hundred Sixty-Four"."""
+    if n == 0:
+        return "Zero"
+    out = []
+    for size, name in ((10 ** 9, "Billion"), (10 ** 6, "Million"), (10 ** 3, "Thousand"), (1, "")):
+        chunk, n = divmod(n, size)
+        if chunk:
+            out.append(_below_thousand(chunk) + (f" {name}" if name else ""))
+    return " ".join(out)
 
 
 def net_in_words(amount, country: str, currency_code: Optional[str]) -> str:
-    """Net pay in words for a non-India payslip: international wording (thousand / million / billion) with the
-    country's currency name, e.g. "Trinidad and Tobago Dollar Sixteen Thousand One Hundred Sixty Four Only".
-    India does not call this: it keeps its lakh/crore wording."""
-    from app.modules.payroll.payslip_template_service import _international_words
+    """Net pay in words for a non-India payslip: "<amount in words> <currency plural> Only", with "and <n> Cents" when
+    the amount has a minor part, e.g. "Sixteen Thousand One Hundred Sixty-Four Trinidad and Tobago Dollars Only".
+    Singular for exactly one. India does not call this: it keeps its lakh/crore wording."""
+    from decimal import ROUND_HALF_UP, Decimal
 
-    whole = int(round(float(amount or 0)))
-    sign = "Minus " if whole < 0 else ""
-    name = currency_name(currency_code)
-    return f"{(name + ' ') if name else ''}{sign}{_international_words(abs(whole))} Only"
+    spec = CURRENCIES.get((currency_code or "").upper())
+    value = Decimal(str(amount or 0))
+    if spec is None or spec[2] is None:                       # no minor unit in use (or an unknown currency)
+        value = value.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    else:
+        value = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    negative = value < 0
+    value = abs(value)
+    major = int(value)
+    minor = int((value - major) * 100)
+    code = (currency_code or "").upper()
+    major_name = (spec[0] if major == 1 else spec[1]) if spec else code
+    text = f"{words(major)} {major_name}".strip()
+    if minor and spec and spec[2]:
+        text += f" and {words(minor)} {spec[2] if minor == 1 else spec[3]}"
+    return f"{'Minus ' if negative else ''}{text} Only"
 
 
-def payment_mode(country: Optional[str]) -> Optional[str]:
-    """The payment rail printed on the payslip ("Bank Transfer (EFT)"), or None when bank_routing has no rail for
-    the country - the row is then dropped instead of printing an India default."""
+def payment_mode(country: Optional[str]) -> str:
+    """The payment rail printed on the payslip: "Bank Transfer (EFT)" when bank_routing.py names a scheme for the
+    country, plain "Bank Transfer" when it does not (HK, SG, SE, IT, JP, NZ ...). No scheme name is ever invented, and
+    India's "NEFT" never appears for another country. (The repo stores no per-employee cheque/cash method: every
+    payslip here is a bank transfer.)"""
     code = bank_routing.normalize_country(country)
     rail = bank_routing.PAYMENT_MODE_LABEL.get(code or "")
-    return f"Bank Transfer ({rail})" if rail else None
+    return f"Bank Transfer ({rail})" if rail else "Bank Transfer"
 
 
 def employee_detail_cells(country: str, data: dict, identity_rows: list, mask_account) -> list:

@@ -30,7 +30,7 @@ def test_tt_payslip_pdf_uses_trinidad_and_tobago_structure(db, organization, mon
     for expected in ("Basic Salary", "Housing Allowance", "Other Allowances", "PAYE", "NIS", "Health Surcharge",
                      "BIR File No.", "NIBTT No.", "Bank/Branch Code", "Bank Transfer (EFT)"):
         assert expected in lines, expected
-    assert any(ln.startswith("Trinidad and Tobago Dollar Sixteen Thousand One Hundred Sixty Four Only") for ln in lines)
+    assert "Sixteen Thousand One Hundred Sixty-Four Trinidad and Tobago Dollars Only" in lines
     for banned in INDIA_ONLY_TEXT:
         assert not any(banned in ln for ln in lines), banned
     assert "-" not in lines                                   # no blank "-" rows
@@ -62,19 +62,40 @@ def test_non_india_lines_with_zero_amounts_are_hidden_and_india_keeps_its_fixed_
     assert [label for _c, label, _v in tt_earn] == ["Basic Salary", "Housing Allowance", "Other Allowances"]
 
 
-def test_net_in_words_is_international_with_the_currency_name_for_non_india():
+def test_net_in_words_uses_plural_currency_and_minor_units_for_non_india():
     from app.modules.payroll import payslip_profile as p
 
-    assert p.net_in_words(12345678, "TT", "TTD") == (
-        "Trinidad and Tobago Dollar Twelve Million Three Hundred Forty Five Thousand Six Hundred Seventy Eight Only")
-    assert "Lakh" not in p.net_in_words(1234567, "US", "USD") and "Crore" not in p.net_in_words(12345678, "US", "USD")
+    assert p.net_in_words(16164, "TT", "TTD") == "Sixteen Thousand One Hundred Sixty-Four Trinidad and Tobago Dollars Only"
+    assert p.net_in_words("16164.50", "TT", "TTD") == (
+        "Sixteen Thousand One Hundred Sixty-Four Trinidad and Tobago Dollars and Fifty Cents Only")
+    assert p.net_in_words(1, "US", "USD") == "One US Dollar Only"
+    assert p.net_in_words("1.01", "US", "USD") == "One US Dollar and One Cent Only"
+    assert p.net_in_words(0.5, "UK", "GBP") == "Zero Pounds Sterling and Fifty Pence Only"
+    assert p.net_in_words(-12.25, "SE", "SEK") == "Minus Twelve Swedish Kronor and Twenty-Five Ore Only"
+    assert p.net_in_words(1234567.89, "JP", "JPY").endswith("Sixty-Eight Japanese Yen Only")       # no minor unit
+    assert "Lakh" not in p.net_in_words(12345678, "US", "USD")
 
 
-def test_payment_mode_comes_from_bank_routing_and_is_dropped_without_one():
+def test_frontend_and_backend_currency_word_tables_agree():
+    import json
+    import re
+    from pathlib import Path
+
+    from app.modules.payroll import payslip_profile as p
+
+    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "utils" / "payslipProfile.js").read_text(encoding="utf-8")
+    block = js.split("export const CURRENCY_WORDS = {", 1)[1].split("};", 1)[0]
+    parsed = {code: tuple(json.loads("[" + body + "]")) for code, body in re.findall(r"^\s+([A-Z]{3}): \[(.*)\],?$", block, re.M)}
+    assert parsed == {code: tuple(spec) for code, spec in p.CURRENCIES.items()}
+
+
+def test_payment_mode_comes_from_bank_routing_else_plain_bank_transfer():
     from app.modules.payroll import payslip_profile as p
 
     assert p.payment_mode("TT") == "Bank Transfer (EFT)" and p.payment_mode("DE") == "Bank Transfer (SEPA)"
-    assert p.payment_mode("SE") is None and p.payment_mode("JP") is None           # no rail on record -> no row
+    for country in ("HK", "SG", "SE", "IT", "JP", "NZ"):                # bank_routing has no scheme: plain, never invented
+        assert p.payment_mode(country) == "Bank Transfer", country
+    assert "NEFT" not in {p.payment_mode(c) for c in ("TT", "DE", "HK", "SG")}
 
 
 def test_employee_cells_never_contain_empty_values_or_the_payment_mode_filler():
@@ -100,3 +121,40 @@ def test_dedicated_uk_payslip_does_not_use_the_generic_profile():
     from app.modules.payroll import service
 
     assert "payslip_profile" not in inspect.getsource(service._render_uk_payslip_pdf_bytes)
+
+
+# ── QA BUG-004: every registration country's payslip uses its OWN currency ─────────────────────────────────────
+
+@pytest.mark.parametrize("country", ["TT", "DE", "SE", "HK", "SG", "JP", "NZ", "PL", "MY", "AE", "ES", "IT", "ZA", "CH", "SA", "BR",
+                                     "FR", "IE", "NL", "CA", "AU", "US", "PR", "BB", "KY", "DO", "GY", "JM", "BS"])
+def test_generic_payslip_pdf_uses_the_countrys_own_currency(db, organization, country):
+    """The shared PDF (every country except UK / BE / MX, which have their own documents) prints the country's own
+    currency symbol on its amounts and its own currency name in the amount in words."""
+    from datetime import date
+    from decimal import Decimal
+
+    from app.modules.payroll import payslip_profile, service
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+    from tests.payslip_pdf_harness import _pdf_text
+
+    emp = PayrollEmployee(organization_id=organization.id, employee_code=f"C-{country}", name="Pay Example", country_code=country,
+                          ctc=Decimal("240000"), date_of_joining=date(2024, 4, 1))
+    db.add(emp)
+    db.commit()
+    run = PayrollRun(organization_id=organization.id, period_label="2026-11", period_start=date(2026, 11, 1),
+                     period_end=date(2026, 11, 30), pay_date=date(2026, 11, 30))
+    db.add(run)
+    db.commit()
+    item = PayslipItem(payroll_run_id=run.id, employee_id=emp.id, organization_id=organization.id, employee_name="Pay Example",
+                       country_code=country, basic_salary=Decimal("1500.00"), gross_pay=Decimal("1500.00"), net_pay=Decimal("1500.00"),
+                       total_deductions=Decimal("0"))
+    db.add(item)
+    db.commit()
+    text = _pdf_text(service.generate_payslip_pdf_bytes(db, item.id, organization.id))
+    code = service._get_currency_code(country)
+    symbol = service._get_currency_symbol(country)
+    assert f"Amount ({symbol})" in text, f"{country}: amount header should use {symbol!r}"
+    assert f"{symbol} 1,500.00" in text or "1,500.00" in text
+    spec = payslip_profile.CURRENCIES[code]
+    assert f"One Thousand Five Hundred {spec[1]} Only" in text, f"{country}: amount in words should name {spec[1]!r}"
+    assert "NEFT" not in text and "Rupee" not in text
