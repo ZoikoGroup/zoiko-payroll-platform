@@ -12,7 +12,6 @@ import {
   CreditCard,
   PlayCircle,
   FileText,
-  AlertTriangle,
   Activity,
   Plug,
   ShieldAlert,
@@ -81,7 +80,10 @@ export const NAV_GROUPS = [
       { label: "Funding & Payments", href: "/super-admin/finance", icon: Wallet },
       { label: "Payroll Runs", href: "/super-admin/payroll-runs", icon: PlayCircle },
       { label: "Filings & Remittances", href: "/super-admin/filings-remittances", icon: FileText },
-      { label: "Exceptions & Reconciliation", href: "/super-admin/exceptions-reconciliation", icon: AlertTriangle },
+      // "Exceptions & Reconciliation" hidden from the menu (2026-12-03, owner request).
+      // The page and its route (/super-admin/exceptions-reconciliation) are kept, so
+      // restoring it is this one line: { label: "Exceptions & Reconciliation",
+      // href: "/super-admin/exceptions-reconciliation", icon: AlertTriangle }.
     ],
   },
   {
