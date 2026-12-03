@@ -26,11 +26,7 @@ def _employee(db, org_id, code, country):
     return emp
 
 
-# Defects found while writing this test that are NOT part of QA BUG-001 (reported, not fixed).
-KNOWN_PRE_EXISTING = {
-    "PR": "preview_payroll_run crashes: build_context_from_employee() got an unexpected keyword argument "
-          "'ytd_pr_ss_wages_before' (same on origin/main).",
-}
+KNOWN_PRE_EXISTING: dict = {}      # none left: Puerto Rico's preview crash is fixed (build_context_from_employee)
 
 
 @pytest.mark.parametrize("country", REGISTRATION_COUNTRIES)
@@ -55,3 +51,16 @@ def test_review_row_reconciles_to_net_for_every_calculable_country(db, organizat
         f"{code}: gross {row['monthlyGross']} - tax {row['monthlyTax']} - contributions "
         f"{row['monthlyContributions']} != net {row['monthlyNet']}")
 
+
+
+def test_puerto_rico_run_preview_calculates(db, organization):
+    """Puerto Rico's preview used to raise TypeError (build_context_from_employee() got an unexpected keyword
+    argument 'ytd_pr_ss_wages_before'): its YTD wage-base kwargs were never declared on the context builder."""
+    from app.modules.payroll import service
+
+    emp = _employee(db, organization.id, "R-PR", "PR")
+    out = service.preview_payroll_run(db, organization.id, [emp.id], "PR", date(2026, 11, 1), date(2026, 11, 30))
+    row = out["employees"][0]
+    assert not row.get("blocked") and row["monthlyGross"] > 0
+    assert Decimal(str(row["monthlyGross"])) - Decimal(str(row["monthlyTax"])) - Decimal(str(row["monthlyContributions"])) \
+        == Decimal(str(row["monthlyNet"]))
