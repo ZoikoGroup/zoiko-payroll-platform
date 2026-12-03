@@ -35,6 +35,7 @@ Behaviour changes that forced them:
 | `test_engine_jurisdiction_upgrade.py` helper `calc()` (4 AU tests: `test_australia_help_*`, `test_opt_in_fields_are_zero_without_explicit_employee_data`) | AU with only STSL slabs (no PAYG band) | AU with no `AU_PAYG_COEFFICIENT` rows gets zero bands | none; HELP / opt-in assertions unchanged |
 | `conftest.py` | – | new fixture `ca_zero_provincial_brackets(db)`: 0 % canonical `MARGINAL_RATE` bracket per income-tax province | none |
 | `test_engine_jurisdiction_db_integration.py`: `..._ei_reduced_rate_is_country_level_not_state_scoped`, `..._persists_poe_snapshot_for_ca`, `..._regenerate_replays_original_wcb_rate_after_employer_profile_edited` | CA employees in ON/BC with no provincial brackets | request `ca_zero_provincial_brackets` | none; EI rate, POE snapshot and WCB replay assertions unchanged |
+| `test_payslip_single_employee_parity.py` (3 Ontario run tests) and `test_payslip_chord_tasks.py::test_dispatcher_falls_back_to_sequential_when_org_accumulator_at_risk` | Ontario employees with no provincial brackets (found by GitHub CI, job 143422930534) | request `ca_zero_provincial_brackets` | none; parity, accumulation and idempotency assertions unchanged |
 
 New tests added (no pre-existing value changed): `test_ca_associated_employer_group.py` (Ontario with and without brackets, payslip split
 adds up, total deductions and net unchanged), `test_engine_standard.py` (AU resident monthly 5,000 PAYG > 0 and listed; AU band block; garnishee line),
