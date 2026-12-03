@@ -13599,7 +13599,7 @@ def generate_uk_employee_report(
     if template.report_type not in ("P45", "P60", "FORM_130", "T4", "RL1", "ROE", "FORM_7B", "TD4", "IR13", "LSTB"):
         raise BadRequestException(f"generate_uk_employee_report is only for P45/P60/FORM_130/T4/RL1/ROE/FORM_7B/TD4/IR13/LSTB templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     employee = db.query(PayrollEmployee).filter(
         PayrollEmployee.id == employee_id, PayrollEmployee.organization_id == organization_id,
     ).first()
@@ -13723,7 +13723,7 @@ def generate_uk_eps(
     if template.report_type != "EPS":
         raise BadRequestException(f"generate_uk_eps is only for EPS templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
 
     as_of = as_of or date.today()
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
@@ -13849,7 +13849,7 @@ def generate_india_form_138(
     if template.report_type != "FORM_138":
         raise BadRequestException(f"generate_india_form_138 is only for FORM_138 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
 
     quarter_start, quarter_end = _india_quarter_date_range(reporting_year, period_key)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
@@ -13951,7 +13951,7 @@ def generate_india_form_123(
     if template.report_type != "FORM_123":
         raise BadRequestException(f"generate_india_form_123 is only for FORM_123 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     employee = _get_employee_or_404(db, organization_id, employee_id)
 
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
@@ -14168,7 +14168,7 @@ def generate_us_w2(
     if template.report_type != "W2":
         raise BadRequestException(f"generate_us_w2 is only for W2 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     employee = _get_employee_or_404(db, organization_id, employee_id)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14443,7 +14443,7 @@ def generate_us_941(
     if template.report_type != "941":
         raise BadRequestException(f"generate_us_941 is only for 941 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _us_federal_quarter_date_range(year, quarter)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14563,7 +14563,7 @@ def generate_us_940(
     if template.report_type != "940":
         raise BadRequestException(f"generate_us_940 is only for 940 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14680,7 +14680,7 @@ def generate_pr_499r1b(
     if template.report_type != "PR_499R1B":
         raise BadRequestException(f"generate_pr_499r1b is only for PR_499R1B templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _us_federal_quarter_date_range(year, quarter)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14767,7 +14767,7 @@ def generate_pr_941(
     if template.report_type != "PR_941":
         raise BadRequestException(f"generate_pr_941 is only for PR_941 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _us_federal_quarter_date_range(year, quarter)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14874,7 +14874,7 @@ def generate_pr_940(
     if template.report_type != "PR_940":
         raise BadRequestException(f"generate_pr_940 is only for PR_940 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14977,7 +14977,7 @@ def generate_pr_w2pr(
     if template.report_type != "PR_W2PR":
         raise BadRequestException(f"generate_pr_w2pr is only for PR_W2PR templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     employee = _get_employee_or_404(db, organization_id, employee_id)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15112,7 +15112,7 @@ def generate_pr_dtrh_quarterly(
     if template.report_type != "PR_DTRH_QUARTERLY":
         raise BadRequestException(f"generate_pr_dtrh_quarterly is only for PR_DTRH_QUARTERLY templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _us_federal_quarter_date_range(year, quarter)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15255,7 +15255,7 @@ def generate_ca_pd7a(
     if template.report_type != "PD7A":
         raise BadRequestException(f"generate_ca_pd7a is only for PD7A templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
 
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
     components = (
@@ -15453,7 +15453,7 @@ def generate_gy_form_5(
     if template.report_type != "GY_FORM_5":
         raise BadRequestException(f"generate_gy_form_5 is only for GY_FORM_5 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15527,7 +15527,7 @@ def generate_gy_nis_schedule(
     if template.report_type != "GY_NIS_SCHEDULE":
         raise BadRequestException(f"generate_gy_nis_schedule is only for GY_NIS_SCHEDULE templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15689,7 +15689,7 @@ def generate_tt_monthly_return(
     if template.report_type != "TT_MONTHLY_RETURN":
         raise BadRequestException(f"generate_tt_monthly_return is only for TT_MONTHLY_RETURN templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15769,7 +15769,7 @@ def generate_tt_nibtt_data(
     if template.report_type != "TT_NIBTT_DATA":
         raise BadRequestException(f"generate_tt_nibtt_data is only for TT_NIBTT_DATA templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15958,7 +15958,7 @@ def generate_jm_s01(
     if template.report_type != "JM_S01":
         raise BadRequestException(f"generate_jm_s01 is only for JM_S01 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -16028,7 +16028,7 @@ def generate_jm_s02(
     if template.report_type != "JM_S02":
         raise BadRequestException(f"generate_jm_s02 is only for JM_S02 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = date(year, 1, 1), date(year, 12, 31)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -16670,7 +16670,7 @@ def generate_sg_ir8a(
     if template.report_type != "SG_IR8A":
         raise BadRequestException(f"generate_sg_ir8a is only for SG_IR8A templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     rendered_data, items = _sg_ir8a_extract(db, organization_id, template, year)
     period_start, period_end = date(year, 1, 1), date(year, 12, 31)
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
@@ -16751,7 +16751,7 @@ def generate_sg_sdl_monthly(
     if template.report_type != "SG_SDL_MONTHLY":
         raise BadRequestException(f"generate_sg_sdl_monthly is only for SG_SDL_MONTHLY templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     if not 1 <= int(month) <= 12:
         raise BadRequestException("month must be 1–12.")
     period_start = date(year, month, 1)
@@ -16840,6 +16840,15 @@ def generate_sg_sdl_monthly(
 _SG_REPORT_NOT_CERTIFIED = "Internal Zoiko report — not approved or certified by CPF Board, IRAS, MOM or PDPC."
 
 
+def template_not_active_message(template) -> str:
+    """What an organisation sees when it generates a report whose template is not Active (QA BUG-003).
+    Names the country and the template and who can act; no gate, seed or status is touched."""
+    from app.modules.billing.jurisdiction_entitlement import country_name
+
+    return (f"This report isn't available yet for {country_name(getattr(template, 'jurisdiction_country', None))}. "
+            f"A Zoiko administrator must activate the {getattr(template, 'name', None) or template.template_key} template.")
+
+
 def require_active_report_template(db: Session, report_template_id: int, *, country: str, report_types,
                                    wrong_country_message, wrong_type_message) -> "ReportTemplate":
     """The gates every bespoke jurisdiction generator applies before rendering:
@@ -16853,7 +16862,7 @@ def require_active_report_template(db: Session, report_template_id: int, *, coun
     if template.report_type not in types:
         raise BadRequestException(wrong_type_message(template))
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     return template
 
 
@@ -18381,7 +18390,7 @@ def generate_sg_cpf_ezpay(
     if template.report_type != SG_EZPAY_REPORT_TYPE:
         raise BadRequestException(f"generate_sg_cpf_ezpay is only for {SG_EZPAY_REPORT_TYPE} templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     if not 1 <= int(month) <= 12:
         raise BadRequestException("month must be 1–12.")
     scope_key = f"PERIOD:{year}-{month:02d}:ADVICE:{advice_code}"
@@ -19993,7 +20002,7 @@ def generate_bb_tamis_monthly_paye(
     if template.report_type != "BB_TAMIS_MONTHLY_PAYE":
         raise BadRequestException(f"generate_bb_tamis_monthly_paye is only for BB_TAMIS_MONTHLY_PAYE templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -20067,7 +20076,7 @@ def generate_bb_nis_earnings_schedule(
     if template.report_type != "BB_NIS_EARNINGS_SCHEDULE":
         raise BadRequestException(f"generate_bb_nis_earnings_schedule is only for BB_NIS_EARNINGS_SCHEDULE templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -20241,7 +20250,7 @@ def generate_do_ir3(
     if template.report_type != "DO_IR3":
         raise BadRequestException(f"generate_do_ir3 is only for DO_IR3 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -20310,7 +20319,7 @@ def generate_do_tss_suir(
     if template.report_type != "DO_TSS_SUIR":
         raise BadRequestException(f"generate_do_tss_suir is only for DO_TSS_SUIR templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -20408,7 +20417,7 @@ def generate_bs_c10(
     if template.report_type != "BS_C10":
         raise BadRequestException(f"generate_bs_c10 is only for BS_C10 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -20540,7 +20549,7 @@ def generate_ky_pension_submission(
     if template.report_type != "KY_PENSION_SUBMISSION":
         raise BadRequestException(f"generate_ky_pension_submission is only for KY_PENSION_SUBMISSION templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -24553,7 +24562,7 @@ def generate_au_superstream_report(
     if template.report_type != "SUPERSTREAM":
         raise BadRequestException(f"generate_au_superstream_report is only for SUPERSTREAM templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
 
     run = db.query(PayrollRun).filter(PayrollRun.id == payroll_run_id, PayrollRun.organization_id == organization_id).first()
     if not run:
@@ -24652,7 +24661,7 @@ def generate_au_state_payroll_tax_return(
     if template.report_type != "AU_PAYROLL_TAX_RETURN":
         raise BadRequestException(f"generate_au_state_payroll_tax_return is only for AU_PAYROLL_TAX_RETURN templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
 
     work_state = (work_state or "").strip().upper()
     if work_state not in _AU_PAYROLL_TAX_COMPONENT_BY_WORK_STATE:

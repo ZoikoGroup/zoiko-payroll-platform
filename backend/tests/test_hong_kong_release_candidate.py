@@ -444,7 +444,7 @@ def test_report_generators_refuse_every_unsafe_template_or_subject(db, hk):
     ir56b.reporting_year = "2025/26"
     ir56b.status = "Draft"                                         # the exact year, but not Active
     db.commit()
-    with pytest.raises(BadRequestException, match="not Active"):
+    with pytest.raises(BadRequestException, match="isn.t available yet"):
         hong_kong_service.generate_hong_kong_ir56b(db, hk.org.id, ir56b.id, hk.emp.id, "2025/26")
     ir56b.status = "Active"
     db.commit()
