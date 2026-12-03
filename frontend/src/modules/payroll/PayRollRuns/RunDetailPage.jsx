@@ -13,6 +13,8 @@ import {
   Search,
 } from "lucide-react";
 import RunsTable from "./RunsTable";
+import { withDeductionColumns } from "./reviewDeductions";
+import { blockedBannerText } from "./reviewBlocked";
 import ApproveRunButton from "./ApproveRunButton";
 import AttendanceReadinessPanel from "./AttendanceReadinessPanel";
 import { CALCULATION_MODE_LABELS, getContributionColumns } from "../../../service/payrollService";
@@ -315,7 +317,7 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
   );
 }
 
-function Step2Review({ config, employees, selectedEmployees, toggleEmployee, toggleAllEmployees, previewData, totals, loading, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, calculationMode, jurisdictionCountry, attendance }) {
+function Step2Review({ config, employees, selectedEmployees, toggleEmployee, toggleAllEmployees, previewData, previewError, totals, loading, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, calculationMode, jurisdictionCountry, attendance }) {
   const isSimple = calculationMode === "simple";
   // Selected employees the server preview came back without, each with the
   // reason when the wizard can tell (a joining date after the period start).
@@ -359,7 +361,7 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
   // make their row vanish (which would make the checkboxes impossible to
   // use: once unchecked, there'd be no row left to re-check). Totals reflect
   // whatever set the last preview/Recalculate ran for, same as before.
-  const enrichedEmployees = useMemo(() => {
+  const enrichedRows = useMemo(() => {
     if (previewData?.employees) {
       return previewData.employees.map((e) => ({
         id: e.employeeId,
@@ -381,9 +383,7 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
         totalWorkingDays: e.totalWorkingDays,
         prorated: e.prorated,
         currency: currencyForEmployee(e),
-        contribComponents: getContributionColumns(e.country || e.countryCode || jurisdictionCountry).map((col) => ({
-          id: col.id, label: col.label, value: e[col.previewField] ?? 0,
-        })),
+        raw: e,
         monthlyExtra: 0,
       }));
     }
@@ -399,11 +399,21 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
       monthlyContributions: null,
       monthlyNet: null,
       taxSlabRate: "—",
-      contribComponents: getContributionColumns(emp.countryCode || emp.country_code || emp.country || jurisdictionCountry)
-        .map((col) => ({ id: col.id, label: col.label, value: 0 })),
       monthlyExtra: 0,
     }));
   }, [employees, previewData, jurisdictionCountry, currencyForEmployee]);
+  // QA BUG-001: every deduction the preview returns gets a column (see reviewDeductions.js), so
+  // Gross - income tax - shown deductions = Net for every country, not only those with a fixed list.
+  const enrichedEmployees = useMemo(
+    () => withDeductionColumns(enrichedRows, jurisdictionCountry, getContributionColumns),
+    [enrichedRows, jurisdictionCountry],
+  );
+
+  // Approve & Continue stays off while a SELECTED employee is blocked / not calculated. The screen already lets you
+  // untick employees (they are then left out of the run), so a blocked employee can be excluded to continue.
+  const selectedBlockedCount = enrichedEmployees.filter(
+    (e) => (e.blocked || e.notCalculated) && selectedEmployees.includes(e.id),
+  ).length;
 
   return (
     <div className="space-y-4">
@@ -448,21 +458,22 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
       )}
 
       {enrichedEmployees.some((e) => e.blocked) && (
-        <div role="alert" className="rounded-[14px] bg-error/10 border border-error/30 px-4 py-3">
+        <div role="alert" data-testid="blocked-banner" className="rounded-[14px] bg-error/10 border border-error/30 px-4 py-3">
           <p className="text-[12px] font-bold text-error">
-            {enrichedEmployees.filter((e) => e.blocked).length} of {enrichedEmployees.length} employees cannot be calculated and are excluded from the totals above.
+            {blockedBannerText(previewData?.blockedSummary, enrichedEmployees.filter((e) => e.blocked).length)}
           </p>
-          <ul className="mt-1 list-disc pl-5 text-[12px] text-error">
-            {enrichedEmployees.filter((e) => e.blocked).slice(0, 5).map((e) => (
-              <li key={e.id}>{e.name}: {e.blockedReasonMessage || e.blockedReasonCode}</li>
-            ))}
-          </ul>
+          <p className="mt-1 text-[12px] text-error">
+            These employees are excluded from the totals above. Fix the cause, or untick them to continue without them.
+          </p>
         </div>
       )}
 
       {!previewData?.employees && !loading && (
-        <div role="alert" className="rounded-[14px] bg-error/10 border border-error/30 px-4 py-3 text-[12px] text-error">
-          The payroll calculation did not return a result, so no figures are shown. Use Recalculate; do not approve this run.
+        <div role="alert" data-testid="preview-error-banner" className="rounded-[14px] bg-error/10 border border-error/30 px-4 py-3 text-[12px] text-error">
+          {previewError
+            ? `The payroll calculation did not run: ${previewError.detail}`
+            : "The payroll calculation did not return a result, so no figures are shown."}
+          {" "}Use Recalculate; do not approve this run.
         </div>
       )}
 
@@ -501,7 +512,7 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
           <button onClick={onRecalculate} disabled={loading} className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary disabled:opacity-50">
             <RefreshCw size={14} /> {loading ? "Refreshing…" : "Recalculate"}
           </button>
-          <button onClick={onNext} disabled={loading || totals.count === 0 || (attendance && !attendance.canProceed)} title={attendance && !attendance.canProceed ? "Attendance must be complete (or overridden with a reason) before payroll can run" : undefined} className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50">
+          <button onClick={onNext} disabled={loading || totals.count === 0 || selectedBlockedCount > 0 || (attendance && !attendance.canProceed)} title={selectedBlockedCount > 0 ? `${selectedBlockedCount} selected employee(s) are blocked. Untick them (or fix the cause and Recalculate) to continue.` : attendance && !attendance.canProceed ? "Attendance must be complete (or overridden with a reason) before payroll can run" : undefined} className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50">
             Approve & Continue <ArrowRight size={14} />
           </button>
         </div>
@@ -566,7 +577,7 @@ function Step3Approve({ config, totals, totalsByCountry = [], onBack, onNext, fm
   );
 }
 
-export default function RunDetailPage({ step, config, setConfig, employees, jurisdiction, selectedEmployees, toggleEmployee, toggleAllEmployees, setSelectedEmployees, previewData, totals, loading, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, runId, calculationMode = "standard", jurisdictionCountry = "IN", attendance }) {
+export default function RunDetailPage({ step, config, setConfig, employees, jurisdiction, selectedEmployees, toggleEmployee, toggleAllEmployees, setSelectedEmployees, previewData, previewError, totals, loading, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, runId, calculationMode = "standard", jurisdictionCountry = "IN", attendance }) {
   const previewAttemptedRef = useRef(false);
   const readinessAttemptedRef = useRef(false);
   // Attendance check runs once when the Calculate step opens (Re-check /
@@ -604,7 +615,7 @@ export default function RunDetailPage({ step, config, setConfig, employees, juri
           setSelectedEmployees={setSelectedEmployees}
         />
       )}
-      {step === 2 && <Step2Review config={config} employees={employees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} previewData={previewData} totals={totals} loading={loading} onNext={onNext} onBack={onBack} onRecalculate={onRecalculate} onLoadPreview={onLoadPreview} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} attendance={attendance} />}
+      {step === 2 && <Step2Review config={config} employees={employees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} previewData={previewData} previewError={previewError} totals={totals} loading={loading} onNext={onNext} onBack={onBack} onRecalculate={onRecalculate} onLoadPreview={onLoadPreview} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} attendance={attendance} />}
       {step === 3 && <Step3Approve config={config} totals={totals} totalsByCountry={previewData?.totalsByCountry || []} onBack={onBack} onNext={onNext} fmtCurrency={fmtCurrency} runId={runId} calculationMode={calculationMode} />}
       {step === 4 && (
         <div className="flex flex-col items-center justify-center py-12 text-center">

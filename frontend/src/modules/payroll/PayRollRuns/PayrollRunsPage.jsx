@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { Check, Plus, List, FileText, Play, AlertTriangle } from "lucide-react";
 import { useToast } from "../ToastContext";
 import RunsTable from "./RunsTable";
+import { describePreviewFailure } from "./reviewBlocked";
 import RunDetailPage from "./RunDetailPage";
 import RunDetailPanel from "./RunDetailPanel";
 import {
@@ -65,6 +66,7 @@ export default function PayrollRunsPage() {
   const [loadingEmployees, setLoadingEmployees] = useState(false);
   const [createdRunId, setCreatedRunId] = useState(null);
   const [previewData, setPreviewData] = useState(null);
+  const [previewError, setPreviewError] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [selectedRun, setSelectedRun] = useState(null);
   // The run the left "Run progress" panel follows (null = its default:
@@ -206,6 +208,7 @@ export default function PayrollRunsPage() {
 
   const loadPreview = useCallback(async (empIds) => {
     setLoadingPreview(true);
+    setPreviewError(null);
     try {
       const data = await previewPayrollRun(
         empIds,
@@ -218,9 +221,12 @@ export default function PayrollRunsPage() {
       setPreviewData(data);
       if (data?.calculationMode) setCalculationModeOverride(data.calculationMode);
     } catch (err) {
-      // Show the server's own reason (e.g. "No statutory configuration found
-      // for 'active statutory pack' (FR)") instead of a generic failure.
-      addToast?.(err?.message ? `Payroll calculation blocked: ${err.message}` : "Failed to calculate payroll preview.", "error");
+      // Show the server's own code and reason (e.g. "No statutory configuration found for 'active statutory
+      // pack' (FR)") and the request id when the proxy sent one, instead of a generic failure. A bare 500
+      // ("Something went wrong on the server") is the only case that stays generic: it is a real defect.
+      const failure = describePreviewFailure(err);
+      setPreviewError(failure);
+      addToast?.(failure.text, "error");
       setPreviewData(null);
     } finally {
       setLoadingPreview(false);
@@ -559,6 +565,7 @@ export default function PayrollRunsPage() {
               toggleAllEmployees={toggleAllEmployees}
               setSelectedEmployees={setSelectedEmployees}
               previewData={previewData}
+              previewError={previewError}
               totals={totals}
               jurisdictionCountry={jurisdictionCountry}
               calculationMode={calculationMode}

@@ -1264,11 +1264,19 @@ class PayrollRunPreviewEmployee(BaseModel):
     country: Optional[str] = None
     department: Optional[str] = None
     attendanceStatus: str = "active"
-    monthlyGross: float
-    monthlyTax: float
-    monthlyPf: float
-    monthlyEsi: float
-    monthlyPt: float
+    # A blocked employee (Germany PAP, France PAS, Hong Kong ... or an unexpected error) is returned WITHOUT figures:
+    # the amounts below are then absent (None), never 0, and these three say why. They used to be required floats with
+    # no blocked fields, so one blocked employee failed response validation and the whole preview returned HTTP 500
+    # (QA BUG-10); the blocked fields were also silently stripped from the response.
+    blocked: bool = False
+    blockedReasonCode: Optional[str] = None
+    blockedReasonMessage: Optional[str] = None
+    calculationTrace: Optional[dict] = None
+    monthlyGross: Optional[float] = None
+    monthlyTax: Optional[float] = None
+    monthlyPf: Optional[float] = None
+    monthlyEsi: Optional[float] = None
+    monthlyPt: Optional[float] = None
     monthlyEmployeeLwf: float = 0.0
     monthlyEmployerLwf: float = 0.0
     monthlySocialSecurity: float = 0.0
@@ -1286,8 +1294,8 @@ class PayrollRunPreviewEmployee(BaseModel):
     # here so response_model filtering silently stripped it" gap as
     # monthlyStudyLoanDeduction above, found 2026-09-09 gap-closure Phase 3.
     monthlyPostgradLoanDeduction: float = 0.0
-    monthlyContributions: float
-    monthlyNet: float
+    monthlyContributions: Optional[float] = None
+    monthlyNet: Optional[float] = None
     employerPf: float = 0.0
     employerEps: float = 0.0
     employerPfResidual: float = 0.0
@@ -1319,12 +1327,15 @@ class PayrollRunPreviewTotals(BaseModel):
     totalTax: float
     totalContributions: float
     totalNet: float
+    blockedCount: int = 0
     model_config = ConfigDict(populate_by_name=True)
 
 
 class PayrollRunPreviewResponse(BaseModel):
     employees: List[PayrollRunPreviewEmployee]
     totals: PayrollRunPreviewTotals
+    # Blocked employees grouped by reason: [{code, count, message}], most frequent first (empty when none).
+    blockedSummary: List[dict] = []
     # Per employee country, each in its own currency (mixed-country preview).
     totalsByCountry: List[dict] = []
     calculationMode: Optional[str] = Field(None, alias="calculationMode")

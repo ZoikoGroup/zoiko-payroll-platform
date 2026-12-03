@@ -28,6 +28,9 @@ export function EntitledCountriesProvider({ children }) {
       setData(payload);
       setError(null);
     } catch (err) {
+      // Keep the failure visible: consumers show "Couldn't load your countries - Retry" instead of treating the
+      // missing list as "no active countries".
+      console.error("Failed to load the entitled countries", err);
       setError(err);
     } finally {
       setLoading(false);

@@ -355,7 +355,9 @@ export async function apiRequest(path, { method = "GET", body, headers = {}, aut
         return apiRequest(path, { method, body, headers, auth, retry, stepUpRetry: false, params, signal });
       }
     }
-    throw createApiError(detail, res.status, { errorCode, trace });
+    // A proxy / load balancer may stamp a request id; keep it so support can find the failing request.
+    const requestId = res.headers.get("x-request-id") || res.headers.get("x-cloud-trace-context") || null;
+    throw createApiError(detail, res.status, { errorCode, trace, requestId });
   }
 
   if (res.status === 204) return null;

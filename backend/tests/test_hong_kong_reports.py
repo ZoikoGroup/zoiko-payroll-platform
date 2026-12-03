@@ -369,7 +369,7 @@ def test_bir56a_refuses_draft_wrong_type_and_foreign_jurisdiction_templates(db, 
     from app.modules.payroll import service
 
     draft = _template(db, "HK-BIR56A-D", "HK_BIR56A", status="Draft")
-    with pytest.raises(BadRequestException, match="not Active"):
+    with pytest.raises(BadRequestException, match="isn.t available yet"):
         hong_kong_service.generate_hong_kong_bir56a(db, organization.id, draft.id, YA)
 
     wrong = _template(db, "HK-OTHER", "HK_IR56B")

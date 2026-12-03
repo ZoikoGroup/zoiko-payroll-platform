@@ -95,9 +95,11 @@ def test_real_flows_log_codes_and_ids_only(db, demo, caplog):
                                country_code="BE", ctc=3000, basic=3000, hra=0)
         db.add(bare)
         db.commit()
-        with pytest.raises(Exception):
-            service.preview_payroll_run(db, org, [bare.id], "BE", period_start=date(2026, 9, 1),
-                                        period_end=date(2026, 9, 30), pay_date=date(2026, 9, 30))
+        # QA BUG-8/10: the engine block is now that employee's blocked preview row (it used to refuse the whole run);
+        # the resolver still logs the block code and ids only, which is what this test checks below.
+        blocked_preview = service.preview_payroll_run(db, org, [bare.id], "BE", period_start=date(2026, 9, 1),
+                                                      period_end=date(2026, 9, 30), pay_date=date(2026, 9, 30))
+        assert blocked_preview["employees"][0]["blocked"] is True
         db.rollback()
         # payslip PDF refused (no snapshot)
         item = db.get(PayslipItem, out["payslips"][0])

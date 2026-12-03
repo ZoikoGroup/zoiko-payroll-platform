@@ -13599,7 +13599,7 @@ def generate_uk_employee_report(
     if template.report_type not in ("P45", "P60", "FORM_130", "T4", "RL1", "ROE", "FORM_7B", "TD4", "IR13", "LSTB"):
         raise BadRequestException(f"generate_uk_employee_report is only for P45/P60/FORM_130/T4/RL1/ROE/FORM_7B/TD4/IR13/LSTB templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     employee = db.query(PayrollEmployee).filter(
         PayrollEmployee.id == employee_id, PayrollEmployee.organization_id == organization_id,
     ).first()
@@ -13723,7 +13723,7 @@ def generate_uk_eps(
     if template.report_type != "EPS":
         raise BadRequestException(f"generate_uk_eps is only for EPS templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
 
     as_of = as_of or date.today()
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
@@ -13849,7 +13849,7 @@ def generate_india_form_138(
     if template.report_type != "FORM_138":
         raise BadRequestException(f"generate_india_form_138 is only for FORM_138 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
 
     quarter_start, quarter_end = _india_quarter_date_range(reporting_year, period_key)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
@@ -13951,7 +13951,7 @@ def generate_india_form_123(
     if template.report_type != "FORM_123":
         raise BadRequestException(f"generate_india_form_123 is only for FORM_123 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     employee = _get_employee_or_404(db, organization_id, employee_id)
 
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
@@ -14168,7 +14168,7 @@ def generate_us_w2(
     if template.report_type != "W2":
         raise BadRequestException(f"generate_us_w2 is only for W2 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     employee = _get_employee_or_404(db, organization_id, employee_id)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14443,7 +14443,7 @@ def generate_us_941(
     if template.report_type != "941":
         raise BadRequestException(f"generate_us_941 is only for 941 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _us_federal_quarter_date_range(year, quarter)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14563,7 +14563,7 @@ def generate_us_940(
     if template.report_type != "940":
         raise BadRequestException(f"generate_us_940 is only for 940 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14680,7 +14680,7 @@ def generate_pr_499r1b(
     if template.report_type != "PR_499R1B":
         raise BadRequestException(f"generate_pr_499r1b is only for PR_499R1B templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _us_federal_quarter_date_range(year, quarter)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14767,7 +14767,7 @@ def generate_pr_941(
     if template.report_type != "PR_941":
         raise BadRequestException(f"generate_pr_941 is only for PR_941 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _us_federal_quarter_date_range(year, quarter)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14874,7 +14874,7 @@ def generate_pr_940(
     if template.report_type != "PR_940":
         raise BadRequestException(f"generate_pr_940 is only for PR_940 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -14977,7 +14977,7 @@ def generate_pr_w2pr(
     if template.report_type != "PR_W2PR":
         raise BadRequestException(f"generate_pr_w2pr is only for PR_W2PR templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     employee = _get_employee_or_404(db, organization_id, employee_id)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15112,7 +15112,7 @@ def generate_pr_dtrh_quarterly(
     if template.report_type != "PR_DTRH_QUARTERLY":
         raise BadRequestException(f"generate_pr_dtrh_quarterly is only for PR_DTRH_QUARTERLY templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _us_federal_quarter_date_range(year, quarter)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15255,7 +15255,7 @@ def generate_ca_pd7a(
     if template.report_type != "PD7A":
         raise BadRequestException(f"generate_ca_pd7a is only for PD7A templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
 
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
     components = (
@@ -15453,7 +15453,7 @@ def generate_gy_form_5(
     if template.report_type != "GY_FORM_5":
         raise BadRequestException(f"generate_gy_form_5 is only for GY_FORM_5 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15527,7 +15527,7 @@ def generate_gy_nis_schedule(
     if template.report_type != "GY_NIS_SCHEDULE":
         raise BadRequestException(f"generate_gy_nis_schedule is only for GY_NIS_SCHEDULE templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15689,7 +15689,7 @@ def generate_tt_monthly_return(
     if template.report_type != "TT_MONTHLY_RETURN":
         raise BadRequestException(f"generate_tt_monthly_return is only for TT_MONTHLY_RETURN templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15769,7 +15769,7 @@ def generate_tt_nibtt_data(
     if template.report_type != "TT_NIBTT_DATA":
         raise BadRequestException(f"generate_tt_nibtt_data is only for TT_NIBTT_DATA templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -15958,7 +15958,7 @@ def generate_jm_s01(
     if template.report_type != "JM_S01":
         raise BadRequestException(f"generate_jm_s01 is only for JM_S01 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -16028,7 +16028,7 @@ def generate_jm_s02(
     if template.report_type != "JM_S02":
         raise BadRequestException(f"generate_jm_s02 is only for JM_S02 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = date(year, 1, 1), date(year, 12, 31)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -16670,7 +16670,7 @@ def generate_sg_ir8a(
     if template.report_type != "SG_IR8A":
         raise BadRequestException(f"generate_sg_ir8a is only for SG_IR8A templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     rendered_data, items = _sg_ir8a_extract(db, organization_id, template, year)
     period_start, period_end = date(year, 1, 1), date(year, 12, 31)
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
@@ -16751,7 +16751,7 @@ def generate_sg_sdl_monthly(
     if template.report_type != "SG_SDL_MONTHLY":
         raise BadRequestException(f"generate_sg_sdl_monthly is only for SG_SDL_MONTHLY templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     if not 1 <= int(month) <= 12:
         raise BadRequestException("month must be 1–12.")
     period_start = date(year, month, 1)
@@ -16840,6 +16840,15 @@ def generate_sg_sdl_monthly(
 _SG_REPORT_NOT_CERTIFIED = "Internal Zoiko report — not approved or certified by CPF Board, IRAS, MOM or PDPC."
 
 
+def template_not_active_message(template) -> str:
+    """What an organisation sees when it generates a report whose template is not Active (QA BUG-003).
+    Names the country and the template and who can act; no gate, seed or status is touched."""
+    from app.modules.billing.jurisdiction_entitlement import country_name
+
+    return (f"This report isn't available yet for {country_name(getattr(template, 'jurisdiction_country', None))}. "
+            f"A Zoiko administrator must activate the {getattr(template, 'name', None) or template.template_key} template.")
+
+
 def require_active_report_template(db: Session, report_template_id: int, *, country: str, report_types,
                                    wrong_country_message, wrong_type_message) -> "ReportTemplate":
     """The gates every bespoke jurisdiction generator applies before rendering:
@@ -16853,7 +16862,7 @@ def require_active_report_template(db: Session, report_template_id: int, *, coun
     if template.report_type not in types:
         raise BadRequestException(wrong_type_message(template))
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     return template
 
 
@@ -18381,7 +18390,7 @@ def generate_sg_cpf_ezpay(
     if template.report_type != SG_EZPAY_REPORT_TYPE:
         raise BadRequestException(f"generate_sg_cpf_ezpay is only for {SG_EZPAY_REPORT_TYPE} templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     if not 1 <= int(month) <= 12:
         raise BadRequestException("month must be 1–12.")
     scope_key = f"PERIOD:{year}-{month:02d}:ADVICE:{advice_code}"
@@ -19993,7 +20002,7 @@ def generate_bb_tamis_monthly_paye(
     if template.report_type != "BB_TAMIS_MONTHLY_PAYE":
         raise BadRequestException(f"generate_bb_tamis_monthly_paye is only for BB_TAMIS_MONTHLY_PAYE templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -20067,7 +20076,7 @@ def generate_bb_nis_earnings_schedule(
     if template.report_type != "BB_NIS_EARNINGS_SCHEDULE":
         raise BadRequestException(f"generate_bb_nis_earnings_schedule is only for BB_NIS_EARNINGS_SCHEDULE templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -20241,7 +20250,7 @@ def generate_do_ir3(
     if template.report_type != "DO_IR3":
         raise BadRequestException(f"generate_do_ir3 is only for DO_IR3 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -20310,7 +20319,7 @@ def generate_do_tss_suir(
     if template.report_type != "DO_TSS_SUIR":
         raise BadRequestException(f"generate_do_tss_suir is only for DO_TSS_SUIR templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -20408,7 +20417,7 @@ def generate_bs_c10(
     if template.report_type != "BS_C10":
         raise BadRequestException(f"generate_bs_c10 is only for BS_C10 templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -20540,7 +20549,7 @@ def generate_ky_pension_submission(
     if template.report_type != "KY_PENSION_SUBMISSION":
         raise BadRequestException(f"generate_ky_pension_submission is only for KY_PENSION_SUBMISSION templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
     period_start, period_end = _gy_month_date_range(year, month)
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
 
@@ -21350,6 +21359,73 @@ def _resolve_calculation_mode(db: Session, organization_id: int, calculation_mod
     return policy.calculation_mode or "standard"
 
 
+_BLOCKED_ERROR_SUFFIXES = ("BlockedError", "CalculationError")
+
+
+def _preview_failure_row(db: Session, emp, default_country: str, exc: Exception) -> dict:
+    """A preview row for an employee whose calculation raised outside the per-engine handlers (QA BUG-10).
+
+    A country's own "blocked" error (France PAS, Germany PAP ... anything named *BlockedError /
+    *CalculationError carrying code + message) keeps its code and message: raised while the calculation
+    context was being built it used to abort the whole run exactly like a crash did. Anything else is an
+    unexpected defect: the traceback goes to the log and the employee is returned blocked with the generic code
+    UNEXPECTED_ERROR and a message that leaks no internals."""
+    import logging
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    if isinstance(exc, SQLAlchemyError):
+        db.rollback()                                   # a failed statement poisons the session for later employees
+    code = getattr(exc, "code", None)
+    message = getattr(exc, "message", None)
+    if isinstance(exc, MissingComplianceConfigurationError):
+        # (key, reason) errors: the country's blocked reason, e.g. UAE EMIRATI_MINIMUM_SALARY.
+        key = re.sub(r"[^A-Za-z0-9]+", "_", str(getattr(exc, "key", None) or "BLOCKED")).strip("_").upper() or "BLOCKED"
+        reason_code, reason_message = key, (getattr(exc, "reason", None) or str(exc))
+    elif type(exc).__name__.endswith(_BLOCKED_ERROR_SUFFIXES) and isinstance(code, str) and isinstance(message, str):
+        reason_code, reason_message = code, message
+    else:
+        logging.getLogger("zoiko").exception(
+            "[payroll-preview] unexpected error for employee_id=%s country=%s", getattr(emp, "id", None), default_country)
+        reason_code = "UNEXPECTED_ERROR"
+        reason_message = ("This employee could not be calculated because of an unexpected error. "
+                          "Other employees are not affected. Please contact support with the employee ID.")
+    return {
+        "employeeId": getattr(emp, "id", None),
+        "country": (getattr(emp, "country_code", None) or default_country),
+        "employeeName": getattr(emp, "name", None) or "",
+        "department": getattr(emp, "department", None),
+        "attendanceStatus": "active",
+        "blocked": True,
+        "blockedReasonCode": reason_code,
+        "blockedReasonMessage": reason_message,
+        "calculationTrace": None,
+    }
+
+
+# Run-level wording for the codes whose engine message is long. Display text only - no rate or rule lives here.
+_BLOCKED_SUMMARY_TEXT = {
+    "PAS_NOT_RESOLVED": "France PAS rate not available (no personalised rate and no neutral grid applied for the "
+                        "employee in the active France pack)",
+    "PAS_NEUTRAL_GRID_MISSING": "France neutral PAS grid not available (no FR_PAS_NEUTRAL rows in the active France "
+                                "pack cover this pay date)",
+    "UNEXPECTED_ERROR": "unexpected error while calculating this employee",
+}
+
+
+def _preview_blocked_summary(results: list) -> list:
+    """Run-level summary of the blocked employees: [{code, count, message}], most frequent first (the screen
+    words it as "13 employees blocked: <message>")."""
+    groups: dict = {}
+    for row in results:
+        if row.get("blocked"):
+            key = row.get("blockedReasonCode") or "BLOCKED"
+            entry = groups.setdefault(key, {"code": key, "count": 0,
+                                            "message": _BLOCKED_SUMMARY_TEXT.get(key) or row.get("blockedReasonMessage")})
+            entry["count"] += 1
+    return sorted(groups.values(), key=lambda g: (-g["count"], g["code"]))
+
+
 def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[int], country: str,
                          period_start=None, period_end=None, calculation_mode: str = None,
                          pay_date=None) -> dict:
@@ -21459,589 +21535,608 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     # Policy switch read once for the batch (India CTC convention).
     _ctc_includes_employer = _ctc_includes_employer_contributions(db, organization_id) if country != "MX" else False
     for emp in employees:
-        ctc = Decimal(str(getattr(emp, "ctc", 0) or 0))
-        monthly_gross = _round2(ctc / MONTHS_PER_YEAR) if ctc else Decimal("0")
-        if _ctc_includes_employer and ctc:
-            # Same gross a real run will use (see _compute_payslip_values):
-            # priced with THIS employee's own country's rates.
-            _ctc_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
-            if _ctc_country == "IN":
-                if _ctc_country not in _country_rate_cache:
-                    _country_rate_cache[_ctc_country] = _resolve_effective_rate_inputs(
-                        db, organization_id, _ctc_country, period_end or date.today(), org_opted_in,
-                    )
-                monthly_gross = _monthly_gross_for(
-                    db, organization_id, emp, "IN", _country_rate_cache[_ctc_country][0], allowance_components,
-                    as_of=period_end or date.today(), calculation_mode=calculation_mode, includes_employer=True)
+        # QA BUG-10: one employee that fails for ANY reason must not abort the whole preview (it used to surface
+        # as HTTP 500 "Something went wrong" for every employee). Intentional refusals (an org-level statutory
+        # block, a 4xx) still propagate with their own status and message.
+        try:
+            ctc = Decimal(str(getattr(emp, "ctc", 0) or 0))
+            monthly_gross = _round2(ctc / MONTHS_PER_YEAR) if ctc else Decimal("0")
+            if _ctc_includes_employer and ctc:
+                # Same gross a real run will use (see _compute_payslip_values):
+                # priced with THIS employee's own country's rates.
+                _ctc_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
+                if _ctc_country == "IN":
+                    if _ctc_country not in _country_rate_cache:
+                        _country_rate_cache[_ctc_country] = _resolve_effective_rate_inputs(
+                            db, organization_id, _ctc_country, period_end or date.today(), org_opted_in,
+                        )
+                    monthly_gross = _monthly_gross_for(
+                        db, organization_id, emp, "IN", _country_rate_cache[_ctc_country][0], allowance_components,
+                        as_of=period_end or date.today(), calculation_mode=calculation_mode, includes_employer=True)
 
-        # Fixed 30-Day: count unpaid leave days from attendance records
-        unpaid_leave_days = (
-            _count_unpaid_leave_days(
-                db, organization_id, emp.id, period_start, period_end,
-                records=attendance_by_employee.get(emp.id, []),
+            # Fixed 30-Day: count unpaid leave days from attendance records
+            unpaid_leave_days = (
+                _count_unpaid_leave_days(
+                    db, organization_id, emp.id, period_start, period_end,
+                    records=attendance_by_employee.get(emp.id, []),
+                )
+                if period_start and period_end else 0
             )
-            if period_start and period_end else 0
-        )
 
-        # Full monthly salary split — no proration in the 30-day model
-        stored_basic = getattr(emp, "basic", None)
-        stored_hra = getattr(emp, "hra", None)
-        if stored_basic is not None and stored_hra is not None:
-            monthly_basic = _round2(Decimal(str(stored_basic)) / MONTHS_PER_YEAR)
-            monthly_hra   = _round2(Decimal(str(stored_hra)) / MONTHS_PER_YEAR)
-            basic   = monthly_basic
-            hra     = monthly_hra
-        else:
-            basic_pct, hra_pct = _resolve_salary_split_pct(db, organization_id)
-            basic     = _round2(monthly_gross * basic_pct / 100)
-            hra       = _round2(monthly_gross * hra_pct / 100)
-        # Named allowance components (Transport/Medical/Other/...) are carved
-        # out of gross next, in both branches above — Special Allowance is
-        # still exactly the same remainder it always was, just computed
-        # after these named slices too. Empty `allowance_components` (the
-        # common case — no org has configured any yet) makes this a no-op.
-        allowance_items, allowance_total = _compute_allowance_components(allowance_components, monthly_gross)
-        special = _round2(monthly_gross - basic - hra - allowance_total)
+            # Full monthly salary split — no proration in the 30-day model
+            stored_basic = getattr(emp, "basic", None)
+            stored_hra = getattr(emp, "hra", None)
+            if stored_basic is not None and stored_hra is not None:
+                monthly_basic = _round2(Decimal(str(stored_basic)) / MONTHS_PER_YEAR)
+                monthly_hra   = _round2(Decimal(str(stored_hra)) / MONTHS_PER_YEAR)
+                basic   = monthly_basic
+                hra     = monthly_hra
+            else:
+                basic_pct, hra_pct = _resolve_salary_split_pct(db, organization_id)
+                basic     = _round2(monthly_gross * basic_pct / 100)
+                hra       = _round2(monthly_gross * hra_pct / 100)
+            # Named allowance components (Transport/Medical/Other/...) are carved
+            # out of gross next, in both branches above — Special Allowance is
+            # still exactly the same remainder it always was, just computed
+            # after these named slices too. Empty `allowance_components` (the
+            # common case — no org has configured any yet) makes this a no-op.
+            allowance_items, allowance_total = _compute_allowance_components(allowance_components, monthly_gross)
+            special = _round2(monthly_gross - basic - hra - allowance_total)
 
-        is_active = emp.status == EmployeeStatus.ACTIVE
-        overtime = Decimal("0")
-        additional_compensation = (
-            _sum_attendance_extras(
-                db, organization_id, emp.id, period_start, period_end,
-                records=attendance_by_employee.get(emp.id, []),
+            is_active = emp.status == EmployeeStatus.ACTIVE
+            overtime = Decimal("0")
+            additional_compensation = (
+                _sum_attendance_extras(
+                    db, organization_id, emp.id, period_start, period_end,
+                    records=attendance_by_employee.get(emp.id, []),
+                )
+                if is_active and period_start and period_end else Decimal("0")
             )
-            if is_active and period_start and period_end else Decimal("0")
-        )
-        if is_active and period_start and period_end and country == "UK" and "UK" in _UK_STATUTORY_LEAVE_PAY_ENABLED_COUNTRIES:
-            additional_compensation += _uk_statutory_pay_for_period(db, emp.id, organization_id, period_start, period_end)
-        # allowance_total is folded back in here (rather than left inside
-        # `special`) so total gross reconstructs correctly — this is a
-        # redistribution of where the money sits within gross (Basic/HRA/
-        # named allowances/Special), not a change to gross itself.
-        gross = basic + hra + special + allowance_total + overtime + additional_compensation
+            if is_active and period_start and period_end and country == "UK" and "UK" in _UK_STATUTORY_LEAVE_PAY_ENABLED_COUNTRIES:
+                additional_compensation += _uk_statutory_pay_for_period(db, emp.id, organization_id, period_start, period_end)
+            # allowance_total is folded back in here (rather than left inside
+            # `special`) so total gross reconstructs correctly — this is a
+            # redistribution of where the money sits within gross (Basic/HRA/
+            # named allowances/Special), not a change to gross itself.
+            gross = basic + hra + special + allowance_total + overtime + additional_compensation
 
-        # Phase 7 fix: resolve THIS employee's own country (falling back to
-        # the batch-level `country` exactly like _resolve_employee_country
-        # does for every other entry point), not the caller's top-level
-        # argument unconditionally — see _country_rate_cache's comment above.
-        emp_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
-        if emp_country not in _country_rate_cache:
-            _country_rate_cache[emp_country] = _resolve_effective_rate_inputs(
-                db, organization_id, emp_country, period_end or date.today(), org_opted_in,
+            # Phase 7 fix: resolve THIS employee's own country (falling back to
+            # the batch-level `country` exactly like _resolve_employee_country
+            # does for every other entry point), not the caller's top-level
+            # argument unconditionally — see _country_rate_cache's comment above.
+            emp_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
+            if emp_country not in _country_rate_cache:
+                _country_rate_cache[emp_country] = _resolve_effective_rate_inputs(
+                    db, organization_id, emp_country, period_end or date.today(), org_opted_in,
+                )
+            emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[emp_country]
+
+            work_state = getattr(emp, "work_state", None)
+            # Phase 7 fix (Germany) + Canada filing-status caching (main) both
+            # apply here: resolve state/cache-key using THIS employee's own
+            # resolved country (emp_country), never the caller's batch-level
+            # `country`, and key the cache by (country, state, filing_status)
+            # so mixed-country AND mixed-filing-status batches both resolve
+            # correctly per employee.
+            resolution_state, _poe_reason = _resolve_country_aware_state(emp_country, emp, work_state, db=db, organization_id=organization_id)
+            emp_filing_status = getattr(emp, "w4_filing_status", None)
+            emp_work_locality = getattr(emp, "work_locality", None)
+            # work_locality included (India local-authority PT gap-closure
+            # Phase C, 2026-09-10) — same reasoning as
+            # _resolve_employee_calc_inputs' cache_key: two employees sharing
+            # a state can still resolve different PT data once a locality-
+            # scoped row exists (e.g. Chennai vs. elsewhere in Tamil Nadu).
+            # emp_country also included (Phase 7 fix) so a mixed-country batch
+            # never shares a cache entry across two different countries whose
+            # state codes happen to collide.
+            state_cache_key = (emp_country, resolution_state, emp_filing_status, emp_work_locality)
+            if state_cache_key not in _state_scoped_cache:
+                # Safe to key this cache by (emp_country, resolution_state,
+                # filing_status, work_locality) alone (no date component
+                # needed): every employee in this preview batch resolves
+                # against the SAME as_of (period_end or today, used
+                # identically throughout this function) — never a
+                # per-employee date — so there is nothing for a missing
+                # date-key to accidentally collide across.
+                _state_scoped_cache[state_cache_key] = get_state_scoped_config(
+                    db, emp_country, resolution_state, as_of=period_end or date.today(), filing_status=emp_filing_status,
+                    locality=emp_work_locality,
+                )
+            state_rate_map, state_slabs = _state_scoped_cache[state_cache_key]
+
+            france_inputs = (
+                _resolve_france_calc_inputs(db, organization_id, emp, period_end or date.today())
+                if emp_country == "FR" else None
             )
-        emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[emp_country]
+            # Hong Kong (ZP-HK-ENG-001): worker facts, verified hours, prior-period
+            # MPF state and the pinned pack's rule rows. generate_payslips_for_run
+            # always supplied these; the preview never did, so EVERY HK row blocked
+            # on "no statutory profile" even with a profile in force (QA Bug 5).
+            # Read-only: a transient run object stands in for the not-yet-created
+            # run (id 0 matches no persisted run).
+            hk_inputs = {}
+            if emp_country == "HK":
+                from types import SimpleNamespace as _NS
 
-        work_state = getattr(emp, "work_state", None)
-        # Phase 7 fix (Germany) + Canada filing-status caching (main) both
-        # apply here: resolve state/cache-key using THIS employee's own
-        # resolved country (emp_country), never the caller's batch-level
-        # `country`, and key the cache by (country, state, filing_status)
-        # so mixed-country AND mixed-filing-status batches both resolve
-        # correctly per employee.
-        resolution_state, _poe_reason = _resolve_country_aware_state(emp_country, emp, work_state, db=db, organization_id=organization_id)
-        emp_filing_status = getattr(emp, "w4_filing_status", None)
-        emp_work_locality = getattr(emp, "work_locality", None)
-        # work_locality included (India local-authority PT gap-closure
-        # Phase C, 2026-09-10) — same reasoning as
-        # _resolve_employee_calc_inputs' cache_key: two employees sharing
-        # a state can still resolve different PT data once a locality-
-        # scoped row exists (e.g. Chennai vs. elsewhere in Tamil Nadu).
-        # emp_country also included (Phase 7 fix) so a mixed-country batch
-        # never shares a cache entry across two different countries whose
-        # state codes happen to collide.
-        state_cache_key = (emp_country, resolution_state, emp_filing_status, emp_work_locality)
-        if state_cache_key not in _state_scoped_cache:
-            # Safe to key this cache by (emp_country, resolution_state,
-            # filing_status, work_locality) alone (no date component
-            # needed): every employee in this preview batch resolves
-            # against the SAME as_of (period_end or today, used
-            # identically throughout this function) — never a
-            # per-employee date — so there is nothing for a missing
-            # date-key to accidentally collide across.
-            _state_scoped_cache[state_cache_key] = get_state_scoped_config(
-                db, emp_country, resolution_state, as_of=period_end or date.today(), filing_status=emp_filing_status,
-                locality=emp_work_locality,
+                _hk_run = _NS(id=0, organization_id=organization_id, period_start=period_start,
+                              period_end=period_end, pay_date=period_end or date.today())
+                try:
+                    hk_inputs = jurisdiction_hooks.call(
+                        "HK", "calc_inputs", db, _hk_run, emp, (_emp_canonical_rates, emp_slabs, _emp_pack))
+                except _HongKongBlocked as exc:
+                    results.append({
+                        "employeeId": emp.id, "country": emp_country, "employeeName": employee_name,
+                        "department": getattr(emp, "department", None),
+                        "attendanceStatus": "active" if is_active else "inactive",
+                        "blocked": True,
+                        "blockedReasonCode": f"HK_{str(getattr(exc, 'key', 'BLOCKED')).upper()}",
+                        "blockedReasonMessage": str(exc), "calculationTrace": None,
+                    })
+                    continue
+            # Ireland (ZP-IE-ENG-001): frozen RPN + NAERSA MyFutureFund status +
+            # independent cumulative bases. Read-only here — IE-032 forbids a
+            # preview from advancing any Ireland YTD figure.
+            ireland_inputs = (
+                _resolve_ie_calc_inputs(db, organization_id, emp, period_end or date.today())
+                if emp_country == "IE" else None
             )
-        state_rate_map, state_slabs = _state_scoped_cache[state_cache_key]
+            # Sweden (ZP-SE-ENG-001): worker profile + youth-threshold month
+            # accumulator. Read-only; a preview never advances anything.
+            sweden_inputs = (
+                _resolve_se_calc_inputs(db, organization_id, emp, period_end or date.today())
+                if emp_country == "SE" else None
+            )
+            # Italy (ZP-IT-ENG-001): facts only, read-only; a preview never
+            # advances an Italian accumulator (IT-055).
+            italy_inputs = (
+                _italy_service.resolve_it_calc_inputs(
+                    db, organization_id, emp, period_end or date.today(),
+                    period_start=period_start, period_end=period_end)
+                if emp_country == "IT" else None
+            )
+            # Saudi Arabia (ZP-SA-ENG-001): the effective-dated statutory profile in
+            # force on the period end. Read-only — a preview never advances anything.
+            saudi_inputs = (
+                jurisdiction_hooks.call("SA", "calc_inputs", db, None, emp, None,
+                                        as_of=period_end or date.today())
+                if emp_country == "SA" else None
+            )
+            # South Africa (ZP-ZA-ENG-001): read-only profile, registration and
+            # directive resolution as of the period end; a preview advances nothing.
+            south_africa_inputs = (
+                jurisdiction_hooks.call("ZA", "calc_inputs", db, None, emp, None,
+                                        as_of=period_end or date.today())
+                if emp_country == "ZA" else None
+            )
+            # Netherlands (ZP-NL-ENG-001): read-only input resolution — a preview
+            # never commits a VCR / WKR / vacation ledger (NL-033).
+            netherlands_inputs = (
+                jurisdiction_hooks.call("NL", "calc_inputs", db, None, emp, None,
+                                        as_of=period_end or date.today())
+                if emp_country == "NL" else None
+            )
+            # Japan (ZP-JP-ENG-001 Phase 5/6): effective-dated employer/worker/SI/EI
+            # rows, notices, prior-bonus figures, work conditions and hours. Read-only.
+            japan_inputs = (
+                jurisdiction_hooks.call("JP", "calc_inputs", db, None, emp, None,
+                                        as_of=period_end or date.today(),
+                                        period=(period_start, period_end)
+                                        if period_start and period_end else None)
+                if emp_country == "JP" else None
+            )
+            # New Zealand (ZP-NZ-ENG-001 Phase 4): inputs in force on the run's PAYDAY
+            # (NZ-008) - never the period end; without a pay date the preview refuses.
+            nz_inputs = (
+                jurisdiction_hooks.call("NZ", "calc_inputs", db, None, emp, None, as_of=pay_date,
+                                        period=(period_start, period_end)
+                                        if period_start and period_end else None)
+                if emp_country == "NZ" else None
+            )
+            # Poland (ZP-PL-ENG-001 Phase 4): inputs in force on the run's pay date
+            # (PL-003); without a pay date the preview refuses.
+            pl_inputs = (
+                jurisdiction_hooks.call("PL", "calc_inputs", db, None, emp, None, as_of=pay_date)
+                if emp_country == "PL" else None
+            )
+            # Malaysia (ZP-MY-ENG-001 Phase 5): inputs in force on the run's pay date,
+            # and the pay period (MY-006) the preview context does not otherwise carry.
+            my_inputs = (
+                jurisdiction_hooks.call("MY", "calc_inputs", db, None, emp, None, as_of=pay_date,
+                                        period=(period_start, period_end) if period_start and period_end else None)
+                if emp_country == "MY" else None
+            )
+            # Belgium (ZP-BE-ENG-001 Block A3): inputs in force on the run's pay
+            # date; without a pay date the preview refuses.
+            be_inputs = (
+                jurisdiction_hooks.call("BE", "calc_inputs", db, None, emp, None, as_of=pay_date)
+                if emp_country == "BE" else None
+            )
+            if be_inputs is not None:      # G-28: named allowances map to Belgian components
+                be_inputs = {**be_inputs, "be_allowance_items": [
+                    {"key": i["key"], "amount": i["amount"]} for i in (allowance_items or [])]}
+            # Mexico (ZP-MX-ENG-001 Phase 6): guarded + read-only (MX-039). The pay
+            # date is the run's own pay date, passed explicitly — never the period
+            # end or today's date (MX-004); without it the preview refuses. A
+            # dormancy / scope refusal aborts the preview; a statutory block is
+            # shown for this employee only.
+            mexico_inputs = None
+            if emp_country == "MX":
+                from app.modules.payroll import mexico_run_service as _mx_run
+                from app.modules.payroll.engine.countries.mexico import MexicoCalculationBlockedError as _MXBlocked
 
-        france_inputs = (
-            _resolve_france_calc_inputs(db, organization_id, emp, period_end or date.today())
-            if emp_country == "FR" else None
-        )
-        # Hong Kong (ZP-HK-ENG-001): worker facts, verified hours, prior-period
-        # MPF state and the pinned pack's rule rows. generate_payslips_for_run
-        # always supplied these; the preview never did, so EVERY HK row blocked
-        # on "no statutory profile" even with a profile in force (QA Bug 5).
-        # Read-only: a transient run object stands in for the not-yet-created
-        # run (id 0 matches no persisted run).
-        hk_inputs = {}
-        if emp_country == "HK":
-            from types import SimpleNamespace as _NS
+                try:
+                    mexico_inputs = jurisdiction_hooks.call(
+                        "MX", "calc_inputs", db, None, emp, None, as_of=pay_date,
+                        period=(period_start, period_end), allowance_items=allowance_items)
+                    _mx_split = _mx_run.payslip_split(mexico_inputs)
+                except _MXBlocked as exc:
+                    # A blocked Mexican employee refuses the preview with a coded 4xx
+                    # naming the employee and every reason. The shared preview
+                    # response model has no blocked-row shape (its money fields are
+                    # required — OOS-9), and a row of zeros would fabricate figures.
+                    if exc.key in _mx_run.GUARD_CODES:
+                        raise
+                    raise _mx_run.preview_block(exc, emp)
+                basic, hra, special = _mx_split["basic"], Decimal("0"), Decimal("0")
+                overtime = _mx_split["overtime"]
+                additional_compensation = _mx_split["extras"]
+                gross = _mx_split["gross"]
+            # Brazil (ZP-BR-ENG-001 Phase 6): read-only input resolution — a preview
+            # never commits anything; just resolves the statutory profile, establishment,
+            # employer, RAT/FAP, concurrent INSS, alimony, VT, CPRB, financial sector.
+            brazil_inputs = (
+                jurisdiction_hooks.call("BR", "calc_inputs", db, None, emp, None,
+                                        as_of=period_end or date.today(),
+                                        monthly={"basic": basic, "hra": hra, "special": special,
+                                                 "allowances": allowance_total, "overtime": overtime,
+                                                 "additional": additional_compensation,
+                                                 "unpaid_leave_days": unpaid_leave_days})
+                if emp_country == "BR" else None
+            )
+            # Switzerland (CH spec): every resolver check, read-only; a blocked
+            # worker raises SwitzerlandCalculationBlockedError (same surfacing as
+            # Italy's blocks). Applied to ctx after it is built.
+            switzerland_attrs = (
+                _switzerland_service.ch_calc_context(
+                    db, organization_id, emp, period_end or date.today(), period_start, period_end,
+                    _switzerland_service.ch_earnings(basic, hra, special, overtime, additional_compensation,
+                                                     allowance_items))
+                if emp_country == "CH" else None
+            )
+            germany_kwargs = {}
+            if emp_country == "DE":
+                resolved_de = _resolve_germany_calc_inputs(db, organization_id, emp, period_end or date.today())
+                germany_kwargs = dict(
+                    germany_statutory_profile=resolved_de["statutory_profile"],
+                    germany_pap_asset=resolved_de["pap_asset"],
+                    germany_health_fund=resolved_de["health_fund"],
+                    germany_u1_tariff=resolved_de["u1_tariff"],
+                    germany_earning_taxability=resolved_de["earning_taxability"],
+                    germany_ceiling_gkv_pv=resolved_de["ceiling_gkv_pv"],
+                    germany_ceiling_rv_alv=resolved_de["ceiling_rv_alv"],
+                    germany_pv_configuration=resolved_de["pv_configuration"],
+                    germany_church_tax_exception=resolved_de["church_tax_exception"],
+                    germany_minijob_midijob_parameters=resolved_de["minijob_midijob_parameters"],
+                    germany_employee_id=emp.id,
+                    germany_organization_id=organization_id,
+                    germany_payroll_date=period_end or date.today(),
+                    germany_sonstb=_sum_attendance_bonus_only(
+                        db, organization_id, emp.id, period_start, period_end,
+                        records=attendance_by_employee.get(emp.id, []),
+                    ),
+                )
 
-            _hk_run = _NS(id=0, organization_id=organization_id, period_start=period_start,
-                          period_end=period_end, pay_date=period_end or date.today())
+            # Canada YTD — READ ONLY (see _load_ca_ytd's own docstring): this
+            # function persists no PayrollRun/PayslipItem, so it must never
+            # write to PayrollYtdAccumulator, only reflect its current state.
+            # Gated on emp_country (not the batch-level `country`), same
+            # per-employee-correctness reasoning as the state resolution above.
+            ytd_inputs = (
+                _load_ca_ytd(db, emp.id, period_end or date.today(), work_state)
+                if emp_country == "CA" else
+                _load_uk_director_ytd(db, emp.id, period_end or date.today())
+                if emp_country == "UK" else
+                _load_us_ytd(db, emp.id, period_end or date.today())
+                if emp_country == "US" else
+                {**_load_au_sg_ytd(db, emp.id, period_end or date.today()), **_load_au_whm_ytd(db, emp.id, period_end or date.today())}
+                if emp_country == "AU" else
+                _load_ky_pension_ytd(db, emp.id, period_end or date.today())
+                if emp_country == "KY" else
+                _load_gy_paye_credit_ytd(db, emp.id, period_end or date.today())
+                if emp_country == "GY" else
+                _load_pr_ytd(db, emp.id, period_end or date.today())
+                if emp_country == "PR" else
+                _load_sg_cpf_ytd(db, emp.id, period_end or date.today())
+                if emp_country == "SG" else {}
+            )
+            option2_inputs = (
+                _load_ca_option2_ytd(db, emp.id, period_end or date.today(), work_state) if emp_country == "CA" else {}
+            )
+
+            # Ontario EHT / BC EHT / Manitoba HE Levy / NL HAPSET org-level —
+            # READ ONLY, same reasoning as ytd_inputs above: preview persists
+            # nothing, so it must reflect the org's current running total
+            # without ever incrementing it.
+            org_levy_inputs = (
+                _ca_org_levy_read_inputs(db, organization_id, period_end or date.today(), work_state)
+                if emp_country == "CA" else
+                _load_uk_org_levy_ytd(db, organization_id, period_end or date.today())
+                if emp_country == "UK" else
+                _au_org_payroll_tax_read_inputs(db, organization_id, period_end or date.today(), work_state)
+                if emp_country == "AU" else
+                _load_jm_heart_ytd(db, organization_id, period_end or date.today())
+                if emp_country == "JM" else {}
+            )
+
+            ni_category_override = (
+                _resolve_uk_ni_category_override(db, emp, period_end or date.today(), emp_rate_map)
+                if emp_country == "UK" else None
+            )
+            code_wages_rules = (
+                get_code_wages_classification(db, emp_country, organization_id, as_of=period_end or date.today())
+                if emp_country == "IN" else {}
+            )
+            epf_base_rules = (
+                get_epf_base_classification(db, emp_country, organization_id, as_of=period_end or date.today())
+                if emp_country == "IN" else {}
+            )
+            esi_base_rules = (
+                get_esi_base_classification(db, emp_country, organization_id, as_of=period_end or date.today())
+                if emp_country == "IN" else {}
+            )
+            pt_base_rules = (
+                get_pt_base_classification(db, emp_country, organization_id, as_of=period_end or date.today())
+                if emp_country == "IN" else {}
+            )
+            ca_taxability_rules = (
+                get_ca_taxability_rules_bundle(db, organization_id, as_of=period_end or date.today())
+                if emp_country == "CA" else {}
+            )
+            us_taxability_rules = (
+                get_us_taxability_rules_bundle(db, organization_id, as_of=period_end or date.today())
+                if emp_country == "US" else {}
+            )
+            au_taxability_rules = (
+                get_au_taxability_rules_bundle(db, organization_id, as_of=period_end or date.today())
+                if emp_country == "AU" else {}
+            )
+            au_statutory_deduction_orders = (
+                _load_au_active_court_orders(db, emp.id, organization_id, period_end or date.today())
+                if emp_country == "AU" else []
+            )
+            salary_tds_inputs = (
+                get_india_salary_tds_inputs(db, organization_id, emp.id, india_tax_year_for_date(period_end or date.today()))
+                if emp_country == "IN" else {}
+            )
+            pr_certificate_inputs = (
+                get_pr_certificate_inputs(db, organization_id, emp.id) if emp_country == "PR" else {}
+            )
+            employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
+
+            # Delegate to the strategy engine
+            ctx = build_context_from_employee(
+                emp, gross=gross, basic=basic, hra=hra,
+                special_allowance=special, overtime=overtime,
+                additional_compensation=additional_compensation,
+                unpaid_leave_days=unpaid_leave_days,
+                country=emp_country, rate_map=emp_rate_map, slabs=emp_slabs,
+                calendar_days=_calendar_days(period_start, period_end),
+                code_wages_rules=code_wages_rules,
+                epf_base_rules=epf_base_rules, esi_base_rules=esi_base_rules, pt_base_rules=pt_base_rules,
+                ca_taxability_rules=ca_taxability_rules,
+                us_taxability_rules=us_taxability_rules,
+                au_taxability_rules=au_taxability_rules,
+                au_statutory_deduction_orders=au_statutory_deduction_orders,
+                other_income_for_tds=salary_tds_inputs.get("other_income_for_tds", Decimal("0")),
+                tds_already_deducted=salary_tds_inputs.get("tds_already_deducted", Decimal("0")),
+                annual_claims_total=salary_tds_inputs.get("claims_total", Decimal("0")),
+                annual_perquisites_total=salary_tds_inputs.get("perquisites_total", Decimal("0")),
+                work_state=work_state, state_rate_map=state_rate_map, state_slabs=state_slabs,
+                **germany_kwargs,
+                france_inputs=france_inputs,
+                **hk_inputs,
+            ireland_inputs=ireland_inputs,
+                sweden_inputs=sweden_inputs,
+                italy_inputs=italy_inputs,
+                saudi_inputs=saudi_inputs,
+                south_africa_inputs=south_africa_inputs,
+                netherlands_inputs=netherlands_inputs,
+                japan_inputs=japan_inputs,
+                nz_inputs=nz_inputs,
+                poland_inputs=pl_inputs,
+                malaysia_inputs=my_inputs,
+                belgium_inputs=be_inputs,
+                mexico_inputs=mexico_inputs,
+                brazil_inputs=brazil_inputs,
+                pay_date=period_end or date.today(),
+                ni_category_override=ni_category_override,
+                **ytd_inputs,
+                **org_levy_inputs,
+                **option2_inputs,
+                **pr_certificate_inputs,
+                **_sg_named_allowance_inputs(emp_country, allowance_items),
+                **(_sg_employment_inputs(db, organization_id, emp, period_start, period_end,
+                                         attendance_by_employee.get(emp.id, []) if period_start and period_end else None)
+                   if emp_country == "SG" else {}),
+            )
+            if switzerland_attrs is not None:
+                _switzerland_service.apply_ch_context(ctx, switzerland_attrs)
             try:
-                hk_inputs = jurisdiction_hooks.call(
-                    "HK", "calc_inputs", db, _hk_run, emp, (_emp_canonical_rates, emp_slabs, _emp_pack))
+                calc = calculate_payroll(ctx, calculation_mode)
             except _HongKongBlocked as exc:
+                # Hong Kong fail-closed (no Active pack / missing statutory row /
+                # missing worker fact). Must precede the generic handler below
+                # (HongKongCalculationBlockedError subclasses it). Before this the
+                # error aborted the WHOLE preview, the UI fell back to "CTC/12"
+                # placeholder rows with 0 totals and a fake Ready status. Surface
+                # the named reason per employee instead, like France/Germany.
                 results.append({
-                    "employeeId": emp.id, "country": emp_country, "employeeName": employee_name,
+                    "employeeId": emp.id,
+                    "country": emp_country,
+                    "employeeName": employee_name,
                     "department": getattr(emp, "department", None),
                     "attendanceStatus": "active" if is_active else "inactive",
                     "blocked": True,
                     "blockedReasonCode": f"HK_{str(getattr(exc, 'key', 'BLOCKED')).upper()}",
-                    "blockedReasonMessage": str(exc), "calculationTrace": None,
+                    "blockedReasonMessage": str(exc),
+                    "calculationTrace": None,
                 })
                 continue
-        # Ireland (ZP-IE-ENG-001): frozen RPN + NAERSA MyFutureFund status +
-        # independent cumulative bases. Read-only here — IE-032 forbids a
-        # preview from advancing any Ireland YTD figure.
-        ireland_inputs = (
-            _resolve_ie_calc_inputs(db, organization_id, emp, period_end or date.today())
-            if emp_country == "IE" else None
-        )
-        # Sweden (ZP-SE-ENG-001): worker profile + youth-threshold month
-        # accumulator. Read-only; a preview never advances anything.
-        sweden_inputs = (
-            _resolve_se_calc_inputs(db, organization_id, emp, period_end or date.today())
-            if emp_country == "SE" else None
-        )
-        # Italy (ZP-IT-ENG-001): facts only, read-only; a preview never
-        # advances an Italian accumulator (IT-055).
-        italy_inputs = (
-            _italy_service.resolve_it_calc_inputs(
-                db, organization_id, emp, period_end or date.today(),
-                period_start=period_start, period_end=period_end)
-            if emp_country == "IT" else None
-        )
-        # Saudi Arabia (ZP-SA-ENG-001): the effective-dated statutory profile in
-        # force on the period end. Read-only — a preview never advances anything.
-        saudi_inputs = (
-            jurisdiction_hooks.call("SA", "calc_inputs", db, None, emp, None,
-                                    as_of=period_end or date.today())
-            if emp_country == "SA" else None
-        )
-        # South Africa (ZP-ZA-ENG-001): read-only profile, registration and
-        # directive resolution as of the period end; a preview advances nothing.
-        south_africa_inputs = (
-            jurisdiction_hooks.call("ZA", "calc_inputs", db, None, emp, None,
-                                    as_of=period_end or date.today())
-            if emp_country == "ZA" else None
-        )
-        # Netherlands (ZP-NL-ENG-001): read-only input resolution — a preview
-        # never commits a VCR / WKR / vacation ledger (NL-033).
-        netherlands_inputs = (
-            jurisdiction_hooks.call("NL", "calc_inputs", db, None, emp, None,
-                                    as_of=period_end or date.today())
-            if emp_country == "NL" else None
-        )
-        # Japan (ZP-JP-ENG-001 Phase 5/6): effective-dated employer/worker/SI/EI
-        # rows, notices, prior-bonus figures, work conditions and hours. Read-only.
-        japan_inputs = (
-            jurisdiction_hooks.call("JP", "calc_inputs", db, None, emp, None,
-                                    as_of=period_end or date.today(),
-                                    period=(period_start, period_end)
-                                    if period_start and period_end else None)
-            if emp_country == "JP" else None
-        )
-        # New Zealand (ZP-NZ-ENG-001 Phase 4): inputs in force on the run's PAYDAY
-        # (NZ-008) - never the period end; without a pay date the preview refuses.
-        nz_inputs = (
-            jurisdiction_hooks.call("NZ", "calc_inputs", db, None, emp, None, as_of=pay_date,
-                                    period=(period_start, period_end)
-                                    if period_start and period_end else None)
-            if emp_country == "NZ" else None
-        )
-        # Poland (ZP-PL-ENG-001 Phase 4): inputs in force on the run's pay date
-        # (PL-003); without a pay date the preview refuses.
-        pl_inputs = (
-            jurisdiction_hooks.call("PL", "calc_inputs", db, None, emp, None, as_of=pay_date)
-            if emp_country == "PL" else None
-        )
-        # Malaysia (ZP-MY-ENG-001 Phase 5): inputs in force on the run's pay date,
-        # and the pay period (MY-006) the preview context does not otherwise carry.
-        my_inputs = (
-            jurisdiction_hooks.call("MY", "calc_inputs", db, None, emp, None, as_of=pay_date,
-                                    period=(period_start, period_end) if period_start and period_end else None)
-            if emp_country == "MY" else None
-        )
-        # Belgium (ZP-BE-ENG-001 Block A3): inputs in force on the run's pay
-        # date; without a pay date the preview refuses.
-        be_inputs = (
-            jurisdiction_hooks.call("BE", "calc_inputs", db, None, emp, None, as_of=pay_date)
-            if emp_country == "BE" else None
-        )
-        if be_inputs is not None:      # G-28: named allowances map to Belgian components
-            be_inputs = {**be_inputs, "be_allowance_items": [
-                {"key": i["key"], "amount": i["amount"]} for i in (allowance_items or [])]}
-        # Mexico (ZP-MX-ENG-001 Phase 6): guarded + read-only (MX-039). The pay
-        # date is the run's own pay date, passed explicitly — never the period
-        # end or today's date (MX-004); without it the preview refuses. A
-        # dormancy / scope refusal aborts the preview; a statutory block is
-        # shown for this employee only.
-        mexico_inputs = None
-        if emp_country == "MX":
-            from app.modules.payroll import mexico_run_service as _mx_run
-            from app.modules.payroll.engine.countries.mexico import MexicoCalculationBlockedError as _MXBlocked
-
-            try:
-                mexico_inputs = jurisdiction_hooks.call(
-                    "MX", "calc_inputs", db, None, emp, None, as_of=pay_date,
-                    period=(period_start, period_end), allowance_items=allowance_items)
-                _mx_split = _mx_run.payslip_split(mexico_inputs)
-            except _MXBlocked as exc:
-                # A blocked Mexican employee refuses the preview with a coded 4xx
-                # naming the employee and every reason. The shared preview
-                # response model has no blocked-row shape (its money fields are
-                # required — OOS-9), and a row of zeros would fabricate figures.
-                if exc.key in _mx_run.GUARD_CODES:
+            except MissingComplianceConfigurationError as exc:
+                # Mexico: a statutory block refuses the preview with the employee and
+                # every reason named (see the calc_inputs refusal above). Other
+                # countries re-raise as before.
+                if emp_country != "MX" or not hasattr(exc, "reasons"):
                     raise
+                from app.modules.payroll import mexico_run_service as _mx_run
+
                 raise _mx_run.preview_block(exc, emp)
-            basic, hra, special = _mx_split["basic"], Decimal("0"), Decimal("0")
-            overtime = _mx_split["overtime"]
-            additional_compensation = _mx_split["extras"]
-            gross = _mx_split["gross"]
-        # Brazil (ZP-BR-ENG-001 Phase 6): read-only input resolution — a preview
-        # never commits anything; just resolves the statutory profile, establishment,
-        # employer, RAT/FAP, concurrent INSS, alimony, VT, CPRB, financial sector.
-        brazil_inputs = (
-            jurisdiction_hooks.call("BR", "calc_inputs", db, None, emp, None,
-                                    as_of=period_end or date.today(),
-                                    monthly={"basic": basic, "hra": hra, "special": special,
-                                             "allowances": allowance_total, "overtime": overtime,
-                                             "additional": additional_compensation,
-                                             "unpaid_leave_days": unpaid_leave_days})
-            if emp_country == "BR" else None
-        )
-        # Switzerland (CH spec): every resolver check, read-only; a blocked
-        # worker raises SwitzerlandCalculationBlockedError (same surfacing as
-        # Italy's blocks). Applied to ctx after it is built.
-        switzerland_attrs = (
-            _switzerland_service.ch_calc_context(
-                db, organization_id, emp, period_end or date.today(), period_start, period_end,
-                _switzerland_service.ch_earnings(basic, hra, special, overtime, additional_compensation,
-                                                 allowance_items))
-            if emp_country == "CH" else None
-        )
-        germany_kwargs = {}
-        if emp_country == "DE":
-            resolved_de = _resolve_germany_calc_inputs(db, organization_id, emp, period_end or date.today())
-            germany_kwargs = dict(
-                germany_statutory_profile=resolved_de["statutory_profile"],
-                germany_pap_asset=resolved_de["pap_asset"],
-                germany_health_fund=resolved_de["health_fund"],
-                germany_u1_tariff=resolved_de["u1_tariff"],
-                germany_earning_taxability=resolved_de["earning_taxability"],
-                germany_ceiling_gkv_pv=resolved_de["ceiling_gkv_pv"],
-                germany_ceiling_rv_alv=resolved_de["ceiling_rv_alv"],
-                germany_pv_configuration=resolved_de["pv_configuration"],
-                germany_church_tax_exception=resolved_de["church_tax_exception"],
-                germany_minijob_midijob_parameters=resolved_de["minijob_midijob_parameters"],
-                germany_employee_id=emp.id,
-                germany_organization_id=organization_id,
-                germany_payroll_date=period_end or date.today(),
-                germany_sonstb=_sum_attendance_bonus_only(
-                    db, organization_id, emp.id, period_start, period_end,
-                    records=attendance_by_employee.get(emp.id, []),
+            except FranceCalculationBlockedError as exc:
+                # Same diagnostic contract as Germany below: one blocked France
+                # employee never aborts the whole preview (FR-027 reason shown).
+                results.append({
+                    "employeeId": emp.id,
+                    "country": emp_country,
+                    "employeeName": employee_name,
+                    "department": getattr(emp, "department", None),
+                    "attendanceStatus": "active" if is_active else "inactive",
+                    "blocked": True,
+                    "blockedReasonCode": exc.code,
+                    "blockedReasonMessage": exc.message,
+                    "calculationTrace": None,
+                })
+                continue
+            except GermanyCalculationError as exc:
+                # Preview is diagnostic across a batch — one blocked German
+                # employee must not abort the whole preview. Surface the
+                # block + trace instead. (Phase 8BI: a real run,
+                # generate_payslips_for_run, now ALSO doesn't abort the whole
+                # batch for this specific exception — it persists a FAILED
+                # PayslipItem per blocked employee instead of raising past
+                # the whole loop; unlike preview, it never returns a
+                # non-persisted diagnostic dict, since a real run must leave
+                # a queryable record behind.)
+                results.append({
+                    "employeeId": emp.id,
+                    "country": emp_country,
+                    "employeeName": employee_name,
+                    "department": getattr(emp, "department", None),
+                    "attendanceStatus": "active" if is_active else "inactive",
+                    "blocked": True,
+                    "blockedReasonCode": exc.code,
+                    "blockedReasonMessage": exc.message,
+                    "calculationTrace": exc.trace.to_dict() if exc.trace else None,
+                })
+                continue
+
+            results.append({
+                "employeeId": emp.id,
+                "country": emp_country,
+                "employeeName": employee_name,
+                "department": getattr(emp, "department", None),
+                "attendanceStatus": "active" if is_active else "inactive",
+                "payableDays": float(calc.payable_days),
+                "totalWorkingDays": float(calc.calendar_days),
+                "unpaidLeaveDays": calc.unpaid_leave_days,
+                "attendanceDeduction": float(calc.attendance_deduction),
+                "perDaySalary": float(calc.per_day_salary),
+                "monthlyGross": float(calc.gross),
+                "allowanceItems": [{"key": i["key"], "label": i["label"], "amount": float(i["amount"])} for i in allowance_items],
+                "monthlyTax": float(calc.tds),
+                # Canada: the parts of monthlyTax, so the run can show Federal and
+                # Provincial separately (they add up to monthlyTax, less TD1X extra).
+                "federalIncomeTax": float(calc.federal_income_tax),
+                "stateIncomeTax": float(calc.state_income_tax),
+                "monthlyPf": float(calc.employee_pf),
+                "monthlyEsi": float(calc.employee_esi),
+                "monthlyPt": float(calc.professional_tax),
+                "monthlyEmployeeLwf": float(calc.employee_lwf),
+                "monthlyEmployerLwf": float(calc.employer_lwf),
+                "monthlySocialSecurity": float(calc.social_security),
+                "monthlyMedicare": float(calc.medicare),
+                "monthlyNi": float(calc.ni_employee),
+                "monthlyEmployeePension": float(calc.employee_pension),
+                # UK: same "preview must never disagree with the final persisted
+                # payslip" reasoning as monthlyEmployeePension above — the
+                # Student Loan deduction genuinely reduces net_pay but had no
+                # preview-screen column, so it only showed up as an unexplained
+                # drop in Net Pay once the run was actually generated.
+                "monthlyStudyLoanDeduction": float(calc.study_loan_deduction),
+                "monthlyPostgradLoanDeduction": float(calc.postgrad_loan_deduction),
+                # total_deductions includes tds; subtract it here so "Contributions"
+                # and "Taxes" are non-overlapping components that add up to the
+                # actual total deduction, matching how the UI displays them side
+                # by side (see get_bank_transfer_summary for the same tds overlap).
+                "monthlyContributions": float(calc.total_deductions - calc.tds),
+                "monthlyNet": float(calc.net_pay),
+                "employerPf": float(calc.employer_pf),
+                "employerEps": float(calc.employer_eps),
+                "employerPfResidual": float(calc.employer_pf_residual),
+                "employerEdli": float(calc.employer_edli),
+                "employerNps": float(calc.employer_nps),
+                "employerEsi": float(calc.employer_esi),
+                "employerSs": float(calc.employer_social_security),
+                "employerMedicare": float(calc.employer_medicare),
+                "employerPension": float(calc.employer_pension),
+                "employeePension": float(calc.employee_pension),
+                "employerNi": float(calc.employer_ni),
+                "employerApprenticeshipLevy": float(calc.employer_apprenticeship_levy),
+                "autoEnrolmentStatus": calc.auto_enrolment_status,
+                "taxWeek": calc.tax_week,
+                "taxMonth": calc.tax_month,
+                "employerCpp2": float(calc.employer_cpp2),
+                "cppBaseAmount": float(calc.cpp_base_amount),
+                "cppFirstAdditionalAmount": float(calc.cpp_first_additional_amount),
+                "employerCppBase": float(calc.employer_cpp_base),
+                "employerCppFirstAdditional": float(calc.employer_cpp_first_additional),
+                "employerEht": float(calc.employer_eht),
+                "employerBcEht": float(calc.employer_bc_eht),
+                "employerMbHeLevy": float(calc.employer_mb_he_levy),
+                "employerNlHapset": float(calc.employer_nl_hapset),
+                "employerQcHsf": float(calc.employer_qc_hsf),
+                "employerQcLabourStandards": float(calc.employer_qc_labour_standards),
+                "taxSlabRate": (
+                    _au_payg_basis_label(calc) if emp_country == "AU"
+                    else _get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country, annual_tax=calc.annual_tax,
+                                         taxable_income=calc.taxable_income_annual)
                 ),
-            )
-
-        # Canada YTD — READ ONLY (see _load_ca_ytd's own docstring): this
-        # function persists no PayrollRun/PayslipItem, so it must never
-        # write to PayrollYtdAccumulator, only reflect its current state.
-        # Gated on emp_country (not the batch-level `country`), same
-        # per-employee-correctness reasoning as the state resolution above.
-        ytd_inputs = (
-            _load_ca_ytd(db, emp.id, period_end or date.today(), work_state)
-            if emp_country == "CA" else
-            _load_uk_director_ytd(db, emp.id, period_end or date.today())
-            if emp_country == "UK" else
-            _load_us_ytd(db, emp.id, period_end or date.today())
-            if emp_country == "US" else
-            {**_load_au_sg_ytd(db, emp.id, period_end or date.today()), **_load_au_whm_ytd(db, emp.id, period_end or date.today())}
-            if emp_country == "AU" else
-            _load_ky_pension_ytd(db, emp.id, period_end or date.today())
-            if emp_country == "KY" else
-            _load_gy_paye_credit_ytd(db, emp.id, period_end or date.today())
-            if emp_country == "GY" else
-            _load_pr_ytd(db, emp.id, period_end or date.today())
-            if emp_country == "PR" else
-            _load_sg_cpf_ytd(db, emp.id, period_end or date.today())
-            if emp_country == "SG" else {}
-        )
-        option2_inputs = (
-            _load_ca_option2_ytd(db, emp.id, period_end or date.today(), work_state) if emp_country == "CA" else {}
-        )
-
-        # Ontario EHT / BC EHT / Manitoba HE Levy / NL HAPSET org-level —
-        # READ ONLY, same reasoning as ytd_inputs above: preview persists
-        # nothing, so it must reflect the org's current running total
-        # without ever incrementing it.
-        org_levy_inputs = (
-            _ca_org_levy_read_inputs(db, organization_id, period_end or date.today(), work_state)
-            if emp_country == "CA" else
-            _load_uk_org_levy_ytd(db, organization_id, period_end or date.today())
-            if emp_country == "UK" else
-            _au_org_payroll_tax_read_inputs(db, organization_id, period_end or date.today(), work_state)
-            if emp_country == "AU" else
-            _load_jm_heart_ytd(db, organization_id, period_end or date.today())
-            if emp_country == "JM" else {}
-        )
-
-        ni_category_override = (
-            _resolve_uk_ni_category_override(db, emp, period_end or date.today(), emp_rate_map)
-            if emp_country == "UK" else None
-        )
-        code_wages_rules = (
-            get_code_wages_classification(db, emp_country, organization_id, as_of=period_end or date.today())
-            if emp_country == "IN" else {}
-        )
-        epf_base_rules = (
-            get_epf_base_classification(db, emp_country, organization_id, as_of=period_end or date.today())
-            if emp_country == "IN" else {}
-        )
-        esi_base_rules = (
-            get_esi_base_classification(db, emp_country, organization_id, as_of=period_end or date.today())
-            if emp_country == "IN" else {}
-        )
-        pt_base_rules = (
-            get_pt_base_classification(db, emp_country, organization_id, as_of=period_end or date.today())
-            if emp_country == "IN" else {}
-        )
-        ca_taxability_rules = (
-            get_ca_taxability_rules_bundle(db, organization_id, as_of=period_end or date.today())
-            if emp_country == "CA" else {}
-        )
-        us_taxability_rules = (
-            get_us_taxability_rules_bundle(db, organization_id, as_of=period_end or date.today())
-            if emp_country == "US" else {}
-        )
-        au_taxability_rules = (
-            get_au_taxability_rules_bundle(db, organization_id, as_of=period_end or date.today())
-            if emp_country == "AU" else {}
-        )
-        au_statutory_deduction_orders = (
-            _load_au_active_court_orders(db, emp.id, organization_id, period_end or date.today())
-            if emp_country == "AU" else []
-        )
-        salary_tds_inputs = (
-            get_india_salary_tds_inputs(db, organization_id, emp.id, india_tax_year_for_date(period_end or date.today()))
-            if emp_country == "IN" else {}
-        )
-        pr_certificate_inputs = (
-            get_pr_certificate_inputs(db, organization_id, emp.id) if emp_country == "PR" else {}
-        )
-        employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
-
-        # Delegate to the strategy engine
-        ctx = build_context_from_employee(
-            emp, gross=gross, basic=basic, hra=hra,
-            special_allowance=special, overtime=overtime,
-            additional_compensation=additional_compensation,
-            unpaid_leave_days=unpaid_leave_days,
-            country=emp_country, rate_map=emp_rate_map, slabs=emp_slabs,
-            calendar_days=_calendar_days(period_start, period_end),
-            code_wages_rules=code_wages_rules,
-            epf_base_rules=epf_base_rules, esi_base_rules=esi_base_rules, pt_base_rules=pt_base_rules,
-            ca_taxability_rules=ca_taxability_rules,
-            us_taxability_rules=us_taxability_rules,
-            au_taxability_rules=au_taxability_rules,
-            au_statutory_deduction_orders=au_statutory_deduction_orders,
-            other_income_for_tds=salary_tds_inputs.get("other_income_for_tds", Decimal("0")),
-            tds_already_deducted=salary_tds_inputs.get("tds_already_deducted", Decimal("0")),
-            annual_claims_total=salary_tds_inputs.get("claims_total", Decimal("0")),
-            annual_perquisites_total=salary_tds_inputs.get("perquisites_total", Decimal("0")),
-            work_state=work_state, state_rate_map=state_rate_map, state_slabs=state_slabs,
-            **germany_kwargs,
-            france_inputs=france_inputs,
-            **hk_inputs,
-        ireland_inputs=ireland_inputs,
-            sweden_inputs=sweden_inputs,
-            italy_inputs=italy_inputs,
-            saudi_inputs=saudi_inputs,
-            south_africa_inputs=south_africa_inputs,
-            netherlands_inputs=netherlands_inputs,
-            japan_inputs=japan_inputs,
-            nz_inputs=nz_inputs,
-            poland_inputs=pl_inputs,
-            malaysia_inputs=my_inputs,
-            belgium_inputs=be_inputs,
-            mexico_inputs=mexico_inputs,
-            brazil_inputs=brazil_inputs,
-            pay_date=period_end or date.today(),
-            ni_category_override=ni_category_override,
-            **ytd_inputs,
-            **org_levy_inputs,
-            **option2_inputs,
-            **pr_certificate_inputs,
-            **_sg_named_allowance_inputs(emp_country, allowance_items),
-            **(_sg_employment_inputs(db, organization_id, emp, period_start, period_end,
-                                     attendance_by_employee.get(emp.id, []) if period_start and period_end else None)
-               if emp_country == "SG" else {}),
-        )
-        if switzerland_attrs is not None:
-            _switzerland_service.apply_ch_context(ctx, switzerland_attrs)
-        try:
-            calc = calculate_payroll(ctx, calculation_mode)
-        except _HongKongBlocked as exc:
-            # Hong Kong fail-closed (no Active pack / missing statutory row /
-            # missing worker fact). Must precede the generic handler below
-            # (HongKongCalculationBlockedError subclasses it). Before this the
-            # error aborted the WHOLE preview, the UI fell back to "CTC/12"
-            # placeholder rows with 0 totals and a fake Ready status. Surface
-            # the named reason per employee instead, like France/Germany.
-            results.append({
-                "employeeId": emp.id,
-                "country": emp_country,
-                "employeeName": employee_name,
-                "department": getattr(emp, "department", None),
-                "attendanceStatus": "active" if is_active else "inactive",
-                "blocked": True,
-                "blockedReasonCode": f"HK_{str(getattr(exc, 'key', 'BLOCKED')).upper()}",
-                "blockedReasonMessage": str(exc),
-                "calculationTrace": None,
             })
-            continue
-        except MissingComplianceConfigurationError as exc:
-            # Mexico: a statutory block refuses the preview with the employee and
-            # every reason named (see the calc_inputs refusal above). Other
-            # countries re-raise as before.
-            if emp_country != "MX" or not hasattr(exc, "reasons"):
+            if emp_country == "CH":
+                # Swiss lines/totals/trace (only CH rows carry the key)
+                results[-1]["switzerland"] = _switzerland_service.ch_payslip_snapshot(calc)
+            if emp_country == "MX":
+                # Mexico trace (MX-063) — preview only, nothing persisted (MX-039).
+                results[-1]["mxPreview"] = calc.mx_result
+
+            totals["count"] += 1
+            totals["totalGross"] += calc.gross
+            totals["totalTax"] += calc.tds
+            totals["totalContributions"] += calc.total_deductions - calc.tds
+            totals["totalNet"] += calc.net_pay
+            # Same figures per employee country — each in its own currency.
+            country_totals = by_country.setdefault(emp_country, {
+                "count": 0, "totalGross": Decimal("0"), "totalTax": Decimal("0"),
+                "totalContributions": Decimal("0"), "totalNet": Decimal("0"),
+            })
+            country_totals["count"] += 1
+            country_totals["totalGross"] += calc.gross
+            country_totals["totalTax"] += calc.tds
+            country_totals["totalContributions"] += calc.total_deductions - calc.tds
+            country_totals["totalNet"] += calc.net_pay
+        except HTTPException:
+            raise                                           # intentional 4xx refusals keep their own status and message
+        except MissingComplianceConfigurationError as _exc:
+            # Every country's *CalculationBlockedError subclasses this (UAE, Brazil, Italy, Netherlands, Saudi Arabia,
+            # Singapore, South Africa, Sweden, Switzerland, Belgium, Japan, Malaysia, New Zealand, Poland, Spain ...) and a
+            # plain missing statutory row is one too. For ONE employee it is that employee's blocked row, not a refusal of
+            # the whole run. Mexico keeps its own all-or-nothing preview_block (raised above as an HTTPException).
+            if str(locals().get("emp_country") or getattr(emp, "country_code", None) or country).upper() == "MX":
                 raise
-            from app.modules.payroll import mexico_run_service as _mx_run
-
-            raise _mx_run.preview_block(exc, emp)
-        except FranceCalculationBlockedError as exc:
-            # Same diagnostic contract as Germany below: one blocked France
-            # employee never aborts the whole preview (FR-027 reason shown).
-            results.append({
-                "employeeId": emp.id,
-                "country": emp_country,
-                "employeeName": employee_name,
-                "department": getattr(emp, "department", None),
-                "attendanceStatus": "active" if is_active else "inactive",
-                "blocked": True,
-                "blockedReasonCode": exc.code,
-                "blockedReasonMessage": exc.message,
-                "calculationTrace": None,
-            })
+            results.append(_preview_failure_row(db, emp, country, _exc))
             continue
-        except GermanyCalculationError as exc:
-            # Preview is diagnostic across a batch — one blocked German
-            # employee must not abort the whole preview. Surface the
-            # block + trace instead. (Phase 8BI: a real run,
-            # generate_payslips_for_run, now ALSO doesn't abort the whole
-            # batch for this specific exception — it persists a FAILED
-            # PayslipItem per blocked employee instead of raising past
-            # the whole loop; unlike preview, it never returns a
-            # non-persisted diagnostic dict, since a real run must leave
-            # a queryable record behind.)
-            results.append({
-                "employeeId": emp.id,
-                "country": emp_country,
-                "employeeName": employee_name,
-                "department": getattr(emp, "department", None),
-                "attendanceStatus": "active" if is_active else "inactive",
-                "blocked": True,
-                "blockedReasonCode": exc.code,
-                "blockedReasonMessage": exc.message,
-                "calculationTrace": exc.trace.to_dict() if exc.trace else None,
-            })
+        except Exception as _exc:
+            results.append(_preview_failure_row(db, emp, country, _exc))
             continue
-
-        results.append({
-            "employeeId": emp.id,
-            "country": emp_country,
-            "employeeName": employee_name,
-            "department": getattr(emp, "department", None),
-            "attendanceStatus": "active" if is_active else "inactive",
-            "payableDays": float(calc.payable_days),
-            "totalWorkingDays": float(calc.calendar_days),
-            "unpaidLeaveDays": calc.unpaid_leave_days,
-            "attendanceDeduction": float(calc.attendance_deduction),
-            "perDaySalary": float(calc.per_day_salary),
-            "monthlyGross": float(calc.gross),
-            "allowanceItems": [{"key": i["key"], "label": i["label"], "amount": float(i["amount"])} for i in allowance_items],
-            "monthlyTax": float(calc.tds),
-            # Canada: the parts of monthlyTax, so the run can show Federal and
-            # Provincial separately (they add up to monthlyTax, less TD1X extra).
-            "federalIncomeTax": float(calc.federal_income_tax),
-            "stateIncomeTax": float(calc.state_income_tax),
-            "monthlyPf": float(calc.employee_pf),
-            "monthlyEsi": float(calc.employee_esi),
-            "monthlyPt": float(calc.professional_tax),
-            "monthlyEmployeeLwf": float(calc.employee_lwf),
-            "monthlyEmployerLwf": float(calc.employer_lwf),
-            "monthlySocialSecurity": float(calc.social_security),
-            "monthlyMedicare": float(calc.medicare),
-            "monthlyNi": float(calc.ni_employee),
-            "monthlyEmployeePension": float(calc.employee_pension),
-            # UK: same "preview must never disagree with the final persisted
-            # payslip" reasoning as monthlyEmployeePension above — the
-            # Student Loan deduction genuinely reduces net_pay but had no
-            # preview-screen column, so it only showed up as an unexplained
-            # drop in Net Pay once the run was actually generated.
-            "monthlyStudyLoanDeduction": float(calc.study_loan_deduction),
-            "monthlyPostgradLoanDeduction": float(calc.postgrad_loan_deduction),
-            # total_deductions includes tds; subtract it here so "Contributions"
-            # and "Taxes" are non-overlapping components that add up to the
-            # actual total deduction, matching how the UI displays them side
-            # by side (see get_bank_transfer_summary for the same tds overlap).
-            "monthlyContributions": float(calc.total_deductions - calc.tds),
-            "monthlyNet": float(calc.net_pay),
-            "employerPf": float(calc.employer_pf),
-            "employerEps": float(calc.employer_eps),
-            "employerPfResidual": float(calc.employer_pf_residual),
-            "employerEdli": float(calc.employer_edli),
-            "employerNps": float(calc.employer_nps),
-            "employerEsi": float(calc.employer_esi),
-            "employerSs": float(calc.employer_social_security),
-            "employerMedicare": float(calc.employer_medicare),
-            "employerPension": float(calc.employer_pension),
-            "employeePension": float(calc.employee_pension),
-            "employerNi": float(calc.employer_ni),
-            "employerApprenticeshipLevy": float(calc.employer_apprenticeship_levy),
-            "autoEnrolmentStatus": calc.auto_enrolment_status,
-            "taxWeek": calc.tax_week,
-            "taxMonth": calc.tax_month,
-            "employerCpp2": float(calc.employer_cpp2),
-            "cppBaseAmount": float(calc.cpp_base_amount),
-            "cppFirstAdditionalAmount": float(calc.cpp_first_additional_amount),
-            "employerCppBase": float(calc.employer_cpp_base),
-            "employerCppFirstAdditional": float(calc.employer_cpp_first_additional),
-            "employerEht": float(calc.employer_eht),
-            "employerBcEht": float(calc.employer_bc_eht),
-            "employerMbHeLevy": float(calc.employer_mb_he_levy),
-            "employerNlHapset": float(calc.employer_nl_hapset),
-            "employerQcHsf": float(calc.employer_qc_hsf),
-            "employerQcLabourStandards": float(calc.employer_qc_labour_standards),
-            "taxSlabRate": (
-                _au_payg_basis_label(calc) if emp_country == "AU"
-                else _get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country, annual_tax=calc.annual_tax)
-            ),
-        })
-        if emp_country == "CH":
-            # Swiss lines/totals/trace (only CH rows carry the key)
-            results[-1]["switzerland"] = _switzerland_service.ch_payslip_snapshot(calc)
-        if emp_country == "MX":
-            # Mexico trace (MX-063) — preview only, nothing persisted (MX-039).
-            results[-1]["mxPreview"] = calc.mx_result
-
-        totals["count"] += 1
-        totals["totalGross"] += calc.gross
-        totals["totalTax"] += calc.tds
-        totals["totalContributions"] += calc.total_deductions - calc.tds
-        totals["totalNet"] += calc.net_pay
-        # Same figures per employee country — each in its own currency.
-        country_totals = by_country.setdefault(emp_country, {
-            "count": 0, "totalGross": Decimal("0"), "totalTax": Decimal("0"),
-            "totalContributions": Decimal("0"), "totalNet": Decimal("0"),
-        })
-        country_totals["count"] += 1
-        country_totals["totalGross"] += calc.gross
-        country_totals["totalTax"] += calc.tds
-        country_totals["totalContributions"] += calc.total_deductions - calc.tds
-        country_totals["totalNet"] += calc.net_pay
 
     default_country = _resolve_org_country(db, organization_id)
     return {
@@ -22054,6 +22149,8 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             "totalNet": float(totals["totalNet"]),
             "blockedCount": sum(1 for r in results if r.get("blocked")),
         },
+        # Why employees are blocked, grouped by reason (empty when none are).
+        "blockedSummary": _preview_blocked_summary(results),
         # Mixed-country preview: `totals` adds currencies together; these
         # are the per-country figures, each in that country's currency.
         "totalsByCountry": [
@@ -22084,10 +22181,18 @@ def _au_payg_basis_label(calc) -> str:
 
 
 def _get_slab_label(annual_income: Decimal, slabs: List[TaxSlab], country: str,
-                     annual_tax: Decimal = None) -> str:
+                     annual_tax: Decimal = None, taxable_income: Decimal = None) -> str:
     """Return the rate label of the applicable tax slab for display.
     When annual_tax is provided and equals 0 (e.g. after Section 87A
-    rebate), returns a rebate-aware label instead of the raw bracket."""
+    rebate), returns a rebate-aware label instead of the raw bracket.
+    `taxable_income` (QA BUG-001 follow-up): the annualised income the ENGINE actually taxed, after
+    any personal allowance, for countries whose calculator reports it (Trinidad and Tobago today).
+    The band is looked up on that figure, and an allowance that covers everything shows "0%" -
+    before, the label used gross income, so every TT row read "25%" even where PAYE was 0."""
+    if taxable_income is not None and country not in ("IN", "US", "UK"):
+        if taxable_income <= Decimal("0"):
+            return "0%"
+        annual_income = taxable_income
     if country == "IN":
         taxable = max(Decimal("0"), annual_income - _IN_STANDARD_DEDUCTION)
     elif country == "US":
@@ -24550,7 +24655,7 @@ def generate_au_superstream_report(
     if template.report_type != "SUPERSTREAM":
         raise BadRequestException(f"generate_au_superstream_report is only for SUPERSTREAM templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
 
     run = db.query(PayrollRun).filter(PayrollRun.id == payroll_run_id, PayrollRun.organization_id == organization_id).first()
     if not run:
@@ -24649,7 +24754,7 @@ def generate_au_state_payroll_tax_return(
     if template.report_type != "AU_PAYROLL_TAX_RETURN":
         raise BadRequestException(f"generate_au_state_payroll_tax_return is only for AU_PAYROLL_TAX_RETURN templates, not {template.report_type!r}.")
     if template.status != "Active":
-        raise BadRequestException(f"Template {template.template_key} v{template.version} is not Active.")
+        raise BadRequestException(template_not_active_message(template))
 
     work_state = (work_state or "").strip().upper()
     if work_state not in _AU_PAYROLL_TAX_COMPONENT_BY_WORK_STATE:
@@ -36104,9 +36209,17 @@ def _get_currency_symbol(country: str) -> str:
         # with the frontend's own currency display.
         "BBD": "Bds$", "KYD": "CI$", "DOP": "RD$", "GYD": "G$",
         "JMD": "J$", "BSD": "B$", "TTD": "TT$",
+        # Poland: the zloty sign is not in the PDF base font, so the ISO code is the symbol (same
+        # convention as AED / SAR / BHD above).
+        "PLN": "PLN",
     }
     if country and country.upper() in _iso_to_sym:
         return _iso_to_sym[country.upper()]
+    # A jurisdiction code resolves through its currency code (QA BUG-004): SE / HK / IT / SG / SA / CH / ZA ...
+    # used to fall through to "$" because only a handful of countries were listed below.
+    _code = _get_currency_code(country)
+    if _code in _iso_to_sym and _code != "USD":
+        return _iso_to_sym[_code]
     return {
         "IN": "\u20b9", "US": "$", "UK": "\u00a3",
         "AU": "A$", "DE": "\u20ac", "CA": "C$",
@@ -36139,6 +36252,13 @@ def _get_currency_code(country: str) -> str:
     }
     if country and country.upper() in _iso_codes:
         return country.upper()
+    # The jurisdiction's own currency (core/jurisdiction.py JURISDICTION_TAX_SCHEMAS[...]["currency"]), the
+    # same source registration and onboarding use. Before, SE / HK / IT / SG / AE / ES / JP / NZ / PL / MY / BE
+    # fell through to "USD" below (QA BUG-004).
+    from app.core.jurisdiction import JURISDICTION_TAX_SCHEMAS as _SCHEMAS
+    _schema_currency = (_SCHEMAS.get((country or "").upper()) or {}).get("currency")
+    if _schema_currency:
+        return _schema_currency
     return {
         "IN": "INR", "US": "USD", "UK": "GBP",
         "AU": "AUD", "DE": "EUR", "CA": "CAD",
@@ -36367,6 +36487,17 @@ def _payslip_identity_rows(country: str, data: dict) -> list:
         # masked in ordinary output).
         # Three slots like every country (the layout unpacks three rows): the
         # third is the HKICL bank-branch code in the bank-file format.
+        # QA BUG-004 (b): countries whose identifier the frontend payslip already defines
+        # (frontend/src/utils/jurisdictionLabels.js IDENTITY_FIELD) but this PDF mapping lacked, so their PDF showed
+        # blank "Tax ID / Reference / Routing" rows. Same labels and compliance_fields keys; masked server-side
+        # (SENSITIVE_FIELDS) where the field is sensitive. Three slots like every country (callers unpack three).
+        "IE": [("PPSN", cf.get("ppsn")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "SE": [("Personnummer", cf.get("swedish_id_number")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "IT": [("Codice fiscale", cf.get("codice_fiscale")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "CH": [("AHV No.", cf.get("ahv_number")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "NL": [("BSN", cf.get("bsn")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "BR": [("CPF", cf.get("cpf")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "ZA": [("SARS Tax Number", cf.get("tax_number")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
         "HK": [("HKID", mask_identifier(cf.get("hkid") or cf.get("passport_number"))),
                ("MPF Account", mask_account_last4(cf.get("mpf_member_account"))),
                ("Bank-Branch Code", "-".join(v for v in (cf.get("bank_code"), cf.get("branch_code")) if v) or None)],
@@ -36427,9 +36558,11 @@ def payslip_line_items_coded(data: dict, country: str):
     ...), so a payslip template can place a line by code. Same lines, labels,
     amounts and order as payslip_line_items — nothing is computed here."""
     # ── Build earnings & deduction items (pre-computed for layout) ──
+    from app.modules.payroll import payslip_profile as _profile      # QA BUG-004: per-country payslip profile
+    _earning_labels = _profile.earning_labels(country)
     earnings_items = [
-        ("basic", "Basic Salary", data["basicPay"]),
-        ("hra", "Housing Allowance" if country == "HK" else "House Rent Allowance (HRA)", data["hra"]),
+        ("basic", _earning_labels["basic"], data["basicPay"]),
+        ("hra", _earning_labels["hra"], data["hra"]),
     ]
     # Named allowance components (Transport/Medical/Other/...), if this org
     # has any configured — shown as their own line items, same as Overtime/
@@ -36438,7 +36571,7 @@ def payslip_line_items_coded(data: dict, country: str):
     for allowance in data.get("allowanceItems") or []:
         earnings_items.append((_allowance_code(allowance.get("key") or allowance.get("label")),
                                allowance["label"], allowance["amount"]))
-    earnings_items.append(("special", "Special Allowance", data["specialAllowance"]))
+    earnings_items.append(("special", _earning_labels["special"], data["specialAllowance"]))
     ov = float(data.get("overtime", 0) or 0)
     if ov > 0:
         earnings_items.append(("overtime", "Overtime", ov))
@@ -36449,6 +36582,9 @@ def payslip_line_items_coded(data: dict, country: str):
         earnings_items.append(("additional_compensation",
                                "Additional Wages (AW)" if country == "SG" else "Additional Compensation", add_comp))
 
+    if _profile.hides_zero_lines(country):
+        # Non-India payslips show no line whose amount is 0 (India keeps its fixed Basic / HRA / Special lines).
+        earnings_items = [e for e in earnings_items if float(e[2] or 0) != 0]
     deduction_items = []
     attendance_ded = float(data.get("attendanceDeduction", 0) or 0)
     if attendance_ded > 0:
@@ -36845,6 +36981,23 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     min_gap_after_net_words = 7 * mm
     min_gap_after_payment = 3 * mm
 
+    # Employee-details grid. India keeps its five fixed rows; every other country shows only the cells it has a
+    # value for (QA BUG-004: no blank "-" rows).
+    from app.modules.payroll import payslip_profile as _payslip_profile
+    _id_rows = _payslip_identity_rows(country, data)
+    if country == "IN":
+        emp_rows = [
+            [("Employee Name", data["employee"]), ("Employee ID", str(data["employeeId"]))],
+            [("Department", data["department"] or "-"), ("Designation", data.get("designation") or "-")],
+            [("Date of Joining", fmt_date(data.get("dateOfJoining"))), (_id_rows[0][0], _id_rows[0][1] or "-")],
+            [(_id_rows[1][0], _id_rows[1][1] or "-"), ("Bank", data.get("bankName") or "-")],
+            [("Account No.", mask_account(data["bankAccount"])), (_id_rows[2][0], _id_rows[2][1] or "-")],
+        ]
+    else:
+        _cells = _payslip_profile.employee_detail_cells(
+            country, {**data, "dateOfJoining": fmt_date(data.get("dateOfJoining"))}, _id_rows, mask_account)
+        emp_rows = [_cells[i:i + 2] for i in range(0, len(_cells), 2)]
+
     earnings_table_h = hdr_h + len(earnings_items) * cell_h + cell_h
     deductions_table_h = hdr_h + len(deduction_items) * cell_h + cell_h
     table_h = max(earnings_table_h, deductions_table_h)
@@ -36853,7 +37006,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         24 * mm +           # header
         14 * mm +           # sub-header
         6 * mm +            # employee details heading
-        5 * row_h +         # 5 employee rows
+        len(emp_rows) * row_h +   # employee rows (5 for India)
         6 * mm +            # earnings heading
         table_h +
         3 * sum_row_h +     # summary
@@ -36936,14 +37089,6 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
             c.setFont(F, 10)
             c.drawString(vx + 3 * mm, baseline, str(val))
 
-    id_row1, id_row2, id_row3 = _payslip_identity_rows(country, data)
-    emp_rows = [
-        [("Employee Name", data["employee"]), ("Employee ID", str(data["employeeId"]))],
-        [("Department", data["department"] or "-"), ("Designation", data.get("designation") or "-")],
-        [("Date of Joining", fmt_date(data.get("dateOfJoining"))), (id_row1[0], id_row1[1] or "-")],
-        [(id_row2[0], id_row2[1] or "-"), ("Bank", data.get("bankName") or "-")],
-        [("Account No.", mask_account(data["bankAccount"])), (id_row3[0], id_row3[1] or "-")],
-    ]
     for row in emp_rows:
         draw_detail_row(y, row_h, row)
         y -= row_h
@@ -37066,14 +37211,19 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # ══════════════════════════════════════════════════════════════════════
     # 6. NET SALARY IN WORDS
     # ══════════════════════════════════════════════════════════════════════
-    words = _amount_to_words(float(data["netPay"] or 0))
     c.setFillColor(gray_900)
     c.setFont(FB, 12)
     c.drawString(margin_l, y, "Net Salary in Words")
     y -= 6 * mm
     c.setFont(F, 12)
-    suffix = f"{currency_word} Only." if currency_word else "Only."
-    c.drawString(margin_l, y, f"{words} {suffix}")
+    if country == "IN":
+        words = _amount_to_words(float(data["netPay"] or 0))
+        suffix = f"{currency_word} Only." if currency_word else "Only."
+        net_words_line = f"{words} {suffix}"
+    else:
+        # International wording with the country's currency name (India keeps lakh / crore).
+        net_words_line = _payslip_profile.net_in_words(data["netPay"], country, _get_currency_code(country))
+    c.drawString(margin_l, y, net_words_line)
     y -= gap_after_net_words
 
     # ══════════════════════════════════════════════════════════════════════
@@ -37086,14 +37236,18 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     c.line(col_mid, y, col_mid, y - 2 * pd_row_h)
     c.line(margin_l, y - pd_row_h, margin_r, y - pd_row_h)
 
+    if country == "IN":
+        pay_cells = [("Payment Mode", "Bank Transfer (NEFT)"), ("Salary Credit Date", fmt_date(data["payDate"]))]
+    else:
+        # The country's own payment rail from bank_routing.py, or plain "Bank Transfer" when it has no scheme.
+        pay_cells = [("Payment Mode", _payslip_profile.payment_mode(country)), ("Salary Credit Date", fmt_date(data["payDate"]))]
     c.setFillColor(gray_900)
     c.setFont(FB, 10)
-    c.drawString(margin_l + 3 * mm, y - pd_row_h + 3.2 * mm, "Payment Mode")
-    c.drawString(col_mid + 3 * mm, y - pd_row_h + 3.2 * mm, "Salary Credit Date")
-
+    for _i, (_label, _value) in enumerate(pay_cells):          # label row first, then the value row (as before)
+        c.drawString((margin_l if _i == 0 else col_mid) + 3 * mm, y - pd_row_h + 3.2 * mm, _label)
     c.setFont(F, 10.5)
-    c.drawString(margin_l + 3 * mm, y - 2 * pd_row_h + 3.2 * mm, "Bank Transfer" if country == "HK" else "Bank Transfer (NEFT)")
-    c.drawString(col_mid + 3 * mm, y - 2 * pd_row_h + 3.2 * mm, fmt_date(data["payDate"]))
+    for _i, (_label, _value) in enumerate(pay_cells):
+        c.drawString((margin_l if _i == 0 else col_mid) + 3 * mm, y - 2 * pd_row_h + 3.2 * mm, _value)
     y -= 2 * pd_row_h + gap_after_payment
 
     # ══════════════════════════════════════════════════════════════════════

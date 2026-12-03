@@ -13,7 +13,7 @@ def payslip_line_items(data: dict, country: str):
     # ── Build earnings & deduction items (pre-computed for layout) ──
     earnings_items = [
         ("Basic Salary", data["basicPay"]),
-        ("Housing Allowance" if country == "HK" else "House Rent Allowance (HRA)", data["hra"]),
+        ("House Rent Allowance (HRA)" if country == "IN" else "Housing Allowance", data["hra"]),   # QA BUG-004: non-India label
     ]
     # Named allowance components (Transport/Medical/Other/...), if this org
     # has any configured — shown as their own line items, same as Overtime/
@@ -21,7 +21,7 @@ def payslip_line_items(data: dict, country: str):
     # catch-all, listed after these named slices.
     for allowance in data.get("allowanceItems") or []:
         earnings_items.append((allowance["label"], allowance["amount"]))
-    earnings_items.append(("Special Allowance", data["specialAllowance"]))
+    earnings_items.append(("Special Allowance" if country == "IN" else "Other Allowances", data["specialAllowance"]))   # QA BUG-004
     ov = float(data.get("overtime", 0) or 0)
     if ov > 0:
         earnings_items.append(("Overtime", ov))
@@ -31,6 +31,9 @@ def payslip_line_items(data: dict, country: str):
         # engine used (engine/countries/singapore.py — OW = gross − AW).
         earnings_items.append(("Additional Wages (AW)" if country == "SG" else "Additional Compensation", add_comp))
 
+    if country != "IN":
+        # QA BUG-004 (deliberate, mirrored here): a non-India payslip shows no line whose amount is 0.
+        earnings_items = [e for e in earnings_items if float(e[1] or 0) != 0]
     deduction_items = []
     attendance_ded = float(data.get("attendanceDeduction", 0) or 0)
     if attendance_ded > 0:

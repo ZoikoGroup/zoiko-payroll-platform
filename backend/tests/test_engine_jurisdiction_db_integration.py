@@ -3269,8 +3269,10 @@ def test_au_june_2026_pay_date_blocks_before_the_2026_27_pack_starts_but_july_ge
     db.commit()
     emp = _au_employee(db, organization.id, "AU-RES")
 
-    with pytest.raises(MissingComplianceConfigurationError, match="No Australian PAYG bands in force for 2026-06-30"):
-        service.preview_payroll_run(db, organization.id, [emp.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
+    june = service.preview_payroll_run(db, organization.id, [emp.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
+    row = june["employees"][0]                    # QA BUG-8/10: a per-employee block, not a refusal of the whole run
+    assert row["blocked"] is True and "No Australian PAYG bands in force for 2026-06-30" in row["blockedReasonMessage"]
+    assert june["totals"]["count"] == 0 and june["totals"]["blockedCount"] == 1
 
     out = service.preview_payroll_run(db, organization.id, [emp.id], "AU", date(2026, 7, 1), date(2026, 7, 31))
     row = out["employees"][0]
@@ -3336,5 +3338,8 @@ def test_june_2026_working_holiday_maker_still_gets_15_percent_while_a_resident_
     assert row["taxSlabRate"] == "Working holiday maker"
     assert row["monthlyTax"] == 799.0          # floor(floor(5333.33) x 15%)
 
-    with pytest.raises(MissingComplianceConfigurationError, match="No Australian PAYG bands in force"):
-        service.preview_payroll_run(db, organization.id, [whm.id, resident.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
+    both = service.preview_payroll_run(db, organization.id, [whm.id, resident.id], "AU", date(2026, 6, 1), date(2026, 6, 30))
+    rows = {r["employeeId"]: r for r in both["employees"]}
+    assert not rows[whm.id].get("blocked") and rows[whm.id]["monthlyTax"] == 799.0     # still calculated
+    assert rows[resident.id]["blocked"] is True
+    assert "No Australian PAYG bands in force" in rows[resident.id]["blockedReasonMessage"]

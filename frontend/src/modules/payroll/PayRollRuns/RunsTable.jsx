@@ -4,6 +4,7 @@ import { deletePayRun } from "../../../service/payrollService";
 import { nextStatus as nextStatusLabel } from "./runWorkflow";
 import { formatCurrency, createCurrencyFormatterForCode, getCountryNameFromCode, getCurrencyForJurisdiction } from "../../../utils/currency";
 import RunCurrencyAmount from "../../../components/payroll/RunCurrencyAmount";
+import { shortBlockedReason } from "./reviewBlocked";
 import { getPayrollLabels } from "../../../utils/jurisdictionLabels";
 
 function fmtCurrencyLocal(n, fmtCurrency) {
@@ -280,8 +281,11 @@ export default function RunsTable({
                                 Ready
                               </span>
                             )}
-                            {emp.blocked && emp.blockedReasonMessage && (
-                              <p className="mt-1 max-w-[220px] text-[10px] leading-tight text-error">{emp.blockedReasonMessage}</p>
+                            {emp.blocked && (emp.blockedReasonMessage || emp.blockedReasonCode) && (
+                              <p className="mt-1 max-w-[240px] text-[10px] leading-tight text-error" title={emp.blockedReasonMessage}
+                                 data-testid="blocked-reason">
+                                {shortBlockedReason(emp)}
+                              </p>
                             )}
                           </td>
                         </tr>

@@ -10,7 +10,10 @@ const DIR = "modules/payroll/Payroll_Employees/";
 const h = await import(pathToFileURL(resolve(SRC, `${DIR}employeeImportHeaders.js`)).href);
 const v = await import(pathToFileURL(resolve(SRC, `${DIR}employeeImportValues.js`)).href);
 const mapping = readFileSync(resolve(SRC, `${DIR}ImportColumnMapping.jsx`), "utf-8");
-const modal = readFileSync(resolve(SRC, `${DIR}EmployeeBulkImportModal.jsx`), "utf-8");
+// The template builder moved out of the modal into employeeImportTemplate.js (QA BUG-9, so it can be tested for every
+// country); these text checks look at both files.
+const modal = readFileSync(resolve(SRC, `${DIR}EmployeeBulkImportModal.jsx`), "utf-8")
+  + "\n" + readFileSync(resolve(SRC, `${DIR}employeeImportTemplate.js`), "utf-8");
 const f = await import(pathToFileURL(resolve(SRC, `${DIR}employeeImportFile.js`)).href);
 const XLSX = await import("xlsx");
 

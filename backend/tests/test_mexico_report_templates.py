@@ -337,3 +337,25 @@ def test_an_isn_return_also_needs_its_state_pack_and_g4(db, monkeypatch):
     _signed(monkeypatch)
     _active_pack(db, "MX-ISN-CDMX-2026", "CDMX")
     assert _refusal(db, isn) is None                                   # a dedicated report: no field proof needed
+
+
+def test_generating_from_a_template_that_is_not_active_says_what_to_do(db):
+    """QA BUG-003: an organisation that generates a report whose template is not Active sees which
+    country/report is unavailable and who must act - not an internal template key."""
+    from app.modules.payroll import service
+
+    template = service.upsert_report_template(db, __import__("app.modules.payroll.schemas", fromlist=["x"]).ReportTemplateUpsert(
+        templateKey="MX-AGUINALDO-STATEMENT", name="Aguinaldo statement", reportType="MX_AGUINALDO",
+        jurisdictionCountry="MX", reportingYear="2026", documentScope="PER_EMPLOYEE"), actor_id=None)
+    assert template.status != "Active"
+    message = service.template_not_active_message(template)
+    assert message == ("This report isn't available yet for Mexico. "
+                       "A Zoiko administrator must activate the Aguinaldo statement template.")
+    from app.core.exceptions import BadRequestException
+    import pytest
+
+    with pytest.raises(BadRequestException) as exc:
+        service.require_active_report_template(db, template.id, country="MX", report_types=("MX_AGUINALDO",),
+                                               wrong_country_message=lambda t: "wrong country",
+                                               wrong_type_message=lambda t: "wrong type")
+    assert "A Zoiko administrator must activate the Aguinaldo statement template." in str(exc.value.message)

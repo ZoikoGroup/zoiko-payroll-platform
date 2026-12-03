@@ -1266,6 +1266,9 @@ class PayrollResult:
     employer_lwf: Decimal = Decimal("0")
     tds: Decimal = Decimal("0")
     annual_tax: Decimal = Decimal("0")
+    # Annualised income the engine actually taxed (after any personal allowance); None where the country's
+    # calculator does not report it. Display only (the run review's tax-band label) - never an input.
+    taxable_income_annual: Decimal = None
     # India: monthly breakdown of what's already folded into `tds` above
     # (tds = base tax + surcharge + cess) — informational, never summed
     # again into total_employee_deductions. Zero for every country/employee
