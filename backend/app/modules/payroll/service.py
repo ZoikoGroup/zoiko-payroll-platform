@@ -1673,7 +1673,7 @@ def check_jurisdiction_readiness(
 # Mexico (ZP-MX-ENG-001): MX-003 — only the signed, effective-dated canonical
 # pack; an org-synced copy would drop the row-level dates that separate the
 # January and February UMA rows (MX-004).
-_CANONICAL_PACK_ONLY_COUNTRIES = ("SG", "HK", "SA", "NL", "MX", "BR", "ZA", "PL", "MY", "BE", "AE", "ES")
+_CANONICAL_PACK_ONLY_COUNTRIES = ("SG", "HK", "SA", "NL", "MX", "BR", "ZA", "PL", "MY", "BE", "AE", "ES", "JP")
 # Countries whose payroll refuses an AMBIGUOUS resolution: more than one Active
 # canonical tax pack covering the payroll date (activation already forbids the
 # overlap; this keeps a corrupted / manually edited database from silently
@@ -21474,8 +21474,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     # exists yet during preview, so period_end (falling back to today, the
     # resolver's own default) stands in for the eventual run.pay_date.
     org_opted_in = _org_uses_canonical_tax_pack(db, organization_id)
+    _initial_rate_date = (pay_date or period_end or date.today()) if country == "JP" else (period_end or date.today())
     rate_map, slabs, _canonical_rates, _pack = _resolve_effective_rate_inputs(
-        db, organization_id, country, period_end or date.today(), org_opted_in,
+        db, organization_id, country, _initial_rate_date, org_opted_in,
     )
     allowance_components = (_mx_run.read_only_allowance_components(_mx_policy) if country == "MX"
                             else _resolve_allowance_components(db, organization_id))
@@ -21538,6 +21539,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     # with what generate_payslips_for_run would actually do for the same
     # employee — _resolve_employee_calc_inputs already gets this right;
     # this mirrors it here.
+    # (_country_rate_cache / _country_rate_errors are initialized below.)
     _country_rate_cache: dict = {country: (rate_map, slabs, _canonical_rates, _pack)}
     # Countries whose statutory pack could not be resolved: their employees
     # are shown blocked with the reason, the other countries still calculate.
@@ -21573,25 +21575,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             if period_start and period_end else 0
         )
 
+        emp_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
         # Full monthly salary split — no proration in the 30-day model
-        stored_basic = getattr(emp, "basic", None)
-        stored_hra = getattr(emp, "hra", None)
-        if stored_basic is not None and stored_hra is not None:
-            monthly_basic = _round2(Decimal(str(stored_basic)) / period_divisor)
-            monthly_hra   = _round2(Decimal(str(stored_hra)) / period_divisor)
-            basic   = monthly_basic
-            hra     = monthly_hra
-        else:
-            basic_pct, hra_pct = _resolve_salary_split_pct(db, organization_id)
-            basic     = _round2(monthly_gross * basic_pct / 100)
-            hra       = _round2(monthly_gross * hra_pct / 100)
-        # Named allowance components (Transport/Medical/Other/...) are carved
-        # out of gross next, in both branches above — Special Allowance is
-        # still exactly the same remainder it always was, just computed
-        # after these named slices too. Empty `allowance_components` (the
-        # common case — no org has configured any yet) makes this a no-op.
-        allowance_items, allowance_total = _compute_allowance_components(allowance_components, monthly_gross)
-        special = _round2(monthly_gross - basic - hra - allowance_total)
+        basic, hra, special, allowance_items, allowance_total = _split_period_salary(
+            db, organization_id, emp, emp_country, monthly_gross, period_divisor, allowance_components,
+        )
 
         is_active = emp.status == EmployeeStatus.ACTIVE
         overtime = Decimal("0")
@@ -21610,15 +21598,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
         # named allowances/Special), not a change to gross itself.
         gross = basic + hra + special + allowance_total + overtime + additional_compensation
 
-        # Phase 7 fix: resolve THIS employee's own country (falling back to
-        # the batch-level `country` exactly like _resolve_employee_country
-        # does for every other entry point), not the caller's top-level
-        # argument unconditionally — see _country_rate_cache's comment above.
-        emp_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
+        _emp_rate_date = (pay_date or period_end or date.today()) if emp_country == "JP" else (period_end or date.today())
         if emp_country not in _country_rate_cache and emp_country not in _country_rate_errors:
             try:
                 _country_rate_cache[emp_country] = _resolve_effective_rate_inputs(
-                    db, organization_id, emp_country, period_end or date.today(), org_opted_in,
+                    db, organization_id, emp_country, _emp_rate_date, org_opted_in,
                 )
             except MissingComplianceConfigurationError as exc:
                 # A country with no Active statutory pack blocks ITS employees
@@ -21744,7 +21728,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # rows, notices, prior-bonus figures, work conditions and hours. Read-only.
             japan_inputs = (
                 jurisdiction_hooks.call("JP", "calc_inputs", db, None, emp, None,
-                                        as_of=period_end or date.today(),
+                                        as_of=(pay_date or period_end or date.today()),
                                         period=(period_start, period_end)
                                         if period_start and period_end else None)
                 if emp_country == "JP" else None
@@ -21981,7 +21965,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             belgium_inputs=be_inputs,
             mexico_inputs=mexico_inputs,
             brazil_inputs=brazil_inputs,
-            pay_date=period_end or date.today(),
+            pay_date=(pay_date or period_end or date.today()) if emp_country == "JP" else (period_end or date.today()),
             ni_category_override=ni_category_override,
             **ytd_inputs,
             **org_levy_inputs,
@@ -27182,20 +27166,9 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
     )
 
     # Full period salary split — no proration in the 30-day model
-    stored_basic = getattr(employee, "basic", None)
-    stored_hra = getattr(employee, "hra", None)
-    if stored_basic is not None and stored_hra is not None:
-        basic   = _round2(Decimal(str(stored_basic)) / period_divisor)
-        hra     = _round2(Decimal(str(stored_hra)) / period_divisor)
-    else:
-        basic_pct, hra_pct = _resolve_salary_split_pct(db, run.organization_id)
-        basic     = _round2(monthly_gross * basic_pct / 100)
-        hra       = _round2(monthly_gross * hra_pct / 100)
-    # Named allowance components carved out of gross next — Special
-    # Allowance is still exactly the remainder, just computed after these
-    # named slices too. None/empty makes this a no-op (unchanged behavior).
-    allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
-    special = _round2(monthly_gross - basic - hra - allowance_total)
+    basic, hra, special, allowance_items, allowance_total = _split_period_salary(
+        db, run.organization_id, employee, country, monthly_gross, period_divisor, allowance_components or [],
+    )
 
     is_active = employee.status == EmployeeStatus.ACTIVE
     overtime  = Decimal("0")
@@ -32441,6 +32414,40 @@ def attempt_transmit_elster_transmission(db: Session, transmission_id: int, orga
 
 
 from app.modules.payroll.hardcoded_defaults import _DEFAULT_BASIC_PCT, _DEFAULT_HRA_PCT  # noqa: E402
+
+
+def _split_period_salary(
+    db: Session,
+    organization_id: Optional[int],
+    employee,
+    country: Optional[str],
+    monthly_gross: Decimal,
+    period_divisor: Decimal,
+    allowance_components: list,
+) -> tuple:
+    """Split period gross into (basic, hra, special, allowance_items, allowance_total).
+
+    Uses stored basic/hra when both are explicitly set; otherwise Japan puts
+    the full non-allowance salary into Basic (no India-style HRA/Special split,
+    which japan.py treats as unreviewed OTHER_EARNINGS), and other countries
+    use the org's Basic/HRA policy percentages.
+    """
+    allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
+    stored_basic = getattr(employee, "basic", None)
+    stored_hra = getattr(employee, "hra", None)
+    if stored_basic is not None and stored_hra is not None:
+        basic = _round2(Decimal(str(stored_basic)) / period_divisor)
+        hra = _round2(Decimal(str(stored_hra)) / period_divisor)
+        special = _round2(monthly_gross - basic - hra - allowance_total)
+        return basic, hra, special, allowance_items, allowance_total
+    if (country or "").upper() == "JP":
+        basic = _round2(monthly_gross - allowance_total)
+        return basic, Decimal("0"), Decimal("0"), allowance_items, allowance_total
+    basic_pct, hra_pct = _resolve_salary_split_pct(db, organization_id)
+    basic = _round2(monthly_gross * basic_pct / 100)
+    hra = _round2(monthly_gross * hra_pct / 100)
+    special = _round2(monthly_gross - basic - hra - allowance_total)
+    return basic, hra, special, allowance_items, allowance_total
 
 
 def _resolve_salary_split_pct(db: Session, organization_id: Optional[int]) -> tuple:

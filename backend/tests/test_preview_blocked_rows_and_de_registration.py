@@ -248,3 +248,265 @@ def test_registration_requires_steuernummer_but_compliance_save_does_not():
     # The Company Compliance save path only checks formats — an existing German
     # organisation without a Steuernummer can still save its details.
     assert validate_tax_identifiers_or_raise("Germany", {"ust_idnr": "DE312345678"}) == {"ust_idnr": "DE312345678"}
+
+
+# ── HTTP /runs/preview serialization & Japan canonical pack ──────────────
+
+
+def _preview_http_post(db, org, payload):
+    import time
+    from fastapi.testclient import TestClient
+
+    from app.core.security import hash_password
+    from app.database import get_db
+    from app.main import app
+    from app.modules.auth.models import User, UserRole
+    from app.modules.auth.service import issue_access_token
+    from app.modules.billing.entitlements import require_active_subscription
+
+    user = db.query(User).filter(User.organization_id == org.id).first()
+    if user is None:
+        user = User(
+            email=f"payroll-{org.id}@example.com",
+            hashed_password=hash_password("Test-Password-1!"),
+            role=UserRole.ORG_ADMIN,
+            organization_id=org.id,
+            first_name="Org",
+            last_name="Admin",
+            is_active=True,
+            is_verified=True,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    token = issue_access_token(user, mfa_at=int(time.time()))
+    saved = dict(app.dependency_overrides)
+    app.dependency_overrides.update({
+        get_db: lambda: db,
+        require_active_subscription: lambda: None,
+    })
+    try:
+        return TestClient(app).post(
+            "/api/payroll/runs/preview",
+            json=payload,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(saved)
+
+
+def test_preview_blocked_japan_rows_serialize_over_http(db, organization):
+    from app.modules.payroll import japan_service as jp
+
+    jp_emp = _employee(db, organization, "JP-BL1", "JP")
+    payload = {
+        "employeeIds": [jp_emp.id],
+        "country": "JP",
+        "periodStart": "2026-06-01",
+        "periodEnd": "2026-06-30",
+        "payDate": "2026-06-30",
+    }
+    # Without an Active JP pack, FastAPI surfaces a clean 400 naming the missing pack.
+    missing_pack = _preview_http_post(db, organization, payload)
+    assert missing_pack.status_code == 400, missing_pack.text
+    assert "active statutory pack" in missing_pack.json()["detail"]
+
+    # With an Active JP pack but missing employee/employer records, FastAPI must
+    # return 200 with blocked=True (not 500 ResponseValidationError).
+    pack = jp.seed_japan_pack(db)
+    pack.status = "Active"
+    db.commit()
+
+    resp = _preview_http_post(db, organization, payload)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["totals"]["count"] == 0
+    assert body["totals"]["blockedCount"] == 1
+    assert len(body["employees"]) == 1
+    row = body["employees"][0]
+    assert row["employeeId"] == jp_emp.id
+    assert row["blocked"] is True
+    assert row["blockedReasonCode"]
+    assert row["blockedReasonMessage"]
+    assert row["monthlyGross"] is None
+    assert row["monthlyNet"] is None
+
+
+def test_preview_mixed_calculated_and_blocked_rows_over_http(db, organization):
+    in_emp = _employee(db, organization, "IN-OK1", "IN")
+    jp_emp = _employee(db, organization, "JP-BL2", "JP")
+    resp = _preview_http_post(db, organization, {
+        "employeeIds": [in_emp.id, jp_emp.id],
+        "country": "IN",
+        "periodStart": "2026-06-01",
+        "periodEnd": "2026-06-30",
+        "payDate": "2026-06-30",
+    })
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["totals"]["count"] == 1, body
+    assert body["totals"]["blockedCount"] == 1
+    by_id = {r["employeeId"]: r for r in body["employees"]}
+    assert by_id[in_emp.id]["blocked"] is False
+    assert by_id[in_emp.id]["monthlyNet"] > 0
+    assert by_id[jp_emp.id]["blocked"] is True
+    assert by_id[jp_emp.id]["monthlyNet"] is None
+
+
+def test_japan_preview_and_run_use_canonical_pack_without_org_sync(db, monkeypatch):
+    import app.core.code_generation as code_generation
+    from app.modules.organizations.models import Organization
+    from app.modules.payroll import japan_service as jp
+    from app.modules.payroll import service
+    from app.modules.payroll.engine.countries import japan_content as content
+    from app.modules.payroll.models import (
+        ContributionRate, PayrollEmployee, PayrollRun, PayslipItem, TaxSlab,
+    )
+
+    monkeypatch.setattr(code_generation, "generate_business_code",
+                        lambda db_, org_id, prefix, *a, **k: f"JP{prefix}00001")
+
+    org = Organization(organization_name="Zoiko Japan Test", organization_code="ZOIKOJP",
+                       country="Japan", currency="JPY")
+    db.add(org)
+    db.flush()
+
+    pack = jp.seed_japan_pack(db)
+    for row in db.query(ContributionRate).filter(
+        ContributionRate.jurisdiction_pack_id == pack.id,
+        ContributionRate.component_key.in_(("jp_wht_rounding", "jp_withholding_method")),
+    ):
+        row.text_value = "DOWN" if row.component_key == "jp_wht_rounding" else "TABLES_ONLY"
+    for row in db.query(TaxSlab).filter(
+        TaxSlab.jurisdiction_pack_id == pack.id,
+        TaxSlab.rule_type == content.JP_EARNING_CLASS_RULE,
+        TaxSlab.tax_regime.in_(("OT_BASE", "MIN_WAGE")),
+    ):
+        if row.filing_status == "SALARY":
+            row.assessment_basis = "INCLUDED"
+        elif row.filing_status == "OVERTIME":
+            row.assessment_basis = "EXCLUDED"
+    db.add_all([
+        TaxSlab(
+            jurisdiction_pack_id=pack.id, organization_id=None, jurisdiction_country="JP",
+            rule_type=content.JP_WHT_MONTHLY_RULE, tax_column="PRIMARY", tax_table_number="0",
+            min_amount=Decimal("0"), max_amount=Decimal("100000000"),
+            rate_pct=Decimal("0"), flat_amount=Decimal("5000"),
+            rate_label="Synthetic test WHT", tax_formula="test",
+        ),
+        TaxSlab(
+            jurisdiction_pack_id=pack.id, organization_id=None, jurisdiction_country="JP",
+            rule_type=content.JP_HEALTH_RATE_RULE, tax_regime="KYOKAI_KENPO", jurisdiction_state="13",
+            min_amount=Decimal("0"), max_amount=None, rate_pct=Decimal("10"),
+            rate_label="Synthetic test health", tax_formula="test",
+        ),
+        TaxSlab(
+            jurisdiction_pack_id=pack.id, organization_id=None, jurisdiction_country="JP",
+            rule_type=content.JP_MIN_WAGE_RULE, jurisdiction_state="13",
+            min_amount=Decimal("0"), max_amount=None, rate_pct=Decimal("0"), flat_amount=Decimal("1000"),
+            rate_label="Synthetic test min wage", tax_formula="test",
+            effective_from=date(2026, 1, 1),
+        ),
+    ])
+    pack.status = "Active"
+    db.flush()
+
+    emp = PayrollEmployee(
+        organization_id=org.id, employee_code="JP-001", name="Kenji Watanabe",
+        country_code="JP", ctc=Decimal("3600000"), compliance_fields={},
+    )
+    db.add(emp)
+    db.flush()
+
+    reg = jp.record_employer_registration(db, org.id, {
+        "effective_from": date(2026, 1, 1),
+        "health_insurer_type": "KYOKAI_KENPO",
+        "health_insurer_prefecture": "13",
+        "ei_industry_class": "GENERAL",
+    }, 1)
+    jp.approve_employer_registration(db, org.id, reg.id, 2)
+    wc = jp.record_work_conditions(db, org.id, {
+        "effective_from": date(2026, 1, 1),
+        "working_time_system": "STANDARD",
+        "week_start_day": 0,
+        "scheduled_daily_minutes": 480,
+        "scheduled_monthly_hours": Decimal("160"),
+        "workplace_prefecture": "13",
+        "scheduled_weekdays": "0,1,2,3,4",
+        "statutory_day_off_weekday": 6,
+        "public_holidays_off": True,
+    }, 1)
+    jp.approve_work_conditions(db, org.id, wc.id, 2)
+    prof = jp.record_worker_tax_profile(db, org.id, emp.id, {
+        "effective_from": date(2026, 1, 1),
+        "residency_status": "RESIDENT",
+        "declaration_class": "PRIMARY",
+        "dependants_count": 0,
+    }, 1)
+    jp.approve_worker_tax_profile(db, org.id, prof.id, 2)
+    enr = jp.record_social_insurance_enrollment(db, org.id, emp.id, {
+        "effective_from": date(2026, 1, 1),
+        "health_eligible": True,
+        "pension_eligible": True,
+        "smr_health_grade": 22,
+        "smr_pension_grade": 22,
+        "smr_health_amount": Decimal("300000"),
+        "smr_pension_amount": Decimal("300000"),
+        "care_state": "NOT_COVERED",
+        "child_support_state": "EXEMPT",
+    }, 1)
+    jp.approve_social_insurance_enrollment(db, org.id, enr.id, 2)
+    ei = jp.record_employment_insurance_profile(db, org.id, emp.id, {
+        "effective_from": date(2026, 1, 1),
+        "insured": True,
+        "industry_class": "GENERAL",
+    }, 1)
+    jp.approve_employment_insurance_profile(db, org.id, ei.id, 2)
+    notice = jp.record_resident_tax_assessment(db, org.id, emp.id, {
+        "municipality_code": "131016",
+        "fiscal_notice_year": 2026,
+        "notice_id": "N-JP-1",
+        "received_on": date(2026, 5, 20),
+        "first_deduction_month": date(2026, 6, 1),
+        "monthly_amounts": {
+            f"{2026 + (5 + m) // 12}-{((5 + m) % 12) + 1:02d}": "10000"
+            for m in range(12)
+        },
+        "total_amount": "120000",
+        "source_hash": "a" * 64,
+    }, 1)
+    jp.approve_resident_tax_assessment(db, org.id, notice.id, 2)
+    db.commit()
+
+    # No CompanyComplianceDetails.active_pack_id was assigned — JP must read the
+    # Active canonical pack directly. Also pass a payDate in the next month to
+    # verify preview uses payDate rather than periodEnd.
+    resp = _preview_http_post(db, org, {
+        "employeeIds": [emp.id],
+        "country": "JP",
+        "periodStart": "2026-06-01",
+        "periodEnd": "2026-06-30",
+        "payDate": "2026-07-10",
+    })
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["totals"]["count"] == 1, body["employees"][0].get("blockedReasonMessage")
+    assert body["totals"]["blockedCount"] == 0
+    assert body["totalsByCountry"][0]["currency"] == "JPY"
+    row = body["employees"][0]
+    assert row["blocked"] is False
+    assert row["monthlyGross"] == 300000.0
+    assert row["monthlyTax"] == 5000.0
+    assert row["monthlyNet"] > 0
+
+    run = PayrollRun(
+        organization_id=org.id, period_label="June 2026",
+        period_start=date(2026, 6, 1), period_end=date(2026, 6, 30), pay_date=date(2026, 7, 10),
+    )
+    db.add(run)
+    db.commit()
+    service.generate_payslips_for_run(db, run, org.id, employee_ids=[emp.id])
+    item = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).one()
+    assert float(item.net_pay) == row["monthlyNet"]
+    assert item.jp_calculation_snapshot is not None
