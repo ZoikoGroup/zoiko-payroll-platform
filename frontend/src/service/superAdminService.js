@@ -1082,9 +1082,14 @@ export const approveSwissCatalogScheme = (id, reason) =>
 export const activateSwissCatalogScheme = (id, reason) =>
   _chRequest(`${CH_SA}/schemes/${id}/activate`, { body: { reason: reason || null } });
 
-// Earning classification rules (Draft + Approved; only Approved rows govern).
+// Earning classification rules. A saved rule governs at once (one Super
+// Admin, no source document); older Draft rows can still be approved.
 export const listSwissTaxabilityRules = (params) => apiFetch(`${CH_SA}/taxability-rules`, { params });
 export const createSwissTaxabilityRule = (payload) => _chRequest(`${CH_SA}/taxability-rules`, { body: payload });
+// One click: every regular pay item counts toward every Swiss obligation;
+// existing Approved rules are kept. Returns { created, skipped }.
+export const applyStandardSwissClassification = () =>
+  _chRequest(`${CH_SA}/taxability-rules/apply-standard`, { body: {} });
 export const approveSwissTaxabilityRule = (id, reason) =>
   _chRequest(`${CH_SA}/taxability-rules/${id}/approve`, { body: { reason: reason || null } });
 

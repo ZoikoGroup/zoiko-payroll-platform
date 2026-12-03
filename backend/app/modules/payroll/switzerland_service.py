@@ -830,15 +830,20 @@ def list_ch_taxability_rules(db: Session, status: Optional[str] = None) -> List[
 
 def create_ch_taxability_rule(db: Session, data, actor_id: Optional[int],
                               correlation_id: Optional[str] = None) -> dict:
+    """One Super Admin saves a rule and it governs at once (2026-12-03:
+    simplified - no separate approver and no source document). Saving still
+    closes the previous Approved rule for the same scope the day before, so
+    history replays unchanged."""
     if data.taxComponent not in CH_TAXABILITY_COMPONENTS:
         raise BadRequestException(f"taxComponent must be one of {list(CH_TAXABILITY_COMPONENTS)}")
     _check_dates(data.effectiveFrom, data.effectiveTo)
-    _check_source(db, data.sourceDocumentId)
+    source_id = getattr(data, "sourceDocumentId", None)
+    _check_source(db, source_id)
     row = TaxabilityRule(
         jurisdiction_country="CH", jurisdiction_state=data.jurisdictionState, earning_type=data.earningType,
         tax_component=data.taxComponent, is_taxable=data.isTaxable, treatment=data.treatment,
         effective_from=data.effectiveFrom, effective_to=data.effectiveTo, organization_id=None,
-        status="Draft", source_document_id=data.sourceDocumentId, created_by_id=actor_id,
+        status="Draft", source_document_id=source_id, created_by_id=actor_id,
     )
     db.add(row)
     db.flush()
@@ -846,26 +851,21 @@ def create_ch_taxability_rule(db: Session, data, actor_id: Optional[int],
               new={"status": "Draft", "earningType": row.earning_type, "taxComponent": row.tax_component,
                    "isTaxable": row.is_taxable, "treatment": row.treatment}, reason=data.reason,
               correlation_id=correlation_id)
+    _approve_rule(db, row, actor_id, data.reason, correlation_id)
     return _rule_view(row)
 
 
-def approve_ch_taxability_rule(db: Session, rule_id: int, actor_id: Optional[int], reason: Optional[str] = None,
-                               correlation_id: Optional[str] = None) -> dict:
-    row = db.get(TaxabilityRule, rule_id)
-    if row is None or row.jurisdiction_country != "CH" or row.organization_id is not None:
-        raise NotFoundException("CH taxability rule", rule_id)
-    if row.status != "Draft":
-        raise BadRequestException(f"only a Draft rule can be approved (this one is {row.status})")
-    if actor_id is None or actor_id == row.created_by_id:
-        raise BadRequestException("the rule must be approved by a Super Admin other than its author")
-    if row.source_document_id is None:
-        raise BadRequestException("a CH classification needs a source document before it can be approved")
+def _approve_rule(db: Session, row: TaxabilityRule, actor_id: Optional[int], reason: Optional[str],
+                  correlation_id: Optional[str]) -> None:
+    """Make a Draft rule govern: close the overlapping Approved rule for the
+    same scope the day before, then mark this one Approved (audited)."""
     previous = (db.query(TaxabilityRule).filter(
         TaxabilityRule.jurisdiction_country == "CH", TaxabilityRule.organization_id.is_(None),
         TaxabilityRule.status == "Approved", TaxabilityRule.earning_type == row.earning_type,
         TaxabilityRule.tax_component == row.tax_component,
         TaxabilityRule.jurisdiction_state.is_(None) if row.jurisdiction_state is None
         else TaxabilityRule.jurisdiction_state == row.jurisdiction_state,
+        TaxabilityRule.id != row.id,
     ).with_for_update().all())
     to_close = []
     for prev in previous:
@@ -886,7 +886,96 @@ def approve_ch_taxability_rule(db: Session, rule_id: int, actor_id: Optional[int
     _ch_audit(db, actor_id, "approve", "taxability_rule", row.id, old={"status": "Draft"},
               new={"status": "Approved", "closedIds": [p.id for p in to_close]}, reason=reason,
               correlation_id=correlation_id)
+
+
+def approve_ch_taxability_rule(db: Session, rule_id: int, actor_id: Optional[int], reason: Optional[str] = None,
+                               correlation_id: Optional[str] = None) -> dict:
+    """Approve an older Draft rule (rules saved since 2026-12-03 are Approved
+    on save). Any Super Admin; no source document needed."""
+    row = db.get(TaxabilityRule, rule_id)
+    if row is None or row.jurisdiction_country != "CH" or row.organization_id is not None:
+        raise NotFoundException("CH taxability rule", rule_id)
+    if row.status != "Draft":
+        raise BadRequestException(f"only a Draft rule can be approved (this one is {row.status})")
+    _approve_rule(db, row, actor_id, reason, correlation_id)
     return _rule_view(row)
+
+
+# Standard Swiss classification (2026-12-03): every regular pay item counts
+# toward every Swiss contribution and the withholding tax - the AHV
+# "massgebender Lohn" includes salary, allowances, overtime and bonuses, and
+# ALV / UVG / BVG / KTG / QST follow the same wage. QST also needs PERIODIC
+# vs APERIODIC: one-off extras (bonus / rewards) are APERIODIC, everything
+# else PERIODIC. `named_allowances` covers every org-defined allowance key
+# (see _apply_named_allowance_fallback). The minimum-wage check and the
+# Lohnausweis boxes are not contributions and keep their own rules.
+CH_STANDARD_OBLIGATIONS = (CH_AHV, CH_IV, CH_EO, CH_ALV, CH_UVG, CH_BVG, CH_KTG, CH_QST)
+CH_STANDARD_EARNING_TYPES = ("base_salary", "hra", "special_allowance", "overtime", "additional_compensation",
+                             "named_allowances")
+CH_STANDARD_APERIODIC = frozenset({"additional_compensation"})
+CH_STANDARD_EFFECTIVE_FROM = date(2026, 1, 1)
+CH_NAMED_ALLOWANCES = "named_allowances"
+CH_STANDARD_REASON = "standard Swiss classification"
+
+
+def apply_standard_ch_classification(db: Session, actor_id: Optional[int], reason: Optional[str] = None,
+                                     correlation_id: Optional[str] = None) -> dict:
+    """One click: an Approved CH-wide rule for every standard pay item under
+    every Swiss obligation. A pair that already has an Approved CH-wide rule
+    in force is left exactly as it is (a Super Admin's own rule wins), so
+    running it again creates nothing."""
+    existing = {
+        (r.tax_component, r.earning_type)
+        for r in db.query(TaxabilityRule).filter(
+            TaxabilityRule.jurisdiction_country == "CH", TaxabilityRule.organization_id.is_(None),
+            TaxabilityRule.jurisdiction_state.is_(None), TaxabilityRule.status == "Approved",
+            (TaxabilityRule.effective_to.is_(None)) | (TaxabilityRule.effective_to >= CH_STANDARD_EFFECTIVE_FROM),
+        )
+    }
+    created = skipped = 0
+    for component in CH_STANDARD_OBLIGATIONS:
+        for earning_type in CH_STANDARD_EARNING_TYPES:
+            if (component, earning_type) in existing:
+                skipped += 1
+                continue
+            treatment = None
+            if component == CH_QST:
+                treatment = "APERIODIC" if earning_type in CH_STANDARD_APERIODIC else "PERIODIC"
+            row = TaxabilityRule(
+                jurisdiction_country="CH", jurisdiction_state=None, earning_type=earning_type,
+                tax_component=component, is_taxable=True, treatment=treatment,
+                effective_from=CH_STANDARD_EFFECTIVE_FROM, effective_to=None, organization_id=None,
+                status="Draft", source_document_id=None, created_by_id=actor_id,
+            )
+            db.add(row)
+            db.flush()
+            _ch_audit(db, actor_id, "create", "taxability_rule", row.id,
+                      new={"status": "Draft", "earningType": earning_type, "taxComponent": component,
+                           "isTaxable": True, "treatment": treatment, "standard": True},
+                      reason=reason or CH_STANDARD_REASON, correlation_id=correlation_id)
+            _approve_rule(db, row, actor_id, reason or CH_STANDARD_REASON, correlation_id)
+            created += 1
+    return {"created": created, "skipped": skipped}
+
+
+def _apply_named_allowance_fallback(taxability: dict, qst_treatment: dict, earnings: dict) -> tuple:
+    """Org-defined allowances reach the engine under their own keys
+    ("transport", "medical", ...). A key with no rule of its own takes the
+    `named_allowances` rule of each obligation (and its QST treatment), so
+    the standard set covers every organisation's allowance names."""
+    named = [k for k in (earnings or {}) if k not in CH_STANDARD_EARNING_TYPES]
+    if not named:
+        return taxability, qst_treatment
+    taxability = {obl: dict(rules or {}) for obl, rules in (taxability or {}).items()}
+    qst_treatment = dict(qst_treatment or {})
+    for rules in taxability.values():
+        if CH_NAMED_ALLOWANCES in rules:
+            for key in named:
+                rules.setdefault(key, rules[CH_NAMED_ALLOWANCES])
+    if CH_NAMED_ALLOWANCES in qst_treatment:
+        for key in named:
+            qst_treatment.setdefault(key, qst_treatment[CH_NAMED_ALLOWANCES])
+    return taxability, qst_treatment
 
 
 # ── wage floors (CollectiveAgreement, CH) ───────────────────────────────
@@ -1932,9 +2021,12 @@ def ch_calc_context(db: Session, organization_id: int, employee, payroll_date: d
         if pack_id is not None:
             canton_maps[canton] = _pack_params(db, db.get(JurisdictionPack, pack_id), payroll_date)
     other_pct = profile.ch_other_employment_pct
+    # Org-defined allowance keys fall back to the `named_allowances` rule.
+    classification, qst_treatment = _apply_named_allowance_fallback(
+        i["taxability"], _qst_treatments(db, organization_id, payroll_date), earnings)
     attrs = {
         "organization_id": organization_id, "payroll_date": payroll_date, "earnings": earnings, "ytd": i["ytd"],
-        "ch_classification": i["taxability"], "ch_qst_treatment": _qst_treatments(db, organization_id, payroll_date),
+        "ch_classification": classification, "ch_qst_treatment": qst_treatment,
         "ch_federal_pack_id": i["federalPack"]["id"], "ch_federal_pack_version": i["federalPack"]["version"],
         "ch_alv_proration_rule": CH_ALV_PRORATION_RULE,
         "ch_work_canton": work, "ch_canton_rate_maps": canton_maps,

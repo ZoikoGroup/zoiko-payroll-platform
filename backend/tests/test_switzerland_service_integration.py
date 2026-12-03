@@ -234,6 +234,33 @@ def test_canton_work_state_never_replaces_the_federal_rate_map(db, ch):
     assert _item(db, run, ch.emp).ch_calculation_snapshot["totals"]["ch_employee_total"] is not None
 
 
+def test_the_one_click_standard_classification_is_enough_to_calculate(db, ch):
+    """2026-12-03: with only the standard set (Super Admin's one click), a
+    worker paid basic + HRA + special allowance + an org allowance
+    ("transport") + a bonus calculates — no ch_taxability / ch_classification
+    / ch_qst_treatment block."""
+    from app.modules.payroll import switzerland_service
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    from app.modules.payroll.policy.models import PolicyAllowanceComponent
+    from app.modules.payroll.policy.service import get_active_policy
+
+    db.query(TaxabilityRule).filter(TaxabilityRule.jurisdiction_country == "CH",
+                                    TaxabilityRule.tax_component != "ch_la").delete()
+    ch.emp.basic, ch.emp.hra = None, None                         # the policy split: basic, HRA, special
+    policy = get_active_policy(db, ch.org.id)
+    db.add(PolicyAllowanceComponent(policy_id=policy.id, key="transport", label="Transport", flat_amount=D("300")))
+    db.add(PayrollAttendanceRecord(organization_id=ch.org.id, employee_id=ch.emp.id, date=date(2026, 3, 10),
+                                   status="present", bonus=D("500"), rewards=D("0"), other_compensation=D("0")))
+    db.commit()
+    assert switzerland_service.apply_standard_ch_classification(db, actor_id=None)["created"] == 48
+    db.commit()
+
+    out = service.preview_payroll_run(db, ch.org.id, [ch.emp.id], "CH", date(2026, 3, 1), date(2026, 3, 31))
+    row = out["employees"][0]
+    assert not row.get("blocked"), row.get("blockedReasonMessage")
+    assert out["totals"]["count"] == 1 and out["totals"]["totalGross"] > 0
+
+
 def test_preview_payroll_run_carries_the_swiss_snapshot(db, ch):
     out = service.preview_payroll_run(db, ch.org.id, [ch.emp.id], "CH", date(2026, 3, 1), date(2026, 3, 31))
     row = out["employees"][0] if "employees" in out else out["results"][0]

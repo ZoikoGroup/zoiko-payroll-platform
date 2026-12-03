@@ -1701,6 +1701,7 @@ POST,/api/super-admin/compliance/switzerland/schemes/{scheme_id}/activate,platfo
 POST,/api/super-admin/compliance/switzerland/schemes/{scheme_id}/approve,platform,approve,approve,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/switzerland/taxability-rules,platform,read,taxability-rules,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/switzerland/taxability-rules,platform,create,taxability-rules,super_admin,platform,,,,no,
+POST,/api/super-admin/compliance/switzerland/taxability-rules/apply-standard,platform,create,apply-standard,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/switzerland/taxability-rules/{rule_id}/approve,platform,approve,approve,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/switzerland/wage-floors,platform,read,wage-floors,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/switzerland/wage-floors,platform,create,wage-floors,super_admin,platform,,,,no,
