@@ -214,16 +214,18 @@ export default function PayrollRunsPage() {
         wizardConfig.periodEnd,
         calculationMode,
         wizardConfig.payDate,
+        wizardConfig.schedule,
       );
       setPreviewData(data);
       if (data?.calculationMode) setCalculationModeOverride(data.calculationMode);
-    } catch {
-      addToast?.("Failed to calculate payroll preview.", "error");
+    } catch (err) {
+      // Show the server's reason (e.g. "Weekly pay isn't supported for IN").
+      addToast?.(err?.message || "Failed to calculate payroll preview.", "error");
       setPreviewData(null);
     } finally {
       setLoadingPreview(false);
     }
-  }, [jurisdictionCountry, wizardConfig.periodStart, wizardConfig.periodEnd, wizardConfig.payDate, calculationMode, addToast]);
+  }, [jurisdictionCountry, wizardConfig.periodStart, wizardConfig.periodEnd, wizardConfig.payDate, wizardConfig.schedule, calculationMode, addToast]);
 
   const loadReadiness = useCallback(async (empIds) => {
     if (!wizardConfig.periodStart || !wizardConfig.periodEnd || !empIds?.length) return;
