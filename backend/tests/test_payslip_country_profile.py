@@ -158,3 +158,37 @@ def test_generic_payslip_pdf_uses_the_countrys_own_currency(db, organization, co
     spec = payslip_profile.CURRENCIES[code]
     assert f"One Thousand Five Hundred {spec[1]} Only" in text, f"{country}: amount in words should name {spec[1]!r}"
     assert "NEFT" not in text and "Rupee" not in text
+
+
+# ── (b) batch 1: countries whose identifier the frontend defines but the PDF mapping lacked ─────────────────
+
+@pytest.mark.parametrize("country,label,key", [
+    ("IE", "PPSN", "ppsn"), ("SE", "Personnummer", "swedish_id_number"), ("IT", "Codice fiscale", "codice_fiscale"),
+    ("CH", "AHV No.", "ahv_number"), ("NL", "BSN", "bsn"), ("BR", "CPF", "cpf"), ("ZA", "SARS Tax Number", "tax_number"),
+])
+def test_identifier_rows_match_the_frontend_payslip_definition(country, label, key):
+    """The labels and compliance_fields keys are the ones frontend/src/utils/jurisdictionLabels.js IDENTITY_FIELD uses."""
+    import re
+    from pathlib import Path
+
+    from app.modules.payroll import payslip_profile, service
+
+    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "utils" / "jurisdictionLabels.js").read_text(encoding="utf-8")
+    assert re.search(rf'{country}: \{{ label: "{re.escape(label)}", get: \(p\) => p\.complianceFields\?\.{key} \}}', js), "frontend definition"
+    rows = service._payslip_identity_rows(country, {"complianceFields": {key: "VALUE-1"}})
+    assert rows[0] == (label, "VALUE-1") and len(rows) == 3
+    cells = payslip_profile.employee_detail_cells(country, {"employee": "A", "employeeId": 1}, rows, lambda a: "-")
+    assert (label, "VALUE-1") in cells and not any(value in (None, "", "-") for _l, value in cells)
+    empty = payslip_profile.employee_detail_cells(
+        country, {"employee": "A", "employeeId": 1}, service._payslip_identity_rows(country, {"complianceFields": {}}), lambda a: "-")
+    assert [lbl for lbl, _v in empty] == ["Employee Name", "Employee ID"]            # no blank identifier row
+
+
+@pytest.mark.parametrize("country", ["FR", "ES", "AE", "JP", "NZ", "PL", "MY", "SA"])
+def test_countries_with_no_identifier_source_show_no_identifier_rows(country):
+    """NO SOURCE in the repo for what these countries' payslips must list: nothing is invented, no blank row is printed."""
+    from app.modules.payroll import payslip_profile, service
+
+    cells = payslip_profile.employee_detail_cells(
+        country, {"employee": "A", "employeeId": 1}, service._payslip_identity_rows(country, {"complianceFields": {}}), lambda a: "-")
+    assert [lbl for lbl, _v in cells] == ["Employee Name", "Employee ID"]

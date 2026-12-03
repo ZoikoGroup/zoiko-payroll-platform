@@ -36405,6 +36405,17 @@ def _payslip_identity_rows(country: str, data: dict) -> list:
         # masked in ordinary output).
         # Three slots like every country (the layout unpacks three rows): the
         # third is the HKICL bank-branch code in the bank-file format.
+        # QA BUG-004 (b): countries whose identifier the frontend payslip already defines
+        # (frontend/src/utils/jurisdictionLabels.js IDENTITY_FIELD) but this PDF mapping lacked, so their PDF showed
+        # blank "Tax ID / Reference / Routing" rows. Same labels and compliance_fields keys; masked server-side
+        # (SENSITIVE_FIELDS) where the field is sensitive. Three slots like every country (callers unpack three).
+        "IE": [("PPSN", cf.get("ppsn")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "SE": [("Personnummer", cf.get("swedish_id_number")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "IT": [("Codice fiscale", cf.get("codice_fiscale")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "CH": [("AHV No.", cf.get("ahv_number")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "NL": [("BSN", cf.get("bsn")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "BR": [("CPF", cf.get("cpf")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
+        "ZA": [("SARS Tax Number", cf.get("tax_number")), ("Payment Mode", bank_routing.payment_mode_label(country)), ("Routing", None)],
         "HK": [("HKID", mask_identifier(cf.get("hkid") or cf.get("passport_number"))),
                ("MPF Account", mask_account_last4(cf.get("mpf_member_account"))),
                ("Bank-Branch Code", "-".join(v for v in (cf.get("bank_code"), cf.get("branch_code")) if v) or None)],
