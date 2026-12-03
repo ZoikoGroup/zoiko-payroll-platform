@@ -290,3 +290,56 @@ def test_assert_jurisdiction_ready_unaffected_for_a_different_country(db, organi
         service._assert_jurisdiction_ready({}, [], "IN", organization.id)
     finally:
         shared_module._VALIDATION_ENABLED_COUNTRIES.discard("ZZ")
+
+
+# ── QA bug report 2026-11-18 / Bug 4: registration country dropdown ──────
+
+def _frontend_registration_countries():
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "frontend" / "src" / "utils" / "registrationRegions.js"
+    if not src.exists():
+        pytest.skip("frontend sources not present")
+    text = src.read_text(encoding="utf-8")
+    body = text.split("export const REGISTRATION_COUNTRIES = [", 1)[1].split("];", 1)[0]
+    body = re.sub(r"//[^\n]*", "", body)
+    return re.findall(r'"([^"]+)"', body)
+
+
+def test_frontend_and_backend_registration_country_lists_are_identical():
+    from app.core.jurisdiction import REGISTRATION_COUNTRIES
+
+    assert _frontend_registration_countries() == list(REGISTRATION_COUNTRIES)
+    assert {"Japan", "Belgium"} <= set(REGISTRATION_COUNTRIES)
+
+
+def test_every_registration_country_has_dial_code_timezone_and_schema():
+    import re
+    from pathlib import Path
+
+    from app.core.jurisdiction import JURISDICTION_TAX_SCHEMAS, REGISTRATION_COUNTRIES, get_jurisdiction_code
+
+    root = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    if not root.exists():
+        pytest.skip("frontend sources not present")
+    phone = (root / "components" / "auth" / "PhoneInput.jsx").read_text(encoding="utf-8")
+    regions = (root / "utils" / "registrationRegions.js").read_text(encoding="utf-8")
+    tz_block = regions.split("const TIMEZONES_BY_COUNTRY = {", 1)[1].split("\n};", 1)[0]
+    dial_block = phone.split("export const DIAL_CODES = {", 1)[1].split("};", 1)[0]
+    for name in REGISTRATION_COUNTRIES:
+        assert f'"{name}":' in dial_block, f"{name}: no dial code in PhoneInput.jsx"
+        assert re.search(rf'"{re.escape(name)}":', tz_block), f"{name}: no timezone list in registrationRegions.js"
+        code = get_jurisdiction_code(name)
+        assert code, f"{name}: no jurisdiction code"
+        # Canada is the one pre-existing country with no tax-identifier schema.
+        assert code in JURISDICTION_TAX_SCHEMAS or code == "CA", f"{name}: no JURISDICTION_TAX_SCHEMAS entry"
+
+
+@pytest.mark.parametrize("country", ["Japan", "Belgium"])
+def test_registration_for_japan_and_belgium_is_refused_with_a_clear_reason_without_an_active_pack(db, country):
+    with pytest.raises(BadRequestException) as exc:
+        register_enterprise(db, _register_data(country))
+    message = str(exc.value.detail if hasattr(exc.value, "detail") else exc.value)
+    assert "not yet configured for organization registration" in message or "not yet available for onboarding" in message
+    assert db.query(Organization).count() == 0

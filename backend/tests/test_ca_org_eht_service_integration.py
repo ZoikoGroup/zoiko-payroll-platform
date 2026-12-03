@@ -34,7 +34,21 @@ def _restore_org_levy_switch():
     shared._ORG_LEVY_ACCUMULATOR_ENABLED_COUNTRIES.update(original)
 
 
+def _ensure_provincial_brackets(db, state):
+    """A province that withholds income tax needs real provincial brackets in the
+    Active pack - the engine now blocks instead of silently using $0 (QA Bug 1).
+    These tests are about employer levies, so one minimal bracket is enough."""
+    from app.modules.payroll.models import TaxSlab
+    if db.query(TaxSlab).filter(TaxSlab.jurisdiction_country == "CA", TaxSlab.jurisdiction_state == state,
+                                TaxSlab.rule_type == "MARGINAL_RATE").first() is None:
+        db.add(TaxSlab(organization_id=None, jurisdiction_country="CA", jurisdiction_state=state,
+                       min_amount=Decimal("0"), max_amount=None, rate_pct=Decimal("5"),
+                       rate_label="5%", tax_formula="", rule_type="MARGINAL_RATE"))
+        db.commit()
+
+
 def _make_ca_employee(db, org_id, code, work_state="ON", ctc=Decimal("96000")):
+    _ensure_provincial_brackets(db, work_state)
     emp = PayrollEmployee(
         organization_id=org_id, employee_code=code, name=f"Employee {code}",
         country_code="CA", work_state=work_state, ctc=ctc,

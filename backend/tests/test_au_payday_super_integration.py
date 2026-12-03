@@ -22,6 +22,11 @@ from app.modules.payroll.schemas import PayslipItemCreate
 import app.modules.payroll.engine.countries.shared as shared
 
 
+import pytest as _pytest_au
+
+pytestmark = _pytest_au.mark.usefixtures("au_zero_payg_bands")  # QA Bug 1: AU blocks without PAYG bands
+
+
 def _make_au_employee(db, org_id, code="AU-PS-1"):
     emp = PayrollEmployee(
         organization_id=org_id, employee_code=code, name=f"Employee {code}",

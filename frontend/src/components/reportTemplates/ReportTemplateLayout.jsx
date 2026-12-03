@@ -21,7 +21,7 @@ import { actorLabel, describeAuditEntry, groupAuditEntries } from "./auditView";
 import Collapsible from "../jurisdiction/Collapsible";
 import { DisabledReason } from "../jurisdiction/PackRowTables";
 import { canApprove, deleteState, missingRequiredFields, toleranceLabel } from "./actions";
-import { activationBanner, activeOptionReason, availabilityLabel, listBadge, statusOptions } from "./readiness";
+import { activationBanner, activeOptionReason, availabilityLabel, listBadge, nextStepLine, visibleStatusOptions } from "./readiness";
 import Notice from "../jurisdiction/Notice";
 
 // Badge beside a status pill: "Not built" / "Blocked · G3", the backend's
@@ -400,7 +400,7 @@ export default function ReportTemplateLayout({
                   )}
                   <select className={inputClass + " w-auto"} value={detail.status} onChange={(e) => changeStatus(e.target.value)}
                     aria-describedby={activeReason ? "active-blocked-reason" : undefined} aria-label="Status">
-                    {statusOptions(STATUS_OPTIONS, detail).map((o) => (
+                    {visibleStatusOptions(STATUS_OPTIONS, detail).map((o) => (
                       <option key={o.value} value={o.value} disabled={o.disabled} title={o.reason || undefined}>
                         {o.value}{o.disabled && o.value === "Active" ? " (unavailable)" : ""}
                       </option>
@@ -422,6 +422,11 @@ export default function ReportTemplateLayout({
                 </div>
               </div>
 
+              {nextStepLine(detail) && (
+                <p data-testid="next-step-line" className="-mt-2 mb-3 text-xs text-foreground-muted">
+                  {nextStepLine(detail)}
+                </p>
+              )}
               {activeReason && activeReason !== banner?.message && (
                 <p id="active-blocked-reason" data-testid="active-blocked-reason" className="-mt-2 mb-3 text-xs text-foreground-muted">
                   <span className="font-semibold">Active is unavailable:</span> {activeReason}

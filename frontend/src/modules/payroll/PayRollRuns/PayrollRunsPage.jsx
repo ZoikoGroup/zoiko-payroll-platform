@@ -238,8 +238,9 @@ export default function PayrollRunsPage() {
         );
       }
     } catch (err) {
-      // Show the server's reason (e.g. "Weekly pay isn't supported for IN").
-      addToast?.(err?.message || "Failed to calculate payroll preview.", "error");
+      // Show the server's own reason (e.g. "Weekly pay isn't supported for IN",
+      // "No statutory configuration found for 'active statutory pack' (FR)").
+      addToast?.(err?.message ? `Payroll calculation blocked: ${err.message}` : "Failed to calculate payroll preview.", "error");
       setPreviewData(null);
     } finally {
       setLoadingPreview(false);

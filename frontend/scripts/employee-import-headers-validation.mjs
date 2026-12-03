@@ -474,6 +474,47 @@ check("import page reads hidden rows and offers 'Include hidden rows'",
     && modal.includes("complianceSampleFor(countryCode, spec)") && !modal.includes("const COMPLIANCE_SAMPLE_VALUES"));
 }
 
+// ── QA Bug 3: labels shared by several countries (IBAN, BIC, Employer
+//    Reference...) must resolve inside the IMPORTED country first ──────────
+{
+  const cf = await import(pathToFileURL(resolve(SRC, `${DIR}countryFieldSpecs.js`)).href);
+  const globalLast = {};                                  // the old, buggy lookup: last country wins
+  for (const sp of cf.COMPLIANCE_SPECS) globalLast[h.normalizeHeader(sp.label)] = sp;
+  // same order as autoTarget(): own country's column first, other countries only as "foreign"
+  const resolveHeader = (header, cc) => {
+    const own = h.complianceLookupFor(cc, (cf.COUNTRY_FIELD_SPECS[cc] || []).map((s) => ({ ...s, country: cc })));
+    const n = h.normalizeHeader(header);
+    if (own[n]) return { kind: "own", spec: own[n] };
+    return globalLast[n] ? { kind: "foreign", spec: globalLast[n] } : { kind: "none" };
+  };
+  check("autoTarget keeps own-country-first order in the modal",
+    modal.indexOf("if (ownCompliance[normalized])") > -1
+    && modal.indexOf("if (ownCompliance[normalized])") < modal.indexOf("NORMALIZED_FIELD_LOOKUP[normalized]")
+    && modal.indexOf("NORMALIZED_FIELD_LOOKUP[normalized]") < modal.indexOf("COMPLIANCE_HEADER_LOOKUP[normalized]"));
+  let collisions = 0;
+  for (const c of cf.COUNTRIES) {
+    const specs = cf.COUNTRY_FIELD_SPECS[c.code] || [];
+    const bad = [];
+    for (const sp of specs) {
+      const header = cf.complianceColumnHeader({ ...sp, country: c.code });
+      const r = resolveHeader(header, c.code);
+      if (globalLast[h.normalizeHeader(sp.label)]?.country !== c.code) collisions += 1;   // would have been mis-read before
+      if (r.kind !== "own" || r.spec.key !== sp.key) bad.push(`${header} -> ${r.kind}`);
+    }
+    check(`${c.code}: its own template columns all map to its own fields (no foreign)`, bad.length === 0 || (console.error(c.code, bad), false));
+  }
+  check("test is meaningful: shared labels exist across countries", collisions > 0);
+  check("DE file: IBAN and BIC resolve to Germany even though BE/SE declare them",
+    resolveHeader("IBAN (DE)", "DE").spec?.country === "DE" && resolveHeader("BIC (DE)", "DE").spec?.country === "DE");
+  check("IE file: Employer Reference resolves to Ireland", resolveHeader("Employer Reference (IE)", "IE").spec?.country === "IE");
+  {
+    const deLabels = new Set((cf.COUNTRY_FIELD_SPECS.DE || []).map((s) => h.normalizeHeader(s.label)));
+    const other = cf.COMPLIANCE_SPECS.find((s) => s.country === "FR" && !deLabels.has(h.normalizeHeader(s.label)));
+    check("a real foreign column (a France-only column in a DE file) is still flagged foreign",
+      other && resolveHeader(cf.complianceColumnHeader(other), "DE").kind === "foreign");
+  }
+}
+
 if (failures.length) {
   console.error(`employee-import-headers validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

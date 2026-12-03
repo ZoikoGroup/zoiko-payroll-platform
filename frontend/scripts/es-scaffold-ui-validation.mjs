@@ -23,7 +23,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(__dirname, "..", "src");
 const BACKEND = resolve(__dirname, "..", "..", "backend", "app");
 const read = (path) => readFileSync(resolve(SRC, path), "utf-8");
-const readBackend = (path) => readFileSync(resolve(BACKEND, path), "utf-8");
+// CRLF-tolerant: a Windows checkout (autocrlf) has CRLF line endings and the checks below match LF.
+const readBackend = (path) => readFileSync(resolve(BACKEND, path), "utf-8").replace(/\r\n/g, "\n");
 
 let passed = 0;
 const failures = [];

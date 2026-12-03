@@ -120,13 +120,16 @@ def test_au_schedule5_zero_bonus_yields_zero_withholding(db, organization, monke
     assert result["total_withholding"] == Decimal("0")
 
 
-def test_au_schedule5_unconfigured_bands_yield_zero_not_a_guess(db, organization, monkeypatch):
+def test_au_schedule5_unconfigured_bands_block_instead_of_a_silent_zero(db, organization, monkeypatch):
+    """Was ..._yield_zero_not_a_guess: a missing Schedule 1 band used to return
+    $0 withholding. It now blocks with the missing band named (QA Bug 1) -
+    still never a guess, and no longer a silent zero either."""
+    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+
     emp = _make_au_employee(db, organization.id)
     _stub_calc_inputs(monkeypatch, slabs=[])
 
-    result = service.calculate_au_employee_schedule5_withholding(
-        db, organization.id, emp.id, Decimal("500"), Decimal("520"),
-    )
-    assert result["withholding_without_payment"] == Decimal("0")
-    assert result["withholding_with_averaged_payment"] == Decimal("0")
-    assert result["total_withholding"] == Decimal("0")
+    with pytest.raises(MissingComplianceConfigurationError, match="No Australian PAYG bands in force"):
+        service.calculate_au_employee_schedule5_withholding(
+            db, organization.id, emp.id, Decimal("500"), Decimal("520"),
+        )

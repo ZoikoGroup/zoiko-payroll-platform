@@ -30,6 +30,9 @@ from app.modules.payroll.models import (
 from app.modules.payroll.schemas import PayslipItemCreate
 
 
+pytestmark = pytest.mark.usefixtures("au_zero_payg_bands")  # QA Bug 1: AU blocks without PAYG bands
+
+
 @pytest.fixture
 def fk_db(db):
     """Enforce foreign keys like Postgres does. PRAGMA foreign_keys is a

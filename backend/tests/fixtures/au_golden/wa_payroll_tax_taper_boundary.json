@@ -11,10 +11,26 @@
     "work_state": "WA",
     "au_state_payroll_tax_ytd_remuneration_before": "900000.00",
     "rate_map": {
-      "wa_pt_threshold": {"flat_amount": "1000000"},
-      "wa_pt_upper_threshold": {"flat_amount": "7500000"},
-      "wa_pt_rate": {"employer_rate_pct": "5.5"}
-    }
+      "wa_pt_threshold": {
+        "flat_amount": "1000000"
+      },
+      "wa_pt_upper_threshold": {
+        "flat_amount": "7500000"
+      },
+      "wa_pt_rate": {
+        "employer_rate_pct": "5.5"
+      }
+    },
+    "slabs": [
+      {
+        "min_amount": "0",
+        "max_amount": null,
+        "rate_pct": "0",
+        "flat_amount": "0",
+        "rule_type": "AU_PAYG_COEFFICIENT",
+        "filing_status": "SCALE_2"
+      }
+    ]
   },
   "expected": {
     "employer_payroll_tax": "8250.00"

@@ -138,6 +138,7 @@ from typing import Optional
 
 from app.modules.payroll.engine.base import PayrollContext, _round2
 from app.modules.payroll.engine.countries.shared import (
+    MissingComplianceConfigurationError,
     MONTHS_PER_YEAR, _calculate_annual_tax, resolve_jurisdiction_parameter,
     telescope_period_amount,
     _CA_CREDIT_METHOD_ENABLED_COUNTRIES, _CA_DYNAMIC_PROVINCIAL_BPA_ENABLED_COUNTRIES,
@@ -347,6 +348,12 @@ def _resolve_mb_bpa(net_income: Decimal, state_rate_map: dict) -> Decimal:
         return Decimal("0")
     reduction = (net_income - threshold_low) * (bpa_max / (threshold_high - threshold_low))
     return max(Decimal("0"), _round2(bpa_max - reduction))
+
+
+# Provinces/territories whose own income tax is withheld at source (Quebec via
+# its dedicated path). "XP" (outside Canada) has no provincial tax.
+_CA_PROVINCES_WITH_INCOME_TAX = frozenset(
+    {"AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT"})
 
 
 def _calculate_provincial_tax_ca(
@@ -1113,6 +1120,18 @@ def calculate(ctx: PayrollContext) -> dict:
         employee_esi = Decimal("0")
         employer_esi = Decimal("0")
         ytd_insurable_earnings_after = ctx.ytd_insurable_earnings if ctx.ytd_insurable_earnings is not None else None
+
+    # Fail closed (QA Bug 1): an employee whose province levies income tax but
+    # whose Active pack has no provincial brackets for it used to get a silent
+    # $0 provincial tax - a payslip with only federal tax, CPP and EI that
+    # looks plausible. The pack rows must be entered and signed off instead.
+    _province = (ctx.work_state or "").strip().upper()
+    if _province in _CA_PROVINCES_WITH_INCOME_TAX and not any(
+        getattr(s, "rule_type", None) in (None, "MARGINAL_RATE", "FORMULA") for s in (ctx.state_slabs or [])
+    ):
+        raise MissingComplianceConfigurationError(
+            f"provincial income tax brackets for {_province}", "CA", getattr(ctx, "organization_id", None),
+        )
 
     if ctx.option2_cumulative_gross_before is not None and "CA" in _CA_OPTION2_WITHHOLDING_ENABLED_COUNTRIES:
         (

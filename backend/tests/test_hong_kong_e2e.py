@@ -1207,3 +1207,41 @@ def test_every_hk_table_and_column_is_created_by_the_migration():
     assert checked == 13 + 2 + 24 + 1, checked                          # 13 tables + 2 later tables + 24 profile columns + trace
     assert "down_revision: Union[str, Sequence[str], None] = '917a54ed2347'" in foundation
     assert convergence.down_revision == "cd62503afe26"
+
+
+# ── QA bug report 2026-11-18 / Bug 5: run preview must show real days and a
+#    named block, never a silent abort or a fake Ready row ─────────────────
+
+def test_preview_shows_payable_days_for_a_calculable_hk_employee(db, hk):
+    from app.modules.payroll import service
+
+    out = service.preview_payroll_run(db, hk.org.id, [hk.emp.id], "HK", date(2026, 3, 1), date(2026, 3, 31))
+    row = out["employees"][0]
+    assert not row.get("blocked"), row.get("blockedReasonMessage")
+    assert row["payableDays"] is not None and row["totalWorkingDays"] is not None
+    assert row["payableDays"] > 0
+    assert out["totals"]["count"] == 1 and out["totals"]["blockedCount"] == 0
+
+
+def test_preview_without_an_active_hk_pack_refuses_with_a_named_reason(db, hk):
+    from app.modules.payroll import service
+    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+
+    for p in hk.packs:
+        p.status = "Draft"          # no Active HK pack -> engine fails closed
+    db.commit()
+    with pytest.raises(MissingComplianceConfigurationError) as ei:
+        service.preview_payroll_run(db, hk.org.id, [hk.emp.id], "HK", date(2026, 3, 1), date(2026, 3, 31))
+    assert "active statutory pack" in str(ei.value) and "HK" in str(ei.value)
+
+
+def test_preview_blocks_hk_employee_without_a_profile_with_a_named_row(db, hk):
+    from app.modules.payroll import service
+
+    other = _employee(db, hk.org.id, "HK2")          # no statutory profile version
+    out = service.preview_payroll_run(db, hk.org.id, [hk.emp.id, other.id], "HK", date(2026, 3, 1), date(2026, 3, 31))
+    by_id = {r["employeeId"]: r for r in out["employees"]}
+    assert not by_id[hk.emp.id].get("blocked")
+    assert by_id[other.id]["blocked"] is True and by_id[other.id]["blockedReasonMessage"]
+    assert "payableDays" not in by_id[other.id]
+    assert out["totals"]["count"] == 1 and out["totals"]["blockedCount"] == 1

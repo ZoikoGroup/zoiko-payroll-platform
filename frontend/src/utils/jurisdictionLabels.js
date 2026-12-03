@@ -107,7 +107,7 @@ const SOCIAL_SECURITY_LABELS = {
   SA: "GOSI SANED / Unemployment (Employee)",
 };
 const EMPLOYER_SOCIAL_SECURITY_LABELS = { CA: "Employer CPP Contribution", BR: "CPP (Employer INSS)", SA: "GOSI SANED / Unemployment (Employer)" };
-const MEDICARE_LABELS = { AU: "Medicare Levy" };
+const MEDICARE_LABELS = { AU: "Medicare Levy Surcharge (MLS)" };
 const EMPLOYER_PENSION_LABELS = { AU: "Superannuation (Employer)", HK: "MPF Mandatory Contribution (Employer)", SA: "GOSI Pension (Employer)",
   PL: "PPK (Employer)", MY: "EPF (Employer)" };
 const CHURCH_TAX_LABELS = { DE: "Kirchensteuer" };
@@ -159,6 +159,28 @@ export function getIncomeTaxLines(payslip) {
         ["Local Tax", local],
       ];
     }
+  }
+  if (c === "CA") {
+    // Canada: `tds` is federal + provincial/territorial + territorial payroll
+    // tax + TD1X extra, all folded together by the engine (canada.py). Showing
+    // that total under "Federal Tax" hid the provincial part (QA Bug 1), so
+    // when the split is persisted each part gets its own line and the lines
+    // add up to `tds`; an older payslip with no split keeps one honest
+    // "Income Tax (federal + provincial)" line.
+    const fed = Number(payslip?.federalIncomeTax) || 0;
+    const prov = Number(payslip?.stateIncomeTax) || 0;
+    const local = Number(payslip?.localTax) || 0;
+    const tds = Number(payslip?.tds) || 0;
+    if (fed + prov + local > 0) {
+      const extra = Math.round((tds - fed - prov - local) * 100) / 100;
+      return [
+        ["Federal Income Tax", fed],
+        ["Provincial Income Tax", prov],
+        ["Territorial Payroll Tax", local],
+        ["Additional Tax (TD1X)", extra > 0 ? extra : 0],
+      ];
+    }
+    return [["Income Tax (federal + provincial)", tds]];
   }
   return [[getPayrollLabels(c).incomeTax, Number(payslip?.tds) || 0]];
 }

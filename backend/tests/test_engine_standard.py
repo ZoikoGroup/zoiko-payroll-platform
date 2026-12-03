@@ -123,6 +123,19 @@ def calc(country, gross, rate_map=None, slabs=None, basic=None, w4_filing_status
          au_state_payroll_tax_ytd_remuneration_before=None, au_payroll_tax_regional_status=None,
          au_payroll_tax_charity_exempt=None, au_extra_pay_calendar=None, au_sapto_category=None,
          au_national_taxable_wages_ytd_before=None, ytd_whm_earnings_before=None):
+    # The CA / AU engines now BLOCK instead of returning a silent $0 when a
+    # province has no income-tax brackets / no PAYG Schedule 1 band (QA Bug 1).
+    # Tests here that are about something else (levies, CPP, EI, super...) get a
+    # zero-rate row so their numbers stay exactly as before.
+    if country == "CA" and (work_state or "").upper() in (
+            "AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT") and not any(
+            getattr(s, "rule_type", None) in (None, "MARGINAL_RATE", "FORMULA") for s in (state_slabs or [])):
+        state_slabs = list(state_slabs or []) + [Slab(Decimal("0"), None, Decimal("0"))]
+    if country == "AU" and not any(getattr(s, "rule_type", None) == "AU_PAYG_COEFFICIENT" for s in (slabs or [])):
+        slabs = list(slabs or []) + [
+            Slab(Decimal("0"), None, Decimal("0"), rule_type="AU_PAYG_COEFFICIENT", filing_status=scale,
+                 flat_amount=Decimal("0"))
+            for scale in ("SCALE_1", "SCALE_2", "SCALE_3", "SCALE_5", "SCALE_6")]
     ctx = PayrollContext(
         gross=Decimal(gross), basic=Decimal(basic if basic is not None else gross),
         country=country, rate_map=rate_map or {}, slabs=slabs or [],
@@ -3618,7 +3631,9 @@ def test_australia_statutory_deductions_reduce_net_pay():
     # own fixed amount is a genuine, automatic per-payslip deduction.
     orders = [{"id": 1, "order_type": "CHILD_SUPPORT_DEDUCTION_NOTICE", "fixed_deduction_amount": Decimal("500")}]
     ctx = PayrollContext(
-        gross=Decimal("5000"), basic=Decimal("5000"), country="AU", rate_map={}, slabs=[],
+        gross=Decimal("5000"), basic=Decimal("5000"), country="AU", rate_map={},
+        slabs=[Slab(Decimal("0"), None, Decimal("0"), rule_type="AU_PAYG_COEFFICIENT", filing_status="SCALE_1",
+                    flat_amount=Decimal("0"))],      # a Schedule 1 band must exist (QA Bug 1)
         au_statutory_deduction_orders=orders,
     )
     result = STRATEGY.calculate(ctx)
@@ -3949,16 +3964,22 @@ def test_au_calculation_trace_records_payg_band_and_coefficients():
     assert Decimal(payg["final_withholding"]) == Decimal("90")
 
 
-def test_au_calculation_trace_records_unconfigured_band_and_no_stsl_obligation():
-    """Every trace sub-section is always a dict, even on the $0/no-
-    obligation paths — never absent, so the audit trail can distinguish
-    'genuinely $0' from 'this section never ran'."""
+def test_au_calculation_trace_records_no_stsl_obligation_and_an_unconfigured_band_blocks():
+    """Was ..._records_unconfigured_band_...: an unconfigured Schedule 1 band no
+    longer produces a $0 result with band_configured=False - it blocks (QA Bug 1)
+    - so the "no obligation" sections are asserted with a configured band."""
+    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+
+    with pytest.raises(MissingComplianceConfigurationError):
+        STRATEGY.calculate(PayrollContext(
+            gross=Decimal("500"), basic=Decimal("500"), country="AU", rate_map={}, slabs=[], pay_frequency="Weekly",
+            au_tfn_status="PROVIDED", au_residency_status="RESIDENT", au_tax_free_threshold_claimed=False))
     result = calc(
-        "AU", 500, {}, [], pay_frequency="Weekly",
+        "AU", 500, {}, _AU_PAYG_SCALE1_SLABS, pay_frequency="Weekly",
         au_tfn_status="PROVIDED", au_residency_status="RESIDENT", au_tax_free_threshold_claimed=False,
     )
     trace = result.au_calculation_trace
-    assert trace["payg"]["band_configured"] is False
+    assert trace["payg"]["band_configured"] is True
     assert trace["stsl"]["applicable"] is False
     assert trace["workers_compensation"]["configured"] is False
     assert trace["state_payroll_tax"]["applicable"] is False
@@ -4048,7 +4069,9 @@ def test_au_lito_offset_not_applied_for_foreign_resident():
     # resident -> LITO never applies (same "no tax-free threshold either"
     # rule Schedule 1 itself already encodes for foreign residents).
     result = calc(
-        "AU", 500, {}, _AU_PAYG_SCALE1_SLABS + _AU_LITO_SLABS, pay_frequency="Weekly",
+        "AU", 500, {}, _AU_PAYG_SCALE1_SLABS + _AU_LITO_SLABS + [
+            Slab(Decimal("0"), None, Decimal("0"), rule_type="AU_PAYG_COEFFICIENT", filing_status="SCALE_3",
+                 flat_amount=Decimal("0"))], pay_frequency="Weekly",
         au_tfn_status="PROVIDED", au_residency_status="FOREIGN_RESIDENT",
     )
     trace = result.au_calculation_trace["tax_offsets"]
@@ -6171,3 +6194,43 @@ def test_standard_and_enterprise_produce_identical_results(country, gross, rate_
     standard_result = StandardStrategy().calculate(PayrollContext(**ctx_kwargs))
     enterprise_result = ENTERPRISE_STRATEGY.calculate(PayrollContext(**ctx_kwargs))
     assert standard_result == enterprise_result
+
+
+# ── QA bug report 2026-11-18 / Bug 1 (Australia) ──────────────────────────
+
+def test_australia_resident_with_tfn_and_tax_free_threshold_monthly_5000_has_payg_and_payslip_lists_it():
+    from app.modules.payroll import service
+
+    result = calc(
+        "AU", 5000, {}, _AU_PAYG_SCALE2_SLABS, pay_frequency="Monthly",
+        au_tfn_status="PROVIDED", au_residency_status="RESIDENT", au_tax_free_threshold_claimed=True,
+    )
+    assert result.tds > 0
+    assert result.au_calculation_trace["payg"]["scale"] == "SCALE_2"
+    assert service._au_payg_basis_label(result) == "Scale 2 (tax-free threshold)"      # not a stale slab "30%"
+
+    data = {"basicPay": 5000, "hra": 0, "specialAllowance": 0, "tds": float(result.tds),
+            "medicare": float(result.medicare), "auStatutoryDeductionsTotal": 0,
+            "totalDeductions": float(result.total_deductions)}
+    _earnings, deductions = service.payslip_line_items_coded(data, "AU")
+    assert ("tds", "PAYG", float(result.tds)) in deductions
+    assert round(sum(v for _c, _l, v in deductions), 2) == round(float(result.total_deductions), 2)
+
+
+def test_australia_resident_without_a_matching_schedule1_band_blocks_instead_of_zero_payg():
+    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+
+    with pytest.raises(MissingComplianceConfigurationError, match="PAYG Schedule 1 coefficient band for SCALE_2"):
+        calc(
+            "AU", 5000, {}, _AU_PAYG_SCALE1_SLABS, pay_frequency="Monthly",     # Scale 1 rows only; employee is Scale 2
+            au_tfn_status="PROVIDED", au_residency_status="RESIDENT", au_tax_free_threshold_claimed=True,
+        )
+
+
+def test_australia_garnishee_total_has_its_own_payslip_line():
+    from app.modules.payroll import service
+
+    data = {"basicPay": 5000, "hra": 0, "specialAllowance": 0, "tds": 800.0, "auStatutoryDeductionsTotal": 150.0,
+            "totalDeductions": 950.0}
+    _e, deductions = service.payslip_line_items_coded(data, "AU")
+    assert any(label == "Child Support / Garnishee Orders" and v == 150.0 for _c, label, v in deductions)

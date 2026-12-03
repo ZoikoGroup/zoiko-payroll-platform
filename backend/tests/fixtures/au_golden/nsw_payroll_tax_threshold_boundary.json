@@ -11,8 +11,26 @@
     "work_state": "NSW",
     "au_state_payroll_tax_ytd_remuneration_before": "1150000.00",
     "state_slabs": [
-      {"min_amount": "0", "max_amount": "1200000", "rate_pct": "0"},
-      {"min_amount": "1200000", "max_amount": null, "rate_pct": "5.45"}
+      {
+        "min_amount": "0",
+        "max_amount": "1200000",
+        "rate_pct": "0"
+      },
+      {
+        "min_amount": "1200000",
+        "max_amount": null,
+        "rate_pct": "5.45"
+      }
+    ],
+    "slabs": [
+      {
+        "min_amount": "0",
+        "max_amount": null,
+        "rate_pct": "0",
+        "flat_amount": "0",
+        "rule_type": "AU_PAYG_COEFFICIENT",
+        "filing_status": "SCALE_2"
+      }
     ]
   },
   "expected": {

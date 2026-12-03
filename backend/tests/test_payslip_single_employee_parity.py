@@ -155,7 +155,7 @@ def _single_result(db, run, org_id, employee_ids):
     return out
 
 
-def test_single_employee_parity_for_ca_ontario_run(db, organization, monkeypatch):
+def test_single_employee_parity_for_ca_ontario_run(db, organization, monkeypatch, ca_zero_provincial_brackets):
     """One Ontario employee: both paths must persist identical figures."""
     _stub_business_code_generation(monkeypatch)
     _seed_on_eht_bands(db)
@@ -169,7 +169,7 @@ def test_single_employee_parity_for_ca_ontario_run(db, organization, monkeypatch
 
 
 def test_single_employee_parity_preserves_sequential_org_accumulation(
-        db, organization, monkeypatch):
+        db, organization, monkeypatch, ca_zero_provincial_brackets):
     """Two Ontario employees: the org accumulator is shared sequential
     state, so the ORDER of processing is part of the result. This proves
     the single-employee path, run in the batch's order, reproduces the
@@ -213,7 +213,7 @@ def test_single_employee_parity_for_us_run(db, organization, monkeypatch):
     assert single == batch
 
 
-def test_single_employee_entry_point_is_idempotent(db, organization, monkeypatch):
+def test_single_employee_entry_point_is_idempotent(db, organization, monkeypatch, ca_zero_provincial_brackets):
     """A second call for an employee who already has a real payslip in this
     run must NOT create a duplicate — the batch path's idempotency contract,
     enforced at the per-employee level a chord needs."""

@@ -100,3 +100,40 @@ export function activationBanner(template) {
   }
   return null;
 }
+
+// The dropdown the Super Admin actually sees: the current status plus only the
+// statuses the backend's lifecycle allows next (activationReadiness.nextStatuses).
+// Everything else is hidden rather than shown greyed out. Active stays listed,
+// disabled with the backend's reason, when the lifecycle allows it but a check
+// (four-eyes, country gate) would refuse. Without full readiness (an older
+// response, or a list row) every option is kept, as statusOptions does.
+export function visibleStatusOptions(statuses, template) {
+  const ready = readinessOf(template);
+  const full = ready && !ready.partial && Array.isArray(ready.nextStatuses);
+  const options = statusOptions(statuses, template);
+  if (!full) return options;
+  return options.filter((o) => o.value === template.status || ready.nextStatuses.includes(o.value));
+}
+
+// One line under the dropdown: what the next step is and who may do it. The
+// rules are the backend's (REPORT_TEMPLATE_TRANSITIONS and the four-eyes checks
+// in set_report_template_status); this only words them.
+const NEXT_STEP = {
+  Draft: "Next: send to Review, or Approve. Approval must come from a Super Admin other than whoever last edited it.",
+  Review: "Next: Approve. It must be a Super Admin other than whoever last edited it.",
+  Approved: "Next: Publish. Any Super Admin may publish an approved template.",
+  Published: "Next: Active. It needs a Super Admin other than the one who approved it, and the country's release gate must be open.",
+  Active: "This version is live. Activating a newer version replaces it (it then becomes Superseded).",
+  Superseded: "Replaced by a newer version. No further status changes.",
+};
+
+export function nextStepLine(template) {
+  if (!template) return null;
+  const base = NEXT_STEP[template.status] || null;
+  if (!base) return null;
+  const gate = countryBlock(template);
+  if (gate && template.status !== "Active" && template.status !== "Superseded") {
+    return `${base} Blocked now by ${gate.gate ? `release gate ${gate.gate}` : "the country's engine"}: ${gate.message}`;
+  }
+  return base;
+}

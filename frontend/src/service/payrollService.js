@@ -1496,7 +1496,7 @@ const CONTRIBUTION_COLUMNS_BY_COUNTRY = {
     { id: "postgrad-loan", label: "Postgraduate Loan Deduction", previewField: "monthlyPostgradLoanDeduction", payslipField: "postgradLoanDeduction" },
   ],
   AU: [
-    { id: "medicare-levy", label: "Medicare Levy", previewField: "monthlyMedicare", payslipField: "medicare" },
+    { id: "medicare-levy", label: "Medicare Levy Surcharge", previewField: "monthlyMedicare", payslipField: "medicare" },
   ],
   DE: [
     { id: "pension", label: "Pension", previewField: "monthlyPf", payslipField: "pf" },

@@ -44,6 +44,13 @@ class Slab:
 
 
 def calc(country, gross, rate_map=None, slabs=None, basic=None, **extra):
+    if country == "AU" and not any(getattr(s, "rule_type", None) == "AU_PAYG_COEFFICIENT" for s in (slabs or [])):
+        # AU blocks without a Schedule 1 band (QA Bug 1, was a silent $0). These tests
+        # are about STSL/HELP and opt-in defaults, so add zero-rate bands: same numbers as before.
+        slabs = list(slabs or []) + [
+            Slab(Decimal("0"), None, Decimal("0"), rule_type="AU_PAYG_COEFFICIENT", filing_status=scale,
+                 flat_amount=Decimal("0"))
+            for scale in ("SCALE_1", "SCALE_2", "SCALE_3", "SCALE_5", "SCALE_6")]
     ctx = PayrollContext(
         gross=Decimal(gross), basic=Decimal(basic if basic is not None else gross),
         country=country, rate_map=rate_map or {}, slabs=slabs or [],
