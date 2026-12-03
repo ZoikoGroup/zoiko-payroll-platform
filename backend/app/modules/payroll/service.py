@@ -36127,9 +36127,17 @@ def _get_currency_symbol(country: str) -> str:
         # with the frontend's own currency display.
         "BBD": "Bds$", "KYD": "CI$", "DOP": "RD$", "GYD": "G$",
         "JMD": "J$", "BSD": "B$", "TTD": "TT$",
+        # Poland: the zloty sign is not in the PDF base font, so the ISO code is the symbol (same
+        # convention as AED / SAR / BHD above).
+        "PLN": "PLN",
     }
     if country and country.upper() in _iso_to_sym:
         return _iso_to_sym[country.upper()]
+    # A jurisdiction code resolves through its currency code (QA BUG-004): SE / HK / IT / SG / SA / CH / ZA ...
+    # used to fall through to "$" because only a handful of countries were listed below.
+    _code = _get_currency_code(country)
+    if _code in _iso_to_sym and _code != "USD":
+        return _iso_to_sym[_code]
     return {
         "IN": "\u20b9", "US": "$", "UK": "\u00a3",
         "AU": "A$", "DE": "\u20ac", "CA": "C$",
@@ -36162,6 +36170,13 @@ def _get_currency_code(country: str) -> str:
     }
     if country and country.upper() in _iso_codes:
         return country.upper()
+    # The jurisdiction's own currency (core/jurisdiction.py JURISDICTION_TAX_SCHEMAS[...]["currency"]), the
+    # same source registration and onboarding use. Before, SE / HK / IT / SG / AE / ES / JP / NZ / PL / MY / BE
+    # fell through to "USD" below (QA BUG-004).
+    from app.core.jurisdiction import JURISDICTION_TAX_SCHEMAS as _SCHEMAS
+    _schema_currency = (_SCHEMAS.get((country or "").upper()) or {}).get("currency")
+    if _schema_currency:
+        return _schema_currency
     return {
         "IN": "INR", "US": "USD", "UK": "GBP",
         "AU": "AUD", "DE": "EUR", "CA": "CAD",
