@@ -92,6 +92,12 @@ export const COUNTRIES = [
   // statutory fact lives on the country's statutory records (employee detail).
   { code: "JP", name: "Japan" },
   { code: "NZ", name: "New Zealand" },
+  // Saudi Arabia and Mexico were never added to this list although both have employee field specs below and an
+  // employee-validation strategy on the server. Every consumer (the import's country selector, the employee form, the
+  // table) filters through COUNTRIES, so an org whose entitled country is SA or MX saw "no active countries" (QA BUG-9).
+  // scripts/employee-import-template-validation.mjs now requires every registration country to be listed.
+  { code: "SA", name: "Saudi Arabia" },
+  { code: "MX", name: "Mexico" },
 ];
 
 // Spanish NIF / NIE check letter (mirrors ESEmployeeValidation.nif_nie_check_letter_ok):
