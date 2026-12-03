@@ -22,7 +22,7 @@ from app.modules.payroll import jurisdiction_hooks, netherlands_service as nl, s
 from app.modules.payroll.engine.countries.netherlands_content import (
     NL_CAR_ADDITION_BANDS, NL_MIN_WAGE_RATES, NL_PERIOD_MAXIMA, NL_SCALAR_CONTENT, NL_WKR_BANDS,
 )
-from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+from app.modules.payroll.models import PayslipStatus
 from app.modules.payroll.models import (
     CompanyComplianceDetails, ContributionRate, EmployeeStatutoryProfile, JurisdictionPack, PayrollEmployee,
     PayrollNlContractVersion, PayrollNlEmployerProfile, PayrollNlTaxCreditInstruction, PayrollNlTaxTableFile,
@@ -255,9 +255,13 @@ def test_missing_premium_decision_fails_the_payslip_closed(db, nlx):
     db.query(nl.PayrollNlEmployerPremiumDecision).update({"status": "SUPERSEDED"})
     db.commit()
     run = _run(db, nlx.org, 3)
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        service.generate_payslips_for_run(db, run, nlx.org.id)
-    assert exc.value.key == "nl_premium_decision"
+    # Since 2026-12-03 the blocked employee is a FAILED payslip carrying the
+    # reason (zero figures — still fail-closed) instead of aborting the run.
+    service.generate_payslips_for_run(db, run, nlx.org.id)
+    item = _item(db, run, nlx.emp)
+    assert item.status == PayslipStatus.FAILED
+    assert item.notes.startswith("[nl_premium_decision]")
+    assert not item.net_pay
 
 
 def test_missing_bsn_uses_the_anonymous_rate(db, nlx):

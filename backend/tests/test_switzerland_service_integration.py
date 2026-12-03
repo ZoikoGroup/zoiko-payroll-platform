@@ -18,7 +18,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.modules.payroll import service, switzerland_service
-from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+from app.modules.payroll.models import PayslipStatus
 from app.modules.payroll.engine.countries.switzerland_content import CH_FEDERAL_SEED_2026
 from app.modules.payroll.models import (
     ChEntityProfile, ChQstTariffFile, ChQstTariffRow, ChSchemeProfile, CompanyComplianceDetails, ContributionRate,
@@ -195,9 +195,13 @@ def test_a_blocked_worker_surfaces_like_italy(db, ch):
     db.query(TaxabilityRule).filter(TaxabilityRule.tax_component == "ch_ahv").update({"status": "Draft"})
     db.commit()
     run = _run(db, ch.org, 3)
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        service.generate_payslips_for_run(db, run, ch.org.id)
-    assert exc.value.key == "ch_taxability:ch_ahv"
+    # Since 2026-12-03 (like Italy): a FAILED payslip with the reason, not a
+    # whole-run abort; still no figures.
+    service.generate_payslips_for_run(db, run, ch.org.id)
+    item = _item(db, run, ch.emp)
+    assert item.status == PayslipStatus.FAILED
+    assert item.notes.startswith("[ch_taxability:ch_ahv]")
+    assert not item.net_pay
 
 
 def test_canton_work_state_never_replaces_the_federal_rate_map(db, ch):

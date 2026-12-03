@@ -15,7 +15,6 @@ from decimal import Decimal as D
 import pytest
 
 from app.modules.payroll import italy_service, service
-from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
 from app.modules.payroll.models import (
     CompanyComplianceDetails,
     EmployeeStatutoryProfile,
@@ -24,6 +23,7 @@ from app.modules.payroll.models import (
     PayrollRun,
     PayrollYtdAccumulator,
     PayslipItem,
+    PayslipStatus,
 )
 
 
@@ -88,11 +88,18 @@ def _row(db, emp, year_key, component):
 
 
 def test_an_employee_without_recorded_opening_balances_blocks(db, italy_org):
-    """IT-008: the §5 opening position is never assumed to be zero."""
-    _employee(db, italy_org)
+    """IT-008: the §5 opening position is never assumed to be zero. Since
+    2026-12-03 the blocked employee is recorded as a FAILED payslip with the
+    reason (the rest of the run still generates) instead of the whole run
+    aborting; the figures are never assumed either way."""
+    emp = _employee(db, italy_org)
     run = _run(db, italy_org, 3)
-    with pytest.raises(MissingComplianceConfigurationError):
-        service.generate_payslips_for_run(db, run, italy_org.id)
+    service.generate_payslips_for_run(db, run, italy_org.id)
+    item = (db.query(PayslipItem)
+            .filter(PayslipItem.payroll_run_id == run.id, PayslipItem.employee_id == emp.id).one())
+    assert item.status == PayslipStatus.FAILED
+    assert item.notes and item.notes.startswith("[")
+    assert not item.net_pay
 
 
 def test_two_months_post_and_consume_the_same_running_totals(db, italy_org):

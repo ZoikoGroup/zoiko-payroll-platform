@@ -21351,6 +21351,77 @@ def _resolve_calculation_mode(db: Session, organization_id: int, calculation_mod
     return policy.calculation_mode or "standard"
 
 
+def _preview_blocked_row(emp, country: str, is_active: bool, code: str, message: str, trace=None) -> dict:
+    """One employee the preview could not calculate — same shape as the
+    France / Germany blocked rows, so the run page lists it with its reason
+    and leaves it out of the totals."""
+    return {
+        "employeeId": emp.id,
+        "country": country,
+        "employeeName": getattr(emp, "name", None) or f"Employee #{emp.id}",
+        "department": getattr(emp, "department", None),
+        "attendanceStatus": "active" if is_active else "inactive",
+        "blocked": True,
+        "blockedReasonCode": code,
+        "blockedReasonMessage": message,
+        "calculationTrace": trace,
+    }
+
+
+def _employee_block_reason(exc, country: str) -> Optional[tuple]:
+    """(code, message) when `exc` blocks ONE employee's calculation, else None
+    (the caller re-raises). Every country's "calculation blocked" error
+    (Malaysia, Japan, New Zealand, Poland, Belgium, Spain, UAE, South Africa,
+    Singapore, Sweden, Italy, Netherlands, Saudi Arabia, Switzerland, Brazil
+    — all MissingComplianceConfigurationError subclasses — and Ireland's)
+    used to abort the whole preview / run for every employee. Mexico keeps
+    its own coded refusal (MX-039), and HTTP / Zoiko errors (an unsupported
+    pay schedule, an entitlement refusal …) still refuse the whole request."""
+    from app.core.exceptions import ZoikoException
+    from app.modules.payroll.engine.countries.ireland import IrelandCalculationBlockedError
+
+    if isinstance(exc, (HTTPException, ZoikoException)):
+        return None
+    if isinstance(exc, IrelandCalculationBlockedError):
+        return exc.code, exc.message
+    if isinstance(exc, MissingComplianceConfigurationError):
+        if country == "MX":
+            return None
+        key = str(getattr(exc, "key", None) or "BLOCKED")
+        if " " in key:                       # e.g. "active statutory pack" -> ACTIVE_STATUTORY_PACK
+            key = key.strip().upper().replace(" ", "_")
+        exc_country = str(getattr(exc, "country", None) or country or "").upper()
+        code = key if not exc_country or key.upper().startswith(f"{exc_country}_") else f"{exc_country}_{key}"
+        return code, str(exc)
+    return None
+
+
+_PREVIEW_UNEXPECTED_ERROR = (
+    "UNEXPECTED_ERROR",
+    "This employee could not be calculated — the error was logged for support. The other employees are not affected.",
+)
+
+
+def _preview_failure_reason(exc, country: str, organization_id, employee_id) -> Optional[tuple]:
+    """(code, message) for the preview row of an employee whose calculation
+    raised, or None when the whole preview must still be refused (HTTP /
+    Zoiko errors, Mexico's coded refusal). An unexpected error is logged and
+    shown as that one employee, never a 500 for the whole batch — a preview
+    is diagnostic (a 500 here reached the browser as "Failed to fetch")."""
+    reason = _employee_block_reason(exc, country)
+    if reason is not None:
+        return reason
+    from app.core.exceptions import ZoikoException
+
+    if isinstance(exc, (HTTPException, ZoikoException)) or (
+            country == "MX" and isinstance(exc, MissingComplianceConfigurationError)):
+        return None
+    import logging
+    logging.getLogger("zoiko").exception(
+        "[payroll-preview] org=%s employee=%s (%s) could not be calculated", organization_id, employee_id, country)
+    return _PREVIEW_UNEXPECTED_ERROR
+
+
 def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[int], country: str,
                          period_start=None, period_end=None, calculation_mode: str = None,
                          pay_date=None, schedule: Optional[str] = None) -> dict:
@@ -21376,6 +21447,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     from app.modules.payroll.engine.resolver import calculate_payroll, build_context_from_employee
     from app.modules.payroll.engine.jurisdictions.germany.pap.core import GermanyCalculationError
     from app.modules.payroll.engine.countries.france import FranceCalculationBlockedError
+    import time as _time
+
+    _preview_started = _time.monotonic()
 
     country = _normalize_country(country)
     _schedule = _normalize_run_schedule(schedule)
@@ -21464,6 +21538,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     # employee — _resolve_employee_calc_inputs already gets this right;
     # this mirrors it here.
     _country_rate_cache: dict = {country: (rate_map, slabs, _canonical_rates, _pack)}
+    # Countries whose statutory pack could not be resolved: their employees
+    # are shown blocked with the reason, the other countries still calculate.
+    _country_rate_errors: dict = {}
 
     # Policy switch read once for the batch (India CTC convention).
     _ctc_includes_employer = _ctc_includes_employer_contributions(db, organization_id) if country != "MX" else False
@@ -21537,10 +21614,21 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
         # does for every other entry point), not the caller's top-level
         # argument unconditionally — see _country_rate_cache's comment above.
         emp_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
-        if emp_country not in _country_rate_cache:
-            _country_rate_cache[emp_country] = _resolve_effective_rate_inputs(
-                db, organization_id, emp_country, period_end or date.today(), org_opted_in,
-            )
+        if emp_country not in _country_rate_cache and emp_country not in _country_rate_errors:
+            try:
+                _country_rate_cache[emp_country] = _resolve_effective_rate_inputs(
+                    db, organization_id, emp_country, period_end or date.today(), org_opted_in,
+                )
+            except MissingComplianceConfigurationError as exc:
+                # A country with no Active statutory pack blocks ITS employees
+                # (each shown with the reason), not every country in the run.
+                if _employee_block_reason(exc, emp_country) is None:
+                    raise
+                _country_rate_errors[emp_country] = exc
+        if emp_country in _country_rate_errors:
+            results.append(_preview_blocked_row(
+                emp, emp_country, is_active, *_employee_block_reason(_country_rate_errors[emp_country], emp_country)))
+            continue
         emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[emp_country]
 
         work_state = getattr(emp, "work_state", None)
@@ -21576,162 +21664,173 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             )
         state_rate_map, state_slabs = _state_scoped_cache[state_cache_key]
 
-        france_inputs = (
-            _resolve_france_calc_inputs(db, organization_id, emp, period_end or date.today())
-            if emp_country == "FR" else None
-        )
-        # Ireland (ZP-IE-ENG-001): frozen RPN + NAERSA MyFutureFund status +
-        # independent cumulative bases. Read-only here — IE-032 forbids a
-        # preview from advancing any Ireland YTD figure.
-        ireland_inputs = (
-            _resolve_ie_calc_inputs(db, organization_id, emp, period_end or date.today())
-            if emp_country == "IE" else None
-        )
-        # Sweden (ZP-SE-ENG-001): worker profile + youth-threshold month
-        # accumulator. Read-only; a preview never advances anything.
-        sweden_inputs = (
-            _resolve_se_calc_inputs(db, organization_id, emp, period_end or date.today())
-            if emp_country == "SE" else None
-        )
-        # Italy (ZP-IT-ENG-001): facts only, read-only; a preview never
-        # advances an Italian accumulator (IT-055).
-        italy_inputs = (
-            _italy_service.resolve_it_calc_inputs(
-                db, organization_id, emp, period_end or date.today(),
-                period_start=period_start, period_end=period_end)
-            if emp_country == "IT" else None
-        )
-        # Saudi Arabia (ZP-SA-ENG-001): the effective-dated statutory profile in
-        # force on the period end. Read-only — a preview never advances anything.
-        saudi_inputs = (
-            jurisdiction_hooks.call("SA", "calc_inputs", db, None, emp, None,
-                                    as_of=period_end or date.today())
-            if emp_country == "SA" else None
-        )
-        # South Africa (ZP-ZA-ENG-001): read-only profile, registration and
-        # directive resolution as of the period end; a preview advances nothing.
-        south_africa_inputs = (
-            jurisdiction_hooks.call("ZA", "calc_inputs", db, None, emp, None,
-                                    as_of=period_end or date.today())
-            if emp_country == "ZA" else None
-        )
-        # Netherlands (ZP-NL-ENG-001): read-only input resolution — a preview
-        # never commits a VCR / WKR / vacation ledger (NL-033).
-        netherlands_inputs = (
-            jurisdiction_hooks.call("NL", "calc_inputs", db, None, emp, None,
-                                    as_of=period_end or date.today())
-            if emp_country == "NL" else None
-        )
-        # Japan (ZP-JP-ENG-001 Phase 5/6): effective-dated employer/worker/SI/EI
-        # rows, notices, prior-bonus figures, work conditions and hours. Read-only.
-        japan_inputs = (
-            jurisdiction_hooks.call("JP", "calc_inputs", db, None, emp, None,
-                                    as_of=period_end or date.today(),
-                                    period=(period_start, period_end)
-                                    if period_start and period_end else None)
-            if emp_country == "JP" else None
-        )
-        # New Zealand (ZP-NZ-ENG-001 Phase 4): inputs in force on the run's PAYDAY
-        # (NZ-008) - never the period end; without a pay date the preview refuses.
-        nz_inputs = (
-            jurisdiction_hooks.call("NZ", "calc_inputs", db, None, emp, None, as_of=pay_date,
-                                    period=(period_start, period_end)
-                                    if period_start and period_end else None)
-            if emp_country == "NZ" else None
-        )
-        # Poland (ZP-PL-ENG-001 Phase 4): inputs in force on the run's pay date
-        # (PL-003); without a pay date the preview refuses.
-        pl_inputs = (
-            jurisdiction_hooks.call("PL", "calc_inputs", db, None, emp, None, as_of=pay_date)
-            if emp_country == "PL" else None
-        )
-        # Malaysia (ZP-MY-ENG-001 Phase 5): inputs in force on the run's pay date,
-        # and the pay period (MY-006) the preview context does not otherwise carry.
-        my_inputs = (
-            jurisdiction_hooks.call("MY", "calc_inputs", db, None, emp, None, as_of=pay_date,
-                                    period=(period_start, period_end) if period_start and period_end else None)
-            if emp_country == "MY" else None
-        )
-        # Belgium (ZP-BE-ENG-001 Block A3): inputs in force on the run's pay
-        # date; without a pay date the preview refuses.
-        be_inputs = (
-            jurisdiction_hooks.call("BE", "calc_inputs", db, None, emp, None, as_of=pay_date)
-            if emp_country == "BE" else None
-        )
-        if be_inputs is not None:      # G-28: named allowances map to Belgian components
-            be_inputs = {**be_inputs, "be_allowance_items": [
-                {"key": i["key"], "amount": i["amount"]} for i in (allowance_items or [])]}
-        # Mexico (ZP-MX-ENG-001 Phase 6): guarded + read-only (MX-039). The pay
-        # date is the run's own pay date, passed explicitly — never the period
-        # end or today's date (MX-004); without it the preview refuses. A
-        # dormancy / scope refusal aborts the preview; a statutory block is
-        # shown for this employee only.
-        mexico_inputs = None
-        if emp_country == "MX":
-            from app.modules.payroll import mexico_run_service as _mx_run
-            from app.modules.payroll.engine.countries.mexico import MexicoCalculationBlockedError as _MXBlocked
-
-            try:
-                mexico_inputs = jurisdiction_hooks.call(
-                    "MX", "calc_inputs", db, None, emp, None, as_of=pay_date,
-                    period=(period_start, period_end), allowance_items=allowance_items)
-                _mx_split = _mx_run.payslip_split(mexico_inputs)
-            except _MXBlocked as exc:
-                # A blocked Mexican employee refuses the preview with a coded 4xx
-                # naming the employee and every reason. The shared preview
-                # response model has no blocked-row shape (its money fields are
-                # required — OOS-9), and a row of zeros would fabricate figures.
-                if exc.key in _mx_run.GUARD_CODES:
-                    raise
-                raise _mx_run.preview_block(exc, emp)
-            basic, hra, special = _mx_split["basic"], Decimal("0"), Decimal("0")
-            overtime = _mx_split["overtime"]
-            additional_compensation = _mx_split["extras"]
-            gross = _mx_split["gross"]
-        # Brazil (ZP-BR-ENG-001 Phase 6): read-only input resolution — a preview
-        # never commits anything; just resolves the statutory profile, establishment,
-        # employer, RAT/FAP, concurrent INSS, alimony, VT, CPRB, financial sector.
-        brazil_inputs = (
-            jurisdiction_hooks.call("BR", "calc_inputs", db, None, emp, None,
-                                    as_of=period_end or date.today(),
-                                    monthly={"basic": basic, "hra": hra, "special": special,
-                                             "allowances": allowance_total, "overtime": overtime,
-                                             "additional": additional_compensation,
-                                             "unpaid_leave_days": unpaid_leave_days})
-            if emp_country == "BR" else None
-        )
-        # Switzerland (CH spec): every resolver check, read-only; a blocked
-        # worker raises SwitzerlandCalculationBlockedError (same surfacing as
-        # Italy's blocks). Applied to ctx after it is built.
-        switzerland_attrs = (
-            _switzerland_service.ch_calc_context(
-                db, organization_id, emp, period_end or date.today(), period_start, period_end,
-                _switzerland_service.ch_earnings(basic, hra, special, overtime, additional_compensation,
-                                                 allowance_items))
-            if emp_country == "CH" else None
-        )
-        germany_kwargs = {}
-        if emp_country == "DE":
-            resolved_de = _resolve_germany_calc_inputs(db, organization_id, emp, period_end or date.today())
-            germany_kwargs = dict(
-                germany_statutory_profile=resolved_de["statutory_profile"],
-                germany_pap_asset=resolved_de["pap_asset"],
-                germany_health_fund=resolved_de["health_fund"],
-                germany_u1_tariff=resolved_de["u1_tariff"],
-                germany_earning_taxability=resolved_de["earning_taxability"],
-                germany_ceiling_gkv_pv=resolved_de["ceiling_gkv_pv"],
-                germany_ceiling_rv_alv=resolved_de["ceiling_rv_alv"],
-                germany_pv_configuration=resolved_de["pv_configuration"],
-                germany_church_tax_exception=resolved_de["church_tax_exception"],
-                germany_minijob_midijob_parameters=resolved_de["minijob_midijob_parameters"],
-                germany_employee_id=emp.id,
-                germany_organization_id=organization_id,
-                germany_payroll_date=period_end or date.today(),
-                germany_sonstb=_sum_attendance_bonus_only(
-                    db, organization_id, emp.id, period_start, period_end,
-                    records=attendance_by_employee.get(emp.id, []),
-                ),
+        # Per-country input resolution can block ONE employee (missing
+        # statutory profile, fact or row). Show that employee as blocked with
+        # the reason and carry on — it used to abort the whole preview, so a
+        # single Malaysian employee without a profile emptied the run page.
+        try:
+            france_inputs = (
+                _resolve_france_calc_inputs(db, organization_id, emp, period_end or date.today())
+                if emp_country == "FR" else None
             )
+            # Ireland (ZP-IE-ENG-001): frozen RPN + NAERSA MyFutureFund status +
+            # independent cumulative bases. Read-only here — IE-032 forbids a
+            # preview from advancing any Ireland YTD figure.
+            ireland_inputs = (
+                _resolve_ie_calc_inputs(db, organization_id, emp, period_end or date.today())
+                if emp_country == "IE" else None
+            )
+            # Sweden (ZP-SE-ENG-001): worker profile + youth-threshold month
+            # accumulator. Read-only; a preview never advances anything.
+            sweden_inputs = (
+                _resolve_se_calc_inputs(db, organization_id, emp, period_end or date.today())
+                if emp_country == "SE" else None
+            )
+            # Italy (ZP-IT-ENG-001): facts only, read-only; a preview never
+            # advances an Italian accumulator (IT-055).
+            italy_inputs = (
+                _italy_service.resolve_it_calc_inputs(
+                    db, organization_id, emp, period_end or date.today(),
+                    period_start=period_start, period_end=period_end)
+                if emp_country == "IT" else None
+            )
+            # Saudi Arabia (ZP-SA-ENG-001): the effective-dated statutory profile in
+            # force on the period end. Read-only — a preview never advances anything.
+            saudi_inputs = (
+                jurisdiction_hooks.call("SA", "calc_inputs", db, None, emp, None,
+                                        as_of=period_end or date.today())
+                if emp_country == "SA" else None
+            )
+            # South Africa (ZP-ZA-ENG-001): read-only profile, registration and
+            # directive resolution as of the period end; a preview advances nothing.
+            south_africa_inputs = (
+                jurisdiction_hooks.call("ZA", "calc_inputs", db, None, emp, None,
+                                        as_of=period_end or date.today())
+                if emp_country == "ZA" else None
+            )
+            # Netherlands (ZP-NL-ENG-001): read-only input resolution — a preview
+            # never commits a VCR / WKR / vacation ledger (NL-033).
+            netherlands_inputs = (
+                jurisdiction_hooks.call("NL", "calc_inputs", db, None, emp, None,
+                                        as_of=period_end or date.today())
+                if emp_country == "NL" else None
+            )
+            # Japan (ZP-JP-ENG-001 Phase 5/6): effective-dated employer/worker/SI/EI
+            # rows, notices, prior-bonus figures, work conditions and hours. Read-only.
+            japan_inputs = (
+                jurisdiction_hooks.call("JP", "calc_inputs", db, None, emp, None,
+                                        as_of=period_end or date.today(),
+                                        period=(period_start, period_end)
+                                        if period_start and period_end else None)
+                if emp_country == "JP" else None
+            )
+            # New Zealand (ZP-NZ-ENG-001 Phase 4): inputs in force on the run's PAYDAY
+            # (NZ-008) - never the period end; without a pay date the preview refuses.
+            nz_inputs = (
+                jurisdiction_hooks.call("NZ", "calc_inputs", db, None, emp, None, as_of=pay_date,
+                                        period=(period_start, period_end)
+                                        if period_start and period_end else None)
+                if emp_country == "NZ" else None
+            )
+            # Poland (ZP-PL-ENG-001 Phase 4): inputs in force on the run's pay date
+            # (PL-003); without a pay date the preview refuses.
+            pl_inputs = (
+                jurisdiction_hooks.call("PL", "calc_inputs", db, None, emp, None, as_of=pay_date)
+                if emp_country == "PL" else None
+            )
+            # Malaysia (ZP-MY-ENG-001 Phase 5): inputs in force on the run's pay date,
+            # and the pay period (MY-006) the preview context does not otherwise carry.
+            my_inputs = (
+                jurisdiction_hooks.call("MY", "calc_inputs", db, None, emp, None, as_of=pay_date,
+                                        period=(period_start, period_end) if period_start and period_end else None)
+                if emp_country == "MY" else None
+            )
+            # Belgium (ZP-BE-ENG-001 Block A3): inputs in force on the run's pay
+            # date; without a pay date the preview refuses.
+            be_inputs = (
+                jurisdiction_hooks.call("BE", "calc_inputs", db, None, emp, None, as_of=pay_date)
+                if emp_country == "BE" else None
+            )
+            if be_inputs is not None:      # G-28: named allowances map to Belgian components
+                be_inputs = {**be_inputs, "be_allowance_items": [
+                    {"key": i["key"], "amount": i["amount"]} for i in (allowance_items or [])]}
+            # Mexico (ZP-MX-ENG-001 Phase 6): guarded + read-only (MX-039). The pay
+            # date is the run's own pay date, passed explicitly — never the period
+            # end or today's date (MX-004); without it the preview refuses. A
+            # dormancy / scope refusal aborts the preview; a statutory block is
+            # shown for this employee only.
+            mexico_inputs = None
+            if emp_country == "MX":
+                from app.modules.payroll import mexico_run_service as _mx_run
+                from app.modules.payroll.engine.countries.mexico import MexicoCalculationBlockedError as _MXBlocked
+
+                try:
+                    mexico_inputs = jurisdiction_hooks.call(
+                        "MX", "calc_inputs", db, None, emp, None, as_of=pay_date,
+                        period=(period_start, period_end), allowance_items=allowance_items)
+                    _mx_split = _mx_run.payslip_split(mexico_inputs)
+                except _MXBlocked as exc:
+                    # A blocked Mexican employee refuses the preview with a coded 4xx
+                    # naming the employee and every reason. The shared preview
+                    # response model has no blocked-row shape (its money fields are
+                    # required — OOS-9), and a row of zeros would fabricate figures.
+                    if exc.key in _mx_run.GUARD_CODES:
+                        raise
+                    raise _mx_run.preview_block(exc, emp)
+                basic, hra, special = _mx_split["basic"], Decimal("0"), Decimal("0")
+                overtime = _mx_split["overtime"]
+                additional_compensation = _mx_split["extras"]
+                gross = _mx_split["gross"]
+            # Brazil (ZP-BR-ENG-001 Phase 6): read-only input resolution — a preview
+            # never commits anything; just resolves the statutory profile, establishment,
+            # employer, RAT/FAP, concurrent INSS, alimony, VT, CPRB, financial sector.
+            brazil_inputs = (
+                jurisdiction_hooks.call("BR", "calc_inputs", db, None, emp, None,
+                                        as_of=period_end or date.today(),
+                                        monthly={"basic": basic, "hra": hra, "special": special,
+                                                 "allowances": allowance_total, "overtime": overtime,
+                                                 "additional": additional_compensation,
+                                                 "unpaid_leave_days": unpaid_leave_days})
+                if emp_country == "BR" else None
+            )
+            # Switzerland (CH spec): every resolver check, read-only; a blocked
+            # worker raises SwitzerlandCalculationBlockedError (same surfacing as
+            # Italy's blocks). Applied to ctx after it is built.
+            switzerland_attrs = (
+                _switzerland_service.ch_calc_context(
+                    db, organization_id, emp, period_end or date.today(), period_start, period_end,
+                    _switzerland_service.ch_earnings(basic, hra, special, overtime, additional_compensation,
+                                                     allowance_items))
+                if emp_country == "CH" else None
+            )
+            germany_kwargs = {}
+            if emp_country == "DE":
+                resolved_de = _resolve_germany_calc_inputs(db, organization_id, emp, period_end or date.today())
+                germany_kwargs = dict(
+                    germany_statutory_profile=resolved_de["statutory_profile"],
+                    germany_pap_asset=resolved_de["pap_asset"],
+                    germany_health_fund=resolved_de["health_fund"],
+                    germany_u1_tariff=resolved_de["u1_tariff"],
+                    germany_earning_taxability=resolved_de["earning_taxability"],
+                    germany_ceiling_gkv_pv=resolved_de["ceiling_gkv_pv"],
+                    germany_ceiling_rv_alv=resolved_de["ceiling_rv_alv"],
+                    germany_pv_configuration=resolved_de["pv_configuration"],
+                    germany_church_tax_exception=resolved_de["church_tax_exception"],
+                    germany_minijob_midijob_parameters=resolved_de["minijob_midijob_parameters"],
+                    germany_employee_id=emp.id,
+                    germany_organization_id=organization_id,
+                    germany_payroll_date=period_end or date.today(),
+                    germany_sonstb=_sum_attendance_bonus_only(
+                        db, organization_id, emp.id, period_start, period_end,
+                        records=attendance_by_employee.get(emp.id, []),
+                    ),
+                )
+        except Exception as exc:
+            reason = _preview_failure_reason(exc, emp_country, organization_id, emp.id)
+            if reason is None:
+                raise
+            results.append(_preview_blocked_row(emp, emp_country, is_active, *reason))
+            continue
 
         # Canada YTD — READ ONLY (see _load_ca_ytd's own docstring): this
         # function persists no PayrollRun/PayslipItem, so it must never
@@ -21873,13 +21972,20 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             calc = calculate_payroll(ctx, calculation_mode)
         except MissingComplianceConfigurationError as exc:
             # Mexico: a statutory block refuses the preview with the employee and
-            # every reason named (see the calc_inputs refusal above). Other
-            # countries re-raise as before.
-            if emp_country != "MX" or not hasattr(exc, "reasons"):
-                raise
-            from app.modules.payroll import mexico_run_service as _mx_run
+            # every reason named (see the calc_inputs refusal above). Every other
+            # country: this employee is shown blocked with the reason and the
+            # rest are still calculated (it used to abort the whole preview).
+            if emp_country == "MX":
+                if not hasattr(exc, "reasons"):
+                    raise
+                from app.modules.payroll import mexico_run_service as _mx_run
 
-            raise _mx_run.preview_block(exc, emp)
+                raise _mx_run.preview_block(exc, emp)
+            reason = _employee_block_reason(exc, emp_country)
+            if reason is None:
+                raise
+            results.append(_preview_blocked_row(emp, emp_country, is_active, *reason))
+            continue
         except FranceCalculationBlockedError as exc:
             # Same diagnostic contract as Germany below: one blocked France
             # employee never aborts the whole preview (FR-027 reason shown).
@@ -21916,6 +22022,16 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "blockedReasonMessage": exc.message,
                 "calculationTrace": exc.trace.to_dict() if exc.trace else None,
             })
+            continue
+        except Exception as exc:
+            # Ireland's block (a ValueError) and any other employee-level block
+            # become a blocked row. Anything unexpected is logged and shown as
+            # one blocked employee instead of failing the whole preview with a
+            # 500 (a preview is diagnostic; the real run keeps its own rules).
+            reason = _preview_failure_reason(exc, emp_country, organization_id, emp.id)
+            if reason is None:
+                raise
+            results.append(_preview_blocked_row(emp, emp_country, is_active, *reason))
             continue
 
         results.append({
@@ -22005,6 +22121,13 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
         country_totals["totalContributions"] += calc.total_deductions - calc.tds
         country_totals["totalNet"] += calc.net_pay
 
+    # Timing per call (2026-12-03): the wizard previews in batches because one
+    # 449-employee German request ran past the 120 s proxy timeout. The log
+    # shows the real per-employee cost so the batch size can be tuned.
+    import logging
+    logging.getLogger("zoiko").info(
+        "[payroll-preview] org=%s employees=%s blocked=%s seconds=%.1f", organization_id, len(results),
+        sum(1 for r in results if r.get("blocked")), _time.monotonic() - _preview_started)
     default_country = _resolve_org_country(db, organization_id)
     return {
         "employees": results,
@@ -28798,6 +28921,35 @@ def dialect_is_postgres(db: Session) -> bool:
         return False
 
 
+# Countries whose real run is all-or-nothing by design: a blocked employee
+# refuses the whole generation and nothing is committed. Singapore (SG-043):
+# generation is serialised per run and "nothing of a failed run is committed
+# (no partial payroll)". Their PREVIEW still lists blocked employees per row.
+_WHOLE_RUN_BLOCK_COUNTRIES = frozenset({"SG"})
+
+
+def _record_blocked_payslip(db: Session, run: PayrollRun, emp, country: str, exc, organization_id) -> None:
+    """A FAILED sentinel payslip (zero figures, reason in `notes`) for an
+    employee whose statutory calculation is blocked — the Germany / Mexico
+    pattern, for every other country's "calculation blocked" error. The
+    run keeps generating the other employees; regenerating the run retries
+    this employee (FAILED rows are cleared and re-attempted)."""
+    employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
+    key = str(getattr(exc, "key", None) or "BLOCKED")
+    reason = getattr(exc, "reason", None) or str(exc)
+    db.add(PayslipItem(
+        payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
+        employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+        notes=f"[{key}] {reason}"[:2000],
+    ))
+    db.flush()
+    log_activity(
+        db, organization_id,
+        f"Payroll for {employee_name} in run '{run.period_label}' is blocked: {reason}"[:1000],
+        ActivityStatus.INFO, actor_id=run.created_by,
+    )
+
+
 def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: int = None, employee_ids: List[int] = None) -> PayrollRun:
     """Generate a payslip for every Active employee in the org (or only the
     specified employee_ids if provided). Idempotent: re-running skips
@@ -28808,6 +28960,9 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
     aborting the whole batch — see the try/except inside the loop below
     for the exact contract. Every OTHER exception still propagates and
     aborts the whole call, exactly as before this phase."""
+    import time as _time
+
+    _generation_started = _time.monotonic()
     from app.core.exceptions import GermanyCalculationBlockedException
 
     if _sg_is_correction_run(run):
@@ -29008,10 +29163,19 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
             # Mexico (Phase 6): a statutorily blocked Mexican employee becomes a
             # FAILED sentinel (zero fabricated figures) plus one preflight
             # exception per reason, like Germany below. Dormancy / scope
-            # refusals (and every other country) still abort the whole call.
+            # refusals still abort the whole call.
             from app.modules.payroll import mexico_run_service as _mx_run
 
-            if country != "MX" or not hasattr(exc, "reasons") or exc.key in _mx_run.GUARD_CODES:
+            if country != "MX" and country not in _WHOLE_RUN_BLOCK_COUNTRIES:
+                # Every other country (Malaysia, Japan, New Zealand, Poland, …):
+                # the blocked employee gets the same FAILED sentinel with the
+                # reason, and the rest of the run is still generated — one
+                # employee without a statutory profile used to abort the run.
+                _record_blocked_payslip(db, run, emp, country, exc, organization_id)
+                continue
+            if country != "MX":
+                raise
+            if not hasattr(exc, "reasons") or exc.key in _mx_run.GUARD_CODES:
                 raise
             employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
             blocked_item = PayslipItem(
@@ -29056,6 +29220,10 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
         seq += 1
 
     db.commit()
+    import logging
+    logging.getLogger("zoiko").info(
+        "[payroll-generate] org=%s run=%s employees=%s seconds=%.1f", organization_id, run.id,
+        len(employees), _time.monotonic() - _generation_started)
     return _recompute_run_aggregates(db, run)
 
 
