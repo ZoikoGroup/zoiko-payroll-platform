@@ -22063,6 +22063,14 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # drop in Net Pay once the run was actually generated.
                 "monthlyStudyLoanDeduction": float(calc.study_loan_deduction),
                 "monthlyPostgradLoanDeduction": float(calc.postgrad_loan_deduction),
+                # Australia (BUG 5): child support / garnishee, and the labelled PAYG / Medicare / STSL breakdown built
+                # from the engine's own trace by the same helper the payslip uses.
+                "monthlyAuStatutoryDeductions": float(getattr(calc, "au_statutory_deductions_total", 0) or 0),
+                "auDeductionBreakdown": (
+                    au_deduction_breakdown(getattr(calc, "au_calculation_trace", None), calc.tds, calc.medicare,
+                                           calc.study_loan_deduction, getattr(calc, "au_statutory_deductions_total", 0))
+                    if emp_country == "AU" else None
+                ),
                 # total_deductions includes tds; subtract it here so "Contributions"
                 # and "Taxes" are non-overlapping components that add up to the
                 # actual total deduction, matching how the UI displays them side
@@ -22178,6 +22186,56 @@ def _au_payg_basis_label(calc) -> str:
     with the coefficient-band withholding that was applied."""
     scale = ((getattr(calc, "au_calculation_trace", None) or {}).get("payg") or {}).get("scale")
     return _AU_PAYG_SCALE_LABELS.get(scale, "—")
+
+
+def au_deduction_breakdown(trace, tds, mls, stsl, statutory) -> list:
+    """BUG 5: the Australian employee deductions as a labelled list, built from the engine's OWN stored result (the
+    calculation trace plus the persisted amounts) so the run preview, the run detail and the payslip can never disagree.
+
+    Every line carries a `status`: APPLICABLE (amount withheld), INCLUDED (no separate amount, already inside another
+    line), EXEMPT (the employee's declaration removes it), NOT_DECLARED (the employee has not declared the obligation) or
+    NOT_APPLICABLE. Internal codes (STSL_NOT_CLAIMED, SCALE_2 ...) never leave this function: `basis` is plain English.
+    Nothing here recomputes a figure; amounts are passed straight through."""
+    trace = trace or {}
+    payg = trace.get("payg") or {}
+    stsl_trace = trace.get("stsl") or {}
+    mls_trace = trace.get("medicare_levy_surcharge") or {}
+    offsets = trace.get("tax_offsets") or {}
+    scale = payg.get("scale")
+    zero = Decimal("0")
+    tds, mls, stsl, statutory = (Decimal(str(v or 0)) for v in (tds, mls, stsl, statutory))
+
+    medicare_status, medicare_basis = "INCLUDED", "The Medicare levy is included in PAYG withholding; it is not a separate deduction."
+    if scale == "SCALE_5":
+        medicare_status, medicare_basis = "EXEMPT", "Full Medicare levy exemption declared (Scale 5): no levy in the withholding."
+    elif scale == "SCALE_6":
+        medicare_status, medicare_basis = "EXEMPT", "Half Medicare levy exemption declared (Scale 6): reduced levy inside the withholding."
+    elif scale in ("SCALE_3", "SCALE_4", "SCALE_WHM"):
+        medicare_status, medicare_basis = "NOT_APPLICABLE", "No Medicare levy in this withholding scale."
+
+    offset = Decimal(str(offsets.get("period_offset") or 0))
+    payg_basis = _AU_PAYG_SCALE_LABELS.get(scale, "Schedule 1")
+    if offset > zero:
+        payg_basis += f"; tax offsets reduced it by {offset:.2f}"
+    lines = [
+        {"code": "payg", "label": "PAYG Withholding", "amount": float(tds), "status": "APPLICABLE" if tds > zero else "NOT_APPLICABLE",
+         "basis": payg_basis if tds > zero else payg_basis + "; no withholding at this income"},
+        {"code": "medicare_levy", "label": "Medicare Levy", "amount": None, "status": medicare_status, "basis": medicare_basis},
+        {"code": "medicare_levy_surcharge", "label": "Medicare Levy Surcharge", "amount": float(mls),
+         "status": "APPLICABLE" if mls > zero else "NOT_APPLICABLE",
+         "basis": "Income above the surcharge threshold." if mls > zero else "Income is below the surcharge threshold."},
+    ]
+    if stsl_trace.get("applicable"):
+        lines.append({"code": "stsl", "label": "Study and Training Support Loan (STSL)", "amount": float(stsl),
+                      "status": "APPLICABLE" if stsl > zero else "NOT_APPLICABLE",
+                      "basis": "Schedule 8 withholding on the declared loan." if stsl > zero else "Declared loan; income is below the repayment threshold."})
+    else:
+        lines.append({"code": "stsl", "label": "Study and Training Support Loan (STSL)", "amount": float(zero),
+                      "status": "NOT_DECLARED", "basis": "No study or training loan declared."})
+    lines.append({"code": "statutory", "label": "Child Support / Garnishee Orders", "amount": float(statutory),
+                  "status": "APPLICABLE" if statutory > zero else "NOT_APPLICABLE",
+                  "basis": "Active deduction order(s)." if statutory > zero else "No active order."})
+    return lines
 
 
 def _get_slab_label(annual_income: Decimal, slabs: List[TaxSlab], country: str,
@@ -35797,6 +35855,11 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "auStatutoryDeductionsTotal": item.au_statutory_deductions_total or z,
         "auWorkersCompensationPremium": item.au_workers_compensation_premium or z,
         "auCalculationTrace": item.au_calculation_trace,
+        "auDeductionBreakdown": (
+            au_deduction_breakdown(item.au_calculation_trace, item.tds, item.medicare, item.study_loan_deduction,
+                                   item.au_statutory_deductions_total)
+            if (item.country_code or "").upper() == "AU" else None
+        ),
         "sgpCalculationTrace": item.sgp_calculation_trace,
         "hkgCalculationTrace": item.hk_calculation_trace,
         "hkTaxClearanceHold": (jurisdiction_hooks.call((item.country_code or "").upper(), "payslip_hold_view", item)
@@ -36600,7 +36663,7 @@ def payslip_line_items_coded(data: dict, country: str):
     # payslips actually do.
     income_tax_labels = {
         "IN": "TDS", "US": "Federal Withholding", "UK": "PAYE",
-        "AU": "PAYG", "DE": "Lohnsteuer", "CA": "Federal Tax",
+        "AU": "PAYG Withholding", "DE": "Lohnsteuer", "CA": "Federal Tax",
         # Ireland (ZP-IE-ENG-001) routes PAYE through `tds`; without this row
         # an Irish payslip read the "TDS" default, which is India's term.
         "IE": "PAYE", "FR": "Prélèvement à la Source",
@@ -36693,7 +36756,7 @@ def payslip_line_items_coded(data: dict, country: str):
             deduction_items.append(("church_tax", "Kirchensteuer", church_tax_val))
     other_labels = {
         "CA": {"socialSecurity": "Canada Pension Plan (CPP)"},
-        "AU": {"medicare": "Medicare Levy Surcharge (MLS)"},
+        "AU": {"medicare": "Medicare Levy Surcharge (MLS)", "studyLoanDeduction": "Study and Training Support Loan (STSL)"},
         # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
         # real terms verified from each country's own engine module
         # docstring. `employeePension` and `niEmployee` are both reused/
@@ -36721,7 +36784,7 @@ def payslip_line_items_coded(data: dict, country: str):
         # Loan — both correctly computed/persisted but previously invisible
         # on every UK payslip PDF (see _serialize_payslip's own fix note).
         (other_labels.get("employeePension", "Workplace Pension"), "employeePension"),
-        ("Student Loan Deduction", "studyLoanDeduction"),
+        (other_labels.get("studyLoanDeduction", "Student Loan Deduction"), "studyLoanDeduction"),
         ("Postgraduate Loan Deduction", "postgradLoanDeduction"),
     ]:
         v = float(data.get(key, 0) or 0)

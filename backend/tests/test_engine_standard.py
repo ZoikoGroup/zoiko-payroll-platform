@@ -6213,7 +6213,7 @@ def test_australia_resident_with_tfn_and_tax_free_threshold_monthly_5000_has_pay
             "medicare": float(result.medicare), "auStatutoryDeductionsTotal": 0,
             "totalDeductions": float(result.total_deductions)}
     _earnings, deductions = service.payslip_line_items_coded(data, "AU")
-    assert ("tds", "PAYG", float(result.tds)) in deductions
+    assert ("tds", "PAYG Withholding", float(result.tds)) in deductions
     assert round(sum(v for _c, _l, v in deductions), 2) == round(float(result.total_deductions), 2)
 
 

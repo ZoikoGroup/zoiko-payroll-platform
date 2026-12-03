@@ -1294,6 +1294,10 @@ class PayrollRunPreviewEmployee(BaseModel):
     # here so response_model filtering silently stripped it" gap as
     # monthlyStudyLoanDeduction above, found 2026-09-09 gap-closure Phase 3.
     monthlyPostgradLoanDeduction: float = 0.0
+    # Australia (BUG 5): child support / garnishee total, and the labelled deduction lines (PAYG, Medicare, STSL ...) with a
+    # status each. None for every other country.
+    monthlyAuStatutoryDeductions: float = 0.0
+    auDeductionBreakdown: Optional[List[dict]] = None
     monthlyContributions: Optional[float] = None
     monthlyNet: Optional[float] = None
     employerPf: float = 0.0
@@ -1572,6 +1576,7 @@ class PayslipItemResponse(BaseModel):
     # every non-AU payslip and for any AU payslip generated before this
     # field existed.
     auCalculationTrace: Optional[dict] = None
+    auDeductionBreakdown: Optional[List[dict]] = None
     # Hong Kong (ZP-HK-ENG-001): the frozen calculation trace (MPF / SMW / IRD
     # reportable) and the payslip's IR56G legal-hold line, if any.
     hkgCalculationTrace: Optional[dict] = None

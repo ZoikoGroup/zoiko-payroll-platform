@@ -5,6 +5,7 @@ import { nextStatus as nextStatusLabel } from "./runWorkflow";
 import { formatCurrency, createCurrencyFormatterForCode, getCountryNameFromCode, getCurrencyForJurisdiction } from "../../../utils/currency";
 import RunCurrencyAmount from "../../../components/payroll/RunCurrencyAmount";
 import { shortBlockedReason } from "./reviewBlocked";
+import { auBreakdownLines } from "./auBreakdown";
 import { getPayrollLabels } from "../../../utils/jurisdictionLabels";
 
 function fmtCurrencyLocal(n, fmtCurrency) {
@@ -248,6 +249,18 @@ export default function RunsTable({
                                 <span className="block text-[9px] text-foreground-muted">
                                   Fed {fmtCurrencyLocal(emp.federalIncomeTax, empFmt)} · Prov {fmtCurrencyLocal(emp.stateIncomeTax, empFmt)}
                                 </span>
+                              )}
+                              {auBreakdownLines(emp, (v) => fmtCurrencyLocal(v, empFmt)).length > 0 && (
+                                <details className="mt-0.5 text-left" data-testid="au-breakdown">
+                                  <summary className="cursor-pointer text-[9px] font-bold text-primary">Breakdown</summary>
+                                  <ul className="mt-1 min-w-[220px] space-y-0.5 rounded border border-border bg-surface p-1.5 text-[10px] font-normal text-foreground">
+                                    {auBreakdownLines(emp, (v) => fmtCurrencyLocal(v, empFmt)).map((l) => (
+                                      <li key={l.key} title={l.basis} className="flex justify-between gap-3">
+                                        <span>{l.label}</span><span className="font-semibold">{l.value}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </details>
                               )}
                               {emp.taxSlabRate && emp.taxSlabRate !== "\u2014" && emp.taxSlabRate !== "Nil" && (
                                 <span className={`ml-1 text-[9px] font-bold rounded px-1 py-px ${

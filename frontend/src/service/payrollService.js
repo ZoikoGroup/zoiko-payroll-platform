@@ -1487,7 +1487,12 @@ const CONTRIBUTION_COLUMNS_BY_COUNTRY = {
     { id: "postgrad-loan", label: "Postgraduate Loan Deduction", previewField: "monthlyPostgradLoanDeduction", payslipField: "postgradLoanDeduction" },
   ],
   AU: [
+    // Medicare Levy proper is inside PAYG withholding (Schedules 1/5/6), so this separate column is the SURCHARGE only.
     { id: "medicare-levy", label: "Medicare Levy Surcharge", previewField: "monthlyMedicare", payslipField: "medicare" },
+    // BUG 5: STSL (Schedule 8) and child support / garnishee reduce Net Pay but had no column, so they were lumped into
+    // "Other deductions" (or invisible).
+    { id: "stsl", label: "STSL", previewField: "monthlyStudyLoanDeduction", payslipField: "studyLoanDeduction" },
+    { id: "au-statutory", label: "Child Support / Garnishee", previewField: "monthlyAuStatutoryDeductions", payslipField: "auStatutoryDeductionsTotal" },
   ],
   DE: [
     { id: "pension", label: "Pension", previewField: "monthlyPf", payslipField: "pf" },
