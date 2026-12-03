@@ -21371,6 +21371,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     from app.modules.payroll.engine.resolver import calculate_payroll, build_context_from_employee
     from app.modules.payroll.engine.jurisdictions.germany.pap.core import GermanyCalculationError
     from app.modules.payroll.engine.countries.france import FranceCalculationBlockedError
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError as _HongKongBlocked
 
     country = _normalize_country(country)
     if country == "MX":
@@ -21567,6 +21568,31 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             _resolve_france_calc_inputs(db, organization_id, emp, period_end or date.today())
             if emp_country == "FR" else None
         )
+        # Hong Kong (ZP-HK-ENG-001): worker facts, verified hours, prior-period
+        # MPF state and the pinned pack's rule rows. generate_payslips_for_run
+        # always supplied these; the preview never did, so EVERY HK row blocked
+        # on "no statutory profile" even with a profile in force (QA Bug 5).
+        # Read-only: a transient run object stands in for the not-yet-created
+        # run (id 0 matches no persisted run).
+        hk_inputs = {}
+        if emp_country == "HK":
+            from types import SimpleNamespace as _NS
+
+            _hk_run = _NS(id=0, organization_id=organization_id, period_start=period_start,
+                          period_end=period_end, pay_date=period_end or date.today())
+            try:
+                hk_inputs = jurisdiction_hooks.call(
+                    "HK", "calc_inputs", db, _hk_run, emp, (_emp_canonical_rates, emp_slabs, _emp_pack))
+            except _HongKongBlocked as exc:
+                results.append({
+                    "employeeId": emp.id, "country": emp_country, "employeeName": employee_name,
+                    "department": getattr(emp, "department", None),
+                    "attendanceStatus": "active" if is_active else "inactive",
+                    "blocked": True,
+                    "blockedReasonCode": f"HK_{str(getattr(exc, 'key', 'BLOCKED')).upper()}",
+                    "blockedReasonMessage": str(exc), "calculationTrace": None,
+                })
+                continue
         # Ireland (ZP-IE-ENG-001): frozen RPN + NAERSA MyFutureFund status +
         # independent cumulative bases. Read-only here — IE-032 forbids a
         # preview from advancing any Ireland YTD figure.
@@ -21828,6 +21854,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             work_state=work_state, state_rate_map=state_rate_map, state_slabs=state_slabs,
             **germany_kwargs,
             france_inputs=france_inputs,
+            **hk_inputs,
         ireland_inputs=ireland_inputs,
             sweden_inputs=sweden_inputs,
             italy_inputs=italy_inputs,
@@ -21856,6 +21883,25 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             _switzerland_service.apply_ch_context(ctx, switzerland_attrs)
         try:
             calc = calculate_payroll(ctx, calculation_mode)
+        except _HongKongBlocked as exc:
+            # Hong Kong fail-closed (no Active pack / missing statutory row /
+            # missing worker fact). Must precede the generic handler below
+            # (HongKongCalculationBlockedError subclasses it). Before this the
+            # error aborted the WHOLE preview, the UI fell back to "CTC/12"
+            # placeholder rows with 0 totals and a fake Ready status. Surface
+            # the named reason per employee instead, like France/Germany.
+            results.append({
+                "employeeId": emp.id,
+                "country": emp_country,
+                "employeeName": employee_name,
+                "department": getattr(emp, "department", None),
+                "attendanceStatus": "active" if is_active else "inactive",
+                "blocked": True,
+                "blockedReasonCode": f"HK_{str(getattr(exc, 'key', 'BLOCKED')).upper()}",
+                "blockedReasonMessage": str(exc),
+                "calculationTrace": None,
+            })
+            continue
         except MissingComplianceConfigurationError as exc:
             # Mexico: a statutory block refuses the preview with the employee and
             # every reason named (see the calc_inputs refusal above). Other
@@ -21917,6 +21963,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             "monthlyGross": float(calc.gross),
             "allowanceItems": [{"key": i["key"], "label": i["label"], "amount": float(i["amount"])} for i in allowance_items],
             "monthlyTax": float(calc.tds),
+            # Canada: the parts of monthlyTax, so the run can show Federal and
+            # Provincial separately (they add up to monthlyTax, less TD1X extra).
+            "federalIncomeTax": float(calc.federal_income_tax),
+            "stateIncomeTax": float(calc.state_income_tax),
             "monthlyPf": float(calc.employee_pf),
             "monthlyEsi": float(calc.employee_esi),
             "monthlyPt": float(calc.professional_tax),
@@ -21965,7 +22015,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             "employerNlHapset": float(calc.employer_nl_hapset),
             "employerQcHsf": float(calc.employer_qc_hsf),
             "employerQcLabourStandards": float(calc.employer_qc_labour_standards),
-            "taxSlabRate": _get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country, annual_tax=calc.annual_tax),
+            "taxSlabRate": (
+                _au_payg_basis_label(calc) if emp_country == "AU"
+                else _get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country, annual_tax=calc.annual_tax)
+            ),
         })
         if emp_country == "CH":
             # Swiss lines/totals/trace (only CH rows carry the key)
@@ -21999,6 +22052,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             "totalTax": float(totals["totalTax"]),
             "totalContributions": float(totals["totalContributions"]),
             "totalNet": float(totals["totalNet"]),
+            "blockedCount": sum(1 for r in results if r.get("blocked")),
         },
         # Mixed-country preview: `totals` adds currencies together; these
         # are the per-country figures, each in that country's currency.
@@ -22010,6 +22064,23 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
         ],
         "calculationMode": calculation_mode,
     }
+
+
+_AU_PAYG_SCALE_LABELS = {
+    "SCALE_1": "Scale 1 (no tax-free threshold)", "SCALE_2": "Scale 2 (tax-free threshold)",
+    "SCALE_3": "Scale 3 (foreign resident)", "SCALE_4": "Scale 4 (no TFN)",
+    "SCALE_5": "Scale 5 (full Medicare exemption)", "SCALE_6": "Scale 6 (half Medicare exemption)",
+    "SCALE_WHM": "Working holiday maker",
+}
+
+
+def _au_payg_basis_label(calc) -> str:
+    """The badge next to Australian PAYG in the run: the Schedule 1 scale the
+    engine actually used (from its own trace). It used to show the first
+    generic tax-slab row's rate label (a stale "30%") that has nothing to do
+    with the coefficient-band withholding that was applied."""
+    scale = ((getattr(calc, "au_calculation_trace", None) or {}).get("payg") or {}).get("scale")
+    return _AU_PAYG_SCALE_LABELS.get(scale, "—")
 
 
 def _get_slab_label(annual_income: Decimal, slabs: List[TaxSlab], country: str,
@@ -36425,6 +36496,19 @@ def payslip_line_items_coded(data: dict, country: str):
             ("State Tax", "stateIncomeTax"),
             ("Local Tax", "localTax"),
         ]
+    elif country == "CA" and us_split_total > 0:
+        # Canada: `tds` = federal + provincial/territorial + territorial payroll
+        # tax + TD1X extra (engine/countries/canada.py). One combined line
+        # labelled "Federal Tax" hid the provincial part (QA Bug 1) - itemise
+        # it so the lines add up to `tds`. Pre-split payslips (all three 0)
+        # take the fallback branch below, unchanged.
+        data["caAdditionalTax"] = max(0.0, round(float(data.get("tds", 0) or 0) - us_split_total, 2))
+        income_tax_line_items = [
+            ("Federal Income Tax", "federalIncomeTax"),
+            ("Provincial Income Tax", "stateIncomeTax"),
+            ("Territorial Payroll Tax", "localTax"),
+            ("Additional Tax (TD1X)", "caAdditionalTax"),
+        ]
     elif country == "DE" and float(data.get("soli", 0) or 0) > 0:
         # Phase 8BR: `tds` for Germany is (Lohnsteuer + Soli)/12 combined
         # (engine/countries/germany.py's monthly_lohnsteuer_soli) — shown
@@ -36473,7 +36557,7 @@ def payslip_line_items_coded(data: dict, country: str):
             deduction_items.append(("church_tax", "Kirchensteuer", church_tax_val))
     other_labels = {
         "CA": {"socialSecurity": "Canada Pension Plan (CPP)"},
-        "AU": {"medicare": "Medicare Levy"},
+        "AU": {"medicare": "Medicare Levy Surcharge (MLS)"},
         # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
         # real terms verified from each country's own engine module
         # docstring. `employeePension` and `niEmployee` are both reused/
@@ -36511,6 +36595,13 @@ def payslip_line_items_coded(data: dict, country: str):
     # deductions (CA SDI, NY/NJ/RI TDI, CT/MA/WA/CO/OR/etc. paid-leave
     # employee share) — computed and persisted but never shown on the PDF
     # before this fix (found 2026-09-15 Org Admin visibility audit).
+    # Australia: child support / garnishee orders (ATO PAYG-adjacent, §19) are a
+    # real employee deduction inside total deductions but had no payslip line,
+    # so the lines stopped adding up to Total Deductions (QA Bug 1).
+    if country == "AU":
+        v = float(data.get("auStatutoryDeductionsTotal", 0) or 0)
+        if v > 0:
+            deduction_items.append((_LINE_CODES["auStatutoryDeductionsTotal"], "Child Support / Garnishee Orders", v))
     if country == "US":
         for lbl, key in [
             ("State Disability Insurance", "stateDisabilityInsurance"),
@@ -36539,6 +36630,7 @@ def payslip_line_items_coded(data: dict, country: str):
 _LINE_CODES = {
     "tds": "tds", "federalIncomeTax": "federal_income_tax", "stateIncomeTax": "state_income_tax",
     "localTax": "local_tax", "lohnsteuerOnly": "lohnsteuer", "soli": "soli",
+    "caAdditionalTax": "ca_additional_tax", "auStatutoryDeductionsTotal": "au_statutory_deductions",
     "pf": "pf", "esi": "esi", "professionalTax": "professional_tax",
     "socialSecurity": "social_security", "medicare": "medicare", "niEmployee": "ni_employee",
     "employeePension": "employee_pension", "studyLoanDeduction": "study_loan",
@@ -41189,7 +41281,7 @@ def get_dashboard_breakdowns(db: Session, organization_id: int = None, year: int
     }.get(country)
     ni_employee_label = "Education Tax" if country == "JM" else "National Insurance"
     professional_tax_label = "Health Surcharge" if country == "TT" else "Professional Tax"
-    medicare_label = "Medicare Levy" if country == "AU" else "Medicare"
+    medicare_label = "Medicare Levy Surcharge (MLS)" if country == "AU" else "Medicare"
     # US: federal/state/local shown as three separate slices instead of one
     # combined "Federal Withholding" total — falls back to the combined
     # `tds` figure when the split is all-zero (a US org with no payslips

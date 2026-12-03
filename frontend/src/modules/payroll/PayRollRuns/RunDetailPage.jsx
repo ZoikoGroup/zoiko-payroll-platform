@@ -369,9 +369,14 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
         attendanceStatus: e.attendanceStatus,
         monthlyGross: e.monthlyGross,
         monthlyTax: e.monthlyTax,
+        federalIncomeTax: e.federalIncomeTax,
+        stateIncomeTax: e.stateIncomeTax,
         monthlyContributions: e.monthlyContributions,
         monthlyNet: e.monthlyNet,
         taxSlabRate: e.taxSlabRate,
+        blocked: Boolean(e.blocked),
+        blockedReasonCode: e.blockedReasonCode,
+        blockedReasonMessage: e.blockedReasonMessage,
         payableDays: e.payableDays,
         totalWorkingDays: e.totalWorkingDays,
         prorated: e.prorated,
@@ -386,10 +391,13 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
       ...emp,
       country: emp.countryCode || emp.country_code || emp.country || jurisdictionCountry,
       currency: getCurrencyForJurisdiction(emp.countryCode || emp.country_code || emp.country || jurisdictionCountry)?.code,
-      monthlyGross: Number(emp.ctc) / 12,
-      monthlyTax: 0,
-      monthlyContributions: 0,
-      monthlyNet: Number(emp.ctc) / 12,
+      // No server preview exists (it failed or has not run): these rows are
+      // NOT calculated. Never show a plausible gross = net as "Ready".
+      notCalculated: true,
+      monthlyGross: null,
+      monthlyTax: null,
+      monthlyContributions: null,
+      monthlyNet: null,
       taxSlabRate: "—",
       contribComponents: getContributionColumns(emp.countryCode || emp.country_code || emp.country || jurisdictionCountry)
         .map((col) => ({ id: col.id, label: col.label, value: 0 })),
@@ -437,6 +445,25 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
           </div>
         ))}
       </div>
+      )}
+
+      {enrichedEmployees.some((e) => e.blocked) && (
+        <div role="alert" className="rounded-[14px] bg-error/10 border border-error/30 px-4 py-3">
+          <p className="text-[12px] font-bold text-error">
+            {enrichedEmployees.filter((e) => e.blocked).length} of {enrichedEmployees.length} employees cannot be calculated and are excluded from the totals above.
+          </p>
+          <ul className="mt-1 list-disc pl-5 text-[12px] text-error">
+            {enrichedEmployees.filter((e) => e.blocked).slice(0, 5).map((e) => (
+              <li key={e.id}>{e.name}: {e.blockedReasonMessage || e.blockedReasonCode}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {!previewData?.employees && !loading && (
+        <div role="alert" className="rounded-[14px] bg-error/10 border border-error/30 px-4 py-3 text-[12px] text-error">
+          The payroll calculation did not return a result, so no figures are shown. Use Recalculate; do not approve this run.
+        </div>
       )}
 
       {attendance && (

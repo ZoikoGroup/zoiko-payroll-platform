@@ -217,8 +217,10 @@ export default function PayrollRunsPage() {
       );
       setPreviewData(data);
       if (data?.calculationMode) setCalculationModeOverride(data.calculationMode);
-    } catch {
-      addToast?.("Failed to calculate payroll preview.", "error");
+    } catch (err) {
+      // Show the server's own reason (e.g. "No statutory configuration found
+      // for 'active statutory pack' (FR)") instead of a generic failure.
+      addToast?.(err?.message ? `Payroll calculation blocked: ${err.message}` : "Failed to calculate payroll preview.", "error");
       setPreviewData(null);
     } finally {
       setLoadingPreview(false);

@@ -324,7 +324,7 @@ def test_dispatcher_dispatches_chord_for_parallel_safe_run(
 
 
 def test_dispatcher_falls_back_to_sequential_when_org_accumulator_at_risk(
-        task_session, organization, monkeypatch, fake_chord):
+        task_session, organization, monkeypatch, fake_chord, ca_zero_provincial_brackets):
     """The whole point of the gate: a run whose employees share an org
     levy accumulator must not be split across workers. The fallback runs
     the synchronous batch path in-process, so the caller still gets a

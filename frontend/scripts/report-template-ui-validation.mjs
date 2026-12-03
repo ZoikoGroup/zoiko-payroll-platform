@@ -64,6 +64,17 @@ check("no readiness (older response): nothing disabled", R.statusOptions(STATUSE
 check("list-only (partial) readiness never drives the dropdown",
   R.statusOptions(STATUSES, listRow("Published", gate("jurisdiction_gate", G3, "G3"))).every((o) => !o.disabled));
 
+// ── QA Bug 2: dropdown lists only current + allowed next; one "next step" line ─
+const shown = (t) => R.visibleStatusOptions(STATUSES, t).map((o) => o.value);
+check("dropdown: Published lists only itself, Active and Superseded", JSON.stringify(shown(be)) === JSON.stringify(["Published", "Active", "Superseded"]));
+check("dropdown: Draft lists only itself, Review and Approved", JSON.stringify(shown(draftBe)) === JSON.stringify(["Draft", "Review", "Approved"]));
+check("dropdown: Active stays listed but disabled with the gate's reason when blocked",
+  R.visibleStatusOptions(STATUSES, be).find((o) => o.value === "Active")?.disabled === true);
+check("dropdown: no readiness (older response) keeps every option", shown({ status: "Published" }).length === STATUSES.length);
+check("next-step line says who may act", /different|other than/i.test(R.nextStepLine(full("Draft", {})) || "") && /Super Admin/.test(R.nextStepLine(ready) || ""));
+check("next-step line carries the country gate's own reason when blocked", (R.nextStepLine(be) || "").includes(G3) && /G3/.test(R.nextStepLine(be)));
+check("layout renders the next-step line", layout.includes("nextStepLine(detail)") && layout.includes('data-testid="next-step-line"'));
+
 // ── list badges and "Not available — engine not built" ──────────────────────
 const b1 = R.listBadge(listRow("Draft", gate("jurisdiction_gate", G3, "G3")));
 check("list badge: Blocked · G3 with the reason as tooltip", b1?.label === "Blocked · G3" && b1.title === G3 && b1.key === "blocked");
@@ -143,7 +154,7 @@ check("layout: Missing chips, Needs attention count, Exact match",
 
 // ── generic wiring (no country-specific branch decides readiness) ───────────
 check("layout renders options from statusOptions with disabled + reason",
-  layout.includes("statusOptions(STATUS_OPTIONS, detail).map") && layout.includes("disabled={o.disabled}") && layout.includes("title={o.reason || undefined}"));
+  layout.includes("visibleStatusOptions(STATUS_OPTIONS, detail).map") && layout.includes("disabled={o.disabled}") && layout.includes("title={o.reason || undefined}"));
 check("layout shows the Active reason as text (unless the banner says the same), linked to the select", layout.includes("activeReason && activeReason !== banner?.message") && layout.includes('data-testid="active-blocked-reason"')
   && layout.includes('aria-describedby={activeReason ? "active-blocked-reason" : undefined}'));
 check("layout shows the banner through the shared Notice", layout.includes("<Notice tone={banner.tone}") && layout.includes("?tab=release-readiness"));

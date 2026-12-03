@@ -145,7 +145,7 @@ from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 
 from app.modules.payroll.engine.base import PayrollContext, _round2
 from app.modules.payroll.engine.countries.shared import (
-    resolve_jurisdiction_parameter, resolve_periods_per_year, _calculate_annual_tax,
+    MissingComplianceConfigurationError, resolve_jurisdiction_parameter, resolve_periods_per_year, _calculate_annual_tax,
     _AU_TAXABILITY_MATRIX_ENABLED_COUNTRIES, telescope_period_amount,
 )
 # Fallback constants moved to hardcoded_defaults.py — imported back under
@@ -490,8 +490,26 @@ def _calculate_au_payg_schedule1(ctx: PayrollContext, period_gross: Decimal) -> 
     x = _au_weekly_equivalent(period_gross, ctx.pay_frequency)
     band = _resolve_au_coefficient_band(x, scale, "AU_PAYG_COEFFICIENT", ctx.slabs)
     if band is None:
+        # Fail closed (QA Bug 1): this used to log a warning and return $0, so a
+        # resident employee on Scale 1/2 silently got no PAYG while a no-TFN
+        # employee (flat Scale 4 rate, no band needed) did - a plausible-looking
+        # run with 12 of 13 employees untaxed. The missing Schedule 1 band must
+        # be entered and signed off in the Active AU pack instead.
         _logger.warning("[au-payg-unconfigured] no AU_PAYG_COEFFICIENT band configured for %s at x=%s", scale, x)
-        return Decimal("0"), {"scale": scale, "method": "COEFFICIENT_BAND", "weekly_equivalent_x": x, "band_configured": False}
+        _any_payg_band = any(getattr(s, "rule_type", None) == "AU_PAYG_COEFFICIENT" for s in (ctx.slabs or []))
+        if not _any_payg_band:
+            # Nothing at all in force for this pay date (e.g. a June 2026 payslip
+            # before the 2026-27 pack starts on 2026-07-01): say so plainly.
+            exc = MissingComplianceConfigurationError(
+                f"PAYG Schedule 1 coefficient band for {scale}", "AU", getattr(ctx, "organization_id", None))
+            exc.args = (f"No Australian PAYG bands in force for {getattr(ctx, 'pay_date', None) or 'this pay date'} "
+                        f"- the Active Australian pack does not cover it. Enter and sign off a pack whose effective "
+                        f"dates include this date before running payroll.",)
+            raise exc
+        raise MissingComplianceConfigurationError(
+            f"PAYG Schedule 1 coefficient band for {scale} (weekly equivalent {x})", "AU",
+            getattr(ctx, "organization_id", None),
+        )
 
     weekly_withholding = _apply_au_coefficient_formula(x, band)
     period_withholding = _au_convert_weekly_to_period(weekly_withholding, ctx.pay_frequency)

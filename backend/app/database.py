@@ -286,6 +286,16 @@ import app.modules.support_access.models  # noqa: F401,E402
 import app.modules.security.models  # noqa: F401,E402
 import app.modules.communications.models  # noqa: F401,E402
 
+# Registers the Session "after_begin" listener that sets app.rls_mode /
+# app.tenant_id on every PostgreSQL transaction. It used to be imported only
+# lazily (inside app.core.authz.policy functions), so until the first
+# authenticated request ran, public requests - registration among them - ran
+# with no mode at all: under strict RLS (zoiko_rls_settings.unset_mode = '')
+# they were denied ("new row violates row-level security policy for table
+# organization_jurisdictions"). Importing it here makes it independent of
+# request order.
+import app.core.authz.tenant_context  # noqa: F401,E402
+
 
 
 def check_row_level_security(bind=None) -> dict:

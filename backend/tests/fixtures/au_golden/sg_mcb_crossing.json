@@ -10,8 +10,20 @@
     "au_tax_free_threshold_claimed": true,
     "ytd_sg_qualifying_earnings_before": "270000.00",
     "rate_map": {
-      "super": {"employer_rate_pct": "12"}
-    }
+      "super": {
+        "employer_rate_pct": "12"
+      }
+    },
+    "slabs": [
+      {
+        "min_amount": "0",
+        "max_amount": null,
+        "rate_pct": "0",
+        "flat_amount": "0",
+        "rule_type": "AU_PAYG_COEFFICIENT",
+        "filing_status": "SCALE_2"
+      }
+    ]
   },
   "expected": {
     "sg_qualifying_earnings_period": "830.00",

@@ -26,6 +26,11 @@ _NSW_SLABS = [
 ]
 
 
+import pytest as _pytest_au
+
+pytestmark = _pytest_au.mark.usefixtures("au_zero_payg_bands")  # QA Bug 1: AU blocks without PAYG bands
+
+
 def _make_au_employee(db, org_id, code, work_state="NSW"):
     emp = PayrollEmployee(
         organization_id=org_id, employee_code=code, name=f"Employee {code}",

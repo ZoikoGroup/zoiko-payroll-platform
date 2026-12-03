@@ -78,6 +78,16 @@ def payslip_line_items(data: dict, country: str):
             ("State Tax", "stateIncomeTax"),
             ("Local Tax", "localTax"),
         ]
+    elif country == "CA" and us_split_total > 0:
+        # QA Bug 1 (deliberate behaviour change, mirrored here): Canada itemises
+        # federal / provincial / territorial / TD1X instead of one "Federal Tax".
+        data["caAdditionalTax"] = max(0.0, round(float(data.get("tds", 0) or 0) - us_split_total, 2))
+        income_tax_line_items = [
+            ("Federal Income Tax", "federalIncomeTax"),
+            ("Provincial Income Tax", "stateIncomeTax"),
+            ("Territorial Payroll Tax", "localTax"),
+            ("Additional Tax (TD1X)", "caAdditionalTax"),
+        ]
     elif country == "DE" and float(data.get("soli", 0) or 0) > 0:
         # Phase 8BR: `tds` for Germany is (Lohnsteuer + Soli)/12 combined
         # (engine/countries/germany.py's monthly_lohnsteuer_soli) — shown
@@ -126,7 +136,7 @@ def payslip_line_items(data: dict, country: str):
             deduction_items.append(("Kirchensteuer", church_tax_val))
     other_labels = {
         "CA": {"socialSecurity": "Canada Pension Plan (CPP)"},
-        "AU": {"medicare": "Medicare Levy"},
+        "AU": {"medicare": "Medicare Levy Surcharge (MLS)"},
         # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
         # real terms verified from each country's own engine module
         # docstring. `employeePension` and `niEmployee` are both reused/
