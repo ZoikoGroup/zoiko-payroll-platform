@@ -154,6 +154,7 @@ def calculate(ctx: PayrollContext) -> dict:
 
     return dict(
         tds=tds,
+        taxable_income_annual=taxable_annualized,
         professional_tax=professional_tax,
         social_security=social_security,
         employer_social_security=employer_social_security,

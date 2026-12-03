@@ -22029,7 +22029,8 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             "employerQcLabourStandards": float(calc.employer_qc_labour_standards),
             "taxSlabRate": (
                 _au_payg_basis_label(calc) if emp_country == "AU"
-                else _get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country, annual_tax=calc.annual_tax)
+                else _get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country, annual_tax=calc.annual_tax,
+                                     taxable_income=calc.taxable_income_annual)
             ),
         })
         if emp_country == "CH":
@@ -22096,10 +22097,18 @@ def _au_payg_basis_label(calc) -> str:
 
 
 def _get_slab_label(annual_income: Decimal, slabs: List[TaxSlab], country: str,
-                     annual_tax: Decimal = None) -> str:
+                     annual_tax: Decimal = None, taxable_income: Decimal = None) -> str:
     """Return the rate label of the applicable tax slab for display.
     When annual_tax is provided and equals 0 (e.g. after Section 87A
-    rebate), returns a rebate-aware label instead of the raw bracket."""
+    rebate), returns a rebate-aware label instead of the raw bracket.
+    `taxable_income` (QA BUG-001 follow-up): the annualised income the ENGINE actually taxed, after
+    any personal allowance, for countries whose calculator reports it (Trinidad and Tobago today).
+    The band is looked up on that figure, and an allowance that covers everything shows "0%" -
+    before, the label used gross income, so every TT row read "25%" even where PAYE was 0."""
+    if taxable_income is not None and country not in ("IN", "US", "UK"):
+        if taxable_income <= Decimal("0"):
+            return "0%"
+        annual_income = taxable_income
     if country == "IN":
         taxable = max(Decimal("0"), annual_income - _IN_STANDARD_DEDUCTION)
     elif country == "US":

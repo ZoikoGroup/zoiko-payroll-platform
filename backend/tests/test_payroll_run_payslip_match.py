@@ -49,3 +49,30 @@ def test_tt_run_review_and_stored_payslip_match_component_by_component(db, organ
     # the QA report's figures (Anil Ramsaran, TT$20,000)
     assert (by_code["tds"], by_code["social_security"], by_code["professional_tax"]) == (
         Decimal("3125.00"), Decimal("678.00"), Decimal("33.00"))
+
+
+def test_tt_tax_band_label_uses_the_engines_taxable_income_after_the_allowance(db, organization, monkeypatch):
+    """QA BUG-001 follow-up: the badge beside PAYE read '25%' for every TT employee, even where PAYE was 0.
+    It now follows the income the engine actually taxed (after the TT$90,000 personal allowance)."""
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollEmployee
+
+    rates, slabs = _tt_rows(organization.id)
+    for r in rates:
+        db.add(r)
+    for s in slabs:
+        db.add(s)
+    db.commit()
+    ids = {}
+    for code, ctc in (("LOW", "72000"), ("BORDER", "96000"), ("HIGH", "240000")):   # 6,000 / 8,000 / 20,000 a month
+        emp = PayrollEmployee(organization_id=organization.id, employee_code=code, name=code, country_code="TT",
+                              ctc=Decimal(ctc), basic=Decimal(ctc) / 2, hra=Decimal(ctc) / 5,
+                              date_of_joining=date(2024, 4, 1), date_of_birth=date(1990, 1, 1))
+        db.add(emp)
+        db.commit()
+        ids[code] = emp.id
+    out = service.preview_payroll_run(db, organization.id, list(ids.values()), "TT", date(2026, 11, 1), date(2026, 11, 30))
+    rows = {r["employeeId"]: r for r in out["employees"]}
+    assert rows[ids["LOW"]]["monthlyTax"] == 0.0 and rows[ids["LOW"]]["taxSlabRate"] == "0%"      # allowance covers it all
+    assert rows[ids["BORDER"]]["monthlyTax"] == 125.0 and rows[ids["BORDER"]]["taxSlabRate"] == "25%"
+    assert rows[ids["HIGH"]]["monthlyTax"] == 3125.0 and rows[ids["HIGH"]]["taxSlabRate"] == "25%"

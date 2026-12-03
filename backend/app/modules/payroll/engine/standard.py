@@ -729,6 +729,7 @@ class StandardStrategy(PayrollStrategy):
             option2_provincial_tax_withheld_after=deductions.get("option2_provincial_tax_withheld_after"),
             tds=deductions.get("tds", Decimal("0")),
             annual_tax=deductions.get("annual_tax", Decimal("0")),
+            taxable_income_annual=deductions.get("taxable_income_annual"),
             surcharge=deductions.get("surcharge", Decimal("0")),
             cess=deductions.get("cess", Decimal("0")),
             federal_income_tax=deductions.get("federal_income_tax", Decimal("0")),
