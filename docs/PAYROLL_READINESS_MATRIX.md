@@ -244,6 +244,14 @@ Notes: Germany's RV_ALV / GKV_PV ceilings and statutory profiles are not in the 
 
 ---
 
+## 15. Follow-ups (recorded 2026-12-04, not started)
+
+1. **Pending-rule lists for BE, PL and ZA:** the packs carry pending rules (BE 46, PL 7, ZA 12) but no common marker, so readiness cannot list them yet; each country needs its own list built from its engine's catalog.
+2. **Org-level facts for the remaining countries:** the readiness registry has organization-level requirements only for FR, AE, MX, NZ and JP; every other country needs its employer / establishment facts added from its engine's own gates.
+3. **Germany contribution ceilings in the registry:** the RV_ALV and GKV_PV ceilings and the German statutory profiles (the CI failure's missing items) are not readiness entries; Germany keeps its failed-row run contract, so a blocked German employee is only visible as a FAILED row today.
+
+---
+
 > **Note on the appendices (added 2026-12-04):** Appendices A-C are the agent inventories written BEFORE the decisions and the production read. Where they disagree with sections 5, 10, 12, 13 and 14, those sections win: Mexico pack status (Active, not Draft), the Mexico whole-run preview refusal (now per-employee blocked rows), and the Brazil zero-contribution concern (not reproducible; the real risk is the 2027 catalog gap).
 
 # Appendix A — FR + AE full inventory (code-cited)
