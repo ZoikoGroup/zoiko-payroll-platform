@@ -236,6 +236,7 @@ def test_ie_ytd_component_map_is_exhaustive_and_load_bearing():
         "ie_prsi_reckonable",  # -> ytd_taxable_wages (no employee tax exists)
         "ie_prsi_weeks",       # -> ytd_tax_withheld (contribution weeks)
         "ie_mff_earnings",     # -> ytd_taxable_wages
+        "ie_emergency_weeks",  # -> ytd_tax_withheld (weeks already paid on the Emergency basis)
     }
 
 

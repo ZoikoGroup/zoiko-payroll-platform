@@ -788,14 +788,24 @@ def assert_labour_compliance(ctx, pack, pay_date, gross_payable) -> dict:
             "sector wage order and no certified sector rate is configured. ZP-IE-ENG-001 §11 "
             "gates sectoral rates explicitly rather than applying the national minimum wage.",
         )
+    sick_days = pack.amount("ie_sick_leave_days")
+    sick_pct = pack.employee_pct("ie_sick_leave_pct")
+    sick_cap = pack.amount("ie_sick_leave_daily_cap")
+    sick_service = pack.amount("ie_sick_leave_service_weeks")
     weekly_hours = employee.get("contracted_weekly_hours")
-    if weekly_hours is None:
-        raise IrelandCalculationBlockedError(
-            "IE_NMW_HOURS_EVIDENCE_MISSING",
-            "Ireland payroll block: the national minimum wage check requires working-hours "
-            "evidence (contracted_weekly_hours). IE-035 forbids deriving it from a salary "
-            "divided by a generic 40-hour week.",
-        )
+    if weekly_hours in (None, ""):
+        # The minimum-wage check is a compliance check, not a pay input. Without
+        # working-hours evidence it cannot run (IE-035 forbids assuming a 40-hour
+        # week), so the employee is still paid and the skipped check is reported
+        # as a warning on the payslip instead of blocking the whole calculation.
+        return {
+            "age": age, "nmw_band": band_key, "nmw_hourly": nmw_rate,
+            "contracted_weekly_hours": None, "hours_in_payment": None, "effective_hourly": None,
+            "nmw_breach": False, "nmw_check_skipped": True, "sector_wage_order": sector_order,
+            "sick_leave_days": sick_days, "sick_leave_pct": sick_pct,
+            "sick_leave_daily_cap": sick_cap, "sick_leave_service_weeks": sick_service,
+            "warning": "Minimum-wage check skipped: no contracted weekly hours on the employee record.",
+        }
     weekly_hours = _dec(weekly_hours)
     weeks = resolve_contribution_weeks(ctx.pay_frequency)
     hours_in_payment = weekly_hours * weeks
@@ -812,10 +822,6 @@ def assert_labour_compliance(ctx, pack, pay_date, gross_payable) -> dict:
             f"is below the 2026 {band_key} national minimum wage EUR {nmw_rate.quantize(Decimal('0.01'))} "
             f"for {hours_in_payment.quantize(Decimal('0.01'))} contracted hours in this payment.",
         )
-    sick_days = pack.amount("ie_sick_leave_days")
-    sick_pct = pack.employee_pct("ie_sick_leave_pct")
-    sick_cap = pack.amount("ie_sick_leave_daily_cap")
-    sick_service = pack.amount("ie_sick_leave_service_weeks")
     return {
         "age": age, "nmw_band": band_key, "nmw_hourly": nmw_rate,
         "contracted_weekly_hours": weekly_hours,
@@ -859,6 +865,12 @@ def calculate(ctx: PayrollContext) -> dict:
     lpt = calculate_lpt(rpn, ctx, pack, paye)
     labour = assert_labour_compliance(ctx, pack, pay_date, paye_payable)
     pack.assert_complete()
+    # Values the service derived because the employee record had none (emergency
+    # week, MyFutureFund status) and checks that could not run: the employee is
+    # still calculated, and every one of these is shown on the preview / payslip.
+    warnings = list(employee.get("derived_notes") or [])
+    if labour.get("warning"):
+        warnings.append(labour["warning"])
 
     employee_pension, employer_pension = _pension_amounts(employee)
     paye_rounded = _round2(paye["paye"])
@@ -885,6 +897,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "myfuturefund": mff,
         "lpt": lpt,
         "labour": labour,
+        "warnings": warnings,
         "bases": {
             "gross": gross,
             "paye_payable": paye_payable,
@@ -941,7 +954,9 @@ def calculate(ctx: PayrollContext) -> dict:
         "ie_employer_prsi_total": prsi_er_rounded,
         "ie_nmw_rate": labour["nmw_hourly"],
         "ie_nmw_band": labour["nmw_band"],
-        "ie_effective_hourly": _round2(labour["effective_hourly"]),
+        "ie_effective_hourly": (_round2(labour["effective_hourly"])
+                                if labour["effective_hourly"] is not None else None),
+        "ie_warnings": warnings,
         "ie_tax_year": trace["tax_year"],
         "ie_calculation_trace": trace,
         "ie_ytd_after": {

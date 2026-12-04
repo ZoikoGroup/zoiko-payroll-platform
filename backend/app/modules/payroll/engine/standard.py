@@ -576,6 +576,7 @@ class StandardStrategy(PayrollStrategy):
             ie_tax_year=deductions.get("ie_tax_year"),
             ie_calculation_trace=deductions.get("ie_calculation_trace"),
             ie_ytd_after=deductions.get("ie_ytd_after"),
+            ie_warnings=deductions.get("ie_warnings"),
             # Sweden (ZP-SE-ENG-001) — everything countries/sweden.py
             # returns; .get with the PayrollResult default keeps every
             # other country's result unchanged.

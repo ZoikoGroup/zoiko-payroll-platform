@@ -1690,6 +1690,9 @@ class PayrollResult:
     ie_tax_year: int = None
     ie_calculation_trace: dict = None
     ie_ytd_after: dict = None
+    # Values derived because the employee record had none, and checks that could not run
+    # (shown on the preview / payslip; the employee is still calculated).
+    ie_warnings: list = None
 
     # Sweden (ZP-SE-ENG-001) — returned by engine/countries/sweden.py and
     # propagated by engine/standard.py, same additive pattern as the ie_*

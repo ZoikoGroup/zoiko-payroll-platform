@@ -347,6 +347,17 @@ class EmployeeStatutoryProfileCreate(BaseModel):
     it_fringe_child_declared:     Optional[bool] = Field(None, validation_alias="itFringeChildDeclared")
     it_contractual_weekly_hours:  Optional[Decimal] = Field(None, validation_alias="itContractualWeeklyHours")
     it_termination_reason:        Optional[str] = Field(None, validation_alias="itTerminationReason")
+    # ── Ireland (ZP-IE-ENG-001) employee facts. The RPN-derived credits / bands /
+    # LPT never live here (IE-004); they come from the Revenue RPN snapshot.
+    ie_ppsn:                      Optional[str] = Field(None, validation_alias="iePpsn")
+    ie_prsi_class:                Optional[str] = Field(None, validation_alias="iePrsiClass")
+    ie_prsi_exemption_reference:  Optional[str] = Field(None, validation_alias="iePrsiExemptionReference")
+    ie_usc_status:                Optional[str] = Field(None, validation_alias="ieUscStatus")
+    ie_contracted_weekly_hours:   Optional[Decimal] = Field(None, validation_alias="ieContractedWeeklyHours")
+    ie_sector_wage_order:         Optional[str] = Field(None, validation_alias="ieSectorWageOrder")
+    ie_emergency_week:            Optional[int] = Field(None, validation_alias="ieEmergencyWeek")
+    ie_emergency_reason:          Optional[str] = Field(None, validation_alias="ieEmergencyReason")
+    ie_pension_scheme_reference:  Optional[str] = Field(None, validation_alias="iePensionSchemeReference")
 
     # ── Saudi Arabia (ZP-SA-ENG-001 §3/§4) — worker-owned GOSI facts; see
     # models.py's sa_* block. Worker class + cohort are validated by
@@ -614,6 +625,16 @@ class EmployeeStatutoryProfileResponse(BaseModel):
     itFringeChildDeclared:       Optional[bool] = Field(None, validation_alias="it_fringe_child_declared", serialization_alias="itFringeChildDeclared")
     itContractualWeeklyHours:    Optional[Decimal] = Field(None, validation_alias="it_contractual_weekly_hours", serialization_alias="itContractualWeeklyHours")
     itTerminationReason:         Optional[str] = Field(None, validation_alias="it_termination_reason", serialization_alias="itTerminationReason")
+    # Ireland: the PPSN itself is never echoed back, only whether one is on file.
+    iePpsnOnFile:                Optional[bool] = Field(None, validation_alias="ie_ppsn_on_file", serialization_alias="iePpsnOnFile")
+    iePrsiClass:                 Optional[str] = Field(None, validation_alias="ie_prsi_class", serialization_alias="iePrsiClass")
+    iePrsiExemptionReference:    Optional[str] = Field(None, validation_alias="ie_prsi_exemption_reference", serialization_alias="iePrsiExemptionReference")
+    ieUscStatus:                 Optional[str] = Field(None, validation_alias="ie_usc_status", serialization_alias="ieUscStatus")
+    ieContractedWeeklyHours:     Optional[Decimal] = Field(None, validation_alias="ie_contracted_weekly_hours", serialization_alias="ieContractedWeeklyHours")
+    ieSectorWageOrder:           Optional[str] = Field(None, validation_alias="ie_sector_wage_order", serialization_alias="ieSectorWageOrder")
+    ieEmergencyWeek:             Optional[int] = Field(None, validation_alias="ie_emergency_week", serialization_alias="ieEmergencyWeek")
+    ieEmergencyReason:           Optional[str] = Field(None, validation_alias="ie_emergency_reason", serialization_alias="ieEmergencyReason")
+    iePensionSchemeReference:    Optional[str] = Field(None, validation_alias="ie_pension_scheme_reference", serialization_alias="iePensionSchemeReference")
 
     # ── Saudi Arabia (ZP-SA-ENG-001 §3/§4) — see Create schema above. The
     # identity token is privileged and is never returned by this response.
@@ -1300,6 +1321,9 @@ class PayrollRunPreviewEmployee(BaseModel):
     # status each. None for every other country.
     monthlyAuStatutoryDeductions: float = 0.0
     auDeductionBreakdown: Optional[List[dict]] = None
+    # Calculated with derived values or a skipped check (e.g. Ireland emergency week, MyFutureFund
+    # status, minimum-wage check without hours). Empty for every other row.
+    warnings: List[str] = []
     monthlyContributions: Optional[float] = None
     monthlyNet: Optional[float] = None
     employerPf: float = 0.0
@@ -5351,6 +5375,31 @@ immutable row — the historical payroll must always be reproducible from the
     rawPayload:               Optional[dict] = None
     statutoryProfileId:       Optional[int] = None
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+
+class IrelandMyFutureFundStatusCreate(BaseModel):
+    """Record the MyFutureFund (auto-enrolment) status NAERSA notified for an employee
+    (IE-018). The engine reads the status in force on the pay date; it never infers one."""
+    status:              str
+    status_reason:       str = Field(validation_alias="statusReason", min_length=3)
+    effective_from:      date = Field(validation_alias="effectiveFrom")
+    employee_contribution_pct: Optional[Decimal] = Field(None, validation_alias="employeeContributionPct")
+    employer_contribution_pct: Optional[Decimal] = Field(None, validation_alias="employerContributionPct")
+    exemption_reference: Optional[str] = Field(None, validation_alias="exemptionReference")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+
+class IrelandMyFutureFundStatusResponse(BaseModel):
+    id:                  int
+    employeeId:          int = Field(..., validation_alias="employee_id", serialization_alias="employeeId")
+    status:              str
+    statusReason:        Optional[str] = Field(None, validation_alias="status_reason", serialization_alias="statusReason")
+    effectiveFrom:       date = Field(..., validation_alias="effective_from", serialization_alias="effectiveFrom")
+    effectiveTo:         Optional[date] = Field(None, validation_alias="effective_to", serialization_alias="effectiveTo")
+    employeeContributionPct: Optional[Decimal] = Field(None, validation_alias="employee_contribution_pct", serialization_alias="employeeContributionPct")
+    employerContributionPct: Optional[Decimal] = Field(None, validation_alias="employer_contribution_pct", serialization_alias="employerContributionPct")
+    exemptionReference:  Optional[str] = Field(None, validation_alias="exemption_reference", serialization_alias="exemptionReference")
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
 
 class IrelandRpnSnapshotResponse(BaseModel):

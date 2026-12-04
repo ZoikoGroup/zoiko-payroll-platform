@@ -928,6 +928,11 @@ class EmployeeStatutoryProfile(Base):
     ie_emergency_reason        = Column(Text, nullable=True)
     ie_emergency_week          = Column(Integer, nullable=True)
 
+    @property
+    def ie_ppsn_on_file(self) -> "bool | None":
+        """API view of the PPSN: whether one is recorded, never the number itself."""
+        return bool(self.ie_ppsn) if self.country_code == "IE" else None
+
     # ── Sweden (SE) statutory attributes (ZP-SE-ENG-001 §2/§11 WorkerTaxProfile
     # + §20/§21 worker & social-insurance profile) ────────────────────────────
     # The applicability resolver (engine/countries/sweden.py) reads these in

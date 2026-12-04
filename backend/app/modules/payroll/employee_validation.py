@@ -1005,6 +1005,18 @@ class IEEmployeeValidation(EmployeeValidationStrategy):
         "sector_wage_order": {
             "choices": ["NONE", "ERO", "SEO"],
         },
+        # 2026-12-04: read by payroll (service._resolve_ie_calc_inputs). The
+        # emergency week is needed while a PPSN-supplied employee has no
+        # Revenue RPN (emergency basis, IE-008); the MyFutureFund status is
+        # the one NAERSA notified (IE-018) until a status row is recorded.
+        "emergency_week": {
+            "pattern": re.compile(r"^([1-9]|[1-4]\d|5[0-3])$"),
+            "error": "Emergency week must be a whole number from 1 to 53 (1 for the first pay period without an RPN).",
+        },
+        "myfuturefund_status": {
+            "upper": True,
+            "choices": ["NOT_ENROLLED", "ENROLLED", "SELF_EMPLOYED", "RETIRED", "SUSPENDED", "EXEMPT"],
+        },
         # ISO 13616: IE + 2 check digits + 4-letter bank code + 6-digit sort
         # code + 8-digit account = 22 characters. The old pattern demanded 2
         # extra digits (IE + 22), which refused every genuine Irish IBAN.

@@ -83,6 +83,7 @@ from app.modules.payroll.mexico_transfer_router import router as mexico_transfer
 from app.modules.payroll.schemas import (
     SwedenLeaveLedgerResponse, SwedenLeaveLedgerUpsert, SwedenSickEpisodeResponse, SwedenSickEpisodeUpsert,
     IrelandRpnSnapshotUpsert, IrelandRpnSnapshotResponse,
+    IrelandMyFutureFundStatusCreate, IrelandMyFutureFundStatusResponse,
     PayrollRunCreate, PayrollRunUpdate, PayrollRunResponse, GeneratePayslipsRequest, AttendanceReadinessResponse, AttendanceReadinessRequest,
     PayrollRunPreviewRequest, PayrollRunPreviewResponse,
     PayslipItemCreate, PayslipItemResponse, PayslipPageResponse,
@@ -533,6 +534,39 @@ def upsert_ireland_rpn_snapshot(
     current_user=Depends(get_current_user),
 ):
     return service.record_ie_rpn_snapshot(db, current_user.organization_id, data)
+
+
+# ── Ireland MyFutureFund status (ZP-IE-ENG-001 IE-018) ───────────────────
+# Records the auto-enrolment status NAERSA notified; the engine reads the one in
+# force on the pay date and blocks (IE_MFF_STATUS_MISSING) when there is none.
+
+@payroll_router.get(
+    "/employees/{employee_id}/ireland/myfuturefund-status",
+    response_model=List[IrelandMyFutureFundStatusResponse], response_model_by_alias=True,
+    summary="List an Irish employee's MyFutureFund statuses (newest first)",
+)
+def list_ireland_myfuturefund_statuses(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.list_ie_myfuturefund_statuses(db, current_user.organization_id, employee_id)
+
+
+@payroll_router.post(
+    "/employees/{employee_id}/ireland/myfuturefund-status",
+    response_model=IrelandMyFutureFundStatusResponse, response_model_by_alias=True,
+    summary="Record the MyFutureFund status NAERSA notified for an Irish employee",
+    dependencies=[Depends(get_current_payroll_operator), Depends(require_writeable_workspace())],
+)
+def record_ireland_myfuturefund_status(
+    employee_id: int,
+    data: IrelandMyFutureFundStatusCreate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.record_ie_myfuturefund_status(
+        db, current_user.organization_id, employee_id, data, current_user.id)
 
 
 # ── Germany overtime/shift-premium work records (Phase 8AC) ─────────────

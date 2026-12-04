@@ -148,6 +148,23 @@ check("Compliance form pre-fills the primary field only from a matching legacy t
     !/isUk\s*\?\s*["']BACS["']/.test(stub) && stub.includes("payslipPaymentModeText("));
 }
 
+// ── Calculated with fallbacks (2026-12-04, Ireland emergency week / MyFutureFund) ──
+{
+  const merged2 = b.mergePreviewResults([
+    { ...part([1], "IE", 100), employees: [{ employeeId: 1, country: "IE", warnings: ["Emergency tax: week 1 derived"] }] },
+    { ...part([2], "IE", 100), employees: [{ employeeId: 2, country: "IE", warnings: [] }] },
+  ]);
+  check("batch merge keeps each row's warnings",
+    merged2.employees[0].warnings.length === 1 && merged2.employees[1].warnings.length === 0);
+  const detail = read("modules/payroll/PayRollRuns/RunDetailPage.jsx");
+  check("preview rows carry the server's warnings", detail.includes("warnings: Array.isArray(e.warnings) ? e.warnings : []"));
+  check("a banner names employees calculated with fallbacks",
+    detail.includes('data-testid="warnings-banner"') && detail.includes("calculated with fallbacks"));
+  const table = read("modules/payroll/PayRollRuns/RunsTable.jsx");
+  check("a calculated row with warnings shows 'Calculated, check' and the first warning",
+    table.includes('data-testid="warning-status"') && table.includes("Calculated, check") && table.includes('data-testid="warning-reason"'));
+}
+
 if (failures.length) {
   console.error(`run-preview-batches validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

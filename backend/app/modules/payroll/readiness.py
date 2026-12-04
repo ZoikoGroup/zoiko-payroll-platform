@@ -359,6 +359,51 @@ def _fr_emp_pas(ctx: Ctx):
         f"France PAS rate not available: no PAS record covers {ctx.pay_date.isoformat()} (PAS_NOT_RESOLVED)."
 
 
+# ── Ireland (ZP-IE-ENG-001), 2026-12-04 ──────────────────────────────────
+# Only the employee facts the Irish engine still BLOCKS on. The emergency week counter, the
+# MyFutureFund status and the minimum-wage check's working hours are derived / skipped with a
+# warning on the row instead (service._resolve_ie_calc_inputs, ireland.assert_labour_compliance),
+# so they are not "missing" here. Facts are read like payroll reads them: the statutory profile
+# version in force on the pay date first, then the employee form / import fields.
+
+def _ie_fact(ctx: Ctx, key: str):
+    from app.modules.payroll import service
+
+    profile = ctx.memo(("ie_profile", ctx.emp.id), lambda: service.resolve_employee_statutory_profile(
+        ctx.db, ctx.emp.id, ctx.org_id, as_of=ctx.pay_date))
+    if profile is not None and (profile.country_code or "").upper() == "IE":
+        value = getattr(profile, f"ie_{key}", None)
+        if value not in (None, ""):
+            return value
+    value = _facts(ctx.emp).get(key)
+    return None if value in (None, "") else value
+
+
+@requirement(key="ie.employee.prsi_class", country="IE", level="employee", category="EMP", label="PRSI class",
+             fix=_employee_profile_fix("prsi_class", "Employee form / import: PRSI Class"),
+             description="IE_PRSI_CLASS_MISSING / IE_PRSI_CLASS_UNSUPPORTED: the class decides PRSI; never defaulted.")
+def _ie_prsi_class(ctx: Ctx):
+    from app.modules.payroll.engine.countries.ireland import PRSI_LAUNCH_SUBCLASSES
+
+    value = str(_ie_fact(ctx, "prsi_class") or "").strip().upper()
+    if not value:
+        return "the employee's PRSI class (A0 / AX / AL / A1) is required."
+    if value not in PRSI_LAUNCH_SUBCLASSES:
+        return f"PRSI class {value} is outside the supported classes {list(PRSI_LAUNCH_SUBCLASSES)}."
+    return None
+
+
+@requirement(key="ie.employee.sector_wage_order", country="IE", level="employee", category="SPEC",
+             label="Sector wage order (ERO / SEO) rates",
+             fix=Fix(SPEC_GAP, "No certified ERO / SEO sector rates exist yet; set Sector Wage Order to NONE if it does not apply",
+                     who="spec owner"),
+             description="IE_SECTOR_RATE_ORDER_UNCONFIGURED: an ERO / SEO employee blocks until certified sector rates exist.")
+def _ie_sector_wage_order(ctx: Ctx):
+    value = str(_ie_fact(ctx, "sector_wage_order") or "NONE").strip().upper()
+    return (f"the employee is flagged as subject to a {value} sector wage order and no certified sector rate is configured."
+            if value in ("ERO", "SEO") else None)
+
+
 _AE_NATIONALITY = ("EXPATRIATE", "UAE_NATIONAL", "GCC_NATIONAL")
 _AE_GCC = ("SA", "KW", "OM", "BH", "QA")
 
