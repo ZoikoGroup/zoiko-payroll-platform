@@ -1607,7 +1607,10 @@ def _check_missing_required_keys(rate_map: dict, slabs: list, country: str) -> L
 # canton's ACTIVE QST tariff FILE (switzerland_service.lookup_qst_rate).
 # Netherlands wage tax comes from the Belastingdienst table files (NL-005),
 # imported via netherlands_tables_service, not from TaxSlab.
-_NO_TAX_SLAB_COUNTRIES = ("CH", "NL")
+# Ireland's PAYE comes from each employee's Revenue Payroll Notification (cut-off
+# point and credits) plus the pack's rate keys (standard/higher rate, USC, PRSI);
+# ireland.py reads no TaxSlab row, and the live IE pack has none.
+_NO_TAX_SLAB_COUNTRIES = ("CH", "NL", "IE")
 
 
 def _assert_jurisdiction_ready(rate_map: dict, slabs: list, country: str, organization_id: Optional[int]) -> None:
@@ -1697,6 +1700,77 @@ def _assert_single_active_pack(db: Session, country: str, payroll_date, organiza
             f"a single active statutory pack — {count} Active packs overlap {on.isoformat()}", country, organization_id)
 
 
+def _fill_group_a_gaps(db: Session, country: str, rate_map: dict, slabs: list, payroll_date,
+                       organization_id: Optional[int]) -> tuple:
+    """Group A (IE, SE, IT, CH, NZ), 2026-12-04: before the readiness check refuses,
+    take each missing REQUIRED value, and the tax brackets if there are none, from the
+    newest Active country-level pack (in force on, or ended before, the payroll date)
+    that has it — the Active pack first, then earlier years. This is how a Group C
+    organisation keeps calculating on its last known values, instead of every
+    employee being blocked. Only values no pack has ever held still block.
+
+    Examples: Sweden's 2027 pack is Active without the 8 employer contribution
+    rates, which then come from the 2026 pack; an organisation's own copy that
+    missed two Italian keys added to the pack later gets them from the pack.
+    Every value taken this way is logged as [pack-gap-fill]."""
+    import logging
+
+    from app.modules.payroll.engine.tax_resolver import CARRY_FORWARD_COUNTRIES
+
+    logger = logging.getLogger("zoiko")
+
+    if country not in CARRY_FORWARD_COUNTRIES:
+        return rate_map, slabs
+    missing = _check_missing_required_keys(rate_map, slabs, country)
+    need_slabs = not slabs and country not in _NO_TAX_SLAB_COUNTRIES
+    if not missing and not need_slabs:
+        return rate_map, slabs
+
+    as_of = payroll_date or date.today()
+    packs = (
+        db.query(JurisdictionPack)
+        .filter(
+            JurisdictionPack.pack_type == "tax", JurisdictionPack.status == "Active",
+            JurisdictionPack.jurisdiction_country == country,
+            JurisdictionPack.jurisdiction_state.is_(None), JurisdictionPack.jurisdiction_locality.is_(None),
+            (JurisdictionPack.effective_from.is_(None)) | (JurisdictionPack.effective_from <= as_of),
+        )
+        .order_by(sa_case((JurisdictionPack.effective_from.is_(None), 1), else_=0).asc(),
+                  JurisdictionPack.effective_from.desc(), JurisdictionPack.id.desc())
+        .all()
+    )
+    rate_map = dict(rate_map)
+    for item in missing:
+        key, side = item["key"], item["side"]
+        for pack in packs:
+            row = next((
+                r for r in db.query(ContributionRate).filter(
+                    ContributionRate.organization_id.is_(None), ContributionRate.jurisdiction_pack_id == pack.id,
+                ).all()
+                if _normalize_engine_component_key(r.component_key) == key
+                and (getattr(r, f"{side}_rate_pct", None) is not None if side else r.flat_amount is not None)
+            ), None)
+            if row is not None:
+                rate_map[key] = row
+                logger.warning("[pack-gap-fill] country=%s org=%s date=%s key=%s taken from %s",
+                               country, organization_id, as_of, key, pack.pack_id)
+                break
+    if need_slabs:
+        for pack in packs:
+            pack_slabs = (
+                db.query(TaxSlab)
+                .filter(TaxSlab.organization_id.is_(None), TaxSlab.jurisdiction_pack_id == pack.id)
+                .order_by(TaxSlab.sort_order, TaxSlab.min_amount)
+                .all()
+            )
+            if pack_slabs:
+                slabs = pack_slabs
+                logger.warning("[pack-gap-fill] country=%s org=%s date=%s tax brackets taken from %s",
+                               country, organization_id, as_of, pack.pack_id)
+                break
+    return rate_map, slabs
+
+
 def _resolve_effective_rate_inputs(
     db: Session, organization_id: int, country: str, payroll_date,
     org_opted_in: bool, state: Optional[str] = None, tax_regime: Optional[str] = None,
@@ -1781,6 +1855,8 @@ def _resolve_effective_rate_inputs(
                 # Federal-pack rows only; canton rows reach the engine per
                 # canton through switzerland_service.ch_calc_context.
                 canonical_rate_map = _switzerland_service.ch_rate_map(canonical_rates)
+            canonical_rate_map, canonical_slabs = _fill_group_a_gaps(
+                db, country, canonical_rate_map, canonical_slabs, payroll_date, organization_id)
             _assert_jurisdiction_ready(canonical_rate_map, canonical_slabs, country, organization_id)
             return canonical_rate_map, canonical_slabs, canonical_rates, pack
     # India's Old and New regime bracket tables are two complete,
@@ -1802,6 +1878,7 @@ def _resolve_effective_rate_inputs(
         )
     }
     slabs = get_tax_slabs(db, organization_id, country=country, tax_regime=effective_tax_regime, payroll_date=payroll_date)
+    rate_map, slabs = _fill_group_a_gaps(db, country, rate_map, slabs, payroll_date, organization_id)
     _assert_jurisdiction_ready(rate_map, slabs, country, organization_id)
     return rate_map, slabs, None, None
 

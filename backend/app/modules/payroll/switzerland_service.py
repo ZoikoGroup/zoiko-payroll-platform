@@ -1113,7 +1113,13 @@ def _in_force(row_from, row_to, on: date) -> bool:
 
 def _active_pack(db: Session, canton: Optional[str], on: date) -> Optional[JurisdictionPack]:
     """The Active CH pack in force on `on` for exactly this canton (None =
-    the federal pack). Never falls back from a canton to the federal pack."""
+    the federal pack). Never falls back from a canton to the federal pack.
+
+    With no pack in force on `on` (a new year's pack not loaded yet), the most
+    recent Active pack of the same canton (or federal) that has already ended is
+    carried forward, logged as [pack-carry-forward] (Group A, 2026-12-04)."""
+    from app.modules.payroll.engine.tax_resolver import find_latest_ended_pack
+
     q = db.query(JurisdictionPack).filter(
         JurisdictionPack.jurisdiction_country == "CH", JurisdictionPack.status == "Active",
         JurisdictionPack.jurisdiction_locality.is_(None),
@@ -1122,12 +1128,17 @@ def _active_pack(db: Session, canton: Optional[str], on: date) -> Optional[Juris
         (JurisdictionPack.effective_from.is_(None)) | (JurisdictionPack.effective_from <= on),
         (JurisdictionPack.effective_to.is_(None)) | (JurisdictionPack.effective_to >= on),
     )
-    return q.order_by(JurisdictionPack.effective_from.desc(), JurisdictionPack.id.desc()).first()
+    pack = q.order_by(JurisdictionPack.effective_from.desc(), JurisdictionPack.id.desc()).first()
+    if pack is None:
+        pack = find_latest_ended_pack(db, "CH", canton, on, locality_must_be_null=True)
+    return pack
 
 
 def _pack_params(db: Session, pack: Optional[JurisdictionPack], on: date) -> Dict[str, ContributionRate]:
     if pack is None:
         return {}
+    if pack.effective_to is not None and on > pack.effective_to:
+        on = pack.effective_to          # carried-forward pack: its last day's values
     rows = db.query(ContributionRate).filter(ContributionRate.jurisdiction_pack_id == pack.id).all()
     return {r.component_key: r for r in rows if _in_force(r.effective_from, r.effective_to, on)}
 
