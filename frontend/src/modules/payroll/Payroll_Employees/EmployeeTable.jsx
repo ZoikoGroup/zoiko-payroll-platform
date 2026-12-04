@@ -61,7 +61,7 @@ const COLUMNS = [
 
 // showEmail (optional): adds an Email column, flagging employees without one —
 // used where the action emails employees (Send Template).
-export default function EmployeeTable({ employees, loading, onRowClick, selectedEmployeeId, selectedIds, onSelectionChange, currencyInfo, orgCountryCode, showEmail = false }) {
+export default function EmployeeTable({ employees, loading, onRowClick, selectedEmployeeId, selectedIds, onSelectionChange, currencyInfo, orgCountryCode, showEmail = false, missingById = {} }) {
   const columns = showEmail
     ? [...COLUMNS.slice(0, 2), { key: "email", label: "Email" }, ...COLUMNS.slice(2)]
     : COLUMNS;
@@ -204,6 +204,15 @@ export default function EmployeeTable({ employees, loading, onRowClick, selected
                       <div className="text-[13px] font-semibold text-foreground">
                         {emp.name}
                       </div>
+                      {missingById[emp.id]?.length > 0 && (
+                        <span
+                          data-testid="missing-payroll-data"
+                          title={missingById[emp.id].map((m) => `${m.label}: ${m.reason}`).join(String.fromCharCode(10))}
+                          className="mt-0.5 inline-flex items-center rounded-full bg-warning/10 px-2 py-0.5 text-[10px] font-bold text-warning"
+                        >
+                          Missing payroll data ({missingById[emp.id].length})
+                        </span>
+                      )}
                     </div>
                   </div>
                 </td>

@@ -5,6 +5,7 @@ import { getComplianceJurisdictions, getCompliancePolicies } from "../service/su
 import { COUNTRY_CODE_TO_ROUTE } from "./JurisdictionCompliance";
 import CountryFlag from "../components/jurisdiction/CountryFlag";
 import PackHealthPanel from "../components/jurisdiction/PackHealthPanel";
+import PackCompletenessPanel from "../components/jurisdiction/PackCompletenessPanel";
 
 // Super Admin > Compliance — Jurisdiction Compliance entry point
 // -----------------------------------------------------------------
@@ -87,6 +88,7 @@ export default function CompliancePage() {
       </div>
 
       <PackHealthPanel />
+      <PackCompletenessPanel />
 
       {loading ? (
         <p className="py-12 text-center text-sm text-foreground-disabled">Loading…</p>

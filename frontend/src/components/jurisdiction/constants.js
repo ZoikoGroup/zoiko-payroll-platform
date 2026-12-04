@@ -43,8 +43,8 @@ export const PACK_TABS = [
 // in backend engine/countries/<country>.py are fractions and the value is
 // multiplied in without /100. The UI always shows and accepts a percentage;
 // for these countries it converts on display and on save, so stored values
-// stay fractions.
-export const FRACTION_RATE_COUNTRIES = ["PR", "BS", "BB", "KY", "DO", "GY", "JM"];
+// stay fractions. AE (UAE) joined the list 2026-12-04: its engine stores fractions (uae_content.py) but the form treated it as a percentage.
+export const FRACTION_RATE_COUNTRIES = ["PR", "BS", "BB", "KY", "DO", "GY", "JM", "AE"];
 export const isFractionRateCountry = (country) => FRACTION_RATE_COUNTRIES.includes(String(country || "").toUpperCase());
 
 const DECIMAL = /^(-?)(\d*)(?:\.(\d*))?$/;

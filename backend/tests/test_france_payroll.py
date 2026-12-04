@@ -487,7 +487,8 @@ def test_fr_employee_validation_strategy():
 def _mk_employee(db, org_id, code="E001"):
     from app.modules.payroll.models import PayrollEmployee
     emp = PayrollEmployee(organization_id=org_id, employee_code=code, name=f"Emp {code}",
-                          email=f"{code}@acme.fr", country_code="FR", basic=Decimal("3000"))
+                          email=f"{code}@acme.fr", country_code="FR", basic=Decimal("3000"),
+                          compliance_fields={"cadre": "NO", "short_contract": "NO", "apprentice": "NO"})
     db.add(emp)
     db.commit()
     return emp
@@ -1067,7 +1068,7 @@ def test_fr_service_inputs_drive_a_real_calculation_and_ytd_rolls(db):
     from app.modules.payroll.models import PayrollRun, PayslipItem
 
     emp = _mk_employee(db, 1)
-    emp.compliance_fields = {"siret": "55210055400021", "cadre": "true"}
+    emp.compliance_fields = {"siret": "55210055400021", "cadre": "true", "short_contract": "NO", "apprentice": "NO"}
     db.commit()
     _configure_france(db, 1, emp)
 

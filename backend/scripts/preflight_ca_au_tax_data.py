@@ -37,6 +37,11 @@ import sys
 from collections import defaultdict
 from datetime import date
 
+try:                                              # run as a script (python scripts/preflight...) or as scripts.preflight...
+    from scripts import load_au_payg_coefficients as au_loader
+except ImportError:                               # pragma: no cover
+    import load_au_payg_coefficients as au_loader
+
 CA_PROVINCES = {"AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT"}
 BRACKET_RULES = ("MARGINAL_RATE", "FORMULA")
 
@@ -60,6 +65,56 @@ def _month_end(d: date) -> date:
     return date(d.year, d.month, calendar.monthrange(d.year, d.month)[1])
 
 
+def _au_pack_audit(conn, sqlite: bool, pay_dates: list, has_au_employees: bool) -> list:
+    """READ-ONLY audit of the Australian federal tax pack in force on each pay date: financial-year assignment, effective dates,
+    missing Schedule 1 scales / Schedule 8 bands, duplicate, conflicting and gapped bands, and the stored column precision. Each
+    entry: {payDate, financialYear, packs:[...], errors:[actionable text], warnings:[...]}. Empty when no AU employee exists."""
+    from sqlalchemy import text
+
+    if not has_au_employees:
+        return []
+    out = []
+    for on in pay_dates:
+        fy = au_loader.financial_year_of(on)
+        start, end = au_loader.financial_year_bounds(fy)
+        entry = {"payDate": on.isoformat(), "financialYear": fy, "packs": [], "errors": [], "warnings": []}
+        packs = conn.execute(text("""
+            SELECT id, pack_id, version, tax_year, effective_from, effective_to FROM payroll_jurisdiction_packs
+            WHERE jurisdiction_country = 'AU' AND pack_type = 'tax' AND jurisdiction_state IS NULL AND status = 'Active'
+              AND (effective_from IS NULL OR effective_from <= :d) AND (effective_to IS NULL OR effective_to >= :d)
+            ORDER BY id"""), {"d": on}).mappings().all()
+        if not packs:
+            entry["errors"].append(f"No Active Australian federal tax pack is in force on {on.isoformat()}: load and activate the {fy} pack.")
+        if len(packs) > 1:
+            entry["errors"].append("Inconsistent: " + str(len(packs)) + " Active Australian federal tax packs overlap on this date ("
+                                   + ", ".join(f"{p['pack_id']} v{p['version']}" for p in packs) + "); only one may be Active.")
+        for pack in packs:
+            tag = f"{pack['pack_id']} v{pack['version']}"
+            entry["packs"].append(tag)
+            if str(pack["tax_year"]) != fy:
+                entry["errors"].append(f"{tag} is assigned to tax year {pack['tax_year']!r} but a {on.isoformat()} pay date falls in {fy}: wrong financial-year assignment.")
+            if str(pack["effective_from"])[:10] != start.isoformat() or str(pack["effective_to"])[:10] != end.isoformat():
+                entry["errors"].append(f"{tag} is effective {pack['effective_from']} .. {pack['effective_to']}, expected {start} .. {end} for {fy}: invalid effective dates.")
+            rows = [dict(r) for r in conn.execute(text("""
+                SELECT rule_type, filing_status, min_amount, max_amount, rate_pct, flat_amount, effective_from, effective_to
+                FROM payroll_tax_slabs WHERE jurisdiction_pack_id = :p AND organization_id IS NULL
+                  AND rule_type IN ('AU_PAYG_COEFFICIENT', 'AU_STSL_COEFFICIENT')"""), {"p": pack["id"]}).mappings().all()]
+            errors, warnings = au_loader.audit_stored_rows(rows)
+            entry["errors"] += [f"{tag}: {e}" for e in errors]
+            entry["warnings"] += [f"{tag}: {w}" for w in warnings]
+            for r in rows:
+                if r["effective_from"] and r["effective_to"] and str(r["effective_to"]) < str(r["effective_from"]):
+                    entry["errors"].append(f"{tag}: {r['filing_status']} band {r['min_amount']} has effective_to before effective_from (invalid effective dates).")
+        if not sqlite:
+            scale = conn.execute(text("""SELECT numeric_scale FROM information_schema.columns
+                                         WHERE table_name = 'payroll_tax_slabs' AND column_name = 'flat_amount'""")).scalar()
+            if scale is not None and int(scale) < 4:
+                entry["errors"].append(f"payroll_tax_slabs.flat_amount keeps only {scale} decimals but the ATO coefficient b has 4: stored values are "
+                                       "rounded. A migration widening the column is needed before the official coefficients are loaded.")
+        out.append(entry)
+    return out
+
+
 def run(url_or_engine, pay_dates: list[date]) -> dict:
     """`url_or_engine`: a PostgreSQL URL (production use) or a SQLAlchemy Engine (tests)."""
     from sqlalchemy import create_engine, text
@@ -74,7 +129,7 @@ def run(url_or_engine, pay_dates: list[date]) -> dict:
             employees = conn.execute(text("""
                 SELECT e.organization_id, e.id, e.employee_code, e.country_code, e.work_state,
                        e.au_tfn_status, e.au_residency_status, e.au_medicare_levy_exemption,
-                       e.au_tax_free_threshold_claimed
+                       e.au_tax_free_threshold_claimed, e.study_loan_plan, e.study_loan_balance
                 FROM payroll_employees e
                 WHERE e.status = 'Active' AND e.country_code IN ('AU', 'CA')
                 ORDER BY e.organization_id, e.id""")).mappings().all()
@@ -134,6 +189,16 @@ def run(url_or_engine, pay_dates: list[date]) -> dict:
                                        else f"no AU_PAYG_COEFFICIENT band for {scale} in force on {on.isoformat()}")
                                 blocked.append({"employeeId": e["id"], "code": e["employee_code"], "country": "AU",
                                                 "scale": scale, "reason": why})
+                            # Schedule 8: only an employee with a DECLARED study loan needs an STSL band.
+                            have_stsl = {r["filing_status"] for r in usable if r["rule_type"] == "AU_STSL_COEFFICIENT"}
+                            for e in ce:
+                                if e["study_loan_plan"] != "AU_HELP" or not e["study_loan_balance"] or e["study_loan_balance"] <= 0:
+                                    continue
+                                family = ("STSL_CLAIMED_OR_FOREIGN" if (e["au_tax_free_threshold_claimed"]
+                                                                       or e["au_residency_status"] == "FOREIGN_RESIDENT") else "STSL_NOT_CLAIMED")
+                                if family not in have_stsl:
+                                    blocked.append({"employeeId": e["id"], "code": e["employee_code"], "country": "AU", "scale": family,
+                                                    "reason": f"declared study loan but no AU_STSL_COEFFICIENT band for {family} in force on {on.isoformat()}"})
                         else:
                             have = {r["jurisdiction_state"] for r in usable if r["rule_type"] in BRACKET_RULES}
                             for e in ce:
@@ -149,6 +214,8 @@ def run(url_or_engine, pay_dates: list[date]) -> dict:
                 entry["wouldBlockTotal"] = org_total_block
                 report["wouldBlock"] += org_total_block
                 report["organizations"].append(entry)
+            report["packAudit"] = _au_pack_audit(conn, sqlite, pay_dates, any(e["country_code"] == "AU" for e in employees))
+            report["auditErrors"] = sum(len(a["errors"]) for a in report["packAudit"])
         finally:
             conn.rollback()
             if sqlite:
@@ -182,7 +249,16 @@ def main(argv=None) -> int:
                 if len(d["blocked"]) > 20:
                     print(f"    ... and {len(d['blocked']) - 20} more")
         print(f"\nTotal that would block: {report['wouldBlock']}")
-    return 1 if report["wouldBlock"] else 0
+        for a in report.get("packAudit", []):
+            print(f"\nAustralian tax pack audit, pay date {a['payDate']} (financial year {a['financialYear']}): "
+                  f"{', '.join(a['packs']) or 'no Active pack'}")
+            for msg in a["errors"]:
+                print(f"  ERROR: {msg}")
+            for msg in a["warnings"]:
+                print(f"  warning: {msg}")
+            if not a["errors"]:
+                print("  ok: every Schedule 1 scale and Schedule 8 band is present and consistent")
+    return 1 if (report["wouldBlock"] or report.get("auditErrors")) else 0
 
 
 if __name__ == "__main__":

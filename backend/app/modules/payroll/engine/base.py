@@ -804,6 +804,7 @@ class PayrollContext:
     #      agirc_t1_used, agirc_t2_used}
     france_cadre: bool = False                 # cadre/non-cadre — drives Apec eligibility
     france_idcc_minimum: Decimal = None        # IDCC conventional minimum for classification + period | None = no check
+    france_facts_missing: list = None          # employee facts the record never supplied (cadre, ...): france.py BLOCKS, never assumes
     france_social_coverage: str = "GENERAL"    # "GENERAL" | unsupported special value → france.py BLOCKS
     france_working_hours: Decimal = None       # hours worked in the period; None = full-time 151.67
     france_overtime_hours: Decimal = None      # OT/CB hours in the period, for the RGDU SMIC add-back

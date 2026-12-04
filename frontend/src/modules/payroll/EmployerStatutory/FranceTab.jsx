@@ -1,11 +1,13 @@
 import { useState } from "react";
 import FranceProfileSection from "./FranceProfileSection";
 import FranceEstablishmentsSection from "./FranceEstablishmentsSection";
+import FrancePasRatesSection from "./FrancePasRatesSection";
 import FranceReadinessSection from "./FranceReadinessSection";
 
 const SECTIONS = [
   { key: "profile", label: "Employer profile & effectif" },
   { key: "establishments", label: "Establishments & rates" },
+  { key: "pas", label: "PAS rates" },
   { key: "readiness", label: "Readiness & go-live" },
 ];
 
@@ -25,6 +27,7 @@ export default function FranceTab({ readOnly }) {
       </div>
       {section === "profile" && <FranceProfileSection readOnly={readOnly} />}
       {section === "establishments" && <FranceEstablishmentsSection readOnly={readOnly} />}
+      {section === "pas" && <FrancePasRatesSection readOnly={readOnly} />}
       {section === "readiness" && <FranceReadinessSection readOnly={readOnly} />}
     </div>
   );

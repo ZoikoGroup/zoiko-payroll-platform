@@ -47,6 +47,8 @@ const INCOME_TAX_LABELS = {
   JP: "Withholding Income Tax",
   // New Zealand — PAYE, which also collects the ACC earner levy (ZP-NZ-ENG-001)
   NZ: "PAYE (incl. ACC earner levy)",
+  // France — prélèvement à la source; the engine puts it in the deduction lines, never under India's "TDS".
+  FR: "PAS (income tax at source)",
   // Mexico — ISR withheld after the employment subsidy (countries/mexico.py
   // returns it as `tds`). IMSS / INFONAVIT ride on mx_employee_total and the
   // frozen mxCalculationSnapshot, never on the generic pf/esi columns.
@@ -71,6 +73,10 @@ const INCOME_TAX_LABELS = {
 // United Arab Emirates (docs/uae): no income tax on employment income; the
 // statutory payroll lines are pension contributions and gratuity accrual.
 const NO_PAYROLL_INCOME_TAX = new Set(["HK", "SA", "AE"]);
+// Countries whose engine does not use India's PF / ESI / Professional Tax or the UK's Workplace Pension / National Insurance fields as
+// such: they show neutral wording instead of another country's statutory names (never a guessed statute). Their real lines are in
+// the country's own breakdown.
+const NEUTRAL_LABEL_COUNTRIES = new Set(["FR", "AE", "NZ", "JP"]);
 
 // South Africa (ZP-ZA-ENG-001) maps onto the generic fields exactly as
 // countries/south_africa.py returns them: PAYE -> tds, employee UIF -> esi,
@@ -189,25 +195,25 @@ export function getPayrollLabels(country) {
   const c = (country || "IN").toUpperCase();
   return {
     incomeTax: NO_PAYROLL_INCOME_TAX.has(c)
-      ? (c === "SA" ? "No income tax withheld (GOSI only)" : "Salaries Tax (not withheld)")
+      ? (c === "SA" ? "No income tax withheld (GOSI only)" : c === "AE" ? "No personal income tax (UAE)" : "Salaries Tax (not withheld)")
       : (INCOME_TAX_LABELS[c] || "TDS"),
     noPayrollIncomeTax: NO_PAYROLL_INCOME_TAX.has(c),
-    pf: PF_LABELS[c] || "Provident Fund (PF)",
-    esi: ESI_LABELS[c] || "Employee State Insurance (ESI)",
-    employerPf: EMPLOYER_PF_LABELS[c] || "Employer PF",
-    employerEsi: EMPLOYER_ESI_LABELS[c] || "Employer ESI",
+    pf: PF_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Employee statutory contributions" : "Provident Fund (PF)"),
+    esi: ESI_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Employee social insurance" : "Employee State Insurance (ESI)"),
+    employerPf: EMPLOYER_PF_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Employer statutory contributions" : "Employer PF"),
+    employerEsi: EMPLOYER_ESI_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Employer social insurance" : "Employer ESI"),
     socialSecurity: SOCIAL_SECURITY_LABELS[c] || "Social Security",
     employerSocialSecurity: EMPLOYER_SOCIAL_SECURITY_LABELS[c] || "Employer Social Security",
     medicare: MEDICARE_LABELS[c] || "Medicare",
     employerPension: EMPLOYER_PENSION_LABELS[c] || "Employer Pension",
-    employerPayrollTax: EMPLOYER_PAYROLL_TAX_LABELS[c] || "Employer Payroll Tax",
+    employerPayrollTax: EMPLOYER_PAYROLL_TAX_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Employer levies" : "Employer Payroll Tax"),
     // Saudi GOSI Occupational Hazards — employer-only (ZP-SA-ENG-001 §4).
     employerOccupationalHazard: c === "SA" ? "GOSI Occupational Hazards (Employer)" : "Occupational Hazards (Employer)",
     churchTax: CHURCH_TAX_LABELS[c] || null,
     solidaritySurcharge: SOLIDARITY_SURCHARGE_LABELS[c] || null,
-    professionalTax: PROFESSIONAL_TAX_LABELS[c] || "Professional Tax",
-    employeePension: EMPLOYEE_PENSION_LABELS[c] || "Workplace Pension",
-    niEmployee: NI_EMPLOYEE_LABELS[c] || "National Insurance",
+    professionalTax: PROFESSIONAL_TAX_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Other statutory deduction" : "Professional Tax"),
+    employeePension: EMPLOYEE_PENSION_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Employee pension / fund contribution" : "Workplace Pension"),
+    niEmployee: NI_EMPLOYEE_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Employee insurance contribution" : "National Insurance"),
   };
 }
 
@@ -293,6 +299,12 @@ const IDENTITY_FIELD = {
   // Mexico — the employee's SAT RFC (MXEmployeeValidation; masked server-side
   // as a SENSITIVE_FIELD, like CURP / NSS / CLABE).
   MX: { label: "RFC", get: (p) => p.complianceFields?.rfc },
+  // France NIR / UAE Emirates ID are plain employee fields; the NZ IRD number and JP My Number live only in their encrypted vaults,
+  // so no value is shown (never India's "PAN").
+  FR: { label: "NIR", get: (p) => p.complianceFields?.nir },
+  AE: { label: "Emirates ID", get: (p) => p.complianceFields?.emirates_id },
+  NZ: { label: "IRD number", get: () => null },
+  JP: { label: "My Number", get: () => null },
 };
 
 export function getIdentityField(payslip) {

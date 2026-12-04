@@ -389,6 +389,10 @@ GET,/api/payroll/france/establishments,tenant_config,read,establishments,org_adm
 POST,/api/payroll/france/establishments,tenant_config,create,establishments,org_admin|payroll_admin,tenant,,,,no,
 PUT,/api/payroll/france/establishments/{establishment_id},tenant_config,update,establishments,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/france/go-live,worker,create,go-live,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_fr_pas_rates,no,
+GET,/api/payroll/france/pas-rates,worker,read,pas-rates,org_admin|payroll_admin,tenant,,,payroll_fr_pas_rates,yes,"per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review"
+POST,/api/payroll/france/pas-rates,worker,create,pas-rates,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_fr_pas_rates,yes,"per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review"
+POST,/api/payroll/france/pas-rates/import,worker,create,import,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_fr_pas_rates,yes,"per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review"
+POST,/api/payroll/france/pas-rates/{rate_id}/decision,worker,update,decision,org_admin|payroll_admin,tenant,,,payroll_fr_pas_rates,yes,"per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review"
 GET,/api/payroll/france/readiness,worker,read,readiness,org_admin|payroll_admin|support_temp,tenant,,,payroll_employees|payroll_fr_pas_rates,no,
 GET,/api/payroll/france/readiness,worker,read,readiness,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_fr_pas_rates,no,
 GET,/api/payroll/generated-reports,worker,read,generated-reports,org_admin|payroll_admin|support_temp,tenant,,,payroll_generated_reports,no,
@@ -1053,6 +1057,7 @@ GET,/api/payroll/public/payslips/{token},public,read,payslips,,public,,,payroll_
 POST,/api/payroll/public/payslips/{token}/payslips/{payslip_id}/acknowledge,public,create,acknowledge,,public,,,payslip_access_events|payslip_audit_events|payslip_items|payslip_revisions,yes,token-scoped acknowledgement of receipt; never proof of payment
 GET,/api/payroll/public/payslips/{token}/payslips/{payslip_id}/pdf,public,export,pdf,,public,,,payroll_employees|payroll_mx_cfdi_documents|payroll_mx_payment_items|payslip_access_events|payslip_audit_events|payslip_items|payslip_revisions,yes,token-scoped single-employee payslip PDF; only the link employee's published payslips
 POST,/api/payroll/public/payslips/{token}/requests,public,create,requests,,public,,,payslip_items|payslip_requests|payslip_revisions,yes,token-scoped employee payslip request; capped open requests per employee
+GET,/api/payroll/readiness,worker,read,readiness,org_admin|payroll_admin,tenant,,,,yes,per-employee missing payroll facts; registry-driven checks hide the tables from the scan
 GET,/api/payroll/report-templates/applicable,tenant_config,read,applicable,org_admin|payroll_admin|support_temp,tenant,,,,no,
 GET,/api/payroll/report-templates/available,tenant_config,read,available,org_admin|payroll_admin|support_temp,tenant,,,,no,
 GET,/api/payroll/report-templates/catalog,tenant_config,read,catalog,org_admin|payroll_admin|support_temp,tenant,,,,no,
@@ -1614,7 +1619,9 @@ POST,/api/super-admin/compliance/new-zealand/packs/{pack_row_id}/golden-check,pl
 GET,/api/super-admin/compliance/new-zealand/packs/{pack_row_id}/signing-status,platform,read,signing-status,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/new-zealand/packs/{pack_row_id}/tables/{rule_type}/rows,platform,create,rows,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/new-zealand/seed-draft,platform,create,seed-draft,super_admin,platform,,,,no,
+GET,/api/super-admin/compliance/pack-completeness,platform,read,pack-completeness,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/pack-health,platform,read,pack-health,super_admin,platform,,,,no,
+GET,/api/super-admin/compliance/pack-windows,platform,read,pack-windows,super_admin,platform,,,,no,
 PUT,/api/super-admin/compliance/poland/configuration/rows/{kind}/{row_id},platform,update,rows,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/poland/packs,platform,read,packs,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/poland/packs/{pack_row_id}/authority-examples,platform,create,authority-examples,super_admin,platform,,,,no,

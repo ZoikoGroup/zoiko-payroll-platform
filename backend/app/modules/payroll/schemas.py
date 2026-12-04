@@ -1296,6 +1296,10 @@ class PayrollRunPreviewEmployee(BaseModel):
     # here so response_model filtering silently stripped it" gap as
     # monthlyStudyLoanDeduction above, found 2026-09-09 gap-closure Phase 3.
     monthlyPostgradLoanDeduction: float = 0.0
+    # Australia (BUG 5): child support / garnishee total, and the labelled deduction lines (PAYG, Medicare, STSL ...) with a
+    # status each. None for every other country.
+    monthlyAuStatutoryDeductions: float = 0.0
+    auDeductionBreakdown: Optional[List[dict]] = None
     monthlyContributions: Optional[float] = None
     monthlyNet: Optional[float] = None
     employerPf: float = 0.0
@@ -1376,6 +1380,8 @@ class PayrollRunResponse(BaseModel):
     # attendance (see service.enforce_attendance_readiness).
     attendanceOverrideReason: Optional[str] = Field(None, validation_alias="attendance_override_reason", serialization_alias="attendanceOverrideReason")
     attendanceOverrideAt:  Optional[datetime] = Field(None, validation_alias="attendance_override_at", serialization_alias="attendanceOverrideAt")
+    # Who this run left out and why [{employeeId, name, kind, reason}]: nobody is dropped silently.
+    excludedEmployees:     Optional[list] = Field(None, validation_alias="excluded_employees", serialization_alias="excludedEmployees")
     approvalStatus:        str = ""
     # Run detail only (service.get_payroll_run_detail): per-country totals,
     # each in that country's currency — see service.run_totals_by_country.
@@ -1576,6 +1582,7 @@ class PayslipItemResponse(BaseModel):
     # every non-AU payslip and for any AU payslip generated before this
     # field existed.
     auCalculationTrace: Optional[dict] = None
+    auDeductionBreakdown: Optional[List[dict]] = None
     # Hong Kong (ZP-HK-ENG-001): the frozen calculation trace (MPF / SMW / IRD
     # reportable) and the payslip's IR56G legal-hold line, if any.
     hkgCalculationTrace: Optional[dict] = None

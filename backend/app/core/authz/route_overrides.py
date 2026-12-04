@@ -86,6 +86,22 @@ _set("GET", "/api/payroll/payslip-reports/{report}", data_class="worker", action
      principals={"org_admin", "payroll_admin", "support_temp"},
      note="payslip reports return per-employee pay data; dispatch table hides the tables from the scan")
 
+# ── Payroll readiness (what is missing before Calculate) ──────────────────
+# Lists employees by id / name / code with the payroll facts they lack: worker data. The readiness service reads employees through a
+# registry of per-country checks the call-graph scan cannot follow, so classify explicitly. Org admin / payroll admin only; a JIT
+# support grant does not get it (the same facts are visible in the run itself).
+_set("GET", "/api/payroll/readiness", data_class="worker", action="read",
+     principals={"org_admin", "payroll_admin"},
+     note="per-employee missing payroll facts; registry-driven checks hide the tables from the scan")
+
+# France PAS rates, entered and approved INSIDE the organization (the Super Admin route stays retired). Personal tax data: org admin /
+# payroll admin only, never a JIT support grant. Maker-checker is enforced in the service (a different user approves).
+for _m, _p, _a in (("GET", "/api/payroll/france/pas-rates", "read"), ("POST", "/api/payroll/france/pas-rates", "create"),
+                   ("POST", "/api/payroll/france/pas-rates/import", "create"),
+                   ("POST", "/api/payroll/france/pas-rates/{rate_id}/decision", "update")):
+    _set(_m, _p, data_class="worker", action=_a, principals={"org_admin", "payroll_admin"},
+         note="per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review")
+
 # ── Tenant self-service billing (was reachable by every role) ───────────────
 # Lists payroll_employee_id per invoice for the caller's own organization.
 # Restrict to the org's admins; never a platform principal.

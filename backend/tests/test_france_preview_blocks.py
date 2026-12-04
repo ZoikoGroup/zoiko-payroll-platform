@@ -63,7 +63,8 @@ def fr(db, organization):
     for i in range(3):
         emp = PayrollEmployee(organization_id=organization.id, employee_code=f"FR{i}", name=f"Employé {i}", country_code="FR",
                               work_state=REGION, ctc=Decimal("48000"), basic=Decimal("24000"), hra=Decimal("9600"),
-                              date_of_joining=date(2024, 1, 1), date_of_birth=date(1990, 1, 1))
+                              date_of_joining=date(2024, 1, 1), date_of_birth=date(1990, 1, 1),
+                              compliance_fields={"cadre": "NO", "short_contract": "NO", "apprentice": "NO"})
         db.add(emp)
         employees.append(emp)
     db.commit()

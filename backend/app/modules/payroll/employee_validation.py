@@ -933,6 +933,15 @@ class FREmployeeValidation(EmployeeValidationStrategy):
             "pattern": re.compile(r"^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$"),
             "error": "BIC must be 8 or 11 characters.",
         },
+        # Facts the engine used to assume when absent (cadre -> Apec 0, short contract / apprentice -> no PAS abatement, no hours
+        # -> full-time SMIC). They are collected here and the payroll BLOCKS when one is missing (readiness Part C).
+        "cadre": {"upper": True, "choices": ["YES", "NO"], "error": "Cadre must be YES or NO."},
+        "short_contract": {"upper": True, "choices": ["YES", "NO"], "error": "Short contract must be YES or NO."},
+        "apprentice": {"upper": True, "choices": ["YES", "NO"], "error": "Apprentice must be YES or NO."},
+        "idcc_minimum": {"strip_chars": ", ", "pattern": re.compile(r"^\d{1,7}(\.\d{1,2})?$"),
+                         "error": "IDCC conventional minimum must be a monthly amount in EUR (up to 2 decimals); leave empty when none applies."},
+        "working_hours": {"strip_chars": " ", "pattern": re.compile(r"^\d{1,3}(\.\d{1,2})?$"),
+                          "error": "Monthly working hours must be a number such as 151.67; required for part-time employees."},
     }
 
 
@@ -2219,6 +2228,11 @@ class AEEmployeeValidation(EmployeeValidationStrategy):
             errors.append("gcc_country applies only to GCC nationals.")
         if nationality == "UAE_NATIONAL" and scheme not in cls._UAE_SCHEMES:
             errors.append("A UAE national needs a GPSSA or ADPF pension_scheme.")
+        if nationality == "GCC_NATIONAL":
+            if not scheme:
+                errors.append("A GCC national needs pension_scheme GCC_EXTENSION (blank is not accepted).")
+            if not cleaned.get("pension_contribution_salary"):
+                errors.append("pension_contribution_salary is required for a GCC national.")
         if nationality == "EXPATRIATE" and scheme not in (None, "NONE"):
             errors.append("An expatriate has no pension_scheme (end-of-service benefit applies instead).")
         if scheme not in (None, "NONE") and not cleaned.get("pension_contribution_salary"):
@@ -2597,3 +2611,15 @@ def mask_routing(routing):
         else:
             out.append(r)
     return out
+
+
+# NZ / JP / MX: facts declared on the form / import (turned into DRAFT, second-person-approved profile versions by
+# declared_profiles.apply_declared_profiles). Enumerations are read from each engine's content module.
+def _register_declared_fields() -> None:
+    from app.modules.payroll import declared_profiles
+
+    for strategy in (NZEmployeeValidation, JPEmployeeValidation, MXEmployeeValidation):
+        strategy.FIELD_SPECS = {**strategy.FIELD_SPECS, **declared_profiles.field_specs(strategy.country_code)}
+
+
+_register_declared_fields()

@@ -55,6 +55,9 @@ def stub_generation(monkeypatch, stub_codes):
 
     monkeypatch.setattr(service, "generate_payslips_for_run",
                         lambda db, run, organization_id=None, employee_ids=None: run)
+    # Calculation is not under test here: the create-time "selected employee is blocked" check (which previews each employee)
+    # must not turn these schedule tests into pack-content tests.
+    monkeypatch.setattr(service, "_refuse_if_selected_employees_blocked", lambda *a, **k: None)
 
 
 def _employee(db, org, code, country="AU", ctc=Decimal("520000"), **kwargs):

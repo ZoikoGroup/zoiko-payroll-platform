@@ -83,19 +83,25 @@ the period in `effective_from` / `effective_to`, the source in `tax_formula`), a
    non-Active status and set v1.1 **Active** straight after, in one sitting. While neither is Active France previews block.
 3. France is not on the "source evidence + golden" gated list, but record the source document on the pack as usual.
 
-## 7. Step E: PAS records per employee
+## 7. Step E: PAS records per employee (entered by the organisation, approved by a different user)
 
-Route: `POST /api/super-admin/compliance/france/pas-rates?organizationId=<org>` (`service.ingest_france_pas_rate`). The Super Admin PAS routes
-are **gated behind Just-In-Time Support Access** (they are per-employee worker data, `route_overrides.py`), so the organisation must open a
-support-access grant first; the Super Admin > France > PAS Rates panel explains this. Fields:
+**Where:** Payroll > Employer statutory > France > **PAS rates** (org admin or payroll admin). Source document: the employee's DGFiP rate return / CRM message.
+
+- Enter one rate per employee, or **Import CSV** (header `employeeCode,rateType,ratePct,dgfipRateId,crmReference,receivedDate,effectiveFrom,effectiveTo`). A refused CSV row is reported with its row and reason; the other rows still go in.
+- Every entry is stored **AWAITING_APPROVAL** and is used by **no payroll** until a **different** user approves it on the same screen (the preparer cannot, and the refused attempt is audited). A reject needs a reason.
+- Every entry, approval, rejection and refused attempt is written to the tax audit trail (`payroll_tax_configuration_audit`, entity `france_pas_rate`).
+- Corrections: pick "Corrects an earlier rate"; the earlier row becomes `CORRECTED` only when the correction is approved. A plain new rate closes the previous one (`STALE`, still valid for its own past window) on approval.
+- Flagged for **ZP-PRIV review (Rugvedh)**: PAS rates are personal tax data; the screen and routes are org-scoped, org admin / payroll admin only, never reachable by a JIT support grant.
+
+History: the Super Admin route `POST /api/super-admin/compliance/france/pas-rates` (and its GET) is **retired** and stays retired (commit `3c853256`, ZP-PRIV-VERIFY-001, 2026-10-19; PAS rates are per-employee tax data). A JIT grant does not unblock it. The tenant routes are `GET/POST /api/payroll/france/pas-rates`, `POST .../import`, `POST .../{id}/decision`.
+
+Validation rules (service `ingest_france_pas_rate`, unchanged):
 
 - `employeeId`, `rateType` (`PERSONALIZED` | `NEUTRAL`), `effectiveFrom` (required), `effectiveTo` (optional).
-- `PERSONALIZED` also needs `ratePct` (0 to 100), `dgfipRateId`, `crmReference` and `receivedDate`. The rate must start no earlier than the
-  CRM receipt and no more than **60 days** after it.
+- `PERSONALIZED` also needs `ratePct` (0 to 100), `dgfipRateId`, `crmReference` and `receivedDate`. The rate must start no earlier than the CRM receipt and no more than **60 days** after it.
 - `NEUTRAL` carries **no** percentage and no DGFiP id; `source` is derived (`CRM` / `NEUTRAL_GRID`), never chosen.
-- Corrections keep lineage: send `correctionOfId`; the old row becomes `CORRECTED` and stops resolving. A plain new record closes the previous one (`STALE`, still valid for its own past window).
 
-The organisation's employees without a CRM rate need a `NEUTRAL` record (from the date the grid should apply), otherwise they stay `PAS_NOT_RESOLVED`.
+Employees without a CRM rate need a `NEUTRAL` record (from the date the grid should apply), otherwise they stay `PAS_NOT_RESOLVED`. The readiness report (`GET /api/payroll/readiness`, `scripts/report_payroll_readiness.py`) lists each such employee and treats an entry that is still awaiting approval as missing.
 
 ## 8. Step F: verify
 
