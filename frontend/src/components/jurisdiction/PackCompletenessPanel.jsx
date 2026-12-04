@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { CalendarClock, CircleAlert, CheckCircle2 } from "lucide-react";
 import { getPackCompleteness, getPackWindows } from "../../service/superAdminService";
 
@@ -53,6 +54,7 @@ export default function PackCompletenessPanel() {
   }, [country]);
 
   const current = data && data.country === country ? data : null;
+  const urgent = (windows?.packs || []).filter((w) => w.status !== "OK" && w.status !== "NO_END_DATE");
 
   return (
     <section className="mb-4 rounded-xl border border-border bg-surface p-4" aria-label="Pack completeness">
@@ -89,19 +91,29 @@ export default function PackCompletenessPanel() {
           </Box>
         )}
         {current?.windows?.length > 0 && (
-          <Box tone="warn" title={`${country}: the Active pack ends before ${windows?.horizon || "2027-01-31"}`}>
-            <ul className="space-y-1">{current.windows.map((w) => <li key={w.pack}>{w.message}</li>)}</ul>
+          <Box tone="warn" title={`${country}: pack window`}>
+            <ul className="space-y-1">{current.windows.map((w) => <li key={`${w.country}-${w.status}`}>{w.message}</li>)}</ul>
           </Box>
         )}
       </div>
-      {windows?.packs?.length > 0 && (
-        <div className="mt-3">
+      {urgent.length > 0 && (
+        <div className="mt-3" data-testid="pack-windows-list">
           <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-            <CalendarClock size={13} aria-hidden="true" /> Active packs ending before {windows.horizon} (prepare the next pack)
+            <CalendarClock size={13} aria-hidden="true" /> Pack windows as of {windows.asOf} (most urgent first)
           </p>
-          <ul className="mt-1 space-y-0.5 text-xs text-foreground-muted">
-            {windows.packs.map((w) => <li key={`${w.country}-${w.pack}`}>{w.country}: {w.message}</li>)}
+          <ul className="mt-1.5 space-y-1.5 text-xs">
+            {urgent.map((w) => (
+              <li key={w.country} className="rounded-md border border-border px-2.5 py-1.5">
+                <span className={`mr-2 rounded px-1.5 py-0.5 font-bold ${w.rank <= 2 ? "bg-error/10 text-error" : "bg-warning/10 text-warning"}`}>{w.label}</span>
+                <Link to={w.path} className="font-semibold text-primary hover:underline">{w.countryName}</Link>
+                <span className="block text-foreground-muted">{w.message}</span>
+              </li>
+            ))}
           </ul>
+          <p className="mt-1 text-[11px] text-foreground-muted">
+            {windows.packs.filter((w) => w.status === "OK" || w.status === "NO_END_DATE").length} other countries are OK or have no end date.
+            Nothing here changes any pack.
+          </p>
         </div>
       )}
     </section>

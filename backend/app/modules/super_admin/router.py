@@ -5837,9 +5837,20 @@ def get_pack_completeness(
 
 @router.get(
     "/compliance/pack-windows",
-    summary="Every country whose Active pack ends before 2027-01-31 (read only)",
+    summary="Per-country pack windows as of a date: blocked now, successor needed, gaps, overlaps (read only)",
 )
-def get_pack_windows(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    from app.modules.payroll import readiness
+def get_pack_windows(
+    as_of: Optional[date] = Query(None),
+    horizon_days: int = Query(150, ge=1, le=800),
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Platform content only: pack rows plus the COUNTRIES of the organizations (never an employee or worker row)."""
+    from app.core.jurisdiction import COUNTRY_NAME_TO_CODE
+    from app.modules.payroll import pack_windows as pw
+    from app.modules.payroll.models import CompanyComplianceDetails
 
-    return {"horizon": readiness.PACK_WINDOW_HORIZON.isoformat(), "packs": readiness.pack_windows(db)}
+    on = as_of or date.today()
+    raw = [r[0] for r in db.query(CompanyComplianceDetails.jurisdiction_country).distinct().all() if r[0]]
+    people = {(c.upper() if len(c) == 2 else COUNTRY_NAME_TO_CODE.get(c, c)).upper() for c in raw}
+    return {"asOf": on.isoformat(), "horizonDays": horizon_days, "packs": pw.pack_windows(db, on, horizon_days, people_countries=people)}

@@ -232,19 +232,17 @@ def test_pack_completeness_for_a_country_without_a_pack_says_so(db):
 
 # ── read-only checks for Super Admin ─────────────────────────────────────
 
-def test_pack_windows_lists_every_active_pack_ending_before_2027_01_31(db):
+def test_pack_windows_flags_a_pack_ending_soon_and_ignores_one_that_is_far_away(db):
     from app.modules.payroll import readiness
-
-    _active_pack(db, "JP", currency="JPY")                                              # ends 2026-12-31
     from app.modules.payroll.models import JurisdictionPack
 
+    _active_pack(db, "JP", currency="JPY")                                              # ends 2026-12-31
     db.add(JurisdictionPack(pack_id="XX-LONG", jurisdiction_country="FR", pack_type="tax", version="1", status="Active",
-                            effective_from=date(2026, 1, 1), effective_to=date(2027, 12, 31), tax_year="2027"))
-    db.add(JurisdictionPack(pack_id="XX-DRAFT", jurisdiction_country="NZ", pack_type="tax", version="1", status="Draft",
-                            effective_from=date(2026, 1, 1), effective_to=date(2026, 6, 30), tax_year="2026"))
+                            effective_from=date(2026, 1, 1), effective_to=date(2028, 12, 31), tax_year="2027"))
     db.commit()
-    countries = {w["country"] for w in readiness.pack_windows(db)}
-    assert "JP" in countries and "FR" not in countries and "NZ" not in countries          # only Active packs, only those ending early
+    by = {w["country"]: w for w in readiness.pack_windows(db, date(2026, 12, 4))}
+    assert by["JP"]["status"] == "SUCCESSOR_NEEDED" and by["FR"]["status"] == "OK"
+    assert "windows" in readiness.pack_completeness(db, "JP", date(2026, 12, 4))
 
 
 def test_ae_percent_looking_rates_are_reported_and_nothing_is_changed(db):

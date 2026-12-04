@@ -712,20 +712,12 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
 
 # ═══════════════ Super Admin: pack completeness, pack windows, AE unit check (read only) ═══════════════
 
-PACK_WINDOW_HORIZON = date(2027, 1, 31)
+def pack_windows(db: Session, as_of: Optional[date] = None, horizon_days: Optional[int] = None, **kw) -> List[dict]:
+    """Per-country pack window report (see app/modules/payroll/pack_windows.py): the one implementation behind the panel, the endpoint and
+    the CLI. Read only."""
+    from app.modules.payroll import pack_windows as pw
 
-
-def pack_windows(db: Session, horizon: date = PACK_WINDOW_HORIZON) -> List[dict]:
-    """Every country whose Active national tax pack ENDS before `horizon` (so a 2027 pack must be prepared). Read only."""
-    from app.modules.payroll.models import JurisdictionPack
-
-    rows = (db.query(JurisdictionPack).filter(JurisdictionPack.status == "Active", JurisdictionPack.pack_type == "tax",
-                                              JurisdictionPack.jurisdiction_state.is_(None),
-                                              JurisdictionPack.effective_to.isnot(None), JurisdictionPack.effective_to < horizon)
-            .order_by(JurisdictionPack.jurisdiction_country, JurisdictionPack.effective_to).all())
-    return [{"country": r.jurisdiction_country, "pack": f"{r.pack_id} v{r.version}", "effectiveTo": r.effective_to.isoformat(),
-             "message": f"Active {r.jurisdiction_country} pack ends {r.effective_to.isoformat()}: a pack covering dates up to "
-                        f"{horizon.isoformat()} must be prepared and activated."} for r in rows]
+    return pw.pack_windows(db, as_of, pw.DEFAULT_HORIZON_DAYS if horizon_days is None else horizon_days, **kw)
 
 
 def ae_percent_looking_rates(db: Session) -> List[dict]:
@@ -755,5 +747,5 @@ def pack_completeness(db: Session, country: str, pay_date: Optional[date] = None
         if reason:
             items.append(_finding(req, reason))
     return {"country": country, "payDate": on.isoformat(), "complete": not items, "missing": items,
-            "windows": [w for w in pack_windows(db) if w["country"] == country],
+            "windows": [w for w in pack_windows(db, on, countries=[country]) if w["status"] != "OK"],
             "unitWarnings": ae_percent_looking_rates(db) if country == "AE" else []}
