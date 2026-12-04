@@ -1116,7 +1116,7 @@ class SGEmployeeValidation(EmployeeValidationStrategy):
         # SG-002 release scope: only STANDARD employment is calculated; the
         # other classes are recorded so the engine can refuse them (BLOCKED).
         # Not recorded = treated as STANDARD with a preflight warning.
-        "employment_class": {"upper": True, "choices": ["STANDARD", "PLATFORM_WORKER", "SEAFARER", "OVERSEAS_ONLY", "EOR"]},
+        "employment_class": {"required": True, "upper": True, "choices": ["STANDARD", "PLATFORM_WORKER", "SEAFARER", "OVERSEAS_ONLY", "EOR"]},
         # SG-045: the date a change to a statutory fact (residency, work pass,
         # Employment Act status, SHG, employment class) takes effect — required
         # with such a change, audited, never stored on the employee.

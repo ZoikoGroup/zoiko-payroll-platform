@@ -52,8 +52,9 @@ def _employee(db, org_id, code, **kw):
 
     fields = dict(organization_id=org_id, employee_code=code, name=f"Employee {code}", country_code="SG",
                   ctc=D("120000"), date_of_birth=date(1986, 3, 15), sgp_cpf_residency_status="SC",
-                  sgp_work_pass_type="NONE", sgp_shg_funds="NONE", compliance_fields={"nric_fin": "S1234567D"})
+                  sgp_work_pass_type="NONE", sgp_shg_funds="NONE", compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD"})
     fields.update(kw)
+    fields["compliance_fields"] = {"employment_class": "STANDARD", **(fields.get("compliance_fields") or {})}
     emp = PayrollEmployee(**fields)
     db.add(emp)
     db.commit()
@@ -202,7 +203,7 @@ def test_pwm_report_matches_the_preflight_evaluator_end_to_end(db, organization,
     _stub_codes(monkeypatch)
     _active_pack(db, organization)
     cleaner = _employee(db, organization.id, "PWMC", ctc=D("24000"), basic=D("24000"), hra=D("0"),
-                        compliance_fields={"nric_fin": "S1234567D", "pwm_sector": "CLEANING", "pwm_group": "G1",
+                        compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD", "pwm_sector": "CLEANING", "pwm_group": "G1",
                                            "pwm_job_level": "GENERAL_INDOOR", "ea_workman": "YES",
                                            "ea_manager_executive": "NO"})
     _employee(db, organization.id, "NOPWM")                                   # not PWM-classified → outside report
@@ -383,8 +384,8 @@ def test_ir21_register_follows_the_case_lifecycle(db, organization):
 
     _active_pack(db, organization)
     ep = _employee(db, organization.id, "EP1", sgp_cpf_residency_status="FOREIGN", sgp_work_pass_type="EP",
-                   compliance_fields={"nric_fin": "G1234567X"})
-    spr = _employee(db, organization.id, "SPR1", sgp_cpf_residency_status="SPR", compliance_fields={"nric_fin": "S7777777B"})
+                   compliance_fields={"nric_fin": "G1234567X", "employment_class": "STANDARD"})
+    spr = _employee(db, organization.id, "SPR1", sgp_cpf_residency_status="SPR", compliance_fields={"nric_fin": "S7777777B", "employment_class": "STANDARD"})
     run = _finalized_run(db, organization.id, date(2026, 9, 30), "Sep")
     _payslip(db, run, ep, _wage_trace("5000"), gross="5000")
     open_case = service.create_sg_ir21_case(db, organization.id, ep.id, "CESSATION", date(2026, 11, 30),

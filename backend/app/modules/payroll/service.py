@@ -18755,8 +18755,8 @@ def _sg_labour_checks(db, run, employee, item, trace, rates, month_start, month_
                          facts, source="MOM Hours of work, overtime and rest day"))
     out.extend(labour.salary_timing_check(facts, run.period_end, run.pay_date, employee.date_of_leaving, rates))
     if not cf.get("employment_class"):
-        out.append(check("SG_EMPLOYMENT_CLASS_NOT_RECORDED", WARN, "employment class not recorded — calculated as STANDARD "
-                         "employment; platform workers, seafarers, overseas-only contracts and employer-of-record "
+        out.append(check("SG_EMPLOYMENT_CLASS_NOT_RECORDED", WARN, "employment class not recorded — payroll for this employee is "
+                         "blocked until it is recorded; platform workers, seafarers, overseas-only contracts and employer-of-record "
                          "arrangements are not supported (SG-002)", facts, source="ZP-SG-ENG-001 SG-002",
                          action="Record the employment class (STANDARD if none of the unsupported classes applies)"))
     if item is not None:
@@ -24486,6 +24486,13 @@ def _sg_employment_inputs(db: Session, organization_id: int, employee, period_st
     _count_unpaid_leave_days counts ("absent", or "leave" with leave_type
     unpaid / None), so both paths agree on what is unpaid."""
     cf = employee.compliance_fields or {}
+    if not cf.get("employment_class"):
+        # A required fact, shared by the preview and the real run (the only two callers). Before Group B Part 4 an unrecorded class
+        # was calculated as STANDARD with a preflight warning; it now blocks THIS employee (Singapore's real run stays all-or-nothing, SG-043).
+        from app.modules.payroll.engine.countries.singapore import (
+            SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON, SingaporeCalculationBlockedError)
+
+        raise SingaporeCalculationBlockedError("employment_class", SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON, getattr(employee, "organization_id", None))
     dates = []
     if period_start and period_end and period_end >= period_start:
         if attendance_records is None:

@@ -162,7 +162,7 @@ def test_f1_postgresql_stores_mys_nas_prc_and_levies_it(monkeypatch):
                               sgp_work_pass_type="WORK_PERMIT", sgp_work_pass_issue_date=date(2025, 1, 1),
                               sgp_work_pass_end_date=date(2027, 12, 31), sgp_wp_sector="CONSTRUCTION",
                               sgp_wp_levy_tier="MYS_NAS_PRC", sgp_wp_skill_level="R1", sgp_shg_funds="NONE",
-                              compliance_fields={"nric_fin": "G1234500K"})
+                              compliance_fields={"nric_fin": "G1234500K", "employment_class": "STANDARD"})
         db.add(emp)
         db.commit()
         emp_id = emp.id
@@ -325,7 +325,7 @@ def test_f3_payroll_in_each_year_uses_its_own_pack(db, organization, monkeypatch
     db.add(PayrollEmployee(organization_id=organization.id, employee_code="YR", name="Year Split", country_code="SG",
                            ctc=Decimal("72000"), basic=Decimal("72000"), hra=Decimal("0"), date_of_birth=date(1986, 3, 15),
                            date_of_joining=date(2025, 1, 1), sgp_cpf_residency_status="SC", sgp_work_pass_type="NONE",
-                           sgp_shg_funds="NONE", compliance_fields={"nric_fin": "S1234567D"}))
+                           sgp_shg_funds="NONE", compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD"}))
     db.commit()
     versions = {}
     for pay_date in (date(2026, 12, 31), date(2027, 1, 31)):

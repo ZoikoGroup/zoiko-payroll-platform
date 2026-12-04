@@ -110,6 +110,10 @@ def run(url_or_engine, country: str, pay_date: date, org_id: int | None = None) 
                         "excludedLateJoiners": [{"id": e.id, "code": e.employee_code, "dateOfJoining": str(e.date_of_joining)}
                                                 for e in active if e.date_of_joining and e.date_of_joining > start],
                         "orgSetup": _org_setup(conn, text, oid, country), "blocked": [], "calculated": 0, "runError": None}
+                if country == "SG":
+                    # Group B Part 4: the employment class is a required fact; count the existing SG employees (Active or not) without it.
+                    item["sgEmploymentClassMissing"] = [{"id": e.id, "code": e.employee_code, "status": e.status}
+                                                       for e in emps if not (e.compliance_fields or {}).get("employment_class")]
                 included = [e.id for e in active if not (e.date_of_joining and e.date_of_joining > start)]
                 if included:
                     try:
@@ -151,6 +155,13 @@ def _print(report: dict) -> None:
             print(f"  not in any run (status {e['status']}): {e['code']}")
         for e in o["excludedLateJoiners"]:
             print(f"  left out of this period (joins {e['dateOfJoining']}): {e['code']}")
+        if "sgEmploymentClassMissing" in o:
+            miss = o["sgEmploymentClassMissing"]
+            active_miss = [m for m in miss if m["status"] == "Active"]
+            print(f"  Singapore employment class not recorded: {len(miss)} employee(s), {len(active_miss)} Active "
+                  f"(each blocks the Singapore run until recorded)")
+            for m in miss:
+                print(f"    {m['code']} (id {m['id']}, {m['status']})")
         empty = [k for k, v in o["orgSetup"].items() if v == "EMPTY" or k.startswith("_")]
         if empty:
             print(f"  organization setup not filled: {', '.join(empty)}")

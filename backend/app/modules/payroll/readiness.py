@@ -589,13 +589,22 @@ REQUIREMENTS.append(Requirement(
 
 # ── employee facts, from each country's OWN validator (the one the form and the import use) ────────────
 
+# A field another requirement owns (with the engine's own wording) is filled in for the generic validator run, so one missing item is
+# ONE readiness entry, not two.
+_OWNED_ELSEWHERE = {"SG": {"employment_class": "STANDARD"}}
+
+
 def _validator_check(country: str):
     def check(ctx: Ctx):
         from app.core.exceptions import BadRequestException
         from app.modules.payroll.employee_validation import get_employee_validation_strategy
 
+        facts = _facts(ctx.emp)
+        for key, filler in _OWNED_ELSEWHERE.get(country, {}).items():
+            if facts.get(key) in (None, ""):
+                facts[key] = filler
         try:
-            get_employee_validation_strategy(country).validate(_facts(ctx.emp))
+            get_employee_validation_strategy(country).validate(facts)
         except BadRequestException as exc:
             detail = str(getattr(exc, "detail", exc))
             return detail.split(": ", 1)[1] if detail[:3].isdigit() and ": " in detail else detail
@@ -617,6 +626,19 @@ def _register_validator_requirements() -> None:
 
 
 _register_validator_requirements()
+
+
+def _sg_employment_class(ctx: Ctx):
+    from app.modules.payroll.engine.countries.singapore import SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON
+
+    return None if _facts(ctx.emp).get("employment_class") else SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON
+
+
+REQUIREMENTS.append(Requirement(
+    key="sg.employee.employment_class", country="SG", level="employee", category="EMP", label="Singapore employment class",
+    fix=_employee_profile_fix("employment_class", "Employee form / import: Employment class (STANDARD unless one of the unsupported classes applies)"),
+    check=_sg_employment_class,
+    description="Required (SG-002): an unrecorded class is never assumed to be STANDARD; the preview and the run block this employee."))
 
 
 # ═════════════════════════════════ SERVICE ═════════════════════════════════

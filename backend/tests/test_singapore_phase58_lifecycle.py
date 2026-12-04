@@ -322,7 +322,7 @@ def test_no_pwm_schedule_row_enters_a_payslip_tax_rule_snapshot(db, organization
     db.add(PayrollEmployee(organization_id=organization.id, employee_code="SNAP", name="Snap", country_code="SG",
                            ctc=Decimal("30000"), basic=Decimal("30000"), hra=Decimal("0"), date_of_birth=date(1986, 3, 15),
                            sgp_cpf_residency_status="SC", sgp_work_pass_type="NONE", sgp_shg_funds="NONE",
-                           compliance_fields={"nric_fin": "S1234567D", "pwm_sector": "RETAIL", "pwm_group": "ALL"}))
+                           compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD", "pwm_sector": "RETAIL", "pwm_group": "ALL"}))
     db.commit()
     run = PayrollRun(organization_id=organization.id, period_label="Jul", period_start=date(2026, 7, 1),
                      period_end=date(2026, 7, 31), pay_date=date(2026, 7, 31))
