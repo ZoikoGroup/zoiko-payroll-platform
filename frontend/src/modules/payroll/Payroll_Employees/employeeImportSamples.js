@@ -48,6 +48,7 @@ export const COMPLIANCE_SAMPLE_VALUES = {
   nz_pay_frequency: "MONTHLY", nz_kiwisaver_state: "NOT_MEMBER",
   jp_dependants_count: "0", jp_health_eligible: "YES", jp_pension_eligible: "YES",
   mx_daily_salary: "500.00", mx_seniority_date: "2026-01-15", mx_work_state: "CDMX",
+  employment_class: "STANDARD",
 };
 
 // Per-country samples, over COMPLIANCE_SAMPLE_VALUES: each IBAN in that

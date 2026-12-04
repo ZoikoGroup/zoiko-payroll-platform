@@ -202,7 +202,7 @@ def test_a_real_payroll_run_records_the_classification_and_the_report_reads_it(d
     _active_pack(db, organization)
     emp = _employee(db, organization.id, "LIVE", ctc=D("24000"), basic=D("24000"), hra=D("0"),
                     date_of_joining=date(2026, 1, 1),
-                    compliance_fields={"nric_fin": "S1234567D", "pwm_sector": "RETAIL", "pwm_group": "ALL",
+                    compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD", "pwm_sector": "RETAIL", "pwm_group": "ALL",
                                        "pwm_job_level": CASHIER, "ea_workman": "YES", "ea_manager_executive": "NO"})
     run = _generate_payslips(db, organization, date(2026, 7, 31), "Jul 2026 live")
     item = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id, PayslipItem.employee_id == emp.id).one()

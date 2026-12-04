@@ -260,7 +260,7 @@ def _pwm_setup(db, organization, monkeypatch):
     _stub_codes(monkeypatch)
     pack = _active_pack(db, organization)
     _employee(db, organization.id, "CPPWM", ctc=D("24000"), basic=D("24000"), hra=D("0"),
-              compliance_fields={"nric_fin": "S1234567D", "pwm_sector": "CLEANING", "pwm_group": "G1",
+              compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD", "pwm_sector": "CLEANING", "pwm_group": "G1",
                                  "pwm_job_level": "GENERAL_INDOOR", "ea_workman": "YES", "ea_manager_executive": "NO"})
     _generate_payslips(db, organization, date(2026, 7, 31), "Jul 2026")
     return pack

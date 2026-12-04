@@ -89,20 +89,48 @@ def _facts(emp) -> dict:
     return dict(getattr(emp, "compliance_fields", None) or {})
 
 
-def _active_tax_pack(ctx: Ctx):
-    """The Active national tax pack in force on the pay date (the one the engine resolves), or None."""
-    from app.modules.payroll.models import JurisdictionPack
-
+def _engine_state(ctx: Ctx) -> dict:
+    """What the ENGINE's own resolver says about this country on the pay date. Nothing here re-implements pack resolution: it calls
+    service._assert_single_active_pack (the overlap refusal), tax_resolver.resolve_tax_configuration (which pack applies) and
+    service._assert_jurisdiction_ready / _check_missing_required_keys (the required-key predicate the calculation uses).
+    Returns {pack, rates, slabs, gate, keys_error, missing_keys}: `gate` is the engine's message when no usable Active pack applies
+    (none, still Draft / Approved, expired, or two overlapping), `keys_error` the engine's message for incomplete pack content."""
     def load():
-        rows = (ctx.db.query(JurisdictionPack)
-                .filter(JurisdictionPack.jurisdiction_country == ctx.country, JurisdictionPack.pack_type == "tax",
-                        JurisdictionPack.jurisdiction_state.is_(None), JurisdictionPack.status == "Active")
-                .all())
-        on = ctx.pay_date
-        return [p for p in rows if (p.effective_from is None or p.effective_from <= on)
-                and (p.effective_to is None or p.effective_to >= on)]
-    packs = ctx.memo("active_packs", load)
-    return packs[0] if packs else None
+        from app.modules.payroll import service
+        from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError as Missing
+        from app.modules.payroll.engine.tax_resolver import resolve_tax_configuration
+
+        st = {"pack": None, "rates": [], "slabs": [], "gate": None, "keys_error": None, "missing_keys": []}
+        country, on = ctx.country, ctx.pay_date
+        try:
+            if country in service._AMBIGUOUS_ACTIVE_PACK_REFUSED_COUNTRIES:
+                service._assert_single_active_pack(ctx.db, country, on, None)
+            rates, slabs, pack = resolve_tax_configuration(ctx.db, country, state=None, tax_regime=None, payroll_date=on)
+            st["pack"] = pack                                # an Active pack with NO rows is still "the pack" (its empty tables are listed)
+            if pack is None or not (rates or slabs):
+                if country in service._CANONICAL_PACK_ONLY_COUNTRIES or country == "FR":
+                    raise Missing("active statutory pack", country, None)
+                # Every other gated country: ask the engine itself what it says without a pack (it names the first missing required
+                # key, or reads the organization's own synced rows and passes): its exact words, or no gate at all.
+                service._resolve_effective_rate_inputs(ctx.db, ctx.org_id or 0, country, on, True)
+        except Missing as exc:
+            st["gate"] = str(exc)
+            return st
+        st.update(pack=pack, rates=list(rates), slabs=list(slabs))
+        rate_map = {service._normalize_engine_component_key(r.component_key): r for r in rates}
+        try:
+            service._assert_jurisdiction_ready(rate_map, list(slabs), country, None)
+        except Missing as exc:
+            st["keys_error"] = str(exc)
+        if country not in ("IT", "CH"):                      # their rate maps are family / canton specific (the engine builds them)
+            st["missing_keys"] = [m["label"] or m["key"] for m in service._check_missing_required_keys(rate_map, list(slabs), country)]
+        return st
+    return ctx.memo("engine_state", load)
+
+
+def _active_tax_pack(ctx: Ctx):
+    """The Active national tax pack the engine resolves for the pay date, or None (also None when two overlap)."""
+    return _engine_state(ctx)["pack"]
 
 
 def _pack_rows(ctx: Ctx, model, pack):
@@ -121,28 +149,54 @@ def _employee_profile_fix(field_key: str, where: str) -> Fix:
 
 # ═════════════════════════════════ PACK LEVEL (all five) ═════════════════════════════════
 
-def _active_pack_check(label_country: str):
+def _gate_check(label_country: str):
     def check(ctx: Ctx):
-        if _active_tax_pack(ctx) is None:
-            # The engine's own words first (so the readiness entry and the block read the same), then the plain-language why.
-            from app.modules.payroll import service
-            from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
-
-            key = "active statutory pack" if ctx.country in service._CANONICAL_PACK_ONLY_COUNTRIES else "tax slabs"
-            return (f"{MissingComplianceConfigurationError(key, ctx.country)} (No Active {label_country} statutory pack is in force on "
-                    f"{ctx.pay_date.isoformat()}: Zoiko must complete, approve and activate it.)")
-        return None
+        gate = _engine_state(ctx)["gate"]
+        if gate is None:
+            return None
+        return f"{gate} (No usable Active {label_country} statutory pack covers {ctx.pay_date.isoformat()}: Zoiko must complete, approve and activate one.)"
     return check
 
 
-for _cc, _name, _slug in (("FR", "France", "france"), ("AE", "United Arab Emirates", "united-arab-emirates"),
-                          ("MX", "Mexico", "mexico"), ("NZ", "New Zealand", "new-zealand"), ("JP", "Japan", "japan")):
+def _required_keys_check(ctx: Ctx):
+    st = _engine_state(ctx)
+    if st["gate"] is not None or not (st["keys_error"] or st["missing_keys"]):
+        return None
+    listed = ("; ".join(st["missing_keys"])) if st["missing_keys"] else ""
+    return (st["keys_error"] or "") + (f" Missing required pack values: {listed}." if listed else "")
+
+
+def _gated_countries() -> List[str]:
+    """Every country whose payroll the engine refuses without pack content: the canonical-pack-only list, the fail-fast validation
+    list, plus France (its engine reads the pack rows itself)."""
+    from app.modules.payroll import service
+    from app.modules.payroll.engine.countries.shared import _VALIDATION_ENABLED_COUNTRIES
+
+    return sorted(set(service._CANONICAL_PACK_ONLY_COUNTRIES) | set(_VALIDATION_ENABLED_COUNTRIES) | {"FR"})
+
+
+def _country_name(code: str) -> str:
+    from app.core.jurisdiction import ALL_CODE_TO_COUNTRY_NAME
+
+    return ALL_CODE_TO_COUNTRY_NAME.get(code) or code
+
+
+for _cc in _gated_countries():
+    _name = _country_name(_cc)
+    _slug = _name.lower().replace(" ", "-")
     REQUIREMENTS.append(Requirement(
         key=f"{_cc.lower()}.pack.active", country=_cc, level="pack", category="GATE",
         label=f"Active {_name} statutory pack for the pay date",
-        fix=_super_admin(_slug, f"Compliance > {_name}: complete, approve (second Super Admin) and activate the pack"),
-        check=_active_pack_check(_name),
-        description="Every calculation reads the Active pack in force on the pay date; there is no hard-coded fallback."))
+        fix=_super_admin(_slug, f"Compliance > {_name}: complete, approve (second Super Admin) and activate the pack; end-date an overlapping one"),
+        check=_gate_check(_name),
+        description="Every calculation reads the Active pack the engine resolves for the pay date; there is no hard-coded fallback."))
+    if _cc != "FR":                                  # France's own pack-content requirements are registered below
+        REQUIREMENTS.append(Requirement(
+            key=f"{_cc.lower()}.pack.required_keys", country=_cc, level="pack", category="PACK",
+            label=f"{_name} required pack values",
+            fix=_super_admin(_slug, f"Compliance > {_name} > rates / policy: enter each missing value from its official source"),
+            check=_required_keys_check,
+            description="The engine's own required-key list for this country: a missing value blocks payroll, it is never defaulted."))
 
 
 def _missing_keys(ctx: Ctx, wanted) -> List[str]:
@@ -500,6 +554,93 @@ def _jp_profile(ctx: Ctx):
     return None if row else "jp_worker_tax_profile: no Japan worker tax profile is in force."
 
 
+# ── spec gaps read from the engines themselves (nothing typed in here) ──────────
+
+class _SpecBlocked(Exception):
+    pass
+
+
+class _ProbePack:
+    """Stands in for the country pack object an engine's `block()` is called on, so a stub that blocks UNCONDITIONALLY can be detected
+    by running it. When the engine is implemented the stub stops blocking and the spec gap disappears by itself."""
+    def block(self, code, reason):
+        raise _SpecBlocked(code, reason)
+
+
+def _my_pcb_gap(ctx: Ctx):
+    from app.modules.payroll.engine.jurisdictions.malaysia import pcb
+
+    try:
+        pcb.compute(_ProbePack())
+    except _SpecBlocked as exc:
+        code, reason = exc.args
+        return f"{code}: {reason}. Waiting on the HASiL PCB specification: every Malaysian payslip on which PCB applies is refused until it is implemented."
+    except Exception:                                   # a real implementation needs real inputs: it is no longer the stub
+        return None
+    return None
+
+
+REQUIREMENTS.append(Requirement(
+    key="my.spec.pcb", country="MY", level="pack", category="SPEC", label="Malaysia monthly tax deduction (PCB / MTD) specification",
+    fix=Fix(SPEC_GAP, "Waiting on the HASiL computerised PCB specification (Zoiko compliance + engineering, Phase 4); nobody can enter this",
+            available=False, who="Zoiko compliance / product owner (official HASiL specification)"),
+    check=_my_pcb_gap, description="The engine refuses to approximate PCB: no payslip is produced until the specification is implemented."))
+
+
+# ── employee facts, from each country's OWN validator (the one the form and the import use) ────────────
+
+# A field another requirement owns (with the engine's own wording) is filled in for the generic validator run, so one missing item is
+# ONE readiness entry, not two.
+_OWNED_ELSEWHERE = {"SG": {"employment_class": "STANDARD"}}
+
+
+def _validator_check(country: str):
+    def check(ctx: Ctx):
+        from app.core.exceptions import BadRequestException
+        from app.modules.payroll.employee_validation import get_employee_validation_strategy
+
+        facts = _facts(ctx.emp)
+        for key, filler in _OWNED_ELSEWHERE.get(country, {}).items():
+            if facts.get(key) in (None, ""):
+                facts[key] = filler
+        try:
+            get_employee_validation_strategy(country).validate(facts)
+        except BadRequestException as exc:
+            detail = str(getattr(exc, "detail", exc))
+            return detail.split(": ", 1)[1] if detail[:3].isdigit() and ": " in detail else detail
+        return None
+    return check
+
+
+def _register_validator_requirements() -> None:
+    from app.modules.payroll import employee_validation as ev
+
+    for cc in sorted(ev._STRATEGIES):
+        REQUIREMENTS.append(Requirement(
+            key=f"{cc.lower()}.employee.compliance_fields", country=cc, level="employee", category="EMP",
+            label=f"{_country_name(cc)} employee statutory identifiers and facts",
+            fix=Fix(EMPLOYEE_FORM, "Employee form / import: the country's compliance fields", path="/payroll/employees",
+                    who="org admin / payroll admin"),
+            check=_validator_check(cc),
+            description="The same validator the employee form and the import apply: required identifiers and every format rule."))
+
+
+_register_validator_requirements()
+
+
+def _sg_employment_class(ctx: Ctx):
+    from app.modules.payroll.engine.countries.singapore import SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON
+
+    return None if _facts(ctx.emp).get("employment_class") else SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON
+
+
+REQUIREMENTS.append(Requirement(
+    key="sg.employee.employment_class", country="SG", level="employee", category="EMP", label="Singapore employment class",
+    fix=_employee_profile_fix("employment_class", "Employee form / import: Employment class (STANDARD unless one of the unsupported classes applies)"),
+    check=_sg_employment_class,
+    description="Required (SG-002): an unrecorded class is never assumed to be STANDARD; the preview and the run block this employee."))
+
+
 # ═════════════════════════════════ SERVICE ═════════════════════════════════
 
 def requirements_for(country: str, level: Optional[str] = None) -> List[Requirement]:
@@ -571,20 +712,12 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
 
 # ═══════════════ Super Admin: pack completeness, pack windows, AE unit check (read only) ═══════════════
 
-PACK_WINDOW_HORIZON = date(2027, 1, 31)
+def pack_windows(db: Session, as_of: Optional[date] = None, horizon_days: Optional[int] = None, **kw) -> List[dict]:
+    """Per-country pack window report (see app/modules/payroll/pack_windows.py): the one implementation behind the panel, the endpoint and
+    the CLI. Read only."""
+    from app.modules.payroll import pack_windows as pw
 
-
-def pack_windows(db: Session, horizon: date = PACK_WINDOW_HORIZON) -> List[dict]:
-    """Every country whose Active national tax pack ENDS before `horizon` (so a 2027 pack must be prepared). Read only."""
-    from app.modules.payroll.models import JurisdictionPack
-
-    rows = (db.query(JurisdictionPack).filter(JurisdictionPack.status == "Active", JurisdictionPack.pack_type == "tax",
-                                              JurisdictionPack.jurisdiction_state.is_(None),
-                                              JurisdictionPack.effective_to.isnot(None), JurisdictionPack.effective_to < horizon)
-            .order_by(JurisdictionPack.jurisdiction_country, JurisdictionPack.effective_to).all())
-    return [{"country": r.jurisdiction_country, "pack": f"{r.pack_id} v{r.version}", "effectiveTo": r.effective_to.isoformat(),
-             "message": f"Active {r.jurisdiction_country} pack ends {r.effective_to.isoformat()}: a pack covering dates up to "
-                        f"{horizon.isoformat()} must be prepared and activated."} for r in rows]
+    return pw.pack_windows(db, as_of, pw.DEFAULT_HORIZON_DAYS if horizon_days is None else horizon_days, **kw)
 
 
 def ae_percent_looking_rates(db: Session) -> List[dict]:
@@ -614,5 +747,5 @@ def pack_completeness(db: Session, country: str, pay_date: Optional[date] = None
         if reason:
             items.append(_finding(req, reason))
     return {"country": country, "payDate": on.isoformat(), "complete": not items, "missing": items,
-            "windows": [w for w in pack_windows(db) if w["country"] == country],
+            "windows": [w for w in pack_windows(db, on, countries=[country]) if w["status"] != "OK"],
             "unitWarnings": ae_percent_looking_rates(db) if country == "AE" else []}

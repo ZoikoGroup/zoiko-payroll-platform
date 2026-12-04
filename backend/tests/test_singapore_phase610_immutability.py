@@ -95,7 +95,7 @@ def test_history_stays_on_pack_a_while_new_payroll_uses_pack_b(db, monkeypatch):
     emp = PayrollEmployee(organization_id=org.id, employee_code="IMM1", name="Employee IMM1", country_code="SG",
                           ctc=D(ctx["gross"]) * 12, date_of_birth=date.fromisoformat(ctx["date_of_birth"]),
                           sgp_cpf_residency_status=ctx["sgp_cpf_residency_status"], sgp_work_pass_type="NONE",
-                          sgp_shg_funds="NONE", compliance_fields={"nric_fin": "S1234567D"})
+                          sgp_shg_funds="NONE", compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD"})
     db.add(emp)
     db.commit()
 

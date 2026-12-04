@@ -44,7 +44,7 @@ def _pack(db, version="1.2"):
 def _employee(db, org, code):
     from tests.test_singapore import _sg_employee
 
-    return _sg_employee(db, org.id, code, compliance_fields={"nric_fin": "S1234567D"})
+    return _sg_employee(db, org.id, code, compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD"})
 
 
 def _payslip(db, org, emp, pay_date, gross, cpf="0", pack=None):

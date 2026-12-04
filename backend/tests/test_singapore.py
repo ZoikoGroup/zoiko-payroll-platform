@@ -683,6 +683,7 @@ def test_sg_employee_validation_syncs_cohort_columns():
     strategy = get_employee_validation_strategy("SG")
     cleaned = strategy.validate({
         "nric_fin": "s1234567d", "cpf_residency_status": "spr", "spr_effective_date": "2025-03-01",
+        "employment_class": "standard",
         "work_pass_type": "none", "shg_funds": "mbmf, sinda",
     })
     assert strategy.sync_to_columns(cleaned) == {
@@ -874,8 +875,14 @@ def _sg_employee(db, org_id, code, **kw):
 
     fields = dict(organization_id=org_id, employee_code=code, name=f"Employee {code}", country_code="SG",
                   ctc=D("120000"), date_of_birth=date(1986, 3, 15), sgp_cpf_residency_status="SC",
-                  sgp_work_pass_type="NONE", sgp_shg_funds="NONE", compliance_fields={"nric_fin": "S1234567D"})
+                  sgp_work_pass_type="NONE", sgp_shg_funds="NONE", compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD"})
+    no_class = fields.pop("_no_employment_class", False) or kw.pop("_no_employment_class", False)
     fields.update(kw)
+    fields.pop("_no_employment_class", None)
+    if no_class:         # a recorded class is now a required fact (Group B Part 4); _no_employment_class=True tests its absence
+        fields["compliance_fields"] = {k: v for k, v in (fields.get("compliance_fields") or {}).items() if k != "employment_class"}
+    else:
+        fields["compliance_fields"] = {"employment_class": "STANDARD", **(fields.get("compliance_fields") or {})}
     emp = PayrollEmployee(**fields)
     db.add(emp)
     db.commit()
@@ -1670,7 +1677,7 @@ def test_s_pass_dates_validation_and_column_mapping():
     from app.modules.payroll.employee_validation import SGEmployeeValidation
     from app.core.exceptions import BadRequestException
 
-    base = {"nric_fin": "G1234567X", "cpf_residency_status": "FOREIGN", "work_pass_type": "S_PASS", "shg_funds": "NONE"}
+    base = {"nric_fin": "G1234567X", "cpf_residency_status": "FOREIGN", "work_pass_type": "S_PASS", "shg_funds": "NONE", "employment_class": "STANDARD"}
     cleaned = SGEmployeeValidation.validate({**base, "work_pass_issue_date": "2026-06-16", "work_pass_end_date": "2027-06-15"})
     assert SGEmployeeValidation.sync_to_columns(cleaned)["sgp_work_pass_issue_date"] == date(2026, 6, 16)
     with pytest.raises(BadRequestException):
@@ -2788,7 +2795,7 @@ def _ezpay_org(db, organization, csn="201912345KPTE01"):
 def _ezpay_payslips(db, organization):
     from app.modules.payroll.models import PayrollStatus, PayslipItem
 
-    local = _sg_employee(db, organization.id, "EZ1", name="Tan Ah Kow", compliance_fields={"nric_fin": "S1234567D"})
+    local = _sg_employee(db, organization.id, "EZ1", name="Tan Ah Kow", compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD"})
     joiner = _sg_employee(db, organization.id, "EZ2", name="Siti Binte Ali", date_of_joining=date(2026, 5, 11),
                           compliance_fields={"nric_fin": "T0123456G"})
     foreigner = _sg_employee(db, organization.id, "EZ3", sgp_cpf_residency_status="FOREIGN", sgp_work_pass_type="EP",
@@ -3156,7 +3163,7 @@ def test_wp_employee_fields_validate_and_sync_to_columns():
     from app.core.exceptions import BadRequestException
     from app.modules.payroll.employee_validation import SGEmployeeValidation as V
 
-    base = {"nric_fin": "G1234567X", "cpf_residency_status": "FOREIGN", "work_pass_type": "WORK_PERMIT"}
+    base = {"nric_fin": "G1234567X", "cpf_residency_status": "FOREIGN", "work_pass_type": "WORK_PERMIT", "employment_class": "STANDARD"}
     cleaned = V.validate({**base, "wp_sector": "construction", "wp_skill_level": "r1", "wp_levy_tier": "nts"})
     cols = V.sync_to_columns(cleaned)
     assert (cols["sgp_wp_sector"], cols["sgp_wp_skill_level"], cols["sgp_wp_levy_tier"]) == ("CONSTRUCTION", "R1", "NTS")
@@ -3309,7 +3316,7 @@ def test_ea_and_pwm_employee_fields_validate():
     from app.core.exceptions import BadRequestException
     from app.modules.payroll.employee_validation import SGEmployeeValidation as V
 
-    base = {"nric_fin": "S1234567D", "cpf_residency_status": "SC", "work_pass_type": "NONE"}
+    base = {"nric_fin": "S1234567D", "cpf_residency_status": "SC", "work_pass_type": "NONE", "employment_class": "STANDARD"}
     cleaned = V.validate({**base, "ea_workman": "yes", "ea_manager_executive": "no", "ea_contractual_weekly_hours": "44",
                           "pwm_sector": "cleaning", "pwm_group": "g1", "pwm_job_level": "general_indoor"})
     assert (cleaned["ea_workman"], cleaned["pwm_sector"], cleaned["pwm_job_level"]) == ("YES", "CLEANING", "GENERAL_INDOOR")
@@ -3536,7 +3543,7 @@ def test_shg_instructed_amount_needs_evidence_and_a_valid_amount():
     from app.core.exceptions import BadRequestException
     from app.modules.payroll.employee_validation import SGEmployeeValidation as V
 
-    base = {"nric_fin": "S1234567D", "cpf_residency_status": "SC", "work_pass_type": "NONE"}
+    base = {"nric_fin": "S1234567D", "cpf_residency_status": "SC", "work_pass_type": "NONE", "employment_class": "STANDARD"}
     with pytest.raises(BadRequestException, match="evidence reference"):
         V.validate({**base, "shg_funds": "CDAC=5.00"})
     assert V.validate({**base, "shg_funds": "CDAC=5.00", "shg_evidence_ref": "CDAC-FORM-14"})["shg_funds"] == "CDAC=5.00"
@@ -3805,7 +3812,7 @@ def test_supplementary_ezpay_advice_carries_only_the_correction_delta(db, organi
 
     from app.modules.payroll.models import CompanyComplianceDetails
 
-    run, emp, item = _finalized(db, organization, monkeypatch, compliance_fields={"nric_fin": "S1234567D"})
+    run, emp, item = _finalized(db, organization, monkeypatch, compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD"})
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization.id).one()
     company.tax_identifiers = {"uen": "201912345K", "cpf_submission_number": "201912345KPTE01"}
     db.commit()
@@ -4221,12 +4228,13 @@ def test_preflight_warns_unrecorded_class_blocks_unsupported_and_is_tenant_scope
     from app.modules.payroll import service
 
     run = _pf_run(db, organization, monkeypatch)
-    plain = _sg_employee(db, organization.id, "CLSNONE")
+    plain = _sg_employee(db, organization.id, "CLSNONE", _no_employment_class=True)
     sea = _sg_employee(db, organization.id, "CLSSEA", compliance_fields={"nric_fin": "S1234567D", "employment_class": "SEAFARER"})
     other = _other_org(db, "CLSOTHER")
     stranger = _sg_employee(db, other.id, "CLSSTRANGER", compliance_fields={"nric_fin": "S1234567D", "employment_class": "EOR"})
     result = service.sg_payroll_preflight(db, organization.id, run.id)
-    assert "SG_EMPLOYMENT_CLASS_NOT_RECORDED" in _codes(result, plain)
+    # Group B Part 4: an unrecorded class is no longer calculated as STANDARD; it warns AND the engine path blocks this employee.
+    assert "ENGINE_BLOCK:employment_class" in _codes(result, plain)       # the engine blocks this employee (the warning is redundant now)
     assert "ENGINE_BLOCK:employment_class" in _codes(result, sea) and result["status"] == "BLOCKED"
     assert not _codes(result, stranger)                                              # Tenant B never evaluated
     with pytest.raises(Exception, match="employment_class"):
@@ -4386,6 +4394,19 @@ def _update_cf(db, organization, emp, **cf):
                                    actor_id=MAKER.id)
 
 
+def test_first_recording_of_the_class_on_a_legacy_employee_needs_no_date_and_is_audited(db, organization):
+    """An employee created before the class was required: recording it for the first time needs no effective date (SG-045) and is audited."""
+    from app.modules.payroll.models import TaxConfigurationAudit
+
+    emp = _sg_employee(db, organization.id, "LEGACY", _no_employment_class=True)
+    _update_cf(db, organization, emp, employment_class="STANDARD")
+    db.refresh(emp)
+    assert emp.compliance_fields["employment_class"] == "STANDARD"
+    rows = {r.new_value["field"]: r for r in db.query(TaxConfigurationAudit).filter(
+        TaxConfigurationAudit.entity_type == "sg_statutory_fact_change", TaxConfigurationAudit.entity_id == emp.id)}
+    assert rows["employment_class"].old_value["value"] is None
+
+
 def test_statutory_fact_change_needs_an_effective_date_and_is_audited(db, organization):
     from app.core.exceptions import BadRequestException
     from app.modules.payroll.models import TaxConfigurationAudit
@@ -4401,7 +4422,7 @@ def test_statutory_fact_change_needs_an_effective_date_and_is_audited(db, organi
         TaxConfigurationAudit.entity_type == "sg_statutory_fact_change", TaxConfigurationAudit.entity_id == emp.id)}
     assert (rows["shg_funds"].old_value["value"], rows["shg_funds"].new_value["effectiveDate"],
             rows["shg_funds"].actor_id) == ("CDAC", "2026-07-01", MAKER.id)
-    assert rows["employment_class"].old_value["value"] is None
+    assert "employment_class" not in rows                       # unchanged STANDARD: no audit row (it is required at creation now)
 
 
 def test_each_month_uses_the_fact_in_force_and_a_mid_month_change_blocks(db, organization, monkeypatch):

@@ -227,7 +227,7 @@ def two_tenants(db, active_pack, monkeypatch):
         emp = PayrollEmployee(organization_id=org.id, employee_code=f"E{code}", name=f"Employee {code}",
                               country_code="SG", ctc=D("72000"), date_of_birth=date(1986, 3, 15),
                               sgp_cpf_residency_status="SC", sgp_work_pass_type="NONE", sgp_shg_funds=shg,
-                              compliance_fields={"nric_fin": nric})
+                              compliance_fields={"nric_fin": nric, "employment_class": "STANDARD"})
         db.add(emp)
         db.commit()
         run = PayrollRun(organization_id=org.id, period_label="Jun 2026", period_start=date(2026, 6, 1),
