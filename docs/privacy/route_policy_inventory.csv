@@ -391,6 +391,10 @@ PUT,/api/payroll/france/establishments/{establishment_id},tenant_config,update,e
 POST,/api/payroll/france/go-live,worker,create,go-live,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_fr_pas_rates,no,
 GET,/api/payroll/france/readiness,worker,read,readiness,org_admin|payroll_admin|support_temp,tenant,,,payroll_employees|payroll_fr_pas_rates,no,
 GET,/api/payroll/france/readiness,worker,read,readiness,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_fr_pas_rates,no,
+GET,/api/payroll/france/pas-rates,worker,read,pas-rates,org_admin|payroll_admin,tenant,,,payroll_fr_pas_rates,yes,"per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review"
+POST,/api/payroll/france/pas-rates,worker,create,pas-rates,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_fr_pas_rates,yes,"per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review"
+POST,/api/payroll/france/pas-rates/import,worker,create,import,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_fr_pas_rates,yes,"per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review"
+POST,/api/payroll/france/pas-rates/{rate_id}/decision,worker,update,decision,org_admin|payroll_admin,tenant,,,payroll_fr_pas_rates,yes,"per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review"
 GET,/api/payroll/generated-reports,worker,read,generated-reports,org_admin|payroll_admin|support_temp,tenant,,,payroll_generated_reports,no,
 POST,/api/payroll/generated-reports,worker,create,generated-reports,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 GET,/api/payroll/generated-reports/{generated_report_id},worker,read,generated-reports,org_admin|payroll_admin|support_temp,tenant,,,payroll_generated_reports|payroll_personal_data_access_events,no,

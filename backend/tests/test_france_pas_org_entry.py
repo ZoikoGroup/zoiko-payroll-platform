@@ -1,0 +1,138 @@
+"""France PAS rates entered by the organization: staged AWAITING_APPROVAL, resolved by no payroll until a DIFFERENT user approves;
+every write/approval audited; corrections apply on approval only. Lazy app.* imports (tests/conftest.py)."""
+from datetime import date, timedelta
+from decimal import Decimal
+
+import pytest
+
+TODAY = date.today()
+
+
+def _emp(db, org_id):
+    from app.modules.payroll.models import PayrollEmployee
+
+    e = PayrollEmployee(organization_id=org_id, employee_code="FR-PAS", name="Pas Test", country_code="FR", status="Active",
+                        ctc=Decimal("36000"), compliance_fields={})
+    db.add(e)
+    db.commit()
+    return e
+
+
+def _rate(emp_id, **kw):
+    from app.modules.payroll.schemas import FrancePASRateUpsert
+
+    base = dict(employeeId=emp_id, rateType="PERSONALIZED", ratePct=Decimal("7.5"), dgfipRateId="DG-1", crmReference="CRM-1",
+                receivedDate=TODAY - timedelta(days=5), effectiveFrom=TODAY - timedelta(days=2))
+    base.update(kw)
+    return FrancePASRateUpsert(**base)
+
+
+def _audits(db, rate_id):
+    from sqlalchemy import text
+
+    return [r[0] for r in db.execute(text("SELECT action FROM payroll_tax_configuration_audit WHERE entity_type='france_pas_rate' "
+                                          "AND entity_id=:i ORDER BY id"), {"i": rate_id})]
+
+
+def test_entered_rate_waits_and_resolves_for_nobody(db, organization):
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    row = service.ingest_france_pas_rate(db, organization.id, _rate(e.id), actor_id=1, require_approval=True)
+    assert row.status == "AWAITING_APPROVAL" and row.created_by_id == 1
+    assert service.get_active_france_pas_rate(db, organization.id, e.id, as_of=TODAY) is None
+    assert _audits(db, row.id) == ["create"]
+
+
+def test_same_user_cannot_approve_and_the_refusal_is_audited(db, organization):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    row = service.ingest_france_pas_rate(db, organization.id, _rate(e.id), actor_id=1, require_approval=True)
+    with pytest.raises(BadRequestException, match="different person"):
+        service.approve_france_pas_rate(db, organization.id, row.id, approver_id=1)
+    db.expire_all()
+    assert row.status == "AWAITING_APPROVAL"
+    assert "refused" in _audits(db, row.id)
+    assert service.get_active_france_pas_rate(db, organization.id, e.id, as_of=TODAY) is None
+
+
+def test_different_user_approval_activates_and_is_audited(db, organization):
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    row = service.ingest_france_pas_rate(db, organization.id, _rate(e.id), actor_id=1, require_approval=True)
+    service.approve_france_pas_rate(db, organization.id, row.id, approver_id=2)
+    got = service.get_active_france_pas_rate(db, organization.id, e.id, as_of=TODAY)
+    assert got is not None and got.id == row.id and got.status == "ACTIVE" and got.rate_pct == Decimal("7.5")
+    assert _audits(db, row.id) == ["create", "approve"]
+
+
+def test_reject_needs_a_reason_and_never_resolves(db, organization):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    row = service.ingest_france_pas_rate(db, organization.id, _rate(e.id), actor_id=1, require_approval=True)
+    with pytest.raises(BadRequestException, match="why"):
+        service.approve_france_pas_rate(db, organization.id, row.id, approver_id=2, decision="reject")
+    service.approve_france_pas_rate(db, organization.id, row.id, approver_id=2, decision="reject", reason="Wrong employee")
+    assert row.status == "REJECTED" and service.get_active_france_pas_rate(db, organization.id, e.id, as_of=TODAY) is None
+    with pytest.raises(BadRequestException, match="awaiting approval"):
+        service.approve_france_pas_rate(db, organization.id, row.id, approver_id=3)
+
+
+def test_entry_keeps_every_provenance_rule(db, organization):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    with pytest.raises(BadRequestException, match="provenance"):
+        service.ingest_france_pas_rate(db, organization.id, _rate(e.id, crmReference=None), actor_id=1, require_approval=True)
+    with pytest.raises(BadRequestException, match="60 days"):
+        service.ingest_france_pas_rate(db, organization.id, _rate(e.id, effectiveFrom=TODAY + timedelta(days=90)),
+                                       actor_id=1, require_approval=True)
+
+
+def test_correction_changes_nothing_until_approved(db, organization):
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    first = service.ingest_france_pas_rate(db, organization.id, _rate(e.id), actor_id=1, require_approval=True)
+    service.approve_france_pas_rate(db, organization.id, first.id, approver_id=2)
+    fix = service.ingest_france_pas_rate(db, organization.id, _rate(e.id, ratePct=Decimal("9.0"), dgfipRateId="DG-2",
+                                                                   correctionOfId=first.id), actor_id=1, require_approval=True)
+    db.refresh(first)
+    assert first.status == "ACTIVE"                                                    # still the governing rate
+    assert service.get_active_france_pas_rate(db, organization.id, e.id, as_of=TODAY).id == first.id
+    service.approve_france_pas_rate(db, organization.id, fix.id, approver_id=2)
+    db.refresh(first)
+    assert first.status == "CORRECTED"
+    assert service.get_active_france_pas_rate(db, organization.id, e.id, as_of=TODAY).id == fix.id
+
+
+def test_readiness_flips_once_the_rate_is_approved(db, organization):
+    from app.modules.payroll import readiness, service
+
+    e = _emp(db, organization.id)
+    period = (TODAY.replace(day=1), TODAY)
+    keys = lambda: {f["key"] for f in readiness.payroll_readiness(db, organization.id, "FR", period, pay_date=TODAY)["employees"]}  # noqa: E731
+    assert "fr.employee.pas_rate" in keys()
+    row = service.ingest_france_pas_rate(db, organization.id, _rate(e.id), actor_id=1, require_approval=True)
+    assert "fr.employee.pas_rate" in keys()                                           # awaiting approval is still missing
+    service.approve_france_pas_rate(db, organization.id, row.id, approver_id=2)
+    assert "fr.employee.pas_rate" not in keys()
+
+
+def test_import_reports_each_refused_row_and_stages_the_rest(db, organization):
+    from types import SimpleNamespace
+
+    from app.modules.payroll.tenant_statutory_router import import_france_pas_rates
+
+    e = _emp(db, organization.id)
+    out = import_france_pas_rates(rows=[_rate(e.id), _rate(e.id, crmReference=None), _rate(99999)], organization_id=organization.id,
+                                  current_user=SimpleNamespace(id=1), db=db)
+    assert [a["row"] for a in out["accepted"]] == [1]
+    assert [r["row"] for r in out["refused"]] == [2, 3]
+    assert "provenance" in out["refused"][0]["reason"]

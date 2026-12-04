@@ -54,7 +54,9 @@ def test_a_fix_that_does_not_exist_yet_is_marked_unavailable_not_linked():
     from app.modules.payroll import readiness as r
 
     pas = next(x for x in r.REQUIREMENTS if x.key == "fr.employee.pas_rate")
-    assert pas.fix.available is False                                                     # Part D builds the screen and flips this
+    assert pas.fix.available is True                                                      # Part D built the PAS rates screen
+    mx = [x for x in r.REQUIREMENTS if x.fix.available is False]
+    assert mx and all(x.fix.kind == "nowhere" for x in mx)                                # what still has no screen says so
 
 
 # ── France: same wording as the engine ───────────────────────────────────

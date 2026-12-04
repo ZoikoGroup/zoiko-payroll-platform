@@ -42898,6 +42898,7 @@ _FR_PAS_APPLICATION_WINDOW_DAYS = 60
 
 def ingest_france_pas_rate(
     db: Session, organization_id: int, data: "FrancePASRateUpsert", actor_id: Optional[int] = None,
+    *, require_approval: bool = False,
 ) -> FrancePASRate:
     """Record a PAS rate (FR-008/FR-010).
 
@@ -42949,6 +42950,9 @@ def ingest_france_pas_rate(
                         PayrollEmployee.organization_id == organization_id).first())
     if not employee:
         raise NotFoundException("PayrollEmployee", data.employeeId)
+
+    if require_approval:
+        return _stage_france_pas_rate(db, organization_id, data, source, actor_id)
 
     if data.correctionOfId is not None:
         prior = (db.query(FrancePASRate)
@@ -43006,6 +43010,84 @@ def ingest_france_pas_rate(
     log_activity(db, organization_id, f"France PAS {data.rateType} rate recorded for employee {data.employeeId}.",
                  actor_id=actor_id)
     return new_rate
+
+
+def _stage_france_pas_rate(db: Session, organization_id: int, data: "FrancePASRateUpsert", source: str,
+                           actor_id: Optional[int]) -> FrancePASRate:
+    """Org-entered PAS rate: stored AWAITING_APPROVAL. It resolves for NO payroll until a DIFFERENT user approves it
+    (approve_france_pas_rate), so nothing it supersedes or corrects is touched yet. The write is audited."""
+    if data.correctionOfId is not None:
+        prior = (db.query(FrancePASRate).filter(FrancePASRate.id == data.correctionOfId,
+                                                FrancePASRate.organization_id == organization_id).first())
+        if not prior:
+            raise NotFoundException("FrancePASRate", data.correctionOfId)
+        if prior.employee_id != data.employeeId:
+            raise BadRequestException(f"correctionOfId {data.correctionOfId} belongs to employee {prior.employee_id}, "
+                                      f"not {data.employeeId} — a correction must replace the same employee's rate.")
+    row = FrancePASRate(
+        organization_id=organization_id, employee_id=data.employeeId, rate_type=data.rateType, rate_pct=data.ratePct,
+        dgfip_rate_id=data.dgfipRateId, crm_reference=data.crmReference, source=source, received_date=data.receivedDate,
+        effective_from=data.effectiveFrom, effective_to=data.effectiveTo, status="AWAITING_APPROVAL",
+        correction_of_id=data.correctionOfId, created_by_id=actor_id)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    record_tax_audit(db, actor_id=actor_id, action="create", entity_type="france_pas_rate", entity_id=row.id,
+                     legal_reference="FR-008/FR-010",
+                     new_value={"employee_id": data.employeeId, "rate_type": data.rateType, "rate_pct": str(data.ratePct),
+                                "crm_reference": data.crmReference, "received_date": str(data.receivedDate),
+                                "effective_from": str(data.effectiveFrom), "correction_of_id": data.correctionOfId,
+                                "status": "AWAITING_APPROVAL"})
+    log_activity(db, organization_id, f"France PAS {data.rateType} rate entered for employee {data.employeeId}; awaiting approval.",
+                 actor_id=actor_id)
+    return row
+
+
+def approve_france_pas_rate(db: Session, organization_id: int, rate_id: int, approver_id: Optional[int],
+                            decision: str = "approve", reason: Optional[str] = None) -> FrancePASRate:
+    """A DIFFERENT user approves (or rejects) an org-entered PAS rate. Approval applies the supersede/correction effects that
+    were deferred at entry. Both outcomes are audited; a refused same-person attempt is audited too."""
+    row = (db.query(FrancePASRate).filter(FrancePASRate.id == rate_id,
+                                          FrancePASRate.organization_id == organization_id).first())
+    if not row:
+        raise NotFoundException("FrancePASRate", rate_id)
+    if row.status != "AWAITING_APPROVAL":
+        raise BadRequestException(f"Only a rate awaiting approval can be decided; this one is {row.status}.")
+    require_four_eyes(row.created_by_id, approver_id, "A PAS rate", db=db, entity_type="france_pas_rate",
+                      entity_id=row.id, current_status=row.status, attempted=decision)
+    if decision == "reject":
+        if not (reason or "").strip():
+            raise BadRequestException("Say why the PAS rate is rejected.")
+        row.status = "REJECTED"
+    elif decision == "approve":
+        if row.correction_of_id is not None:
+            prior = db.query(FrancePASRate).filter(FrancePASRate.id == row.correction_of_id).first()
+            if prior is not None:
+                prior.status = "CORRECTED"
+        else:
+            open_rows = (db.query(FrancePASRate)
+                         .filter(FrancePASRate.organization_id == organization_id, FrancePASRate.employee_id == row.employee_id,
+                                 FrancePASRate.id != row.id, FrancePASRate.status.in_(["ACTIVE", "PENDING"]),
+                                 FrancePASRate.effective_to.is_(None)).all())
+            for previous in open_rows:
+                if previous.effective_from >= row.effective_from:
+                    raise BadRequestException(
+                        f"Employee {row.employee_id} already has a PAS rate from {previous.effective_from}; "
+                        "a replacement must start after it (or record it as a correction).")
+            for previous in open_rows:
+                previous.status = "STALE"
+                previous.effective_to = row.effective_from - timedelta(days=1)
+        row.status = "ACTIVE" if row.effective_from <= date.today() else "PENDING"
+    else:
+        raise BadRequestException("decision must be approve or reject.")
+    db.commit()
+    db.refresh(row)
+    record_tax_audit(db, actor_id=approver_id, action=decision, entity_type="france_pas_rate", entity_id=row.id,
+                     legal_reference="FR-008/FR-010",
+                     new_value={"status": row.status, "created_by_id": row.created_by_id, "reason": reason})
+    log_activity(db, organization_id, f"France PAS rate {row.id} {decision}d for employee {row.employee_id}.", actor_id=approver_id)
+    return row
+
 
 
 def get_active_france_pas_rate(

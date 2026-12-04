@@ -7132,6 +7132,84 @@
    "action": "read",
    "resource": "readiness",
    "principals": [
+  {
+   "method": "GET",
+   "path": "/api/payroll/france/pas-rates",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "pas-rates",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review",
+   "scan_worker_tables": [
+    "payroll_fr_pas_rates"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/france/pas-rates",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "pas-rates",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_fr_pas_rates"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/france/pas-rates/import",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "import",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_fr_pas_rates"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/france/pas-rates/{rate_id}/decision",
+   "data_class": "worker",
+   "action": "update",
+   "resource": "decision",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review",
+   "scan_worker_tables": [
+    "payroll_fr_pas_rates"
+   ],
+   "overridden": true
+  },
     "org_admin",
     "payroll_admin"
    ],

@@ -32,6 +32,9 @@ export const upsertCompliancePolicy = (payload) =>
 // Read-only Overview summary of one pack (lifecycle, configuration counts,
 // regions, missing metadata) - every country's Overview tab.
 // Read-only health check of every tax pack (Compliance landing page).
+// Read-only: statutory content still missing for one country, packs ending before 2027-01-31, AE rate-unit warnings.
+export const getPackCompleteness = (country) => apiFetch(`/api/super-admin/compliance/pack-completeness?country=${encodeURIComponent(country)}`);
+export const getPackWindows = () => apiFetch("/api/super-admin/compliance/pack-windows");
 export const getCompliancePackHealth = () => apiFetch("/api/super-admin/compliance/pack-health");
 
 export const getCompliancePolicyOverview = (id) =>
