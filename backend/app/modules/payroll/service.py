@@ -33827,13 +33827,23 @@ def _run_candidates(db: Session, organization_id: int, target_ids, period_start)
     return keep, left_out
 
 
+# Countries whose run already has an established "blocked employee" contract: the run is CREATED with that employee's FAILED row
+# (reason in the notes, visible in the run, approval blocked until fixed) and the wizard keeps "Next" disabled while a ticked
+# employee is blocked. Germany, France and Mexico have always worked this way (their tests and screens rely on it), so the
+# create-time refusal below does not apply to them; every other country is refused with the list.
+_FAILED_ROW_RUN_COUNTRIES = frozenset({"DE", "FR", "MX"})
+
+
 def _refuse_if_selected_employees_blocked(db: Session, organization_id: int, employees: list, data) -> None:
     """A REAL run never drops anybody silently: if an employee the admin selected cannot be calculated, the run is refused and
     every blocked employee is listed with the reason (the same wording the preview and the readiness panel show). The admin fixes
     the data, or unticks the employee, which records the exclusion on the run."""
     by_country: Dict[str, list] = {}
     for e in employees:
-        by_country.setdefault(_normalize_country(e.country_code or _resolve_org_country(db, organization_id)), []).append(e.id)
+        c = _normalize_country(e.country_code or _resolve_org_country(db, organization_id))
+        if c in _FAILED_ROW_RUN_COUNTRIES:
+            continue
+        by_country.setdefault(c, []).append(e.id)
     blocked = []
     for country, ids in by_country.items():
         try:

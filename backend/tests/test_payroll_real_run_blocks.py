@@ -88,3 +88,16 @@ def test_generator_makes_a_failed_row_for_a_blocked_employee_of_any_country_and_
     items = {i.employee_id: i for i in db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id)}
     assert str(items[blocked.id].status).upper().endswith("FAILED") and items[blocked.id].notes
     assert not str(items[ok.id].status).upper().endswith("FAILED")
+
+
+def test_germany_france_mexico_keep_their_failed_row_contract_at_create(db, organization):
+    """DE / FR / MX runs are created WITH the blocked employee's FAILED row (approval stays blocked); the create-time refusal is for
+    the other countries. Pinned so the two contracts cannot drift into each other."""
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayslipItem
+
+    assert {"DE", "FR", "MX"} <= set(service._FAILED_ROW_RUN_COUNTRIES)
+    de = _emp(db, organization.id, "DE1", "DE")
+    run = service.create_payroll_run(db, None, _create(employeeIds=[de.id]), organization.id)
+    item = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id, PayslipItem.employee_id == de.id).one()
+    assert str(item.status).upper().endswith("FAILED") and item.notes
