@@ -33614,8 +33614,10 @@ def _record_attendance_override(db: Session, run: PayrollRun, reason: str, actor
 def _run_candidates(db: Session, organization_id: int, target_ids, period_start) -> tuple:
     """Split the employees a run targets into (will be calculated, left out with reasons). Mirrors generate_payslips_for_run's
     own filter (Active, and no date_of_joining after the period start) so nothing is dropped without a recorded reason."""
-    rows = db.query(PayrollEmployee).filter(PayrollEmployee.organization_id == organization_id,
-                                            PayrollEmployee.id.in_(list(target_ids) or [0])).all()
+    from app.core.authz.scopes import organization_scoped
+
+    rows = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id.in_(list(target_ids) or [0])).all()
     keep, left_out = [], []
     for e in rows:
         if e.status != EmployeeStatus.ACTIVE:
@@ -33659,9 +33661,10 @@ def _record_run_exclusions(db: Session, run: PayrollRun, organization_id: int, r
     employees from the selection. Merged into any earlier record when a run is extended."""
     excluded = list(left_out)
     if requested_ids:
-        unticked = db.query(PayrollEmployee).filter(
-            PayrollEmployee.organization_id == organization_id, PayrollEmployee.status == EmployeeStatus.ACTIVE,
-            ~PayrollEmployee.id.in_(list(requested_ids))).all()
+        from app.core.authz.scopes import organization_scoped
+
+        unticked = organization_scoped(db, PayrollEmployee, organization_id).filter(
+            PayrollEmployee.status == EmployeeStatus.ACTIVE, ~PayrollEmployee.id.in_(list(requested_ids))).all()
         excluded += [{"employeeId": e.id, "name": e.name, "kind": "UNTICKED", "reason": "Left out of this run by the person who created it."}
                      for e in unticked if not (e.date_of_joining and e.date_of_joining > run.period_start)]
     prior = [x for x in (run.excluded_employees or []) if x.get("employeeId") not in {y["employeeId"] for y in excluded}]

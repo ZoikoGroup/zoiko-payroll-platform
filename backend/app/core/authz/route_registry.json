@@ -7106,34 +7106,6 @@
   },
   {
    "method": "GET",
-   "path": "/api/payroll/france/readiness",
-   "data_class": "worker",
-   "action": "read",
-   "resource": "readiness",
-   "principals": [
-    "org_admin",
-    "payroll_admin",
-    "support_temp"
-   ],
-   "scope_level": "tenant",
-   "field_classes": [],
-   "retired_reason": null,
-   "note": null,
-   "scan_worker_tables": [
-    "payroll_employees",
-    "payroll_fr_pas_rates"
-   ],
-   "overridden": false
-  },
-  {
-   "method": "GET",
-   "path": "/api/payroll/france/readiness",
-   "data_class": "worker",
-   "action": "read",
-   "resource": "readiness",
-   "principals": [
-  {
-   "method": "GET",
    "path": "/api/payroll/france/pas-rates",
    "data_class": "worker",
    "action": "read",
@@ -7210,6 +7182,34 @@
    ],
    "overridden": true
   },
+  {
+   "method": "GET",
+   "path": "/api/payroll/france/readiness",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "readiness",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_fr_pas_rates"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/france/readiness",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "readiness",
+   "principals": [
     "org_admin",
     "payroll_admin"
    ],
