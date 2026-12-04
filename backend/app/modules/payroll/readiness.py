@@ -124,8 +124,13 @@ def _employee_profile_fix(field_key: str, where: str) -> Fix:
 def _active_pack_check(label_country: str):
     def check(ctx: Ctx):
         if _active_tax_pack(ctx) is None:
-            return (f"No Active {label_country} statutory pack is in force on {ctx.pay_date.isoformat()}: it must be completed, "
-                    "approved and activated by Zoiko before payroll can run.")
+            # The engine's own words first (so the readiness entry and the block read the same), then the plain-language why.
+            from app.modules.payroll import service
+            from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+
+            key = "active statutory pack" if ctx.country in service._CANONICAL_PACK_ONLY_COUNTRIES else "tax slabs"
+            return (f"{MissingComplianceConfigurationError(key, ctx.country)} (No Active {label_country} statutory pack is in force on "
+                    f"{ctx.pay_date.isoformat()}: Zoiko must complete, approve and activate it.)")
         return None
     return check
 

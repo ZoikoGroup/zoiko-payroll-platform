@@ -189,6 +189,29 @@ Also pending: `jp_wht_rounding` (PENDING_G1); and the pack window ends 2026-12-3
 
 **Blockers of every salary payslip today:** `OT_BASE:SALARY` and `MIN_WAGE:SALARY` (both REVIEW) plus the empty NTA / SMR / Kyokai / minimum-wage tables above.
 
+## 12. What each production test organization still needs (written 2026-12-04, from the code; production state NOT queried)
+
+Run the read-only report per organization to see the live list: `python backend/scripts/report_payroll_readiness.py --org-id <ID> --country <FR|AE|MX|NZ|JP> --pay-date 2026-11-30` (it runs the real preview and writes nothing). The same list is in Payroll Runs > review step (Readiness panel) and as the "Missing payroll data" badge on Employees.
+
+**(a) The organization's own admin (now collected in the app):**
+- FR: employer profile, establishment(s) with SIRET and AT/MP + FNAL/CFP/commune rate periods (Payroll > Employer statutory > France); per employee NIR, cadre, short contract, apprentice, monthly hours (part-time), IDCC minimum where one applies (employee form / import); **PAS rate per employee, entered from the DGFiP rate return and approved by a different user** (Employer statutory > France > PAS rates).
+- AE: per employee nationality category, Emirates ID, work pattern, end-of-service regime (expatriate), pension scheme and contribution salary for UAE / GCC nationals (form / import now rejects a GCC national with no scheme).
+- MX: IMSS registration and employer labour policy (existing screens); per employee daily salary, seniority date, work state (only CDMX has ISN content), pay frequency (form / import create a DRAFT profile; a second user approves). **Opening balance and hours for non-FIXED salary types: API exists, no screen yet (not built).**
+- NZ: employer profile (existing panel); per employee tax code, code source, IRD number state, KiwiSaver, pay frequency (form / import create DRAFT profiles; the IRD number itself is entered only in the encrypted vault panel; a second user approves).
+- JP: employer registration (existing panel); per employee declaration class, residency, dependants 0-7, health / pension eligibility, SMR grades, care and child-support state (DRAFT, second-user approval); My Number only in the vault panel.
+
+**(b) Zoiko Super Admin, from official sources (nothing is seeded):** the Active statutory pack per country covering the pay date (FR and JP packs end 2026-12-31: prepare 2027), the FR neutral PAS grid, the NZ and JP empty tables and JP earning-class decisions listed with their sources in section 11. The Super Admin Compliance page now has a read-only "Pack completeness" panel (missing items with where / who, pack windows, AE rate-unit check).
+
+**(c) Spec gaps (no rule exists; nothing to enter, nothing built):** AE GCC nationals (no `ae_gcc_<cc>` rates) and part-time expatriate end-of-service; FR social coverage other than GENERAL, Alsace-Moselle, IDCC minimum table; MX states other than CDMX, pay frequency 01 Diario (D-02), partial-period salary days (D-19), INFONAVIT fixed amount; NZ non-residents, CAE/EDW/NSW/WT codes, deduction precedence; JP non-residents, 8+ dependants, non-MONTHLY frequencies.
+
+**(d) Mexico pack activation:** the MX pack is Draft and dormant. To activate: answer D-01 (rounding rule; `mx_rounding_rule` is required), D-02 / D-03 / D-17 / D-19; replace `ARCHIVE_COPY_VERIFIED` sources with `VERIFIED` direct downloads; supply golden vectors (the directory is empty); sign G1-G8 and move the registry out of PLANNED. Building cannot clear these (section 5).
+
+## 13. What changed in the run itself, and what was not done
+
+- Real run: any country's blocked employee becomes that employee's FAILED row (reason in the notes) and the rest carry on; creating a run with a SELECTED blocked employee refuses and lists them (preview wording); unticked, inactive and late-joining employees are recorded on the run (`payroll_runs.excluded_employees`, migration `e6b2d8f4a1c9`, additive) and shown in the run detail. A country-level gap (no Active pack) still refuses the whole preview with the engine's words; the readiness panel shows the same words under "Waiting on Zoiko compliance".
+- Mexico (decision 3): no decision requires the whole-run preview refusal; OOS-9 was a missing response shape that now exists. Preview returns per-employee blocked rows; dormancy and scope guards still refuse the whole run.
+- Not done: the employer-cost column in the review table (employer cost is shown separately in the run detail payslip view; the preview response has no per-country employer total); FR number formatting still uses the EUR `de-DE` locale; synthetic Active-pack end-to-end fixtures per country (the parity test uses a bare organization, so it proves wording, not a full successful run); MX opening-balance / hours screen; NZ IRD / JP My Number cannot be set from import (vault only).
+
 ---
 
 # Appendix A — FR + AE full inventory (code-cited)
