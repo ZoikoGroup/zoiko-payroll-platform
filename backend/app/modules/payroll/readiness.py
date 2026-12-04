@@ -437,13 +437,15 @@ def _ie_fact(ctx: Ctx, key: str):
              fix=_employee_profile_fix("prsi_class", "Employee form / import: PRSI Class"),
              description="IE_PRSI_CLASS_MISSING / IE_PRSI_CLASS_UNSUPPORTED: the class decides PRSI; never defaulted.")
 def _ie_prsi_class(ctx: Ctx):
-    from app.modules.payroll.engine.countries.ireland import PRSI_LAUNCH_SUBCLASSES
+    from app.modules.payroll.engine.countries.ireland import (
+        PRSI_CLASS_MISSING_MESSAGE, PRSI_LAUNCH_SUBCLASSES, prsi_class_unsupported_message,
+    )
 
     value = str(_ie_fact(ctx, "prsi_class") or "").strip().upper()
     if not value:
-        return "the employee's PRSI class (A0 / AX / AL / A1) is required."
+        return f"{PRSI_CLASS_MISSING_MESSAGE} (Set the PRSI Class, usually A1, on the employee.)"
     if value not in PRSI_LAUNCH_SUBCLASSES:
-        return f"PRSI class {value} is outside the supported classes {list(PRSI_LAUNCH_SUBCLASSES)}."
+        return prsi_class_unsupported_message(value)
     return None
 
 

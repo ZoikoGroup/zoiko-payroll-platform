@@ -475,23 +475,28 @@ def calculate_ax_credit(weekly_reckonable, lower, upper, credit_max) -> Decimal:
     return min(max(taper, ZERO), Decimal("1")) * max(credit_max, ZERO)
 
 
+# Block texts shared with payroll readiness (readiness.py), so the readiness entry and
+# the per-employee block always read the same.
+PRSI_CLASS_MISSING_MESSAGE = (
+    "Ireland payroll block: no PRSI class/subclass result for this employee. IE-016 "
+    "makes the class an eligibility result, not a free-form admin field, so it must be "
+    "resolved by preflight before the run proceeds."
+)
+
+
+def prsi_class_unsupported_message(subclass: str) -> str:
+    return (f"Ireland payroll block: PRSI class {subclass!r} is outside the certified launch "
+            f"cohort {list(PRSI_LAUNCH_SUBCLASSES)} (ZP-IE-ENG-001 §1 defers every non-Class-A "
+            "specialist class until separately certified).")
+
+
 def calculate_prsi(ctx, pack, period_reckonable) -> dict:
     subclass = (ctx.ireland_employee or {}).get("prsi_class")
     if not subclass:
-        raise IrelandCalculationBlockedError(
-            "IE_PRSI_CLASS_MISSING",
-            "Ireland payroll block: no PRSI class/subclass result for this employee. IE-016 "
-            "makes the class an eligibility result, not a free-form admin field, so it must be "
-            "resolved by preflight before the run proceeds.",
-        )
+        raise IrelandCalculationBlockedError("IE_PRSI_CLASS_MISSING", PRSI_CLASS_MISSING_MESSAGE)
     subclass = str(subclass).strip().upper()
     if subclass not in PRSI_LAUNCH_SUBCLASSES:
-        raise IrelandCalculationBlockedError(
-            "IE_PRSI_CLASS_UNSUPPORTED",
-            f"Ireland payroll block: PRSI class {subclass!r} is outside the certified launch "
-            f"cohort {list(PRSI_LAUNCH_SUBCLASSES)} (ZP-IE-ENG-001 §1 defers every non-Class-A "
-            "specialist class until separately certified).",
-        )
+        raise IrelandCalculationBlockedError("IE_PRSI_CLASS_UNSUPPORTED", prsi_class_unsupported_message(subclass))
     band_a0 = pack.amount("ie_prsi_band_a0_max")
     band_ax = pack.amount("ie_prsi_band_ax_max")
     band_al = pack.amount("ie_prsi_band_al_max")
