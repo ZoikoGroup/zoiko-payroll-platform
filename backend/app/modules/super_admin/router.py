@@ -5801,3 +5801,27 @@ def south_africa_compliance_summary(current_user=Depends(get_current_super_admin
     return south_africa_service.statutory_summary(db)
 
 
+@router.get(
+    "/compliance/pack-completeness",
+    summary="Which statutory pack content is missing for a country, pack windows ending soon, AE rate-unit warnings (read only)",
+)
+def get_pack_completeness(
+    country: str = Query(..., min_length=2, max_length=2),
+    pay_date: Optional[date] = Query(None),
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Platform content only: no organization, employee or worker data is read or returned (pack rows, pack windows)."""
+    from app.modules.payroll import readiness
+
+    return readiness.pack_completeness(db, country, pay_date)
+
+
+@router.get(
+    "/compliance/pack-windows",
+    summary="Every country whose Active pack ends before 2027-01-31 (read only)",
+)
+def get_pack_windows(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import readiness
+
+    return {"horizon": readiness.PACK_WINDOW_HORIZON.isoformat(), "packs": readiness.pack_windows(db)}

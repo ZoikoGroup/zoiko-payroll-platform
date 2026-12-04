@@ -30,7 +30,7 @@ def _employee(db, org_id, country, custom_fields):
 
     emp = PayrollEmployee(organization_id=org_id, employee_code=f"T-{country}", name=f"Typical {country}", country_code=country,
                           ctc=Decimal("600000") if country != "FR" else Decimal("36000"), status="Active",
-                          custom_fields=custom_fields)
+                          compliance_fields=custom_fields)
     db.add(emp)
     db.commit()
     db.refresh(emp)

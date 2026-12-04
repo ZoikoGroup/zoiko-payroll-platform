@@ -20151,6 +20151,23 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/readiness",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "readiness",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-employee missing payroll facts; registry-driven checks hide the tables from the scan",
+   "scan_worker_tables": [],
+   "overridden": true
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/report-templates/applicable",
    "data_class": "tenant_config",
    "action": "read",
@@ -29929,10 +29946,42 @@
   },
   {
    "method": "GET",
+   "path": "/api/super-admin/compliance/pack-completeness",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "pack-completeness",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/super-admin/compliance/pack-health",
    "data_class": "platform",
    "action": "read",
    "resource": "pack-health",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/compliance/pack-windows",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "pack-windows",
    "principals": [
     "super_admin"
    ],

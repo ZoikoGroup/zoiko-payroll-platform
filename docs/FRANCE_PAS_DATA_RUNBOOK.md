@@ -83,11 +83,25 @@ the period in `effective_from` / `effective_to`, the source in `tax_formula`), a
    non-Active status and set v1.1 **Active** straight after, in one sitting. While neither is Active France previews block.
 3. France is not on the "source evidence + golden" gated list, but record the source document on the pack as usual.
 
-## 7. Step E: PAS records per employee
+## 7. Step E: PAS records per employee (not enterable until Part D)
 
-Route: `POST /api/super-admin/compliance/france/pas-rates?organizationId=<org>` (`service.ingest_france_pas_rate`). The Super Admin PAS routes
-are **gated behind Just-In-Time Support Access** (they are per-employee worker data, `route_overrides.py`), so the organisation must open a
-support-access grant first; the Super Admin > France > PAS Rates panel explains this. Fields:
+**Correction (2026-12-04): nobody can enter PAS records through the application today.** An earlier version of this runbook said the Super
+Admin PAS route is "gated behind Just-In-Time Support Access" and that a support grant unblocks it. The code says otherwise:
+
+- `POST /api/super-admin/compliance/france/pas-rates` (and its GET) is **retired**, registered with `principals=[]` in
+  `backend/app/core/authz/route_overrides.py` (`_retire(..., R_JIT, "PAS rates are per-employee worker data")`). The policy engine denies a
+  retired route to every principal before any role or JIT check (`policy.py`), and a support grant is read-only anyway. So a JIT grant does
+  **not** unblock it.
+- Why: commit `3c853256` (ZP-PRIV-VERIFY-001, 2026-10-19) de-privileged Super Admin: "statutory actions moved to tenant-run routes".
+  PAS records are per-employee tax data, so the Super Admin route was retired. The tenant-run replacement (like the France establishments
+  and SIRET rate packs, which did move to `tenant_statutory_router.py`) was never built for PAS.
+- The decision (2026-12-04): the retired route **stays retired**. PAS rates will be entered or imported by the organisation's org admin or
+  payroll admin from the DGFiP rate return (CRM) and approved by a **different** user before use, with every write and approval audited,
+  effective dates and a correction flow. This is built in Part D of the payroll-readiness work and is flagged for ZP-PRIV review.
+
+Until that screen exists, every France employee blocks `PAS_NOT_RESOLVED`; the payroll readiness report (`scripts/report_payroll_readiness.py`,
+`GET /api/payroll/readiness`) lists it per employee with the fix marked "not available yet". The service function that validates a record
+(`service.ingest_france_pas_rate`) is unchanged and will be reused by the tenant route. Its rules:
 
 - `employeeId`, `rateType` (`PERSONALIZED` | `NEUTRAL`), `effectiveFrom` (required), `effectiveTo` (optional).
 - `PERSONALIZED` also needs `ratePct` (0 to 100), `dgfipRateId`, `crmReference` and `receivedDate`. The rate must start no earlier than the

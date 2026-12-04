@@ -1,0 +1,600 @@
+"""Payroll readiness: one registry of what each country's payroll needs, and one service that answers
+"what is missing before I press Calculate?" for an organization, employee set and period.
+
+Design rules (the master task for FR / AE / MX / NZ / JP, then every country):
+  * ONE source of truth. A requirement names WHERE it is collected (employee form / import, org screen, Super Admin
+    compliance pack) so the employee form, import template and readiness panel are derived from the same entries. Pack
+    requirements are derived from the content catalogs the engines already ship (FR_2026_CONTENT, AE RATES, NZ_EMPTY_TABLES,
+    JP_EMPTY_TABLES, JP_EARNING_CLASSES): there is no hand-kept parallel list of statutory keys.
+  * Never guess a statutory value. This module only READS: it reports what is absent. It writes nothing.
+  * Same wording as the engine. A requirement's reason is the engine's own block text (or its code) so the readiness entry and
+    the per-employee block read the same.
+  * Only requirements the engine ALREADY enforces are registered here. Where a missing value is silently assumed today (FR
+    cadre / working hours, NZ pay frequency ...) the requirement is added together with the engine block in Part C.
+
+Levels: employee | org | pack.  Categories: EMP (employee fact) | ORG (employer setup) | PACK (Zoiko pack value) |
+GATE (pack status/approval) | SPEC (the spec gives no rule: report, never implement).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+from typing import Callable, Dict, List, Optional, Tuple
+
+from sqlalchemy.orm import Session
+
+# Where each kind of fix lives. `available=False` marks a place that does not exist YET (it is built in a later part and the flag
+# flips then) so the panel never links to a screen that is not there.
+EMPLOYEE_FORM = "employee_form"
+ORG_SCREEN = "org_screen"
+SUPER_ADMIN = "super_admin"
+SPEC_GAP = "spec_gap"
+NOWHERE = "nowhere"
+
+
+@dataclass(frozen=True)
+class Fix:
+    kind: str
+    where: str
+    path: Optional[str] = None
+    field: Optional[str] = None          # employee field key (form / import column) for employee-level requirements
+    available: bool = True
+    who: str = ""                        # who can do it: "org admin / payroll admin", "Zoiko Super Admin", ...
+
+
+@dataclass(frozen=True)
+class Requirement:
+    key: str
+    country: str
+    level: str
+    category: str
+    label: str
+    fix: Fix
+    check: Callable[["Ctx"], Optional[str]]
+    description: str = ""                # one line: what it is and why payroll needs it
+
+
+@dataclass
+class Ctx:
+    db: Session
+    org_id: int
+    country: str
+    period_start: date
+    period_end: date
+    pay_date: date
+    emp: object = None                   # set for employee-level checks
+    _cache: Dict = field(default_factory=dict)
+
+    def memo(self, key, fn):
+        if key not in self._cache:
+            self._cache[key] = fn()
+        return self._cache[key]
+
+
+REQUIREMENTS: List[Requirement] = []
+
+
+def requirement(**kw):
+    """Decorator: register `fn(ctx) -> Optional[str]` (a reason when something is missing, else None)."""
+    def wrap(fn):
+        REQUIREMENTS.append(Requirement(check=fn, **kw))
+        return fn
+    return wrap
+
+
+# ── helpers ──────────────────────────────────────────────────────────────
+
+def _facts(emp) -> dict:
+    return dict(getattr(emp, "compliance_fields", None) or {})
+
+
+def _active_tax_pack(ctx: Ctx):
+    """The Active national tax pack in force on the pay date (the one the engine resolves), or None."""
+    from app.modules.payroll.models import JurisdictionPack
+
+    def load():
+        rows = (ctx.db.query(JurisdictionPack)
+                .filter(JurisdictionPack.jurisdiction_country == ctx.country, JurisdictionPack.pack_type == "tax",
+                        JurisdictionPack.jurisdiction_state.is_(None), JurisdictionPack.status == "Active")
+                .all())
+        on = ctx.pay_date
+        return [p for p in rows if (p.effective_from is None or p.effective_from <= on)
+                and (p.effective_to is None or p.effective_to >= on)]
+    packs = ctx.memo("active_packs", load)
+    return packs[0] if packs else None
+
+
+def _pack_rows(ctx: Ctx, model, pack):
+    return ctx.memo(("rows", model.__name__, pack.id),
+                    lambda: ctx.db.query(model).filter(model.jurisdiction_pack_id == pack.id,
+                                                       model.organization_id.is_(None)).all())
+
+
+def _super_admin(country_path: str, what: str) -> Fix:
+    return Fix(SUPER_ADMIN, what, path=f"/super-admin/compliance/{country_path}", who="Zoiko Super Admin (official source required)")
+
+
+def _employee_profile_fix(field_key: str, where: str) -> Fix:
+    return Fix(EMPLOYEE_FORM, where, path="/payroll/employees", field=field_key, who="org admin / payroll admin")
+
+
+# ═════════════════════════════════ PACK LEVEL (all five) ═════════════════════════════════
+
+def _active_pack_check(label_country: str):
+    def check(ctx: Ctx):
+        if _active_tax_pack(ctx) is None:
+            return (f"No Active {label_country} statutory pack is in force on {ctx.pay_date.isoformat()}: it must be completed, "
+                    "approved and activated by Zoiko before payroll can run.")
+        return None
+    return check
+
+
+for _cc, _name, _slug in (("FR", "France", "france"), ("AE", "United Arab Emirates", "united-arab-emirates"),
+                          ("MX", "Mexico", "mexico"), ("NZ", "New Zealand", "new-zealand"), ("JP", "Japan", "japan")):
+    REQUIREMENTS.append(Requirement(
+        key=f"{_cc.lower()}.pack.active", country=_cc, level="pack", category="GATE",
+        label=f"Active {_name} statutory pack for the pay date",
+        fix=_super_admin(_slug, f"Compliance > {_name}: complete, approve (second Super Admin) and activate the pack"),
+        check=_active_pack_check(_name),
+        description="Every calculation reads the Active pack in force on the pay date; there is no hard-coded fallback."))
+
+
+def _missing_keys(ctx: Ctx, wanted) -> List[str]:
+    from app.modules.payroll.models import ContributionRate
+
+    pack = _active_tax_pack(ctx)
+    if pack is None:
+        return []
+    have = set()
+    for r in _pack_rows(ctx, ContributionRate, pack):
+        if r.flat_amount is not None or r.employee_rate_pct is not None or r.employer_rate_pct is not None or getattr(r, "text_value", None):
+            have.add(r.component_key)
+    return sorted(set(wanted) - have)
+
+
+@requirement(key="fr.pack.rates", country="FR", level="pack", category="PACK", label="France contribution rates and parameters",
+             fix=_super_admin("france", "Compliance > France > Contribution rates (\"Load statutory defaults\" into an editable pack, then verify each row)"),
+             description="Every key in the France content catalog must be a configured row; an unknown mandatory rate is NOT_READY (FR-027).")
+def _fr_pack_rates(ctx: Ctx):
+    from app.modules.payroll.engine.countries.france_content import FR_2026_CONTENT
+
+    optional = {"fr_rgdu_atmp_reducible_pct"}                         # france.py:632-636: absent means 0
+    wanted = {row[0] for row in FR_2026_CONTENT} - optional
+    miss = _missing_keys(ctx, wanted)
+    return f"{len(miss)} France pack row(s) have no value: {', '.join(miss)}" if miss else None
+
+
+@requirement(key="fr.pack.pas_neutral_grid", country="FR", level="pack", category="PACK", label="France PAS neutral grid (FR_PAS_NEUTRAL)",
+             fix=_super_admin("france", "Compliance > France > Statutory reference > PAS neutral grid (Draft pack, then second-Super-Admin approval)"),
+             description="Needed for every employee whose PAS record is NEUTRAL; the official grid is not in the repository.")
+def _fr_grid(ctx: Ctx):
+    from app.modules.payroll.models import TaxSlab
+
+    pack = _active_tax_pack(ctx)
+    if pack is None:
+        return None
+    n = sum(1 for r in _pack_rows(ctx, TaxSlab, pack) if r.rule_type == "FR_PAS_NEUTRAL")
+    return "The Active France pack has no FR_PAS_NEUTRAL rows (the neutral PAS grid)." if n == 0 else None
+
+
+@requirement(key="ae.pack.rates", country="AE", level="pack", category="PACK", label="UAE pack rates (pension, end of service, minimum salary)",
+             fix=_super_admin("united-arab-emirates", "Compliance > United Arab Emirates > Contribution rates"),
+             description="Every key the AE content catalog ships must have a value; rates are FRACTIONS (0.05 = 5%).")
+def _ae_pack_rates(ctx: Ctx):
+    from app.modules.payroll.engine.countries.uae_content import RATES
+
+    wanted = {row[0] for row in RATES}
+    miss = _missing_keys(ctx, wanted)
+    return f"{len(miss)} UAE pack row(s) have no value: {', '.join(miss)}" if miss else None
+
+
+def _empty_tables_check(catalog_name: str, tables: dict, slug: str):
+    def check(ctx: Ctx):
+        from app.modules.payroll.models import TaxSlab
+
+        pack = _active_tax_pack(ctx)
+        if pack is None:
+            return None
+        present = {r.rule_type for r in _pack_rows(ctx, TaxSlab, pack)}
+        out = []
+        for name, spec in tables.items():
+            if spec.get("employer_content"):
+                continue
+            rts = spec.get("rule_types") or spec.get("rule_type")
+            rts = (rts,) if isinstance(rts, str) else tuple(rts or ())
+            if not rts:
+                continue                                            # no rule type yet (e.g. JP workers_comp_rates): cannot be checked from rows
+            if not (present & set(rts)):
+                out.append(f"{name} (source {spec.get('source') or 'none registered'}, gate {spec.get('gate')})")
+        return f"{catalog_name} authority table(s) with no rows: " + "; ".join(out) if out else None
+    return check
+
+
+def _register_table_requirements():
+    from app.modules.payroll.engine.countries.japan_content import JP_EMPTY_TABLES
+    from app.modules.payroll.engine.countries.new_zealand_content import NZ_EMPTY_TABLES
+
+    REQUIREMENTS.append(Requirement(
+        key="nz.pack.authority_tables", country="NZ", level="pack", category="PACK", label="New Zealand IRD authority tables",
+        fix=_super_admin("new-zealand", "Compliance > New Zealand > Authority tables (NZAuthorityTablesTab)"),
+        check=_empty_tables_check("NZ", NZ_EMPTY_TABLES, "new-zealand"),
+        description="Derived from NZ_EMPTY_TABLES: each table is filled only from an archived IRD artefact; empty means every calculation needing it blocks."))
+    REQUIREMENTS.append(Requirement(
+        key="jp.pack.authority_tables", country="JP", level="pack", category="PACK", label="Japan NTA / insurer authority tables",
+        fix=_super_admin("japan", "Compliance > Japan > authority tables"),
+        check=_empty_tables_check("JP", JP_EMPTY_TABLES, "japan"),
+        description="Derived from JP_EMPTY_TABLES (NTA withholding, bonus, YEA, SMR grades, Kyokai health rates, minimum wage, holidays)."))
+
+
+_register_table_requirements()
+
+
+@requirement(key="jp.pack.earning_classes", country="JP", level="pack", category="PACK", label="Japan earning classifications set beyond REVIEW",
+             fix=_super_admin("japan", "Compliance > Japan > Earning classification: set each REVIEW row to its signed treatment"),
+             description="Seeded REVIEW rows block any payslip containing that pay component until Super Admin decides them.")
+def _jp_classes(ctx: Ctx):
+    from app.modules.payroll.models import TaxSlab
+
+    pack = _active_tax_pack(ctx)
+    if pack is None:
+        return None
+    review = sorted(f"{r.tax_regime}:{r.filing_status}" for r in _pack_rows(ctx, TaxSlab, pack)
+                    if r.rule_type == "JP_EARNING_CLASS" and (r.assessment_basis or "").upper() == "REVIEW")
+    return f"{len(review)} earning classification(s) are still REVIEW: {', '.join(review)}" if review else None
+
+
+# ═════════════════════════════════ ORG LEVEL ═════════════════════════════════
+
+@requirement(key="fr.org.establishment_rates", country="FR", level="org", category="ORG",
+             label="SIRET establishment rate pack (SIRET, AT/MP rate, FNAL class, CFP class, versement mobilité)",
+             fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > Establishments > Append rate pack period",
+                     path="/payroll/employer-statutory?tab=fr", who="org admin / payroll admin"),
+             description="FR-013: the engine reads these four facts per SIRET and period; without them every employee blocks ESTABLISHMENT_INCOMPLETE.")
+def _fr_establishment(ctx: Ctx):
+    from app.modules.payroll import service
+    from app.modules.payroll.engine.countries.france import normalize_cfp_class, normalize_fnal_class
+
+    packs = [p for p in service.list_france_establishment_rate_packs(ctx.db, ctx.org_id)
+             if p.effective_from <= ctx.pay_date and (p.effective_to is None or p.effective_to >= ctx.pay_date)]
+    if not packs:
+        return ("SIRET-scoped employer facts missing/invalid for this period (FR-013): siret, at_mp_rate_pct, fnal_class, cfp_class")
+    problems = []
+    for p in packs:
+        miss = [k for k, v in (("siret", p.siret), ("at_mp_rate_pct", p.at_mp_rate_pct)) if v in (None, "")]
+        if normalize_fnal_class(p.fnal_class) is None:
+            miss.append("fnal_class")
+        if normalize_cfp_class(p.cfp_class) is None:
+            miss.append("cfp_class")
+        if p.vm_rate_pct is None and p.vm_threshold_applies is not False:
+            miss.append("versement_mobilite (vm_rate_pct, or tick Not due)")
+        if miss:
+            problems.append(f"SIRET {p.siret or '?'}: " + ", ".join(miss))
+    return ("SIRET-scoped employer facts missing/invalid for this period (FR-013): " + "; ".join(problems)) if problems else None
+
+
+@requirement(key="nz.org.employer_profile", country="NZ", level="org", category="ORG", label="Employer profile (IRD, remittance class) - Active",
+             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > New Zealand (a second person approves)", path="/payroll/compliance",
+                     who="org admin + second approver"),
+             description="NZ_EMPLOYER_PROFILE_MISSING: an Active employer profile is required.")
+def _nz_employer(ctx: Ctx):
+    from app.modules.payroll.models import PayrollNzEmployerProfile as P
+
+    row = (ctx.db.query(P).filter(P.organization_id == ctx.org_id, P.status == "ACTIVE", P.effective_from <= ctx.pay_date)
+           .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
+    return None if row else "NZ_EMPLOYER_PROFILE_MISSING: there is no ACTIVE New Zealand employer profile in force on the pay date."
+
+
+@requirement(key="jp.org.employer_registration", country="JP", level="org", category="ORG",
+             label="Employer registration (insurer type, prefecture, EI industry class) - Active",
+             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > Japan > Employer registration (a second person approves)",
+                     path="/payroll/compliance", who="org admin + second approver"),
+             description="The Japan engine reads the Active registration for insurer, prefecture and employment-insurance class.")
+def _jp_registration(ctx: Ctx):
+    from app.modules.payroll.models import PayrollJpEmployerRegistration as R
+
+    row = (ctx.db.query(R).filter(R.organization_id == ctx.org_id, R.status == "ACTIVE", R.effective_from <= ctx.pay_date)
+           .filter((R.effective_to.is_(None)) | (R.effective_to >= ctx.pay_date)).first())
+    return None if row else "There is no ACTIVE Japan employer registration in force on the pay date."
+
+
+@requirement(key="mx.org.imss_registration", country="MX", level="org", category="ORG", label="IMSS employer registration (registro patronal) - Active",
+             fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > Mexico > IMSS registrations (a second org admin approves, D-28)",
+                     path="/payroll/employer-statutory?tab=mx", who="org admin + second approver"),
+             description="MX_NO_REGISTRATION: an ACTIVE, in-force IMSS registration is required.")
+def _mx_registration(ctx: Ctx):
+    from app.modules.payroll.models import PayrollMxImssRegistration as R
+
+    row = (ctx.db.query(R).filter(R.organization_id == ctx.org_id, R.status == "ACTIVE", R.effective_from <= ctx.pay_date)
+           .filter((R.effective_to.is_(None)) | (R.effective_to >= ctx.pay_date)).first())
+    return None if row else "MX_NO_REGISTRATION: no ACTIVE, in-force IMSS registration for the pay date."
+
+
+# ═════════════════════════════════ EMPLOYEE LEVEL ═════════════════════════════════
+
+@requirement(key="fr.employee.establishment_resolved", country="FR", level="employee", category="EMP",
+             label="Which SIRET establishment the employee belongs to",
+             fix=_employee_profile_fix("siret", "Employee form / import column SIRET (needed only when the organization has several establishments)"),
+             description="With several establishments in force, an employee without a SIRET is never guessed onto one (service.py:7319-7323).")
+def _fr_emp_siret(ctx: Ctx):
+    from app.modules.payroll import service
+
+    packs = [p for p in service.list_france_establishment_rate_packs(ctx.db, ctx.org_id)
+             if p.effective_from <= ctx.pay_date and (p.effective_to is None or p.effective_to >= ctx.pay_date)]
+    siret = (_facts(ctx.emp).get("siret") or "").strip()
+    if siret and packs and not any(p.siret == siret for p in packs):
+        return f"No establishment rate pack is in force for this employee's SIRET {siret}."
+    if not siret and len({p.siret for p in packs}) > 1:
+        return "The organization has several establishments in force and this employee has no SIRET."
+    return None
+
+
+@requirement(key="fr.employee.pas_rate", country="FR", level="employee", category="EMP",
+             label="PAS (prélèvement à la source) rate record covering the pay date",
+             fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > PAS rates (enter or import the DGFiP rate return; a different user approves)",
+                     path="/payroll/employer-statutory?tab=fr", available=False, who="org admin / payroll admin + a different approver"),
+             description="PAS_NOT_RESOLVED: no PERSONALIZED (CRM) or NEUTRAL record covers the pay date; nobody is ever guessed a rate (FR-008/009/010).")
+def _fr_emp_pas(ctx: Ctx):
+    from app.modules.payroll import service
+
+    return None if service.get_active_france_pas_rate(ctx.db, ctx.org_id, ctx.emp.id, as_of=ctx.pay_date) else \
+        f"France PAS rate not available: no PAS record covers {ctx.pay_date.isoformat()} (PAS_NOT_RESOLVED)."
+
+
+_AE_NATIONALITY = ("EXPATRIATE", "UAE_NATIONAL", "GCC_NATIONAL")
+_AE_GCC = ("SA", "KW", "OM", "BH", "QA")
+
+
+@requirement(key="ae.employee.nationality_category", country="AE", level="employee", category="EMP", label="Nationality category",
+             fix=_employee_profile_fix("nationality_category", "Employee form / import: Nationality category"),
+             description="EXPATRIATE / UAE_NATIONAL / GCC_NATIONAL decides pension and end-of-service; never inferred.")
+def _ae_nationality(ctx: Ctx):
+    v = str(_facts(ctx.emp).get("nationality_category") or "").upper()
+    return None if v in _AE_NATIONALITY else "the employee's nationality category (EXPATRIATE / UAE_NATIONAL / GCC_NATIONAL) is required."
+
+
+@requirement(key="ae.employee.pension", country="AE", level="employee", category="EMP",
+             label="Pension scheme, contribution salary and GCC home country (nationals only)",
+             fix=_employee_profile_fix("pension_scheme", "Employee form / import: Pension scheme, Pension contribution salary, GCC home country"),
+             description="A UAE national needs a GPSSA/ADPF scheme and contribution salary; a GCC national needs a GCC country and a pack row.")
+def _ae_pension(ctx: Ctx):
+    f = _facts(ctx.emp)
+    nat = str(f.get("nationality_category") or "").upper()
+    scheme = str(f.get("pension_scheme") or "").upper()
+    if nat == "GCC_NATIONAL":
+        cc = str(f.get("gcc_country") or "").upper()
+        if cc not in _AE_GCC:
+            return "a GCC national needs a GCC home country (SA, KW, OM, BH or QA)."
+    elif nat == "UAE_NATIONAL":
+        if scheme not in ("GPSSA_LAW_7_1999", "GPSSA_LAW_57_2023", "ADPF_IN_SERVICE", "ADPF_NEW_MEMBER"):
+            return "a UAE national needs a GPSSA or ADPF pension scheme (NONE is not accepted by the engine)."
+    else:
+        return None
+    if f.get("pension_contribution_salary") in (None, ""):
+        return "the employee's pension contribution salary (from the GPSSA / ADPF / GCC record) is not set."
+    return None
+
+
+@requirement(key="ae.employee.gcc_pack_row", country="AE", level="employee", category="SPEC",
+             label="GCC home-country contribution rates in the pack",
+             fix=Fix(SPEC_GAP, "ZP-AE-ENG-001 gives no GCC rates; Super Admin must add 'ae_gcc_<cc>' from an official source", who="Zoiko Super Admin"),
+             description="GCC nationals always block until an 'ae_gcc_<cc>' row exists.")
+def _ae_gcc_row(ctx: Ctx):
+    f = _facts(ctx.emp)
+    if str(f.get("nationality_category") or "").upper() != "GCC_NATIONAL":
+        return None
+    cc = str(f.get("gcc_country") or "").upper()
+    if cc not in _AE_GCC:
+        return None                                                   # reported by ae.employee.pension
+    return None if f"ae_gcc_{cc.lower()}" not in _missing_keys(ctx, {f"ae_gcc_{cc.lower()}"}) else \
+        f"GCC home-country contribution rates for '{cc}' are not configured (add 'ae_gcc_{cc.lower()}' under Super Admin > Compliance)."
+
+
+@requirement(key="ae.employee.end_of_service", country="AE", level="employee", category="EMP",
+             label="End-of-service regime (expatriates) and date of joining",
+             fix=_employee_profile_fix("eos_regime", "Employee form / import: End-of-service regime (+ Savings enrollment date and wage for SAVINGS_SCHEME), Date of joining"),
+             description="An expatriate needs TRADITIONAL or SAVINGS_SCHEME, a joining date, and for SAVINGS_SCHEME the enrolment date and Basic Wage.")
+def _ae_eos(ctx: Ctx):
+    f = _facts(ctx.emp)
+    if str(f.get("nationality_category") or "").upper() != "EXPATRIATE":
+        return None
+    regime = str(f.get("eos_regime") or "").upper()
+    if regime not in ("TRADITIONAL", "SAVINGS_SCHEME"):
+        return "an expatriate needs eos_regime TRADITIONAL or SAVINGS_SCHEME."
+    if not (ctx.emp.date_of_joining or f.get("date_of_joining")):
+        return "the employee's date of joining is required for the end-of-service accrual."
+    if regime == "SAVINGS_SCHEME":
+        if not f.get("savings_enrollment_date"):
+            return "savings_enrollment_date: a SAVINGS_SCHEME employee needs the enrolment date."
+        if f.get("savings_enrollment_basic_wage") in (None, ""):
+            return "savings_enrollment_basic_wage: a SAVINGS_SCHEME employee needs the Basic Wage at enrolment."
+    return None
+
+
+@requirement(key="ae.employee.part_time_eos", country="AE", level="employee", category="SPEC",
+             label="Part-time expatriate end-of-service (no rule in the spec)",
+             fix=Fix(SPEC_GAP, "ZP-AE-ENG-001 has no part-time gratuity formula; nothing can be entered to fix this", who="spec owner"),
+             description="AE_PART_TIME_EOS_NOT_SUPPORTED. 'Part-time' employment type triggers it as well as work_pattern PART_TIME.")
+def _ae_part_time(ctx: Ctx):
+    f = _facts(ctx.emp)
+    if str(f.get("nationality_category") or "").upper() != "EXPATRIATE":
+        return None
+    pattern = str(f.get("work_pattern") or getattr(ctx.emp, "employment_type", "") or "").upper()
+    return ("part-time end-of-service gratuity has no formula in ZP-AE-ENG-001; add the formula to the pack before running this employee."
+            if "PART" in pattern else None)
+
+
+@requirement(key="mx.employee.statutory_profile", country="MX", level="employee", category="EMP",
+             label="Mexico statutory profile (daily salary, seniority date, work state and municipality, pay-frequency code)",
+             fix=Fix(ORG_SCREEN, "Employee detail > Mexico statutory profile (org admin); Part C adds these columns to the import",
+                     path="/payroll/employees", field="mx_profile", who="org admin / payroll admin"),
+             description="MX_PROFILE_MISSING / MX_DAILY_SALARY_MISSING / MX_SENIORITY_DATE_MISSING / MX_STATE_UNSUPPORTED / MX_PAY_FREQUENCY_MAPPING_MISSING.")
+def _mx_profile(ctx: Ctx):
+    from app.modules.payroll import mexico_employee_service
+
+    prof = mexico_employee_service._profile_on(ctx.db, ctx.emp.id, ctx.pay_date)
+    if prof is None:
+        return "MX_PROFILE_MISSING: the employee has no Mexico statutory profile in force on the pay date."
+    need = (("mx_daily_salary", "daily salary"), ("mx_seniority_date", "seniority date"), ("mx_work_state", "work state"),
+            ("mx_work_municipality", "work municipality"), ("mx_pay_frequency_code", "pay-frequency code"))
+    miss = [label for col, label in need if getattr(prof, col, None) in (None, "")]
+    return ("the Mexico statutory profile is missing: " + ", ".join(miss)) if miss else None
+
+
+@requirement(key="mx.employee.opening_balance", country="MX", level="employee", category="EMP",
+             label="Variable-salary opening balance",
+             fix=Fix(NOWHERE, "API exists (recordMxOpeningBalance) but no screen calls it yet", who="org admin / payroll admin", available=False),
+             description="MX_VARIABLE_OPENING_BALANCE_MISSING: any salary type other than FIXED (blank counts as variable) needs an opening accumulator.")
+def _mx_opening(ctx: Ctx):
+    from app.modules.payroll import mexico_employee_service
+    from app.modules.payroll.models import PayrollMxVariableAccumulator as A
+
+    prof = mexico_employee_service._profile_on(ctx.db, ctx.emp.id, ctx.pay_date)
+    if prof is None or str(getattr(prof, "mx_salary_type", "") or "").upper() == "FIXED":
+        return None
+    has = ctx.db.query(A.id).filter(A.employee_id == ctx.emp.id).first() is not None
+    return None if has else "MX_VARIABLE_OPENING_BALANCE_MISSING: a variable-salary employee has no opening balance recorded."
+
+
+@requirement(key="nz.employee.tax_profile", country="NZ", level="employee", category="EMP",
+             label="IRD tax code / tax profile (Active, in force)",
+             fix=Fix(ORG_SCREEN, "Employee detail > New Zealand statutory profile (org admin + second approver); Part C adds the fields to the form and import",
+                     path="/payroll/employees", field="nz_tax_code", who="org admin + second approver"),
+             description="NZ_TAX_PROFILE_MISSING: PAYE cannot be computed without an approved tax code.")
+def _nz_tax_profile(ctx: Ctx):
+    from app.modules.payroll.models import PayrollNzEmployeeTaxProfile as P
+
+    row = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status == "ACTIVE", P.effective_from <= ctx.pay_date)
+           .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
+    return None if row else "NZ_TAX_PROFILE_MISSING: the employee has no approved New Zealand tax profile in force on the pay date."
+
+
+@requirement(key="jp.employee.worker_tax_profile", country="JP", level="employee", category="EMP",
+             label="Worker tax profile (declaration class, dependants, residency) - Active",
+             fix=Fix(ORG_SCREEN, "Employee detail > Japan panel (org admin + second approver); Part C adds the fields to the form and import",
+                     path="/payroll/employees", field="jp_worker_tax_profile", who="org admin + second approver"),
+             description="jp_worker_tax_profile: no Japan worker tax profile is in force.")
+def _jp_profile(ctx: Ctx):
+    from app.modules.payroll.models import PayrollJpWorkerTaxProfile as P
+
+    row = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status == "ACTIVE", P.effective_from <= ctx.pay_date)
+           .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
+    return None if row else "jp_worker_tax_profile: no Japan worker tax profile is in force."
+
+
+# ═════════════════════════════════ SERVICE ═════════════════════════════════
+
+def requirements_for(country: str, level: Optional[str] = None) -> List[Requirement]:
+    country = (country or "").upper()
+    return [r for r in REQUIREMENTS if r.country == country and (level is None or r.level == level)]
+
+
+def _finding(req: Requirement, reason: str, emp=None) -> dict:
+    out = {"key": req.key, "level": req.level, "country": req.country, "category": req.category, "label": req.label,
+           "reason": reason,
+           "fix": {"kind": req.fix.kind, "where": req.fix.where, "path": req.fix.path, "field": req.fix.field,
+                   "available": req.fix.available, "who": req.fix.who}}
+    if emp is not None:
+        out.update({"employeeId": emp.id, "employeeName": emp.name, "employeeCode": emp.employee_code})
+    return out
+
+
+def _excluded(db: Session, org_id: int, country: str, period_start: date, employee_ids: Optional[List[int]]) -> List[dict]:
+    """Employees the run silently leaves out, with the reason, so nobody is dropped without a word."""
+    from app.modules.payroll.models import PayrollEmployee as E
+
+    q = db.query(E).filter(E.organization_id == org_id, E.country_code == country)
+    if employee_ids is not None:
+        q = q.filter(E.id.in_(employee_ids))
+    out = []
+    for e in q.order_by(E.id).all():
+        if e.status != "Active":
+            out.append({"employeeId": e.id, "employeeName": e.name, "employeeCode": e.employee_code, "reason": "NOT_ACTIVE",
+                        "message": f"Status is {e.status}: only Active employees are included in a run."})
+        elif e.date_of_joining and e.date_of_joining > period_start:
+            out.append({"employeeId": e.id, "employeeName": e.name, "employeeCode": e.employee_code, "reason": "JOINS_AFTER_PERIOD_START",
+                        "message": f"Date of joining {e.date_of_joining.isoformat()} is after the period start {period_start.isoformat()}."})
+    return out
+
+
+def payroll_readiness(db: Session, organization_id: int, country: str, period: Tuple[date, date],
+                      employee_ids: Optional[List[int]] = None, pay_date: Optional[date] = None) -> dict:
+    """What is missing before payroll can run for `country` in `period`. READ ONLY. Returns
+    {country, period, payDate, ready, pack:[...], org:[...], employees:[{...}], excluded:[...]} where every entry is
+    {key, level, category, label, reason, fix:{kind, where, path, field, available, who}}."""
+    from app.modules.payroll.models import PayrollEmployee as E
+
+    country = (country or "").upper()
+    start, end = period
+    ctx = Ctx(db=db, org_id=organization_id, country=country, period_start=start, period_end=end, pay_date=pay_date or end)
+    out = {"country": country, "period": [start.isoformat(), end.isoformat()], "payDate": ctx.pay_date.isoformat(),
+           "pack": [], "org": [], "employees": [], "excluded": _excluded(db, organization_id, country, start, employee_ids)}
+    for level, bucket in (("pack", "pack"), ("org", "org")):
+        for req in requirements_for(country, level):
+            reason = req.check(ctx)
+            if reason:
+                out[bucket].append(_finding(req, reason))
+    q = db.query(E).filter(E.organization_id == organization_id, E.country_code == country, E.status == "Active")
+    if employee_ids is not None:
+        q = q.filter(E.id.in_(employee_ids))
+    emp_reqs = requirements_for(country, "employee")
+    for emp in q.order_by(E.id).all():
+        if emp.date_of_joining and emp.date_of_joining > start:
+            continue                                                        # reported under `excluded`
+        ctx.emp = emp
+        for req in emp_reqs:
+            reason = req.check(ctx)
+            if reason:
+                out["employees"].append(_finding(req, reason, emp))
+    ctx.emp = None
+    out["ready"] = not (out["pack"] or out["org"] or out["employees"])
+    return out
+
+
+# ═══════════════ Super Admin: pack completeness, pack windows, AE unit check (read only) ═══════════════
+
+PACK_WINDOW_HORIZON = date(2027, 1, 31)
+
+
+def pack_windows(db: Session, horizon: date = PACK_WINDOW_HORIZON) -> List[dict]:
+    """Every country whose Active national tax pack ENDS before `horizon` (so a 2027 pack must be prepared). Read only."""
+    from app.modules.payroll.models import JurisdictionPack
+
+    rows = (db.query(JurisdictionPack).filter(JurisdictionPack.status == "Active", JurisdictionPack.pack_type == "tax",
+                                              JurisdictionPack.jurisdiction_state.is_(None),
+                                              JurisdictionPack.effective_to.isnot(None), JurisdictionPack.effective_to < horizon)
+            .order_by(JurisdictionPack.jurisdiction_country, JurisdictionPack.effective_to).all())
+    return [{"country": r.jurisdiction_country, "pack": f"{r.pack_id} v{r.version}", "effectiveTo": r.effective_to.isoformat(),
+             "message": f"Active {r.jurisdiction_country} pack ends {r.effective_to.isoformat()}: a pack covering dates up to "
+                        f"{horizon.isoformat()} must be prepared and activated."} for r in rows]
+
+
+def ae_percent_looking_rates(db: Session) -> List[dict]:
+    """AE pack rows whose rate looks like a PERCENT stored where the engine expects a FRACTION (> 1). Report only: stored data is
+    never changed here."""
+    from app.modules.payroll.models import ContributionRate
+
+    rows = (db.query(ContributionRate).filter(ContributionRate.jurisdiction_country == "AE", ContributionRate.organization_id.is_(None)).all())
+    out = []
+    for r in rows:
+        for side, value in (("employee", r.employee_rate_pct), ("employer", r.employer_rate_pct)):
+            if value is not None and Decimal(str(value)) > Decimal("1"):
+                out.append({"componentKey": r.component_key, "side": side, "value": str(value),
+                            "message": f"{r.component_key} {side} rate is {value}: AE rates are fractions (0.05 = 5%), so this looks like a "
+                                       "percentage and would be applied as more than 100%."})
+    return out
+
+
+def pack_completeness(db: Session, country: str, pay_date: Optional[date] = None) -> dict:
+    """Super Admin view for one country: pack-level requirements only (never tenant data), plus window and unit checks."""
+    country = (country or "").upper()
+    on = pay_date or date.today()
+    ctx = Ctx(db=db, org_id=0, country=country, period_start=on.replace(day=1), period_end=on, pay_date=on)
+    items = []
+    for req in requirements_for(country, "pack"):
+        reason = req.check(ctx)
+        if reason:
+            items.append(_finding(req, reason))
+    return {"country": country, "payDate": on.isoformat(), "complete": not items, "missing": items,
+            "windows": [w for w in pack_windows(db) if w["country"] == country],
+            "unitWarnings": ae_percent_looking_rates(db) if country == "AE" else []}

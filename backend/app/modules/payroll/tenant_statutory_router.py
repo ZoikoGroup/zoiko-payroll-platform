@@ -1303,3 +1303,26 @@ def accept_za_parallel_difference(diff_id: int, organization_id: int = Depends(_
     out = parallel.accept_za_parallel_difference(db, organization_id, diff_id, current_user.id)
     db.commit()
     return out
+
+
+# ── Payroll readiness (what is missing before Calculate) ────────────────────
+
+@router.get("/readiness", summary="What is missing before payroll can run for a country and period (read only)")
+def get_payroll_readiness(
+    country: str = Query(..., min_length=2, max_length=2),
+    period_start: date = Query(...),
+    period_end: date = Query(...),
+    pay_date: Optional[date] = Query(None),
+    employee_ids: Optional[List[int]] = Query(None),
+    organization_id: int = Depends(get_organization_id),
+    current_user=Depends(get_current_payroll_operator),
+    db: Session = Depends(get_db),
+):
+    """Your own organization only (never a URL value). Reports missing employee facts, organization setup and Zoiko pack content,
+    each with where it is fixed; also the employees the run would leave out and why. Nothing is written."""
+    from app.modules.payroll import readiness
+
+    if period_end < period_start:
+        raise BadRequestException("period_end must not be before period_start.")
+    return readiness.payroll_readiness(db, organization_id, country, (period_start, period_end),
+                                       employee_ids=employee_ids, pay_date=pay_date)

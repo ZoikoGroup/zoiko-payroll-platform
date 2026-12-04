@@ -107,6 +107,88 @@ python backend/scripts/report_payroll_readiness.py --org-id <ID> --country FR --
 
 Spec text is not in the repo (only code docstrings and `docs/uae`, `docs/FRANCE_PAS_DATA_RUNBOOK.md`), so every SPEC GAP rests on code messages. Whether an AE/FR/NZ/JP pack is Active in production is UNVERIFIED. Full per-agent lists are in the appendices.
 
+## 10. Decisions recorded 2026-12-04 and the revised plan
+
+Decisions (user, 2026-12-04):
+
+1. **FR PAS rates:** org admin / payroll admin enters or imports the rate (DGFiP rate return / CRM is the source document); a DIFFERENT user approves before use; every write and approval audited; effective dates and a correction flow. The retired Super Admin route stays retired. Why it was retired: commit `3c853256` (ZP-PRIV-VERIFY-001, 2026-10-19) moved statutory actions to tenant-run routes and retired the PAS route as per-employee worker data; the tenant replacement was never built. `docs/FRANCE_PAS_DATA_RUNBOOK.md` section 7 is corrected to match the code. **Flagged for ZP-PRIV review (Rugvedh): personal tax data.**
+2. **Real run, every country:** one blocked employee blocks only themselves, like FR. A SELECTED blocked employee makes the real run refuse and list them; employees the admin unticks are excluded explicitly and recorded on the run; inactive / late-joining exclusions are shown in the run (the AE November case). *(Part E.)*
+3. **MX:** preview shows per-employee blocked rows. For the real run the existing whole-run refusal is kept only if a documented decision requires it (checked in Part E; result reported there).
+4. **AE pack unit hazard:** the rate entry form shows the unit (fraction vs %) and validates the range (Part D); a read-only check lists existing AE rows with a value > 1 (built in Part B: `readiness.ae_percent_looking_rates`, shown in the Super Admin pack-completeness view). Stored data is NOT changed.
+
+Additions to the plan: FR silent fallbacks (cadre, short_contract, apprentice, idcc_minimum, social_coverage, working hours) collected in form/import and block when a missing value changes the result (Part C, engine + registry together); AE GCC national with blank pension scheme rejected by form/import (Part C); NZ and JP employee fields added to form/import via the registry (Part C); MX profile fields in the import and the opening-balance / hours UI wired if small, else listed (Part C); pack-window check for every country whose Active pack ends before 2027-01-31 (built in Part B: `readiness.pack_windows`, `GET /api/super-admin/compliance/pack-windows`); NZ/JP empty tables and JP REVIEW classes are NOT seeded (list below).
+
+
+## 11. What Zoiko Super Admin must enter - nothing is seeded, nothing is guessed
+
+Generated from the shipped catalogs (`NZ_EMPTY_TABLES`, `JP_EMPTY_TABLES`, `JP_EARNING_CLASSES`) so this list cannot drift from the code. A URL is the evidence-register location, not archived evidence; each table is filled only from an archived official artefact and signed at the stated gate.
+
+### New Zealand (Super Admin > Compliance > New Zealand > Authority tables)
+
+| Table | TaxSlab rule type | Official source | Gate |
+|---|---|---|---|
+| `paye_main_method` | `NZ_PAYE_METHOD` | S1: Inland Revenue — Payroll calculations and business rules, 1 Apr 2026 to 31 Mar 2027 - https://www.ird.govt.nz/digital-service-providers/services-catalogue/returns-and-information/payday-filing/payroll-calculations-and-business-rules | G1 |
+| `paye_secondary_rates` | `NZ_SECONDARY_RATE` | S1: Inland Revenue — Payroll calculations and business rules, 1 Apr 2026 to 31 Mar 2027 - https://www.ird.govt.nz/digital-service-providers/services-catalogue/returns-and-information/payday-filing/payroll-calculations-and-business-rules | G1 |
+| `paye_nd_rate` | `NZ_ND_RATE` | S1: Inland Revenue — Payroll calculations and business rules, 1 Apr 2026 to 31 Mar 2027 - https://www.ird.govt.nz/digital-service-providers/services-catalogue/returns-and-information/payday-filing/payroll-calculations-and-business-rules | G1 |
+| `ietc_parameters` | `NZ_IETC` | S1: Inland Revenue — Payroll calculations and business rules, 1 Apr 2026 to 31 Mar 2027 - https://www.ird.govt.nz/digital-service-providers/services-catalogue/returns-and-information/payday-filing/payroll-calculations-and-business-rules | G1 |
+| `cs_variation_codes` | `NZ_CS_VARIATION` | S3: Inland Revenue — PAYE deduction tables / Employer guide (IR340, IR341, IR335), Apr 2026 - https://www.ird.govt.nz/deductions | G1 |
+| `lump_sum_method` | `NZ_LUMP_SUM` | S1: Inland Revenue — Payroll calculations and business rules, 1 Apr 2026 to 31 Mar 2027 - https://www.ird.govt.nz/digital-service-providers/services-catalogue/returns-and-information/payday-filing/payroll-calculations-and-business-rules | G1 |
+| `holiday_pay_advance_method` | `NZ_HOLIDAY_ADVANCE` | S1: Inland Revenue — Payroll calculations and business rules, 1 Apr 2026 to 31 Mar 2027 - https://www.ird.govt.nz/digital-service-providers/services-catalogue/returns-and-information/payday-filing/payroll-calculations-and-business-rules | G1 |
+| `ird_official_examples` | `NZ_IRD_EXAMPLE` | S1: Inland Revenue — Payroll calculations and business rules, 1 Apr 2026 to 31 Mar 2027 - https://www.ird.govt.nz/digital-service-providers/services-catalogue/returns-and-information/payday-filing/payroll-calculations-and-business-rules | G1 |
+| `public_holidays` | `NZ_PUBLIC_HOLIDAY` | S7: Employment New Zealand — Holidays and leave / Holidays Act guidance - https://www.employment.govt.nz/leave-and-holidays | G2 |
+| `acc_employer_classifications` | `NZ_ACC_CLASSIFICATION` | none registered (employer content, evidenced per employer; not needed to activate) | G1 |
+
+Without `paye_main_method` every M/ME employee blocks `NZ_TABLE_EMPTY`.
+
+### Japan (Super Admin > Compliance > Japan)
+
+| Table | Rule type(s) | Official source | Gate |
+|---|---|---|---|
+| `wht_monthly_table` | `JP_WHT_MONTHLY` | S1: National Tax Agency — 2026 Withholding Tax Tables: monthly/daily salary tables, bonus rate table and approved computer-calculation material - https://www.nta.go.jp/publication/pamph/gensen/zeigakuhyo2026/01.htm | G1 |
+| `wht_computer_method` | `JP_WHT_CMP_EID`, `JP_WHT_CMP_RATE` | S1: National Tax Agency — 2026 Withholding Tax Tables: monthly/daily salary tables, bonus rate table and approved computer-calculation material - https://www.nta.go.jp/publication/pamph/gensen/zeigakuhyo2026/01.htm | G1 |
+| `wht_bonus_rate_table` | `JP_WHT_BONUS` | S1: National Tax Agency — 2026 Withholding Tax Tables: monthly/daily salary tables, bonus rate table and approved computer-calculation material - https://www.nta.go.jp/publication/pamph/gensen/zeigakuhyo2026/01.htm | G1 |
+| `year_end_adjustment` | `JP_YEA_EID`, `JP_YEA_BASIC`, `JP_YEA_SPOUSE`, `JP_YEA_DEPENDANT`, `JP_YEA_LIFE_INS`, `JP_YEA_RATE` | S3: National Tax Agency — 2026 Year-End Adjustment Guide: rules, reform changes, forms and Q&A - https://www.nta.go.jp/publication/pamph/gensen/nencho2026/01.htm | G1 |
+| `smr_grades_health` | `JP_SMR_GRADE` | S7: Japan Pension Service — Annual standard monthly remuneration determination - https://www.nenkin.go.jp/service/kounen/hokenryo/hoshu/20121017.html | G3 |
+| `smr_grades_pension` | `JP_SMR_GRADE` | S7: Japan Pension Service — Annual standard monthly remuneration determination - https://www.nenkin.go.jp/service/kounen/hokenryo/hoshu/20121017.html | G3 |
+| `kyokai_health_rates` | `JP_HEALTH_RATE` | S10: Japan Health Insurance Association — FY2026 Kyokai Kenpo prefectural health rates - https://www.kyoukaikenpo.or.jp/about/business/insurance_rate/rate_prefectures/r08/ | G3 |
+| `minimum_wage` | `JP_MIN_WAGE` | S15: Ministry of Health, Labour and Welfare — FY2026 regional minimum wage answers - https://www.mhlw.go.jp/stf/newpage_75950.html | G4 |
+| `public_holidays` | `JP_HOLIDAY` | S14: Ministry of Health, Labour and Welfare — Working time and premium wage rules - https://www.mhlw.go.jp/stf/seisakunitsuite/bunya/koyou_roudou/roudouseisaku/chushoukigyou/joken_kankyou_rule.html | G4 |
+| `workers_comp_rates` | (none yet) | none registered (spec 6: separately sourced / certified) | G4 |
+
+Also pending: `jp_wht_rounding` (PENDING_G1); and the pack window ends 2026-12-31, so a 2027 pack is needed.
+
+**Japan earning classifications seeded `REVIEW`** (each blocks any payslip containing that pay component until Super Admin sets the signed treatment):
+
+| Obligation | Component | Source |
+|---|---|---|
+| WHT | OVERTIME | S1: National Tax Agency — 2026 Withholding Tax Tables: monthly/daily salary tables, bonus rate table and approved computer-calculation material |
+| WHT | ALLOWANCE | S1: National Tax Agency — 2026 Withholding Tax Tables: monthly/daily salary tables, bonus rate table and approved computer-calculation material |
+| WHT | COMMUTING_ALLOWANCE | S1: National Tax Agency — 2026 Withholding Tax Tables: monthly/daily salary tables, bonus rate table and approved computer-calculation material |
+| WHT | OTHER_EARNINGS | S1: National Tax Agency — 2026 Withholding Tax Tables: monthly/daily salary tables, bonus rate table and approved computer-calculation material |
+| SI | OVERTIME | S7: Japan Pension Service — Annual standard monthly remuneration determination |
+| SI | ALLOWANCE | S7: Japan Pension Service — Annual standard monthly remuneration determination |
+| SI | COMMUTING_ALLOWANCE | S7: Japan Pension Service — Annual standard monthly remuneration determination |
+| SI | OTHER_EARNINGS | S7: Japan Pension Service — Annual standard monthly remuneration determination |
+| EI | OVERTIME | S13: Ministry of Health, Labour and Welfare — FY2026 Employment Insurance rates |
+| EI | ALLOWANCE | S13: Ministry of Health, Labour and Welfare — FY2026 Employment Insurance rates |
+| EI | COMMUTING_ALLOWANCE | S13: Ministry of Health, Labour and Welfare — FY2026 Employment Insurance rates |
+| EI | BONUS | S13: Ministry of Health, Labour and Welfare — FY2026 Employment Insurance rates |
+| EI | OTHER_EARNINGS | S13: Ministry of Health, Labour and Welfare — FY2026 Employment Insurance rates |
+| OT_BASE | SALARY | S14: Ministry of Health, Labour and Welfare — Working time and premium wage rules |
+| OT_BASE | OVERTIME | S14: Ministry of Health, Labour and Welfare — Working time and premium wage rules |
+| OT_BASE | ALLOWANCE | S14: Ministry of Health, Labour and Welfare — Working time and premium wage rules |
+| OT_BASE | COMMUTING_ALLOWANCE | S14: Ministry of Health, Labour and Welfare — Working time and premium wage rules |
+| OT_BASE | BONUS | S14: Ministry of Health, Labour and Welfare — Working time and premium wage rules |
+| OT_BASE | OTHER_EARNINGS | S14: Ministry of Health, Labour and Welfare — Working time and premium wage rules |
+| MIN_WAGE | SALARY | S15: Ministry of Health, Labour and Welfare — FY2026 regional minimum wage answers |
+| MIN_WAGE | OVERTIME | S15: Ministry of Health, Labour and Welfare — FY2026 regional minimum wage answers |
+| MIN_WAGE | ALLOWANCE | S15: Ministry of Health, Labour and Welfare — FY2026 regional minimum wage answers |
+| MIN_WAGE | COMMUTING_ALLOWANCE | S15: Ministry of Health, Labour and Welfare — FY2026 regional minimum wage answers |
+| MIN_WAGE | BONUS | S15: Ministry of Health, Labour and Welfare — FY2026 regional minimum wage answers |
+| MIN_WAGE | OTHER_EARNINGS | S15: Ministry of Health, Labour and Welfare — FY2026 regional minimum wage answers |
+
+**Blockers of every salary payslip today:** `OT_BASE:SALARY` and `MIN_WAGE:SALARY` (both REVIEW) plus the empty NTA / SMR / Kyokai / minimum-wage tables above.
+
 ---
 
 # Appendix A — FR + AE full inventory (code-cited)
