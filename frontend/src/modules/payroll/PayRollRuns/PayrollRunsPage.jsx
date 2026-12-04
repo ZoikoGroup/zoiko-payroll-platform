@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Check, Plus, List, FileText, Play, AlertTriangle } from "lucide-react";
 import { useToast } from "../ToastContext";
 import RunsTable from "./RunsTable";
@@ -23,6 +23,7 @@ import { WIZARD_GUIDE, canOperatePayroll } from "./runWorkflow";
 import { GuideTooltip } from "./RunWorkflowTracker";
 import Stepper from "./Stepper";
 import { useAuth } from "../../../context/AuthContext";
+import { chunkIds, previewInBatches } from "./previewBatches";
 
 // Steps of the "Create New Run" wizard only (shown in the left panel while
 // creating a run). An existing run's progress is the real workflow
@@ -68,6 +69,10 @@ export default function PayrollRunsPage() {
   const [previewData, setPreviewData] = useState(null);
   const [previewError, setPreviewError] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
+  // { done, total } while a batched preview / run creation is running (previewBatches.js).
+  const [previewProgress, setPreviewProgress] = useState(null);
+  // Employees already added to this wizard's run by earlier creation batches.
+  const createdEmployeeIdsRef = useRef(new Set());
   const [selectedRun, setSelectedRun] = useState(null);
   // The run the left "Run progress" panel follows (null = its default:
   // this month's run, else the latest unfinished one).
@@ -208,18 +213,33 @@ export default function PayrollRunsPage() {
 
   const loadPreview = useCallback(async (empIds) => {
     setLoadingPreview(true);
+    setPreviewProgress(null);
     setPreviewError(null);
     try {
-      const data = await previewPayrollRun(
+      // In batches: one request for every employee of a large organisation
+      // (449 in Germany) ran past the proxy timeout ("Failed to fetch").
+      const data = await previewInBatches(
+        (batchIds) => previewPayrollRun(
+          batchIds,
+          jurisdictionCountry,
+          wizardConfig.periodStart,
+          wizardConfig.periodEnd,
+          calculationMode,
+          wizardConfig.payDate,
+          wizardConfig.schedule,
+        ),
         empIds,
-        jurisdictionCountry,
-        wizardConfig.periodStart,
-        wizardConfig.periodEnd,
-        calculationMode,
-        wizardConfig.payDate,
+        { onProgress: (done, total) => setPreviewProgress(total > 0 ? { done, total } : null) },
       );
       setPreviewData(data);
       if (data?.calculationMode) setCalculationModeOverride(data.calculationMode);
+      if (data?.failedBatches?.length) {
+        const missed = data.failedBatches.reduce((n, b) => n + b.ids.length, 0);
+        addToast?.(
+          `${missed} employee(s) could not be calculated: ${data.failedBatches[0].message}. Use Recalculate to try again.`,
+          "error",
+        );
+      }
     } catch (err) {
       // Show the server's own code and reason (e.g. "No statutory configuration found for 'active statutory
       // pack' (FR)") and the request id when the proxy sent one, instead of a generic failure. A bare 500
@@ -230,8 +250,9 @@ export default function PayrollRunsPage() {
       setPreviewData(null);
     } finally {
       setLoadingPreview(false);
+      setPreviewProgress(null);
     }
-  }, [jurisdictionCountry, wizardConfig.periodStart, wizardConfig.periodEnd, wizardConfig.payDate, calculationMode, addToast]);
+  }, [jurisdictionCountry, wizardConfig.periodStart, wizardConfig.periodEnd, wizardConfig.payDate, wizardConfig.schedule, calculationMode, addToast]);
 
   const loadReadiness = useCallback(async (empIds) => {
     if (!wizardConfig.periodStart || !wizardConfig.periodEnd || !empIds?.length) return;
@@ -277,6 +298,7 @@ export default function PayrollRunsPage() {
       setEmployees(list);
       setSelectedEmployees(list.map((e) => e.id));
       setExcludedJurisdictions(new Set());
+      createdEmployeeIdsRef.current = new Set();
       resetReadiness();
       setView("wizard");
       setWizardStep(1);
@@ -292,27 +314,45 @@ export default function PayrollRunsPage() {
   // dialog can't re-enter nextStep()'s step-2 attendance-check branch (which
   // was reopening the same dialog a second time via a stale-state re-check).
   const createRunAndAdvance = async () => {
+    // In batches, like the preview: one request generating every payslip of a
+    // large organisation ran past the proxy timeout. The first request creates
+    // the run; each next one adds its employees to that same draft run (the
+    // server extends an existing run for the period). Employees already sent
+    // are remembered, so a retry after a failed batch carries on from there.
+    const pending = selectedEmployees.filter((id) => !createdEmployeeIdsRef.current.has(id));
+    const batches = selectedEmployees.length === 0 ? [selectedEmployees] : chunkIds(pending);
+    let done = selectedEmployees.length - pending.length;
     try {
-      const newRun = await createRun({
-        periodStart: wizardConfig.periodStart,
-        periodEnd: wizardConfig.periodEnd,
-        payDate: wizardConfig.payDate,
-        schedule: wizardConfig.schedule,
-        employeeIds: selectedEmployees,
-        totals,
-        calculationMode,
-        ...(attendanceBlocked && overrideValid ? { attendanceOverrideReason: overrideReason.trim() } : {}),
-      });
-      const id = newRun?.id ?? newRun?._id ?? newRun?.runId;
-      if (id) setCreatedRunId(id);
+      for (const batch of batches) {
+        if (selectedEmployees.length > 0) setPreviewProgress({ done, total: selectedEmployees.length });
+        const newRun = await createRun({
+          periodStart: wizardConfig.periodStart,
+          periodEnd: wizardConfig.periodEnd,
+          payDate: wizardConfig.payDate,
+          schedule: wizardConfig.schedule,
+          employeeIds: batch,
+          totals,
+          calculationMode,
+          ...(attendanceBlocked && overrideValid ? { attendanceOverrideReason: overrideReason.trim() } : {}),
+        });
+        const id = newRun?.id ?? newRun?._id ?? newRun?.runId;
+        if (id) setCreatedRunId(id);
+        batch.forEach((empId) => createdEmployeeIdsRef.current.add(empId));
+        done += batch.length;
+      }
     } catch (err) {
       if (err?.errorCode === "ATTENDANCE_INCOMPLETE" && err.trace) {
         // Server-side gate disagreed with the last check (attendance changed
         // in between) — show its fresh report.
         setAttendanceReadiness(err.trace);
       }
-      addToast?.(err?.message || "Failed to create payroll run. Please try again.", "error");
+      const partial = done > 0 && selectedEmployees.length > 0
+        ? ` The run was created for ${done} of ${selectedEmployees.length} employees — try again to add the rest.`
+        : "";
+      addToast?.(`${err?.message || "Failed to create payroll run. Please try again."}${partial}`, "error");
       return;
+    } finally {
+      setPreviewProgress(null);
     }
     if (wizardStep < 4) setWizardStep((s) => s + 1);
   };
@@ -342,6 +382,7 @@ export default function PayrollRunsPage() {
       setEmployees([]);
       setSelectedEmployees([]);
       setCreatedRunId(null);
+      createdEmployeeIdsRef.current = new Set();
       setPreviewData(null);
       resetReadiness();
       loadRuns();
@@ -571,6 +612,7 @@ export default function PayrollRunsPage() {
               calculationMode={calculationMode}
               runId={createdRunId}
               loading={loadingEmployees || loadingPreview}
+              previewProgress={previewProgress}
               onNext={nextStep}
               onBack={prevStep}
               onRecalculate={recalculate}

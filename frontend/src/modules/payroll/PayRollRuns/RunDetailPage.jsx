@@ -22,6 +22,34 @@ import CountryTotalsTable from "../../../components/payroll/CountryTotalsTable";
 import { getCurrencyForJurisdiction } from "../../../utils/currency";
 import CountryFlag from "../../../components/jurisdiction/CountryFlag";
 
+// Pay period end for a non-monthly schedule, from the period start
+// ("YYYY-MM-DD"): Weekly 7 days, Bi-Weekly 14, Semi-Monthly the 15th or the
+// last day of the month. The backend refuses any other length, because a
+// Weekly run pays CTC / 52 for exactly one week. Monthly is left as typed.
+const pad2 = (n) => String(n).padStart(2, "0");
+const isoDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+function scheduleEndFor(schedule, periodStart) {
+  if (!periodStart) return null;
+  const [y, m, d] = periodStart.split("-").map(Number);
+  if (!y || !m || !d) return null;
+  if (schedule === "Weekly" || schedule === "Bi-Weekly") {
+    return isoDate(new Date(y, m - 1, d + (schedule === "Weekly" ? 6 : 13)));
+  }
+  if (schedule === "Semi-Monthly") {
+    return d <= 15 ? isoDate(new Date(y, m - 1, 15)) : isoDate(new Date(y, m, 0));
+  }
+  return null;
+}
+function withScheduleEnd(config) {
+  const end = scheduleEndFor(config.schedule, config.periodStart);
+  return end ? { ...config, periodEnd: end } : config;
+}
+const SCHEDULE_HINTS = {
+  Weekly: "Pays CTC ÷ 52 for one 7-day period.",
+  "Bi-Weekly": "Pays CTC ÷ 26 for one 14-day period.",
+  "Semi-Monthly": "Pays CTC ÷ 24 for the 1st–15th or the 16th–month end.",
+};
+
 // Per-country preview totals (POST /runs/preview totalsByCountry) for a run
 // that pays employees in more than one country — `totals` adds currencies
 // together there, so only these per-country figures are shown.
@@ -212,15 +240,20 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
                 <Icon size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted" />
                 {field.type === "select" ? (
                   <div className="relative">
-                    <select value={field.value} onChange={(e) => setConfig((c) => ({ ...c, [field.key]: e.target.value }))} className="w-full rounded-[12px] border border-border bg-background pl-9 pr-8 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200 appearance-none cursor-pointer">
+                    <select value={field.value} onChange={(e) => setConfig((c) => withScheduleEnd({ ...c, [field.key]: e.target.value }))} className="w-full rounded-[12px] border border-border bg-background pl-9 pr-8 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200 appearance-none cursor-pointer">
                       {field.options.map((opt) => (<option key={opt} value={opt}>{opt}</option>))}
                     </select>
                     <ChevronDown size={13} className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-foreground-muted" />
                   </div>
                 ) : (
-                  <input type="date" value={field.value} onChange={(e) => setConfig((c) => ({ ...c, [field.key]: e.target.value }))} className="w-full rounded-[12px] border border-border bg-background pl-9 pr-3 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200" />
+                  <input type="date" value={field.value} onChange={(e) => setConfig((c) => (field.key === "periodStart" ? withScheduleEnd({ ...c, periodStart: e.target.value }) : { ...c, [field.key]: e.target.value }))} className="w-full rounded-[12px] border border-border bg-background pl-9 pr-3 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200" />
                 )}
               </div>
+              {field.key === "schedule" && SCHEDULE_HINTS[field.value] && (
+                <p className="mt-1 text-[11px] text-foreground-muted">
+                  {SCHEDULE_HINTS[field.value]} Not available for India, Canada and other monthly-only countries.
+                </p>
+              )}
             </div>
           );
         })}
@@ -317,7 +350,7 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
   );
 }
 
-function Step2Review({ config, employees, selectedEmployees, toggleEmployee, toggleAllEmployees, previewData, previewError, totals, loading, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, calculationMode, jurisdictionCountry, attendance }) {
+function Step2Review({ config, employees, selectedEmployees, toggleEmployee, toggleAllEmployees, previewData, previewError, totals, loading, previewProgress, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, calculationMode, jurisdictionCountry, attendance }) {
   const isSimple = calculationMode === "simple";
   // Selected employees the server preview came back without, each with the
   // reason when the wizard can tell (a joining date after the period start).
@@ -422,7 +455,7 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
           <h2 className="text-[15px] font-bold text-foreground">Review Calculations</h2>
           <p className="text-[13px] text-foreground-muted mt-0.5">Server-side preview — what you approve is exactly what gets persisted</p>
         </div>
-        {loading && <div className="flex items-center gap-2 text-[13px] text-foreground-muted"><Loader2 size={13} className="animate-spin text-info" /> Loading...</div>}
+        {loading && <div className="flex items-center gap-2 text-[13px] text-foreground-muted"><Loader2 size={13} className="animate-spin text-info" /> {previewProgress ? `Calculating ${previewProgress.done} of ${previewProgress.total} employees…` : "Loading..."}</div>}
       </div>
 
       <ExcludedEmployeesAlert
@@ -577,7 +610,7 @@ function Step3Approve({ config, totals, totalsByCountry = [], onBack, onNext, fm
   );
 }
 
-export default function RunDetailPage({ step, config, setConfig, employees, jurisdiction, selectedEmployees, toggleEmployee, toggleAllEmployees, setSelectedEmployees, previewData, previewError, totals, loading, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, runId, calculationMode = "standard", jurisdictionCountry = "IN", attendance }) {
+export default function RunDetailPage({ step, config, setConfig, employees, jurisdiction, selectedEmployees, toggleEmployee, toggleAllEmployees, setSelectedEmployees, previewData, previewError, totals, loading, previewProgress, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, runId, calculationMode = "standard", jurisdictionCountry = "IN", attendance }) {
   const previewAttemptedRef = useRef(false);
   const readinessAttemptedRef = useRef(false);
   // Attendance check runs once when the Calculate step opens (Re-check /
@@ -615,7 +648,7 @@ export default function RunDetailPage({ step, config, setConfig, employees, juri
           setSelectedEmployees={setSelectedEmployees}
         />
       )}
-      {step === 2 && <Step2Review config={config} employees={employees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} previewData={previewData} previewError={previewError} totals={totals} loading={loading} onNext={onNext} onBack={onBack} onRecalculate={onRecalculate} onLoadPreview={onLoadPreview} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} attendance={attendance} />}
+      {step === 2 && <Step2Review config={config} employees={employees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} previewData={previewData} previewError={previewError} totals={totals} loading={loading} previewProgress={previewProgress} onNext={onNext} onBack={onBack} onRecalculate={onRecalculate} onLoadPreview={onLoadPreview} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} attendance={attendance} />}
       {step === 3 && <Step3Approve config={config} totals={totals} totalsByCountry={previewData?.totalsByCountry || []} onBack={onBack} onNext={onNext} fmtCurrency={fmtCurrency} runId={runId} calculationMode={calculationMode} />}
       {step === 4 && (
         <div className="flex flex-col items-center justify-center py-12 text-center">

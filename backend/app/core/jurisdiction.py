@@ -167,22 +167,31 @@ JURISDICTION_TAX_SCHEMAS = {
             },
         ],
     },
+    # Steuernummer first and the only required ID: it is what German payroll
+    # files wage tax under (Lohnsteuer-Anmeldung to the Finanzamt). The
+    # USt-IdNr. is a VAT ID many employers do not have (non-profits, small
+    # businesses exempt from VAT) and HRB exists only for GmbH / AG, so both
+    # are optional. The Steuernummer takes every state's layout (2-5 digit
+    # groups separated by "/" or a space, e.g. BW 93815/08152, BY
+    # 181/815/08155, HE 013 815 08153, NW 133/8150/8159, RP 22/815/0815/4)
+    # and the 13-digit ELSTER form: 10-13 digits in all.
     "DE": {
-        "label": "USt-IdNr / Steuernummer / HRB",
+        "label": "Steuernummer / USt-IdNr. / HRB",
         "currency": "EUR",
         "fields": [
+            {
+                "key": "steuernummer",
+                "label": "Steuernummer",
+                "pattern": r"^(?=(?:\D*\d){10,13}\D*$)\d+(?:[/ ]\d+)*$",
+                "example": "143/123/45678",
+                "primary": True,
+                "required": True,
+            },
             {
                 "key": "ust_idnr",
                 "label": "USt-IdNr.",
                 "pattern": r"^DE[0-9]{9}$",
                 "example": "DE312345678",
-                "primary": True,
-            },
-            {
-                "key": "steuernummer",
-                "label": "Steuernummer",
-                "pattern": r"^[0-9]{2,4}/[0-9]{3,5}/[0-9]{4,5}$",
-                "example": "143/123/45678",
                 "primary": False,
             },
             {
@@ -1081,6 +1090,25 @@ def validate_tax_identifiers(country, identifiers) -> tuple:
             continue
         normalized[key] = value
     return normalized, errors
+
+
+def require_registration_tax_identifiers(country, identifiers) -> None:
+    """Sign-up only: refuse a registration without a tax ID its country's
+    schema marks ``required`` (today Germany's Steuernummer). Deliberately NOT
+    applied to the Company Compliance Details save, so an organisation that
+    registered before a field became required can still save its details."""
+    from app.core.exceptions import BadRequestException
+
+    schema = get_jurisdiction_schema(country)
+    if not schema:
+        return
+    identifiers = identifiers if isinstance(identifiers, dict) else {}
+    for field in schema["fields"]:
+        if field.get("required") and not _normalize_value(identifiers.get(field["key"])):
+            raise BadRequestException(
+                f"{field['label']} is required to register an organisation in "
+                f"{get_jurisdiction_code(country) or country} (e.g. {field['example']})."
+            )
 
 
 def validate_tax_identifiers_or_raise(country, identifiers) -> dict:

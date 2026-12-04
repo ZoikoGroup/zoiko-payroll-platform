@@ -52,6 +52,13 @@ const PAYMENT_MODE_LABEL = {
   TT: "EFT",
   BS: "ACH",
   PR: "ACH",
+  // Added 2026-12-03 (these fell back to a bare "Bank Transfer").
+  HK: "FPS / Autopay",
+  SG: "GIRO / FAST",
+  SE: "Bankgiro",
+  IT: "SEPA",
+  JP: "Zengin",
+  NZ: "Direct Credit",
 };
 
 // Mirrors backend bank_routing.py's BTF_ROUTING_LABEL — the canonical name
@@ -132,8 +139,19 @@ function normalizeCountry(country) {
   return BANK_ROUTING_COUNTRIES.includes(code) ? code : "";
 }
 
+function paymentCountryCode(country) {
+  if (!country) return "";
+  const code = String(country).trim().toUpperCase();
+  return code === "GB" ? "UK" : code;
+}
+
 export function bankPaymentModeLabel(country) {
-  return PAYMENT_MODE_LABEL[normalizeCountry(country)] || "Bank Transfer";
+  return PAYMENT_MODE_LABEL[paymentCountryCode(country)] || "Bank Transfer";
+}
+
+export function payslipPaymentModeText(country) {
+  const label = PAYMENT_MODE_LABEL[paymentCountryCode(country)];
+  return label ? `Bank Transfer (${label})` : "Bank Transfer";
 }
 
 export function bankBtfLabel(country) {

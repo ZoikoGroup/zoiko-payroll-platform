@@ -206,6 +206,13 @@ PAYMENT_MODE_LABEL = {
     "BE": "SEPA",
     "AE": "WPS",
     "ES": "SEPA",
+    # Added 2026-12-03: these jurisdictions fell back to a bare "Bank Transfer".
+    "HK": "FPS / Autopay",
+    "SG": "GIRO / FAST",
+    "SE": "Bankgiro",
+    "IT": "SEPA",
+    "JP": "Zengin",
+    "NZ": "Direct Credit",
 }
 
 
@@ -330,9 +337,26 @@ def btf_routing_label(country: Optional[str] = None) -> str:
     return BTF_ROUTING_LABEL.get(normalize_country(country) or "", "Routing Code")
 
 
+def _payment_country_code(country: Optional[str]) -> str:
+    """Upper-case country code for payment-rail lookup (maps GB -> UK)."""
+    if not country:
+        return ""
+    code = str(country).strip().upper()
+    return "UK" if code == "GB" else code
+
+
 def payment_mode_label(country: Optional[str] = None) -> str:
     """Payslip payment-mode label (NEFT/BACS/ACH/EFT/SEPA/Direct Entry)."""
-    return PAYMENT_MODE_LABEL.get(normalize_country(country) or "", "Bank Transfer")
+    return PAYMENT_MODE_LABEL.get(_payment_country_code(country), "Bank Transfer")
+
+
+def payslip_payment_mode_text(country: Optional[str] = None) -> str:
+    """The payslip's Payment Mode wording: "Bank Transfer (<the country's
+    rail>)", e.g. Direct Entry for Australia, BACS for the UK, NEFT for
+    India; a bare "Bank Transfer" for a country without a rail. The payslip
+    PDF used to print "Bank Transfer (NEFT)" for every country."""
+    label = PAYMENT_MODE_LABEL.get(_payment_country_code(country))
+    return f"Bank Transfer ({label})" if label else "Bank Transfer"
 
 
 # ── Soft (non-blocking) IFSC guidance ────────────────────────────────────

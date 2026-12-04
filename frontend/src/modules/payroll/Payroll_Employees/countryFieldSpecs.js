@@ -121,6 +121,27 @@ function ibanPassesMod97(value) {
   return remainder === 1;
 }
 
+// Saudi National ID / Iqama (mirrors employee_validation.py's
+// sa_national_id_is_valid / sa_iqama_is_valid and SAEmployeeValidation.
+// _validate_combination): 10 digits with a Luhn-style mod-10 check digit —
+// a National ID starts with 1, an Iqama with 2, matching the identity type.
+function saIdPassesCheck(value, complianceFields) {
+  if (!/^\d{10}$/.test(value)) return false;
+  const type = String(complianceFields?.identity_type || "").trim().toUpperCase();
+  if (type === "NATIONAL_ID" && value[0] !== "1") return false;
+  if (type === "IQAMA" && value[0] !== "2") return false;
+  let total = 0;
+  for (let i = 0; i < 9; i += 1) {
+    let d = Number(value[i]);
+    if ((9 - i) % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    total += d;
+  }
+  return (10 - (total % 10)) % 10 === Number(value[9]);
+}
+
 // Dutch BSN eleven-test (mirrors employee_validation.py's bsn_is_valid):
 // sum(digit × weight) with weights 9..2 and -1 must be divisible by 11.
 function bsnPassesElfproef(value) {
@@ -404,7 +425,7 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "pension_qualifying_exemption_effective_from", label: "Qualifying Pension Exemption Effective From", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "Qualifying pension exemption effective date must be YYYY-MM-DD." },
     { key: "contracted_weekly_hours", label: "Contracted Weekly Hours", type: "text", required: true, strip: " ", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "Contracted weekly hours must be a number (IE-035 requires working-hours evidence for the minimum-wage check)." },
     { key: "sector_wage_order", label: "Sector Wage Order", type: "select", choices: ["NONE", "ERO", "SEO"] },
-    { key: "iban", label: "IBAN", type: "text", placeholder: "IE + 22 characters", upper: true, strip: " ", pattern: /^IE\d{2}[A-Z]{4}\d{6}\d{8}\d{2}$/, error: "Irish IBAN must be IE followed by 22 characters (4 letters, then 16 digits)." },
+    { key: "iban", label: "IBAN", type: "text", placeholder: "IE + 20 characters", upper: true, strip: " ", pattern: /^IE\d{2}[A-Z]{4}\d{6}\d{8}$/, check: ibanPassesMod97, error: "Irish IBAN must be 22 characters: IE, 2 check digits, a 4-letter bank code, the 6-digit sort code and the 8-digit account number (e.g. IE29 AIBK 9311 5212 3456 78), with valid check digits." }, // privacy-scan: allow (published IBAN-registry example)
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
   ],
   // Caribbean production jurisdictions (2026-09-21, fields added
@@ -521,7 +542,7 @@ export const COUNTRY_FIELD_SPECS = {
   // with 1) or Iqama (starts with 2), both 10 digits; IBAN SA + 22.
   SA: [
     { key: "identity_type", label: "Identity type", type: "select", required: true, choices: ["NATIONAL_ID", "IQAMA"] },
-    { key: "national_id_iqama", label: "National ID / Iqama", type: "text", placeholder: "10 digits", required: true, strip: " -", pattern: /^[12]\d{9}$/, error: "National ID (starts with 1) or Iqama (starts with 2) must be 10 digits." },
+    { key: "national_id_iqama", label: "National ID / Iqama", type: "text", placeholder: "10 digits", required: true, strip: " -", pattern: /^[12]\d{9}$/, check: saIdPassesCheck, error: "National ID (starts with 1) or Iqama (starts with 2) must be 10 digits, match the identity type and pass the check digit." },
     { key: "iban", label: "IBAN", type: "text", placeholder: "SA + 22 characters", upper: true, strip: " ", pattern: /^SA\d{4}[A-Z0-9]{18}$/, check: ibanPassesMod97, error: "Saudi IBAN must be SA, 2 check digits, a 2-digit bank code and 18 characters, with valid check digits." },
   ],
   // Netherlands — the server also runs the BSN eleven-test (elfproef); the

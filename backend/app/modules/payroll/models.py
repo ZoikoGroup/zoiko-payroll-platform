@@ -1527,6 +1527,15 @@ class PayrollRun(Base):
     # so historical runs always know which mode was active.
     calculation_mode = Column(String(20), nullable=True, default="standard")
 
+    # Pay schedule chosen in the run wizard: Monthly | Weekly | Fortnightly |
+    # SemiMonthly (the engine's PERIODS_PER_YEAR keys). NULL = a run created
+    # before this column existed, which was always calculated monthly. A
+    # non-monthly schedule makes the run pay CTC / periods-per-year and
+    # passes the frequency to the country calculator (see service.
+    # _run_pay_frequency); only countries listed in
+    # service._RUN_SCHEDULE_COUNTRIES accept one.
+    pay_schedule = Column(String(20), nullable=True)
+
     # Attendance gate override (see service.enforce_attendance_readiness):
     # set only when an operator deliberately ran payroll with incomplete
     # attendance and gave a reason. NULL for every normal run. Once set,

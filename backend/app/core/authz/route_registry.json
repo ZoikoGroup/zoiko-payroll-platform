@@ -31341,6 +31341,22 @@
   },
   {
    "method": "POST",
+   "path": "/api/super-admin/compliance/switzerland/taxability-rules/apply-standard",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "apply-standard",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/super-admin/compliance/switzerland/taxability-rules/{rule_id}/approve",
    "data_class": "platform",
    "action": "approve",

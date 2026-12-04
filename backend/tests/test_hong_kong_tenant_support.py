@@ -142,7 +142,7 @@ def test_hk_bank_routing_uses_hkicl_bank_and_branch_codes():
     assert br.resolve_routing(emp) == [{"key": "bank_code", "label": "Bank code", "value": "004"},
                                        {"key": "branch_code", "label": "Branch code", "value": "123"}]
     assert (br.btf_routing_value(emp), br.btf_routing_label("HK")) == ("004-123", "Bank-Branch Code")
-    assert br.payment_mode_label("HK") == "Bank Transfer"            # no rail is asserted for HK
+    assert br.payment_mode_label("HK") == "FPS / Autopay"
 
 
 def test_other_countries_bank_routing_is_unchanged():

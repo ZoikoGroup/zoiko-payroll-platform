@@ -5687,7 +5687,25 @@ def list_switzerland_taxability_rules(status_filter: Optional[str] = Query(None,
     return switzerland_service.list_ch_taxability_rules(db, status=status_filter)
 
 
-@router.post("/compliance/switzerland/taxability-rules", summary="Create a Draft CH earning classification rule")
+@router.post("/compliance/switzerland/taxability-rules/apply-standard",
+             summary="Apply the standard Swiss classification in one click: every regular pay item counts toward "
+                     "AHV, IV, EO, ALV, UVG, BVG, KTG and QST (existing Approved rules are kept)")
+def apply_standard_switzerland_taxability(payload: Optional[ChReasonBody] = None,
+                                          ctx: ChWriteContext = Depends(ch_write_headers),
+                                          current_user=Depends(get_current_super_admin),
+                                          db: Session = Depends(get_db)):
+    from app.modules.payroll import switzerland_service
+
+    payload = payload or ChReasonBody()
+    return ch_write(db, ctx, organization_id=None, operation="taxability_rule.apply_standard",
+                    actor_id=current_user.id, request=payload.model_dump(mode="json"),
+                    perform=lambda: switzerland_service.apply_standard_ch_classification(
+                        db, current_user.id, payload.reason, ctx.correlation_id))
+
+
+@router.post("/compliance/switzerland/taxability-rules",
+             summary="Save a CH earning classification rule (governs at once; closes the previous rule for the "
+                     "same scope the day before)")
 def create_switzerland_taxability_rule(payload: ChTaxabilityRuleCreate,
                                        ctx: ChWriteContext = Depends(ch_write_headers),
                                        current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
@@ -5700,8 +5718,8 @@ def create_switzerland_taxability_rule(payload: ChTaxabilityRuleCreate,
 
 
 @router.post("/compliance/switzerland/taxability-rules/{rule_id}/approve",
-             summary="Approve a Draft CH classification (a Super Admin other than its author; source document "
-                     "required); the previous Approved rule for the same scope is closed the day before")
+             summary="Approve an older Draft CH classification (any Super Admin); the previous Approved rule for "
+                     "the same scope is closed the day before")
 def approve_switzerland_taxability_rule(rule_id: int, payload: Optional[ChReasonBody] = None,
                                         ctx: ChWriteContext = Depends(ch_write_headers),
                                         current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):

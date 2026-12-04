@@ -3262,7 +3262,6 @@ def _au_employee(db, org_id, code, **fields):
 
 
 def test_au_june_2026_pay_date_blocks_before_the_2026_27_pack_starts_but_july_gets_payg(db, organization):
-    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
 
     pack = _au_2026_27_pack(db)
     db.add(CompanyComplianceDetails(organization_id=organization.id, jurisdiction_country="AU", active_pack_id=pack.id))
@@ -3323,7 +3322,6 @@ def test_june_2026_working_holiday_maker_still_gets_15_percent_while_a_resident_
     (Ruby Thompson, $799) is a WORKING_HOLIDAY_MAKER with a TFN and no tax-free
     threshold. $799 = 15% of $5,333.33: the WHM flat rate (Schedule 15), which needs no
     Schedule 1 band. A resident on the same run blocks because no band is in force."""
-    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
 
     pack = _au_2026_27_pack(db)
     db.add(CompanyComplianceDetails(organization_id=organization.id, jurisdiction_country="AU", active_pack_id=pack.id))

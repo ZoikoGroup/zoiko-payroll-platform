@@ -78,7 +78,7 @@ export default function OrganizationStep({ form, errors, onChange, onCountryChan
             const id = `reg-${f.key}`;
             const error = errors[`tax:${f.key}`];
             return (
-              <Field key={f.key} id={id} label={f.label} required={f.primary} error={error}
+              <Field key={f.key} id={id} label={f.label} required={Boolean(f.required)} error={error}
                 info={`${taxSchema.label} for payroll in ${form.country}. Format is checked when you continue.`}>
                 <IconInput icon={FileText} id={id} error={error} value={form.taxIdentifiers[f.key] || ""}
                   onChange={(e) => onTaxChange(f.key, e.target.value)} placeholder={`e.g. ${f.example}`} />

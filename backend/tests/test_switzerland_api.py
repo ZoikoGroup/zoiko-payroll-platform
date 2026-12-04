@@ -377,44 +377,79 @@ def _rule_body(**over):
             "effectiveFrom": "2026-01-01", **over}
 
 
-def test_ch_rule_governs_only_once_approved_by_a_second_super_admin(db):
+def test_one_super_admin_saves_a_rule_and_it_governs_without_a_source_document(db):
+    """2026-12-03: simplified - a rule saved by one Super Admin governs at
+    once; no second approver and no source document."""
     from app.modules.payroll.service import get_taxability_classification
 
-    src = _artifact(db, "CH-AHV-WAGE-TEST")
     with _http(db, SA_A) as c:
-        no_src = c.post(f"{SA}/taxability-rules", json=_rule_body(earningType="tips"), headers=_h()).json()
-        rule = c.post(f"{SA}/taxability-rules", json=_rule_body(sourceDocumentId=src.id), headers=_h()).json()
-        assert rule["status"] == "Draft"
-        assert get_taxability_classification(db, "CH", "ch_ahv", as_of=date(2026, 6, 1)) == {}
-        res = c.post(f"{SA}/taxability-rules/{rule['id']}/approve", headers=_h())
-        assert res.status_code == 400 and "other than its author" in res.text
-    with _http(db, SA_B) as c:
-        res = c.post(f"{SA}/taxability-rules/{no_src['id']}/approve", headers=_h())
-        assert res.status_code == 400 and "source document" in res.text
-        assert c.post(f"{SA}/taxability-rules/{rule['id']}/approve", headers=_h()).json()["status"] == "Approved"
+        rule = c.post(f"{SA}/taxability-rules", json=_rule_body(), headers=_h()).json()
+        assert rule["status"] == "Approved" and rule["sourceDocumentId"] is None
     assert get_taxability_classification(db, "CH", "ch_ahv", as_of=date(2026, 6, 1)) == {"bonus": True}
+
+
+def test_an_older_draft_rule_is_approved_by_any_super_admin(db):
+    from app.modules.payroll.models import TaxabilityRule
+
+    draft = TaxabilityRule(jurisdiction_country="CH", earning_type="tips", tax_component="ch_ahv", is_taxable=True,
+                           effective_from=date(2026, 1, 1), organization_id=None, status="Draft",
+                           created_by_id=SA_A.id)
+    db.add(draft)
+    db.commit()
+    with _http(db, SA_A) as c:                                  # its own author, no source document
+        assert c.post(f"{SA}/taxability-rules/{draft.id}/approve", headers=_h()).json()["status"] == "Approved"
 
 
 def test_replacement_closes_the_previous_rule_and_history_still_replays(db):
     from app.modules.payroll.models import TaxabilityRule
     from app.modules.payroll.service import get_taxability_classification
 
-    src = _artifact(db, "CH-AHV-WAGE-TEST")
-
-    def approved(**over):
+    def saved(**over):
         with _http(db, SA_A) as c:
-            rid = c.post(f"{SA}/taxability-rules", json=_rule_body(sourceDocumentId=src.id, **over),
-                         headers=_h()).json()["id"]
-        with _http(db, SA_B) as c:
-            return c.post(f"{SA}/taxability-rules/{rid}/approve", headers=_h())
+            return c.post(f"{SA}/taxability-rules", json=_rule_body(**over), headers=_h())
 
-    first = approved().json()
-    second = approved(isTaxable=False, effectiveFrom="2026-07-01").json()
+    first = saved().json()
+    second = saved(isTaxable=False, effectiveFrom="2026-07-01").json()
     assert db.get(TaxabilityRule, first["id"]).effective_to == date(2026, 6, 30)
     assert get_taxability_classification(db, "CH", "ch_ahv", as_of=date(2026, 3, 1)) == {"bonus": True}
     assert get_taxability_classification(db, "CH", "ch_ahv", as_of=date(2026, 8, 1)) == {"bonus": False}
-    backdated = approved(effectiveFrom="2026-05-01")
+    backdated = saved(effectiveFrom="2026-05-01")
     assert backdated.status_code == 400 and f"approved rule {second['id']}" in backdated.text
+
+
+def test_apply_standard_classification_in_one_click_and_keeps_existing_rules(db):
+    from app.modules.payroll.models import TaxabilityRule
+    from app.modules.payroll.service import get_taxability_classification
+
+    with _http(db, SA_A) as c:                                  # a Super Admin's own rule first
+        c.post(f"{SA}/taxability-rules", json=_rule_body(earningType="overtime", taxComponent="ch_alv",
+                                                         isTaxable=False, treatment=None), headers=_h())
+        out = c.post(f"{SA}/taxability-rules/apply-standard", headers=_h()).json()
+        assert out == {"created": 47, "skipped": 1}                # 8 obligations x 6 pay items, one kept
+        assert c.post(f"{SA}/taxability-rules/apply-standard", headers=_h()).json() == {"created": 0, "skipped": 48}
+    on = date(2026, 6, 1)
+    for obligation in ("ch_ahv", "ch_iv", "ch_eo", "ch_uvg", "ch_bvg", "ch_ktg", "ch_qst"):
+        assert get_taxability_classification(db, "CH", obligation, as_of=on) == {
+            "base_salary": True, "hra": True, "special_allowance": True, "overtime": True,
+            "additional_compensation": True, "named_allowances": True}
+    assert get_taxability_classification(db, "CH", "ch_alv", as_of=on)["overtime"] is False   # kept as set
+    qst = {r.earning_type: r.treatment for r in db.query(TaxabilityRule).filter(TaxabilityRule.tax_component == "ch_qst")}
+    assert qst["additional_compensation"] == "APERIODIC"
+    assert {t for k, t in qst.items() if k != "additional_compensation"} == {"PERIODIC"}
+    assert db.query(TaxabilityRule).filter(TaxabilityRule.jurisdiction_country == "CH",
+                                           TaxabilityRule.status != "Approved").count() == 0
+
+
+def test_named_allowances_rule_covers_every_org_allowance_key():
+    from app.modules.payroll.switzerland_service import _apply_named_allowance_fallback
+
+    taxability = {"ch_ahv": {"base_salary": True, "named_allowances": True}, "ch_alv": {"named_allowances": False}}
+    out, qst = _apply_named_allowance_fallback(
+        taxability, {"named_allowances": "PERIODIC"}, {"base_salary": 1, "transport": 2, "medical": 3})
+    assert out["ch_ahv"]["transport"] is True and out["ch_ahv"]["medical"] is True
+    assert out["ch_alv"]["transport"] is False
+    assert qst["transport"] == "PERIODIC"
+    assert "transport" not in taxability["ch_ahv"]                  # the input is not mutated
 
 
 def test_other_countries_legacy_rows_are_unaffected_and_legacy_crud_cannot_write_ch(db):

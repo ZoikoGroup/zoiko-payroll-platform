@@ -5,6 +5,7 @@ import { COUNTRIES, COUNTRY_FIELD_SPECS, complianceColumnHeader } from "./countr
 import { acceptedComplianceHeadings, acceptedHeadings, normalizeHeader } from "./employeeImportHeaders.js";
 import { getCurrencyForJurisdiction } from "../../../utils/currency.js";
 import { EMPLOYMENT_TYPES, EMPLOYEE_STATUSES, DEPARTMENTS } from "../../../service/employeeConstants.js";
+import { COMPLIANCE_SAMPLE_VALUES, complianceSampleFor } from "./employeeImportSamples.js";
 
 export const EMPLOYEE_CODE_MAX_LENGTH = 20;
 export const BANK_TEXT_MAX_LENGTH = 150;
@@ -72,47 +73,9 @@ export function ctcHeader(countryCode) {
   return currency ? `CTC (annual, ${currency})` : "CTC";
 }
 
-// Sample values per statutory field, so each jurisdiction's template shows
-// exactly how its own columns are meant to be filled.
-export const COMPLIANCE_SAMPLE_VALUES = {
-  esi_number: "1234567890",
-  tax_regime: "New",
-  ssn: "123-45-6789",
-  flsa_status: "Exempt",
-  w4_filing_status: "Single",
-  aba_routing_number: "123456789",
-  state_tax_jurisdiction: "CA",
-  nino: "NT123456C", // NT is an unissued prefix (synthetic, scripts/scan_test_data.py); still matches the form pattern
-  paye_tax_code: "1257L",
-  student_loan_plan: "Plan 1",
-  auto_enrolment_pension: "true",
-  sort_code: "12-34-56",
-  tfn: "123456789",
-  help_stsl_debt: "false",
-  super_fund_usi: "123456789012",
-  super_member_number: "12345",
-  bsb_code: "123-456",
-  sin: "123-456-789",
-  td1_claim_amount: "15000",
-  province: "ON",
-  transit_number: "12345",
-  financial_institution_number: "001",
-  steuer_id: "12345678901",
-  rv_nummer: "12345678A123",
-  steuerklasse: "I",
-  krankenkasse: "AOK",
-  iban: "DE12345678901234567890",
-  bic: "AARGDEFF",
-  tamis_tin: "123456789",
-  nis_number: "A1234567",
-  nib_member_number: "A1234567",
-  cedula: "001-1234567-8",
-  gra_tin: "1234567",
-  trn: "123456789",
-  nib_number: "A1234567",
-  bir_file_number: "123456789",
-  nibtt_number: "A1234567",
-};
+// Sample values per statutory field (shared list + per-country samples with
+// valid IDs and each country's own IBAN) live in employeeImportSamples.js.
+export { COMPLIANCE_SAMPLE_VALUES };
 
 export function countrySpecs(countryCode) {
   return (COUNTRY_FIELD_SPECS[countryCode] || []).map((spec) => ({ ...spec, country: countryCode }));
@@ -148,7 +111,7 @@ export function sampleRowFor(countryCode) {
     row["UAN"] = "101234567890";
   }
   for (const spec of countrySpecs(countryCode)) {
-    const sample = COMPLIANCE_SAMPLE_VALUES[spec.key];
+    const sample = complianceSampleFor(countryCode, spec);
     if (sample) row[complianceColumnHeader(spec)] = sample;
   }
   return row;

@@ -1301,8 +1301,13 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
     # dropped rather than stored — so repeated registrations / resubmissions
     # never create redundant tax records. The org itself is keyed uniquely by
     # its generated code and the admin email (checked above).
-    from app.core.jurisdiction import primary_tax_value, validate_tax_identifiers_or_raise
+    from app.core.jurisdiction import (
+        primary_tax_value, require_registration_tax_identifiers, validate_tax_identifiers_or_raise,
+    )
 
+    # A country's required sign-up ID (Germany: the Steuernummer payroll files
+    # wage tax under) must be present; format is checked just below.
+    require_registration_tax_identifiers(data.country, data.tax_identifiers)
     tax_identifiers = validate_tax_identifiers_or_raise(data.country, data.tax_identifiers) \
         if data.tax_identifiers else None
     tax_no = data.tax_no or primary_tax_value(data.country, tax_identifiers)

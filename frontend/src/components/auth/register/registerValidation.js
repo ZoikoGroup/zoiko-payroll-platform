@@ -1,5 +1,5 @@
 import { getTimezonesForCountryName } from "../../../utils/registrationRegions";
-import { validateJurisdictionTaxIds } from "../../../utils/jurisdictionTax";
+import { getJurisdictionTaxFields, validateJurisdictionTaxIds } from "../../../utils/jurisdictionTax";
 
 // Per-step validation for the registration wizard. Returns {field: message}
 // for the step's own fields only, so "Continue" never complains about a step
@@ -36,6 +36,13 @@ export function validateOrganization(form) {
   if (!form.address.trim()) errors.address = "Enter your organization's address.";
   for (const err of validateJurisdictionTaxIds(form.country, form.taxIdentifiers)) {
     errors[`tax:${err.key}`] = err.message;
+  }
+  // A country's required sign-up ID (Germany: the Steuernummer payroll files
+  // wage tax under) — the server refuses the registration without it too.
+  for (const field of getJurisdictionTaxFields(form.country)) {
+    if (field.required && !String(form.taxIdentifiers?.[field.key] || "").trim()) {
+      errors[`tax:${field.key}`] = `Enter your ${field.label} — it is required for payroll in this country (e.g. ${field.example}).`;
+    }
   }
   return errors;
 }
