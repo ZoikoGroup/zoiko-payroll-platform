@@ -247,7 +247,7 @@ def _payslips(db, organization, pack, codes=("C1", "C2"), pay_date=date(2026, 5,
     run.status = PayrollStatus.APPROVED
     items = []
     for code in codes:
-        emp = _sg_employee(db, organization.id, f"{code}{organization.id}", compliance_fields={"nric_fin": "S1234567D"})
+        emp = _sg_employee(db, organization.id, f"{code}{organization.id}", compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD"})
         item = PayslipItem(payroll_run_id=run.id, employee_id=emp.id, organization_id=organization.id,
                            employee_name=emp.name, country_code="SG", gross_pay=D("6000"), net_pay=D("4800"),
                            employee_pension=D("1200"), employer_pension=D("1020"), employer_payroll_tax=D("11.25"),

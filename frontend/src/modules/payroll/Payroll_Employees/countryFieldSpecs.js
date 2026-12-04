@@ -526,7 +526,7 @@ export const COUNTRY_FIELD_SPECS = {
       choices: ["5_DAY", "5_5_DAY", "6_DAY"] },
     // Progressive Wage Model classification — the floor comes from the Active pack (Compliance Centre / preflight).
     { key: "pwm_sector", label: "PWM sector / Occupational PW", type: "select", choices: ["NONE", "CLEANING", "SECURITY", "LANDSCAPE", "LIFT_ESCALATOR", "RETAIL", "FOOD_SERVICES", "WASTE_MANAGEMENT", "OPW_ADMIN", "OPW_DRIVER"] },
-    { key: "employment_class", label: "Employment class (SG-002 release scope)", type: "select",
+    { key: "employment_class", label: "Employment class (SG-002 release scope)", type: "select", required: true,
       choices: ["STANDARD", "PLATFORM_WORKER", "SEAFARER", "OVERSEAS_ONLY", "EOR"] },
     { key: "statutory_change_effective_date", label: "Effective date of this statutory change (residency / work pass / EA status / SHG / class)", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "Effective date must be in YYYY-MM-DD format." },
     { key: "pwm_group", label: "PWM group", type: "text", placeholder: "e.g. G1, OUTSOURCED, ALL", upper: true, showWhen: (cf) => !["", "NONE"].includes((cf?.pwm_sector || "").toUpperCase()) },

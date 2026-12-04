@@ -68,7 +68,7 @@ def _employee(db, org_id, code="SG610"):
 
     emp = PayrollEmployee(organization_id=org_id, employee_code=code, name=f"Employee {code}", country_code="SG",
                           ctc=D("120000"), date_of_birth=date(1986, 3, 15), sgp_cpf_residency_status="SC",
-                          sgp_work_pass_type="NONE", sgp_shg_funds="NONE", compliance_fields={"nric_fin": "S1234567D"})
+                          sgp_work_pass_type="NONE", sgp_shg_funds="NONE", compliance_fields={"nric_fin": "S1234567D", "employment_class": "STANDARD"})
     db.add(emp)
     db.commit()
     db.refresh(emp)

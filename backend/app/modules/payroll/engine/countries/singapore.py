@@ -1322,6 +1322,12 @@ IRAS_UNCLASSIFIED = "UNCLASSIFIED"
 IRAS_SHARE_PLAN_CATEGORY = "iras_share_plan_gains"
 # SG-002 employment classes — only STANDARD is calculated.
 SG_SUPPORTED_EMPLOYMENT_CLASS = "STANDARD"
+# Required employee fact (Group B Part 4): the SERVICE refuses to build a Singapore context for an employee with no recorded class.
+# The pure calculate() below keeps its certified behaviour (golden vectors call it with no class). One wording, used by the block and
+# by the readiness entry, so they always read the same.
+SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON = (
+    "the employment class is not recorded on the employee; it is never assumed. Record it (STANDARD if none of the unsupported classes "
+    "applies: platform worker, seafarer, overseas-only, employer of record) (SG-002)")
 SG_UNSUPPORTED_EMPLOYMENT_CLASSES = {
     "PLATFORM_WORKER": "platform-worker CPF", "SEAFARER": "seafarer / special employment classes",
     "OVERSEAS_ONLY": "overseas-only contracts", "EOR": "employer-of-record legal employment",
