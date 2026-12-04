@@ -44,7 +44,7 @@ def test_every_requirement_says_where_it_is_fixed_and_has_a_valid_level():
         assert x.level in ("employee", "org", "pack") and x.category in ("EMP", "ORG", "PACK", "GATE", "SPEC"), x.key
         assert x.fix.kind in (r.EMPLOYEE_FORM, r.ORG_SCREEN, r.SUPER_ADMIN, r.SPEC_GAP, r.NOWHERE) and x.fix.where, x.key
         assert x.label and x.description, x.key
-        if x.level == "pack":
+        if x.level == "pack" and x.category != "SPEC":
             assert x.fix.kind == r.SUPER_ADMIN, f"{x.key}: only Zoiko Super Admin fixes pack content"
         if x.category == "SPEC":
             assert x.fix.kind == r.SPEC_GAP, f"{x.key}: a spec gap is reported, never given a fix screen"
@@ -56,7 +56,7 @@ def test_a_fix_that_does_not_exist_yet_is_marked_unavailable_not_linked():
     pas = next(x for x in r.REQUIREMENTS if x.key == "fr.employee.pas_rate")
     assert pas.fix.available is True                                                      # Part D built the PAS rates screen
     mx = [x for x in r.REQUIREMENTS if x.fix.available is False]
-    assert mx and all(x.fix.kind == "nowhere" for x in mx)                                # what still has no screen says so
+    assert mx and all(x.fix.kind in ("nowhere", "spec_gap") for x in mx)                              # what still has no screen says so
 
 
 # ── France: same wording as the engine ───────────────────────────────────

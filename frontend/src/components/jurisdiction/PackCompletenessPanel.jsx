@@ -7,12 +7,15 @@ import { getPackCompleteness, getPackWindows } from "../../service/superAdminSer
 // year's pack can be prepared) and, for the UAE, rate rows whose value looks like a percentage stored where a fraction belongs.
 // Platform content only: no organization, employee or worker data. Changes nothing.
 
+// Every country the engine gates on pack content (backend readiness._gated_countries()).
 const COUNTRIES = [
-  { code: "FR", name: "France" },
-  { code: "AE", name: "United Arab Emirates" },
-  { code: "MX", name: "Mexico" },
-  { code: "NZ", name: "New Zealand" },
-  { code: "JP", name: "Japan" },
+  { code: "AE", name: "United Arab Emirates" }, { code: "BE", name: "Belgium" }, { code: "BR", name: "Brazil" },
+  { code: "CH", name: "Switzerland" }, { code: "ES", name: "Spain" }, { code: "FR", name: "France" },
+  { code: "HK", name: "Hong Kong" }, { code: "IE", name: "Ireland" }, { code: "IT", name: "Italy" },
+  { code: "JP", name: "Japan" }, { code: "MX", name: "Mexico" }, { code: "MY", name: "Malaysia" },
+  { code: "NL", name: "Netherlands" }, { code: "NZ", name: "New Zealand" }, { code: "PL", name: "Poland" },
+  { code: "SA", name: "Saudi Arabia" }, { code: "SE", name: "Sweden" }, { code: "SG", name: "Singapore" },
+  { code: "ZA", name: "South Africa" },
 ];
 
 function Box({ tone, title, children }) {

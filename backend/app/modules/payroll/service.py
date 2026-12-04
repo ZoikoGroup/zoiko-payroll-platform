@@ -1686,15 +1686,18 @@ def _assert_single_active_pack(db: Session, country: str, payroll_date, organiza
     from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
 
     on = payroll_date or date.today()
-    count = (db.query(JurisdictionPack.id)
+    packs = (db.query(JurisdictionPack.id, JurisdictionPack.pack_id, JurisdictionPack.version)
              .filter(JurisdictionPack.jurisdiction_country == country, JurisdictionPack.pack_type == "tax",
                      JurisdictionPack.status == "Active", JurisdictionPack.jurisdiction_state.is_(None),
                      (JurisdictionPack.effective_from.is_(None)) | (JurisdictionPack.effective_from <= on),
                      (JurisdictionPack.effective_to.is_(None)) | (JurisdictionPack.effective_to >= on))
-             .count())
+             .order_by(JurisdictionPack.id).all())
+    count = len(packs)
     if count > 1:
+        named = ", ".join(f"{p.pack_id} v{p.version} (id {p.id})" for p in packs)
         raise MissingComplianceConfigurationError(
-            f"a single active statutory pack — {count} Active packs overlap {on.isoformat()}", country, organization_id)
+            f"a single active statutory pack — {count} Active packs overlap {on.isoformat()}: {named}; "
+            "Super Admin must end-date one", country, organization_id)
 
 
 def _resolve_effective_rate_inputs(
