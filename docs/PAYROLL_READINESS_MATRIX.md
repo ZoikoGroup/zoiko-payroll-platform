@@ -38,7 +38,7 @@ After the pack exists, the next blocks are the ones in section 3 (FR PAS, AE GCC
 | MX | RFC, CURP, NSS, CLABE | EMP | Form + import | none |
 | MX | Statutory profile (daily salary, seniority date, work state/municipality, pay-frequency code, IMSS registration) | EMP | `MexicoStatutoryProfilePanel` (org admin) — **not in import** | Imported MX employee blocks `MX_PROFILE_MISSING` with no pre-run warning |
 | MX | Opening balance, hours recording | EMP | APIs exist, no JSX caller (`payrollService.js:2713/2715`) | **YES — variable-salary employees block with no UI fix** |
-| MX | Active national pack | GATE | Super Admin; Draft + dormant. Blockers: D-01 rounding, D-02/03/17/19, no VERIFIED sources, 0 golden vectors (`tests/fixtures/mx_golden/`), registry PLANNED, no gate signed (gap register B21, C2, C20; `DECISIONS_PENDING.md`) | Cannot be activated by building |
+| MX | Active national pack | GATE | Super Admin. **Corrected 2026-12-04: two Active packs cover today (verified).** The separate runtime guard MX_DORMANT (flag MX_TENANT_ONBOARDING_ENABLED + registry AVAILABLE or pilot grant) is a different gate and is NOT verified in production; open per `docs/mexico`: D-01, D-02/03/17/19, VERIFIED sources, golden vectors, G1-G8. See section 5. |
 | MX | Labour-policy activation, risk-premium approval | ORG | need an Active national pack | Circular until pack Active |
 | MX | MX_SALARY / allowance earning classifications | PACK | Super Admin only, no org route (gap B20) | YES |
 | NZ | Tax code, KiwiSaver/ESCT, student loan, notices | EMP | `NewZealandStatutoryProfilePanel` (org admin + 2nd approver) — **not in form/import** | YES |
@@ -72,9 +72,9 @@ python scripts/report_payroll_readiness.py --org-id <AE org id> --country AE --p
 ```
 It lists "not in any run (status …)" and "left out of this period (joins …)" per employee. If neither explains it, the cause is elsewhere and this section is wrong.
 
-## 5. Mexico pack status and what keeps it from Active
+## 5. Mexico pack status and what is still open (corrected 2026-12-04)
 
-Draft and dormant. Keeping it off Active (all cited in `docs/mexico/`): D-01 rounding rule open (`DECISIONS_PENDING.md`; `mx_rounding_rule` is required to activate), D-02/D-03/D-17/D-19 unanswered, `ARCHIVE_COPY_VERIFIED` sources may only back Draft rows — activation needs `VERIFIED` direct downloads (gap register C2, line 57/125), golden vectors dir is empty and activation needs them (B21; `mexico_service.py:426-437`), G1–G8 unsigned and the registry PLANNED (C20). Building cannot clear these; they need Zoiko owners and official downloads.
+**Correction:** earlier versions of this section said the Mexico pack was "Draft and dormant". That came from `docs/mexico`, not from the database. The production read on 2026-12-04 (pgAdmin, read only) shows **two Active Mexico packs covering today** (v1.1; 1 organisation, 0 employees; 26 required keys: UMA, IMSS, subsidy). Mexico IS Active in the pack sense. What the Mexico documents still list as open is decision and evidence work, not pack status: D-01 rounding rule (`DECISIONS_PENDING.md`; `mx_rounding_rule` is required), D-02 / D-03 / D-17 / D-19 unanswered, `ARCHIVE_COPY_VERIFIED` sources may only back Draft rows, golden vectors dir empty, G1-G8 unsigned. Whether those still gate real payroll in production is **not verified here: confirm with `report_pack_windows.py` and `report_payroll_readiness.py --country MX`**. The pack ends 2026-12-31 with no successor; the UMA changes every February.
 
 ## 6. Proposed design for Parts B–F (for review — nothing built)
 
@@ -204,7 +204,7 @@ Run the read-only report per organization to see the live list: `python backend/
 
 **(c) Spec gaps (no rule exists; nothing to enter, nothing built):** AE GCC nationals (no `ae_gcc_<cc>` rates) and part-time expatriate end-of-service; FR social coverage other than GENERAL, Alsace-Moselle, IDCC minimum table; MX states other than CDMX, pay frequency 01 Diario (D-02), partial-period salary days (D-19), INFONAVIT fixed amount; NZ non-residents, CAE/EDW/NSW/WT codes, deduction precedence; JP non-residents, 8+ dependants, non-MONTHLY frequencies.
 
-**(d) Mexico pack activation:** the MX pack is Draft and dormant. To activate: answer D-01 (rounding rule; `mx_rounding_rule` is required), D-02 / D-03 / D-17 / D-19; replace `ARCHIVE_COPY_VERIFIED` sources with `VERIFIED` direct downloads; supply golden vectors (the directory is empty); sign G1-G8 and move the registry out of PLANNED. Building cannot clear these (section 5).
+**(d) Mexico (corrected):** the pack is already Active (two Active packs cover today, 0 employees). Still open per `docs/mexico`: decisions D-01, D-02, D-03, D-17, D-19, VERIFIED sources instead of archive copies, golden vectors, G1-G8 sign-off. Confirm which of these still block a real run by running the readiness report for the Mexico test organisation. Needed next: a 2027 pack (the current one ends 2026-12-31) and the February UMA update.
 
 ## 13. What changed in the run itself, and what was not done
 
@@ -212,7 +212,39 @@ Run the read-only report per organization to see the live list: `python backend/
 - Mexico (decision 3): no decision requires the whole-run preview refusal; OOS-9 was a missing response shape that now exists. Preview returns per-employee blocked rows; dormancy and scope guards still refuse the whole run.
 - Not done: the employer-cost column in the review table (employer cost is shown separately in the run detail payslip view; the preview response has no per-country employer total); FR number formatting still uses the EUR `de-DE` locale; synthetic Active-pack end-to-end fixtures per country (the parity test uses a bare organization, so it proves wording, not a full successful run); MX opening-balance / hours screen; NZ IRD / JP My Number cannot be set from import (vault only).
 
+## 14. Country table: packs, deadlines, data and who acts (verified 2026-12-04 unless marked "confirm")
+
+"Verified" = read-only pgAdmin on 2026-12-04. Anything else: **confirm with `python backend/scripts/report_pack_windows.py --as-of <date>`**. Who acts: **Org** = organization admin / payroll admin; **Zoiko** = Zoiko compliance with the official source and the two-person Super Admin approval; **Owner** = a product or compliance owner decision. Engines whose statutory content lives in a code catalog (BR, FR, AE, NZ, JP, MX ...) also need an engineering release for 2027, not only pack data (see the checklist).
+
+| Country | Current pack and end | Successor | Next deadline | Pending / required data | Spec gaps | Who acts |
+|---|---|---|---|---|---|---|
+| ES | ES-PAYROLL-2026 **Draft**: BLOCKED NOW | none | **now** | approve and activate the pack | | Zoiko |
+| US, CA, DE | Active, ends 2026-12-31 | none | 2026-12-31 | 2027 values from the authority | | Zoiko |
+| FR | FR-PAYROLL-2026 Active, ends 2026-12-31 | none | 2026-12-31 | 0 FR_PAS_NEUTRAL rows; per-employee PAS rates; establishment facts | social coverage other than GENERAL, Alsace-Moselle, IDCC minimum table | Zoiko (grid, 2027); Org (PAS rates, establishments, employee facts) |
+| IE, PL, NL | Active, ends 2026-12-31 | none | 2026-12-31 | PL 7 pending items; NL 9 required keys + wage-tax table files each year | | Zoiko |
+| MX | two Active packs, end 2026-12-31 | none | 2026-12-31 | 26 required keys; UMA every February | per `docs/mexico`: D-01..D-19, states other than CDMX | Zoiko; Owner (decisions) |
+| JP | JP-PAYROLL-2026 Active, ends 2026-12-31 | none | 2026-12-31 | NTA withholding tables, health insurance, standard monthly remuneration (16 pending), earning classes at REVIEW | non-residents, 8+ dependants, non-MONTHLY | Zoiko |
+| MY | Active, ends 2026-12-31 | none | 2026-12-31 | 18 pending (minimum wage, HRD base, EPF / SOCSO due rules) | **PCB: waiting on the HASiL specification** | Zoiko; Owner |
+| SA | Active, ends 2026-12-31 | none | 2026-12-31 | 6 required policy keys | | Zoiko |
+| BR | Active, ends 2026-12-31 | none | 2026-12-31 | the engine reads its 2026 INSS / FGTS / CPP content from the code catalog (`brazil_content`), which has no 2027 rows: Brazil BLOCKS for 2027 until engineering adds sourced rows and the pack is renewed | | Zoiko + Engineering |
+| CH | 27 packs, end 2026-12-31 | Draft from **2027-07-01** | **GAP 2027-01-01 to 2027-06-30** | a successor starting 2027-01-01 | | Zoiko |
+| BE | BE-PAYROLL-2026 (confirm status) | BE-PAYROLL-2027 **Approved**, from 2027-01-01 | activate before 2026-12-31 | 46 rules waiting source documents | | Zoiko |
+| IN | ends 2027-03-31 | Draft from 2027-04-01 | activate by 2027-03-31 | | | Zoiko |
+| ZA | ends **2027-02-28** | none | 2027-02-28 | 12 pending special cases (ETI etc.) | | Zoiko |
+| HK | one Active pack, ends 2027-03-31 | none | 2027-03-31 | 6 required MPF keys | | Zoiko |
+| NZ | ends 2027-03-31 | Draft dated **2028-08-06** (likely a data-entry error) | 2027-03-31 | PAYE tables empty (section 11) | non-residents, CAE / EDW / NSW / WT | Zoiko |
+| UK | ends 2027-04-05 | none | 2027-04-05 | | | Zoiko |
+| AU | 9 packs, end 2027-06-30 | none | 2027-06-30 | | | Zoiko |
+| SE, SG | Active, successor Active from 2027-01-01 | ready | | SG: 5 required keys; **employment class on every SG employee** | | Org (SG class) |
+| AE | no end date | n/a | confirm values still current for 2027 | pack missing `ae_gcc_sa` | GCC nationals, part-time EOS | Zoiko; Owner |
+| BB, BS, DO, GY, KY, PR, TT | no end date | n/a | confirm values still current for 2027 | | | Zoiko |
+| IT, JM | confirm with the report | | | | | |
+
+Notes: Germany's RV_ALV / GKV_PV ceilings and statutory profiles are not in the readiness registry (Germany keeps its failed-row run contract). Org-level facts beyond FR / AE / MX / NZ / JP are not yet in the registry. The Brazil contribution check (`report_br_zero_contributions.py`) found no path where a missing rate becomes zero; the real Brazil risk is the 2027 catalog gap above.
+
 ---
+
+> **Note on the appendices (added 2026-12-04):** Appendices A-C are the agent inventories written BEFORE the decisions and the production read. Where they disagree with sections 5, 10, 12, 13 and 14, those sections win: Mexico pack status (Active, not Draft), the Mexico whole-run preview refusal (now per-employee blocked rows), and the Brazil zero-contribution concern (not reproducible; the real risk is the 2027 catalog gap).
 
 # Appendix A — FR + AE full inventory (code-cited)
 
