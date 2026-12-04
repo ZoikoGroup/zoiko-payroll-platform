@@ -93,8 +93,12 @@ def test_payment_mode_comes_from_bank_routing_else_plain_bank_transfer():
     from app.modules.payroll import payslip_profile as p
 
     assert p.payment_mode("TT") == "Bank Transfer (EFT)" and p.payment_mode("DE") == "Bank Transfer (SEPA)"
-    for country in ("HK", "SG", "SE", "IT", "JP", "NZ"):                # bank_routing has no scheme: plain, never invented
-        assert p.payment_mode(country) == "Bank Transfer", country
+    # Since 2026-12-03 (venu, owner-approved) these six name their real payment system
+    # too; a country bank_routing has no rail for still gets a plain "Bank Transfer".
+    assert {c: p.payment_mode(c) for c in ("HK", "SG", "SE", "IT", "JP", "NZ")} == {
+        "HK": "Bank Transfer (FPS / Autopay)", "SG": "Bank Transfer (GIRO / FAST)", "SE": "Bank Transfer (Bankgiro)",
+        "IT": "Bank Transfer (SEPA)", "JP": "Bank Transfer (Zengin)", "NZ": "Bank Transfer (Direct Credit)"}
+    assert p.payment_mode("XX") == "Bank Transfer"
     assert "NEFT" not in {p.payment_mode(c) for c in ("TT", "DE", "HK", "SG")}
 
 

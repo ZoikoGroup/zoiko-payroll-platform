@@ -299,15 +299,27 @@ function FieldError({ message }) {
   return <p className="mt-1 text-[11px] font-medium text-error">{message}</p>;
 }
 
+// Always shown on the General / Employee Categories / Leave & Overtime tabs:
+// greyed out with "No changes to save" until something is edited.
 function SaveBar({ changes, errorCount, saving, saveError, onSave, onDiscard }) {
+  const dirty = changes.length > 0;
   return (
     <div className="sticky bottom-4 z-20">
-      <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-3 rounded-[14px] border border-border bg-surface px-4 py-3 shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
-        <AlertTriangle size={16} className={errorCount || saveError ? "text-error" : "text-warning"} />
+      <div className={`mx-auto flex max-w-4xl flex-wrap items-center gap-3 rounded-[14px] border bg-surface px-4 py-3 ${
+        dirty ? "border-warning/40 shadow-[0_8px_24px_rgba(0,0,0,0.12)]" : "border-border shadow-[0_2px_8px_rgba(0,0,0,0.06)]"}`}>
+        {dirty
+          ? <AlertTriangle size={16} className={errorCount || saveError ? "text-error" : "text-warning"} />
+          : <Save size={16} className="text-foreground-muted" />}
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-semibold text-foreground">
-            {changes.length} unsaved change{changes.length === 1 ? "" : "s"}
-            <span className="font-normal text-foreground-muted"> · {changes.join(", ")}</span>
+            {dirty ? (
+              <>
+                {changes.length} unsaved change{changes.length === 1 ? "" : "s"}
+                <span className="font-normal text-foreground-muted"> · {changes.join(", ")}</span>
+              </>
+            ) : (
+              <span className="font-normal text-foreground-muted">No changes to save. Edit a field, then click Save changes.</span>
+            )}
           </p>
           {errorCount > 0 && (
             <p className="text-[11px] text-error">Fix {errorCount} problem{errorCount === 1 ? "" : "s"} marked in red before saving.</p>
@@ -317,7 +329,7 @@ function SaveBar({ changes, errorCount, saving, saveError, onSave, onDiscard }) 
         <button
           type="button"
           onClick={onDiscard}
-          disabled={saving}
+          disabled={saving || !dirty}
           className="inline-flex items-center gap-1.5 rounded-[10px] border border-border px-3.5 py-2 text-[13px] font-semibold text-foreground-muted hover:text-foreground disabled:opacity-50"
         >
           <RotateCcw size={14} /> Discard
@@ -325,7 +337,7 @@ function SaveBar({ changes, errorCount, saving, saveError, onSave, onDiscard }) 
         <button
           type="button"
           onClick={onSave}
-          disabled={saving || errorCount > 0}
+          disabled={saving || !dirty || errorCount > 0}
           className="inline-flex items-center gap-1.5 rounded-[10px] bg-error px-4 py-2 text-[13px] font-bold text-white shadow-[0_2px_8px_rgba(255,110,134,0.3)] disabled:opacity-50"
         >
           {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
@@ -1058,7 +1070,7 @@ export default function PayrollPolicyPage() {
         </div>
       )}
 
-      {(isDirty || saveError) && (
+      {(activeTab !== 3 || isDirty || saveError) && (
         <SaveBar
           changes={dirtyKeys.map((k) => DRAFT_SECTION_LABELS[k] || k)}
           errorCount={errorCount}

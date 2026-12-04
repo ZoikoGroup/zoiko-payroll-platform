@@ -129,13 +129,12 @@ def net_in_words(amount, country: str, currency_code: Optional[str]) -> str:
 
 
 def payment_mode(country: Optional[str]) -> str:
-    """The payment rail printed on the payslip: "Bank Transfer (EFT)" when bank_routing.py names a scheme for the
-    country, plain "Bank Transfer" when it does not (HK, SG, SE, IT, JP, NZ ...). No scheme name is ever invented, and
-    India's "NEFT" never appears for another country. (The repo stores no per-employee cheque/cash method: every
-    payslip here is a bank transfer.)"""
-    code = bank_routing.normalize_country(country)
-    rail = bank_routing.PAYMENT_MODE_LABEL.get(code or "")
-    return f"Bank Transfer ({rail})" if rail else "Bank Transfer"
+    """The payment rail printed on the payslip: "Bank Transfer (<rail>)" when bank_routing.py names one for the
+    country (since 2026-12-03 also HK FPS / Autopay, SG GIRO / FAST, SE Bankgiro, IT SEPA, JP Zengin, NZ Direct
+    Credit), plain "Bank Transfer" when it does not. India's "NEFT" never appears for another country. Delegates to
+    bank_routing.payslip_payment_mode_text, the single source every payslip uses. (The repo stores no per-employee
+    cheque/cash method: every payslip here is a bank transfer.)"""
+    return bank_routing.payslip_payment_mode_text(country)
 
 
 def employee_detail_cells(country: str, data: dict, identity_rows: list, mask_account) -> list:

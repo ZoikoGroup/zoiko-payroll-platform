@@ -45,7 +45,9 @@ def test_d_a_contractual_overtime_is_paid_and_counted_in_every_base(db, hk, monk
     assert D(trace["mpf"]["employee"]) == D("1150.00") and D(trace["mpf"]["employer"]) == D("1150.00")
     # Overtime is reported to the IRD; its IR56B item is PENDING in the earning-code catalogue (STEP 3),
     # so it stays visibly unmapped until the specialist answers — never silently dropped.
-    assert D(trace["ird"]["reportable"]["SALARY_WAGES"]) == D("8000.00")
+    # Basic is the default split's 50% of HK$20,000 (the default moved from
+    # 40/20/40 to 50/20/30 on 2026-12-03).
+    assert D(trace["ird"]["reportable"]["SALARY_WAGES"]) == D("10000.00")
     assert D(trace["ird"]["reportable"]["UNMAPPED_REQUIRES_CLASSIFICATION"]) == D("3000.00")
     assert D(trace["result"]["gross"]) == D("23000.00")
 

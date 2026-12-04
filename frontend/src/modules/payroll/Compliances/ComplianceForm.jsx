@@ -220,12 +220,17 @@ export default function ComplianceForm({ companyDetails, onUpdate, onTaxIdentifi
           </p>
           <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
             {taxFields.map((f) => {
-              const value = companyDetails?.taxIdentifiers?.[f.key] ?? (f.primary ? companyDetails?.taxNo || "" : "");
+              // The legacy single tax_no pre-fills the primary field only when it
+              // fits that field: a German org registered before the Steuernummer
+              // became primary holds its USt-IdNr. there, which is not a Steuernummer.
+              const legacyTaxNo = companyDetails?.taxNo || "";
+              const legacyFallback = f.primary && legacyTaxNo && isJurisdictionTaxValueValid(f, legacyTaxNo) ? legacyTaxNo : "";
+              const value = companyDetails?.taxIdentifiers?.[f.key] ?? legacyFallback;
               const invalid = Boolean(value) && !isJurisdictionTaxValueValid(f, value);
               return (
                 <div key={f.key}>
                   <label className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5 flex items-center gap-1.5">
-                    {f.label} {f.primary && <span className="text-error">*</span>}
+                    {f.label} {f.required && <span className="text-error">*</span>}
                   </label>
                   {Array.isArray(f.options) ? (
                     // Enumerated registration setting (only Singapore's schema declares options today).

@@ -18,7 +18,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.modules.payroll import service, switzerland_service
-from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+from app.modules.payroll.models import PayslipStatus
 from app.modules.payroll.engine.countries.switzerland_content import CH_FEDERAL_SEED_2026
 from app.modules.payroll.models import (
     ChEntityProfile, ChQstTariffFile, ChQstTariffRow, ChSchemeProfile, CompanyComplianceDetails, ContributionRate,
@@ -195,9 +195,35 @@ def test_a_blocked_worker_surfaces_like_italy(db, ch):
     db.query(TaxabilityRule).filter(TaxabilityRule.tax_component == "ch_ahv").update({"status": "Draft"})
     db.commit()
     run = _run(db, ch.org, 3)
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        service.generate_payslips_for_run(db, run, ch.org.id)
-    assert exc.value.key == "ch_taxability:ch_ahv"
+    # Since 2026-12-03 (like Italy): a FAILED payslip with the reason, not a
+    # whole-run abort; still no figures.
+    service.generate_payslips_for_run(db, run, ch.org.id)
+    item = _item(db, run, ch.emp)
+    assert item.status == PayslipStatus.FAILED
+    assert item.notes.startswith("[ch_taxability:ch_ahv]")
+    assert not item.net_pay
+
+
+def test_preview_shows_a_blocked_swiss_worker_with_every_reason(db, ch):
+    """Production 2026-12-03 (Tester_switzerland): a worker the Swiss resolver
+    blocks — no Approved earning classification, no employer / worker
+    profile — emptied the whole preview (0 employees, CHF 0.00, "did not
+    return a result"). The worker is now one blocked row naming every reason."""
+    from app.modules.payroll.models import PayrollEmployee
+
+    db.query(TaxabilityRule).filter(TaxabilityRule.tax_component == "ch_ahv").update({"status": "Draft"})
+    other = PayrollEmployee(organization_id=ch.org.id, employee_code="CH-BARE", name="Bare Swiss Worker",
+                            country_code="CH", ctc=D("78000"), compliance_fields={})
+    db.add(other)
+    db.commit()
+    out = service.preview_payroll_run(db, ch.org.id, [ch.emp.id, other.id], "CH", date(2026, 3, 1), date(2026, 3, 31))
+    rows = {r["employeeId"]: r for r in out["employees"]}
+    assert set(rows) == {ch.emp.id, other.id}
+    for row in rows.values():
+        assert row["blocked"] is True and row["blockedReasonCode"].upper().startswith("CH_")
+    assert "no Approved CH earning classification for ch_ahv" in rows[ch.emp.id]["blockedReasonMessage"]
+    assert "no CH statutory profile is in force" in rows[other.id]["blockedReasonMessage"]
+    assert out["totals"]["count"] == 0
 
 
 def test_canton_work_state_never_replaces_the_federal_rate_map(db, ch):
@@ -206,6 +232,33 @@ def test_canton_work_state_never_replaces_the_federal_rate_map(db, ch):
     run = _run(db, ch.org, 3)
     service.generate_payslips_for_run(db, run, ch.org.id)
     assert _item(db, run, ch.emp).ch_calculation_snapshot["totals"]["ch_employee_total"] is not None
+
+
+def test_the_one_click_standard_classification_is_enough_to_calculate(db, ch):
+    """2026-12-03: with only the standard set (Super Admin's one click), a
+    worker paid basic + HRA + special allowance + an org allowance
+    ("transport") + a bonus calculates — no ch_taxability / ch_classification
+    / ch_qst_treatment block."""
+    from app.modules.payroll import switzerland_service
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    from app.modules.payroll.policy.models import PolicyAllowanceComponent
+    from app.modules.payroll.policy.service import get_active_policy
+
+    db.query(TaxabilityRule).filter(TaxabilityRule.jurisdiction_country == "CH",
+                                    TaxabilityRule.tax_component != "ch_la").delete()
+    ch.emp.basic, ch.emp.hra = None, None                         # the policy split: basic, HRA, special
+    policy = get_active_policy(db, ch.org.id)
+    db.add(PolicyAllowanceComponent(policy_id=policy.id, key="transport", label="Transport", flat_amount=D("300")))
+    db.add(PayrollAttendanceRecord(organization_id=ch.org.id, employee_id=ch.emp.id, date=date(2026, 3, 10),
+                                   status="present", bonus=D("500"), rewards=D("0"), other_compensation=D("0")))
+    db.commit()
+    assert switzerland_service.apply_standard_ch_classification(db, actor_id=None)["created"] == 48
+    db.commit()
+
+    out = service.preview_payroll_run(db, ch.org.id, [ch.emp.id], "CH", date(2026, 3, 1), date(2026, 3, 31))
+    row = out["employees"][0]
+    assert not row.get("blocked"), row.get("blockedReasonMessage")
+    assert out["totals"]["count"] == 1 and out["totals"]["totalGross"] > 0
 
 
 def test_preview_payroll_run_carries_the_swiss_snapshot(db, ch):

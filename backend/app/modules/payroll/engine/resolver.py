@@ -353,6 +353,7 @@ def build_context_from_employee(
     poland_inputs: dict | None = None,
     malaysia_inputs: dict | None = None,
     belgium_inputs: dict | None = None,
+    pay_frequency_override: str | None = None,
 ) -> PayrollContext:
     """Helper to build a PayrollContext from a PayrollEmployee ORM object
     and pre-computed salary components. Tax-profile fields (tax_code,
@@ -412,7 +413,9 @@ def build_context_from_employee(
         has_postgrad_loan=bool(getattr(employee, "has_postgrad_loan", False)),
         church_tax_liable=bool(getattr(employee, "church_tax_liable", False)),
         tax_regime=getattr(employee, "tax_regime", None),
-        pay_frequency=getattr(employee, "pay_frequency", None) or "Monthly",
+        # A non-monthly payroll run's own schedule wins over the employee's
+        # stored frequency (the run's gross is CTC / that schedule's periods).
+        pay_frequency=pay_frequency_override or getattr(employee, "pay_frequency", None) or "Monthly",
         au_tfn_status=getattr(employee, "au_tfn_status", None),
         au_residency_status=getattr(employee, "au_residency_status", None),
         au_tax_free_threshold_claimed=getattr(employee, "au_tax_free_threshold_claimed", None),

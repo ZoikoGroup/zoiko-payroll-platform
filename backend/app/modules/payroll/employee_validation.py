@@ -1005,10 +1005,15 @@ class IEEmployeeValidation(EmployeeValidationStrategy):
         "sector_wage_order": {
             "choices": ["NONE", "ERO", "SEO"],
         },
+        # ISO 13616: IE + 2 check digits + 4-letter bank code + 6-digit sort
+        # code + 8-digit account = 22 characters. The old pattern demanded 2
+        # extra digits (IE + 22), which refused every genuine Irish IBAN.
+        # Check digits are verified in _validate_combination (mod 97).
         "iban": {
             "upper": True, "strip_chars": " ",
-            "pattern": re.compile(r"^IE\d{2}[A-Z]{4}\d{6}\d{8}\d{2}$"),
-            "error": "Irish IBAN must be IE followed by 22 characters (4 letters, then 16 digits).",
+            "pattern": re.compile(r"^IE\d{2}[A-Z]{4}\d{6}\d{8}$"),
+            "error": "Irish IBAN must be 22 characters: IE, 2 check digits, a 4-letter bank code, "
+                     "the 6-digit sort code and the 8-digit account number (e.g. IE29 AIBK 9311 5212 3456 78).",
         },
         "bic": {
             "upper": True, "strip_chars": " ",
@@ -1020,6 +1025,9 @@ class IEEmployeeValidation(EmployeeValidationStrategy):
     @classmethod
     def _validate_combination(cls, cleaned: dict) -> None:
         errors = []
+        iban = cleaned.get("iban")
+        if iban and not iban_checksum_ok(iban):
+            errors.append("IBAN fails the mod-97 check digits — check it against the bank statement.")
         claimed = cleaned.get("pension_qualifying_exemption_reference")
         if claimed and not cleaned.get("pension_qualifying_exemption_effective_from"):
             errors.append(

@@ -1254,6 +1254,8 @@ class PayrollRunPreviewRequest(BaseModel):
         description="simple|standard|enterprise — if omitted, resolved from the org's active policy.")
     pay_date: Optional[date] = Field(None, alias="payDate",
         description="The run's pay date. Required for Mexico (it selects the law, MX-004); ignored elsewhere.")
+    schedule: Optional[str] = Field(None,
+        description="Monthly | Weekly | Bi-Weekly | Semi-Monthly — the run wizard's pay schedule. Omitted = Monthly.")
     model_config = ConfigDict(populate_by_name=True)
 
 
@@ -1364,6 +1366,8 @@ class PayrollRunResponse(BaseModel):
     net:                   Decimal = Field(Decimal("0"), validation_alias="total_net", serialization_alias="net")
     notes:                 Optional[str] = None
     calculationMode:       Optional[str] = Field(None, validation_alias="calculation_mode", serialization_alias="calculationMode")
+    # Monthly | Weekly | Fortnightly | SemiMonthly; null = pre-schedule run (Monthly).
+    paySchedule:           Optional[str] = Field(None, validation_alias="pay_schedule", serialization_alias="paySchedule")
     createdAt:             datetime = Field(validation_alias="created_at", serialization_alias="createdAt")
     createdBy:             Optional[str] = Field(None, validation_alias="created_by_name", serialization_alias="createdBy")
     approvedBy:            Optional[str] = Field(None, validation_alias="approved_by_name", serialization_alias="approvedBy")

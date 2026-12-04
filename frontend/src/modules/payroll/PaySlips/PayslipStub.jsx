@@ -5,7 +5,7 @@ import StatutoryTraceDrawer from "../../../components/payroll/StatutoryTraceDraw
 import { formatCurrency, getCurrencyForJurisdiction } from "../../../utils/currency";
 import { earningLabels, netInWordsLine } from "../../../utils/payslipProfile";
 import { getPayrollLabels, getIdentityField, getIncomeTaxLines } from "../../../utils/jurisdictionLabels";
-import { bankPaymentModeLabel, bankBtfLabel, combineRoutingValue } from "../Payroll_Employees/bankFieldsFor";
+import { payslipPaymentModeText, bankBtfLabel, combineRoutingValue } from "../Payroll_Employees/bankFieldsFor";
 import { nlEmployeeLines, nlEmployerLines } from "../PayRollRuns/nlPayslipLines";
 import { beEmployeeLines, beEmployerLines, beObligationLines } from "../PayRollRuns/bePayslipLines";
 import { getPayslipById, getPayslipRenderedHtml } from "../../../service/payrollService";
@@ -650,7 +650,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
                 <div className="px-4 py-3 text-[12px] font-bold text-foreground-muted uppercase tracking-wider">{isUk ? "Pay Date" : "Salary Credit Date"}</div>
               </div>
               <div className="grid grid-cols-2">
-                <div className="px-4 py-3 text-[13px] font-medium text-foreground border-r border-border">{isUk ? "BACS" : `Bank Transfer (${bankPaymentModeLabel(payslip.country)})`}</div>
+                <div className="px-4 py-3 text-[13px] font-medium text-foreground border-r border-border">{payslipPaymentModeText(payslip.country || payslip.countryCode)}</div>
                 <div className="px-4 py-3 text-[13px] font-medium text-foreground">{isUk && ukDetails ? ukDate(ukDetails.payDate) : payslip.payDate || "\u2014"}</div>
               </div>
             </div>

@@ -283,6 +283,8 @@ function AttendanceLeaveBlock({ item, leave }) {
     ["Unpaid Leave", leave?.unpaidLeave],
     ["Sick Leave", leave?.sickLeave],
     ["Casual Leave", leave?.casualLeave],
+    ["Comp-Off", leave?.compOffLeave],
+    ["Other Paid Leave", leave?.otherLeave],
   ];
   return (
     <div className="mt-4 border-t border-border pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">

@@ -1,7 +1,7 @@
 """payroll_runs.excluded_employees: who a real run left out, and why
 
 Revision ID: e6b2d8f4a1c9
-Revises: d304f3ca7228
+Revises: a7c3e9f1b2d4
 Create Date: 2026-12-04 00:00:00.000000
 
 A real payroll run never drops anybody silently. Employees the admin unticks, and employees the run leaves out because they are
@@ -19,7 +19,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = 'e6b2d8f4a1c9'
-down_revision: Union[str, Sequence[str], None] = 'd304f3ca7228'
+down_revision: Union[str, Sequence[str], None] = 'a7c3e9f1b2d4'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -108,13 +108,14 @@ from fastapi import HTTPException, status as http_status
 # is the only other place in this file that still needs the per-country
 # deduction constants; it imports the rest of what it needs at its own
 # definition further down for the same reason.
-from app.modules.payroll.engine.standard import MONTHS_PER_YEAR
+from app.modules.payroll.engine.standard import MONTHS_PER_YEAR, PAYROLL_DAYS
 from app.modules.payroll.engine.countries.shared import (
     _YTD_ACCUMULATOR_ENABLED_COUNTRIES, _ORG_LEVY_ACCUMULATOR_ENABLED_COUNTRIES,
     _CA_ASSOCIATED_GROUP_ENABLED_COUNTRIES, _CA_OPTION2_WITHHOLDING_ENABLED_COUNTRIES,
     _UK_DERIVE_NI_CATEGORY_ENABLED_COUNTRIES, _UK_STATUTORY_LEAVE_PAY_ENABLED_COUNTRIES,
     _IE_STATUTORY_LEAVE_PAY_ENABLED_COUNTRIES,
     MissingComplianceConfigurationError,
+    resolve_periods_per_year,
 )
 
 
@@ -1672,7 +1673,7 @@ def check_jurisdiction_readiness(
 # Mexico (ZP-MX-ENG-001): MX-003 — only the signed, effective-dated canonical
 # pack; an org-synced copy would drop the row-level dates that separate the
 # January and February UMA rows (MX-004).
-_CANONICAL_PACK_ONLY_COUNTRIES = ("SG", "HK", "SA", "NL", "MX", "BR", "ZA", "PL", "MY", "BE", "AE", "ES")
+_CANONICAL_PACK_ONLY_COUNTRIES = ("SG", "HK", "SA", "NL", "MX", "BR", "ZA", "PL", "MY", "BE", "AE", "ES", "JP")
 # Countries whose payroll refuses an AMBIGUOUS resolution: more than one Active
 # canonical tax pack covering the payroll date (activation already forbids the
 # overlap; this keeps a corrupted / manually edited database from silently
@@ -21467,7 +21468,7 @@ def _preview_blocked_summary(results: list) -> list:
 
 def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[int], country: str,
                          period_start=None, period_end=None, calculation_mode: str = None,
-                         pay_date=None) -> dict:
+                         pay_date=None, schedule: Optional[str] = None) -> dict:
     """Dry-run payroll calculation: returns per-employee breakdowns without
     writing anything to the database. Uses the strategy-based payroll engine,
     so preview == persisted by construction.
@@ -21487,8 +21488,18 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     from app.modules.payroll.engine.jurisdictions.germany.pap.core import GermanyCalculationError
     from app.modules.payroll.engine.countries.france import FranceCalculationBlockedError
     from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError as _HongKongBlocked
+    import time as _time
+
+    _preview_started = _time.monotonic()
 
     country = _normalize_country(country)
+    # Pay schedule (venu 2026-12-03): a non-monthly preview pays CTC / periods
+    # per year with the frequency passed to the calculator, exactly like a run
+    # created with that schedule (see _compute_payslip_values).
+    _schedule = _normalize_run_schedule(schedule)
+    _validate_run_schedule_period(_schedule, period_start, period_end)
+    pay_frequency = None if _schedule == "Monthly" else _schedule
+    period_divisor = _period_divisor(pay_frequency)
     if country == "MX":
         # Mexico (MX-039): a preview never writes. The shared resolvers below
         # get-or-create the org's default policy (OOS-8); Mexico reads it
@@ -21506,11 +21517,14 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     # exists yet during preview, so period_end (falling back to today, the
     # resolver's own default) stands in for the eventual run.pay_date.
     org_opted_in = _org_uses_canonical_tax_pack(db, organization_id)
+    # Japan decides its rates on the run's pay date, not the period end.
+    _initial_rate_date = (pay_date or period_end or date.today()) if country == "JP" else (period_end or date.today())
     rate_map, slabs, _canonical_rates, _pack = _resolve_effective_rate_inputs(
-        db, organization_id, country, period_end or date.today(), org_opted_in,
+        db, organization_id, country, _initial_rate_date, org_opted_in,
     )
     allowance_components = (_mx_run.read_only_allowance_components(_mx_policy) if country == "MX"
                             else _resolve_allowance_components(db, organization_id))
+    allowance_components = _scale_allowance_components_to_period(allowance_components, pay_frequency)
 
     employees = db.query(PayrollEmployee).filter(
         PayrollEmployee.id.in_(employee_ids),
@@ -21579,8 +21593,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
         # block, a 4xx) still propagate with their own status and message.
         try:
             ctc = Decimal(str(getattr(emp, "ctc", 0) or 0))
-            monthly_gross = _round2(ctc / MONTHS_PER_YEAR) if ctc else Decimal("0")
-            if _ctc_includes_employer and ctc:
+            monthly_gross = _round2(ctc / period_divisor) if ctc else Decimal("0")
+            if pay_frequency:
+                _check_run_schedule_countries(pay_frequency, [
+                    _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country])
+            if _ctc_includes_employer and ctc and not pay_frequency:
                 # Same gross a real run will use (see _compute_payslip_values):
                 # priced with THIS employee's own country's rates.
                 _ctc_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
@@ -21602,25 +21619,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 if period_start and period_end else 0
             )
 
-            # Full monthly salary split — no proration in the 30-day model
-            stored_basic = getattr(emp, "basic", None)
-            stored_hra = getattr(emp, "hra", None)
-            if stored_basic is not None and stored_hra is not None:
-                monthly_basic = _round2(Decimal(str(stored_basic)) / MONTHS_PER_YEAR)
-                monthly_hra   = _round2(Decimal(str(stored_hra)) / MONTHS_PER_YEAR)
-                basic   = monthly_basic
-                hra     = monthly_hra
-            else:
-                basic_pct, hra_pct = _resolve_salary_split_pct(db, organization_id)
-                basic     = _round2(monthly_gross * basic_pct / 100)
-                hra       = _round2(monthly_gross * hra_pct / 100)
-            # Named allowance components (Transport/Medical/Other/...) are carved
-            # out of gross next, in both branches above — Special Allowance is
-            # still exactly the same remainder it always was, just computed
-            # after these named slices too. Empty `allowance_components` (the
-            # common case — no org has configured any yet) makes this a no-op.
-            allowance_items, allowance_total = _compute_allowance_components(allowance_components, monthly_gross)
-            special = _round2(monthly_gross - basic - hra - allowance_total)
+            emp_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
+            # Full period salary split — no proration in the 30-day model
+            basic, hra, special, allowance_items, allowance_total = _split_period_salary(
+                db, organization_id, emp, emp_country, monthly_gross, period_divisor, allowance_components,
+            )
 
             is_active = emp.status == EmployeeStatus.ACTIVE
             overtime = Decimal("0")
@@ -21643,10 +21646,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # the batch-level `country` exactly like _resolve_employee_country
             # does for every other entry point), not the caller's top-level
             # argument unconditionally — see _country_rate_cache's comment above.
-            emp_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
+            _emp_rate_date = (pay_date or period_end or date.today()) if emp_country == "JP" else (period_end or date.today())
             if emp_country not in _country_rate_cache:
                 _country_rate_cache[emp_country] = _resolve_effective_rate_inputs(
-                    db, organization_id, emp_country, period_end or date.today(), org_opted_in,
+                    db, organization_id, emp_country, _emp_rate_date, org_opted_in,
                 )
             emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[emp_country]
 
@@ -21704,7 +21707,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                         "HK", "calc_inputs", db, _hk_run, emp, (_emp_canonical_rates, emp_slabs, _emp_pack))
                 except _HongKongBlocked as exc:
                     results.append({
-                        "employeeId": emp.id, "country": emp_country, "employeeName": employee_name,
+                        "employeeId": emp.id, "country": emp_country,
+                        # employee_name is assigned further down the loop: reading it here raised
+                        # NameError (first employee) or showed the previous employee's name.
+                        "employeeName": getattr(emp, "name", None) or f"Employee #{emp.id}",
                         "department": getattr(emp, "department", None),
                         "attendanceStatus": "active" if is_active else "inactive",
                         "blocked": True,
@@ -21758,7 +21764,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # rows, notices, prior-bonus figures, work conditions and hours. Read-only.
             japan_inputs = (
                 jurisdiction_hooks.call("JP", "calc_inputs", db, None, emp, None,
-                                        as_of=period_end or date.today(),
+                                        as_of=(pay_date or period_end or date.today()),
                                         period=(period_start, period_end)
                                         if period_start and period_end else None)
                 if emp_country == "JP" else None
@@ -21961,6 +21967,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 unpaid_leave_days=unpaid_leave_days,
                 country=emp_country, rate_map=emp_rate_map, slabs=emp_slabs,
                 calendar_days=_calendar_days(period_start, period_end),
+                # Non-monthly run: per-day pay = period gross / days in the period.
+                **({"payroll_days": _calendar_days(period_start, period_end) or PAYROLL_DAYS,
+                    "pay_frequency_override": pay_frequency} if pay_frequency else {}),
                 code_wages_rules=code_wages_rules,
                 epf_base_rules=epf_base_rules, esi_base_rules=esi_base_rules, pt_base_rules=pt_base_rules,
                 ca_taxability_rules=ca_taxability_rules,
@@ -21988,7 +21997,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 belgium_inputs=be_inputs,
                 mexico_inputs=mexico_inputs,
                 brazil_inputs=brazil_inputs,
-                pay_date=period_end or date.today(),
+                pay_date=(pay_date or period_end or date.today()) if emp_country == "JP" else (period_end or date.today()),
                 ni_category_override=ni_category_override,
                 **ytd_inputs,
                 **org_levy_inputs,
@@ -22194,6 +22203,12 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             results.append(_preview_failure_row(db, emp, country, _exc))
             continue
 
+    # Timing per call: the wizard previews in batches (a 449-employee German
+    # request ran past the 120 s proxy timeout); the log shows the real cost.
+    import logging
+    logging.getLogger("zoiko").info(
+        "[payroll-preview] org=%s employees=%s blocked=%s seconds=%.1f", organization_id, len(results),
+        sum(1 for r in results if r.get("blocked")), _time.monotonic() - _preview_started)
     default_country = _resolve_org_country(db, organization_id)
     return {
         "employees": results,
@@ -22644,6 +22659,117 @@ def _calendar_days(period_start, period_end):
     if not period_start or not period_end or period_end < period_start:
         return None
     return (period_end - period_start).days + 1
+
+
+# ── Run pay schedule (Monthly / Weekly / Bi-Weekly / Semi-Monthly) ──────
+# The wizard's labels, and the PERIODS_PER_YEAR key the engine reads from
+# ctx.pay_frequency for each.
+_RUN_SCHEDULE_ALIASES = {
+    "monthly": "Monthly",
+    "weekly": "Weekly",
+    "bi-weekly": "Fortnightly", "biweekly": "Fortnightly", "fortnightly": "Fortnightly",
+    "semi-monthly": "SemiMonthly", "semimonthly": "SemiMonthly",
+}
+_RUN_SCHEDULE_LABELS = {"Monthly": "Monthly", "Weekly": "Weekly", "Fortnightly": "Bi-Weekly",
+                        "SemiMonthly": "Semi-Monthly"}
+# Countries whose calculator really de-annualises tax and contributions by
+# ctx.pay_frequency for that frequency. Everything else is written for
+# monthly pay (India TDS/PF/ESI/PT, Canada CPP/EI, Italy, Saudi Arabia, ...)
+# or refuses non-monthly pay itself, so a non-monthly run is refused for
+# those employees instead of being silently paid a monthly salary.
+# Fortnightly leaves out UK (no fortnightly NI bands) and BS/GY/TT/BB (only
+# weekly or monthly contribution ceilings); Semi-Monthly is US only.
+_RUN_SCHEDULE_COUNTRIES = {
+    "Weekly": frozenset({"AU", "UK", "US", "IE", "BS", "BB", "KY", "DO", "GY", "JM", "TT", "PR"}),
+    "Fortnightly": frozenset({"AU", "US", "IE", "KY", "DO", "JM", "PR"}),
+    "SemiMonthly": frozenset({"US"}),
+}
+
+
+def _normalize_run_schedule(value) -> str:
+    """Wizard label (or engine key) -> engine key. Blank = Monthly."""
+    text = (value or "").strip()
+    if not text:
+        return "Monthly"
+    key = _RUN_SCHEDULE_ALIASES.get(text.lower())
+    if key is None:
+        raise BadRequestException(
+            f"Unknown pay schedule {text!r}; expected one of {', '.join(_RUN_SCHEDULE_LABELS.values())}."
+        )
+    return key
+
+
+def _run_pay_frequency(run) -> Optional[str]:
+    """The run's non-monthly frequency, or None for a monthly run (and for
+    every run created before pay_schedule existed) — None keeps today's
+    monthly calculation exactly as it was."""
+    schedule = getattr(run, "pay_schedule", None) if run is not None else None
+    return schedule if schedule and schedule != "Monthly" else None
+
+
+def _validate_run_schedule_period(frequency: str, period_start, period_end) -> None:
+    """A non-monthly schedule must cover exactly one pay period of that
+    length, otherwise CTC / periods-per-year would pay the wrong amount for
+    the days in the run. Monthly runs are not checked (unchanged)."""
+    if frequency == "Monthly" or not period_start or not period_end:
+        return
+    days = (period_end - period_start).days + 1
+    label = _RUN_SCHEDULE_LABELS[frequency]
+    if frequency in ("Weekly", "Fortnightly"):
+        expected = 7 if frequency == "Weekly" else 14
+        if days != expected:
+            should_end = period_start + timedelta(days=expected - 1)
+            raise BadRequestException(
+                f"A {label} pay period is {expected} days. {period_start:%d-%m-%Y} to {period_end:%d-%m-%Y} is "
+                f"{days} days; for a period starting {period_start:%d-%m-%Y} the end date is {should_end:%d-%m-%Y}."
+            )
+        return
+    # Semi-Monthly: the 1st-15th or the 16th-last day of one month.
+    import calendar as _calendar
+    month_end = period_start.replace(day=_calendar.monthrange(period_start.year, period_start.month)[1])
+    first_half = period_start.day == 1 and period_end == period_start.replace(day=15)
+    second_half = period_start.day == 16 and period_end == month_end
+    if not (first_half or second_half):
+        raise BadRequestException(
+            "A Semi-Monthly pay period is the 1st to the 15th, or the 16th to the last day of the same month."
+        )
+
+
+def _check_run_schedule_countries(frequency: str, countries) -> None:
+    """Refuse a non-monthly run that includes an employee whose country's
+    calculator only supports monthly pay."""
+    if frequency == "Monthly":
+        return
+    supported = _RUN_SCHEDULE_COUNTRIES.get(frequency, frozenset())
+    unsupported = sorted({c for c in countries if c and c not in supported})
+    if unsupported:
+        label = _RUN_SCHEDULE_LABELS[frequency]
+        raise BadRequestException(
+            f"{label} pay isn't supported for {', '.join(unsupported)} — payroll for "
+            f"{'that country' if len(unsupported) == 1 else 'those countries'} is calculated monthly only. "
+            f"Untick {'it' if len(unsupported) == 1 else 'them'} under Jurisdictions or choose Monthly. "
+            f"{label} is available for: {', '.join(sorted(supported))}."
+        )
+
+
+def _period_divisor(frequency: Optional[str]) -> Decimal:
+    """Pay periods per year: 12 for a monthly run (frequency None)."""
+    return resolve_periods_per_year(frequency) if frequency else MONTHS_PER_YEAR
+
+
+def _scale_allowance_components_to_period(components: list, frequency: Optional[str]) -> list:
+    """Flat allowance amounts are configured per month; a non-monthly run
+    pays the same yearly amount spread over its own periods. Percentage
+    components already follow the (period) gross."""
+    if not frequency or not components:
+        return components
+    factor = MONTHS_PER_YEAR / _period_divisor(frequency)
+    scaled = []
+    for c in components:
+        if c.get("pct") is None and c.get("flat_amount") is not None:
+            c = {**c, "flat_amount": Decimal(str(c["flat_amount"])) * factor}
+        scaled.append(c)
+    return scaled
 
 
 def _count_unpaid_leave_days(db: Session, organization_id: int, employee_id: int,
@@ -27124,31 +27250,30 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
     from app.core.exceptions import GermanyCalculationBlockedException
 
     ctc = Decimal(str(getattr(employee, "ctc", 0) or 0))
-    # CTC / 12 — or, for India under the "CTC includes employer
-    # contributions" policy, the gross that leaves room for them.
-    monthly_gross = _monthly_gross_for(db, run.organization_id, employee, country, rate_map, allowance_components,
-                                       as_of=run.pay_date, calculation_mode=calculation_mode)
+    # Non-monthly run (Weekly / Bi-Weekly / Semi-Monthly): gross is CTC /
+    # that schedule's periods per year. None = monthly, unchanged below.
+    pay_frequency = _run_pay_frequency(run)
+    if pay_frequency:
+        _check_run_schedule_countries(pay_frequency, [country])
+        period_divisor = _period_divisor(pay_frequency)
+        monthly_gross = _round2(ctc / period_divisor) if ctc else Decimal("0")
+        allowance_components = _scale_allowance_components_to_period(allowance_components, pay_frequency)
+    else:
+        period_divisor = MONTHS_PER_YEAR
+        # CTC / 12 — or, for India under the "CTC includes employer
+        # contributions" policy, the gross that leaves room for them.
+        monthly_gross = _monthly_gross_for(db, run.organization_id, employee, country, rate_map, allowance_components,
+                                           as_of=run.pay_date, calculation_mode=calculation_mode)
 
     # Fixed 30-Day: count unpaid leave days only (no weekday/holiday logic)
     unpaid_leave_days = _count_unpaid_leave_days(
         db, run.organization_id, employee.id, run.period_start, run.period_end, records=attendance_records
     )
 
-    # Full monthly salary split — no proration in the 30-day model
-    stored_basic = getattr(employee, "basic", None)
-    stored_hra = getattr(employee, "hra", None)
-    if stored_basic is not None and stored_hra is not None:
-        basic   = _round2(Decimal(str(stored_basic)) / MONTHS_PER_YEAR)
-        hra     = _round2(Decimal(str(stored_hra)) / MONTHS_PER_YEAR)
-    else:
-        basic_pct, hra_pct = _resolve_salary_split_pct(db, run.organization_id)
-        basic     = _round2(monthly_gross * basic_pct / 100)
-        hra       = _round2(monthly_gross * hra_pct / 100)
-    # Named allowance components carved out of gross next — Special
-    # Allowance is still exactly the remainder, just computed after these
-    # named slices too. None/empty makes this a no-op (unchanged behavior).
-    allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
-    special = _round2(monthly_gross - basic - hra - allowance_total)
+    # Full period salary split — no proration in the 30-day model
+    basic, hra, special, allowance_items, allowance_total = _split_period_salary(
+        db, run.organization_id, employee, country, monthly_gross, period_divisor, allowance_components or [],
+    )
 
     is_active = employee.status == EmployeeStatus.ACTIVE
     overtime  = Decimal("0")
@@ -27418,6 +27543,10 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         unpaid_leave_days=unpaid_leave_days,
         country=country, rate_map=rate_map, slabs=slabs,
         calendar_days=_calendar_days(run.period_start, run.period_end),
+        # Non-monthly run: per-day pay = period gross / days in the period
+        # (the 30-day basis only makes sense for a monthly gross).
+        **({"payroll_days": _calendar_days(run.period_start, run.period_end) or PAYROLL_DAYS,
+            "pay_frequency_override": pay_frequency} if pay_frequency else {}),
         code_wages_rules=code_wages_rules,
         epf_base_rules=epf_base_rules, esi_base_rules=esi_base_rules, pt_base_rules=pt_base_rules,
         ca_taxability_rules=ca_taxability_rules,
@@ -28940,6 +29069,35 @@ def dialect_is_postgres(db: Session) -> bool:
         return False
 
 
+# Countries whose real run is all-or-nothing by design: a blocked employee
+# refuses the whole generation and nothing is committed. Singapore (SG-043):
+# generation is serialised per run and "nothing of a failed run is committed
+# (no partial payroll)". Their PREVIEW still lists blocked employees per row.
+_WHOLE_RUN_BLOCK_COUNTRIES = frozenset({"SG"})
+
+
+def _record_blocked_payslip(db: Session, run: PayrollRun, emp, country: str, exc, organization_id) -> None:
+    """A FAILED sentinel payslip (zero figures, reason in `notes`) for an
+    employee whose statutory calculation is blocked — the Germany / Mexico
+    pattern, for every other country's "calculation blocked" error. The
+    run keeps generating the other employees; regenerating the run retries
+    this employee (FAILED rows are cleared and re-attempted)."""
+    employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
+    key = str(getattr(exc, "key", None) or "BLOCKED")
+    reason = getattr(exc, "reason", None) or str(exc)
+    db.add(PayslipItem(
+        payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
+        employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+        notes=f"[{key}] {reason}"[:2000],
+    ))
+    db.flush()
+    log_activity(
+        db, organization_id,
+        f"Payroll for {employee_name} in run '{run.period_label}' is blocked: {reason}"[:1000],
+        ActivityStatus.INFO, actor_id=run.created_by,
+    )
+
+
 def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: int = None, employee_ids: List[int] = None) -> PayrollRun:
     """Generate a payslip for every Active employee in the org (or only the
     specified employee_ids if provided). Idempotent: re-running skips
@@ -28950,6 +29108,9 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
     aborting the whole batch — see the try/except inside the loop below
     for the exact contract. Every OTHER exception still propagates and
     aborts the whole call, exactly as before this phase."""
+    import time as _time
+
+    _generation_started = _time.monotonic()
     from app.core.exceptions import GermanyCalculationBlockedException
 
     if _sg_is_correction_run(run):
@@ -29110,12 +29271,11 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
             )
         except MissingComplianceConfigurationError as exc:
             # No active statutory pack / missing configuration for THIS employee's country: that employee is blocked (a FAILED
-            # row with the reason), the others are not affected.
-            db.add(PayslipItem(
-                payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-                employee_name=getattr(emp, "name", None) or f"Employee #{emp.id}", country_code=country,
-                status=PayslipStatus.FAILED, notes=f"[{exc.key}] {getattr(exc, 'reason', None) or str(exc)}"[:2000]))
-            db.flush()
+            # row with the reason), the others are not affected. Mexico dormancy / scope guards and Singapore (all-or-nothing
+            # by design, SG-043) still refuse the whole call.
+            if country in _WHOLE_RUN_BLOCK_COUNTRIES or str(getattr(exc, "key", "")).startswith("MX_"):
+                raise
+            _record_blocked_payslip(db, run, emp, country, exc, organization_id)
             continue
         # "country" stays in the dict — _generate_single_payslip takes it.
         # Only the caller's own reference (employee) is stripped.
@@ -29161,34 +29321,32 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
             # Mexico (Phase 6): a statutorily blocked Mexican employee becomes a
             # FAILED sentinel (zero fabricated figures) plus one preflight
             # exception per reason, like Germany below. Dormancy / scope
-            # refusals (and every other country) still abort the whole call.
+            # refusals still abort the whole call.
             from app.modules.payroll import mexico_run_service as _mx_run
 
             if exc.key in _mx_run.GUARD_CODES:
                 raise                                   # dormancy / scope: not about one employee, refuses the whole call
+            if country != "MX" and country not in _WHOLE_RUN_BLOCK_COUNTRIES:
+                # Every other country (Malaysia, Japan, New Zealand, Poland, UAE ...): the blocked employee gets the same FAILED
+                # sentinel with the reason, and the rest of the run is still generated.
+                _record_blocked_payslip(db, run, emp, country, exc, organization_id)
+                continue
+            if country != "MX":
+                raise                                   # Singapore: all-or-nothing by design (SG-043)
+            if not hasattr(exc, "reasons"):
+                raise
             employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
-            reason_text = getattr(exc, "reason", None) or str(exc)
-            if country == "MX" and hasattr(exc, "reasons"):
-                blocked_item = PayslipItem(
-                    payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-                    employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
-                    mx_calculation_snapshot=_mx_run.blocked_snapshot(exc), notes=f"[{exc.key}] {exc.reason}"[:2000],
-                )
-                db.add(blocked_item)
-                db.flush()
-                _mx_run.record_block(db, run, emp, blocked_item, exc)
-            else:
-                # Every other country (UAE, New Zealand, Japan ...): ONE blocked employee blocks only themselves, exactly like
-                # France: a FAILED row carrying the reason and no fabricated figures, and the rest of the run carries on.
-                db.add(PayslipItem(
-                    payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-                    employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
-                    notes=f"[{exc.key}] {reason_text}"[:2000],
-                ))
-                db.flush()
+            blocked_item = PayslipItem(
+                payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
+                employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+                mx_calculation_snapshot=_mx_run.blocked_snapshot(exc), notes=f"[{exc.key}] {exc.reason}"[:2000],
+            )
+            db.add(blocked_item)
+            db.flush()
+            _mx_run.record_block(db, run, emp, blocked_item, exc)
             log_activity(
                 db, organization_id,
-                f"Payroll for {employee_name} in run '{run.period_label}' is blocked: {reason_text}",
+                f"Payroll for {employee_name} in run '{run.period_label}' is blocked: {exc.reason}",
                 ActivityStatus.INFO, actor_id=run.created_by,
             )
             continue
@@ -29220,6 +29378,10 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
         seq += 1
 
     db.commit()
+    import logging
+    logging.getLogger("zoiko").info(
+        "[payroll-generate] org=%s run=%s employees=%s seconds=%.1f", organization_id, run.id,
+        len(employees), _time.monotonic() - _generation_started)
     return _recompute_run_aggregates(db, run)
 
 
@@ -32369,13 +32531,47 @@ def attempt_transmit_elster_transmission(db: Session, transmission_id: int, orga
 from app.modules.payroll.hardcoded_defaults import _DEFAULT_BASIC_PCT, _DEFAULT_HRA_PCT  # noqa: E402
 
 
+def _split_period_salary(
+    db: Session,
+    organization_id: Optional[int],
+    employee,
+    country: Optional[str],
+    monthly_gross: Decimal,
+    period_divisor: Decimal,
+    allowance_components: list,
+) -> tuple:
+    """Split period gross into (basic, hra, special, allowance_items, allowance_total).
+
+    Uses stored basic/hra when both are explicitly set; otherwise Japan puts
+    the full non-allowance salary into Basic (no India-style HRA/Special split,
+    which japan.py treats as unreviewed OTHER_EARNINGS), and other countries
+    use the org's Basic/HRA policy percentages.
+    """
+    allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
+    stored_basic = getattr(employee, "basic", None)
+    stored_hra = getattr(employee, "hra", None)
+    if stored_basic is not None and stored_hra is not None:
+        basic = _round2(Decimal(str(stored_basic)) / period_divisor)
+        hra = _round2(Decimal(str(stored_hra)) / period_divisor)
+        special = _round2(monthly_gross - basic - hra - allowance_total)
+        return basic, hra, special, allowance_items, allowance_total
+    if (country or "").upper() == "JP":
+        basic = _round2(monthly_gross - allowance_total)
+        return basic, Decimal("0"), Decimal("0"), allowance_items, allowance_total
+    basic_pct, hra_pct = _resolve_salary_split_pct(db, organization_id)
+    basic = _round2(monthly_gross * basic_pct / 100)
+    hra = _round2(monthly_gross * hra_pct / 100)
+    special = _round2(monthly_gross - basic - hra - allowance_total)
+    return basic, hra, special, allowance_items, allowance_total
+
+
 def _resolve_salary_split_pct(db: Session, organization_id: Optional[int]) -> tuple:
     """Basic/HRA-as-percentage-of-CTC. This is an organizational
     compensation-structure choice (not a tax law figure), so it lives on
     the org's own PayrollPolicy (basic_pct/hra_pct — Super Admin can set a
     default and lock it via policy_defaults, same mechanism as
     calculation_mode; the org can override when allowed). Falls back to
-    the platform default 50%/40% split (Special Allowance remainder: 10%) if no
+    the platform default 50%/20% split (Special Allowance remainder: 30%) if no
     policy exists yet or organization_id is unavailable — every org with its
     own PayrollPolicy basic_pct/hra_pct is unaffected by this constant either way."""
     if not organization_id:
@@ -33658,17 +33854,21 @@ def _refuse_if_selected_employees_blocked(db: Session, organization_id: int, emp
 
 def _record_run_exclusions(db: Session, run: PayrollRun, organization_id: int, requested_ids, left_out: list) -> None:
     """Persist who this run left out and why: unticked employees (an explicit selection) plus the inactive / late-joining
-    employees from the selection. Merged into any earlier record when a run is extended."""
+    employees from the selection. A large run is created in several calls (batches), so "unticked" is recomputed each time as
+    "eligible employees who still have no payslip in this run", never "not in this call"; other kinds merge by employee."""
+    from app.core.authz.scopes import organization_scoped
+
+    kept = [x for x in (run.excluded_employees or []) if x.get("kind") != "UNTICKED"
+            and x.get("employeeId") not in {y["employeeId"] for y in left_out}]
     excluded = list(left_out)
     if requested_ids:
-        from app.core.authz.scopes import organization_scoped
-
+        in_run = {r[0] for r in db.query(PayslipItem.employee_id).filter(PayslipItem.payroll_run_id == run.id).all()}
         unticked = organization_scoped(db, PayrollEmployee, organization_id).filter(
-            PayrollEmployee.status == EmployeeStatus.ACTIVE, ~PayrollEmployee.id.in_(list(requested_ids))).all()
+            PayrollEmployee.status == EmployeeStatus.ACTIVE).all()
         excluded += [{"employeeId": e.id, "name": e.name, "kind": "UNTICKED", "reason": "Left out of this run by the person who created it."}
-                     for e in unticked if not (e.date_of_joining and e.date_of_joining > run.period_start)]
-    prior = [x for x in (run.excluded_employees or []) if x.get("employeeId") not in {y["employeeId"] for y in excluded}]
-    run.excluded_employees = prior + excluded
+                     for e in unticked if e.id not in in_run and e.id not in set(requested_ids)
+                     and not (e.date_of_joining and e.date_of_joining > run.period_start)]
+    run.excluded_employees = kept + excluded
     db.commit()
 
 
@@ -33688,6 +33888,23 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
                 PayrollEmployee.status == EmployeeStatus.ACTIVE,
             ).all()
         }
+
+    # Pay schedule: it used to be dropped here, so every run was monthly.
+    # A non-monthly schedule must match its period length and may only
+    # include employees whose country calculator supports that frequency.
+    pay_schedule = _normalize_run_schedule(data.schedule)
+    _validate_run_schedule_period(pay_schedule, data.period_start, data.period_end)
+    if pay_schedule != "Monthly" and target_employee_ids:
+        from app.core.authz.scopes import organization_scoped
+
+        country_codes = {
+            row.country_code for row in organization_scoped(db, PayrollEmployee, organization_id)
+            .with_entities(PayrollEmployee.country_code)
+            .filter(PayrollEmployee.id.in_(list(target_employee_ids))).all()
+        }
+        _check_run_schedule_countries(
+            pay_schedule, {_resolve_employee_country(db, organization_id, code) for code in country_codes},
+        )
 
     # ── Existing-run guard: only one PayrollRun per org+period. If one
     # already exists, extend it with whichever requested employees aren't
@@ -33717,6 +33934,12 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
             raise HTTPException(
                 status_code=http_status.HTTP_400_BAD_REQUEST,
                 detail=f"Payroll Run for this payroll period already exists. See run '{existing_run.period_label}' (ID {existing_run.id}).",
+            )
+        existing_schedule = existing_run.pay_schedule or "Monthly"
+        if existing_schedule != pay_schedule:
+            raise BadRequestException(
+                f"Run '{existing_run.period_label}' for this period is {_RUN_SCHEDULE_LABELS[existing_schedule]}; "
+                f"employees can't be added to it on a {_RUN_SCHEDULE_LABELS[pay_schedule]} schedule."
             )
 
         # Per-employee attendance gate (replaces the old "any record at all
@@ -33776,7 +33999,7 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
 
     payload = data.model_dump(exclude={"auto_generate_payslips", "schedule", "employeeIds", "totals", "calculation_mode",
                                        "attendance_override_reason"})
-    run = PayrollRun(created_by=created_by, calculation_mode=calculation_mode, **payload)
+    run = PayrollRun(created_by=created_by, calculation_mode=calculation_mode, pay_schedule=pay_schedule, **payload)
     if organization_id is not None:
         run.organization_id = organization_id
         from app.core.code_generation import generate_business_code
@@ -35234,6 +35457,8 @@ def add_payslip_item(db: Session, run_id: int, data: PayslipItemCreate, organiza
         period_start=run.period_start, period_end=run.period_end,
         ni_category_override=ni_category_override,
         calendar_days=_calendar_days(run.period_start, run.period_end),
+        # Same frequency the run's generated payslips were calculated with.
+        **({"pay_frequency_override": _run_pay_frequency(run)} if _run_pay_frequency(run) else {}),
         **reciprocity,
         **germany_kwargs,
         france_inputs=france_inputs,
@@ -35600,7 +35825,8 @@ def get_run_leave_summary(db: Session, run_id: int, organization_id: int = None)
         PayrollAttendanceRecord.date <= run.period_end,
     )
     summary = {
-        emp_id: {"present": 0, "absent": 0, "paidLeave": 0, "unpaidLeave": 0, "sickLeave": 0, "casualLeave": 0}
+        emp_id: {"present": 0, "absent": 0, "paidLeave": 0, "unpaidLeave": 0, "sickLeave": 0, "casualLeave": 0,
+                 "compOffLeave": 0, "otherLeave": 0}
         for emp_id in employee_ids
     }
     for record in query.all():
@@ -35610,10 +35836,16 @@ def get_run_leave_summary(db: Session, run_id: int, organization_id: int = None)
         elif record.status == "absent":
             bucket["absent"] += 1
         elif record.status == "leave":
-            leave_key = {
-                "paid": "paidLeave", "unpaid": "unpaidLeave",
-                "sick": "sickLeave", "casual": "casualLeave",
-            }.get(record.leave_type, "unpaidLeave")
+            # Same rule payroll deducts by (_count_unpaid_leave_days): only
+            # "unpaid" or a blank type is unpaid; any other type is paid
+            # (comp-off, and e.g. statutory or New Zealand types -> otherLeave).
+            if record.leave_type is None:
+                leave_key = "unpaidLeave"
+            else:
+                leave_key = {
+                    "paid": "paidLeave", "unpaid": "unpaidLeave",
+                    "sick": "sickLeave", "casual": "casualLeave", "compOff": "compOffLeave",
+                }.get(record.leave_type, "otherLeave")
             bucket[leave_key] += 1
     return summary
 
@@ -37451,11 +37683,10 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     c.line(col_mid, y, col_mid, y - 2 * pd_row_h)
     c.line(margin_l, y - pd_row_h, margin_r, y - pd_row_h)
 
-    if country == "IN":
-        pay_cells = [("Payment Mode", "Bank Transfer (NEFT)"), ("Salary Credit Date", fmt_date(data["payDate"]))]
-    else:
-        # The country's own payment rail from bank_routing.py, or plain "Bank Transfer" when it has no scheme.
-        pay_cells = [("Payment Mode", _payslip_profile.payment_mode(country)), ("Salary Credit Date", fmt_date(data["payDate"]))]
+    # The country's own payment rail (Direct Entry, BACS, ACH, SEPA, NEFT, ...) from
+    # bank_routing.payslip_payment_mode_text, the single source for every payslip.
+    pay_cells = [("Payment Mode", bank_routing.payslip_payment_mode_text(country)),
+                 ("Salary Credit Date", fmt_date(data["payDate"]))]
     c.setFillColor(gray_900)
     c.setFont(FB, 10)
     for _i, (_label, _value) in enumerate(pay_cells):          # label row first, then the value row (as before)
@@ -38485,7 +38716,7 @@ def _recompute_leave_balances_used(db: Session, organization_id: int) -> None:
     Management page silently falls back to displaying frontend-only defaults
     for every employee.
     """
-    DEFAULT_LEAVE_TOTALS = {"paid": 20, "unpaid": 10, "sick": 12, "compOff": 5}
+    DEFAULT_LEAVE_TOTALS = _DEFAULT_LEAVE_TOTALS
 
     allocations = db.query(PayrollLeaveAllocation).filter(
         PayrollLeaveAllocation.organization_id == organization_id,
@@ -38648,15 +38879,64 @@ def _update_existing_leave_request(
             _update_leave_balance(db, req.employee_id, new_leave_type, organization_id)
 
 
+# Leave types counted in working days (weekly offs and holidays skipped).
+# Statutory leave (maternity, paternity, adoption, ...) runs in calendar
+# days, and New Zealand counts its own Holidays Act days, so both keep
+# every calendar day of the range.
+_WORKING_DAY_LEAVE_TYPES = frozenset({"paid", "unpaid", "sick", "casual", "compOff"})
+
+
+def _leave_dates(db: Session, organization_id: int, employee_id: int, leave_type: Optional[str],
+                 start: date, end: date) -> List[date]:
+    """The dates a leave request covers. For the generic leave types: only
+    working days — the Payroll Policy's weekly off days and the holidays of
+    the employee's country are skipped, the same days the attendance gate
+    treats as not expected. Otherwise every calendar day in the range."""
+    if not start or not end or end < start:
+        return []
+    all_days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    if leave_type not in _WORKING_DAY_LEAVE_TYPES:
+        return all_days
+    from app.core.authz.scopes import organization_scoped
+    employee = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id == employee_id).first() if organization_id else None
+    if employee is None:
+        return all_days
+    from app.modules.payroll.nz_leave_service import is_nz_employee
+    if is_nz_employee(db, organization_id, employee):
+        return all_days
+    weekly_off = set(_attendance_policy_settings(db, organization_id)["weeklyOffDays"])
+    try:
+        emp_country = (_resolve_employee_country(db, organization_id, employee.country_code) or "").strip().upper()
+    except Exception:
+        emp_country = ""
+    holiday_countries: Dict[date, set] = {}
+    for h_date, h_country in db.query(PayrollHoliday.date, PayrollHoliday.country).filter(
+        PayrollHoliday.organization_id == organization_id,
+        PayrollHoliday.date >= start,
+        PayrollHoliday.date <= end,
+    ).all():
+        holiday_countries.setdefault(h_date, set()).add((h_country or "").strip().upper())
+    working = []
+    for day in all_days:
+        if day.weekday() in weekly_off:
+            continue
+        countries = holiday_countries.get(day)
+        if countries and ("" in countries or not emp_country or emp_country in countries):
+            continue
+        working.append(day)
+    return working
+
+
 def _sync_leave_to_attendance(
     db: Session,
     leave_request: PayrollLeaveRequest,
     organization_id: int,
 ) -> None:
-    """Create/update attendance records for a leave request's date range."""
-    current = date.today()
-    d = leave_request.start_date
-    while d <= leave_request.end_date:
+    """Create/update attendance records for the days a leave request covers
+    (working days only for the generic leave types — see _leave_dates)."""
+    for d in _leave_dates(db, organization_id, leave_request.employee_id, leave_request.leave_type,
+                          leave_request.start_date, leave_request.end_date):
         existing = db.query(PayrollAttendanceRecord).filter(
             PayrollAttendanceRecord.organization_id == organization_id,
             PayrollAttendanceRecord.employee_id == leave_request.employee_id,
@@ -38681,7 +38961,6 @@ def _sync_leave_to_attendance(
                 leave_request_id=leave_request.id,
             )
             db.add(rec)
-        d += timedelta(days=1)
     db.flush()
 
 
@@ -38690,19 +38969,33 @@ def _remove_linked_attendance(
     leave_request: PayrollLeaveRequest,
     organization_id: int,
 ) -> None:
-    """Revert attendance records linked to a rejected/cancelled leave request."""
+    """Undo the attendance a rejected/cancelled leave request wrote.
+
+    These days used to be set to "absent" — which payroll counts as unpaid,
+    so rejecting a leave cut the employee's pay, even for days that had no
+    attendance before the approval. Now a day with a recorded check-in,
+    check-out or extra pay goes back to "present"; any other day is removed, so it is
+    "not recorded" again and the attendance gate asks for it before payroll.
+
+    Leave balances are not touched here: the caller (review_payroll_leave_
+    request) gives back the request's days once, and the Leave page
+    recomputes "used" from approved requests on every load."""
     records = db.query(PayrollAttendanceRecord).filter(
         PayrollAttendanceRecord.organization_id == organization_id,
         PayrollAttendanceRecord.employee_id == leave_request.employee_id,
         PayrollAttendanceRecord.leave_request_id == leave_request.id,
     ).all()
     for rec in records:
-        old_lt = rec.leave_type
-        rec.status = "absent"
-        rec.leave_type = None
-        rec.leave_request_id = None
-        if old_lt:
-            _restore_leave_balance(db, rec.employee_id, old_lt, organization_id)
+        # Rewards / bonus / other compensation are pay — never deleted with the row.
+        has_pay_extras = any(Decimal(str(getattr(rec, f) or 0)) != 0
+                             for f in ("rewards", "bonus", "other_compensation"))
+        if rec.check_in or rec.check_out or has_pay_extras:
+            rec.status = "present"
+            rec.leave_type = None
+            rec.leave_request_id = None
+            rec.is_half_day = False
+        else:
+            db.delete(rec)
     db.flush()
 
 
@@ -38938,8 +39231,14 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
         elif rec.status == "leave" and prev_status == "leave" and rec.leave_type != prev_leave_type:
             _sync_attendance_update_to_leave(db, rec, organization_id)
         elif prev_status == "leave" and rec.status != "leave":
-            _maybe_remove_leave_request(db, rec.leave_request_id, organization_id)
+            # Unlink (and flush) BEFORE the clean-up: _maybe_remove_leave_request
+            # keeps a request that any attendance row still points at, and this
+            # row used to still point at it — so the auto-created request was
+            # never removed and kept counting as used leave.
+            old_request_id = rec.leave_request_id
             rec.leave_request_id = None
+            db.flush()
+            _maybe_remove_leave_request(db, old_request_id, organization_id)
 
     # Ids are assigned by the flush above; read them before commit expires
     # the objects, then reload everything in a few batched queries instead of
@@ -41902,20 +42201,106 @@ def _ie_sick_leave_summary(db: Session, record: PayrollLeaveRequest) -> Optional
     }
 
 
+def _check_paid_leave_eligible(db: Session, organization_id: int, employee_id: int, leave_type: Optional[str]) -> None:
+    """Refuse paid leave for an employee whose Payroll Policy category
+    (Full-time / Part-time / Contract / Intern) has "Paid leave eligible"
+    turned off. No matching category = no restriction (unchanged)."""
+    if leave_type != "paid":
+        return
+    from app.core.authz.scopes import organization_scoped
+
+    employee = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id == employee_id).first() if organization_id else None
+    if employee is None or not employee.employment_type:
+        return
+    from app.modules.payroll.policy.service import get_active_policy
+    policy = get_active_policy(db, organization_id)
+    key = str(employee.employment_type).strip().lower().replace("-", "_").replace(" ", "_")
+    category = next((c for c in (getattr(policy, "employee_categories", None) or []) if c.category == key), None)
+    if category is not None and not category.paid_leave_eligible:
+        raise BadRequestException(
+            f"{employee.name or 'This employee'} is {employee.employment_type}, and the Payroll Policy says "
+            f"{employee.employment_type} employees are not eligible for paid leave. Use unpaid leave instead, "
+            "or change the category in Payroll Policy."
+        )
+
+
+# Default allocation per leave type for an employee without one (matches
+# the Leave Management page's own defaults).
+_DEFAULT_LEAVE_TOTALS = {"paid": 20, "unpaid": 10, "sick": 12, "compOff": 5}
+# Leave types whose balance limits approval. Unpaid leave is never limited.
+_BALANCE_LIMITED_LEAVE_TYPES = frozenset({"paid", "sick", "casual", "compOff"})
+
+
+def _check_leave_balance(db: Session, organization_id: int, record: PayrollLeaveRequest) -> None:
+    """Refuse to approve a request that takes more days than the employee
+    has left of that leave type. "Used" is counted from the approved
+    requests (the same source the Leave page recomputes balances from).
+    New Zealand keeps its own Holidays Act entitlement check."""
+    lt = record.leave_type
+    if lt not in _BALANCE_LIMITED_LEAVE_TYPES:
+        return
+    from app.core.authz.scopes import organization_scoped
+
+    employee = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id == record.employee_id).first() if organization_id else None
+    from app.modules.payroll.nz_leave_service import is_nz_employee
+    if is_nz_employee(db, organization_id, employee):
+        return
+    alloc = db.query(PayrollLeaveAllocation).filter(
+        PayrollLeaveAllocation.organization_id == organization_id,
+        PayrollLeaveAllocation.employee_id == record.employee_id,
+    ).first()
+    balances = (alloc.leave_balances or {}) if alloc else {}
+    if lt in balances:
+        total = balances[lt].get("total")
+    else:
+        total = _DEFAULT_LEAVE_TOTALS.get(lt)
+    # No positive allocation = not limited. Approval itself writes a
+    # {"used": 0, "total": 0} placeholder for a type the employee had no
+    # allocation for, so 0 means "never configured", not "none allowed".
+    if not total or int(total) <= 0:
+        return
+    used = db.query(sa_func.coalesce(sa_func.sum(PayrollLeaveRequest.days), 0)).filter(
+        PayrollLeaveRequest.organization_id == organization_id,
+        PayrollLeaveRequest.employee_id == record.employee_id,
+        PayrollLeaveRequest.leave_type == lt,
+        PayrollLeaveRequest.status == "approved",
+        PayrollLeaveRequest.id != record.id,
+    ).scalar() or 0
+    remaining = max(int(total) - int(used), 0)
+    if record.days > remaining:
+        raise BadRequestException(
+            f"Not enough {lt} leave: {remaining} of {int(total)} day(s) left, and this request is "
+            f"{record.days} day(s). Raise the allocation on the Leave page or approve fewer days."
+        )
+
+
 def create_payroll_leave_request(db: Session, data, organization_id: int) -> dict:
     from app.modules.payroll import nz_leave_service
     nz_leave_service.guard_generic_request(db, data, organization_id)
     start = data.startDate if hasattr(data, "startDate") else data.start_date
     end = data.endDate if hasattr(data, "endDate") else data.end_date
-    days = (end - start).days + 1
+    employee_id = data.employeeId if hasattr(data, "employeeId") else data.employee_id
+    leave_type = data.leaveType if hasattr(data, "leaveType") else data.leave_type
+    if end < start:
+        raise BadRequestException("The leave end date is before its start date.")
+    _check_paid_leave_eligible(db, organization_id, employee_id, leave_type)
+    # Working days only for the generic leave types (weekly offs and
+    # holidays are not leave) — see _leave_dates.
+    days = len(_leave_dates(db, organization_id, employee_id, leave_type, start, end))
+    if days == 0:
+        raise BadRequestException(
+            "Those dates are all weekly off days or holidays, so there is no working day to take leave on."
+        )
 
     record = PayrollLeaveRequest(
         organization_id=organization_id,
-        employee_id=data.employeeId if hasattr(data, "employeeId") else data.employee_id,
-        leave_type=data.leaveType if hasattr(data, "leaveType") else data.leave_type,
+        employee_id=employee_id,
+        leave_type=leave_type,
         start_date=start,
         end_date=end,
-        days=max(1, days),
+        days=days,
         reason=data.reason if hasattr(data, "reason") else None,
         status="pending",
         source=data.source if hasattr(data, "source") else "manual",
@@ -42319,6 +42704,12 @@ def review_payroll_leave_request(db: Session, request_id: int, data, organizatio
 
     prev_status = record.status
     new_status = data.status if hasattr(data, "status") else None
+
+    # Refuse before anything is written: paid leave for an ineligible
+    # category, or more days than the employee has left.
+    if new_status == "approved" and prev_status != "approved":
+        _check_paid_leave_eligible(db, organization_id, record.employee_id, record.leave_type)
+        _check_leave_balance(db, organization_id, record)
 
     if new_status and new_status in ("approved", "rejected"):
         record.status = new_status
