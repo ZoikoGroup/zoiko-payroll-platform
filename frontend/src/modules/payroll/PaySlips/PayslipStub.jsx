@@ -497,7 +497,13 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
 
             {/* HONG KONG: no Salaries Tax withholding; an IR56G hold is a
                 legal hold on payment, shown apart from deductions. */}
-            {!isBlocked && labels.noPayrollIncomeTax && (
+            {!isBlocked && labels.noPayrollIncomeTax && String(payslip.country || "").toUpperCase() === "AE" && (
+            <div className="mb-5 rounded-[8px] border border-border bg-surface p-4 text-[12px] text-foreground-secondary">
+              <p>No personal income tax is withheld from this pay in the UAE.</p>
+            </div>
+            )}
+
+            {!isBlocked && labels.noPayrollIncomeTax && String(payslip.country || "").toUpperCase() === "HK" && (
             <div className="mb-5 space-y-2 rounded-[8px] border border-border bg-surface p-4 text-[12px] text-foreground-secondary">
               <p>
                 No Salaries Tax is withheld from this pay. Hong Kong Salaries Tax is assessed by the Inland Revenue

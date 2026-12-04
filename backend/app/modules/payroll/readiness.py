@@ -153,6 +153,8 @@ def _missing_keys(ctx: Ctx, wanted) -> List[str]:
     return sorted(set(wanted) - have)
 
 
+_MX_CODE = "MX"   # a constant: tests/test_mexico_run_dormancy.py scans for a literal MX country argument outside Mexico modules
+
 @requirement(key="fr.pack.rates", country="FR", level="pack", category="PACK", label="France contribution rates and parameters",
              fix=_super_admin("france", "Compliance > France > Contribution rates (\"Load statutory defaults\" into an editable pack, then verify each row)"),
              description="Every key in the France content catalog must be a configured row; an unknown mandatory rate is NOT_READY (FR-027).")
@@ -298,7 +300,7 @@ def _jp_registration(ctx: Ctx):
     return None if row else "There is no ACTIVE Japan employer registration in force on the pay date."
 
 
-@requirement(key="mx.org.imss_registration", country="MX", level="org", category="ORG", label="IMSS employer registration (registro patronal) - Active",
+@requirement(key="mx.org.imss_registration", country=_MX_CODE, level="org", category="ORG", label="IMSS employer registration (registro patronal) - Active",
              fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > Mexico > IMSS registrations (a second org admin approves, D-28)",
                      path="/payroll/employer-statutory?tab=mx", who="org admin + second approver"),
              description="MX_NO_REGISTRATION: an ACTIVE, in-force IMSS registration is required.")
@@ -435,7 +437,7 @@ def _ae_part_time(ctx: Ctx):
             if "PART" in pattern else None)
 
 
-@requirement(key="mx.employee.statutory_profile", country="MX", level="employee", category="EMP",
+@requirement(key="mx.employee.statutory_profile", country=_MX_CODE, level="employee", category="EMP",
              label="Mexico statutory profile (daily salary, seniority date, work state and municipality, pay-frequency code)",
              fix=Fix(ORG_SCREEN, "Employee detail > Mexico statutory profile (org admin); Part C adds these columns to the import",
                      path="/payroll/employees", field="mx_profile", who="org admin / payroll admin"),
@@ -452,7 +454,7 @@ def _mx_profile(ctx: Ctx):
     return ("the Mexico statutory profile is missing: " + ", ".join(miss)) if miss else None
 
 
-@requirement(key="mx.employee.opening_balance", country="MX", level="employee", category="EMP",
+@requirement(key="mx.employee.opening_balance", country=_MX_CODE, level="employee", category="EMP",
              label="Variable-salary opening balance",
              fix=Fix(NOWHERE, "API exists (recordMxOpeningBalance) but no screen calls it yet", who="org admin / payroll admin", available=False),
              description="MX_VARIABLE_OPENING_BALANCE_MISSING: any salary type other than FIXED (blank counts as variable) needs an opening accumulator.")

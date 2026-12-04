@@ -21427,6 +21427,21 @@ def _preview_failure_row(db: Session, emp, default_country: str, exc: Exception)
     }
 
 
+def _mx_blocked_row(emp, default_country: str, exc: Exception) -> dict:
+    """Mexico: a blocked employee is that employee's blocked row (every reason named), like every other country. The earlier
+    whole-run refusal worked around a shared response model that had no blocked-row shape (docs/mexico OOS-9); that shape exists
+    now. Dormancy / scope refusals (GUARD_CODES) still refuse the whole run: they are not about one employee."""
+    reasons = list(getattr(exc, "reasons", None) or [(getattr(exc, "key", "BLOCKED"), getattr(exc, "reason", None) or str(exc))])
+    return {
+        "employeeId": getattr(emp, "id", None), "country": (getattr(emp, "country_code", None) or default_country),
+        "employeeName": getattr(emp, "name", None) or "", "department": getattr(emp, "department", None),
+        "attendanceStatus": "active", "blocked": True,
+        "blockedReasonCode": reasons[0][0] if len(reasons) == 1 else getattr(exc, "key", reasons[0][0]),
+        "blockedReasonMessage": "; ".join(f"{k}: {m}" for k, m in reasons),
+        "calculationTrace": None,
+    }
+
+
 # Run-level wording for the codes whose engine message is long. Display text only - no rate or rule lives here.
 _BLOCKED_SUMMARY_TEXT = {
     "PAS_NOT_RESOLVED": "France PAS rate not available (no personalised rate and no neutral grid applied for the "
@@ -21800,7 +21815,8 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                     # required — OOS-9), and a row of zeros would fabricate figures.
                     if exc.key in _mx_run.GUARD_CODES:
                         raise
-                    raise _mx_run.preview_block(exc, emp)
+                    results.append(_mx_blocked_row(emp, country, exc))
+                    continue
                 basic, hra, special = _mx_split["basic"], Decimal("0"), Decimal("0")
                 overtime = _mx_split["overtime"]
                 additional_compensation = _mx_split["extras"]
@@ -22014,7 +22030,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                     raise
                 from app.modules.payroll import mexico_run_service as _mx_run
 
-                raise _mx_run.preview_block(exc, emp)
+                if exc.key in _mx_run.GUARD_CODES:
+                    raise
+                results.append(_mx_blocked_row(emp, country, exc))
+                continue
             except FranceCalculationBlockedError as exc:
                 # Same diagnostic contract as Germany below: one blocked France
                 # employee never aborts the whole preview (FR-027 reason shown).
@@ -22163,7 +22182,12 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # plain missing statutory row is one too. For ONE employee it is that employee's blocked row, not a refusal of
             # the whole run. Mexico keeps its own all-or-nothing preview_block (raised above as an HTTPException).
             if str(locals().get("emp_country") or getattr(emp, "country_code", None) or country).upper() == "MX":
-                raise
+                from app.modules.payroll import mexico_run_service as _mx_run
+
+                if getattr(_exc, "key", None) in _mx_run.GUARD_CODES:
+                    raise
+                results.append(_mx_blocked_row(emp, country, _exc))
+                continue
             results.append(_preview_failure_row(db, emp, country, _exc))
             continue
         except Exception as _exc:
@@ -29073,15 +29097,26 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
         # was computed from. Everything batch-specific stays here: payslip
         # number sequencing, the batched attendance map, calc_cache reuse,
         # and PARTIAL activity logging (which is a batch-surface concern).
-        resolved_inputs = _resolve_payslip_generation_inputs(
-            db, run, emp, organization_id,
-            calculation_mode=calculation_mode,
-            allowance_components=allowance_components,
-            org_opted_in=org_opted_in,
-            payslip_number=payslip_number,
-            calc_cache=calc_cache,
-            attendance_by_employee=attendance_by_employee,
-        )
+        country = _normalize_country(emp.country_code or "") if getattr(emp, "country_code", None) else None
+        try:
+            resolved_inputs = _resolve_payslip_generation_inputs(
+                db, run, emp, organization_id,
+                calculation_mode=calculation_mode,
+                allowance_components=allowance_components,
+                org_opted_in=org_opted_in,
+                payslip_number=payslip_number,
+                calc_cache=calc_cache,
+                attendance_by_employee=attendance_by_employee,
+            )
+        except MissingComplianceConfigurationError as exc:
+            # No active statutory pack / missing configuration for THIS employee's country: that employee is blocked (a FAILED
+            # row with the reason), the others are not affected.
+            db.add(PayslipItem(
+                payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
+                employee_name=getattr(emp, "name", None) or f"Employee #{emp.id}", country_code=country,
+                status=PayslipStatus.FAILED, notes=f"[{exc.key}] {getattr(exc, 'reason', None) or str(exc)}"[:2000]))
+            db.flush()
+            continue
         # "country" stays in the dict — _generate_single_payslip takes it.
         # Only the caller's own reference (employee) is stripped.
         country = resolved_inputs["country"]
@@ -29129,20 +29164,31 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
             # refusals (and every other country) still abort the whole call.
             from app.modules.payroll import mexico_run_service as _mx_run
 
-            if country != "MX" or not hasattr(exc, "reasons") or exc.key in _mx_run.GUARD_CODES:
-                raise
+            if exc.key in _mx_run.GUARD_CODES:
+                raise                                   # dormancy / scope: not about one employee, refuses the whole call
             employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
-            blocked_item = PayslipItem(
-                payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-                employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
-                mx_calculation_snapshot=_mx_run.blocked_snapshot(exc), notes=f"[{exc.key}] {exc.reason}"[:2000],
-            )
-            db.add(blocked_item)
-            db.flush()
-            _mx_run.record_block(db, run, emp, blocked_item, exc)
+            reason_text = getattr(exc, "reason", None) or str(exc)
+            if country == "MX" and hasattr(exc, "reasons"):
+                blocked_item = PayslipItem(
+                    payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
+                    employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+                    mx_calculation_snapshot=_mx_run.blocked_snapshot(exc), notes=f"[{exc.key}] {exc.reason}"[:2000],
+                )
+                db.add(blocked_item)
+                db.flush()
+                _mx_run.record_block(db, run, emp, blocked_item, exc)
+            else:
+                # Every other country (UAE, New Zealand, Japan ...): ONE blocked employee blocks only themselves, exactly like
+                # France: a FAILED row carrying the reason and no fabricated figures, and the rest of the run carries on.
+                db.add(PayslipItem(
+                    payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
+                    employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+                    notes=f"[{exc.key}] {reason_text}"[:2000],
+                ))
+                db.flush()
             log_activity(
                 db, organization_id,
-                f"Payroll for {employee_name} in run '{run.period_label}' is blocked: {exc.reason}",
+                f"Payroll for {employee_name} in run '{run.period_label}' is blocked: {reason_text}",
                 ActivityStatus.INFO, actor_id=run.created_by,
             )
             continue
@@ -33565,6 +33611,64 @@ def _record_attendance_override(db: Session, run: PayrollRun, reason: str, actor
     )
 
 
+def _run_candidates(db: Session, organization_id: int, target_ids, period_start) -> tuple:
+    """Split the employees a run targets into (will be calculated, left out with reasons). Mirrors generate_payslips_for_run's
+    own filter (Active, and no date_of_joining after the period start) so nothing is dropped without a recorded reason."""
+    rows = db.query(PayrollEmployee).filter(PayrollEmployee.organization_id == organization_id,
+                                            PayrollEmployee.id.in_(list(target_ids) or [0])).all()
+    keep, left_out = [], []
+    for e in rows:
+        if e.status != EmployeeStatus.ACTIVE:
+            left_out.append({"employeeId": e.id, "name": e.name, "kind": "INACTIVE",
+                             "reason": f"Employee status is {getattr(e.status, 'value', e.status)}, only Active employees are paid."})
+        elif e.date_of_joining and e.date_of_joining > period_start:
+            left_out.append({"employeeId": e.id, "name": e.name, "kind": "JOINS_AFTER_PERIOD_START",
+                             "reason": f"Joins on {e.date_of_joining.isoformat()}, after the period starts on {period_start.isoformat()}."})
+        else:
+            keep.append(e)
+    return keep, left_out
+
+
+def _refuse_if_selected_employees_blocked(db: Session, organization_id: int, employees: list, data) -> None:
+    """A REAL run never drops anybody silently: if an employee the admin selected cannot be calculated, the run is refused and
+    every blocked employee is listed with the reason (the same wording the preview and the readiness panel show). The admin fixes
+    the data, or unticks the employee, which records the exclusion on the run."""
+    by_country: Dict[str, list] = {}
+    for e in employees:
+        by_country.setdefault(_normalize_country(e.country_code or _resolve_org_country(db, organization_id)), []).append(e.id)
+    blocked = []
+    for country, ids in by_country.items():
+        try:
+            out = preview_payroll_run(db, organization_id, ids, country, data.period_start, data.period_end, pay_date=data.pay_date)
+        except MissingComplianceConfigurationError as exc:       # e.g. no Active statutory pack: nobody of this country can be paid yet
+            reason = getattr(exc, "reason", None) or str(exc)
+            blocked += [{"employeeId": e.id, "employeeName": e.name, "blockedReasonMessage": reason}
+                        for e in employees if e.id in ids]
+            continue
+        blocked += [row for row in out.get("employees", []) if row.get("blocked")]
+    if blocked:
+        lines = "; ".join(f"{r.get('employeeName') or r.get('employeeId')}: {r.get('blockedReasonMessage')}" for r in blocked)
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail=(f"{len(blocked)} selected employee(s) cannot be paid yet, so the run was not created: {lines}. "
+                    "Fix the listed items, or untick these employees to leave them out (the run records who was left out)."))
+
+
+def _record_run_exclusions(db: Session, run: PayrollRun, organization_id: int, requested_ids, left_out: list) -> None:
+    """Persist who this run left out and why: unticked employees (an explicit selection) plus the inactive / late-joining
+    employees from the selection. Merged into any earlier record when a run is extended."""
+    excluded = list(left_out)
+    if requested_ids:
+        unticked = db.query(PayrollEmployee).filter(
+            PayrollEmployee.organization_id == organization_id, PayrollEmployee.status == EmployeeStatus.ACTIVE,
+            ~PayrollEmployee.id.in_(list(requested_ids))).all()
+        excluded += [{"employeeId": e.id, "name": e.name, "kind": "UNTICKED", "reason": "Left out of this run by the person who created it."}
+                     for e in unticked if not (e.date_of_joining and e.date_of_joining > run.period_start)]
+    prior = [x for x in (run.excluded_employees or []) if x.get("employeeId") not in {y["employeeId"] for y in excluded}]
+    run.excluded_employees = prior + excluded
+    db.commit()
+
+
 def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, organization_id: int = None) -> PayrollRun:
     # Resolve and store the calculation mode on the run for auditing
     calculation_mode = _resolve_calculation_mode(db, organization_id, data.calculation_mode)
@@ -33615,6 +33719,9 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
         # Per-employee attendance gate (replaces the old "any record at all
         # across every selected employee" count, which let one employee's
         # attendance carry everyone else's run).
+        if data.auto_generate_payslips:
+            _keep, _left_out = _run_candidates(db, organization_id, new_employee_ids, existing_run.period_start)
+            _refuse_if_selected_employees_blocked(db, organization_id, _keep, data)
         override = enforce_attendance_readiness(
             db, organization_id, data.period_start, data.period_end, list(new_employee_ids),
             override_reason=data.attendance_override_reason, run=existing_run,
@@ -33623,6 +33730,7 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
             _record_attendance_override(db, existing_run, override, created_by)
 
         run = generate_payslips_for_run(db, existing_run, organization_id, employee_ids=list(new_employee_ids))
+        _record_run_exclusions(db, run, organization_id, data.employeeIds, _left_out)
         log_activity(
             db, organization_id,
             f"Added {len(new_employee_ids)} employee(s) to existing payroll run '{run.period_label}'.",
@@ -33634,7 +33742,10 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     # Attendance gate only when payslips are generated now; a bare Draft run
     # is gated later by the generate-payslips endpoint instead.
     override = None
+    _left_out: list = []
     if data.auto_generate_payslips:
+        _keep, _left_out = _run_candidates(db, organization_id, target_employee_ids, data.period_start)
+        _refuse_if_selected_employees_blocked(db, organization_id, _keep, data)
         override = enforce_attendance_readiness(
             db, organization_id, data.period_start, data.period_end,
             list(data.employeeIds) if data.employeeIds else None,
@@ -33675,6 +33786,7 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
 
     if data.auto_generate_payslips:
         run = generate_payslips_for_run(db, run, organization_id, employee_ids=data.employeeIds)
+        _record_run_exclusions(db, run, organization_id, data.employeeIds, _left_out)
 
     log_activity(db, organization_id, f"Payroll run '{run.period_label}' created.",
                  ActivityStatus.INFO, actor_id=created_by)

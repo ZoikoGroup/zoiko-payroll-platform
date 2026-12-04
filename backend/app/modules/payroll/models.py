@@ -1562,6 +1562,8 @@ class PayrollRun(Base):
     # Japan (ZP-JP-ENG-001): approval bound to the frozen JP snapshots + rule
     # pack + engine build; NULL for non-JP runs (f686d5128f8a).
     jp_approval_fingerprint = Column(JSON, nullable=True)
+    # Who this run left out and why (UNTICKED / INACTIVE / JOINS_AFTER_PERIOD_START): nobody is dropped silently.
+    excluded_employees = Column(JSON, nullable=True)
     # Japan run-level payment kind: SALARY or BONUS. NULL = SALARY. This is
     # deliberately on the run, not the employee: a worker is not permanently
     # "a bonus employee" and must return to monthly SI after a bonus run.

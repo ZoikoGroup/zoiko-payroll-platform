@@ -1376,6 +1376,8 @@ class PayrollRunResponse(BaseModel):
     # attendance (see service.enforce_attendance_readiness).
     attendanceOverrideReason: Optional[str] = Field(None, validation_alias="attendance_override_reason", serialization_alias="attendanceOverrideReason")
     attendanceOverrideAt:  Optional[datetime] = Field(None, validation_alias="attendance_override_at", serialization_alias="attendanceOverrideAt")
+    # Who this run left out and why [{employeeId, name, kind, reason}]: nobody is dropped silently.
+    excludedEmployees:     Optional[list] = Field(None, validation_alias="excluded_employees", serialization_alias="excludedEmployees")
     approvalStatus:        str = ""
     # Run detail only (service.get_payroll_run_detail): per-country totals,
     # each in that country's currency — see service.run_totals_by_country.
