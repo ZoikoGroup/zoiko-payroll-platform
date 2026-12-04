@@ -266,10 +266,10 @@ def test_preview_api_takes_the_runs_pay_date(db, monkeypatch):
     assert ok.status_code == 200, ok.text[:300]
 
 
-def test_blocked_preview_is_a_coded_refusal_naming_the_employee(db, monkeypatch):
-    """The shared preview response has no blocked-row shape (OOS-9): a blocked
-    Mexican employee refuses the preview with a 4xx listing every reason,
-    never a 500 and never a row of zeros."""
+def test_blocked_preview_is_that_employees_blocked_row_naming_every_reason(db, monkeypatch):
+    """Decision 2026-12-04 (point 3): the shared response now has a blocked-row shape (QA BUG-10), so OOS-9's whole-run refusal is
+    gone. A blocked Mexican employee is that employee's blocked row with every reason, like every other country: never a 500,
+    never a row of zeros, never a refusal of the other employees. Dormancy / scope guards still refuse the whole run."""
     from tests._mx_employer_helpers import http, principal
 
     w = rh.world(db, monkeypatch, convention=None)
@@ -279,8 +279,10 @@ def test_blocked_preview_is_a_coded_refusal_naming_the_employee(db, monkeypatch)
             "payDate": "2026-06-15"}
     with http(db, principal(w.org.id, w.users[0].id)) as client:
         r = client.post("/api/payroll/runs/preview", json=body)
-    assert 400 <= r.status_code < 500, r.status_code
-    assert "MX_SALARY_DAYS_CONVENTION_UNSET" in r.text and "Persona" in r.text
+    assert r.status_code == 200, r.text
+    row = r.json()["employees"][0]
+    assert row["blocked"] is True and "MX_SALARY_DAYS_CONVENTION_UNSET" in row["blockedReasonMessage"]
+    assert "Persona" in row["employeeName"]                              # the row names the employee
 
 
 def test_preview_api_returns_the_mexican_trace(db, monkeypatch):

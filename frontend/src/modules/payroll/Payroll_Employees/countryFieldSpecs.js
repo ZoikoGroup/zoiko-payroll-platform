@@ -5,6 +5,8 @@
 // EmployeeForm can surface the SAME failure causes before anything hits the
 // API (the server stays authoritative and re-validates on write). Kept in
 // one file so labels/choices/validation never drift out of sync.
+import { REGISTRY_FIELD_SPECS } from "./registryFields.generated.js";
+
 export const COUNTRIES = [
   { code: "IN", name: "India" },
   { code: "US", name: "United States" },
@@ -412,6 +414,12 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "nif", label: "NIF (transfert)", type: "text", upper: true, strip: " ", pattern: /^[0-9A-Z]{12}$/, error: "FV/IFU-style foreign tax identifier is not valid (12 alphanumeric)." },
     { key: "iban", label: "IBAN", type: "text", placeholder: "FR + 25 characters", upper: true, strip: " ", pattern: /^FR\d{12}[0-9A-Z]{11}\d{2}$/, error: "French IBAN must be FR followed by 25 characters (12 digits, 11 alphanumeric, 2 digits)." },
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
+    // Facts payroll used to assume; now collected, and payroll blocks when one is missing (mirrors FREmployeeValidation).
+    { key: "cadre", label: "Cadre", type: "select", upper: true, choices: ["YES", "NO"], aliases: { yes: "YES", no: "NO", cadre: "YES", "non-cadre": "NO" }, error: "Cadre must be YES or NO." },
+    { key: "short_contract", label: "Short contract", type: "select", upper: true, choices: ["YES", "NO"], aliases: { yes: "YES", no: "NO" }, error: "Short contract must be YES or NO." },
+    { key: "apprentice", label: "Apprentice", type: "select", upper: true, choices: ["YES", "NO"], aliases: { yes: "YES", no: "NO" }, error: "Apprentice must be YES or NO." },
+    { key: "idcc_minimum", label: "IDCC conventional minimum (EUR / month)", type: "text", placeholder: "leave empty if none", strip: ", ", pattern: /^\d{1,7}(\.\d{1,2})?$/, error: "IDCC conventional minimum must be a monthly amount in EUR (up to 2 decimals)." },
+    { key: "working_hours", label: "Monthly working hours (part-time)", type: "text", placeholder: "151.67", strip: " ", pattern: /^\d{1,3}(\.\d{1,2})?$/, error: "Monthly working hours must be a number such as 151.67; required for part-time employees." },
   ],
   IE: [
     { key: "ppsn", label: "PPSN", type: "text", required: true, upper: true, strip: " ", pattern: /^\d{7}[A-Z]?$/, error: "PPSN must be 7 digits (an optional trailing letter is accepted for non-individual registrations)." },
@@ -561,6 +569,8 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "nss", label: "NSS (IMSS)", type: "text", placeholder: "11 digits", strip: " -", pattern: /^\d{11}$/, required: true, error: "NSS must be 11 digits." },
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.MX): CLABE on SPEI.
     { key: "clabe", label: "CLABE", type: "text", placeholder: "18 digits", strip: " -", pattern: /^\d{18}$/, error: "CLABE must be 18 digits." },
+    // Payroll facts (generated from the backend): become a DRAFT Mexico statutory profile for a second user to approve.
+    ...REGISTRY_FIELD_SPECS.MX,
   ],
   // Brazil — mirrors backend BREmployeeValidation (ZP-BR-ENG-001 Phase 4). CPF
   // and PIS/NIS are checked client-side with the same Modulo 11 check digits
@@ -724,9 +734,10 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "bank_code", label: "Bank (clearing) code", type: "text", placeholder: "004", pattern: /^\d{3}$/, error: "Hong Kong bank code must be 3 digits." },
     { key: "branch_code", label: "Branch code", type: "text", placeholder: "123", pattern: /^\d{3}$/, error: "Hong Kong branch code must be 3 digits." },
   ],
-  // Japan / New Zealand — vault-only identifiers; no plain employee field.
-  JP: [],
-  NZ: [],
+  // Japan / New Zealand — vault-only identifiers (My Number / IRD number). Their declared payroll facts are GENERATED from the
+  // backend (registryFields.generated.js) and become DRAFT statutory profiles that a different user approves.
+  JP: [...REGISTRY_FIELD_SPECS.JP],
+  NZ: [...REGISTRY_FIELD_SPECS.NZ],
 };
 
 // The one identifier per country that must be unique across employees —
@@ -846,6 +857,8 @@ export function validateComplianceCombinations(countryCode, complianceFields) {
   if (nationality === "GCC_NATIONAL") {
     if (!v.gcc_country) errors.push("gcc_country is required for a GCC national.");
     if (scheme && scheme !== "GCC_EXTENSION") errors.push("A GCC national's pension_scheme is GCC_EXTENSION.");
+    if (!scheme) errors.push("A GCC national needs pension_scheme GCC_EXTENSION (blank is not accepted).");
+    if (!v.pension_contribution_salary) errors.push("pension_contribution_salary is required for a GCC national.");
   } else if (v.gcc_country) {
     errors.push("gcc_country applies only to GCC nationals.");
   }

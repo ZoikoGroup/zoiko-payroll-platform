@@ -1489,7 +1489,12 @@ const CONTRIBUTION_COLUMNS_BY_COUNTRY = {
     { id: "postgrad-loan", label: "Postgraduate Loan Deduction", previewField: "monthlyPostgradLoanDeduction", payslipField: "postgradLoanDeduction" },
   ],
   AU: [
+    // Medicare Levy proper is inside PAYG withholding (Schedules 1/5/6), so this separate column is the SURCHARGE only.
     { id: "medicare-levy", label: "Medicare Levy Surcharge", previewField: "monthlyMedicare", payslipField: "medicare" },
+    // BUG 5: STSL (Schedule 8) and child support / garnishee reduce Net Pay but had no column, so they were lumped into
+    // "Other deductions" (or invisible).
+    { id: "stsl", label: "STSL", previewField: "monthlyStudyLoanDeduction", payslipField: "studyLoanDeduction" },
+    { id: "au-statutory", label: "Child Support / Garnishee", previewField: "monthlyAuStatutoryDeductions", payslipField: "auStatutoryDeductionsTotal" },
   ],
   DE: [
     { id: "pension", label: "Pension", previewField: "monthlyPf", payslipField: "pf" },
@@ -2041,6 +2046,14 @@ export const getItalyEmployerProfile = async () => {
 
 export const saveItalyEmployerProfile = async (payload) => {
   return await api.put("/api/payroll/italy/employer-profile", payload);
+};
+
+// What is missing before payroll can run for one country and period (read only). Employee findings drive the
+// "Missing payroll data" badge on the Employees page.
+export const getPayrollReadiness = async ({ country, periodStart, periodEnd, payDate }) => {
+  return await api.get("/api/payroll/readiness", {
+    params: { country, period_start: periodStart, period_end: periodEnd, pay_date: payDate || undefined },
+  });
 };
 
 export const getFranceReadinessForOrg = async (forPeriod) => {

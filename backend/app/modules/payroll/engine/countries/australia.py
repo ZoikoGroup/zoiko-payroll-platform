@@ -598,8 +598,14 @@ def _calculate_au_stsl_schedule8(ctx: PayrollContext, period_gross: Decimal) -> 
     x = _au_weekly_equivalent(period_gross, ctx.pay_frequency)
     band = _resolve_au_coefficient_band(x, family, "AU_STSL_COEFFICIENT", ctx.slabs)
     if band is None:
+        # Fail closed (BUG 5): an employee who HAS declared a study/training loan used to get a silent $0 STSL when no
+        # Schedule 8 band was configured, the same defect class as the Schedule 1 case above (a plausible-looking payslip
+        # that under-deducts). The missing band must be entered and signed off in the Active AU pack instead.
         _logger.warning("[au-stsl-unconfigured] no AU_STSL_COEFFICIENT band configured for %s at x=%s", family, x)
-        return Decimal("0"), {"applicable": True, "family": family, "weekly_equivalent_x": x, "band_configured": False}
+        raise MissingComplianceConfigurationError(
+            f"STSL Schedule 8 coefficient band for {family} (weekly equivalent {x})", "AU",
+            getattr(ctx, "organization_id", None),
+        )
 
     weekly_component = _apply_au_coefficient_formula(x, band)
     period_component = _au_convert_weekly_to_period(weekly_component, ctx.pay_frequency)

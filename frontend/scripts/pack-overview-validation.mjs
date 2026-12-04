@@ -73,7 +73,7 @@ check("rate form converts on load and save with the same unit flag",
   rateForm.includes("rateToPercent(rate?.employeeRatePct, country)") && rateForm.includes("rateToPercent(rate?.employerRatePct, country)")
   && rateForm.includes("percentToRate(form.employeeSharePct, country)") && rateForm.includes("percentToRate(form.employerSharePct, country)")
   && rateForm.includes("window.confirm("));
-check("fraction country list", ["PR", "BS", "BB", "KY", "DO", "GY", "JM"].join() === c.FRACTION_RATE_COUNTRIES.join());
+check("fraction country list", ["PR", "BS", "BB", "KY", "DO", "GY", "JM", "AE"].join() === c.FRACTION_RATE_COUNTRIES.join());
 
 // Tax year vs. dates: the form's rule against the SAME case table the backend
 // test uses (backend/tests/data/tax_year_cases.json), so server and form agree.

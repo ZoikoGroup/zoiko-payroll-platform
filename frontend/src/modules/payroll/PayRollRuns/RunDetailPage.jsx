@@ -17,6 +17,7 @@ import { withDeductionColumns } from "./reviewDeductions";
 import { blockedBannerText } from "./reviewBlocked";
 import ApproveRunButton from "./ApproveRunButton";
 import AttendanceReadinessPanel from "./AttendanceReadinessPanel";
+import PayrollReadinessPanel from "./PayrollReadinessPanel";
 import { CALCULATION_MODE_LABELS, getContributionColumns } from "../../../service/payrollService";
 import CountryTotalsTable from "../../../components/payroll/CountryTotalsTable";
 import { getCurrencyForJurisdiction } from "../../../utils/currency";
@@ -509,6 +510,9 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
           {" "}Use Recalculate; do not approve this run.
         </div>
       )}
+
+      <PayrollReadinessPanel country={jurisdictionCountry} periodStart={config?.periodStart} periodEnd={config?.periodEnd}
+        payDate={config?.payDate} employeeIds={selectedEmployees} />
 
       {attendance && (
         <AttendanceReadinessPanel

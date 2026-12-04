@@ -33,6 +33,7 @@ from app.core.dependencies import get_current_payroll_operator, get_current_user
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.database import get_db
 from app.modules.payroll.schemas import (
+    FrancePASRateUpsert,
     CollectiveAgreementResponse,
     CollectiveAgreementStatusUpdate,
     CollectiveAgreementUpsert,
@@ -215,6 +216,76 @@ def close_france_establishment_rate_pack(
 
     return payroll_service.close_france_establishment_rate_pack(
         db, organization_id, pack_id, payload, actor_id=current_user.id)
+
+
+# ── France PAS rates: entered by the organization, approved by a DIFFERENT user (ZP-PRIV: personal tax data) ──
+
+@router.get("/france/pas-rates", summary="Your France PAS rates (including those awaiting approval)")
+def list_france_pas_rates(
+    employee_id: Optional[int] = Query(None),
+    organization_id: int = Depends(_france_org),
+    current_user=Depends(get_current_payroll_operator),
+    db: Session = Depends(get_db),
+):
+    from app.modules.payroll import service as payroll_service
+    from app.modules.payroll.schemas import FrancePASRateResponse
+
+    rows = payroll_service.list_france_pas_rates(db, organization_id, employee_id=employee_id)
+    return [FrancePASRateResponse.model_validate(r).model_dump(by_alias=True, mode="json") | {"createdById": r.created_by_id}
+            for r in rows]
+
+
+@router.post("/france/pas-rates", summary="Enter a France PAS rate from the DGFiP rate return / CRM; it waits for a second user's approval")
+def enter_france_pas_rate(
+    payload: FrancePASRateUpsert = Body(...),
+    organization_id: int = Depends(_france_org),
+    current_user=Depends(get_current_payroll_operator),
+    db: Session = Depends(get_db),
+):
+    from app.modules.payroll import service as payroll_service
+    from app.modules.payroll.schemas import FrancePASRateResponse
+
+    row = payroll_service.ingest_france_pas_rate(db, organization_id, payload, actor_id=current_user.id, require_approval=True)
+    return FrancePASRateResponse.model_validate(row).model_dump(by_alias=True, mode="json")
+
+
+@router.post("/france/pas-rates/import", summary="Enter several France PAS rates at once; each row is validated on its own")
+def import_france_pas_rates(
+    rows: List[FrancePASRateUpsert] = Body(...),
+    organization_id: int = Depends(_france_org),
+    current_user=Depends(get_current_payroll_operator),
+    db: Session = Depends(get_db),
+):
+    """Row by row: a refused row is reported with its row number and exact reason and never blocks the others. Every accepted row
+    waits for a different user's approval, exactly like a single entry."""
+    from app.modules.payroll import service as payroll_service
+
+    accepted, refused = [], []
+    for n, row in enumerate(rows, start=1):
+        try:
+            accepted.append({"row": n, "id": payroll_service.ingest_france_pas_rate(
+                db, organization_id, row, actor_id=current_user.id, require_approval=True).id})
+        except (BadRequestException, NotFoundException) as exc:
+            db.rollback()
+            refused.append({"row": n, "employeeId": row.employeeId, "reason": str(getattr(exc, "detail", exc))})
+    return {"accepted": accepted, "refused": refused}
+
+
+@router.post("/france/pas-rates/{rate_id}/decision", summary="A different user approves or rejects an entered France PAS rate")
+def decide_france_pas_rate(
+    rate_id: int,
+    decision: str = Body(..., embed=True),
+    reason: Optional[str] = Body(None, embed=True),
+    organization_id: int = Depends(_france_org),
+    current_user=Depends(get_current_payroll_operator),
+    db: Session = Depends(get_db),
+):
+    from app.modules.payroll import service as payroll_service
+    from app.modules.payroll.schemas import FrancePASRateResponse
+
+    row = payroll_service.approve_france_pas_rate(db, organization_id, rate_id, current_user.id, decision=decision, reason=reason)
+    return FrancePASRateResponse.model_validate(row).model_dump(by_alias=True, mode="json")
+
 
 
 @router.get("/france/readiness", summary="Your France go-live readiness checks")
@@ -1303,3 +1374,26 @@ def accept_za_parallel_difference(diff_id: int, organization_id: int = Depends(_
     out = parallel.accept_za_parallel_difference(db, organization_id, diff_id, current_user.id)
     db.commit()
     return out
+
+
+# ── Payroll readiness (what is missing before Calculate) ────────────────────
+
+@router.get("/readiness", summary="What is missing before payroll can run for a country and period (read only)")
+def get_payroll_readiness(
+    country: str = Query(..., min_length=2, max_length=2),
+    period_start: date = Query(...),
+    period_end: date = Query(...),
+    pay_date: Optional[date] = Query(None),
+    employee_ids: Optional[List[int]] = Query(None),
+    organization_id: int = Depends(get_organization_id),
+    current_user=Depends(get_current_payroll_operator),
+    db: Session = Depends(get_db),
+):
+    """Your own organization only (never a URL value). Reports missing employee facts, organization setup and Zoiko pack content,
+    each with where it is fixed; also the employees the run would leave out and why. Nothing is written."""
+    from app.modules.payroll import readiness
+
+    if period_end < period_start:
+        raise BadRequestException("period_end must not be before period_start.")
+    return readiness.payroll_readiness(db, organization_id, country, (period_start, period_end),
+                                       employee_ids=employee_ids, pay_date=pay_date)

@@ -7106,6 +7106,84 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/france/pas-rates",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "pas-rates",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review",
+   "scan_worker_tables": [
+    "payroll_fr_pas_rates"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/france/pas-rates",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "pas-rates",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_fr_pas_rates"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/france/pas-rates/import",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "import",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_fr_pas_rates"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/france/pas-rates/{rate_id}/decision",
+   "data_class": "worker",
+   "action": "update",
+   "resource": "decision",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review",
+   "scan_worker_tables": [
+    "payroll_fr_pas_rates"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/france/readiness",
    "data_class": "worker",
    "action": "read",
@@ -20151,6 +20229,23 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/readiness",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "readiness",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "per-employee missing payroll facts; registry-driven checks hide the tables from the scan",
+   "scan_worker_tables": [],
+   "overridden": true
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/report-templates/applicable",
    "data_class": "tenant_config",
    "action": "read",
@@ -29929,10 +30024,42 @@
   },
   {
    "method": "GET",
+   "path": "/api/super-admin/compliance/pack-completeness",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "pack-completeness",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/super-admin/compliance/pack-health",
    "data_class": "platform",
    "action": "read",
    "resource": "pack-health",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/compliance/pack-windows",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "pack-windows",
    "principals": [
     "super_admin"
    ],

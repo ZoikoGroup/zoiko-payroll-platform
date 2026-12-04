@@ -127,9 +127,14 @@ function groupedNumber(value, code, precision) {
   }
 }
 
+// Currencies shown with their ISO code instead of a symbol: right-to-left Arabic symbols (AED, SAR ...) scramble next to Latin
+// digits in a table or PDF, and one symbol is shared by several currencies (¥: JPY / CNY, kr: DKK / NOK / SEK, ₨: LKR / NPR / PKR).
+export const ISO_CODE_CURRENCIES = new Set(['AED', 'SAR', 'QAR', 'KWD', 'BHD', 'OMR', 'JPY', 'CNY', 'DKK', 'NOK', 'SEK', 'LKR', 'NPR', 'PKR']);
+export const displaySymbol = (code) => (ISO_CODE_CURRENCIES.has(code) ? code : (CURRENCY_MASTER[code]?.symbol ?? (code || '')));
+
 export function formatCurrency(amount, code, position = 'before') {
   const info = code ? CURRENCY_MASTER[code] : null;
-  const symbol = info ? info.symbol : (code || '');
+  const symbol = displaySymbol(code);
   const precision = typeof info?.decimalDigits === 'number' ? info.decimalDigits : 2;
 
   let cleanAmount = 0;
@@ -153,7 +158,7 @@ export function formatCurrency(amount, code, position = 'before') {
 // A$12.5K / A$1.2M elsewhere.
 export function formatCompactCurrency(amount, code) {
   const n = Number(amount) || 0;
-  const symbol = getCurrencySymbol(code);
+  const symbol = displaySymbol(code);
   const gap = /[A-Za-z]$/.test(symbol) ? ' ' : '';
   const abs = Math.abs(n);
   const sign = n < 0 ? '-' : '';
@@ -179,6 +184,7 @@ export function createCurrencyFormatterForCode(code) {
   const info = CURRENCY_MASTER[code];
   return (n) => {
     if (n == null || n === "" || isNaN(n)) return "—";
+    if (ISO_CODE_CURRENCIES.has(code)) return formatCurrency(n, code);
     try {
       return new Intl.NumberFormat(info?.locale || "en-US", {
         style: "currency",

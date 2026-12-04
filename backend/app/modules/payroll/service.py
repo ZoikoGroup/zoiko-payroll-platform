@@ -7383,6 +7383,15 @@ def _load_fr_ytd(db: Session, employee_id: int, payroll_date, exclude_run_id: Op
     return dict((previous.fr_calculation_snapshot or {}).get("ytd_after") or {})
 
 
+def _fr_flag(value):
+    """A YES/NO employee fact: True / False, or None when the record never said (so it can block instead of being assumed)."""
+    if value is None or str(value).strip() == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "cadre")
+
+
 def _resolve_france_calc_inputs(db: Session, organization_id: int, employee, payroll_date,
                                 exclude_run_id: Optional[int] = None) -> dict:
     """Build build_context_from_employee(france_inputs=...) for one France
@@ -7420,6 +7429,19 @@ def _resolve_france_calc_inputs(db: Session, organization_id: int, employee, pay
             "effectif": effectif,
         }
 
+    # Facts whose absence changes the result are collected on the employee record (form / import) and BLOCK when missing
+    # (France payroll readiness, Part C): cadre drives Apec, short_contract / apprentice the PAS abatement, and the working
+    # hours of a part-time employee decide which SMIC minimum applies.
+    cadre = _fr_flag(compliance.get("cadre"))
+    short_contract = _fr_flag(compliance.get("short_contract"))
+    apprentice = _fr_flag(compliance.get("apprentice"))
+    hours_raw = compliance.get("working_hours")
+    part_time = "part" in str(getattr(employee, "employment_type", "") or "").lower()
+    facts_missing = [name for name, value in (("cadre", cadre), ("short_contract", short_contract),
+                                              ("apprentice", apprentice)) if value is None]
+    if part_time and hours_raw in (None, ""):
+        facts_missing.append("working_hours (a part-time employee's hours decide the SMIC minimum)")
+
     pas_row = get_active_france_pas_rate(db, organization_id, employee.id, as_of=payroll_date)
     pas = {}
     if pas_row is not None:
@@ -7427,8 +7449,8 @@ def _resolve_france_calc_inputs(db: Session, organization_id: int, employee, pay
             "rate_type": pas_row.rate_type,
             "rate_pct": pas_row.rate_pct,
             "rate_id": pas_row.dgfip_rate_id,
-            "short_contract": bool(compliance.get("short_contract")),
-            "apprentice": bool(compliance.get("apprentice")),
+            "short_contract": bool(short_contract),
+            "apprentice": bool(apprentice),
         }
 
     idcc_minimum = compliance.get("idcc_minimum")
@@ -7437,7 +7459,9 @@ def _resolve_france_calc_inputs(db: Session, organization_id: int, employee, pay
         "france_pas": pas,
         "france_establishment": establishment,
         "france_ytd": _load_fr_ytd(db, employee.id, payroll_date, exclude_run_id=exclude_run_id),
-        "france_cadre": str(compliance.get("cadre", "")).lower() in ("1", "true", "yes", "cadre"),
+        "france_cadre": bool(cadre),
+        "france_working_hours": Decimal(str(hours_raw)) if hours_raw not in (None, "") else None,
+        "france_facts_missing": facts_missing or None,
         "france_idcc_minimum": Decimal(str(idcc_minimum)) if idcc_minimum not in (None, "") else None,
         "france_social_coverage": compliance.get("social_coverage") or "GENERAL",
         "france_employee_id": employee.id,
@@ -21481,6 +21505,21 @@ def _preview_failure_row(db: Session, emp, default_country: str, exc: Exception)
     }
 
 
+def _mx_blocked_row(emp, default_country: str, exc: Exception) -> dict:
+    """Mexico: a blocked employee is that employee's blocked row (every reason named), like every other country. The earlier
+    whole-run refusal worked around a shared response model that had no blocked-row shape (docs/mexico OOS-9); that shape exists
+    now. Dormancy / scope refusals (GUARD_CODES) still refuse the whole run: they are not about one employee."""
+    reasons = list(getattr(exc, "reasons", None) or [(getattr(exc, "key", "BLOCKED"), getattr(exc, "reason", None) or str(exc))])
+    return {
+        "employeeId": getattr(emp, "id", None), "country": (getattr(emp, "country_code", None) or default_country),
+        "employeeName": getattr(emp, "name", None) or "", "department": getattr(emp, "department", None),
+        "attendanceStatus": "active", "blocked": True,
+        "blockedReasonCode": reasons[0][0] if len(reasons) == 1 else getattr(exc, "key", reasons[0][0]),
+        "blockedReasonMessage": "; ".join(f"{k}: {m}" for k, m in reasons),
+        "calculationTrace": None,
+    }
+
+
 # Run-level wording for the codes whose engine message is long. Display text only - no rate or rule lives here.
 _BLOCKED_SUMMARY_TEXT = {
     "PAS_NOT_RESOLVED": "France PAS rate not available (no personalised rate and no neutral grid applied for the "
@@ -21859,7 +21898,8 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                     # required — OOS-9), and a row of zeros would fabricate figures.
                     if exc.key in _mx_run.GUARD_CODES:
                         raise
-                    raise _mx_run.preview_block(exc, emp)
+                    results.append(_mx_blocked_row(emp, country, exc))
+                    continue
                 basic, hra, special = _mx_split["basic"], Decimal("0"), Decimal("0")
                 overtime = _mx_split["overtime"]
                 additional_compensation = _mx_split["extras"]
@@ -22076,7 +22116,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                     raise
                 from app.modules.payroll import mexico_run_service as _mx_run
 
-                raise _mx_run.preview_block(exc, emp)
+                if exc.key in _mx_run.GUARD_CODES:
+                    raise
+                results.append(_mx_blocked_row(emp, country, exc))
+                continue
             except FranceCalculationBlockedError as exc:
                 # Same diagnostic contract as Germany below: one blocked France
                 # employee never aborts the whole preview (FR-027 reason shown).
@@ -22149,6 +22192,14 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # drop in Net Pay once the run was actually generated.
                 "monthlyStudyLoanDeduction": float(calc.study_loan_deduction),
                 "monthlyPostgradLoanDeduction": float(calc.postgrad_loan_deduction),
+                # Australia (BUG 5): child support / garnishee, and the labelled PAYG / Medicare / STSL breakdown built
+                # from the engine's own trace by the same helper the payslip uses.
+                "monthlyAuStatutoryDeductions": float(getattr(calc, "au_statutory_deductions_total", 0) or 0),
+                "auDeductionBreakdown": (
+                    au_deduction_breakdown(getattr(calc, "au_calculation_trace", None), calc.tds, calc.medicare,
+                                           calc.study_loan_deduction, getattr(calc, "au_statutory_deductions_total", 0))
+                    if emp_country == "AU" else None
+                ),
                 # total_deductions includes tds; subtract it here so "Contributions"
                 # and "Taxes" are non-overlapping components that add up to the
                 # actual total deduction, matching how the UI displays them side
@@ -22217,7 +22268,12 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # plain missing statutory row is one too. For ONE employee it is that employee's blocked row, not a refusal of
             # the whole run. Mexico keeps its own all-or-nothing preview_block (raised above as an HTTPException).
             if str(locals().get("emp_country") or getattr(emp, "country_code", None) or country).upper() == "MX":
-                raise
+                from app.modules.payroll import mexico_run_service as _mx_run
+
+                if getattr(_exc, "key", None) in _mx_run.GUARD_CODES:
+                    raise
+                results.append(_mx_blocked_row(emp, country, _exc))
+                continue
             results.append(_preview_failure_row(db, emp, country, _exc))
             continue
         except Exception as _exc:
@@ -22270,6 +22326,56 @@ def _au_payg_basis_label(calc) -> str:
     with the coefficient-band withholding that was applied."""
     scale = ((getattr(calc, "au_calculation_trace", None) or {}).get("payg") or {}).get("scale")
     return _AU_PAYG_SCALE_LABELS.get(scale, "—")
+
+
+def au_deduction_breakdown(trace, tds, mls, stsl, statutory) -> list:
+    """BUG 5: the Australian employee deductions as a labelled list, built from the engine's OWN stored result (the
+    calculation trace plus the persisted amounts) so the run preview, the run detail and the payslip can never disagree.
+
+    Every line carries a `status`: APPLICABLE (amount withheld), INCLUDED (no separate amount, already inside another
+    line), EXEMPT (the employee's declaration removes it), NOT_DECLARED (the employee has not declared the obligation) or
+    NOT_APPLICABLE. Internal codes (STSL_NOT_CLAIMED, SCALE_2 ...) never leave this function: `basis` is plain English.
+    Nothing here recomputes a figure; amounts are passed straight through."""
+    trace = trace or {}
+    payg = trace.get("payg") or {}
+    stsl_trace = trace.get("stsl") or {}
+    mls_trace = trace.get("medicare_levy_surcharge") or {}
+    offsets = trace.get("tax_offsets") or {}
+    scale = payg.get("scale")
+    zero = Decimal("0")
+    tds, mls, stsl, statutory = (Decimal(str(v or 0)) for v in (tds, mls, stsl, statutory))
+
+    medicare_status, medicare_basis = "INCLUDED", "The Medicare levy is included in PAYG withholding; it is not a separate deduction."
+    if scale == "SCALE_5":
+        medicare_status, medicare_basis = "EXEMPT", "Full Medicare levy exemption declared (Scale 5): no levy in the withholding."
+    elif scale == "SCALE_6":
+        medicare_status, medicare_basis = "EXEMPT", "Half Medicare levy exemption declared (Scale 6): reduced levy inside the withholding."
+    elif scale in ("SCALE_3", "SCALE_4", "SCALE_WHM"):
+        medicare_status, medicare_basis = "NOT_APPLICABLE", "No Medicare levy in this withholding scale."
+
+    offset = Decimal(str(offsets.get("period_offset") or 0))
+    payg_basis = _AU_PAYG_SCALE_LABELS.get(scale, "Schedule 1")
+    if offset > zero:
+        payg_basis += f"; tax offsets reduced it by {offset:.2f}"
+    lines = [
+        {"code": "payg", "label": "PAYG Withholding", "amount": float(tds), "status": "APPLICABLE" if tds > zero else "NOT_APPLICABLE",
+         "basis": payg_basis if tds > zero else payg_basis + "; no withholding at this income"},
+        {"code": "medicare_levy", "label": "Medicare Levy", "amount": None, "status": medicare_status, "basis": medicare_basis},
+        {"code": "medicare_levy_surcharge", "label": "Medicare Levy Surcharge", "amount": float(mls),
+         "status": "APPLICABLE" if mls > zero else "NOT_APPLICABLE",
+         "basis": "Income above the surcharge threshold." if mls > zero else "Income is below the surcharge threshold."},
+    ]
+    if stsl_trace.get("applicable"):
+        lines.append({"code": "stsl", "label": "Study and Training Support Loan (STSL)", "amount": float(stsl),
+                      "status": "APPLICABLE" if stsl > zero else "NOT_APPLICABLE",
+                      "basis": "Schedule 8 withholding on the declared loan." if stsl > zero else "Declared loan; income is below the repayment threshold."})
+    else:
+        lines.append({"code": "stsl", "label": "Study and Training Support Loan (STSL)", "amount": float(zero),
+                      "status": "NOT_DECLARED", "basis": "No study or training loan declared."})
+    lines.append({"code": "statutory", "label": "Child Support / Garnishee Orders", "amount": float(statutory),
+                  "status": "APPLICABLE" if statutory > zero else "NOT_APPLICABLE",
+                  "basis": "Active deduction order(s)." if statutory > zero else "No active order."})
+    return lines
 
 
 def _get_slab_label(annual_income: Decimal, slabs: List[TaxSlab], country: str,
@@ -29229,15 +29335,25 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
         # was computed from. Everything batch-specific stays here: payslip
         # number sequencing, the batched attendance map, calc_cache reuse,
         # and PARTIAL activity logging (which is a batch-surface concern).
-        resolved_inputs = _resolve_payslip_generation_inputs(
-            db, run, emp, organization_id,
-            calculation_mode=calculation_mode,
-            allowance_components=allowance_components,
-            org_opted_in=org_opted_in,
-            payslip_number=payslip_number,
-            calc_cache=calc_cache,
-            attendance_by_employee=attendance_by_employee,
-        )
+        country = _normalize_country(emp.country_code or "") if getattr(emp, "country_code", None) else None
+        try:
+            resolved_inputs = _resolve_payslip_generation_inputs(
+                db, run, emp, organization_id,
+                calculation_mode=calculation_mode,
+                allowance_components=allowance_components,
+                org_opted_in=org_opted_in,
+                payslip_number=payslip_number,
+                calc_cache=calc_cache,
+                attendance_by_employee=attendance_by_employee,
+            )
+        except MissingComplianceConfigurationError as exc:
+            # No active statutory pack / missing configuration for THIS employee's country: that employee is blocked (a FAILED
+            # row with the reason), the others are not affected. Mexico dormancy / scope guards and Singapore (all-or-nothing
+            # by design, SG-043) still refuse the whole call.
+            if country in _WHOLE_RUN_BLOCK_COUNTRIES or str(getattr(exc, "key", "")).startswith("MX_"):
+                raise
+            _record_blocked_payslip(db, run, emp, country, exc, organization_id)
+            continue
         # "country" stays in the dict — _generate_single_payslip takes it.
         # Only the caller's own reference (employee) is stripped.
         country = resolved_inputs["country"]
@@ -29285,16 +29401,16 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
             # refusals still abort the whole call.
             from app.modules.payroll import mexico_run_service as _mx_run
 
+            if exc.key in _mx_run.GUARD_CODES:
+                raise                                   # dormancy / scope: not about one employee, refuses the whole call
             if country != "MX" and country not in _WHOLE_RUN_BLOCK_COUNTRIES:
-                # Every other country (Malaysia, Japan, New Zealand, Poland, …):
-                # the blocked employee gets the same FAILED sentinel with the
-                # reason, and the rest of the run is still generated — one
-                # employee without a statutory profile used to abort the run.
+                # Every other country (Malaysia, Japan, New Zealand, Poland, UAE ...): the blocked employee gets the same FAILED
+                # sentinel with the reason, and the rest of the run is still generated.
                 _record_blocked_payslip(db, run, emp, country, exc, organization_id)
                 continue
             if country != "MX":
-                raise
-            if not hasattr(exc, "reasons") or exc.key in _mx_run.GUARD_CODES:
+                raise                                   # Singapore: all-or-nothing by design (SG-043)
+            if not hasattr(exc, "reasons"):
                 raise
             employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
             blocked_item = PayslipItem(
@@ -32749,6 +32865,12 @@ def check_duplicate_employee_identifiers(
                 )
 
 
+def _declared_profiles_module():
+    from app.modules.payroll import declared_profiles
+
+    return declared_profiles
+
+
 def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> PayrollEmployee:
     employee_data = data.model_dump()
 
@@ -32789,6 +32911,8 @@ def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> 
 
     employee = PayrollEmployee(organization_id=organization_id, **employee_data)
     db.add(employee)
+    db.flush()
+    _declared_profiles_module().apply_declared_profiles(db, employee, None)      # NZ / JP / MX: DRAFT profiles, never ACTIVE
     db.commit()
     db.refresh(employee)
 
@@ -32884,6 +33008,8 @@ def update_employee(db: Session, employee_id: int, data: EmployeeUpdate, organiz
         if value == "":
             continue
         setattr(employee, field, value)
+    db.flush()
+    _declared_profiles_module().apply_declared_profiles(db, employee, actor_id)      # first-time declarations only; never replaces
     db.commit()
     db.refresh(employee)
 
@@ -33317,6 +33443,9 @@ def bulk_create_employees(db: Session, data: BulkEmployeeRequest, organization_i
                 employee = PayrollEmployee(**mapped)
                 db.add(employee)
                 db.flush()
+                # NZ / JP / MX facts declared in the import become DRAFT profile versions (a second person still approves);
+                # a refused record fails THIS row with its exact reason.
+                _declared_profiles_module().apply_declared_profiles(db, employee, actor_id)
             created_employees.append(employee)
         except Exception as exc:
             failed.append({
@@ -33755,6 +33884,81 @@ def _record_attendance_override(db: Session, run: PayrollRun, reason: str, actor
     )
 
 
+def _run_candidates(db: Session, organization_id: int, target_ids, period_start) -> tuple:
+    """Split the employees a run targets into (will be calculated, left out with reasons). Mirrors generate_payslips_for_run's
+    own filter (Active, and no date_of_joining after the period start) so nothing is dropped without a recorded reason."""
+    from app.core.authz.scopes import organization_scoped
+
+    rows = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id.in_(list(target_ids) or [0])).all()
+    keep, left_out = [], []
+    for e in rows:
+        if e.status != EmployeeStatus.ACTIVE:
+            left_out.append({"employeeId": e.id, "name": e.name, "kind": "INACTIVE",
+                             "reason": f"Employee status is {getattr(e.status, 'value', e.status)}, only Active employees are paid."})
+        elif e.date_of_joining and e.date_of_joining > period_start:
+            left_out.append({"employeeId": e.id, "name": e.name, "kind": "JOINS_AFTER_PERIOD_START",
+                             "reason": f"Joins on {e.date_of_joining.isoformat()}, after the period starts on {period_start.isoformat()}."})
+        else:
+            keep.append(e)
+    return keep, left_out
+
+
+# Countries whose run already has an established "blocked employee" contract: the run is CREATED with that employee's FAILED row
+# (reason in the notes, visible in the run, approval blocked until fixed) and the wizard keeps "Next" disabled while a ticked
+# employee is blocked. Germany, France and Mexico have always worked this way (their tests and screens rely on it), so the
+# create-time refusal below does not apply to them; every other country is refused with the list.
+_FAILED_ROW_RUN_COUNTRIES = frozenset({"DE", "FR", "MX"})
+
+
+def _refuse_if_selected_employees_blocked(db: Session, organization_id: int, employees: list, data) -> None:
+    """A REAL run never drops anybody silently: if an employee the admin selected cannot be calculated, the run is refused and
+    every blocked employee is listed with the reason (the same wording the preview and the readiness panel show). The admin fixes
+    the data, or unticks the employee, which records the exclusion on the run."""
+    by_country: Dict[str, list] = {}
+    for e in employees:
+        c = _normalize_country(e.country_code or _resolve_org_country(db, organization_id))
+        if c in _FAILED_ROW_RUN_COUNTRIES:
+            continue
+        by_country.setdefault(c, []).append(e.id)
+    blocked = []
+    for country, ids in by_country.items():
+        try:
+            out = preview_payroll_run(db, organization_id, ids, country, data.period_start, data.period_end, pay_date=data.pay_date)
+        except MissingComplianceConfigurationError as exc:       # e.g. no Active statutory pack: nobody of this country can be paid yet
+            reason = getattr(exc, "reason", None) or str(exc)
+            blocked += [{"employeeId": e.id, "employeeName": e.name, "blockedReasonMessage": reason}
+                        for e in employees if e.id in ids]
+            continue
+        blocked += [row for row in out.get("employees", []) if row.get("blocked")]
+    if blocked:
+        lines = "; ".join(f"{r.get('employeeName') or r.get('employeeId')}: {r.get('blockedReasonMessage')}" for r in blocked)
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail=(f"{len(blocked)} selected employee(s) cannot be paid yet, so the run was not created: {lines}. "
+                    "Fix the listed items, or untick these employees to leave them out (the run records who was left out)."))
+
+
+def _record_run_exclusions(db: Session, run: PayrollRun, organization_id: int, requested_ids, left_out: list) -> None:
+    """Persist who this run left out and why: unticked employees (an explicit selection) plus the inactive / late-joining
+    employees from the selection. A large run is created in several calls (batches), so "unticked" is recomputed each time as
+    "eligible employees who still have no payslip in this run", never "not in this call"; other kinds merge by employee."""
+    from app.core.authz.scopes import organization_scoped
+
+    kept = [x for x in (run.excluded_employees or []) if x.get("kind") != "UNTICKED"
+            and x.get("employeeId") not in {y["employeeId"] for y in left_out}]
+    excluded = list(left_out)
+    if requested_ids:
+        in_run = {r[0] for r in db.query(PayslipItem.employee_id).filter(PayslipItem.payroll_run_id == run.id).all()}
+        unticked = organization_scoped(db, PayrollEmployee, organization_id).filter(
+            PayrollEmployee.status == EmployeeStatus.ACTIVE).all()
+        excluded += [{"employeeId": e.id, "name": e.name, "kind": "UNTICKED", "reason": "Left out of this run by the person who created it."}
+                     for e in unticked if e.id not in in_run and e.id not in set(requested_ids)
+                     and not (e.date_of_joining and e.date_of_joining > run.period_start)]
+    run.excluded_employees = kept + excluded
+    db.commit()
+
+
 def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, organization_id: int = None) -> PayrollRun:
     # Resolve and store the calculation mode on the run for auditing
     calculation_mode = _resolve_calculation_mode(db, organization_id, data.calculation_mode)
@@ -33828,6 +34032,9 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
         # Per-employee attendance gate (replaces the old "any record at all
         # across every selected employee" count, which let one employee's
         # attendance carry everyone else's run).
+        if data.auto_generate_payslips:
+            _keep, _left_out = _run_candidates(db, organization_id, new_employee_ids, existing_run.period_start)
+            _refuse_if_selected_employees_blocked(db, organization_id, _keep, data)
         override = enforce_attendance_readiness(
             db, organization_id, data.period_start, data.period_end, list(new_employee_ids),
             override_reason=data.attendance_override_reason, run=existing_run,
@@ -33836,6 +34043,7 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
             _record_attendance_override(db, existing_run, override, created_by)
 
         run = generate_payslips_for_run(db, existing_run, organization_id, employee_ids=list(new_employee_ids))
+        _record_run_exclusions(db, run, organization_id, data.employeeIds, _left_out)
         log_activity(
             db, organization_id,
             f"Added {len(new_employee_ids)} employee(s) to existing payroll run '{run.period_label}'.",
@@ -33847,7 +34055,10 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     # Attendance gate only when payslips are generated now; a bare Draft run
     # is gated later by the generate-payslips endpoint instead.
     override = None
+    _left_out: list = []
     if data.auto_generate_payslips:
+        _keep, _left_out = _run_candidates(db, organization_id, target_employee_ids, data.period_start)
+        _refuse_if_selected_employees_blocked(db, organization_id, _keep, data)
         override = enforce_attendance_readiness(
             db, organization_id, data.period_start, data.period_end,
             list(data.employeeIds) if data.employeeIds else None,
@@ -33888,6 +34099,7 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
 
     if data.auto_generate_payslips:
         run = generate_payslips_for_run(db, run, organization_id, employee_ids=data.employeeIds)
+        _record_run_exclusions(db, run, organization_id, data.employeeIds, _left_out)
 
     log_activity(db, organization_id, f"Payroll run '{run.period_label}' created.",
                  ActivityStatus.INFO, actor_id=created_by)
@@ -36114,6 +36326,11 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "auStatutoryDeductionsTotal": item.au_statutory_deductions_total or z,
         "auWorkersCompensationPremium": item.au_workers_compensation_premium or z,
         "auCalculationTrace": item.au_calculation_trace,
+        "auDeductionBreakdown": (
+            au_deduction_breakdown(item.au_calculation_trace, item.tds, item.medicare, item.study_loan_deduction,
+                                   item.au_statutory_deductions_total)
+            if (item.country_code or "").upper() == "AU" else None
+        ),
         "sgpCalculationTrace": item.sgp_calculation_trace,
         "hkgCalculationTrace": item.hk_calculation_trace,
         "hkTaxClearanceHold": (jurisdiction_hooks.call((item.country_code or "").upper(), "payslip_hold_view", item)
@@ -36917,7 +37134,7 @@ def payslip_line_items_coded(data: dict, country: str):
     # payslips actually do.
     income_tax_labels = {
         "IN": "TDS", "US": "Federal Withholding", "UK": "PAYE",
-        "AU": "PAYG", "DE": "Lohnsteuer", "CA": "Federal Tax",
+        "AU": "PAYG Withholding", "DE": "Lohnsteuer", "CA": "Federal Tax",
         # Ireland (ZP-IE-ENG-001) routes PAYE through `tds`; without this row
         # an Irish payslip read the "TDS" default, which is India's term.
         "IE": "PAYE", "FR": "Prélèvement à la Source",
@@ -37010,7 +37227,7 @@ def payslip_line_items_coded(data: dict, country: str):
             deduction_items.append(("church_tax", "Kirchensteuer", church_tax_val))
     other_labels = {
         "CA": {"socialSecurity": "Canada Pension Plan (CPP)"},
-        "AU": {"medicare": "Medicare Levy Surcharge (MLS)"},
+        "AU": {"medicare": "Medicare Levy Surcharge (MLS)", "studyLoanDeduction": "Study and Training Support Loan (STSL)"},
         # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
         # real terms verified from each country's own engine module
         # docstring. `employeePension` and `niEmployee` are both reused/
@@ -37038,7 +37255,7 @@ def payslip_line_items_coded(data: dict, country: str):
         # Loan — both correctly computed/persisted but previously invisible
         # on every UK payslip PDF (see _serialize_payslip's own fix note).
         (other_labels.get("employeePension", "Workplace Pension"), "employeePension"),
-        ("Student Loan Deduction", "studyLoanDeduction"),
+        (other_labels.get("studyLoanDeduction", "Student Loan Deduction"), "studyLoanDeduction"),
         ("Postgraduate Loan Deduction", "postgradLoanDeduction"),
     ]:
         v = float(data.get(key, 0) or 0)
@@ -43274,6 +43491,7 @@ _FR_PAS_APPLICATION_WINDOW_DAYS = 60
 
 def ingest_france_pas_rate(
     db: Session, organization_id: int, data: "FrancePASRateUpsert", actor_id: Optional[int] = None,
+    *, require_approval: bool = False,
 ) -> FrancePASRate:
     """Record a PAS rate (FR-008/FR-010).
 
@@ -43325,6 +43543,9 @@ def ingest_france_pas_rate(
                         PayrollEmployee.organization_id == organization_id).first())
     if not employee:
         raise NotFoundException("PayrollEmployee", data.employeeId)
+
+    if require_approval:
+        return _stage_france_pas_rate(db, organization_id, data, source, actor_id)
 
     if data.correctionOfId is not None:
         prior = (db.query(FrancePASRate)
@@ -43382,6 +43603,84 @@ def ingest_france_pas_rate(
     log_activity(db, organization_id, f"France PAS {data.rateType} rate recorded for employee {data.employeeId}.",
                  actor_id=actor_id)
     return new_rate
+
+
+def _stage_france_pas_rate(db: Session, organization_id: int, data: "FrancePASRateUpsert", source: str,
+                           actor_id: Optional[int]) -> FrancePASRate:
+    """Org-entered PAS rate: stored AWAITING_APPROVAL. It resolves for NO payroll until a DIFFERENT user approves it
+    (approve_france_pas_rate), so nothing it supersedes or corrects is touched yet. The write is audited."""
+    if data.correctionOfId is not None:
+        prior = (db.query(FrancePASRate).filter(FrancePASRate.id == data.correctionOfId,
+                                                FrancePASRate.organization_id == organization_id).first())
+        if not prior:
+            raise NotFoundException("FrancePASRate", data.correctionOfId)
+        if prior.employee_id != data.employeeId:
+            raise BadRequestException(f"correctionOfId {data.correctionOfId} belongs to employee {prior.employee_id}, "
+                                      f"not {data.employeeId} — a correction must replace the same employee's rate.")
+    row = FrancePASRate(
+        organization_id=organization_id, employee_id=data.employeeId, rate_type=data.rateType, rate_pct=data.ratePct,
+        dgfip_rate_id=data.dgfipRateId, crm_reference=data.crmReference, source=source, received_date=data.receivedDate,
+        effective_from=data.effectiveFrom, effective_to=data.effectiveTo, status="AWAITING_APPROVAL",
+        correction_of_id=data.correctionOfId, created_by_id=actor_id)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    record_tax_audit(db, actor_id=actor_id, action="create", entity_type="france_pas_rate", entity_id=row.id,
+                     legal_reference="FR-008/FR-010",
+                     new_value={"employee_id": data.employeeId, "rate_type": data.rateType, "rate_pct": str(data.ratePct),
+                                "crm_reference": data.crmReference, "received_date": str(data.receivedDate),
+                                "effective_from": str(data.effectiveFrom), "correction_of_id": data.correctionOfId,
+                                "status": "AWAITING_APPROVAL"})
+    log_activity(db, organization_id, f"France PAS {data.rateType} rate entered for employee {data.employeeId}; awaiting approval.",
+                 actor_id=actor_id)
+    return row
+
+
+def approve_france_pas_rate(db: Session, organization_id: int, rate_id: int, approver_id: Optional[int],
+                            decision: str = "approve", reason: Optional[str] = None) -> FrancePASRate:
+    """A DIFFERENT user approves (or rejects) an org-entered PAS rate. Approval applies the supersede/correction effects that
+    were deferred at entry. Both outcomes are audited; a refused same-person attempt is audited too."""
+    row = (db.query(FrancePASRate).filter(FrancePASRate.id == rate_id,
+                                          FrancePASRate.organization_id == organization_id).first())
+    if not row:
+        raise NotFoundException("FrancePASRate", rate_id)
+    if row.status != "AWAITING_APPROVAL":
+        raise BadRequestException(f"Only a rate awaiting approval can be decided; this one is {row.status}.")
+    require_four_eyes(row.created_by_id, approver_id, "A PAS rate", db=db, entity_type="france_pas_rate",
+                      entity_id=row.id, current_status=row.status, attempted=decision)
+    if decision == "reject":
+        if not (reason or "").strip():
+            raise BadRequestException("Say why the PAS rate is rejected.")
+        row.status = "REJECTED"
+    elif decision == "approve":
+        if row.correction_of_id is not None:
+            prior = db.query(FrancePASRate).filter(FrancePASRate.id == row.correction_of_id).first()
+            if prior is not None:
+                prior.status = "CORRECTED"
+        else:
+            open_rows = (db.query(FrancePASRate)
+                         .filter(FrancePASRate.organization_id == organization_id, FrancePASRate.employee_id == row.employee_id,
+                                 FrancePASRate.id != row.id, FrancePASRate.status.in_(["ACTIVE", "PENDING"]),
+                                 FrancePASRate.effective_to.is_(None)).all())
+            for previous in open_rows:
+                if previous.effective_from >= row.effective_from:
+                    raise BadRequestException(
+                        f"Employee {row.employee_id} already has a PAS rate from {previous.effective_from}; "
+                        "a replacement must start after it (or record it as a correction).")
+            for previous in open_rows:
+                previous.status = "STALE"
+                previous.effective_to = row.effective_from - timedelta(days=1)
+        row.status = "ACTIVE" if row.effective_from <= date.today() else "PENDING"
+    else:
+        raise BadRequestException("decision must be approve or reject.")
+    db.commit()
+    db.refresh(row)
+    record_tax_audit(db, actor_id=approver_id, action=decision, entity_type="france_pas_rate", entity_id=row.id,
+                     legal_reference="FR-008/FR-010",
+                     new_value={"status": row.status, "created_by_id": row.created_by_id, "reason": reason})
+    log_activity(db, organization_id, f"France PAS rate {row.id} {decision}d for employee {row.employee_id}.", actor_id=approver_id)
+    return row
+
 
 
 def get_active_france_pas_rate(

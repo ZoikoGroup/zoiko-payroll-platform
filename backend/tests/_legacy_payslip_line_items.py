@@ -49,7 +49,7 @@ def payslip_line_items(data: dict, country: str):
     # payslips actually do.
     income_tax_labels = {
         "IN": "TDS", "US": "Federal Withholding", "UK": "PAYE",
-        "AU": "PAYG", "DE": "Lohnsteuer", "CA": "Federal Tax",
+        "AU": "PAYG Withholding", "DE": "Lohnsteuer", "CA": "Federal Tax",
         # Ireland (ZP-IE-ENG-001) routes PAYE through `tds`; without this row
         # an Irish payslip read the "TDS" default, which is India's term.
         "IE": "PAYE", "FR": "Prélèvement à la Source",
@@ -139,7 +139,7 @@ def payslip_line_items(data: dict, country: str):
             deduction_items.append(("Kirchensteuer", church_tax_val))
     other_labels = {
         "CA": {"socialSecurity": "Canada Pension Plan (CPP)"},
-        "AU": {"medicare": "Medicare Levy Surcharge (MLS)"},
+        "AU": {"medicare": "Medicare Levy Surcharge (MLS)", "studyLoanDeduction": "Study and Training Support Loan (STSL)"},
         # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
         # real terms verified from each country's own engine module
         # docstring. `employeePension` and `niEmployee` are both reused/
@@ -167,7 +167,7 @@ def payslip_line_items(data: dict, country: str):
         # Loan — both correctly computed/persisted but previously invisible
         # on every UK payslip PDF (see _serialize_payslip's own fix note).
         (other_labels.get("employeePension", "Workplace Pension"), "employeePension"),
-        ("Student Loan Deduction", "studyLoanDeduction"),
+        (other_labels.get("studyLoanDeduction", "Student Loan Deduction"), "studyLoanDeduction"),
         ("Postgraduate Loan Deduction", "postgradLoanDeduction"),
     ]:
         v = float(data.get(key, 0) or 0)

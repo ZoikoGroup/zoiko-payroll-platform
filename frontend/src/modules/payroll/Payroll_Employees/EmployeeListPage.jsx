@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { Users, UserPlus, Upload, Download, RefreshCw, List, Search, Filter, X, Send, Inbox } from "lucide-react";
 import { useToast } from "../ToastContext";
-import { getEmployees, bulkDeleteEmployees, getFormSubmissions, DEPARTMENTS, EMPLOYEE_STATUSES } from "../../../service/payrollService";
+import { getEmployees, getPayrollReadiness, bulkDeleteEmployees, getFormSubmissions, DEPARTMENTS, EMPLOYEE_STATUSES } from "../../../service/payrollService";
 import { getCurrencyForJurisdiction, getCountryNameFromCode } from "../../../utils/currency";
 import CountrySelect from "../../../components/jurisdiction/CountrySelect";
 import { usePayrollSetup } from "../PayrollSetupContext";
@@ -105,6 +105,32 @@ export default function EmployeeListPage() {
   useEffect(() => {
     refreshPendingSubmissionCount();
   }, [refreshPendingSubmissionCount]);
+
+  // "Missing payroll data": employee-level readiness findings for this month, per country present in the list. Informational:
+  // a failed lookup just shows no badge. Never blocks the page.
+  const [missingById, setMissingById] = useState({});
+  const countriesKey = useMemo(
+    () => [...new Set((employees || []).map((e) => e?.countryCode || e?.country_code).filter(Boolean))].sort().join(","),
+    [employees],
+  );
+  useEffect(() => {
+    if (!countriesKey) return undefined;
+    let cancelled = false;
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const periodStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+    const periodEnd = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate())}`;
+    Promise.all(countriesKey.split(",").map((country) =>
+      getPayrollReadiness({ country, periodStart, periodEnd }).catch(() => null))).then((results) => {
+      if (cancelled) return;
+      const map = {};
+      results.forEach((r) => (r?.employees || []).forEach((f) => {
+        (map[f.employeeId] = map[f.employeeId] || []).push({ label: f.label, reason: f.reason, fix: f.fix });
+      }));
+      setMissingById(map);
+    });
+    return () => { cancelled = true; };
+  }, [countriesKey]);
 
   const loadEmployees = useCallback(async () => {
     setLoading(true);
@@ -406,6 +432,7 @@ export default function EmployeeListPage() {
                 onSelectionChange={setSelectedIds}
                 currencyInfo={currencyInfo}
                 orgCountryCode={orgCountryCode}
+                missingById={missingById}
               />
             </div>
 

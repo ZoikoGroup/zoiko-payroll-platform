@@ -579,6 +579,19 @@ export default function RunDetailPanel({ run, onClose, fmtCurrency, canOperate =
                 </div>
               </div>
 
+              {detail?.excludedEmployees?.length > 0 && (
+                <div className="bg-surface-muted rounded-[18px] p-5 mb-5" data-testid="run-excluded-employees">
+                  <h4 className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-3">
+                    Left out of this run ({detail.excludedEmployees.length})
+                  </h4>
+                  <ul className="space-y-1 text-[12px] text-foreground">
+                    {detail.excludedEmployees.map((x) => (
+                      <li key={x.employeeId}><span className="font-semibold">{x.name}</span>: {x.reason}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <div className="bg-surface-muted rounded-[18px] p-5 mb-5">
                 <h4 className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-4">Run Information</h4>
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4">
