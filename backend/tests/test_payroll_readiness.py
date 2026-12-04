@@ -62,7 +62,7 @@ def test_a_fix_that_does_not_exist_yet_is_marked_unavailable_not_linked():
 def test_france_readiness_matches_the_engine_block_in_a_bare_org(db, organization):
     from app.modules.payroll import service
 
-    emp = _emp(db, organization.id, "FR", "FR1", {"nir": "185057800608436"})
+    emp = _emp(db, organization.id, "FR", "FR1", {"nir": "185057800608436", "cadre": "NO", "short_contract": "NO", "apprentice": "NO"})
     engine = service.preview_payroll_run(db, organization.id, [emp.id], "FR", START, PAY, pay_date=PAY)["employees"][0]
     assert engine["blocked"] and engine["blockedReasonCode"] == "ESTABLISHMENT_INCOMPLETE"
     out = _ready(db, organization.id, "FR")

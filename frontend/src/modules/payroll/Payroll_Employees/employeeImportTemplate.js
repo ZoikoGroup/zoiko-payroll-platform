@@ -112,6 +112,11 @@ export const COMPLIANCE_SAMPLE_VALUES = {
   nib_number: "A1234567",
   bir_file_number: "123456789",
   nibtt_number: "A1234567",
+  // Facts payroll never assumes (FR / NZ / JP / MX): sample shapes only, not statutory values to copy.
+  cadre: "NO", short_contract: "NO", apprentice: "NO", working_hours: "151.67",
+  nz_pay_frequency: "MONTHLY", nz_kiwisaver_state: "NOT_MEMBER",
+  jp_dependants_count: "0", jp_health_eligible: "YES", jp_pension_eligible: "YES",
+  mx_daily_salary: "500.00", mx_seniority_date: "2026-01-15", mx_work_state: "CDMX",
 };
 
 export function countrySpecs(countryCode) {
@@ -149,7 +154,8 @@ export function sampleRowFor(countryCode) {
   }
   for (const spec of countrySpecs(countryCode)) {
     const sample = COMPLIANCE_SAMPLE_VALUES[spec.key];
-    if (sample) row[complianceColumnHeader(spec)] = sample;
+    // A sample that fails the column's own pattern (e.g. the German IBAN in a French template) would be rejected, so omit it.
+    if (sample && !(spec.pattern && !spec.pattern.test(String(sample)))) row[complianceColumnHeader(spec)] = sample;
   }
   return row;
 }

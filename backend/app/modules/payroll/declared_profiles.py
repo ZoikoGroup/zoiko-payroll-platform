@@ -1,0 +1,239 @@
+"""Employee facts collected on the employee form / import for countries whose engines read effective-dated, second-person-approved
+profile records (NZ, JP, MX).
+
+The facts are declared as ordinary `compliance_fields` (so the form, the import template and validation work like every other
+country) and are then turned into DRAFT profile versions through the countries' OWN services. Nothing is ever made ACTIVE here:
+the existing maker-checker approval (a different user approves) is untouched, and the readiness report distinguishes "no profile"
+from "draft awaiting approval". Enumerations come straight from the engines' content modules: one source of truth.
+
+Statutory values are never defaulted. The only derived value is the profile's effective date, taken from the employee's date of
+joining (stated in the message when it is missing).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date
+from typing import Callable, Dict, List, Optional, Tuple
+
+from app.core.exceptions import BadRequestException
+
+
+@dataclass(frozen=True)
+class Declared:
+    key: str                                   # compliance_fields key and import-column key
+    label: str
+    kind: str = "text"                         # select | text | date
+    choices: Tuple[str, ...] = ()
+    pattern: Optional[str] = None
+    error: str = ""
+    note: str = ""
+
+    def spec(self) -> dict:
+        """The employee validator FIELD_SPECS entry for this field."""
+        out: dict = {"required": False}
+        if self.kind == "select" or self.choices:
+            out.update({"upper": True, "choices": list(self.choices)})
+        if self.pattern:
+            out.update({"pattern": re.compile(self.pattern), "error": self.error or f"{self.key} format is invalid."})
+        if self.kind == "date":
+            out.update({"pattern": re.compile(r"^\d{4}-\d{2}-\d{2}$"), "error": f"{self.key} must be YYYY-MM-DD."})
+        return out
+
+
+_YES_NO = ("YES", "NO")
+
+
+def _nz() -> List[Declared]:
+    from app.modules.payroll.engine.countries import new_zealand_content as c
+
+    return [
+        Declared("nz_tax_code", "Tax code", "select", tuple(c.SUPPORTED_TAX_CODES), error="Tax code is not a supported New Zealand code."),
+        Declared("nz_tax_code_source", "Tax code source", "select", tuple(c.TAX_CODE_SOURCES)),
+        Declared("nz_ird_number_state", "IRD number state", "select", tuple(s for s in c.IRD_NUMBER_STATES if s != "VALID"),
+                 note="The IRD number itself is held only in the encrypted IRD vault; set VALID in the employee's New Zealand panel after storing it."),
+        Declared("nz_pay_frequency", "Pay frequency", "select", tuple(c.PAY_FREQUENCIES)),
+        Declared("nz_kiwisaver_state", "KiwiSaver membership", "select", tuple(c.KS_MEMBERSHIP_STATES)),
+        Declared("nz_kiwisaver_employee_rate", "KiwiSaver employee rate (%)", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",
+                 error="KiwiSaver employee rate must be a percentage such as 3.5."),
+    ]
+
+
+def _jp() -> List[Declared]:
+    from app.modules.payroll.engine.countries import japan_content as c
+
+    return [
+        Declared("jp_residency_status", "Tax residency", "select", tuple(c.RESIDENCY_STATUSES)),
+        Declared("jp_declaration_class", "Withholding declaration class", "select", tuple(c.DECLARATION_CLASSES)),
+        Declared("jp_dependants_count", "Dependants (withholding)", "text", pattern=r"^[0-7]$",
+                 error="Dependants must be a whole number 0 to 7 (8 or more is not supported: spec gap)."),
+        Declared("jp_health_eligible", "Health insurance eligible", "select", _YES_NO),
+        Declared("jp_pension_eligible", "Pension insurance eligible", "select", _YES_NO),
+        Declared("jp_smr_health_grade", "SMR health grade", "text", pattern=r"^\d{1,3}$", error="SMR grade must be a whole number."),
+        Declared("jp_smr_pension_grade", "SMR pension grade", "text", pattern=r"^\d{1,3}$", error="SMR grade must be a whole number."),
+        Declared("jp_care_state", "Care insurance", "select", ("NOT_COVERED", "COVERED", "EXEMPT"),
+                 note="Empty means no care-insurance charge: set COVERED for employees aged 40 to 64."),
+        Declared("jp_child_support_state", "Child support contribution", "select", ("COVERED", "EXEMPT")),
+    ]
+
+
+def _mx() -> List[Declared]:
+    from app.modules.payroll.engine.countries import mexico_content as c
+
+    return [
+        Declared("mx_daily_salary", "Daily salary (MXN)", "text", pattern=r"^\d{1,9}(\.\d{1,2})?$", error="Daily salary must be an amount in MXN."),
+        Declared("mx_seniority_date", "Seniority date", "date"),
+        Declared("mx_work_state", "Work state", "select", tuple(code for code, _ in c.MX_FEDERAL_ENTITIES),
+                 note="Only CDMX has income-tax-on-payroll (ISN) content today; other states block."),
+        Declared("mx_work_municipality", "Work municipality", "text"),
+        Declared("mx_pay_frequency_code", "Pay frequency code (SAT)", "select", tuple(sorted(c.MX_PAY_FREQUENCY_ISR_PERIOD)),
+                 note="Only mapped codes are listed; 01 Diario is an open decision (D-02)."),
+        Declared("mx_salary_type", "Salary type", "select", ("FIXED", "VARIABLE", "MIXED"),
+                 note="Anything other than FIXED also needs an opening balance."),
+    ]
+
+
+_BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx}
+
+
+def declared_fields(country: str) -> List[Declared]:
+    build = _BUILDERS.get((country or "").upper())
+    return build() if build else []
+
+
+def field_specs(country: str) -> dict:
+    return {d.key: d.spec() for d in declared_fields(country)}
+
+
+# ── creating the DRAFT profile versions ──────────────────────────────────────
+
+_NZ_FREQ_LABEL = {"WEEKLY": "Weekly", "FORTNIGHTLY": "Fortnightly", "FOUR_WEEKLY": "Four-weekly", "MONTHLY": "Monthly"}
+
+
+def _effective_from(employee) -> date:
+    if not getattr(employee, "date_of_joining", None):
+        raise BadRequestException("Date of joining is required: it dates the statutory profile created from these facts.")
+    return employee.date_of_joining
+
+
+def _apply_nz(db, employee, facts: dict, actor_id) -> List[str]:
+    from app.modules.payroll import new_zealand_service as nz
+    from app.modules.payroll.models import PayrollNzEmployeeTaxProfile as T, PayrollNzKiwiSaverElection as K
+
+    done: List[str] = []
+    freq = str(facts.get("nz_pay_frequency") or "").upper()
+    if freq and _NZ_FREQ_LABEL.get(freq) and employee.pay_frequency != _NZ_FREQ_LABEL[freq]:
+        employee.pay_frequency = _NZ_FREQ_LABEL[freq]
+        done.append("pay frequency")
+    code = str(facts.get("nz_tax_code") or "").upper()
+    if code and db.query(T.id).filter(T.employee_id == employee.id).first() is None:
+        missing = [k for k in ("nz_tax_code_source", "nz_ird_number_state") if not facts.get(k)]
+        if missing:
+            raise BadRequestException("New Zealand tax profile needs " + ", ".join(missing) + " together with the tax code.")
+        nz.record_nz_tax_profile(db, employee.organization_id, employee.id, {
+            "effective_from": _effective_from(employee), "tax_code": code, "tax_code_source": facts["nz_tax_code_source"],
+            "ird_number_state": facts["nz_ird_number_state"]}, actor_id, reason="Declared on the employee record (import / form)")
+        done.append("tax profile (draft)")
+    state = str(facts.get("nz_kiwisaver_state") or "").upper()
+    if state and db.query(K.id).filter(K.employee_id == employee.id).first() is None:
+        payload = {"effective_from": _effective_from(employee), "membership_state": state}
+        if facts.get("nz_kiwisaver_employee_rate"):
+            payload["employee_rate_pct"] = facts["nz_kiwisaver_employee_rate"]
+        nz.record_nz_kiwisaver_election(db, employee.organization_id, employee.id, payload, actor_id,
+                                        reason="Declared on the employee record (import / form)")
+        done.append("KiwiSaver election (draft)")
+    return done
+
+
+def _apply_jp(db, employee, facts: dict, actor_id) -> List[str]:
+    from app.modules.payroll import japan_service as jp
+    from app.modules.payroll.models import PayrollJpSocialInsuranceEnrollment as E, PayrollJpWorkerTaxProfile as P
+
+    done: List[str] = []
+    if facts.get("jp_declaration_class") and db.query(P.id).filter(P.employee_id == employee.id).first() is None:
+        payload = {"effective_from": _effective_from(employee), "declaration_class": facts["jp_declaration_class"]}
+        if facts.get("jp_residency_status"):
+            payload["residency_status"] = facts["jp_residency_status"]
+        if facts.get("jp_dependants_count") not in (None, ""):
+            payload["dependants_count"] = facts["jp_dependants_count"]
+        jp.record_worker_tax_profile(db, employee.organization_id, employee.id, payload, actor_id)
+        done.append("worker tax profile (draft)")
+    if facts.get("jp_health_eligible") and facts.get("jp_pension_eligible") \
+            and db.query(E.id).filter(E.employee_id == employee.id).first() is None:
+        payload = {"effective_from": _effective_from(employee), "health_eligible": facts["jp_health_eligible"] == "YES",
+                   "pension_eligible": facts["jp_pension_eligible"] == "YES"}
+        for key, col in (("jp_smr_health_grade", "smr_health_grade"), ("jp_smr_pension_grade", "smr_pension_grade"),
+                         ("jp_care_state", "care_state"), ("jp_child_support_state", "child_support_state")):
+            if facts.get(key) not in (None, ""):
+                payload[col] = facts[key]
+        jp.record_social_insurance_enrollment(db, employee.organization_id, employee.id, payload, actor_id)
+        done.append("social insurance enrolment (draft)")
+    return done
+
+
+_MX_PROFILE_KEYS = ("mx_daily_salary", "mx_seniority_date", "mx_work_state", "mx_work_municipality", "mx_pay_frequency_code",
+                    "mx_salary_type")
+
+
+def _apply_mx(db, employee, facts: dict, actor_id) -> List[str]:
+    from app.modules.payroll import service
+    from app.modules.payroll.models import EmployeeStatutoryProfile as P
+    from app.modules.payroll.schemas import EmployeeStatutoryProfileCreate
+
+    declared = {k: facts[k] for k in _MX_PROFILE_KEYS if facts.get(k) not in (None, "")}
+    if not declared or db.query(P.id).filter(P.employee_id == employee.id, P.country_code == "MX").first() is not None:
+        return []
+    data = EmployeeStatutoryProfileCreate.model_validate({
+        "countryCode": "MX", "effectiveFrom": _effective_from(employee), "reason": "Declared on the employee record (import / form)",
+        **{_camel(k): v for k, v in declared.items()}})
+    service.create_employee_statutory_profile_version(db, employee.id, employee.organization_id, data, actor_id)
+    return ["Mexico statutory profile"]
+
+
+def _camel(key: str) -> str:
+    head, *rest = key.split("_")
+    return head + "".join(p.title() for p in rest)
+
+
+_APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx}
+
+
+def apply_declared_profiles(db, employee, actor_id: Optional[int] = None) -> List[str]:
+    """Create the profile versions the employee's declared facts describe. Idempotent: an existing profile is never replaced (changes
+    go through the country's own panel and approval). Raises BadRequestException with the exact reason when a record is refused."""
+    fn = _APPLY.get((employee.country_code or "").upper())
+    if fn is None:
+        return []
+    return fn(db, employee, dict(employee.compliance_fields or {}), actor_id)
+
+
+# ── frontend mirror (single source) ──────────────────────────────────────────
+
+def render_frontend_specs() -> str:
+    """Text of frontend/.../registryFields.generated.js: the form/import field specs for the declared fields, generated from the
+    same definitions the server validates with. A backend test fails when the committed file is stale."""
+    import json
+
+    out = ["// GENERATED from backend/app/modules/payroll/declared_profiles.py - do not edit.",
+           "// Regenerate: python backend/scripts/export_declared_fields_js.py",
+           "// Facts declared here become DRAFT statutory profiles (a different user approves) - see declared_profiles.py.",
+           "export const REGISTRY_FIELD_SPECS = {"]
+    for country in sorted(_BUILDERS):
+        out.append(f"  {country}: [")
+        for d in declared_fields(country):
+            parts = [f"key: {json.dumps(d.key)}", f"label: {json.dumps(d.label)}",
+                     f'type: {json.dumps("select" if d.choices else ("date" if d.kind == "date" else "text"))}']
+            if d.choices:
+                parts += ["upper: true", f"choices: {json.dumps(list(d.choices))}"]
+            pat = r"^\d{4}-\d{2}-\d{2}$" if d.kind == "date" else d.pattern
+            if pat:
+                parts.append(f"pattern: /{pat}/")
+            err = f"{d.key} must be YYYY-MM-DD." if d.kind == "date" else d.error
+            if err:
+                parts.append(f"error: {json.dumps(err)}")
+            if d.note:
+                parts.append(f"note: {json.dumps(d.note)}")
+            out.append("    { " + ", ".join(parts) + " },")
+        out.append("  ],")
+    out.append("};")
+    return chr(10).join(out) + chr(10)

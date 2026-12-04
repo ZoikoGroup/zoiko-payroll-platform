@@ -329,6 +329,17 @@ def _fr_emp_siret(ctx: Ctx):
     return None
 
 
+@requirement(key="fr.employee.facts", country="FR", level="employee", category="EMP",
+             label="Cadre, short contract, apprentice (and working hours for part-time)",
+             fix=_employee_profile_fix("cadre", "Employee form / import: Cadre, Short contract, Apprentice, Monthly working hours (part-time)"),
+             description="cadre drives Apec, short contract / apprentice the PAS abatement, part-time hours the SMIC minimum: never assumed.")
+def _fr_emp_facts(ctx: Ctx):
+    from app.modules.payroll import service
+
+    missing = service._resolve_france_calc_inputs(ctx.db, ctx.org_id, ctx.emp, ctx.pay_date).get("france_facts_missing")
+    return ("France employee facts missing - enter them on the employee record, they are never assumed: " + ", ".join(missing)) if missing else None
+
+
 @requirement(key="fr.employee.pas_rate", country="FR", level="employee", category="EMP",
              label="PAS (prélèvement à la source) rate record covering the pay date",
              fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > PAS rates (enter or import the DGFiP rate return; a different user approves)",

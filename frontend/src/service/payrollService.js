@@ -2046,6 +2046,14 @@ export const saveItalyEmployerProfile = async (payload) => {
   return await api.put("/api/payroll/italy/employer-profile", payload);
 };
 
+// What is missing before payroll can run for one country and period (read only). Employee findings drive the
+// "Missing payroll data" badge on the Employees page.
+export const getPayrollReadiness = async ({ country, periodStart, periodEnd, payDate }) => {
+  return await api.get("/api/payroll/readiness", {
+    params: { country, period_start: periodStart, period_end: periodEnd, pay_date: payDate || undefined },
+  });
+};
+
 export const getFranceReadinessForOrg = async (forPeriod) => {
   return await api.get("/api/payroll/france/readiness", {
     params: { for_period: forPeriod || undefined },

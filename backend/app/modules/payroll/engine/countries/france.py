@@ -415,6 +415,13 @@ def calculate(ctx: PayrollContext) -> dict:
             f"got social_coverage='{ctx.france_social_coverage}' (FR-014).",
         )
 
+    if ctx.france_facts_missing:
+        raise FranceCalculationBlockedError(
+            "EMPLOYEE_FACTS_MISSING",
+            "France employee facts missing - enter them on the employee record, they are never assumed: "
+            + ", ".join(ctx.france_facts_missing),
+        )
+
     establishment = ctx.france_establishment or {}
     fnal_class = normalize_fnal_class(establishment.get("fnal_class"))
     cfp_class = normalize_cfp_class(establishment.get("cfp_class"))

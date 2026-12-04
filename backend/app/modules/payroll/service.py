@@ -7305,6 +7305,15 @@ def _load_fr_ytd(db: Session, employee_id: int, payroll_date, exclude_run_id: Op
     return dict((previous.fr_calculation_snapshot or {}).get("ytd_after") or {})
 
 
+def _fr_flag(value):
+    """A YES/NO employee fact: True / False, or None when the record never said (so it can block instead of being assumed)."""
+    if value is None or str(value).strip() == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "cadre")
+
+
 def _resolve_france_calc_inputs(db: Session, organization_id: int, employee, payroll_date,
                                 exclude_run_id: Optional[int] = None) -> dict:
     """Build build_context_from_employee(france_inputs=...) for one France
@@ -7342,6 +7351,19 @@ def _resolve_france_calc_inputs(db: Session, organization_id: int, employee, pay
             "effectif": effectif,
         }
 
+    # Facts whose absence changes the result are collected on the employee record (form / import) and BLOCK when missing
+    # (France payroll readiness, Part C): cadre drives Apec, short_contract / apprentice the PAS abatement, and the working
+    # hours of a part-time employee decide which SMIC minimum applies.
+    cadre = _fr_flag(compliance.get("cadre"))
+    short_contract = _fr_flag(compliance.get("short_contract"))
+    apprentice = _fr_flag(compliance.get("apprentice"))
+    hours_raw = compliance.get("working_hours")
+    part_time = "part" in str(getattr(employee, "employment_type", "") or "").lower()
+    facts_missing = [name for name, value in (("cadre", cadre), ("short_contract", short_contract),
+                                              ("apprentice", apprentice)) if value is None]
+    if part_time and hours_raw in (None, ""):
+        facts_missing.append("working_hours (a part-time employee's hours decide the SMIC minimum)")
+
     pas_row = get_active_france_pas_rate(db, organization_id, employee.id, as_of=payroll_date)
     pas = {}
     if pas_row is not None:
@@ -7349,8 +7371,8 @@ def _resolve_france_calc_inputs(db: Session, organization_id: int, employee, pay
             "rate_type": pas_row.rate_type,
             "rate_pct": pas_row.rate_pct,
             "rate_id": pas_row.dgfip_rate_id,
-            "short_contract": bool(compliance.get("short_contract")),
-            "apprentice": bool(compliance.get("apprentice")),
+            "short_contract": bool(short_contract),
+            "apprentice": bool(apprentice),
         }
 
     idcc_minimum = compliance.get("idcc_minimum")
@@ -7359,7 +7381,9 @@ def _resolve_france_calc_inputs(db: Session, organization_id: int, employee, pay
         "france_pas": pas,
         "france_establishment": establishment,
         "france_ytd": _load_fr_ytd(db, employee.id, payroll_date, exclude_run_id=exclude_run_id),
-        "france_cadre": str(compliance.get("cadre", "")).lower() in ("1", "true", "yes", "cadre"),
+        "france_cadre": bool(cadre),
+        "france_working_hours": Decimal(str(hours_raw)) if hours_raw not in (None, "") else None,
+        "france_facts_missing": facts_missing or None,
         "france_idcc_minimum": Decimal(str(idcc_minimum)) if idcc_minimum not in (None, "") else None,
         "france_social_coverage": compliance.get("social_coverage") or "GENERAL",
         "france_employee_id": employee.id,
@@ -32522,6 +32546,12 @@ def check_duplicate_employee_identifiers(
                 )
 
 
+def _declared_profiles_module():
+    from app.modules.payroll import declared_profiles
+
+    return declared_profiles
+
+
 def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> PayrollEmployee:
     employee_data = data.model_dump()
 
@@ -32562,6 +32592,8 @@ def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> 
 
     employee = PayrollEmployee(organization_id=organization_id, **employee_data)
     db.add(employee)
+    db.flush()
+    _declared_profiles_module().apply_declared_profiles(db, employee, None)      # NZ / JP / MX: DRAFT profiles, never ACTIVE
     db.commit()
     db.refresh(employee)
 
@@ -32657,6 +32689,8 @@ def update_employee(db: Session, employee_id: int, data: EmployeeUpdate, organiz
         if value == "":
             continue
         setattr(employee, field, value)
+    db.flush()
+    _declared_profiles_module().apply_declared_profiles(db, employee, actor_id)      # first-time declarations only; never replaces
     db.commit()
     db.refresh(employee)
 
@@ -33090,6 +33124,9 @@ def bulk_create_employees(db: Session, data: BulkEmployeeRequest, organization_i
                 employee = PayrollEmployee(**mapped)
                 db.add(employee)
                 db.flush()
+                # NZ / JP / MX facts declared in the import become DRAFT profile versions (a second person still approves);
+                # a refused record fails THIS row with its exact reason.
+                _declared_profiles_module().apply_declared_profiles(db, employee, actor_id)
             created_employees.append(employee)
         except Exception as exc:
             failed.append({
