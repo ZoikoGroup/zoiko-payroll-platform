@@ -2,9 +2,12 @@
 profile records (NZ, JP, MX).
 
 The facts are declared as ordinary `compliance_fields` (so the form, the import template and validation work like every other
-country) and are then turned into DRAFT profile versions through the countries' OWN services. Nothing is ever made ACTIVE here:
-the existing maker-checker approval (a different user approves) is untouched, and the readiness report distinguishes "no profile"
-from "draft awaiting approval". Enumerations come straight from the engines' content modules: one source of truth.
+country) and are then turned into profile versions through the countries' OWN services:
+- NZ and JP: DRAFT records. Nothing is made ACTIVE here; the existing maker-checker approval (a different user approves) is untouched.
+- MX: the Mexico statutory profile has NO draft / approval state (it is effective-dated and in force at once), exactly as when it is
+  entered in the Mexico panel. The form / import therefore takes effect immediately for MX; there is no second-user step to bypass.
+Only a first declaration is ever created: an employee who already has a profile (any status) is never touched. Enumerations come
+straight from the engines' content modules: one source of truth.
 
 Statutory values are never defaulted. The only derived value is the profile's effective date, taken from the employee's date of
 joining (stated in the message when it is missing).

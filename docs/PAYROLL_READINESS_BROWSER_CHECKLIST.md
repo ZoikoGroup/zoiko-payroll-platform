@@ -26,7 +26,7 @@ organization, an org admin and a second payroll admin (for approvals). Screensho
 
 ## Mexico
 13. Preview with a blocked employee: one blocked row with every reason (not a refusal of the whole preview).
-14. Employee form / import: daily salary, seniority date, work state (CDMX only), pay frequency code, salary type create a DRAFT profile; a second user approves in the Mexico panel.
+14. Employee form / import: daily salary, seniority date, work state (CDMX only), pay frequency code, salary type create the Mexico statutory profile, which takes effect immediately (it has no draft / approval step, same as the Mexico panel). An employee who already has a profile is left unchanged.
 
 ## New Zealand and Japan
 15. Employee form / import: NZ tax code, code source, IRD number state, pay frequency, KiwiSaver; JP declaration class, residency, dependants (0-7), health / pension eligibility, SMR grades, care and child-support state. Each creates a DRAFT; the readiness list calls it missing until approved.
