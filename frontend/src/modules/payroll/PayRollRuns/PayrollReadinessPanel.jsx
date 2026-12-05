@@ -1,35 +1,81 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock, Loader2 } from "lucide-react";
 import { getPayrollReadiness } from "../../../service/payrollService";
 
-// What is still missing before payroll can run for this country and pay period (GET /api/payroll/readiness, read only). Every
-// item says where to fix it; items only Zoiko can supply are shown as "Waiting on Zoiko compliance". The run itself re-checks on
-// the server, so this panel explains early; it is not the enforcement.
+// What is still missing before payroll can run for this country and pay period (GET /api/payroll/readiness, read only), grouped by TASK:
+// one card per cause with a count, a short reason and the action that fixes it; the affected employees are collapsed underneath. Items
+// only Zoiko can supply are shown as "Waiting on Zoiko compliance" (information only). The run re-checks everything on the server, so
+// this panel explains early; it is not the enforcement.
+//
+// `onAction(task, action)` handles the actions that open a tool (bulk_edit, fill_sheet, pas_import); link actions navigate here. A button
+// whose action the host did not provide a handler for is not shown, so the panel never offers something that is not there.
 
-function FixLink({ fix, navigate }) {
-  if (!fix) return null;
-  if (fix.available && fix.path) {
-    return (
-      <button type="button" onClick={() => navigate(fix.path)} className="font-semibold text-primary underline-offset-2 hover:underline">
-        Fix it here: {fix.where}
-      </button>
-    );
-  }
-  return <span className="text-foreground-muted">{fix.where}{fix.who ? ` (${fix.who})` : ""}</span>;
-}
+const HANDLED_HERE = new Set(["link"]);
 
-function Section({ title, tone, children }) {
-  const cls = tone === "zoiko" ? "border-info/30 bg-info/5" : "border-warning/30 bg-warning/5";
+function TaskCard({ task, onAction, navigate }) {
+  const [open, setOpen] = useState(false);
+  const zoiko = task.kind === "zoiko";
+  const tone = zoiko ? "border-info/30 bg-info/5" : "border-warning/30 bg-warning/5";
+  const title = zoiko
+    ? `Waiting on Zoiko compliance: ${task.label}`
+    : task.kind === "company"
+      ? `Company setup: ${task.count} detail${task.count === 1 ? "" : "s"} missing`
+      : `${task.count} employee${task.count === 1 ? "" : "s"}: ${task.short.charAt(0).toLowerCase()}${task.short.slice(1)}`;
+  const actions = (task.actions || []).filter((a) => HANDLED_HERE.has(a.kind) || typeof onAction === "function");
   return (
-    <div className={`rounded-[12px] border px-3 py-2.5 ${cls}`}>
-      <p className="text-[12px] font-bold text-foreground">{title}</p>
-      <ul className="mt-1.5 space-y-1.5 text-[12px] text-foreground">{children}</ul>
-    </div>
+    <li className={`rounded-[12px] border px-3 py-2.5 ${tone}`} data-testid={`task-${task.key}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="flex items-center gap-1.5 text-[12px] font-bold text-foreground">
+            {zoiko ? <Clock size={13} className="text-info" aria-hidden="true" /> : <AlertTriangle size={13} className="text-warning" aria-hidden="true" />}
+            {title}
+          </p>
+          {task.kind === "company" && task.fields?.length > 0 && (
+            <p className="mt-0.5 text-[12px] text-foreground-muted">Missing: {task.fields.map((f) => f.replace(/_/g, " ")).join(", ")}</p>
+          )}
+          {zoiko && <p className="mt-0.5 text-[12px] text-foreground-muted">The Zoiko compliance team supplies this; nothing for you to enter.</p>}
+          {task.kind === "employees" && task.label && <p className="mt-0.5 text-[11px] text-foreground-muted">{task.label}</p>}
+        </div>
+        {actions.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {actions.map((a) => (
+              <button
+                key={a.kind + a.label}
+                type="button"
+                onClick={() => (a.kind === "link" ? navigate(a.path) : onAction(task, a))}
+                className="rounded-[10px] border border-primary/40 bg-surface px-2.5 py-1 text-[11px] font-bold text-primary hover:bg-primary/10"
+              >
+                {a.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {task.employees?.length > 0 && (
+        <div className="mt-1.5">
+          <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+            className="flex items-center gap-1 text-[11px] font-semibold text-foreground-muted hover:text-foreground">
+            {open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+            Show employees ({task.employees.length})
+          </button>
+          {open && (
+            <ul className="mt-1 max-h-48 space-y-0.5 overflow-y-auto pl-4 text-[12px] text-foreground">
+              {task.employees.map((e) => (
+                <li key={e.employeeId}>
+                  <span className="font-semibold">{e.name}</span>{e.code ? <span className="text-foreground-muted"> ({e.code})</span> : null}
+                  <span className="text-foreground-muted">: {e.short}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </li>
   );
 }
 
-export default function PayrollReadinessPanel({ country, periodStart, periodEnd, payDate, employeeIds }) {
+export default function PayrollReadinessPanel({ country, periodStart, periodEnd, payDate, employeeIds, onAction, refreshKey = 0 }) {
   const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
@@ -40,10 +86,9 @@ export default function PayrollReadinessPanel({ country, periodStart, periodEnd,
     let cancelled = false;
     getPayrollReadiness({ country, periodStart, periodEnd, payDate })
       .then((d) => { if (!cancelled) { setData(d); setError(""); } })
-      .catch((e) => { if (!cancelled) setError(e?.message || "the server did not respond"); })
-      ;
+      .catch((e) => { if (!cancelled) setError(e?.message || "the server did not respond"); });
     return () => { cancelled = true; };
-  }, [country, periodStart, periodEnd, payDate]);
+  }, [country, periodStart, periodEnd, payDate, refreshKey]);
 
   if (!data && !error) {
     return (
@@ -56,59 +101,41 @@ export default function PayrollReadinessPanel({ country, periodStart, periodEnd,
   if (!data) return null;
 
   const selected = new Set((employeeIds || []).map(String));
-  const employeeFindings = (data.employees || []).filter((f) => !idsKey || selected.has(String(f.employeeId)));
-  const pack = data.pack || [];
-  const org = data.org || [];
+  const scoped = (data.tasks || []).map((t) => (t.kind === "employees" && idsKey
+    ? { ...t, employees: t.employees.filter((e) => selected.has(String(e.employeeId))), count: t.employees.filter((e) => selected.has(String(e.employeeId))).length }
+    : t)).filter((t) => t.kind !== "employees" || t.count > 0);
+  const mine = scoped.filter((t) => t.kind !== "zoiko");
+  const zoiko = scoped.filter((t) => t.kind === "zoiko");
   const excluded = data.excluded || [];
-  const byEmployee = {};
-  employeeFindings.forEach((f) => { (byEmployee[f.employeeId] = byEmployee[f.employeeId] || { name: f.employeeName, items: [] }).items.push(f); });
-  const clean = !pack.length && !org.length && !employeeFindings.length;
+  const clean = mine.length === 0 && zoiko.length === 0;
+  const progressText = mine.length
+    ? `${mine.length} task${mine.length === 1 ? "" : "s"} left before ${data.country} payroll can run`
+    : zoiko.length ? `Nothing left for you to do; waiting on Zoiko compliance (${zoiko.length})` : "";
 
   return (
     <div className="space-y-2" data-testid="payroll-readiness-panel">
       {clean ? (
         <div className="flex items-start gap-2 rounded-[14px] border border-primary/20 bg-primary/5 px-4 py-3">
           <CheckCircle2 size={16} className="mt-0.5 flex-shrink-0 text-primary" />
-          <p className="text-[13px] text-foreground">Nothing is missing: payroll can run for {country} in this period.</p>
+          <p className="text-[13px] text-foreground">Nothing is missing: payroll can run for {data.country} in this period.</p>
         </div>
       ) : (
-        <div className="flex items-start gap-2 text-[13px] font-semibold text-warning">
-          <AlertTriangle size={15} className="mt-0.5 flex-shrink-0" /> Payroll for {country} is not ready: fix the items below before calculating.
-        </div>
+        <p className="flex items-center gap-2 text-[13px] font-semibold text-warning" data-testid="readiness-progress">
+          <AlertTriangle size={15} className="flex-shrink-0" /> {progressText}
+        </p>
       )}
-      {pack.length > 0 && (
-        <Section title="Waiting on Zoiko compliance" tone="zoiko">
-          {pack.map((f) => (
-            <li key={f.key}><span className="font-semibold">{f.label}</span>: {f.reason}
-              <span className="block text-foreground-muted">Zoiko compliance team supplies this; nothing for you to enter.</span></li>
-          ))}
-        </Section>
-      )}
-      {org.length > 0 && (
-        <Section title="Your organization setup" tone="org">
-          {org.map((f) => (
-            <li key={f.key}><span className="font-semibold">{f.label}</span>: {f.reason}
-              <span className="block"><FixLink fix={f.fix} navigate={navigate} /></span></li>
-          ))}
-        </Section>
-      )}
-      {Object.keys(byEmployee).length > 0 && (
-        <Section title={`Employees with missing payroll data (${Object.keys(byEmployee).length})`} tone="org">
-          {Object.entries(byEmployee).map(([id, e]) => (
-            <li key={id}><span className="font-semibold">{e.name}</span>
-              <ul className="ml-4 list-disc">
-                {e.items.map((f) => (
-                  <li key={f.key}>{f.label}: {f.reason} <FixLink fix={f.fix} navigate={navigate} /></li>
-                ))}
-              </ul>
-            </li>
-          ))}
-        </Section>
+      {scoped.length > 0 && (
+        <ul className="space-y-2">
+          {[...mine, ...zoiko].map((t) => <TaskCard key={`${t.key}-${t.severity}`} task={t} onAction={onAction} navigate={navigate} />)}
+        </ul>
       )}
       {excluded.length > 0 && (
-        <Section title={`Not in this run (${excluded.length})`} tone="org">
-          {excluded.map((x) => <li key={x.employeeId}><span className="font-semibold">{x.employeeName}</span>: {x.message}</li>)}
-        </Section>
+        <div className="rounded-[12px] border border-warning/30 bg-warning/5 px-3 py-2.5">
+          <p className="text-[12px] font-bold text-foreground">Not in this run ({excluded.length})</p>
+          <ul className="mt-1 text-[12px] text-foreground">
+            {excluded.map((x) => <li key={x.employeeId}><span className="font-semibold">{x.employeeName}</span>: {x.message}</li>)}
+          </ul>
+        </div>
       )}
     </div>
   );
