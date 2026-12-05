@@ -1,0 +1,152 @@
+"""Readiness findings grouped by TASK, not by employee (all countries).
+
+`payroll_readiness()` returns one finding per employee per missing requirement; for a 19-employee organization that repeats the same two
+messages 19 times. This module turns the findings into a short list of tasks: one card per cause, with a count, a short reason, the
+fields involved, the action that fixes it, and the affected employees collapsed underneath.
+
+Nothing here decides what is missing (that is the registry and the engine) and nothing here writes. It only groups, shortens and links.
+Suggested values are never applied: they are returned for the admin to confirm.
+"""
+from __future__ import annotations
+
+import re
+from typing import Callable, Dict, List, Optional
+
+# ── which fields does a reason name? (the reasons are the engine's / validator's own wording) ──────────────────────────────────
+
+_VALIDATOR = re.compile(r"\b([a-z][a-z0-9_]*) is required for [A-Z]{2} employees")
+_AFTER_COLON = re.compile(r"(?:never assumed|\(FR-013\)): (.+?)\.?$")
+
+
+def fields_in_reason(reason: str) -> List[str]:
+    """The field keys a missing-data reason names, in order, without duplicates ([] when it names none)."""
+    found: List[str] = []
+    for m in _VALIDATOR.finditer(reason or ""):
+        found.append(m.group(1))
+    m = _AFTER_COLON.search(reason or "")
+    if m:
+        for part in m.group(1).split(", "):
+            key = re.split(r"[ (]", part.strip(), 1)[0]
+            if re.fullmatch(r"[a-z][a-z0-9_]*", key):
+                found.append(key)
+    seen, out = set(), []
+    for f in found:
+        if f not in seen:
+            seen.add(f)
+            out.append(f)
+    return out
+
+
+def _words(field: str) -> str:
+    return field.replace("_", " ")
+
+
+def short_reason(key: str, label: str, reason: str, pay_date: str) -> str:
+    """One short line for a finding (what the card and the tooltips show instead of the full engine text)."""
+    fields = fields_in_reason(reason)
+    if key == "fr.employee.pas_rate":
+        return f"No PAS rate for {pay_date[:7]}"
+    if fields:
+        return "Missing: " + ", ".join(_words(f) for f in fields)
+    return label
+
+
+# ── suggestions: pre-fill only where existing data maps unambiguously; the admin must confirm, nothing is saved ───────────────
+
+def _suggest_fr_facts(emp) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    if str(getattr(emp, "employment_type", "") or "").strip().lower() == "permanent":      # a permanent contract is not a short contract
+        out["short_contract"] = "NO"
+    return out
+
+
+SUGGESTERS: Dict[str, Callable] = {"fr.employee.facts": _suggest_fr_facts}
+
+
+def suggest(key: str, emp, fields: List[str]) -> Dict[str, str]:
+    fn = SUGGESTERS.get(key)
+    if fn is None:
+        return {}
+    return {k: v for k, v in fn(emp).items() if not fields or k in fields}
+
+
+# ── actions ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+_ACTION_PATHS = {
+    "fr.org.establishment_rates": "/payroll/employer-statutory?tab=fr&section=establishments&open=setup",
+}
+
+
+def actions_for(finding: dict, fields: List[str]) -> List[dict]:
+    """The buttons on a card. `kind` is interpreted by the screen: link | bulk_edit | fill_sheet | pas_import."""
+    key, level, fix = finding["key"], finding["level"], finding.get("fix") or {}
+    if level == "pack":
+        return []                                                 # information only: waiting on Zoiko compliance
+    if key == "fr.employee.pas_rate":
+        return [{"kind": "pas_import", "label": "Import PAS rates", "path": "/payroll/employer-statutory?tab=fr&section=pas&import=1"}]
+    if level == "employee" and fix.get("kind") == "employee_form":
+        acts = [{"kind": "bulk_edit", "label": "Bulk edit", "fields": fields}]
+        if fields:
+            acts.append({"kind": "fill_sheet", "label": "Download fill-in sheet", "fields": fields})
+        return acts
+    path = _ACTION_PATHS.get(key) or fix.get("path")
+    if fix.get("available") and path:
+        return [{"kind": "link", "label": "Fill in", "path": path}]
+    return []
+
+
+# ── the grouping ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def build(out: dict, country_name: str, suggestions: Optional[Dict[tuple, dict]] = None) -> tuple:
+    """(tasks, progress) from a payroll_readiness() result. `suggestions` maps (finding key, employee id) -> {field: suggested value}."""
+    suggestions = suggestions or {}
+    pay_date = out["payDate"]
+    tasks: List[dict] = []
+
+    def card(f: dict, **extra) -> dict:
+        fields = fields_in_reason(f["reason"])
+        t = {"key": f["key"], "level": f["level"], "category": f["category"], "label": f["label"], "severity": f.get("severity", "blocking"),
+             "count": 1, "short": short_reason(f["key"], f["label"], f["reason"], pay_date), "reason": f["reason"], "fields": fields,
+             "fix": f.get("fix"), "actions": actions_for(f, fields), "employees": []}
+        t.update(extra)
+        return t
+
+    for f in out.get("pack", []):
+        t = card(f)
+        t["kind"] = "zoiko"                                            # "Waiting on Zoiko compliance": information only
+        tasks.append(t)
+    for f in out.get("org", []):
+        t = card(f)
+        t["kind"] = "company"
+        if t["fields"]:
+            t["count"] = len(t["fields"])                               # "4 establishment details missing"
+        tasks.append(t)
+    by_key: Dict[tuple, dict] = {}
+    for f in out.get("employees", []):
+        k = (f["key"], f.get("severity", "blocking"))
+        if k not in by_key:
+            t = card(f)
+            t.update(kind="employees", count=0, fields=[], reason=f["reason"])
+            by_key[k] = t
+            tasks.append(t)
+        t = by_key[k]
+        emp_fields = fields_in_reason(f["reason"])
+        for fld in emp_fields:
+            if fld not in t["fields"]:
+                t["fields"].append(fld)
+        t["count"] += 1
+        t["employees"].append({
+            "employeeId": f.get("employeeId"), "name": f.get("employeeName"), "code": f.get("employeeCode"),
+            "short": short_reason(f["key"], f["label"], f["reason"], pay_date), "fields": emp_fields,
+            "suggested": suggestions.get((f["key"], f.get("employeeId")), {})})
+    for t in by_key.values():                                          # the card's short line names every field any employee lacks
+        t["short"] = short_reason(t["key"], t["label"], ("; ".join(f"{x} is required for XX employees" for x in t["fields"]) or t["reason"]), pay_date)
+        t["actions"] = actions_for({"key": t["key"], "level": "employee", "fix": t["fix"]}, t["fields"])
+    order = {"company": 0, "employees": 1, "zoiko": 2}
+    tasks.sort(key=lambda t: (t["severity"] == "warning", order.get(t["kind"], 1)))
+    mine = [t for t in tasks if t["kind"] != "zoiko" and t["severity"] != "warning"]
+    zoiko = [t for t in tasks if t["kind"] == "zoiko"]
+    n = len(mine)
+    text = (f"{n} task{'s' if n != 1 else ''} left before {country_name} payroll can run" if n else
+            (f"Nothing left for you to do; waiting on Zoiko compliance ({len(zoiko)})" if zoiko else f"{country_name} payroll can run"))
+    return tasks, {"tasksLeft": n, "waitingOnZoiko": len(zoiko), "text": text}

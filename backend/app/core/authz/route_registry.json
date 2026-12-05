@@ -32004,6 +32004,38 @@
   },
   {
    "method": "GET",
+   "path": "/api/super-admin/organizations/test-flags",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "test-flags",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/super-admin/organizations/{organization_id}/test-flag",
+   "data_class": "platform",
+   "action": "update",
+   "resource": "test-flag",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/super-admin/payroll/runs",
    "data_class": "aggregate",
    "action": "read",

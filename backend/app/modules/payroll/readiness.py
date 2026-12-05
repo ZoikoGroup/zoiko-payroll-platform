@@ -730,8 +730,11 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
     {key, level, category, label, reason, fix:{kind, where, path, field, available, who}}."""
     from app.modules.payroll.models import PayrollEmployee as E
 
+    from app.modules.payroll import readiness_tasks
+
     country = (country or "").upper()
     start, end = period
+    suggestions: Dict[tuple, dict] = {}
     ctx = Ctx(db=db, org_id=organization_id, country=country, period_start=start, period_end=end, pay_date=pay_date or end)
     out = {"country": country, "period": [start.isoformat(), end.isoformat()], "payDate": ctx.pay_date.isoformat(),
            "pack": [], "org": [], "employees": [], "excluded": _excluded(db, organization_id, country, start, employee_ids)}
@@ -752,8 +755,13 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
             reason = req.check(ctx)
             if reason:
                 out["employees"].append(_finding(req, reason, emp))
+                sug = readiness_tasks.suggest(req.key, emp, readiness_tasks.fields_in_reason(reason))
+                if sug:
+                    suggestions[(req.key, emp.id)] = sug
     ctx.emp = None
     out["ready"] = not (out["pack"] or out["org"] or out["employees"])
+    # The same findings grouped by cause (one card per task); the per-employee lists above are unchanged.
+    out["tasks"], out["progress"] = readiness_tasks.build(out, _country_name(country), suggestions)
     return out
 
 

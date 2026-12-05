@@ -43683,8 +43683,8 @@ _FR_PAS_APPLICATION_WINDOW_DAYS = 60
 
 def ingest_france_pas_rate(
     db: Session, organization_id: int, data: "FrancePASRateUpsert", actor_id: Optional[int] = None,
-    *, require_approval: bool = False,
-) -> FrancePASRate:
+    *, require_approval: bool = False, validate_only: bool = False,
+) -> Optional[FrancePASRate]:
     """Record a PAS rate (FR-008/FR-010).
 
     PERSONALIZED = a DGFiP CRM rate transcribed WITH its provenance: the
@@ -43736,6 +43736,18 @@ def ingest_france_pas_rate(
     if not employee:
         raise NotFoundException("PayrollEmployee", data.employeeId)
 
+    if validate_only:
+        # A dry run (the import preview): every rule above has passed and the employee exists; also check the correction target, then
+        # stop. Nothing is written.
+        if data.correctionOfId is not None:
+            prior = (db.query(FrancePASRate).filter(FrancePASRate.id == data.correctionOfId,
+                                                    FrancePASRate.organization_id == organization_id).first())
+            if not prior:
+                raise NotFoundException("FrancePASRate", data.correctionOfId)
+            if prior.employee_id != data.employeeId:
+                raise BadRequestException(f"correctionOfId {data.correctionOfId} belongs to employee {prior.employee_id}, "
+                                          f"not {data.employeeId} — a correction must replace the same employee's rate.")
+        return None
     if require_approval:
         return _stage_france_pas_rate(db, organization_id, data, source, actor_id)
 

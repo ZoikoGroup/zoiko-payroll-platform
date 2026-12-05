@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { siretProblem } from "./siret";
 import { CalendarX, Pencil, Plus } from "lucide-react";
 import {
   appendFranceRatePack, closeFranceRatePack, createFranceEstablishment, listFranceEstablishments,
@@ -35,7 +37,8 @@ function EstablishmentForm({ establishment, onCancel, onSaved }) {
   async function submit(e) {
     e.preventDefault();
     const siret = String(form.siret || "").replace(/\s/g, "");
-    if (!/^\d{14}$/.test(siret)) return setError("SIRET must be exactly 14 digits (SIREN + 5-digit NIC).");
+    const siretIssue = siretProblem(siret);
+    if (siretIssue) return setError(siretIssue);
     const commune = String(form.communeInsee || "").trim().toUpperCase();
     if (commune && !/^(\d{5}|2[AB]\d{3})$/.test(commune)) {
       return setError("The commune INSEE code is 5 characters (e.g. 75056, or 2A004 / 2B033 for Corsica).");
@@ -193,6 +196,13 @@ export default function FranceEstablishmentsSection({ readOnly }) {
   const [closing, setClosing] = useState(null);
   const [notice, setNotice] = useState(null);
   const toggle = useAction();
+  // Deep link from the readiness card ("Company setup: details missing -> Fill in"): ?open=setup opens the form that is needed next.
+  // No establishment yet: the establishment form. An establishment with no rate period: the rate-period form, with it already chosen.
+  const [params] = useSearchParams();
+  const [autoDone, setAutoDone] = useState(false);
+  const auto = !autoDone && params.get("open") === "setup" && !!data;
+  const estShown = estEdit ?? (auto && (data.establishments || []).length === 0 ? {} : null);
+  const rateShown = rateEdit ?? (auto && (data.establishments || []).length > 0 && (data.packs || []).length === 0 ? {} : null);
 
   if (initialLoading) return <LoadingState text="Loading establishments…" />;
   if (error) return <ErrorState message={error} onRetry={reload} />;
@@ -202,7 +212,7 @@ export default function FranceEstablishmentsSection({ readOnly }) {
     String(a.siret).localeCompare(String(b.siret)) || String(b.effectiveFrom).localeCompare(String(a.effectiveFrom)));
   const active = establishments.filter((e) => e.isActive);
   const now = today();
-  const done = (msg) => { setEstEdit(null); setRateEdit(null); setClosing(null); setNotice(msg); reload(); };
+  const done = (msg) => { setAutoDone(true); setEstEdit(null); setRateEdit(null); setClosing(null); setNotice(msg); reload(); };
 
   async function toggleActive(est) {
     const res = await toggle.run(() => updateFranceEstablishment(est.id, {
@@ -218,13 +228,13 @@ export default function FranceEstablishmentsSection({ readOnly }) {
       <div className={cardCls}>
         <SectionHeader title="Establishments (SIRET)"
           description="Each SIRET you pay from. A SIRET cannot change once registered; an establishment is deactivated, never deleted.">
-          {!readOnly && !estEdit && (
+          {!readOnly && !estShown && (
             <button type="button" className={btnPrimary} onClick={() => { setEstEdit({}); setNotice(null); }}>
               <Plus size={13} aria-hidden="true" /> Register establishment
             </button>
           )}
         </SectionHeader>
-        {estEdit && <EstablishmentForm establishment={estEdit.id ? estEdit : null} onCancel={() => setEstEdit(null)} onSaved={done} />}
+        {estShown && <EstablishmentForm establishment={estShown.id ? estShown : null} onCancel={() => { setAutoDone(true); setEstEdit(null); }} onSaved={done} />}
         {establishments.length === 0 ? (
           <EmptyState title="No establishments yet" text="Register at least one SIRET establishment before adding employer rates." />
         ) : (
@@ -247,7 +257,7 @@ export default function FranceEstablishmentsSection({ readOnly }) {
       <div className={cardCls}>
         <SectionHeader title="Employer rates per establishment"
           description="AT/MP, versement mobilité, FNAL/CFP class and AGS status by effective period. A new period closes the open one; only periods that have not started can be edited.">
-          {!readOnly && !rateEdit && (
+          {!readOnly && !rateShown && (
             <button type="button" className={btnPrimary} disabled={active.length === 0}
               title={active.length === 0 ? "Register an active establishment first" : undefined}
               onClick={() => { setRateEdit({}); setClosing(null); setNotice(null); }}>
@@ -255,7 +265,7 @@ export default function FranceEstablishmentsSection({ readOnly }) {
             </button>
           )}
         </SectionHeader>
-        {rateEdit && <RatePackForm period={rateEdit.id ? rateEdit : null} establishments={active} onCancel={() => setRateEdit(null)} onSaved={done} />}
+        {rateShown && <RatePackForm period={rateShown.id ? rateShown : null} establishments={active} onCancel={() => { setAutoDone(true); setRateEdit(null); }} onSaved={done} />}
         {closing && <ClosePeriodForm pack={closing} onCancel={() => setClosing(null)} onSaved={done} />}
         {packs.length === 0 ? (
           <EmptyState title="No employer-rate periods yet" text="Payroll for France stays blocked until each establishment has rates in force." />

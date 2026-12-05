@@ -131,7 +131,7 @@ def test_import_reports_each_refused_row_and_stages_the_rest(db, organization):
     from app.modules.payroll.tenant_statutory_router import import_france_pas_rates
 
     e = _emp(db, organization.id)
-    out = import_france_pas_rates(rows=[_rate(e.id), _rate(e.id, crmReference=None), _rate(99999)], organization_id=organization.id,
+    out = import_france_pas_rates(rows=[_rate(e.id), _rate(e.id, crmReference=None, effectiveFrom=TODAY - timedelta(days=3)), _rate(99999)], organization_id=organization.id,
                                   current_user=SimpleNamespace(id=1), db=db)
     assert [a["row"] for a in out["accepted"]] == [1]
     assert [r["row"] for r in out["refused"]] == [2, 3]
