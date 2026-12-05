@@ -1738,6 +1738,8 @@ GET,/api/super-admin/india/forms,worker,read,forms,,tenant,,worker-level data re
 GET,/api/super-admin/india/salary-tds-claims,worker,read,salary-tds-claims,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_salary_tds_claims,yes,per-employee TDS claims
 GET,/api/super-admin/india/salary-tds-declarations,worker,read,salary-tds-declarations,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_salary_tds_declarations,yes,per-employee TDS declarations
 GET,/api/super-admin/machine-clients,security,read,machine-clients,platform_security|super_admin,platform,,,,no,
+GET,/api/super-admin/organizations/test-flags,platform,read,test-flags,super_admin,platform,,,,no,
+PUT,/api/super-admin/organizations/{organization_id}/test-flag,platform,update,test-flag,super_admin,platform,,,,no,
 GET,/api/super-admin/payroll/runs,aggregate,read,runs,super_admin,platform,,,,yes,"converted: run counts by jurisdiction/status + at-risk counts; no run, org name, date or money"
 GET,/api/super-admin/platform/email-health,platform,read,email-health,super_admin,platform,,,,no,
 GET,/api/super-admin/platform/integrations,platform,read,integrations,super_admin,platform,,,,no,

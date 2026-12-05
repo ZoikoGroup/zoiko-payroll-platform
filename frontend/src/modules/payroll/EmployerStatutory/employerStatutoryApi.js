@@ -31,7 +31,8 @@ export const closeFranceRatePack = (id, effectiveTo) =>
 // PAS rates are entered by the organization and approved by a DIFFERENT user (personal tax data; ZP-PRIV review).
 export const listFrancePasRates = () => api.get(`${P}/france/pas-rates`);
 export const enterFrancePasRate = (payload) => api.post(`${P}/france/pas-rates`, payload);
-export const importFrancePasRates = (rows) => api.post(`${P}/france/pas-rates/import`, rows);
+// dryRun: validate every row on the server and store nothing (the import preview).
+export const importFrancePasRates = (rows, dryRun = false) => api.post(`${P}/france/pas-rates/import`, rows, { params: dryRun ? { dry_run: true } : undefined });
 export const decideFrancePasRate = (id, decision, reason) => api.post(`${P}/france/pas-rates/${id}/decision`, { decision, reason: reason || null });
 export const getFranceReadiness = (forPeriod) => api.get(`${P}/france/readiness`, { params: { for_period: forPeriod } });
 export const setFranceLive = (evidence) => api.post(`${P}/france/go-live`, { evidence: evidence || null });

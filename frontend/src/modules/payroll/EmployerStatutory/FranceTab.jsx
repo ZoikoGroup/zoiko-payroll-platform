@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import FranceProfileSection from "./FranceProfileSection";
 import FranceEstablishmentsSection from "./FranceEstablishmentsSection";
 import FrancePasRatesSection from "./FrancePasRatesSection";
@@ -12,7 +13,10 @@ const SECTIONS = [
 ];
 
 export default function FranceTab({ readOnly }) {
-  const [section, setSection] = useState("profile");
+  // ?section=establishments|pas|readiness (the readiness cards deep-link here).
+  const [params] = useSearchParams();
+  const wanted = params.get("section");
+  const [section, setSection] = useState(SECTIONS.some((s) => s.key === wanted) ? wanted : "profile");
   return (
     <div className="space-y-4">
       <div className="flex w-full flex-wrap gap-1 rounded-[12px] border border-border p-1 sm:w-fit" role="tablist" aria-label="France sections">

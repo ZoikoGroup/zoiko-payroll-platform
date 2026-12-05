@@ -282,7 +282,7 @@ export default function RunsTable({
                           <td className="px-3 py-2.5 text-center">
                             {emp.blocked || emp.notCalculated ? (
                               <span
-                                title={emp.blockedReasonMessage || emp.blockedReasonCode || "No calculation result"}
+                                title={emp.blocked ? shortBlockedReason(emp) : (emp.blockedReasonMessage || emp.blockedReasonCode || "No calculation result")}
                                 className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-error/10 text-error cursor-help"
                               >
                                 <span className="h-1.5 w-1.5 rounded-full bg-error" />
@@ -295,7 +295,7 @@ export default function RunsTable({
                               </span>
                             )}
                             {emp.blocked && (emp.blockedReasonMessage || emp.blockedReasonCode) && (
-                              <p className="mt-1 max-w-[240px] text-[10px] leading-tight text-error" title={emp.blockedReasonMessage}
+                              <p className="mt-1 max-w-[240px] text-[10px] leading-tight text-error" title={shortBlockedReason(emp)}
                                  data-testid="blocked-reason">
                                 {shortBlockedReason(emp)}
                               </p>

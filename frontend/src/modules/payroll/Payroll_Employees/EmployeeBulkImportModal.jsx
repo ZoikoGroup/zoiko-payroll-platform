@@ -2,7 +2,9 @@ import React, { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Upload, Download, X, FileSpreadsheet, CheckCircle, AlertCircle } from "lucide-react";
 import * as XLSX from "xlsx";
-import { bulkCreateEmployees, EMPLOYMENT_TYPES, EMPLOYEE_STATUSES, DEPARTMENTS } from "../../../service/payrollService";
+import { bulkCreateEmployees, bulkUpdateEmployees, EMPLOYMENT_TYPES, EMPLOYEE_STATUSES, DEPARTMENTS } from "../../../service/payrollService";
+import FillInSheetPanel from "./FillInSheetPanel";
+import { FILLIN_SHEET_NAME, parseFillInAoa } from "./fillInSheet";
 import { COUNTRIES, COUNTRY_FIELD_SPECS, COMPLIANCE_SPECS, DUPLICATE_ID_FIELDS, complianceColumnHeader, normalizeComplianceFields, validateComplianceFields } from "./countryFieldSpecs";
 import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
 import PlanLimitMessage, { isPlanLimitError, PLAN_SELECTION_ROUTE } from "../../../components/PlanLimitMessage";
@@ -340,7 +342,7 @@ function flagDuplicates(rows, existingEmails, existingAccounts = new Set()) {
   return rows;
 }
 
-export default function EmployeeBulkImportModal({ onClose, onImported, defaultCountryCode, existingEmployees = [] }) {
+export default function EmployeeBulkImportModal({ onClose, onImported, onFillInApplied, defaultCountryCode, existingEmployees = [] }) {
   const entitlement = useEntitledCountries();
   const primaryCountry = entitlement.primaryEmployeeCode || toEmployeeCountryCode(defaultCountryCode) || "";
   // The countries this org can import into (its ACTIVE plan countries),
@@ -362,6 +364,8 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
   const [planError, setPlanError] = useState(null);
   const [importing, setImporting] = useState(false);
   const [result, setResult] = useState(null);
+  // A workbook with a "Fill-in sheet" (downloaded from the readiness panel) UPDATES the named employees' missing fields instead of importing.
+  const [fillIn, setFillIn] = useState(null);           // { parsed, applying, result, error }
   // Column step (Phase 3): the sheet's rows, its columns and what each fills.
   const [rawRows, setRawRows] = useState([]);
   const [mapping, setMapping] = useState({});
@@ -415,6 +419,13 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
             aoa: sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", blankrows: true, raw: true }) : [],
           };
         });
+        const fillSheet = list.find((s) => s.name === FILLIN_SHEET_NAME);
+        if (fillSheet) {
+          const parsed = parseFillInAoa(importCountry, fillSheet.aoa, existingEmployees);
+          if (parsed.error) throw new Error(parsed.error);
+          setFillIn({ parsed, applying: false, result: null, error: "" });
+          return;
+        }
         setSheets(list);
         setIncludeHidden(false);
         // The employees may be on any sheet, under title rows: read the sheet
@@ -607,6 +618,18 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
     }
   }
 
+  async function applyFillIn() {
+    const rows = fillIn.parsed.rows.filter((r) => r.errors.length === 0 && !r.empty);
+    setFillIn((f) => ({ ...f, applying: true, error: "" }));
+    try {
+      const res = await bulkUpdateEmployees(rows.map((r) => ({ id: r.id, name: r.name, complianceFields: r.complianceFields })));
+      setFillIn((f) => ({ ...f, applying: false, result: { updated: res?.updated ?? (res?.employees || []).length, failed: res?.failed || [] } }));
+      onFillInApplied?.(res);
+    } catch (err) {
+      setFillIn((f) => ({ ...f, applying: false, error: err?.message || "The update was not accepted. Nothing was changed." }));
+    }
+  }
+
   function clearWorkbook() {
     setSheets([]);
     setSheetChoice(null);
@@ -617,6 +640,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
   }
 
   function handleReupload() {
+    setFillIn(null);
     setFileName("");
     setParsedRows([]);
     setRawRows([]);
@@ -633,6 +657,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
   }
 
   function reset() {
+    setFillIn(null);
     setFileName("");
     setParsedRows([]);
     setRawRows([]);
@@ -689,7 +714,10 @@ export default function EmployeeBulkImportModal({ onClose, onImported, defaultCo
           </button>
         </div>
 
-        {result ? (
+        {fillIn ? (
+          <FillInSheetPanel parsed={fillIn.parsed} applying={fillIn.applying} result={fillIn.result} error={fillIn.error}
+            onApply={applyFillIn} onCancel={onClose} />
+        ) : result ? (
           <div>
             <div className="flex items-center gap-3 rounded-[12px] bg-primary/10 px-4 py-3.5 text-[13px] font-semibold text-primary border border-primary/20">
               <CheckCircle size={18} />
