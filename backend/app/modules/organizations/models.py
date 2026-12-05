@@ -65,6 +65,10 @@ class Organization(Base):
     # /auth/register-trial). Existing rows created before this column existed
     # read as PRODUCTION (NULL == PRODUCTION).
     workspace_type = Column(String(20), nullable=False, default="PRODUCTION")
+    # An explicit TEST / sandbox marker, set ONLY by a Super Admin (PUT /api/super-admin/organizations/{id}/test-flag, audited). The only
+    # thing that lets scripts/fill_test_org_payroll_data.py write synthetic test data. Separate from workspace_type (EVALUATION is the
+    # self-registered trial, not a sandbox).
+    is_test_org = Column(Boolean, nullable=False, default=False, server_default="0")
     # ZP-PRIV F02: where this tenant's data lives (EU, UK, US, IN, ME, APAC -
     # decision 9). Privileged retrieval from a deployment in another region is
     # refused (app/modules/security/governance.py).

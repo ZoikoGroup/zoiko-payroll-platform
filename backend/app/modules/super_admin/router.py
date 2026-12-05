@@ -13,6 +13,8 @@ import uuid
 from datetime import date
 from typing import List, Optional
 
+from pydantic import BaseModel, Field
+
 from fastapi import APIRouter, Depends, Query, Body, File, Form, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
@@ -4519,6 +4521,43 @@ def update_organization_currency(
 
     org = sa_service.update_organization_currency(db, organization_id, payload.currency)
     return {"id": org.id, "organizationName": org.organization_name, "currency": org.currency}
+
+
+# ── Test organizations (the only switch that lets the test-data filler write) ──────
+
+class TestOrgFlagRequest(BaseModel):
+    __test__ = False
+    isTestOrg: bool
+    reason: str = Field(..., min_length=5, max_length=500)
+
+
+@router.get("/organizations/test-flags", summary="Organizations currently marked as test / sandbox organizations (read only)")
+def list_test_organizations(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    rows = db.query(Organization).filter(Organization.is_test_org.is_(True)).order_by(Organization.id).all()
+    return [{"id": o.id, "organizationName": o.organization_name, "isTestOrg": True} for o in rows]
+
+
+@router.put("/organizations/{organization_id}/test-flag",
+            summary="Mark or unmark an organization as a TEST organization (audited; enables the synthetic test-data filler)")
+def set_test_organization_flag(
+    organization_id: int,
+    payload: TestOrgFlagRequest,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    from app.core.exceptions import NotFoundException
+    from app.modules.payroll.service import record_tax_audit
+
+    org = db.query(Organization).filter(Organization.id == organization_id).first()
+    if org is None:
+        raise NotFoundException("Organization", organization_id)
+    old = bool(org.is_test_org)
+    org.is_test_org = bool(payload.isTestOrg)
+    db.commit()
+    record_tax_audit(db, actor_id=current_user.id, action="update", entity_type="organization_test_flag", entity_id=org.id,
+                     legal_reference="TEST DATA flag", old_value={"is_test_org": old}, new_value={"is_test_org": org.is_test_org},
+                     reason=payload.reason)
+    return {"id": org.id, "organizationName": org.organization_name, "isTestOrg": org.is_test_org}
 
 
 # ── Reports ────────────────────────────────────────────────────────────────
