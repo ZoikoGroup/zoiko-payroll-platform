@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Landmark, Lock } from "lucide-react";
 import { useAuth } from "../../../context/AuthContext";
 import { ROLES } from "../../../config/roles";
@@ -70,7 +71,9 @@ export default function EmployerStatutoryPage() {
   const { role } = useAuth();
   const isMobile = useIsMobile();
   const { data: ctx, initialLoading } = useLoad(loadOrgContext);
-  const [active, setActive] = useState(null);
+  // ?tab=fr (the readiness cards deep-link here) picks the tab; clicking a tab afterwards overrides it.
+  const [urlParams] = useSearchParams();
+  const [active, setActive] = useState(urlParams.get("tab"));
 
   if (!ALLOWED_ROLES.has(role)) {
     return (

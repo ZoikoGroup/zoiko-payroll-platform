@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { Check, Plus, Upload, X } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import * as XLSX from "xlsx";
+import { Check, Download, Plus, Upload, X } from "lucide-react";
 import { decideFrancePasRate, enterFrancePasRate, importFrancePasRates, listFrancePasRates } from "./employerStatutoryApi";
 import { getEmployees } from "../../../service/payrollService";
 import { getStoredUser } from "../../../service/api";
@@ -9,42 +11,16 @@ import {
   LoadingState, Messages, SectionHeader, StatusBadge,
 } from "./ui";
 import { opt } from "./format";
+import { csvToAoa, parsePasAoa, pasTemplateAoa } from "./pasImport";
 
 // France PAS (prelevement a la source) rates. The source document is the DGFiP rate return / CRM message. A rate entered here waits
 // for a DIFFERENT user to approve it and is used by no payroll until then; every entry and decision is audited (server side).
 const BLANK = { employeeId: "", rateType: "PERSONALIZED", ratePct: "", dgfipRateId: "", crmReference: "", receivedDate: "", effectiveFrom: "", effectiveTo: "", correctionOfId: "" };
-const IMPORT_HEADER = "employeeCode,rateType,ratePct,dgfipRateId,crmReference,receivedDate,effectiveFrom,effectiveTo";
 
 const loadAll = () => Promise.all([listFrancePasRates(), getEmployees({}, { throwOnError: true })]).then(([rates, emps]) => ({
   rates: Array.isArray(rates) ? rates : [],
   employees: (emps?.items || emps || []).filter((e) => (e.countryCode || e.country_code) === "FR"),
 }));
-
-// CSV import: every problem names its row and column. Rows that parse are sent; the server validates each again on its own.
-function parsePasCsv(text, employees) {
-  const lines = String(text || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (!lines.length) return { rows: [], errors: ["The file is empty."] };
-  const head = lines[0].split(",").map((h) => h.trim());
-  const errors = [];
-  IMPORT_HEADER.split(",").slice(0, 7).forEach((h) => {
-    if (!head.includes(h)) errors.push(`Column "${h}" is missing from the header row.`);
-  });
-  if (errors.length) return { rows: [], errors };
-  const rows = lines.slice(1).map((line, i) => {
-    const cells = line.split(",").map((c) => c.trim());
-    const rec = Object.fromEntries(head.map((h, k) => [h, cells[k] || ""]));
-    const emp = employees.find((e) => e.employeeCode === rec.employeeCode);
-    if (!emp) {
-      errors.push(`Row ${i + 2}, column employeeCode: no France employee "${rec.employeeCode}".`);
-      return null;
-    }
-    return {
-      employeeId: emp.id, rateType: rec.rateType.toUpperCase(), ratePct: rec.ratePct || null, dgfipRateId: opt(rec.dgfipRateId),
-      crmReference: opt(rec.crmReference), receivedDate: opt(rec.receivedDate), effectiveFrom: rec.effectiveFrom, effectiveTo: opt(rec.effectiveTo),
-    };
-  }).filter(Boolean);
-  return { rows, errors };
-}
 
 function EntryForm({ employees, rates, onCancel, onSaved }) {
   const [form, setForm] = useState(BLANK);
@@ -130,6 +106,10 @@ export default function FrancePasRatesSection({ readOnly }) {
   const [adding, setAdding] = useState(false);
   const [notice, setNotice] = useState(null);
   const [importReport, setImportReport] = useState(null);
+  // The import panel (template + upload + validation preview) opens from the readiness card (?import=1) or its button.
+  const [params] = useSearchParams();
+  const [importOpen, setImportOpen] = useState(params.get("import") === "1");
+  const [preview, setPreview] = useState(null);       // { rows, parseErrors, server: { accepted, refused } | null }
   const act = useAction();
   const me = getStoredUser()?.id;
 
@@ -152,18 +132,53 @@ export default function FrancePasRatesSection({ readOnly }) {
     }
   }
 
+  function downloadTemplate(kind) {
+    const aoa = pasTemplateAoa(employees);
+    if (kind === "csv") {
+      const csv = aoa.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+      const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = "france_pas_rates_template.csv"; a.click();
+      URL.revokeObjectURL(url);
+    } else {
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "PAS rates");
+      XLSX.writeFile(wb, "france_pas_rates_template.xlsx");
+    }
+  }
+
+  // Read the file, parse it (every problem names its row and column), then VALIDATE it on the server (nothing is stored) and show the result.
   async function onFile(e) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    const parsed = parsePasCsv(await file.text(), employees);
-    if (parsed.errors.length && !parsed.rows.length) {
-      setImportReport({ accepted: 0, refused: parsed.errors });
+    setImportReport(null);
+    let aoa;
+    try {
+      if (/\.csv$/i.test(file.name)) aoa = csvToAoa(await file.text());
+      else {
+        const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: "array", cellDates: true });
+        aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: "", raw: true });
+      }
+    } catch {
+      setPreview({ rows: [], parseErrors: ["Could not read this file. Use the template (CSV or Excel)."], server: null });
       return;
     }
-    const res = await act.run(() => importFrancePasRates(parsed.rows));
+    const parsed = parsePasAoa(aoa, employees);
+    if (!parsed.rows.length) { setPreview({ rows: [], parseErrors: parsed.errors, server: null }); return; }
+    const res = await act.run(() => importFrancePasRates(parsed.rows.map((r) => r.payload), true));
+    setPreview({ rows: parsed.rows, parseErrors: parsed.errors, server: res.ok ? res.data : null });
+  }
+
+  // Submit the rows the server accepted in the dry run. They are stored AWAITING APPROVAL; a different user approves them below.
+  async function submitPreview() {
+    const refusedRows = new Set((preview.server?.refused || []).map((r) => r.row));
+    const toSend = preview.rows.filter((_, idx) => !refusedRows.has(idx + 1));
+    const res = await act.run(() => importFrancePasRates(toSend.map((r) => r.payload), false));
     if (res.ok) {
-      setImportReport({ accepted: res.data.accepted.length, refused: [...parsed.errors, ...res.data.refused.map((r) => `Row ${r.row}: ${r.reason}`)] });
+      setImportReport({ accepted: res.data.accepted.length, refused: res.data.refused.map((r) => `Row ${r.row}: ${r.reason}`) });
+      setPreview(null);
       reload();
     }
   }
@@ -179,14 +194,54 @@ export default function FrancePasRatesSection({ readOnly }) {
               <button type="button" className={btnPrimary} onClick={() => { setAdding(true); setNotice(null); }}>
                 <Plus size={13} aria-hidden="true" /> Enter a PAS rate
               </button>
-              <label className={`${btnSecondary} cursor-pointer`}>
-                <Upload size={13} aria-hidden="true" /> Import CSV
-                <input type="file" accept=".csv,text/csv" className="sr-only" onChange={onFile} aria-label="Import PAS rates CSV" />
-              </label>
+              <button type="button" className={btnSecondary} onClick={() => setImportOpen((v) => !v)} aria-expanded={importOpen}>
+                <Upload size={13} aria-hidden="true" /> Import PAS rates
+              </button>
             </div>
           )}
         </SectionHeader>
-        {!readOnly && <p className="mb-3 text-[11px] text-foreground-muted">CSV header: {IMPORT_HEADER}</p>}
+        {!readOnly && importOpen && (
+          <div className="mb-3 space-y-2 rounded-[12px] border border-border p-3" data-testid="pas-import-panel">
+            <p className="text-[12px] text-foreground">
+              1. Download the template (one row per France employee), 2. fill in each employee&apos;s rate from the DGFiP rate return: rate %, start date,
+              DGFiP reference, CRM reference and the date you received it, 3. upload it. You see a check of every row before anything is stored, and a
+              different user must approve the rates before payroll uses them.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={btnSecondary} onClick={() => downloadTemplate("xlsx")}><Download size={13} aria-hidden="true" /> Template (Excel)</button>
+              <button type="button" className={btnSecondary} onClick={() => downloadTemplate("csv")}><Download size={13} aria-hidden="true" /> Template (CSV)</button>
+              <label className={`${btnPrimary} cursor-pointer`}>
+                <Upload size={13} aria-hidden="true" /> Upload filled template
+                <input type="file" accept=".csv,.xlsx,.xls,text/csv" className="sr-only" onChange={onFile} aria-label="Upload PAS rates file" />
+              </label>
+            </div>
+          </div>
+        )}
+        {preview && (
+          <div className="mb-3 rounded-[12px] border border-border p-3 text-[12px]" role="status" data-testid="pas-import-preview">
+            <p className="font-semibold">Check before saving</p>
+            {preview.parseErrors.length > 0 && (
+              <ul className="mt-1 list-disc pl-5 text-error">{preview.parseErrors.map((m) => <li key={m}>{m}</li>)}</ul>
+            )}
+            {preview.server && (
+              <>
+                <p className="mt-1" data-testid="pas-import-counts">
+                  {preview.server.accepted.length} row(s) are valid and ready to submit for approval
+                  {preview.server.refused.length ? `, ${preview.server.refused.length} refused by the server:` : "."}
+                </p>
+                {preview.server.refused.length > 0 && (
+                  <ul className="mt-1 list-disc pl-5 text-error">{preview.server.refused.map((r) => <li key={r.row}>Row {r.row}: {r.reason}</li>)}</ul>
+                )}
+              </>
+            )}
+            <div className="mt-2 flex gap-2">
+              <button type="button" className={btnPrimary} disabled={act.busy || !preview.server || preview.server.accepted.length === 0} onClick={submitPreview}>
+                Submit {preview.server?.accepted.length || 0} for approval
+              </button>
+              <button type="button" className={btnSecondary} onClick={() => setPreview(null)}>Cancel</button>
+            </div>
+          </div>
+        )}
         {importReport && (
           <div className="mb-3 rounded-[12px] border border-border p-3 text-[12px]" role="status">
             <p className="font-semibold">{importReport.accepted} row(s) entered and waiting for approval.</p>

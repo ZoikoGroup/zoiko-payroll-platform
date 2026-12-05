@@ -127,6 +127,14 @@ def correct_france_effectif(
     return payroll_service.correct_france_effectif(db, organization_id, payload, actor_id=current_user.id)
 
 
+def _require_valid_siret(siret) -> None:
+    from app.modules.payroll.france_identifiers import siret_problem
+
+    problem = siret_problem(siret)
+    if problem:
+        raise BadRequestException(problem)
+
+
 @router.get("/france/establishments", response_model=List[FranceEstablishmentResponse],
             response_model_by_alias=True, summary="Your France establishments (SIRET registry)")
 def list_france_establishments(organization_id: int = Depends(_france_org), db: Session = Depends(get_db)):
@@ -145,6 +153,7 @@ def create_france_establishment(
 ):
     from app.modules.payroll import service as payroll_service
 
+    _require_valid_siret(payload.siret)
     return payroll_service.upsert_france_establishment(db, organization_id, payload, actor_id=current_user.id)
 
 
@@ -159,6 +168,7 @@ def update_france_establishment(
 ):
     from app.modules.payroll import service as payroll_service
 
+    _require_valid_siret(payload.siret)
     return payroll_service.upsert_france_establishment(
         db, organization_id, payload, establishment_id=establishment_id, actor_id=current_user.id)
 
@@ -185,6 +195,8 @@ def upsert_france_establishment_rate_pack(
 ):
     from app.modules.payroll import service as payroll_service
 
+    if getattr(payload, "siret", None):
+        _require_valid_siret(payload.siret)
     return payroll_service.upsert_france_establishment_rate_pack(db, organization_id, payload, actor_id=current_user.id)
 
 
@@ -249,9 +261,10 @@ def enter_france_pas_rate(
     return FrancePASRateResponse.model_validate(row).model_dump(by_alias=True, mode="json")
 
 
-@router.post("/france/pas-rates/import", summary="Enter several France PAS rates at once; each row is validated on its own")
+@router.post("/france/pas-rates/import", summary="Enter several France PAS rates at once; each row is validated on its own (dry_run=true: validate only)")
 def import_france_pas_rates(
     rows: List[FrancePASRateUpsert] = Body(...),
+    dry_run: bool = Query(False),
     organization_id: int = Depends(_france_org),
     current_user=Depends(get_current_payroll_operator),
     db: Session = Depends(get_db),
@@ -260,15 +273,26 @@ def import_france_pas_rates(
     waits for a different user's approval, exactly like a single entry."""
     from app.modules.payroll import service as payroll_service
 
-    accepted, refused = [], []
+    accepted, refused, seen = [], [], set()
     for n, row in enumerate(rows, start=1):
+        key = (row.employeeId, row.effectiveFrom)
+        if key in seen:
+            refused.append({"row": n, "employeeId": row.employeeId,
+                            "reason": f"Employee {row.employeeId} appears twice in the file with the same start date {row.effectiveFrom}."})
+            continue
+        seen.add(key)
         try:
-            accepted.append({"row": n, "id": payroll_service.ingest_france_pas_rate(
-                db, organization_id, row, actor_id=current_user.id, require_approval=True).id})
+            if dry_run:
+                payroll_service.ingest_france_pas_rate(db, organization_id, row, actor_id=current_user.id,
+                                                       require_approval=True, validate_only=True)
+                accepted.append({"row": n, "id": None})
+            else:
+                accepted.append({"row": n, "id": payroll_service.ingest_france_pas_rate(
+                    db, organization_id, row, actor_id=current_user.id, require_approval=True).id})
         except (BadRequestException, NotFoundException) as exc:
             db.rollback()
             refused.append({"row": n, "employeeId": row.employeeId, "reason": str(getattr(exc, "detail", exc))})
-    return {"accepted": accepted, "refused": refused}
+    return {"dryRun": dry_run, "accepted": accepted, "refused": refused}
 
 
 @router.post("/france/pas-rates/{rate_id}/decision", summary="A different user approves or rejects an entered France PAS rate")
