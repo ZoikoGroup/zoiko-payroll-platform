@@ -1627,7 +1627,12 @@ def _assert_jurisdiction_ready(rate_map: dict, slabs: list, country: str, organi
 
     if country not in _VALIDATION_ENABLED_COUNTRIES:
         return
-    missing = _check_missing_required_keys(rate_map, slabs, country)
+    from app.modules.payroll.engine.countries.shared import key_is_skippable
+
+    # Values only an EMPLOYER_ONLY / OPTIONAL / CHECK component reads do not refuse the employee
+    # (component-level skip-and-continue, 2026-12-06): that component is skipped and listed instead.
+    missing = [m for m in _check_missing_required_keys(rate_map, slabs, country)
+               if not key_is_skippable(country, m["key"])]
     if missing or (not slabs and country not in _NO_TAX_SLAB_COUNTRIES):
         bad_key = missing[0]["key"] if missing else "tax slabs"
         raise MissingComplianceConfigurationError(bad_key, country, organization_id)
@@ -1726,7 +1731,15 @@ def _fill_group_a_gaps(db: Session, country: str, rate_map: dict, slabs: list, p
         return rate_map, slabs
     missing = _check_missing_required_keys(rate_map, slabs, country)
     need_slabs = not slabs and country not in _NO_TAX_SLAB_COUNTRIES
-    if not missing and not need_slabs:
+
+    def _no_value(row) -> bool:
+        return (row.flat_amount is None and row.employee_rate_pct is None and row.employer_rate_pct is None
+                and not (getattr(row, "text_value", None) or "").strip())
+
+    # Rows that hold no value at all: an organisation copy made before 2026-12-05
+    # dropped every text setting (NZ rounding rules, deduction order ...).
+    empty_keys = [k for k, r in rate_map.items() if r is not None and getattr(r, "organization_id", None) and _no_value(r)]
+    if not missing and not need_slabs and not empty_keys:
         return rate_map, slabs
 
     as_of = payroll_date or date.today()
@@ -1743,6 +1756,19 @@ def _fill_group_a_gaps(db: Session, country: str, rate_map: dict, slabs: list, p
         .all()
     )
     rate_map = dict(rate_map)
+    if empty_keys:
+        canonical = {}
+        for pack in packs:
+            for r in db.query(ContributionRate).filter(ContributionRate.organization_id.is_(None),
+                                                       ContributionRate.jurisdiction_pack_id == pack.id).all():
+                key = _normalize_engine_component_key(r.component_key)
+                if key in empty_keys and key not in canonical and not _no_value(r):
+                    canonical[key] = (r, pack.pack_id)
+        for key, (row, pack_id) in canonical.items():
+            rate_map[key] = row
+        if canonical:
+            logger.warning("[pack-gap-fill] country=%s org=%s date=%s %d empty setting(s) taken from the pack: %s",
+                           country, organization_id, as_of, len(canonical), ", ".join(sorted(canonical)))
     for item in missing:
         key, side = item["key"], item["side"]
         for pack in packs:
@@ -8252,6 +8278,11 @@ def sync_org_rates_from_canonical(
             # instead of staying scoped to the regime it was actually
             # configured for.
             filing_status=cr.filing_status, tax_regime=cr.tax_regime,
+            # Text-valued parameters (rounding rules, deduction order, method
+            # names, KiwiSaver rate lists, Swiss QST model ...). Until 2026-12-04
+            # only Sweden copied this, so an organisation's own copy of every
+            # other country lost them all (NZ: 22 settings empty -> blocked).
+            text_value=cr.text_value,
         )
         if country == "SE":
             # Sweden's temporary youth reduction is defined by the ROW's own
@@ -22205,7 +22236,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 ),
                 # Calculated, but with values derived because the employee record had
                 # none, or a check that could not run (Ireland today). Empty otherwise.
-                "warnings": list(getattr(calc, "ie_warnings", None) or []),
+                "warnings": [w for attr in ("ie_warnings", "it_warnings", "ch_warnings", "nz_warnings", "calculation_warnings")
+                             for w in (getattr(calc, attr, None) or [])],
+                # Components skipped and set to 0 (EMPLOYER_ONLY / OPTIONAL / CHECK), each with its reason.
+                "skippedComponents": list(getattr(calc, "skipped_components", None) or []),
                 # total_deductions includes tds; subtract it here so "Contributions"
                 # and "Taxes" are non-overlapping components that add up to the
                 # actual total deduction, matching how the UI displays them side
@@ -27422,6 +27456,14 @@ def _monthly_gross_for(db: Session, organization_id: int, employee, country: str
                                     as_of=as_of, calculation_mode=calculation_mode)
 
 
+def _calculation_warnings_record(result) -> Optional[dict]:
+    """The payslip audit record of skipped components and row warnings (None when nothing was skipped or derived)."""
+    skipped = list(getattr(result, "skipped_components", None) or [])
+    warnings = [w for attr in ("ie_warnings", "it_warnings", "ch_warnings", "nz_warnings", "calculation_warnings")
+                for w in (getattr(result, attr, None) or [])]
+    return {"skipped": skipped, "warnings": warnings} if (skipped or warnings) else None
+
+
 def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, slabs, country: str,
                              calculation_mode: str = "standard", attendance_records: List["PayrollAttendanceRecord"] = None,
                              allowance_components: list = None, resolved_pack=None,
@@ -27958,6 +28000,8 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         "au_calculation_trace": result.au_calculation_trace,
         "sgp_calculation_trace": _sg_trace_with_pwm_classification(result.sgp_calculation_trace, employee),
         "hk_calculation_trace": result.hk_calculation_trace,
+        # Component-level skip-and-continue (2026-12-06): what was skipped and why, same as the preview row.
+        "calculation_warnings": _calculation_warnings_record(result),
         # Brazil (ZP-BR-ENG-001 Phase 6): flat BR statutory fields on PayslipItem
         "br_base_inss": result.br_base_inss,
         "br_inss_employee": result.br_inss_employee,
@@ -33768,6 +33812,17 @@ def bulk_update_employees(db: Session, data: BulkEmployeeRequest, organization_i
     for emp in updated_employees:
         db.refresh(emp)
 
+    # Like create / update / import: facts declared on the employee (bulk edit, fill-in sheet) create the
+    # country's first statutory profile (SE / IT / CH in force; NZ / JP DRAFT for a second approver; MX).
+    # Until 2026-12-06 bulk update skipped this, so payroll kept saying "no statutory profile" after a bulk fill.
+    for emp in updated_employees:
+        try:
+            _declared_profiles_module().apply_declared_profiles(db, emp, actor_id)
+        except Exception as exc:                      # the facts are saved; only the profile was refused
+            db.rollback()
+            failed.append({"row": {"id": emp.id, "name": emp.name},
+                           "reason": f"Saved, but the statutory profile was not created: {getattr(exc, 'detail', None) or exc}"})
+
     log_db = None
     try:
         from app.database import SessionLocal as _LogSession
@@ -36550,6 +36605,7 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "complianceFields": item.compliance_fields or {},
         "status": item.status,
         "notes": item.notes,
+        "calculationWarnings": getattr(item, "calculation_warnings", None),
         # Phase 8BS: Germany's germany_calculation_snapshot (RV/ALV/GKV/PV
         # trace, blocked-reason, wage-tax provenance) was persisted since
         # Phase 7 but never reached ANY payslip API response — meaning no

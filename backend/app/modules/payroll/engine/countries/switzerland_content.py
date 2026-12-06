@@ -114,6 +114,18 @@ CH_ABSENCE_EVENT_TYPES = tuple(CH_ABSENCE_ALLOWANCE_EARNING)
 # Allowance type -> (canton pack key, federal-minimum key). BIRTH / ADOPTION
 # lump sums have no configured key yet, so an entitlement of that type BLOCKS
 # rather than paying an invented amount.
+# Component classification for skip-and-continue (shared.ComponentLedger). (kind, why, value-key prefixes)
+COMPONENT_POLICY = {
+    "federal_social_insurance": ("MANDATORY", "AHV / IV / EO / ALV", ("ch_ahv", "ch_iv", "ch_eo", "ch_alv")),
+    "bvg": ("MANDATORY", "occupational pension (employee share) when eligible", ("ch_bvg",)),
+    "uvg": ("MANDATORY", "accident insurance (NBU employee share)", ("ch_uvg", "ch_nbu")),
+    "qst": ("CONDITIONAL_MANDATORY", "tax at source, for employees taxed at source", ("ch_qst",)),
+    "ktg": ("OPTIONAL", "daily sickness allowance insurance (not federally mandatory)", ("ch_ktg",)),
+    "fak_contribution": ("EMPLOYER_ONLY", "family-allowance fund contribution (employer; Valais employee share)", ("ch_fak_employee",)),
+    "wage_floor": ("CHECK", "collective-agreement / canton wage floor check; a shortfall still blocks", ("ch_wage_floor",)),
+}
+
+
 CH_FAK_AMOUNT_KEYS = {
     "CHILD": ("ch_fak_child", "ch_fak_child_min"),
     "EDUCATION": ("ch_fak_education", "ch_fak_education_min"),

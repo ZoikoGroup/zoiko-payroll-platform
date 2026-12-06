@@ -144,9 +144,12 @@ def resolve_it_calc_inputs(db: Session, organization_id: int, employee, payroll_
         "it_wedge_recovery_outstanding": _wages(plan, _RECOVERY) - _withheld(plan, _RECOVERY),
         "it_wedge_recovery_instalment": _wages(plan, _RECOVERY_INST),
     }
-    # §5: a determined amount is passed only when its row exists — an
-    # employee's opening position is recorded explicitly (record_opening_
-    # balances), never assumed to be zero (IT-008).
+    # §5: the employee's opening position (record_opening_balances). Owner
+    # decision 2026-12-05: when none is recorded, payroll uses ZERO and says so
+    # on the payslip (it_warnings), instead of blocking (IT-008 strict mode).
+    # Zero is exact for an employee hired this year; for anyone else the
+    # recorded balances replace it as soon as they are entered.
+    missing_opening = []
     for component, due_key, prior_key in (
             ("it_addreg_saldo", "it_addreg_saldo_due", "it_addreg_saldo_withheld_prior"),
             ("it_addcom_saldo", "it_addcom_saldo_due", "it_addcom_saldo_withheld_prior"),
@@ -154,6 +157,14 @@ def resolve_it_calc_inputs(db: Session, organization_id: int, employee, payroll_
         if component in rows:
             inputs[due_key] = _wages(rows, component)
             inputs[prior_key] = _withheld(rows, component)
+        else:
+            inputs[due_key] = ZERO
+            inputs[prior_key] = ZERO
+            missing_opening.append(component)
+    if missing_opening:
+        inputs["it_derived_notes"] = [
+            "Opening balances: none recorded for " + ", ".join(missing_opening)
+            + f" ({year}); taken as zero. Record them if this employee owed prior-year surtax."]
 
     terminating = bool(left and period_start <= left <= period_end)
     inputs["it_is_termination_period"] = terminating

@@ -96,7 +96,77 @@ def _mx() -> List[Declared]:
     ]
 
 
-_BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx}
+# Group A (2026-12-05): Sweden, Italy and Switzerland. Their statutory profile has no draft / approval state (like MX), so
+# a first declaration on the form / import is in force at once; later changes go through the country's own panel.
+# Same values as service._SE_* (the profile validator); a test keeps them identical. Not imported from service.py because
+# these lists are built while service.py is still loading (employee_validation registers them at import).
+SE_TAX_STATUSES = ("A_TAX", "OTHER", "SINK", "SPECIAL_DECISION")
+SE_INCOME_ROLES = ("MAIN_INCOME", "ONE_TIME_PAYMENT", "POST_EMPLOYMENT", "SUPPLEMENTARY_INCOME")
+SE_TAX_TABLES = tuple(str(n) for n in range(29, 43))
+SE_SINK_STATUSES = ("EXPIRED", "NOT_APPLICABLE", "PENDING", "VALID")
+SE_SOCIAL_INSURANCE_STATUSES = ("A1", "FOREIGN_COVERAGE", "SOCIAL_SECURITY_AGREEMENT", "SWEDISH")
+
+
+def _se() -> List[Declared]:
+    return [
+        Declared("se_tax_status", "Tax status (Skatteverket)", "select", SE_TAX_STATUSES,
+                 note="A_TAX for an ordinary employee; SINK also needs the SINK status."),
+        Declared("se_income_role", "Income role", "select", SE_INCOME_ROLES,
+                 note="MAIN_INCOME for the main employer; SUPPLEMENTARY_INCOME pays the flat side-income rate."),
+        Declared("se_tax_table", "Tax table", "select", SE_TAX_TABLES,
+                 note="From the employee's Skatteverket tax decision (table 29 to 42)."),
+        Declared("se_tax_column", "Tax column", "select", ("1", "2", "3", "4", "5", "6"),
+                 note="From the Skatteverket tax decision (column 1 to 6)."),
+        Declared("se_sink_status", "SINK status", "select", SE_SINK_STATUSES,
+                 note="Only for SINK (non-resident) employees."),
+        Declared("se_social_insurance_status", "Social insurance", "select", SE_SOCIAL_INSURANCE_STATUSES),
+    ]
+
+
+def _it() -> List[Declared]:
+    from app.modules.payroll.engine.countries import italy as e, italy_content as c
+
+    return [
+        Declared("it_worker_class", "Worker class (INPS qualifica)", "select", ("OPERAIO", "IMPIEGATO", "QUADRO", "DIRIGENTE"),
+                 note="Must match a class the INPS rate table in the Italy pack has."),
+        Declared("it_contract_type", "Contract type", "select", tuple(e.CONTRACT_PERMANENT + e.CONTRACT_FIXED_TERM)),
+        Declared("it_tfr_destination", "TFR destination", "select", tuple(e.TFR_DESTINATIONS),
+                 note="FONDO_PENSIONE also needs the pension fund name."),
+        Declared("it_pension_fund", "Pension fund (for FONDO_PENSIONE)", "text"),
+        Declared("it_tax_domicile_region", "Tax domicile region (ISTAT code)", "select", tuple(code for code, _ in c.IT_REGIONS)),
+        Declared("it_tax_domicile_comune", "Tax domicile comune (cadastral code)", "text", pattern=r"^[A-Za-z][0-9]{3}$",
+                 error="The comune is its cadastral code: a letter and three digits (e.g. F205 = Milano)."),
+        Declared("it_cnel_code", "CCNL code (CNEL)", "text"),
+        Declared("it_cnel_level", "CCNL level", "text"),
+        Declared("it_contractual_weekly_hours", "Contractual weekly hours", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",
+                 error="Contractual weekly hours must be a number such as 40."),
+    ]
+
+
+def _ch() -> List[Declared]:
+    from app.modules.payroll.switzerland_service import CH_CANTON_CODES, CH_QST_SUBJECT_VALUES
+
+    return [
+        Declared("ch_work_canton", "Work canton", "select", tuple(CH_CANTON_CODES)),
+        Declared("ch_residence_country", "Residence country (ISO code)", "text", pattern=r"^[A-Za-z]{2}$",
+                 error="Residence country is a two-letter code (CH, FR, DE, IT, AT ...)."),
+        Declared("ch_residence_canton", "Residence canton (Swiss residents)", "select", tuple(CH_CANTON_CODES)),
+        Declared("ch_qst_canton", "Tax-at-source canton", "select", tuple(CH_CANTON_CODES),
+                 note="Only for employees taxed at source (QST)."),
+        Declared("ch_permit_type", "Residence permit", "text", pattern=r"^[A-Za-z]{1,3}$",
+                 error="Permit type is its letter code (e.g. B, C, G, L)."),
+        Declared("ch_qst_subject", "Taxed at source (QST)", "select", tuple(CH_QST_SUBJECT_VALUES)),
+        Declared("ch_qst_tariff_code", "QST tariff code", "text", pattern=r"^[A-Za-z][0-9]{1,2}[YNyn]$",
+                 error="QST tariff code is like A0N (tariff letter, children, church tax Y/N)."),
+        Declared("ch_marital_status", "Marital status", "select", ("SINGLE", "MARRIED", "REGISTERED_PARTNERSHIP", "DIVORCED", "WIDOWED", "SEPARATED")),
+        Declared("ch_children_count", "Children", "text", pattern=r"^\d{1,2}$", error="Children must be a whole number."),
+        Declared("ch_church_tax", "Church tax", "select", _YES_NO),
+        Declared("ch_weekly_hours", "Weekly hours", "text", pattern=r"^\d{1,3}(\.\d{1,2})?$",
+                 error="Weekly hours must be a number such as 42."),
+    ]
+
+
+_BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch}
 
 
 def declared_fields(country: str) -> List[Declared]:
@@ -198,7 +268,48 @@ def _camel(key: str) -> str:
     return head + "".join(p.title() for p in rest)
 
 
-_APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx}
+def _declared_profile(db, employee, facts: dict, actor_id, country: str, convert=None) -> List[str]:
+    """SE / IT / CH: create the first statutory profile version from the declared facts (in force at once, validated by the
+    country's own profile rules). Never touches an employee that already has a profile for that country."""
+    from app.modules.payroll import service
+    from app.modules.payroll.models import EmployeeStatutoryProfile as P
+    from app.modules.payroll.schemas import EmployeeStatutoryProfileCreate
+
+    keys = [d.key for d in declared_fields(country)]
+    declared = {k: facts[k] for k in keys if facts.get(k) not in (None, "")}
+    if not declared or db.query(P.id).filter(P.employee_id == employee.id, P.country_code == country).first() is not None:
+        return []
+    if convert:
+        declared = convert(dict(declared))
+    data = EmployeeStatutoryProfileCreate.model_validate({
+        "countryCode": country, "effectiveFrom": _effective_from(employee), "reason": "Declared on the employee record (import / form)",
+        **{_camel(k): v for k, v in declared.items()}})
+    service.create_employee_statutory_profile_version(db, employee.id, employee.organization_id, data, actor_id)
+    return [f"{country} statutory profile"]
+
+
+def _ch_convert(values: dict) -> dict:
+    if "ch_church_tax" in values:
+        values["ch_church_tax"] = str(values["ch_church_tax"]).upper() == "YES"
+    for key in ("ch_permit_type", "ch_qst_tariff_code", "ch_residence_country"):
+        if key in values:
+            values[key] = str(values[key]).upper()
+    return values
+
+
+def _upper_convert(*keys):
+    def convert(values: dict) -> dict:
+        for key in keys:
+            if key in values:
+                values[key] = str(values[key]).upper()
+        return values
+    return convert
+
+
+_APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
+          "SE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SE"),
+          "IT": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "IT", _upper_convert("it_tax_domicile_comune")),
+          "CH": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "CH", _ch_convert)}
 
 
 def apply_declared_profiles(db, employee, actor_id: Optional[int] = None) -> List[str]:

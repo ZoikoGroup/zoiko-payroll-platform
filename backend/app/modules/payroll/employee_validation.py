@@ -2630,7 +2630,8 @@ def mask_routing(routing):
 def _register_declared_fields() -> None:
     from app.modules.payroll import declared_profiles
 
-    for strategy in (NZEmployeeValidation, JPEmployeeValidation, MXEmployeeValidation):
+    for strategy in (NZEmployeeValidation, JPEmployeeValidation, MXEmployeeValidation,
+                     SEEmployeeValidation, ITEmployeeValidation, CHEmployeeValidation):
         strategy.FIELD_SPECS = {**strategy.FIELD_SPECS, **declared_profiles.field_specs(strategy.country_code)}
 
 

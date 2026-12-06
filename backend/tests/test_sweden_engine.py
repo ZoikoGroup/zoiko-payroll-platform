@@ -99,11 +99,12 @@ def test_youth_window_is_payment_date_keyed():
     assert _calc(dob=date(2006, 6, 1), pay_date=date(2027, 10, 1)).se_employer_contribution_cohort == "STANDARD"
 
 
-def test_youth_without_threshold_blocks():
+def test_youth_without_threshold_skips_the_employer_contribution():
+    """Employer contributions are EMPLOYER_ONLY since 2026-12-06: not calculated (0) and listed."""
     rates = {k: v for k, v in RATES.items() if k != "se_youth_monthly_threshold"}
-    with pytest.raises(se.SwedenCalculationBlockedError) as exc:
-        _calc(dob=date(2005, 6, 1), rates=rates)
-    assert exc.value.key == "se_youth_monthly_threshold"
+    r = _calc(dob=date(2005, 6, 1), rates=rates)
+    assert r.se_employer_contribution == D("0")
+    assert [(s["component"], s["key"]) for s in r.skipped_components] == [("employer_contribution", "se_youth_monthly_threshold")]
 
 
 def test_older_and_zero_cohorts():
@@ -183,9 +184,9 @@ def test_monthly_table_refuses_other_pay_frequencies():
     assert exc.value.key == "pay_frequency"
 
 
-def test_missing_birth_date_and_pay_date_block():
-    with pytest.raises(se.SwedenCalculationBlockedError):
-        _calc(dob=None)
+def test_missing_birth_date_skips_the_employer_contribution_and_missing_pay_date_blocks():
+    r = _calc(dob=None)                       # the birth year only decides the employer-contribution cohort
+    assert [(s["component"], s["key"]) for s in r.skipped_components] == [("employer_contribution", "date_of_birth")]
     with pytest.raises(se.SwedenCalculationBlockedError):
         _calc(pay_date=None)
 

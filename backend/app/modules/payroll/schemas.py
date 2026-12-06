@@ -1324,6 +1324,21 @@ class PayrollRunPreviewEmployee(BaseModel):
     # Calculated with derived values or a skipped check (e.g. Ireland emergency week, MyFutureFund
     # status, minimum-wage check without hours). Empty for every other row.
     warnings: List[str] = []
+    # Components skipped and set to 0 because they could not be calculated and are classified
+    # EMPLOYER_ONLY / OPTIONAL / CHECK: {component, kind, key, reason, why}. Empty for every other row.
+    skippedComponents: List[dict] = []
+    # CALCULATED | CALCULATED_WITH_WARNINGS | BLOCKED (derived; never sent by the client).
+    calculationStatus: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _derive_calculation_status(self):
+        if self.blocked:
+            self.calculationStatus = "BLOCKED"
+        elif self.warnings or self.skippedComponents:
+            self.calculationStatus = "CALCULATED_WITH_WARNINGS"
+        else:
+            self.calculationStatus = "CALCULATED"
+        return self
     monthlyContributions: Optional[float] = None
     monthlyNet: Optional[float] = None
     employerPf: float = 0.0
@@ -1675,6 +1690,8 @@ class PayslipItemResponse(BaseModel):
     complianceFields:   Optional[dict] = None
     status:             PayslipStatus
     notes:              Optional[str] = None
+    # Components skipped (set to 0) and the warnings shown on the preview, kept for audit (2026-12-06).
+    calculationWarnings: Optional[dict] = None
     # Phase 8BS: Germany-only — `_serialize_payslip` started emitting these
     # three fields (calculation-mode provenance + block reason), but this
     # response_model would have silently stripped them at the API boundary

@@ -318,8 +318,9 @@ def test_alembic_heads_is_single_head():
     # India CTC chain (9ffb5ff78e85 ... c7e2a9d4f1b6) then employee bank holder/branch 49a6301fb17b,
     # then billing signup intent + scheduled plan b6d41e9a2c73, then billing documents d304f3ca7228, then the run
     # pay schedule a7c3e9f1b2d4 (payroll_runs.pay_schedule), then run exclusions e6b2d8f4a1c9
-    # (payroll_runs.excluded_employees), then organizations.is_test_org f7c3a9e1d5b2: the single head.
-    assert heads == ["f7c3a9e1d5b2"]
+    # (payroll_runs.excluded_employees), then organizations.is_test_org f7c3a9e1d5b2, then
+    # payslip_items.calculation_warnings c4e8a2d6f1b3: the single head.
+    assert heads == ["c4e8a2d6f1b3"]
 
 
 def test_real_alembic_script_directory_loads_single_head():
@@ -331,7 +332,8 @@ def test_real_alembic_script_directory_loads_single_head():
     cfg = Config(str(_BACKEND_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(_BACKEND_ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert list(script.get_heads()) == ["f7c3a9e1d5b2"]   # run exclusions, on the run pay schedule a7c3e9f1b2d4
+    assert list(script.get_heads()) == ["c4e8a2d6f1b3"]   # payslip calculation warnings, on organizations.is_test_org
+    assert script.get_revision("c4e8a2d6f1b3").down_revision == "f7c3a9e1d5b2"
     assert script.get_revision("a7c3e9f1b2d4").down_revision == "d304f3ca7228"
     assert script.get_revision("d304f3ca7228").down_revision == "b6d41e9a2c73"
     assert script.get_revision("e6b2d8f4a1c9").down_revision == "a7c3e9f1b2d4"
@@ -420,7 +422,7 @@ def test_alembic_branchpoints_are_only_the_known_existing_ones():
 def test_no_duplicate_revision_ids_in_versions_directory():
     revs = _parse_revisions()
     assert len(revs) == len(set(revs))
-    assert len(revs) == 296   # ... + organizations.is_test_org f7c3a9e1d5b2 + run exclusions e6b2d8f4a1c9 + run pay schedule a7c3e9f1b2d4 + billing documents d304f3ca7228 + billing signup intent/scheduled plan b6d41e9a2c73 + employee bank holder/branch 49a6301fb17b + social sign-in d3f5a7c9e2b1 (main) + CTC policy 9ffb5ff78e85 + run status events f6a9c4a63f0d + payslip distributions 3c8e1a5f7b20 + employee links 7d2b9e4c1a60 + revisions 9a4f6c2d8b31 + settings/audit c7e2a9d4f1b6
+    assert len(revs) == 297   # ... + payslip calculation warnings c4e8a2d6f1b3 + organizations.is_test_org f7c3a9e1d5b2 + run exclusions e6b2d8f4a1c9 + run pay schedule a7c3e9f1b2d4 + billing documents d304f3ca7228 + billing signup intent/scheduled plan b6d41e9a2c73 + employee bank holder/branch 49a6301fb17b + social sign-in d3f5a7c9e2b1 (main) + CTC policy 9ffb5ff78e85 + run status events f6a9c4a63f0d + payslip distributions 3c8e1a5f7b20 + employee links 7d2b9e4c1a60 + revisions 9a4f6c2d8b31 + settings/audit c7e2a9d4f1b6
                               # + Spain es_foundation 86f1ec062709; rugvedh's 272 (Mexico lifecycle + Belgium + Malaysia + merges) + UAE ad01fc67ce44
                               # + Belgium Block K b7e4c2a9d5f1 + merge e3f9a7c1b5d2 + Belgium M-ECWC e9c4b7a2d6f3
                               # + report-field source_column widening a4c7e1f9b3d8

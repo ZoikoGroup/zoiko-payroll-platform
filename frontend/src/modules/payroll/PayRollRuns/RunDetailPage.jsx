@@ -416,6 +416,8 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
         // Calculated, but with values derived because the employee record had none (e.g. Ireland's
         // emergency week / MyFutureFund status) or a check that could not run.
         warnings: Array.isArray(e.warnings) ? e.warnings : [],
+        // Components skipped and set to 0 (employer-only / optional / check), each with its reason.
+        skippedComponents: Array.isArray(e.skippedComponents) ? e.skippedComponents : [],
         payableDays: e.payableDays,
         totalWorkingDays: e.totalWorkingDays,
         prorated: e.prorated,

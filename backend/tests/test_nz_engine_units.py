@@ -205,10 +205,15 @@ def test_stc_window():
              E.STC_OUT_OF_WINDOW)
 
 
-def test_shipped_main_method_table_is_empty_and_blocks():
+def test_empty_main_method_table_uses_the_documented_annualisation_with_a_warning():
+    """Owner decision 2026-12-05: with no NZ_PAYE_METHOD rows, a main code is annualised by the pay periods
+    per year documented in the engine plan (content.NZ_DOCUMENTED_ANNUALISATION) and the payslip says so."""
     tc, pack = _code("M", _pack(drop_tables=("NZ_PAYE_METHOD",)))
-    _blocked(lambda: paye.calculate_paye(D("1000"), tc, tax_profile(), "WEEKLY", PAYDAY, pack),
-             "NZ_TABLE_EMPTY:paye_main_method")
+    with_rows_tc, with_rows = _code("M", _pack())
+    result = paye.calculate_paye(D("1000"), tc, tax_profile(), "WEEKLY", PAYDAY, pack)
+    reference = paye.calculate_paye(D("1000"), with_rows_tc, tax_profile(), "WEEKLY", PAYDAY, with_rows)
+    assert result.paye == reference.paye and result.period_factor == reference.period_factor
+    assert any("annualised x 52" in w for w in pack.warnings) and not with_rows.warnings
 
 
 # ── ACC levy ────────────────────────────────────────────────────────────────

@@ -37,6 +37,23 @@ def fields_in_reason(reason: str) -> List[str]:
     return out
 
 
+def fields_for_finding(f: dict) -> List[str]:
+    """The fields a finding asks for: those its reason names; otherwise (2026-12-06) the fields the employee form collects
+    for that requirement: every declared profile fact of the country (SE / IT / CH tax profile, ...) when the requirement's
+    own field is one of them, else the requirement's own field. Without this, a reason in the engine's words named no field
+    and Bulk edit opened with nothing to fill (and no fill-in sheet)."""
+    found = fields_in_reason(f.get("reason") or "")
+    if found:
+        return found
+    fix = f.get("fix") or {}
+    if f.get("level") != "employee" or fix.get("kind") != "employee_form" or not fix.get("field"):
+        return []
+    from app.modules.payroll.declared_profiles import declared_fields
+
+    declared = [d.key for d in declared_fields(f.get("country") or "")]
+    return declared if fix["field"] in declared else [fix["field"]]
+
+
 def _words(field: str) -> str:
     return field.replace("_", " ")
 
@@ -104,7 +121,7 @@ def build(out: dict, country_name: str, suggestions: Optional[Dict[tuple, dict]]
     tasks: List[dict] = []
 
     def card(f: dict, **extra) -> dict:
-        fields = fields_in_reason(f["reason"])
+        fields = fields_for_finding(f)
         t = {"key": f["key"], "level": f["level"], "category": f["category"], "label": f["label"], "severity": f.get("severity", "blocking"),
              "count": 1, "short": short_reason(f["key"], f["label"], f["reason"], pay_date), "reason": f["reason"], "fields": fields,
              "fix": f.get("fix"), "actions": actions_for(f, fields), "employees": []}
@@ -130,7 +147,7 @@ def build(out: dict, country_name: str, suggestions: Optional[Dict[tuple, dict]]
             by_key[k] = t
             tasks.append(t)
         t = by_key[k]
-        emp_fields = fields_in_reason(f["reason"])
+        emp_fields = fields_for_finding(f)
         for fld in emp_fields:
             if fld not in t["fields"]:
                 t["fields"].append(fld)

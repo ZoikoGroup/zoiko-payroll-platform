@@ -88,8 +88,13 @@ def test_canton_amount_below_federal_minimum_blocks_and_is_never_substituted():
     assert exc.value.key == "ch_fak_below_federal_minimum" and "never substituted" in exc.value.reason
 
 
+def test_an_empty_canton_pack_pays_the_federal_minimum_with_a_warning():
+    """Owner decision 2026-12-05: no canton amount -> the federal minimum from the content document, flagged."""
+    out = calculate(_ctx(canton_maps={"CH-ZH": {}}, ch_fak_entitlements=[_ent(1)]))
+    assert any("federal minimum" in w and "CH-ZH" in w for w in out["ch_warnings"])
+
+
 @pytest.mark.parametrize("ctx_kw, key", [
-    ({"canton_maps": {"CH-ZH": {}}}, "ch_fak_child:CH-ZH"),           # canton amount not configured
     ({"ch_fak_entitlements": [_ent(1, "BIRTH")]}, "ch_fak_birth"),    # no configured amount -> never invented
     ({"ch_fak_entitlements": [_ent(1, basis="DIFFERENTIAL")]}, "ch_fak_differential:1"),
 ])
@@ -132,12 +137,12 @@ def test_employee_fak_share_only_where_the_canton_configures_it():
     assert {("ch_fak", "employer"), ("ch_fak", "employee")} <= sides
 
 
-def test_missing_fak_scheme_blocks():
+def test_missing_fak_scheme_skips_the_employer_contribution():
+    """Since 2026-12-06 the FAK fund contribution is EMPLOYER_ONLY: not calculated and listed."""
     ctx = _ctx()
     del ctx.ch_fak_scheme_rules
-    with pytest.raises(SwitzerlandCalculationBlockedError) as exc:
-        calculate(ctx)
-    assert exc.value.key == "ch_fak_scheme"
+    out = calculate(ctx)
+    assert [(s["component"], s["key"]) for s in out["skipped_components"]] == [("fak_contribution", "ch_fak_scheme")]
 
 
 # ── wage floor ───────────────────────────────────────────────────────────
@@ -174,9 +179,9 @@ def test_geneva_minimum_applies_only_after_the_scope_matches():
     check = out["ch_calculation_trace"]["wage_floor"]["checks"][0]
     assert check["agreement_code"] == "CH-GE-MIN" and check["pay_rate"] == "25.96" and check["floor"] == "24.00"
     assert out["ch_ahv_employee"] == Decimal("195.75")                     # a check, never an adjustment
-    with pytest.raises(SwitzerlandCalculationBlockedError) as exc:
-        calculate(_floor_ctx("4500", [GE_MIN]))                            # hourly floor without hours
-    assert exc.value.key == "ch_period_hours"
+    # hourly floor without hours: since 2026-12-06 the CHECK is not run and listed (a shortfall still blocks)
+    out = calculate(_floor_ctx("4500", [GE_MIN]))
+    assert [(s["component"], s["key"]) for s in out["skipped_components"]] == [("wage_floor", "ch_period_hours")]
 
 
 def test_gav_floor_by_grade_and_experience():
@@ -188,9 +193,8 @@ def test_gav_floor_by_grade_and_experience():
     with pytest.raises(SwitzerlandCalculationBlockedError) as exc:          # grade II -> 4600
         calculate(_floor_ctx("4500", [GAV], ch_grade="II", ch_experience_years=Decimal("0")))
     assert exc.value.key == "ch_wage_floor_shortfall"
-    with pytest.raises(SwitzerlandCalculationBlockedError) as exc:          # no scale matches, no base amount
-        calculate(_floor_ctx("9000", [GAV], ch_grade="III"))
-    assert exc.value.key == "ch_wage_floor_scale:CH-GAV-TEST"
+    out = calculate(_floor_ctx("9000", [GAV], ch_grade="III"))            # no scale matches: check not run, listed
+    assert [(s["component"], s["key"]) for s in out["skipped_components"]] == [("wage_floor", "ch_wage_floor_scale:CH-GAV-TEST")]
 
 
 def test_unassigned_gav_is_out_of_scope_and_both_floors_must_hold():
@@ -204,9 +208,9 @@ def test_unassigned_gav_is_out_of_scope_and_both_floors_must_hold():
 
 def test_countable_pay_needs_its_own_classification():
     ctx = _ctx(salary="4500", work_canton="CH-GE", ch_wage_floor_agreements=[GE_MIN], ch_period_hours=Decimal("170"))
-    with pytest.raises(SwitzerlandCalculationBlockedError) as exc:
-        calculate(ctx)
-    assert exc.value.key == "ch_classification:ch_wage_floor:base_salary"
+    out = calculate(ctx)                                                   # check not run, listed (2026-12-06)
+    assert [(s["component"], s["key"]) for s in out["skipped_components"]] == [
+        ("wage_floor", "ch_classification:ch_wage_floor:base_salary")]
 
 
 # ── absence-benefit earnings ─────────────────────────────────────────────

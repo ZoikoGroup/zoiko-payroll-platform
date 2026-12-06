@@ -309,6 +309,11 @@ export default function RunsTable({
                                 {emp.warnings[0]}{emp.warnings.length > 1 ? ` (+${emp.warnings.length - 1} more)` : ""}
                               </p>
                             )}
+                            {!emp.blocked && emp.skippedComponents?.length > 0 && (
+                              <p className="mt-0.5 max-w-[240px] text-[10px] leading-tight text-warning" data-testid="skipped-components">
+                                Not calculated: {emp.skippedComponents.map((s) => s.component).join(", ")}
+                              </p>
+                            )}
                             {emp.blocked && (emp.blockedReasonMessage || emp.blockedReasonCode) && (
                               <p className="mt-1 max-w-[240px] text-[10px] leading-tight text-error" title={shortBlockedReason(emp)}
                                  data-testid="blocked-reason">

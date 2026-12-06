@@ -158,7 +158,8 @@ def test_missing_tax_brackets_come_from_the_newest_pack_with_brackets(db, organi
 
 
 def test_a_value_no_pack_has_ever_held_still_blocks(db, organization):
-    key = get_required_parameter_keys("SE")[0]["key"]
+    # a MANDATORY (withholding) key: employer-only keys are skipped since 2026-12-06 (component skip)
+    key = "se_sink"
     se26 = _pack(db, "SE", "SE-PAYROLL-2026", Y26)
     _all_required(db, "SE", pack=se26, skip=(key,))
     _slab(db, "SE", pack=se26)

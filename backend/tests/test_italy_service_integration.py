@@ -87,19 +87,33 @@ def _row(db, emp, year_key, component):
                     PayrollYtdAccumulator.tax_component == component).one_or_none())
 
 
-def test_an_employee_without_recorded_opening_balances_blocks(db, italy_org):
-    """IT-008: the §5 opening position is never assumed to be zero. Since
-    2026-12-03 the blocked employee is recorded as a FAILED payslip with the
-    reason (the rest of the run still generates) instead of the whole run
-    aborting; the figures are never assumed either way."""
+def test_an_employee_without_recorded_opening_balances_is_calculated_with_a_warning(db, italy_org):
+    """IT-008 owner decision 2026-12-05: with no recorded §5 opening position the
+    payslip is calculated with ZERO opening balances (exact for a hire of this
+    year) and says so (it_warnings), instead of the employee being blocked.
+    Recorded balances replace the zero as soon as they are entered."""
     emp = _employee(db, italy_org)
+    inputs = italy_service.resolve_it_calc_inputs(db, italy_org.id, emp, date(2026, 3, 31),
+                                                  period_start=date(2026, 3, 1), period_end=date(2026, 3, 31))
+    assert inputs["it_addreg_saldo_due"] == D("0") and inputs["it_addcom_acconto_due"] == D("0")
+    assert any("taken as zero" in n for n in inputs["it_derived_notes"])
+
     run = _run(db, italy_org, 3)
     service.generate_payslips_for_run(db, run, italy_org.id)
     item = (db.query(PayslipItem)
             .filter(PayslipItem.payroll_run_id == run.id, PayslipItem.employee_id == emp.id).one())
-    assert item.status == PayslipStatus.FAILED
-    assert item.notes and item.notes.startswith("[")
-    assert not item.net_pay
+    assert item.status != PayslipStatus.FAILED, item.notes
+    assert item.net_pay
+
+
+def test_recorded_opening_balances_leave_no_warning(db, italy_org):
+    emp = _employee(db, italy_org)
+    italy_service.record_opening_balances(db, emp.id, 2026, addreg_saldo_due=D("0"), addcom_saldo_due=D("0"),
+                                          addcom_acconto_due=D("0"))
+    db.commit()
+    inputs = italy_service.resolve_it_calc_inputs(db, italy_org.id, emp, date(2026, 3, 31),
+                                                  period_start=date(2026, 3, 1), period_end=date(2026, 3, 31))
+    assert not inputs.get("it_derived_notes")
 
 
 def test_two_months_post_and_consume_the_same_running_totals(db, italy_org):

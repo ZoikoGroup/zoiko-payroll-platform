@@ -3,6 +3,8 @@ from decimal import Decimal
 
 from app.modules.payroll.engine.base import PayrollContext, _round2
 from app.modules.payroll.engine.countries.shared import (
+    ComponentLedger,
+    key_is_skippable,
     is_parameter_configured,
     resolve_jurisdiction_parameter,
     resolve_periods_per_year,
@@ -17,6 +19,16 @@ PAYE_BASIS_EMERGENCY = "EMERGENCY"
 PAYE_BASES = (PAYE_BASIS_CUMULATIVE, PAYE_BASIS_WEEK_1, PAYE_BASIS_EMERGENCY)
 
 PRSI_LAUNCH_SUBCLASSES = ("A0", "AX", "AL", "A1")
+
+# Component classification for skip-and-continue (shared.ComponentLedger). (kind, why, value-key prefixes)
+COMPONENT_POLICY = {
+    "paye": ("MANDATORY", "PAYE income tax (RPN or emergency basis)", ("ie_tax_", "ie_emergency")),
+    "usc": ("MANDATORY", "Universal Social Charge", ("ie_usc",)),
+    "prsi": ("MANDATORY", "PRSI social insurance (class required)", ("ie_prsi",)),
+    "lpt": ("CONDITIONAL_MANDATORY", "Local Property Tax when Revenue instructs it", ("ie_lpt",)),
+    "myfuturefund": ("CONDITIONAL_MANDATORY", "auto-enrolment when NAERSA notified enrolment", ("ie_mff",)),
+    "labour_check": ("CHECK", "minimum-wage / sector-order check; a breach still blocks", ("ie_nmw", "ie_sick")),
+}
 MFF_CONTRIBUTORY_STATUSES = ("ENROLLED",)
 NMW_BAND_KEYS = {
     "UNDER_18": "ie_nmw_hourly_under_18",
@@ -868,7 +880,26 @@ def calculate(ctx: PayrollContext) -> dict:
     prsi = calculate_prsi(ctx, pack, prsi_reckonable)
     mff = calculate_myfuturefund(ctx, pack, mff_base, gross)
     lpt = calculate_lpt(rpn, ctx, pack, paye)
-    labour = assert_labour_compliance(ctx, pack, pay_date, paye_payable)
+    # Component-level skip-and-continue (2026-12-06): PAYE / USC / PRSI stay mandatory. The labour
+    # check (minimum wage, sector order) is a CHECK: missing configuration skips it with a reason;
+    # a real breach (IE_NMW_BREACH) still blocks.
+    ledger = ComponentLedger(COMPONENT_POLICY)
+    labour = ledger.run("labour_check", lambda: assert_labour_compliance(ctx, pack, pay_date, paye_payable), {
+        "age": None, "nmw_band": None, "nmw_hourly": None, "contracted_weekly_hours": None, "hours_in_payment": None,
+        "effective_hourly": None, "nmw_breach": False, "nmw_check_skipped": True, "sector_wage_order": None},
+        # A breach, or an employee on a sector order with no certified sector rate, still blocks.
+        never_skip=("IE_NMW_BREACH", "IE_SECTOR_RATE_ORDER_UNCONFIGURED"))
+    # This pack reader records missing keys and refuses at the end (assert_complete) rather than
+    # raising at the read. Keys only a skippable component reads (minimum-wage rates, sick-pay
+    # parameters) do not refuse the employee: that component is listed as not run instead.
+    skippable_missing = sorted({k for k in pack.missing if key_is_skippable("IE", k)})
+    if skippable_missing:
+        pack.missing = [k for k in pack.missing if k not in skippable_missing]
+        labour = {**labour, "nmw_hourly": None, "nmw_band": None, "effective_hourly": None, "nmw_check_skipped": True}
+        ledger.skipped.append({"component": "labour_check", "kind": COMPONENT_POLICY["labour_check"][0],
+                               "key": ", ".join(skippable_missing),
+                               "reason": "no configured value in the active Ireland pack",
+                               "why": COMPONENT_POLICY["labour_check"][1]})
     pack.assert_complete()
     # Values the service derived because the employee record had none (emergency
     # week, MyFutureFund status) and checks that could not run: the employee is
@@ -962,6 +993,8 @@ def calculate(ctx: PayrollContext) -> dict:
         "ie_effective_hourly": (_round2(labour["effective_hourly"])
                                 if labour["effective_hourly"] is not None else None),
         "ie_warnings": warnings,
+        "skipped_components": ledger.skipped,
+        "calculation_warnings": ledger.warnings(),
         "ie_tax_year": trace["tax_year"],
         "ie_calculation_trace": trace,
         "ie_ytd_after": {

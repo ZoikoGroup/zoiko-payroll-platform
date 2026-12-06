@@ -39,6 +39,82 @@ class MissingComplianceConfigurationError(Exception):
         )
 
 
+# ── Component-level skip-and-continue (owner decisions 2026-12-06) ──────────
+# A country's calculation is a chain of components. A missing value used to stop
+# the whole employee. Now each component carries a classification (the country's
+# COMPONENT_POLICY, data next to its content): MANDATORY and CONDITIONAL_MANDATORY
+# still block the employee (never pay without mandatory tax / social insurance);
+# EMPLOYER_ONLY, OPTIONAL and CHECK are skipped (amount 0) and listed with the
+# exact reason, so the rest of gross-to-net is still calculated.
+COMPONENT_KINDS = ("MANDATORY", "CONDITIONAL_MANDATORY", "EMPLOYER_ONLY", "OPTIONAL", "CHECK")
+SKIPPABLE_KINDS = frozenset({"EMPLOYER_ONLY", "OPTIONAL", "CHECK"})
+
+
+def is_block_error(exc: BaseException) -> bool:
+    """A country's "missing configuration / data" block (all but two subclass
+    MissingComplianceConfigurationError; Ireland and France subclass ValueError)."""
+    return isinstance(exc, MissingComplianceConfigurationError) or type(exc).__name__.endswith("CalculationBlockedError")
+
+
+class ComponentLedger:
+    """What one employee's calculation skipped, and why (preview, payslip, audit)."""
+
+    def __init__(self, policy: dict):
+        self.policy = policy or {}
+        self.skipped: list = []
+
+    def run(self, name: str, fn: Callable, zero, never_skip: tuple = ()):
+        """Run component `name`; if it blocks and its classification is skippable,
+        record the skip and return `zero` instead. Anything else re-raises, and so
+        does a block whose key is in `never_skip` (a CHECK that found a real breach,
+        e.g. pay below the minimum wage, still blocks: only missing data is skipped)."""
+        try:
+            return fn()
+        except Exception as exc:                     # noqa: BLE001 - re-raised unless skippable
+            kind = (self.policy.get(name) or ("MANDATORY", ""))[0]
+            if kind not in SKIPPABLE_KINDS or not is_block_error(exc):
+                raise
+            key = getattr(exc, "key", None) or getattr(exc, "code", None) or ""
+            if str(key) in never_skip:
+                raise
+            reason = getattr(exc, "reason", None) or str(exc)
+            self.skipped.append({"component": name, "kind": kind, "key": str(key), "reason": str(reason),
+                                 "why": (self.policy.get(name) or ("", ""))[1]})
+            return zero
+
+    def warnings(self) -> list:
+        label = {"EMPLOYER_ONLY": "employer cost not calculated", "OPTIONAL": "not calculated",
+                 "CHECK": "check not run"}
+        return [f"{s['component']}: {label.get(s['kind'], 'not calculated')} ({s['key']}: {s['reason']})"
+                for s in self.skipped]
+
+
+# Where each rolled-out country keeps its COMPONENT_POLICY (imported lazily: engine modules import this one).
+_COMPONENT_POLICY_MODULES = {
+    "IE": "app.modules.payroll.engine.countries.ireland",
+    "SE": "app.modules.payroll.engine.countries.sweden",
+    "IT": "app.modules.payroll.engine.countries.italy_content",
+    "CH": "app.modules.payroll.engine.countries.switzerland_content",
+    "NZ": "app.modules.payroll.engine.countries.new_zealand_content",
+}
+
+
+def component_policy(country: str) -> dict:
+    import importlib
+
+    path = _COMPONENT_POLICY_MODULES.get((country or "").upper())
+    return getattr(importlib.import_module(path), "COMPONENT_POLICY", {}) if path else {}
+
+
+def key_is_skippable(country: str, key: str) -> bool:
+    """A pack value that only a skippable component (EMPLOYER_ONLY / OPTIONAL / CHECK) reads: its absence must not
+    refuse the employee before the calculation; the component itself is skipped and listed."""
+    for kind, _why, *prefixes in component_policy(country).values():
+        if kind in SKIPPABLE_KINDS and any(str(key).startswith(p) for p in (prefixes[0] if prefixes else ())):
+            return True
+    return False
+
+
 # Per-jurisdiction rollout switch for the fail-fast behavior above — a
 # plain in-code set, not a DB-backed flag, deliberately: this module has
 # no DB access by design, and this is a rollout switch a developer flips

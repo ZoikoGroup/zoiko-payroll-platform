@@ -496,9 +496,13 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "swedish_id_number", label: "Personnummer / coordination number", type: "text", placeholder: "YYYYMMDD-XXXX", upper: true, strip: " ", pattern: /^(\d{6}|\d{8})[-+]?\d{4}$/, error: "Swedish identity number must be YYMMDD or YYYYMMDD followed by 4 digits (personnummer or coordination number), optionally separated by - (or + for a person aged 100 or over)." },
     { key: "employer_reference", label: "Employer Reference", type: "text", upper: true, pattern: /^[A-Za-z0-9-]{3,32}$/, error: "Employer Reference must be 3-32 letters, digits or hyphens." },
     { key: "residence_municipality_code", label: "Residence municipality code", type: "text", placeholder: "0180", pattern: /^\d{4}$/, error: "Residence municipality must be the 4-digit Skatteverket municipality code (SE-002 — never derived from workplace location)." },
+    // Payroll facts (generated from the backend): the first declaration creates the SE statutory profile.
+    ...REGISTRY_FIELD_SPECS.SE,
   ],
   IT: [
     { key: "codice_fiscale", label: "Codice fiscale", type: "text", placeholder: "RSSMRA85M01H501Q", upper: true, strip: " ", pattern: /^[A-Za-z0-9]{16}$/, error: "Codice fiscale must be 16 letters and digits (the check character is verified on save, IT-052)." },
+    // Payroll facts (generated from the backend): the first declaration creates the IT statutory profile.
+    ...REGISTRY_FIELD_SPECS.IT,
   ],
   SG: [
     { key: "nric_fin", label: "NRIC / FIN", type: "text", placeholder: "S1234567D", pattern: /^[STFGMstfgm]\d{7}[A-Za-z]$/, error: "NRIC/FIN must be a letter (S/T/F/G/M), 7 digits and a letter." },
@@ -547,6 +551,8 @@ export const COUNTRY_FIELD_SPECS = {
     // Salary account (backend bank_routing.py ROUTING_FIELDS.CH).
     { key: "iban", label: "IBAN", type: "text", placeholder: "CH + 19 characters", upper: true, strip: " ", pattern: /^CH\d{2}\d{5}[A-Z0-9]{12}$/, check: ibanPassesMod97, error: "Swiss IBAN must be CH, 2 check digits, a 5-digit bank clearing number and 12 characters, with valid check digits." },
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
+    // Payroll facts (generated from the backend): the first declaration creates the CH statutory profile.
+    ...REGISTRY_FIELD_SPECS.CH,
   ],
   // Saudi Arabia — mirrors backend SAEmployeeValidation: National ID (starts
   // with 1) or Iqama (starts with 2), both 10 digits; IBAN SA + 22.

@@ -165,6 +165,17 @@ check("Compliance form pre-fills the primary field only from a matching legacy t
     table.includes('data-testid="warning-status"') && table.includes("Calculated, check") && table.includes('data-testid="warning-reason"'));
 }
 
+// ── Component-level skip-and-continue (2026-12-06) ──
+{
+  const detail = read("modules/payroll/PayRollRuns/RunDetailPage.jsx");
+  check("preview rows carry the skipped components", detail.includes("skippedComponents: Array.isArray(e.skippedComponents)"));
+  const table = read("modules/payroll/PayRollRuns/RunsTable.jsx");
+  check("a row lists the components not calculated", table.includes('data-testid="skipped-components"') && table.includes("Not calculated:"));
+  const stub = read("modules/payroll/PaySlips/PayslipStub.jsx");
+  check("the payslip shows the components not calculated",
+    stub.includes('data-testid="payslip-calculation-warnings"') && stub.includes("Components not calculated"));
+}
+
 if (failures.length) {
   console.error(`run-preview-batches validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);
