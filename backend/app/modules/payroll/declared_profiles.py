@@ -268,24 +268,67 @@ def _camel(key: str) -> str:
     return head + "".join(p.title() for p in rest)
 
 
+def _same_value(current, wanted) -> bool:
+    if current is None or wanted is None:
+        return current is None and wanted is None
+    if isinstance(current, bool) or isinstance(wanted, bool):
+        return bool(current) == bool(wanted)
+    try:
+        from decimal import Decimal
+
+        return Decimal(str(current)) == Decimal(str(wanted))
+    except Exception:                                 # noqa: BLE001 - not numbers: compare as text
+        return str(current).strip().upper() == str(wanted).strip().upper()
+
+
 def _declared_profile(db, employee, facts: dict, actor_id, country: str, convert=None) -> List[str]:
-    """SE / IT / CH: create the first statutory profile version from the declared facts (in force at once, validated by the
-    country's own profile rules). Never touches an employee that already has a profile for that country."""
+    """SE / IT / CH: the statutory profile from the declared facts (in force at once, validated by the country's own
+    profile rules).
+
+    - No profile yet: the first version, effective from the date of joining.
+    - A profile exists and the declared facts DIFFER from the version in force (2026-12-07, bulk edit / fill-in sheet
+      corrections): a NEW version carrying every other field of the current one, effective from the first day of the
+      current month (or the day after the current version starts, if later), so this month's payroll uses it. The old
+      version is closed and kept as history. Identical facts change nothing."""
+    from datetime import date as date_cls, timedelta
+
     from app.modules.payroll import service
     from app.modules.payroll.models import EmployeeStatutoryProfile as P
     from app.modules.payroll.schemas import EmployeeStatutoryProfileCreate
 
     keys = [d.key for d in declared_fields(country)]
     declared = {k: facts[k] for k in keys if facts.get(k) not in (None, "")}
-    if not declared or db.query(P.id).filter(P.employee_id == employee.id, P.country_code == country).first() is not None:
+    if not declared:
         return []
     if convert:
         declared = convert(dict(declared))
+    current = (db.query(P).filter(P.employee_id == employee.id, P.country_code == country)
+               .order_by(P.effective_from.desc(), P.id.desc()).first())
+    if current is None:
+        data = EmployeeStatutoryProfileCreate.model_validate({
+            "countryCode": country, "effectiveFrom": _effective_from(employee),
+            "reason": "Declared on the employee record (import / form)",
+            **{_camel(k): v for k, v in declared.items()}})
+        service.create_employee_statutory_profile_version(db, employee.id, employee.organization_id, data, actor_id)
+        return [f"{country} statutory profile"]
+
+    changed = {k: v for k, v in declared.items() if not _same_value(getattr(current, k, None), v)}
+    if not changed:
+        return []
+    prefix = country.lower() + "_"
+    carried = {}
+    for name, fld in EmployeeStatutoryProfileCreate.model_fields.items():
+        if name.startswith(prefix):
+            value = getattr(current, name, None)
+            if value is not None:
+                carried[fld.validation_alias if isinstance(fld.validation_alias, str) else name] = value
+    start = max(date_cls.today().replace(day=1), current.effective_from + timedelta(days=1))
     data = EmployeeStatutoryProfileCreate.model_validate({
-        "countryCode": country, "effectiveFrom": _effective_from(employee), "reason": "Declared on the employee record (import / form)",
+        **carried, "countryCode": country, "effectiveFrom": start,
+        "reason": "Corrected on the employee record (bulk edit / fill-in sheet / form): " + ", ".join(sorted(changed)),
         **{_camel(k): v for k, v in declared.items()}})
     service.create_employee_statutory_profile_version(db, employee.id, employee.organization_id, data, actor_id)
-    return [f"{country} statutory profile"]
+    return [f"{country} statutory profile updated from {start.isoformat()} ({', '.join(sorted(changed))})"]
 
 
 def _ch_convert(values: dict) -> dict:

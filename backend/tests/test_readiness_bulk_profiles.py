@@ -116,3 +116,102 @@ def test_nz_readiness_no_longer_lists_the_main_paye_method_table():
     finally:
         r._active_tax_pack, r._pack_rows = original_pack, original_rows
     assert "paye_main_method" not in reason and "paye_secondary_rates" in reason
+
+
+# ── 2026-12-07: bulk edit corrects an existing profile with a new version ────
+
+def test_bulk_edit_with_changed_facts_adds_a_new_profile_version(db, organization):
+    from app.modules.payroll.service import resolve_employee_statutory_profile
+
+    emp = _employee(db, organization, "IT", {"codice_fiscale": "RSSMRA85M01H501Q", **IT_FACTS,
+                                             "it_tax_domicile_region": "12", "it_tax_domicile_comune": "H501"}, "IT-V1")
+    from app.modules.payroll import declared_profiles
+    declared_profiles.apply_declared_profiles(db, emp, None)
+    first = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == emp.id).one()
+    first.it_cigs_applies = True                                         # a panel-only field that must carry over
+    db.commit()
+
+    out = service.bulk_update_employees(
+        db, BulkEmployeeRequest(employees=[BulkEmployeeItem(id=emp.id, name=emp.name, complianceFields={
+            "it_tax_domicile_region": "03", "it_tax_domicile_comune": "F205"})]), organization.id, actor_id=1)
+
+    assert not out["failed"], out["failed"]
+    versions = (db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == emp.id)
+                .order_by(EmployeeStatutoryProfile.effective_from).all())
+    assert len(versions) == 2
+    old, new = versions
+    month_start = date.today().replace(day=1)
+    assert new.effective_from == max(month_start, old.effective_from + __import__("datetime").timedelta(days=1))
+    assert old.effective_to is not None and old.effective_to < new.effective_from
+    assert (new.it_tax_domicile_region, new.it_tax_domicile_comune) == ("03", "F205")
+    assert new.it_worker_class == "OPERAIO" and new.it_cigs_applies is True          # carried over
+    assert (old.it_tax_domicile_region, old.it_tax_domicile_comune) == ("12", "H501")  # history kept
+    on = new.effective_from
+    assert resolve_employee_statutory_profile(db, emp.id, organization.id, as_of=on).id == new.id
+
+
+def test_bulk_edit_with_the_same_facts_changes_nothing(db, organization):
+    emp = _employee(db, organization, "IT", {"codice_fiscale": "RSSMRA85M01H501Q", **IT_FACTS}, "IT-V2")
+    from app.modules.payroll import declared_profiles
+    declared_profiles.apply_declared_profiles(db, emp, None)
+
+    service.bulk_update_employees(
+        db, BulkEmployeeRequest(employees=[BulkEmployeeItem(id=emp.id, name=emp.name, complianceFields=IT_FACTS)]),
+        organization.id, actor_id=1)
+
+    assert _profiles(db, emp) == 1
+
+
+# ── 2026-12-07: the surtax tax-domicile card (the run said REG_12, readiness said nothing) ────
+
+def _surtax_tasks(db, org, emp, slabs, monkeypatch):
+    import app.modules.payroll.readiness as r
+    real = r._engine_state
+
+    def state(ctx):
+        st = dict(real(ctx))
+        st["slabs"] = slabs
+        return st
+    monkeypatch.setattr(r, "_engine_state", state)
+    return [t for t in _tasks(db, org, "IT", emp) if t["key"] == "it.employee.tax_domicile"]
+
+
+def _surtax_slab(rule, table):
+    from types import SimpleNamespace
+    return SimpleNamespace(rule_type=rule, tax_table_number=table, min_amount=D("0"))
+
+
+def test_a_domicile_without_surtax_content_is_a_readiness_card(db, organization, monkeypatch):
+    from app.modules.payroll import declared_profiles
+    emp = _employee(db, organization, "IT", {"codice_fiscale": "RSSMRA85M01H501Q", **IT_FACTS,
+                                             "it_tax_domicile_region": "12", "it_tax_domicile_comune": "H501"}, "IT-D1")
+    declared_profiles.apply_declared_profiles(db, emp, None)
+    slabs = [_surtax_slab("IT_ADDREG", "REG_03"), _surtax_slab("IT_ADDCOM", "COM_F205")]
+
+    tasks = _surtax_tasks(db, organization, emp, slabs, monkeypatch)
+
+    assert len(tasks) == 1
+
+    assert "no surtax content configured for tax domicile REG_12" in str(tasks[0])
+    assert "it_tax_domicile_region" in tasks[0]["fields"]
+    assert any(a["kind"] == "fill_sheet" for a in tasks[0]["actions"])
+
+
+def test_a_domicile_with_surtax_content_has_no_card(db, organization, monkeypatch):
+    from app.modules.payroll import declared_profiles
+    emp = _employee(db, organization, "IT", {"codice_fiscale": "RSSMRA85M01H501Q", **IT_FACTS}, "IT-D2")
+    declared_profiles.apply_declared_profiles(db, emp, None)
+    slabs = [_surtax_slab("IT_ADDREG", "REG_03"), _surtax_slab("IT_ADDCOM", "COM_F205")]
+
+    assert _surtax_tasks(db, organization, emp, slabs, monkeypatch) == []
+
+
+def test_the_card_uses_the_engines_words():
+    """Parity: the readiness text is the engine's block text for the same domicile."""
+    import inspect
+    from app.modules.payroll.engine.countries import italy
+    from app.modules.payroll import readiness
+    engine_src = inspect.getsource(italy._local_liability).replace('"\n', "").replace(' "', "")
+    card_src = inspect.getsource(readiness._it_tax_domicile).replace('"\n', "").replace(' "', "")
+    for words in ("no surtax content configured for tax domicile", "national rate is never substituted (IT-012/IT-013)"):
+        assert words in " ".join(engine_src.split()) and words in " ".join(card_src.split())

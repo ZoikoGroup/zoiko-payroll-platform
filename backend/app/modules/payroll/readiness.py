@@ -497,6 +497,37 @@ def _it_statutory_profile(ctx: Ctx):
     return None if _profile_for(ctx, "IT") is not None else "no Italian statutory profile in force for the pay date"
 
 
+@requirement(key="it.employee.tax_domicile", country="IT", level="employee", category="EMP",
+             label="Italian tax domicile with surtax content (region and comune)",
+             fix=_employee_profile_fix("it_tax_domicile_region",
+                                       "Employees → Update Employees (Region / Comune), the fill-in sheet, or the Italy panel"),
+             description="The regional and municipal surtax are read for the TAX DOMICILE; only domiciles with surtax content in "
+                         "the Active pack can be calculated, and a national rate is never substituted.")
+def _it_tax_domicile(ctx: Ctx):
+    """2026-12-07: the run blocked on 'no surtax content configured for tax domicile REG_12' while readiness said nothing was
+    missing. Same lookup and words as italy.resolve_local_tax / _local_liability."""
+    from app.modules.payroll.engine.countries import italy
+
+    profile = _profile_for(ctx, "IT")
+    slabs = _engine_state(ctx)["slabs"]
+    if profile is None or not slabs:                         # the profile card / pack gate already report these
+        return None
+    region = italy._upper(getattr(profile, "it_tax_domicile_region", None))
+    comune = italy._upper(getattr(profile, "it_tax_domicile_comune", None))
+    if not region:
+        return ("the regional surtax depends on the TAX DOMICILE region (ISTAT code); the workplace is never a substitute "
+                "(IT-013)")
+    if not comune:
+        return ("the municipal surtax depends on the TAX DOMICILE comune (cadastral code); the workplace is never a "
+                "substitute (IT-013)")
+    for rule, table in ((italy.IT_ADDREG_RULE, f"{italy.REGION_TABLE_PREFIX}{region}"),
+                        (italy.IT_ADDCOM_RULE, f"{italy.COMUNE_TABLE_PREFIX}{comune}")):
+        if not italy._rows(slabs, rule, table):
+            return (f"no surtax content configured for tax domicile {table}; a national rate is never substituted "
+                    "(IT-012/IT-013)")
+    return None
+
+
 @requirement(key="ch.employee.statutory_profile", country="CH", level="employee", category="EMP",
              label="Swiss statutory profile (work canton, residence, tax at source)",
              fix=_employee_profile_fix("ch_work_canton", "Employee form / import / fill-in sheet, or the Switzerland panel on the employee page"),
