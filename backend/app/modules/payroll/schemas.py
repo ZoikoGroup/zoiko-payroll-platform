@@ -2175,6 +2175,9 @@ class HolidayCreate(BaseModel):
 
 class BulkHolidayRequest(BaseModel):
     holidays: List[HolidayCreate]
+    # Which payroll country the holidays belong to; omitted = the org's
+    # current jurisdiction (the previous, only behaviour).
+    country: Optional[str] = Field(None, max_length=10)
 
 
 class HolidayResponse(BaseModel):

@@ -22701,7 +22701,7 @@ def list_holidays(db: Session, organization_id: int, year: int = None, country: 
 
     query = db.query(PayrollHoliday).filter(PayrollHoliday.organization_id == organization_id)
     if country:
-        query = query.filter(PayrollHoliday.country == country)
+        query = query.filter(PayrollHoliday.country.in_(_country_code_aliases(country)))
     if year:
         query = query.filter(
             PayrollHoliday.date >= date(year, 1, 1),
@@ -22710,16 +22710,28 @@ def list_holidays(db: Session, organization_id: int, year: int = None, country: 
     return query.order_by(PayrollHoliday.date).all()
 
 
-def bulk_upsert_holidays(db: Session, organization_id: int, holidays: list) -> List[PayrollHoliday]:
+def bulk_upsert_holidays(db: Session, organization_id: int, holidays: list,
+                         country: Optional[str] = None) -> List[PayrollHoliday]:
     """holidays: list of objects/dicts with .date / .name (or ["date"]/["name"]).
-    Admin-added/edited holidays are tagged with the org's current jurisdiction
-    and category="Company" — distinct from category="National" seeded
-    defaults — without ever overwriting country/category on rows that
+    Admin-added/edited holidays are tagged with `country` — any country the
+    org runs payroll in — or, when none is given, the org's current
+    jurisdiction, and category="Company" (distinct from category="National"
+    seeded defaults), without ever overwriting country/category on rows that
     already exist (only `name` is updated on conflict, as before)."""
-    company = db.query(CompanyComplianceDetails).filter(
-        CompanyComplianceDetails.organization_id == organization_id
-    ).first()
-    country = _normalize_country(getattr(company, "jurisdiction_country", None))
+    if country:
+        from app.modules.billing.jurisdiction_entitlement import org_payroll_countries
+
+        country = _normalize_country(country)
+        allowed = {_normalize_country(c) for c in org_payroll_countries(db, organization_id) if c}
+        if country not in allowed:
+            raise BadRequestException(
+                f"{country} is not one of your organization's payroll countries, so holidays can't be added for it."
+            )
+    else:
+        company = db.query(CompanyComplianceDetails).filter(
+            CompanyComplianceDetails.organization_id == organization_id
+        ).first()
+        country = _normalize_country(getattr(company, "jurisdiction_country", None))
 
     result = []
     for h in holidays:
@@ -30105,6 +30117,7 @@ def get_employee_roster(db: Session, organization_id: int,
                 PayrollEmployee.department,
                 PayrollEmployee.designation,
                 PayrollEmployee.country_code,
+                PayrollEmployee.status,
             )
         ), organization_id)
     if status:
@@ -30124,6 +30137,7 @@ def get_employee_roster(db: Session, organization_id: int,
             "department": emp.department,
             "designation": emp.designation,
             "country_code": (emp.country_code or org_country or "").strip().upper() or None,
+            "status": emp.status,
         }
         for emp in query.all()
     ]
@@ -39654,6 +39668,36 @@ def import_attendance_xlsx(
     )
 
 
+def _country_code_aliases(country: Optional[str]) -> set:
+    """The spellings an employee/holiday country code may be stored under:
+    the United Kingdom is "UK" on employee records and "GB" in ISO lists.
+    Accepts one code or a comma-separated list ("NZ,ZA")."""
+    codes = set()
+    for part in str(country or "").split(","):
+        code = part.strip().upper()
+        if code:
+            codes |= {"UK", "GB"} if code in ("UK", "GB") else {code}
+    return codes
+
+
+def _employee_ids_in_country(db: Session, organization_id: int, country: Optional[str]) -> Optional[List[int]]:
+    """Ids of the org's employees (any status) whose effective country is
+    `country`: their own country_code, else the organization's country — the
+    same rule get_employee_roster and check_attendance_readiness use. None
+    when no country is given (no filter)."""
+    codes = _country_code_aliases(country)
+    if not codes:
+        return None
+    org_country = (_resolve_org_country(db, organization_id) or "").strip().upper()
+    rows = db.query(PayrollEmployee.id, PayrollEmployee.country_code).filter(
+        PayrollEmployee.organization_id == organization_id,
+    ).all()
+    return [
+        emp_id for emp_id, own in rows
+        if ((own or "").strip().upper() or org_country) in codes
+    ]
+
+
 def _attendance_records_base_query(
     db: Session,
     organization_id: int,
@@ -39662,6 +39706,7 @@ def _attendance_records_base_query(
     end_date: Optional[date] = None,
     employee_id: Optional[int] = None,
     with_employee_columns: bool = True,
+    country_employee_ids: Optional[List[int]] = None,
 ):
     """Shared filtered query for attendance reads.
 
@@ -39695,6 +39740,10 @@ def _attendance_records_base_query(
         query = query.filter(PayrollAttendanceRecord.date <= end_date)
     if employee_id:
         query = query.filter(PayrollAttendanceRecord.employee_id == employee_id)
+    # Country filter (see _employee_ids_in_country): resolved once by the
+    # caller so paged reads don't recompute it per query.
+    if country_employee_ids is not None:
+        query = query.filter(PayrollAttendanceRecord.employee_id.in_(country_employee_ids or [-1]))
     return query
 
 
@@ -39729,6 +39778,7 @@ def get_attendance_records(
     employee_id: Optional[int] = None,
     limit: int = 1000,
     offset: int = 0,
+    country: Optional[str] = None,
 ) -> List[dict]:
     """Fetch attendance records with optional date range and employee filter.
 
@@ -39741,6 +39791,7 @@ def get_attendance_records(
     query = _attendance_records_base_query(
         db, organization_id,
         start_date=start_date, end_date=end_date, employee_id=employee_id,
+        country_employee_ids=_employee_ids_in_country(db, organization_id, country),
     )
     query = query.order_by(PayrollAttendanceRecord.date.desc())
     if limit > 0:
@@ -39763,6 +39814,7 @@ def get_attendance_records_page(
     employee_id: Optional[int] = None,
     limit: int = 100,
     offset: int = 0,
+    country: Optional[str] = None,
 ) -> dict:
     """Page through attendance records with an exact total.
 
@@ -39771,10 +39823,11 @@ def get_attendance_records_page(
     whether another fetch is worth making, instead of inferring the end of the
     data from a short page.
     """
+    country_ids = _employee_ids_in_country(db, organization_id, country)
     total = _attendance_records_base_query(
         db, organization_id,
         start_date=start_date, end_date=end_date, employee_id=employee_id,
-        with_employee_columns=False,
+        with_employee_columns=False, country_employee_ids=country_ids,
     ).count()
 
     # Fetch one extra row so hasMore is exact without a second COUNT query:
@@ -39783,6 +39836,7 @@ def get_attendance_records_page(
         _attendance_records_base_query(
             db, organization_id,
             start_date=start_date, end_date=end_date, employee_id=employee_id,
+            country_employee_ids=country_ids,
         )
         .order_by(PayrollAttendanceRecord.date.desc(), PayrollAttendanceRecord.id.desc())
         .limit(limit + 1)
@@ -39799,7 +39853,7 @@ def get_attendance_records_page(
         _attendance_records_base_query(
             db, organization_id,
             start_date=start_date, end_date=end_date, employee_id=employee_id,
-            with_employee_columns=False,
+            with_employee_columns=False, country_employee_ids=country_ids,
         )
         .with_entities(
             sa_func.min(PayrollAttendanceRecord.date),
@@ -39856,8 +39910,13 @@ def get_attendance_summary_by_employee(
     search: Optional[str] = None,
     limit: int = 100,
     offset: int = 0,
+    country: Optional[str] = None,
 ) -> dict:
     """Per-employee attendance aggregates over a date range, paged.
+
+    `country` limits it to employees whose effective country matches (see
+    _employee_ids_in_country), so totals, the employee count and paging all
+    follow the Attendance page's country filter.
 
     This exists so the Summary tab no longer has to download every attendance
     row in order to count days. Counts are aggregated by the database; the
@@ -39887,6 +39946,7 @@ def get_attendance_summary_by_employee(
     base = _attendance_records_base_query(
         db, organization_id,
         start_date=start_date, end_date=end_date, with_employee_columns=False,
+        country_employee_ids=_employee_ids_in_country(db, organization_id, country),
     ).filter(PayrollAttendanceRecord.date <= today)
 
     # Free-text employee search has to happen here, not in the browser, or it
@@ -42397,7 +42457,28 @@ def _enrich_leave_allocation(db: Session, record: PayrollLeaveAllocation, organi
     }
 
 
+def _require_org_employees(db: Session, organization_id: Optional[int], employee_ids) -> None:
+    """Refuse a leave write naming an employee outside the caller's
+    organization (or one that does not exist). Checked before anything is
+    written, so a mixed batch never half-saves."""
+    wanted = {i for i in employee_ids if i is not None}
+    if not organization_id:
+        raise BadRequestException("Leave can only be recorded inside an organization.")
+    if not wanted:
+        return
+    found = {
+        row[0] for row in db.query(PayrollEmployee.id).filter(
+            PayrollEmployee.organization_id == organization_id,
+            PayrollEmployee.id.in_(wanted),
+        ).all()
+    }
+    missing = sorted(wanted - found)
+    if missing:
+        raise NotFoundException("Employee in your organization", ", ".join(str(i) for i in missing[:10]))
+
+
 def bulk_save_leaves(db: Session, data, organization_id: int) -> List[dict]:
+    _require_org_employees(db, organization_id, [item.employeeId for item in data.records])
     results = []
     for item in data.records:
         payload = item.model_dump()
@@ -42661,10 +42742,11 @@ def _check_leave_balance(db: Session, organization_id: int, record: PayrollLeave
 
 def create_payroll_leave_request(db: Session, data, organization_id: int) -> dict:
     from app.modules.payroll import nz_leave_service
+    employee_id = data.employeeId if hasattr(data, "employeeId") else data.employee_id
+    _require_org_employees(db, organization_id, [employee_id])
     nz_leave_service.guard_generic_request(db, data, organization_id)
     start = data.startDate if hasattr(data, "startDate") else data.start_date
     end = data.endDate if hasattr(data, "endDate") else data.end_date
-    employee_id = data.employeeId if hasattr(data, "employeeId") else data.employee_id
     leave_type = data.leaveType if hasattr(data, "leaveType") else data.leave_type
     if end < start:
         raise BadRequestException("The leave end date is before its start date.")

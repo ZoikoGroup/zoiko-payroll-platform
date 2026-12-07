@@ -3005,7 +3005,7 @@ def bulk_upsert_holidays(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.bulk_upsert_holidays(db, current_user.organization_id, data.holidays)
+    return service.bulk_upsert_holidays(db, current_user.organization_id, data.holidays, country=data.country)
 
 
 @payroll_router.delete(
@@ -3064,13 +3064,14 @@ def list_attendance(
     employeeId: Optional[int] = Query(None),
     limit: int = Query(1000, ge=1, le=5000),
     offset: int = Query(0, ge=0),
+    country: Optional[str] = Query(None, max_length=200, description="Only employees whose effective country is this code (or one of these comma-separated codes)"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     return service.get_attendance_records(
         db, current_user.organization_id,
         start_date=startDate, end_date=endDate, employee_id=employeeId,
-        limit=limit, offset=offset,
+        limit=limit, offset=offset, country=country,
     )
 
 
@@ -3085,13 +3086,14 @@ def list_attendance_page(
     employeeId: Optional[int] = Query(None),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    country: Optional[str] = Query(None, max_length=200, description="Only employees whose effective country is this code (or one of these comma-separated codes)"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     return service.get_attendance_records_page(
         db, current_user.organization_id,
         start_date=startDate, end_date=endDate, employee_id=employeeId,
-        limit=limit, offset=offset,
+        limit=limit, offset=offset, country=country,
     )
 
 
@@ -3138,6 +3140,7 @@ def attendance_summary_by_employee(
     search: Optional[str] = Query(None, max_length=200),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    country: Optional[str] = Query(None, max_length=200, description="Only employees whose effective country is this code (or one of these comma-separated codes)"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -3146,7 +3149,7 @@ def attendance_summary_by_employee(
     return service.get_attendance_summary_by_employee(
         db, current_user.organization_id,
         start_date=startDate, end_date=endDate,
-        search=search, limit=limit, offset=offset,
+        search=search, limit=limit, offset=offset, country=country,
     )
 
 

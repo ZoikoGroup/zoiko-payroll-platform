@@ -2,9 +2,12 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { BookOpen, Plus, Loader2, X, CheckCircle, Check, Ban } from "lucide-react";
 import { useToast } from "../ToastContext";
 import {
-  getEmployees, getLeaveRecords, getPayrollLeaveRequests, createPayrollLeaveRequest, reviewPayrollLeaveRequest,
+  getEmployeeRoster, getLeaveRecords, getPayrollLeaveRequests, createPayrollLeaveRequest, reviewPayrollLeaveRequest,
   getPayrollHolidays, upsertPayrollHolidays, deletePayrollHoliday,
 } from "../../../service/payrollService";
+import { useAuth } from "../../../context/AuthContext";
+import { useCountryScope } from "../useCountryScope";
+import CountryScopeSelect from "../CountryScopeSelect";
 import { getMySubscription } from "../../../service/billingService";
 import LeaveRequestsTab from "./LeaveRequestsTab";
 import HolidaysTab from "./HolidaysTab";
@@ -225,6 +228,7 @@ const TABS = [
 
 export default function PayrollLeavesPage() {
   const { addToast } = useToast();
+  const { user } = useAuth();
   const today = useMemo(() => new Date(), []);
   const currentYear = today.getFullYear();
 
@@ -264,41 +268,33 @@ export default function PayrollLeavesPage() {
       .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
   }, [holidays]);
 
-  const jurisdictionCountry = orgCountry || allHolidays[0]?.country || "";
-
-  const loadHolidays = useCallback(async () => {
-    setHolidaysLoading(true);
-    try {
-      // Determine the org's jurisdiction country from the subscription's
-      // primary country so we only show that country's holidays.
-      const subData = await getMySubscription();
-      const primaryCountry = (subData?.country_usage?.countries || [])
-        .find((c) => c.isPrimary)?.code || "";
-      setOrgCountry(primaryCountry);
-
-      const data = await getPayrollHolidays(currentYear, primaryCountry || undefined);
-      const list = Array.isArray(data) ? data : data?.items || data?.holidays || [];
-      setHolidays(list);
-    } catch {
-      setHolidays([]);
-    } finally {
-      setHolidaysLoading(false);
-    }
-  }, [currentYear]);
-
-  useEffect(() => { loadHolidays(); }, [loadHolidays]);
+  // Primary country from the subscription: the Holidays tab's country when
+  // no single country is chosen in the page's country filter.
+  useEffect(() => {
+    let cancelled = false;
+    getMySubscription()
+      .then((subData) => {
+        const primaryCountry = (subData?.country_usage?.countries || []).find((c) => c.isPrimary)?.code || "";
+        if (!cancelled) setOrgCountry(primaryCountry);
+      })
+      .catch(() => { if (!cancelled) setOrgCountry(""); });
+    return () => { cancelled = true; };
+  }, []);
 
   // ── Load data ──
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [empData, leaveData, leaveRequests] = await Promise.allSettled([
-        getEmployees(),
+        // The roster gives each employee's effective country (own, else the
+        // organisation's) and status — the same as the Attendance page.
+        getEmployeeRoster(),
         getLeaveRecords(),
         getPayrollLeaveRequests(),
       ]);
 
-      const empList = empData.status === "fulfilled" ? (Array.isArray(empData.value) ? empData.value : []) : [];
+      const empList = (empData.status === "fulfilled" && Array.isArray(empData.value) ? empData.value : [])
+        .map((e) => ({ ...e, id: e.employeeId }));
       const leaveList = leaveData.status === "fulfilled" ? (Array.isArray(leaveData.value) ? leaveData.value : []) : [];
       const requestList = leaveRequests.status === "fulfilled" ? (Array.isArray(leaveRequests.value) ? leaveRequests.value : []) : [];
 
@@ -329,8 +325,8 @@ export default function PayrollLeavesPage() {
       }));
 
       setRequests(requestList);
-    } catch {
-      addToast?.("Failed to load leave data.", "error");
+    } catch (err) {
+      addToast?.(`Failed to load leave data${err?.message ? `: ${err.message}` : "."}`, "error");
     } finally {
       setLoading(false);
     }
@@ -338,13 +334,50 @@ export default function PayrollLeavesPage() {
 
   useEffect(() => { loadData(); }, [loadData]);
 
+  // ── Country filter (one for the whole page) ──
+  const scope = useCountryScope({ employees, storageKey: `zoiko_leave_country_${user?.organization_id || "x"}` });
+  const visibleEmployees = useMemo(() => employees.filter(scope.matches), [employees, scope.matches]);
+  const visibleIds = useMemo(() => new Set(visibleEmployees.map((e) => Number(e.id))), [visibleEmployees]);
+  const visibleAllocations = useMemo(
+    () => (scope.country ? allocations.filter((a) => visibleIds.has(Number(a.employeeId))) : allocations),
+    [scope.country, allocations, visibleIds],
+  );
+  const visibleRequests = useMemo(
+    () => (scope.country ? requests.filter((r) => visibleIds.has(Number(r.employeeId))) : requests),
+    [scope.country, requests, visibleIds],
+  );
+  // Leave is applied for Active employees of the selected country.
+  const applyCandidates = useMemo(
+    () => visibleEmployees.filter((e) => e.employeeStatus === "Active"),
+    [visibleEmployees],
+  );
+
+  // Holidays tab: the selected country, else the org's primary country.
+  const holidayCountry = (scope.country && !scope.isOther ? scope.country : "") || orgCountry || "";
+  const jurisdictionCountry = holidayCountry || allHolidays[0]?.country || "";
+
+  const loadHolidays = useCallback(async () => {
+    setHolidaysLoading(true);
+    try {
+      const data = await getPayrollHolidays(currentYear, holidayCountry || undefined);
+      const list = Array.isArray(data) ? data : data?.items || data?.holidays || [];
+      setHolidays(list);
+    } catch {
+      setHolidays([]);
+    } finally {
+      setHolidaysLoading(false);
+    }
+  }, [currentYear, holidayCountry]);
+
+  useEffect(() => { loadHolidays(); }, [loadHolidays]);
+
   // ── Balance cards: aggregate first employee or system-wide ──
   const balanceCards = useMemo(() => {
     // Show system-wide totals across all employees
     return LEAVE_TYPES.map((lt) => {
       let totalUsed = 0;
       let totalAllowed = 0;
-      allocations.forEach((a) => {
+      visibleAllocations.forEach((a) => {
         const b = a.leaveBalances?.[lt.key];
         totalUsed += b?.used || 0;
         totalAllowed += b?.total || lt.total;
@@ -357,7 +390,7 @@ export default function PayrollLeavesPage() {
         pct: totalAllowed > 0 ? Math.round((totalUsed / totalAllowed) * 100) : 0,
       };
     });
-  }, [allocations]);
+  }, [visibleAllocations]);
 
   // ── Apply Leave ──
   function openApplyModal() {
@@ -425,8 +458,8 @@ export default function PayrollLeavesPage() {
       }
 
       addToast?.("Leave request approved.", "success");
-    } catch {
-      addToast?.("Failed to approve request.", "error");
+    } catch (err) {
+      addToast?.(`Failed to approve request${err?.message ? `: ${err.message}` : "."}`, "error");
     }
   }
 
@@ -435,8 +468,8 @@ export default function PayrollLeavesPage() {
       const updated = await reviewPayrollLeaveRequest(id, "rejected");
       setRequests((prev) => prev.map((r) => r.id === id ? updated : r));
       addToast?.("Leave request rejected.", "success");
-    } catch {
-      addToast?.("Failed to reject request.", "error");
+    } catch (err) {
+      addToast?.(`Failed to reject request${err?.message ? `: ${err.message}` : "."}`, "error");
     }
   }
 
@@ -444,7 +477,7 @@ export default function PayrollLeavesPage() {
   // "Exclude Holidays" (which reads the same table) sees it too. ──
   async function handleAddHoliday(holiday) {
     try {
-      await upsertPayrollHolidays([{ date: holiday.date, name: holiday.name }]);
+      await upsertPayrollHolidays([{ date: holiday.date, name: holiday.name }], holidayCountry || undefined);
       await loadHolidays();
       addToast?.("Holiday added.", "success");
     } catch (err) {
@@ -462,7 +495,7 @@ export default function PayrollLeavesPage() {
     }
   }
 
-  const pendingCount = requests.filter((r) => r.status === "pending").length;
+  const pendingCount = visibleRequests.filter((r) => r.status === "pending").length;
 
   return (
     <div className="bg-background min-h-screen p-6 lg:p-8 space-y-6">
@@ -478,13 +511,21 @@ export default function PayrollLeavesPage() {
             <p className="text-[13px] font-medium text-foreground-muted">Paid &amp; Unpaid leave tracking — leave days affect payroll deductions</p>
           </div>
         </div>
+        <div className="flex items-center gap-2 flex-wrap">
+        <CountryScopeSelect scope={scope} testId="leave-country-filter" className="sm:w-56" />
         <button
           onClick={openApplyModal}
           className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px]"
         >
           <Plus size={15} /> Apply Leave
         </button>
+        </div>
       </div>
+      {scope.country && (
+        <p className="text-[12px] font-semibold text-foreground-muted -mt-3" data-testid="leave-country-note">
+          Showing {scope.label} · {visibleEmployees.length} employee{visibleEmployees.length === 1 ? "" : "s"}. Balances, requests, holidays and Apply Leave use this country.
+        </p>
+      )}
 
       {/* ── Leave Type Balance Cards ── */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
@@ -548,7 +589,7 @@ export default function PayrollLeavesPage() {
       {/* ── Tab Content ── */}
       {activeTab === "requests" && (
         <LeaveRequestsTab
-          requests={requests}
+          requests={visibleRequests}
           onApprove={handleApprove}
           onReject={handleReject}
         />
@@ -566,8 +607,8 @@ export default function PayrollLeavesPage() {
 
       {activeTab === "balances" && (
         <LeaveBalancesTab
-          employees={employees}
-          allocations={allocations}
+          employees={visibleEmployees}
+          allocations={visibleAllocations}
         />
       )}
 
@@ -575,9 +616,9 @@ export default function PayrollLeavesPage() {
         <LeaveTypeTab
           typeKey={activeTab}
           typeInfo={LEAVE_TYPE_MAP[activeTab]}
-          requests={requests}
-          allocations={allocations}
-          employees={employees}
+          requests={visibleRequests}
+          allocations={visibleAllocations}
+          employees={visibleEmployees}
           onApprove={handleApprove}
           onReject={handleReject}
         />
@@ -619,10 +660,15 @@ export default function PayrollLeavesPage() {
                   className="w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground placeholder:text-foreground-muted focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200 cursor-pointer"
                 >
                   <option value="">Select employee…</option>
-                  {employees.map((e) => (
+                  {applyCandidates.map((e) => (
                     <option key={e.id} value={e.id}>{e.name}</option>
                   ))}
                 </select>
+                {applyCandidates.length === 0 && (
+                  <p className="mt-1.5 text-[11px] text-warning" data-testid="leave-apply-no-employees">
+                    No Active employees{scope.label ? ` in ${scope.label}` : ""}. Leave can only be applied for Active employees.
+                  </p>
+                )}
               </div>
 
               {/* Leave Type */}
