@@ -215,3 +215,25 @@ def test_the_card_uses_the_engines_words():
     card_src = inspect.getsource(readiness._it_tax_domicile).replace('"\n', "").replace(' "', "")
     for words in ("no surtax content configured for tax domicile", "national rate is never substituted (IT-012/IT-013)"):
         assert words in " ".join(engine_src.split()) and words in " ".join(card_src.split())
+
+
+# ── 2026-12-07: the generic identifiers card names the fields behind format / choice / check-digit errors ────
+
+@pytest.mark.parametrize("facts, expected", [
+    ({"ppsn": "12AB"}, {"ppsn"}),                                            # custom format text
+    ({"ppsn": "1234567T", "prsi_class": "B"}, {"prsi_class"}),               # "must be one of"
+    ({"ppsn": "1234567T", "iban": "IE00AIBK93115212345678"}, {"iban"}),      # mod-97 check digits
+])
+def test_the_irish_identifiers_card_names_the_field_to_fix(db, organization, facts, expected):
+    emp = _employee(db, organization, "IE", facts, "IE-F1")
+
+    task = next(t for t in _tasks(db, organization, "IE", emp) if t["key"] == "ie.employee.compliance_fields")
+
+    assert expected <= set(task["fields"]), task
+    assert any(a["kind"] == "bulk_edit" and a["fields"] for a in task["actions"])
+
+
+def test_a_message_naming_no_rule_still_names_no_field():
+    f = {"key": "ie.employee.compliance_fields", "country": "IE", "level": "employee", "reason": "something else entirely",
+         "fix": {"kind": "employee_form"}}
+    assert readiness_tasks.fields_for_finding(f) == []

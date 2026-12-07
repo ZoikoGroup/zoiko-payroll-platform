@@ -37,12 +37,41 @@ def fields_in_reason(reason: str) -> List[str]:
     return out
 
 
+def _validator_fields(f: dict) -> List[str]:
+    """2026-12-07 (ireland zoiko inc): the `<cc>.employee.compliance_fields` card carries the country validator's own messages.
+    Only "<key> is required" names its field; "<key> must be one of", a rule's custom format text ("PPSN must be 7 digits ...")
+    and the IBAN check-digit message did not, so Bulk edit opened with no column to fill. Map each message back to the field
+    rule (FIELD_SPECS) that produced it."""
+    if not str(f.get("key") or "").endswith(".employee.compliance_fields"):
+        return []
+    from app.modules.payroll.employee_validation import get_employee_validation_strategy
+
+    reason = f.get("reason") or ""
+    try:
+        specs = get_employee_validation_strategy(f.get("country") or "").FIELD_SPECS
+    except Exception:
+        return []
+    out: List[str] = []
+    for message in reason.split("; "):
+        for key, spec in specs.items():
+            error = spec.get("error") if isinstance(spec, dict) else None
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])", message) or (error and message.startswith(error)):
+                if key not in out:
+                    out.append(key)
+        if "IBAN" in message and "iban" in specs and "iban" not in out:
+            out.append("iban")                                   # the mod-97 check-digit message
+    return out
+
+
 def fields_for_finding(f: dict) -> List[str]:
     """The fields a finding asks for: those its reason names; otherwise (2026-12-06) the fields the employee form collects
     for that requirement: every declared profile fact of the country (SE / IT / CH tax profile, ...) when the requirement's
     own field is one of them, else the requirement's own field. Without this, a reason in the engine's words named no field
     and Bulk edit opened with nothing to fill (and no fill-in sheet)."""
     found = fields_in_reason(f.get("reason") or "")
+    if found:
+        return found
+    found = _validator_fields(f)
     if found:
         return found
     fix = f.get("fix") or {}
