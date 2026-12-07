@@ -6792,9 +6792,16 @@ class FrancePASRate(Base):
     # Correction lineage — link to the prior rate this row replaces.
     correction_of_id = Column(Integer, ForeignKey("payroll_fr_pas_rates.id"), nullable=True)
 
-    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)   # who entered it
     created_at    = Column(DateTime(timezone=True), server_default=func.now())
     updated_at    = Column(DateTime(timezone=True), onupdate=func.now())
+
+    # Who approved an org-entered rate, when, how, and whether the approver ticked "checked against the DGFiP rate return".
+    # approval_mode: SELF_APPROVED (approver == entered_by) | SECOND_USER. NULL on rows that were never staged for approval.
+    approved_by_id        = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_at           = Column(DateTime(timezone=True), nullable=True)
+    approval_mode         = Column(String(20), nullable=True)
+    approval_confirmed    = Column(Boolean, nullable=True)
 
     __table_args__ = (
         Index("ix_fr_pas_rate_org_emp_window", "organization_id", "employee_id", "effective_from"),

@@ -44,13 +44,15 @@ def test_entered_rate_waits_and_resolves_for_nobody(db, organization):
     assert _audits(db, row.id) == ["create"]
 
 
-def test_same_user_cannot_approve_and_the_refusal_is_audited(db, organization):
+def test_self_approval_without_the_confirmation_is_refused_and_audited(db, organization):
+    """The rule changed (Org Admin self-approval, ZP-PRIV review pending): the person who entered a rate may approve it, but only with the
+    confirmation tick. Without it the rate stays unusable and the refusal is audited."""
     from app.core.exceptions import BadRequestException
     from app.modules.payroll import service
 
     e = _emp(db, organization.id)
     row = service.ingest_france_pas_rate(db, organization.id, _rate(e.id), actor_id=1, require_approval=True)
-    with pytest.raises(BadRequestException, match="different person"):
+    with pytest.raises(BadRequestException, match="confirmation"):
         service.approve_france_pas_rate(db, organization.id, row.id, approver_id=1)
     db.expire_all()
     assert row.status == "AWAITING_APPROVAL"

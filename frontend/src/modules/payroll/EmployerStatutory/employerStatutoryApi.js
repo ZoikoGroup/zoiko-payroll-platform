@@ -28,12 +28,13 @@ export const appendFranceRatePack = (payload) => api.put(`${P}/france/establishm
 export const updateFranceRatePack = (id, payload) => api.patch(`${P}/france/establishment-rate-packs/${id}`, payload);
 export const closeFranceRatePack = (id, effectiveTo) =>
   api.post(`${P}/france/establishment-rate-packs/${id}/close`, { effectiveTo });
-// PAS rates are entered by the organization and approved by a DIFFERENT user (personal tax data; ZP-PRIV review).
+// PAS rates are entered and approved by the organization's Org Admin / Payroll Admin, the same person or another (personal tax data; ZP-PRIV review).
 export const listFrancePasRates = () => api.get(`${P}/france/pas-rates`);
 export const enterFrancePasRate = (payload) => api.post(`${P}/france/pas-rates`, payload);
 // dryRun: validate every row on the server and store nothing (the import preview).
 export const importFrancePasRates = (rows, dryRun = false) => api.post(`${P}/france/pas-rates/import`, rows, { params: dryRun ? { dry_run: true } : undefined });
-export const decideFrancePasRate = (id, decision, reason) => api.post(`${P}/france/pas-rates/${id}/decision`, { decision, reason: reason || null });
+// confirmed: the approver ticked "I have checked this against the DGFiP rate return" (required when approving a rate you entered yourself).
+export const decideFrancePasRate = (id, decision, reason, confirmed = false) => api.post(`${P}/france/pas-rates/${id}/decision`, { decision, reason: reason || null, confirmed });
 export const getFranceReadiness = (forPeriod) => api.get(`${P}/france/readiness`, { params: { for_period: forPeriod } });
 export const setFranceLive = (evidence) => api.post(`${P}/france/go-live`, { evidence: evidence || null });
 

@@ -43422,6 +43422,41 @@ def list_france_establishment_rate_packs(
 _FR_PAS_APPLICATION_WINDOW_DAYS = 60
 
 
+# A rate this far into the legal range is shown with a warning ("check it against the DGFiP return"). It is an operational prompt, NOT a
+# statutory value: the legal maximum itself is always read from the Active France pack, never typed here.
+_FR_PAS_WARN_SHARE_OF_MAX = Decimal("0.75")
+
+
+def france_pas_rate_limits(db: Session, as_of: date) -> dict:
+    """The legal PAS range for a rate starting `as_of`, read from the Active France pack's own FR_PAS_NEUTRAL grid (its highest band
+    rate). Nothing is typed here: with no grid in the pack the maximum is None (unknown) and only the 0-100% sanity bound applies."""
+    from app.modules.payroll.engine.tax_resolver import resolve_tax_configuration
+
+    _rates, slabs, pack = resolve_tax_configuration(db, "FR", payroll_date=as_of)
+    tops = [Decimal(str(s.rate_pct)) for s in (slabs or [])
+            if getattr(s, "rule_type", None) == "FR_PAS_NEUTRAL" and getattr(s, "rate_pct", None) is not None]
+    if not tops:
+        return {"maxRatePct": None, "warnAbovePct": None, "source": None}
+    top = max(tops)
+    return {"maxRatePct": top, "warnAbovePct": top * _FR_PAS_WARN_SHARE_OF_MAX,
+            "source": f"France pack {getattr(pack, 'version', None) or getattr(pack, 'id', '')} neutral grid"}
+
+
+def france_pas_rate_warnings(db: Session, data: "FrancePASRateUpsert") -> List[str]:
+    """Non-blocking notes shown with a PERSONALIZED rate (the hard refusals are in ingest_france_pas_rate)."""
+    if data.rateType != "PERSONALIZED" or data.ratePct is None:
+        return []
+    limits = france_pas_rate_limits(db, data.effectiveFrom)
+    pct = Decimal(str(data.ratePct))
+    if limits["maxRatePct"] is None:
+        return ["The legal maximum PAS rate could not be read from the France pack (it has no neutral grid yet), so this rate was "
+                "only checked to be between 0 and 100%. Check it carefully against the DGFiP return."]
+    if pct > limits["warnAbovePct"]:
+        return [f"{pct}% is a high PAS rate (the legal maximum in the France pack is {limits['maxRatePct']}%). Check it against the "
+                "DGFiP rate return."]
+    return []
+
+
 def ingest_france_pas_rate(
     db: Session, organization_id: int, data: "FrancePASRateUpsert", actor_id: Optional[int] = None,
     *, require_approval: bool = False, validate_only: bool = False,
@@ -43447,6 +43482,11 @@ def ingest_france_pas_rate(
             raise BadRequestException("A PERSONALIZED PAS rate requires ratePct (DGFiP authority value).")
         if not (Decimal("0") <= Decimal(str(data.ratePct)) <= Decimal("100")):
             raise BadRequestException("A PAS rate must be between 0 and 100%.")
+        legal_max = france_pas_rate_limits(db, data.effectiveFrom)["maxRatePct"]
+        if legal_max is not None and Decimal(str(data.ratePct)) > legal_max:
+            raise BadRequestException(
+                f"A PAS rate of {data.ratePct}% is above the legal maximum of {legal_max}% in the France statutory pack. "
+                "Check the rate on the DGFiP rate return.")
         missing = [label for label, value in (("dgfipRateId", data.dgfipRateId),
                                               ("crmReference", data.crmReference),
                                               ("receivedDate", data.receivedDate)) if not value]
@@ -43552,8 +43592,9 @@ def ingest_france_pas_rate(
 
 def _stage_france_pas_rate(db: Session, organization_id: int, data: "FrancePASRateUpsert", source: str,
                            actor_id: Optional[int]) -> FrancePASRate:
-    """Org-entered PAS rate: stored AWAITING_APPROVAL. It resolves for NO payroll until a DIFFERENT user approves it
-    (approve_france_pas_rate), so nothing it supersedes or corrects is touched yet. The write is audited."""
+    """Org-entered PAS rate: stored AWAITING_APPROVAL. It resolves for NO payroll until it is approved
+    (approve_france_pas_rate: an Org Admin / Payroll Admin, the same person or another), so nothing it supersedes or corrects is touched
+    yet. The write is audited."""
     if data.correctionOfId is not None:
         prior = (db.query(FrancePASRate).filter(FrancePASRate.id == data.correctionOfId,
                                                 FrancePASRate.organization_id == organization_id).first())
@@ -43582,17 +43623,26 @@ def _stage_france_pas_rate(db: Session, organization_id: int, data: "FrancePASRa
 
 
 def approve_france_pas_rate(db: Session, organization_id: int, rate_id: int, approver_id: Optional[int],
-                            decision: str = "approve", reason: Optional[str] = None) -> FrancePASRate:
-    """A DIFFERENT user approves (or rejects) an org-entered PAS rate. Approval applies the supersede/correction effects that
-    were deferred at entry. Both outcomes are audited; a refused same-person attempt is audited too."""
+                            decision: str = "approve", reason: Optional[str] = None, confirmed: bool = False) -> FrancePASRate:
+    """An Org Admin / Payroll Admin of the organization approves (or rejects) an org-entered PAS rate. The caller's role gate is the
+    router's get_current_payroll_operator; this function enforces the rest.
+
+    The approver may be the person who entered the rate (approval_mode SELF_APPROVED) or a different user (SECOND_USER). A
+    self-approval is accepted ONLY with `confirmed=True` (the "I have checked this against the DGFiP rate return" tick). Both are
+    audited with entered_by, approved_by, approval_mode, the tick and the time; a refused attempt is audited too. Approval applies the
+    supersede/correction effects that were deferred at entry."""
     row = (db.query(FrancePASRate).filter(FrancePASRate.id == rate_id,
                                           FrancePASRate.organization_id == organization_id).first())
     if not row:
         raise NotFoundException("FrancePASRate", rate_id)
     if row.status != "AWAITING_APPROVAL":
         raise BadRequestException(f"Only a rate awaiting approval can be decided; this one is {row.status}.")
-    require_four_eyes(row.created_by_id, approver_id, "A PAS rate", db=db, entity_type="france_pas_rate",
-                      entity_id=row.id, current_status=row.status, attempted=decision)
+    if approver_id is None:
+        refuse_with_audit(db, "france_pas_rate", row.id, approver_id, row.status, decision, "A PAS rate needs an identified approver.")
+    mode = "SELF_APPROVED" if (row.created_by_id is not None and approver_id == row.created_by_id) else "SECOND_USER"
+    if decision == "approve" and mode == "SELF_APPROVED" and not confirmed:
+        refuse_with_audit(db, "france_pas_rate", row.id, approver_id, row.status, decision,
+                          "Approving your own PAS rate needs the confirmation: tick that you have checked it against the DGFiP rate return.")
     if decision == "reject":
         if not (reason or "").strip():
             raise BadRequestException("Say why the PAS rate is rejected.")
@@ -43618,14 +43668,19 @@ def approve_france_pas_rate(db: Session, organization_id: int, rate_id: int, app
         row.status = "ACTIVE" if row.effective_from <= date.today() else "PENDING"
     else:
         raise BadRequestException("decision must be approve or reject.")
+    from datetime import timezone as _tzu
+    decided_at = datetime.now(_tzu.utc)
+    if decision == "approve":
+        row.approved_by_id, row.approved_at, row.approval_mode, row.approval_confirmed = approver_id, decided_at, mode, bool(confirmed)
     db.commit()
     db.refresh(row)
     record_tax_audit(db, actor_id=approver_id, action=decision, entity_type="france_pas_rate", entity_id=row.id,
                      legal_reference="FR-008/FR-010",
-                     new_value={"status": row.status, "created_by_id": row.created_by_id, "reason": reason})
-    log_activity(db, organization_id, f"France PAS rate {row.id} {decision}d for employee {row.employee_id}.", actor_id=approver_id)
+                     new_value={"status": row.status, "entered_by_id": row.created_by_id, "approved_by_id": approver_id,
+                                "approval_mode": mode, "confirmed_against_dgfip_return": bool(confirmed),
+                                "decided_at": decided_at.isoformat(), "reason": reason})
+    log_activity(db, organization_id, f"France PAS rate {row.id} {decision}d for employee {row.employee_id} ({mode}).", actor_id=approver_id)
     return row
-
 
 
 def get_active_france_pas_rate(
