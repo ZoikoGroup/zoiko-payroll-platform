@@ -24,19 +24,20 @@ import pytest
 # "Bank Transfer (NEFT)" (or "Bank Transfer" for HK) to each country's own rail
 # (DE/NL -> SEPA, US -> ACH, HK -> FPS / Autopay, SG -> GIRO / FAST; IN and UK
 # are unchanged).
+# Re-recorded 2026-12-07 (Issue 3): the Employee ID cell prints the employee CODE (PIN-xx), not the database id.
 PINNED = {
-    "UK": "02c863a3d2c99dee118bd2e29537233767e58cebade6ec09c5a70da515e12722",
+    "UK": "0b7063fa6d32c7cdb19f4105e11d9590b83a38d1f97fc60aed2b84aaac8ee052",
     # US / DE / HK / SG / NL re-recorded for QA BUG-004 (5e06cb42, 385e5f30): country payslip profiles, earnings labels,
     # amount in words with the currency, "Bank Transfer". The pins passed at 1d7ff782 (just before BUG-004). UK and IN are
     # the golden-text countries and did not change.
-    "US": "ae4a6106e2f65feb79010d800488f0b9ae7744f94484c2df6389e1695fbc034d",
-    "DE": "9e753f1fe56590c8b3d7e2bb161bcb4c66be8c80dcb56a569220fd25fad75a2a",
+    "US": "ec0e27e1011d7d0c81a6af23a0b788cea23433516afe1fc1da85945ba4751d9f",
+    "DE": "6c6fa93f72a6f762a894b8b5042c7f4b3ecfb6e2cb3bab6f82a99425bddf9b9e",
     # HK / SG re-recorded 2026-12-03 (venu merge): Payment Mode names their rail
     # (FPS / Autopay, GIRO / FAST) instead of a plain "Bank Transfer".
-    "HK": "e05fcfcd636d56e8c57325ff30e8461305e841b94072adfc5b22423c1e4fb31f",
-    "SG": "8d71b0606e2f12ba11211cac6af2c5f6d5480a65cec6d5fb9af9cd287b645fe8",
-    "IN": "7096ead7a552977d9c384e6b31c19c70e9512866415e46ef43650cc6b584a986",
-    "NL": "0e5aa52ce13d94653c9b41c5cce6fdf8b2c2ce35865254d1e0607a0ecabda8e9",
+    "HK": "5b090369f7ec5cd656f865f9dc996d5e5bdd3a573052bf17805b1f19a0350012",
+    "SG": "aa1808f1ada029f0830dd303c1f556541d364993819999090ac644cba35983b0",
+    "IN": "35210f54fdb49e139871b3b71ba3b9dd9e83d4cdd67c474f86f5828b757a7bf1",
+    "NL": "aba97ddac0577136184ae0d610b4b8c2d7456decbc6717991ba77142222cee0a",
 }
 
 

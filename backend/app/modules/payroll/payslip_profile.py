@@ -137,6 +137,36 @@ def payment_mode(country: Optional[str]) -> str:
     return bank_routing.payslip_payment_mode_text(country)
 
 
+def safe_routing(routing):
+    """The payslip's routing rows with every account identifier masked: an IBAN keeps its country code and last 4 (mask_iban); CLABE /
+    PIX / account numbers use the shared mask_routing rule. Bank ROUTING codes (BIC, sort code, BSB, ...) stay visible."""
+    from app.modules.payroll.employee_validation import mask_iban, mask_routing
+
+    if not isinstance(routing, list):
+        return routing
+    out = []
+    for r in mask_routing(routing):
+        if isinstance(r, dict) and r.get("key") == "iban":
+            r = {**r, "value": mask_iban(r.get("value")) if r.get("value") else r.get("value")}
+        out.append(r)
+    return out
+
+
+def safe_compliance_fields(compliance_fields, country: Optional[str]):
+    """Copy of the compliance fields as printed on a payslip: the IBAN is always masked (country code + last 4); a France payslip also
+    masks the NIR (shared mask_identifier). Stored values are never changed; no other identifier is touched here."""
+    from app.modules.payroll.employee_validation import mask_iban, mask_identifier
+
+    if not isinstance(compliance_fields, dict):
+        return compliance_fields
+    out = dict(compliance_fields)
+    if out.get("iban") not in (None, ""):
+        out["iban"] = mask_iban(out["iban"])
+    if (country or "").upper() == "FR" and out.get("nir") not in (None, ""):
+        out["nir"] = mask_identifier(out["nir"])
+    return out
+
+
 def employee_detail_cells(country: str, data: dict, identity_rows: list, mask_account) -> list:
     """The (label, value) cells of the employee-details grid for a non-India payslip, in order, with every cell
     that has no value left out: name and id, department, designation, joining date, the country's identifiers,
@@ -144,7 +174,7 @@ def employee_detail_cells(country: str, data: dict, identity_rows: list, mask_ac
     def has(value):
         return value not in (None, "", "-")
 
-    cells = [("Employee Name", data.get("employee")), ("Employee ID", str(data.get("employeeId")))]
+    cells = [("Employee Name", data.get("employee")), ("Employee ID", str(data.get("employeeCode") or "-"))]
     cells.append(("Department", data.get("department")))
     cells.append(("Designation", data.get("designation")))
     cells.append(("Date of Joining", data.get("dateOfJoining")))

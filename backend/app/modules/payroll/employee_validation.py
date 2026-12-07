@@ -2531,6 +2531,18 @@ def mask_account_last4(value) -> Optional[str]:
     return "*" * (len(value) - 4) + value[-4:] if len(value) > 4 else "*" * len(value)
 
 
+def mask_iban(value) -> Optional[str]:
+    """An IBAN on a payslip: the country code and the last 4 characters are kept, everything between is masked
+    (FR7630006001008992853579962 -> FRXXXXXXXXXXXXXXXXXXXX9962). Spaces are ignored. A value of 6 characters or fewer is masked
+    entirely. Idempotent for the shared schema masking (mask_identifier keeps the first character and the last 4)."""
+    if value is None or value == "":
+        return None
+    compact = "".join(str(value).split())
+    if len(compact) <= 6:
+        return "X" * len(compact)
+    return compact[:2] + "X" * (len(compact) - 6) + compact[-4:]
+
+
 # Field-specific maskers — Singapore's nric_fin and Hong Kong's MPF member
 # account differ from the shared mask_identifier; every other field is unchanged.
 _FIELD_MASKERS = {"nric_fin": mask_nric_fin, "mpf_member_account": mask_account_last4}
