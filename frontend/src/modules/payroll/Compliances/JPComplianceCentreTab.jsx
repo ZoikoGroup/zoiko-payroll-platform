@@ -9,6 +9,7 @@ import { formatJpyAuto } from "../../../components/jurisdiction/japan/jpComponen
 import JPRecordSection, { WEEKDAYS, isDraft, periodCol, statusCol } from "../../../components/jurisdiction/japan/JPRecordSection";
 import { JapanEmployeeRecords } from "../Payroll_Employees/JapanStatutoryProfilePanel";
 import JPObligationsPanel from "./JPObligationsPanel";
+import JPTaxProfileImportPanel from "./JPTaxProfileImportPanel";
 import JPParallelCyclesSection from "./JPParallelCyclesSection";
 import JPYearEndPanel from "./JPYearEndPanel";
 
@@ -147,6 +148,7 @@ export default function JPComplianceCentreTab() {
       <JPObligationsPanel />
       <JPYearEndPanel />
       <JPParallelCyclesSection />
+      <JPTaxProfileImportPanel />
       <EmployeeRecords />
     </div>
   );

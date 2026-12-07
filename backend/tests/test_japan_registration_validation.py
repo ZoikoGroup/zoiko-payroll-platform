@@ -61,3 +61,60 @@ def test_a_valid_registration_saves_as_draft_and_only_an_approved_one_is_in_forc
     assert _jp_registration(ctx) is None                                             # in force: blocker clears
     ctx.pay_date = date(2026, 3, 31)                                                 # before it starts
     assert "no ACTIVE Japan employer registration" in _jp_registration(ctx)
+
+
+# ── worker tax profile (declaration class, dependants, residency) ──────────────────────────────────────────────────────────
+
+def _employee(db, organization, code="JP001"):
+    from app.modules.payroll.models import PayrollEmployee
+
+    emp = PayrollEmployee(organization_id=organization.id, employee_code=code, name="Taro Test", country_code="JP")
+    db.add(emp)
+    db.commit()
+    return emp
+
+
+@pytest.mark.parametrize("field,value,message", [
+    ("declaration_class", "TERTIARY", "declaration_class"),
+    ("residency_status", "VISITOR", "residency_status"),
+    ("dependants_count", -1, "cannot be negative"),
+    ("dependants_count", "two", "whole number"),
+    ("residence_prefecture", "99", "01-47"),
+])
+def test_bad_worker_tax_profile_values_are_refused(db, organization, field, value, message):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import japan_service as jp
+
+    emp = _employee(db, organization)
+    payload = {"effective_from": "2026-04-01", "declaration_class": "PRIMARY", "residency_status": "RESIDENT", "dependants_count": 1, field: value}
+    with pytest.raises(BadRequestException, match=message):
+        jp.record_worker_tax_profile(db, organization.id, emp.id, payload, 1)
+
+
+def test_unknown_employee_is_refused(db, organization):
+    from app.core.exceptions import NotFoundException
+    from app.modules.payroll import japan_service as jp
+
+    with pytest.raises(NotFoundException):
+        jp.record_worker_tax_profile(db, organization.id, 999999, {"effective_from": "2026-04-01"}, 1)
+
+
+def test_a_valid_worker_tax_profile_saves_and_approval_puts_it_in_force(db, organization):
+    from app.modules.payroll import japan_service as jp
+    from app.modules.payroll.readiness import _jp_profile
+
+    emp = _employee(db, organization)
+
+    class Ctx:
+        pass
+
+    ctx = Ctx()
+    ctx.db, ctx.emp, ctx.pay_date = db, emp, date(2026, 12, 31)
+    assert "no Japan worker tax profile" in _jp_profile(ctx)
+    row = jp.record_worker_tax_profile(db, organization.id, emp.id, {
+        "effective_from": "2026-04-01", "declaration_class": "PRIMARY", "residency_status": "RESIDENT", "dependants_count": 2}, 1)
+    db.commit()
+    assert row.status == "DRAFT" and "no Japan worker tax profile" in _jp_profile(ctx)
+    jp.approve_worker_tax_profile(db, organization.id, row.id, 2)                    # a second person approves
+    db.commit()
+    assert row.status == "ACTIVE" and _jp_profile(ctx) is None

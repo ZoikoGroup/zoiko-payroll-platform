@@ -1251,11 +1251,34 @@ def record_work_conditions(db: Session, organization_id: int, payload: dict,
                               data, actor_id, "jp_work_conditions")
 
 
+def jp_worker_profile_errors(data: dict) -> None:
+    """Field checks for a worker tax profile (declaration class, residency, dependants, prefecture) before it is saved as a DRAFT."""
+    from app.modules.payroll.engine.countries import japan_content as content
+
+    declaration = data.get("declaration_class")
+    if declaration is not None and declaration not in content.DECLARATION_CLASSES:
+        raise BadRequestException(f"declaration_class must be one of {', '.join(content.DECLARATION_CLASSES)} "
+                                  "(the withholding column; only the monthly primary and secondary columns are supported).")
+    residency = data.get("residency_status")
+    if residency is not None and residency not in content.RESIDENCY_STATUSES:
+        raise BadRequestException(f"residency_status must be one of {', '.join(content.RESIDENCY_STATUSES)}.")
+    dependants = data.get("dependants_count")
+    if dependants is not None and dependants < 0:
+        raise BadRequestException("dependants_count cannot be negative.")
+    prefecture = data.get("residence_prefecture")
+    if prefecture is not None and not (str(prefecture).isdigit() and len(str(prefecture)) == 2 and 1 <= int(prefecture) <= 47):
+        raise BadRequestException("residence_prefecture must be a two-digit JIS code 01-47.")
+    start, end = data.get("effective_from"), data.get("effective_to")
+    if start and end and end < start:
+        raise BadRequestException("effective_to cannot be before effective_from.")
+
+
 def record_worker_tax_profile(db: Session, organization_id: int, employee_id: int,
                               payload: dict, actor_id: Optional[int]):
     m = _jp_models()
     _jp_employee(db, organization_id, employee_id)
     data = _jp_clean(payload, JP_PROFILE_FIELDS, required=("effective_from",))
+    jp_worker_profile_errors(data)
     return _jp_create_version(db, m.PayrollJpWorkerTaxProfile, organization_id,
                               employee_id, data, actor_id, "jp_worker_tax_profile")
 

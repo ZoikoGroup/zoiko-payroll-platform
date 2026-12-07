@@ -637,8 +637,8 @@ def _nz_tax_profile(ctx: Ctx):
 
 @requirement(key="jp.employee.worker_tax_profile", country="JP", level="employee", category="EMP",
              label="Worker tax profile (declaration class, dependants, residency) - Active",
-             fix=Fix(ORG_SCREEN, "Employee detail > Japan panel (org admin + second approver); Part C adds the fields to the form and import",
-                     path="/payroll/employees", field="jp_worker_tax_profile", who="org admin + second approver"),
+             fix=Fix(ORG_SCREEN, "Payroll > Compliances > Japan Compliance Centre > Worker tax profiles: import, or Employee records (org admin + second approver)",
+                     path="/payroll/compliances?tab=jp", field="jp_worker_tax_profile", who="org admin + second approver"),
              description="jp_worker_tax_profile: no Japan worker tax profile is in force.")
 def _jp_profile(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpWorkerTaxProfile as P
