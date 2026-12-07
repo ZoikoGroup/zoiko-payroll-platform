@@ -1,6 +1,8 @@
 // France PAS rates: the import template and its parser. Plain JS (no JSX, no API) so scripts/pas-import-validation.mjs can run it under Node.
 // The source document for every row is the employee's DGFiP rate return / CRM message; nothing here invents or defaults a rate.
 
+import { parseUnambiguousDate } from "./pasDates.js";
+
 export const PAS_TEMPLATE_HEADERS = [
   "Employee ID", "Employee name (not read)", "Rate type", "Rate %", "Effective from", "DGFiP reference", "CRM reference", "Date received", "Effective to (optional)",
 ];
@@ -42,14 +44,6 @@ export function csvToAoa(text) {
   return rows.filter((r) => r.some((c) => String(c).trim() !== ""));
 }
 
-const isoDate = (v) => {
-  if (v instanceof Date && !Number.isNaN(v.getTime())) return v.toISOString().slice(0, 10);
-  const s = String(v ?? "").trim();
-  const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/) || s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (!m) return s;
-  return m[1].length === 4 ? `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
-};
-
 // Rows of cells -> { rows: [{ rowNumber, code, name, payload }], errors: ["Row 3, column Rate %: ..."] }. Every problem names its row and
 // column. A row with no values at all (an untouched template row) is skipped silently. `payload` is what the API takes.
 export function parsePasAoa(aoa, employees) {
@@ -82,14 +76,22 @@ export function parsePasAoa(aoa, employees) {
       if (!String(rec.receivedDate ?? "").trim()) rowErrors.push(`Row ${rowNumber}, column Date received: required for a personalised rate.`);
     }
     if (!String(rec.effectiveFrom ?? "").trim()) rowErrors.push(`Row ${rowNumber}, column Effective from: required.`);
+    // Dates are read only when unambiguous (YYYY-MM-DD or a month name); a slash date such as 12/01/2026 is refused with the row and column.
+    const dates = {};
+    for (const [k, label, wanted] of [["effectiveFrom", "Effective from", true], ["receivedDate", "Date received", personalized], ["effectiveTo", "Effective to (optional)", true]]) {
+      const raw = rec[k];
+      if (!wanted || (raw instanceof Date ? false : String(raw ?? "").trim() === "")) continue;
+      const d = parseUnambiguousDate(raw);
+      if (d.error) rowErrors.push(`Row ${rowNumber}, column ${label}: ${d.error}`); else dates[k] = d.iso;
+    }
     if (rowErrors.length) { errors.push(...rowErrors); return; }
     rows.push({
       rowNumber, code, name: emp.name,
       payload: {
         employeeId: emp.id, rateType: personalized ? "PERSONALIZED" : "NEUTRAL", ratePct: personalized ? pct : null,
         dgfipRateId: personalized ? String(rec.dgfipRateId).trim() : null, crmReference: personalized ? String(rec.crmReference).trim() : null,
-        receivedDate: personalized ? isoDate(rec.receivedDate) : null, effectiveFrom: isoDate(rec.effectiveFrom),
-        effectiveTo: String(rec.effectiveTo ?? "").trim() ? isoDate(rec.effectiveTo) : null,
+        receivedDate: personalized ? dates.receivedDate : null, effectiveFrom: dates.effectiveFrom,
+        effectiveTo: dates.effectiveTo || null,
       },
     });
   });

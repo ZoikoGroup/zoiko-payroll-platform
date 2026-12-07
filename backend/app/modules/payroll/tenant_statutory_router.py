@@ -230,7 +230,8 @@ def close_france_establishment_rate_pack(
         db, organization_id, pack_id, payload, actor_id=current_user.id)
 
 
-# ── France PAS rates: entered by the organization, approved by a DIFFERENT user (ZP-PRIV: personal tax data) ──
+# ── France PAS rates: entered and approved by the organization's Org Admin / Payroll Admin (ZP-PRIV: personal tax data). The approver may
+# be the person who entered the rate, with a confirmation; the mode (SELF_APPROVED | SECOND_USER) is recorded and audited. ──
 
 @router.get("/france/pas-rates", summary="Your France PAS rates (including those awaiting approval)")
 def list_france_pas_rates(
@@ -247,7 +248,7 @@ def list_france_pas_rates(
             for r in rows]
 
 
-@router.post("/france/pas-rates", summary="Enter a France PAS rate from the DGFiP rate return / CRM; it waits for a second user's approval")
+@router.post("/france/pas-rates", summary="Enter a France PAS rate from the DGFiP rate return / CRM; it waits for an Org Admin / Payroll Admin approval")
 def enter_france_pas_rate(
     payload: FrancePASRateUpsert = Body(...),
     organization_id: int = Depends(_france_org),
@@ -258,7 +259,8 @@ def enter_france_pas_rate(
     from app.modules.payroll.schemas import FrancePASRateResponse
 
     row = payroll_service.ingest_france_pas_rate(db, organization_id, payload, actor_id=current_user.id, require_approval=True)
-    return FrancePASRateResponse.model_validate(row).model_dump(by_alias=True, mode="json")
+    return FrancePASRateResponse.model_validate(row).model_dump(by_alias=True, mode="json") | {
+        "warnings": payroll_service.france_pas_rate_warnings(db, payload)}
 
 
 @router.post("/france/pas-rates/import", summary="Enter several France PAS rates at once; each row is validated on its own (dry_run=true: validate only)")
@@ -270,7 +272,7 @@ def import_france_pas_rates(
     db: Session = Depends(get_db),
 ):
     """Row by row: a refused row is reported with its row number and exact reason and never blocks the others. Every accepted row
-    waits for a different user's approval, exactly like a single entry."""
+    waits for approval, exactly like a single entry. Each accepted row carries any non-blocking warnings."""
     from app.modules.payroll import service as payroll_service
 
     accepted, refused, seen = [], [], set()
@@ -285,9 +287,9 @@ def import_france_pas_rates(
             if dry_run:
                 payroll_service.ingest_france_pas_rate(db, organization_id, row, actor_id=current_user.id,
                                                        require_approval=True, validate_only=True)
-                accepted.append({"row": n, "id": None})
+                accepted.append({"row": n, "id": None, "warnings": payroll_service.france_pas_rate_warnings(db, row)})
             else:
-                accepted.append({"row": n, "id": payroll_service.ingest_france_pas_rate(
+                accepted.append({"row": n, "warnings": payroll_service.france_pas_rate_warnings(db, row), "id": payroll_service.ingest_france_pas_rate(
                     db, organization_id, row, actor_id=current_user.id, require_approval=True).id})
         except (BadRequestException, NotFoundException) as exc:
             db.rollback()
@@ -295,11 +297,12 @@ def import_france_pas_rates(
     return {"dryRun": dry_run, "accepted": accepted, "refused": refused}
 
 
-@router.post("/france/pas-rates/{rate_id}/decision", summary="A different user approves or rejects an entered France PAS rate")
+@router.post("/france/pas-rates/{rate_id}/decision", summary="An Org Admin / Payroll Admin approves or rejects an entered France PAS rate (own entries need the confirmation)")
 def decide_france_pas_rate(
     rate_id: int,
     decision: str = Body(..., embed=True),
     reason: Optional[str] = Body(None, embed=True),
+    confirmed: bool = Body(False, embed=True),
     organization_id: int = Depends(_france_org),
     current_user=Depends(get_current_payroll_operator),
     db: Session = Depends(get_db),
@@ -307,7 +310,8 @@ def decide_france_pas_rate(
     from app.modules.payroll import service as payroll_service
     from app.modules.payroll.schemas import FrancePASRateResponse
 
-    row = payroll_service.approve_france_pas_rate(db, organization_id, rate_id, current_user.id, decision=decision, reason=reason)
+    row = payroll_service.approve_france_pas_rate(db, organization_id, rate_id, current_user.id, decision=decision, reason=reason,
+                                                 confirmed=confirmed)
     return FrancePASRateResponse.model_validate(row).model_dump(by_alias=True, mode="json")
 
 

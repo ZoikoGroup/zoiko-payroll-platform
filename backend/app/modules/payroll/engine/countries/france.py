@@ -716,6 +716,10 @@ def calculate(ctx: PayrollContext) -> dict:
             "net_a_payer": _round2(net_a_payer),
         },
         "fr_pas_withheld": pas_withheld,
+        # The income-tax column (payslip `tds`, the run table's income-tax column) carries the PAS, like every other country's withholding.
+        # fr_employee_total keeps its meaning (all employee contributions INCLUDING PAS); standard.py subtracts the PAS from it once so the
+        # total deduction is unchanged and the PAS is not counted twice.
+        "tds": pas_withheld,
         "fr_pas_rate_type": pas_result["rate_type"],
         "fr_pas_rate_pct": pas_result["rate_pct"],
         "fr_pas_rate_id": pas_result["rate_id"],

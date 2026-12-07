@@ -230,7 +230,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
 
   const employeeFields = isUk ? [
     ["Employee", payslip.employee],
-    ["Employee ID", payslip.employeeId],
+    ["Employee ID", payslip.employeeCode || payslip.employeeId],
     ["NI number", identity.value || ukDetails?.nino || null],
     ["NI category", ukDetails?.niCategory || null],
     ["Tax code", ukDetails?.taxCode || null],
@@ -241,7 +241,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     ["Sort code", ukDetails?.sortCode || null],
   ].filter(([, val]) => val !== null) : [
     ["Employee", payslip.employee],
-    ["Employee ID", payslip.employeeId],
+    ["Employee ID", payslip.employeeCode || payslip.employeeId],
     ["Payslip No.", payslip.payslipNumber || null],
     ["Department", payslip.department],
     ["Pay Date", payslip.payDate],

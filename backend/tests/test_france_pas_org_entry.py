@@ -44,13 +44,15 @@ def test_entered_rate_waits_and_resolves_for_nobody(db, organization):
     assert _audits(db, row.id) == ["create"]
 
 
-def test_same_user_cannot_approve_and_the_refusal_is_audited(db, organization):
+def test_self_approval_without_the_confirmation_is_refused_and_audited(db, organization):
+    """The rule changed (Org Admin self-approval, ZP-PRIV review pending): the person who entered a rate may approve it, but only with the
+    confirmation tick. Without it the rate stays unusable and the refusal is audited."""
     from app.core.exceptions import BadRequestException
     from app.modules.payroll import service
 
     e = _emp(db, organization.id)
     row = service.ingest_france_pas_rate(db, organization.id, _rate(e.id), actor_id=1, require_approval=True)
-    with pytest.raises(BadRequestException, match="different person"):
+    with pytest.raises(BadRequestException, match="confirmation"):
         service.approve_france_pas_rate(db, organization.id, row.id, approver_id=1)
     db.expire_all()
     assert row.status == "AWAITING_APPROVAL"
@@ -136,3 +138,106 @@ def test_import_reports_each_refused_row_and_stages_the_rest(db, organization):
     assert [a["row"] for a in out["accepted"]] == [1]
     assert [r["row"] for r in out["refused"]] == [2, 3]
     assert "provenance" in out["refused"][0]["reason"]
+
+
+# ── Issue 2 (2026-12-07): an earlier, non-overlapping period can be recorded after the fact ──
+
+D = date  # short alias for the dated cases below
+
+
+def _dated(emp_id, start, end=None, **kw):
+    # received shortly before the start so every provenance rule (60-day window) passes for any start date
+    return _rate(emp_id, effectiveFrom=start, effectiveTo=end, receivedDate=start - timedelta(days=3), **kw)
+
+
+def _approved_from(db, org_id, emp_id, start):
+    from app.modules.payroll import service
+
+    row = service.ingest_france_pas_rate(db, org_id, _dated(emp_id, start), actor_id=1, require_approval=True)
+    return service.approve_france_pas_rate(db, org_id, row.id, approver_id=2)
+
+
+def test_earlier_closed_period_before_an_open_ended_rate_is_accepted_staged_and_approved(db, organization):
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    dec = _approved_from(db, organization.id, e.id, D(2026, 12, 1))
+    row = service.ingest_france_pas_rate(db, organization.id, _dated(e.id, D(2026, 9, 1), D(2026, 11, 30), dgfipRateId="DG-SEP"),
+                                         actor_id=1, require_approval=True)
+    assert row.status == "AWAITING_APPROVAL"
+    service.approve_france_pas_rate(db, organization.id, row.id, approver_id=2)
+    db.refresh(dec)
+    assert dec.status == "ACTIVE" and dec.effective_to is None and dec.effective_from == D(2026, 12, 1)      # the December rate is untouched
+    assert service.get_active_france_pas_rate(db, organization.id, e.id, as_of=D(2026, 10, 15)).id == row.id   # Sept-Nov uses it
+    assert service.get_active_france_pas_rate(db, organization.id, e.id, as_of=D(2026, 12, 15)).id == dec.id
+    assert _audits(db, row.id) == ["create", "approve"]                                                       # same audit and approval path
+
+
+def test_earlier_period_through_the_import_preview_and_import(db, organization):
+    from types import SimpleNamespace
+
+    from app.modules.payroll.tenant_statutory_router import import_france_pas_rates
+
+    e = _emp(db, organization.id)
+    _approved_from(db, organization.id, e.id, D(2026, 12, 1))
+    rows = [_dated(e.id, D(2026, 9, 1), D(2026, 11, 30))]
+    me = SimpleNamespace(id=1)
+    preview = import_france_pas_rates(rows=rows, dry_run=True, organization_id=organization.id, current_user=me, db=db)
+    assert [a["row"] for a in preview["accepted"]] == [1] and not preview["refused"]
+    done = import_france_pas_rates(rows=rows, dry_run=False, organization_id=organization.id, current_user=me, db=db)
+    assert len(done["accepted"]) == 1 and not done["refused"]
+
+
+def test_overlapping_earlier_period_is_refused_naming_the_conflict(db, organization):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    _approved_from(db, organization.id, e.id, D(2026, 12, 1))
+    with pytest.raises(BadRequestException) as exc:
+        service.ingest_france_pas_rate(db, organization.id, _dated(e.id, D(2026, 9, 1), D(2026, 12, 1)), actor_id=1, require_approval=True)
+    msg = str(exc.value.detail if hasattr(exc.value, "detail") else exc.value)
+    assert "2026-12-01 onwards" in msg and "2026-09-01 to 2026-12-01" in msg and "overlaps" in msg
+
+
+def test_open_ended_earlier_rate_blocks_a_closed_period_inside_it(db, organization):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    _approved_from(db, organization.id, e.id, D(2026, 9, 1))                         # open-ended, earlier
+    with pytest.raises(BadRequestException, match="overlaps"):
+        service.ingest_france_pas_rate(db, organization.id, _dated(e.id, D(2026, 10, 1), D(2026, 10, 31)), actor_id=1, require_approval=True)
+
+
+def test_replacement_that_starts_after_still_closes_the_previous_one(db, organization):
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    first = _approved_from(db, organization.id, e.id, D(2026, 9, 1))
+    new = service.ingest_france_pas_rate(db, organization.id, _dated(e.id, D(2026, 12, 1), ratePct=Decimal("9")), actor_id=1, require_approval=True)
+    service.approve_france_pas_rate(db, organization.id, new.id, approver_id=2)
+    db.refresh(first)
+    assert first.status == "STALE" and first.effective_to == D(2026, 11, 30)
+
+
+def test_replacement_that_does_not_start_after_keeps_the_old_message(db, organization):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    _approved_from(db, organization.id, e.id, D(2026, 12, 1))
+    with pytest.raises(BadRequestException, match="a replacement must start after it"):
+        service.ingest_france_pas_rate(db, organization.id, _dated(e.id, D(2026, 9, 1)), actor_id=1, require_approval=True)   # open-ended too
+
+
+def test_a_correction_is_not_a_conflict_with_the_row_it_corrects(db, organization):
+    from app.modules.payroll import service
+
+    e = _emp(db, organization.id)
+    first = _approved_from(db, organization.id, e.id, D(2026, 12, 1))
+    fix = service.ingest_france_pas_rate(db, organization.id, _dated(e.id, D(2026, 12, 1), correctionOfId=first.id, ratePct=Decimal("8")),
+                                         actor_id=1, require_approval=True)
+    service.approve_france_pas_rate(db, organization.id, fix.id, approver_id=2)
+    db.refresh(first)
+    assert first.status == "CORRECTED" and service.get_active_france_pas_rate(db, organization.id, e.id, as_of=D(2026, 12, 15)).id == fix.id

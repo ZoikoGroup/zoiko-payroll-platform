@@ -1245,3 +1245,24 @@ def test_fr_slab_row_dates_only_change_when_sent(db):
         id=row.id, jurisdictionPackId=pack.id, jurisdictionCountry="FR", minAmount=Decimal("0"),
         maxAmount=Decimal("1620"), ratePct=Decimal("0"), rateLabel="0%", ruleType="FR_PAS_NEUTRAL"), actor_id=1)
     assert row.effective_from == date(2026, 5, 1) and row.max_amount == Decimal("1620")
+
+
+# ── Issue 1 (2026-12-07): the PAS belongs in the income-tax column, not in "other deductions" ──
+
+def test_fr_pas_is_the_income_tax_column_and_not_in_other_deductions():
+    r = fr_result(3000)                                            # approved personalised 10% rate
+    assert r.fr_pas_withheld == Decimal("245.96") > 0
+    assert r.tds == r.fr_pas_withheld                              # the run table's PAS column reads tds (monthlyTax)
+    other = r.total_deductions - r.tds                             # the run table's "other deductions" (monthlyContributions)
+    assert other == r.fr_employee_total - r.fr_pas_withheld        # social contributions only
+    assert other == Decimal("625.93")
+    # nothing else moved: same total, same net, net = gross - other - pas
+    assert r.total_deductions == Decimal("871.89") and r.net_pay == Decimal("2128.11")
+    assert r.net_pay == r.gross - other - r.tds
+
+
+def test_fr_other_deductions_no_longer_depend_on_the_pas_rate():
+    low = fr_result(3000, pas={"rate_type": "PERSONALIZED", "rate_pct": Decimal("1.5"), "rate_id": "X"})
+    high = fr_result(3000, pas={"rate_type": "PERSONALIZED", "rate_pct": Decimal("11.5"), "rate_id": "Y"})
+    assert (low.total_deductions - low.tds) == (high.total_deductions - high.tds)      # contributions are rate-independent
+    assert low.tds < high.tds and low.net_pay > high.net_pay

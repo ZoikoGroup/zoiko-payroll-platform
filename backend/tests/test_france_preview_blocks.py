@@ -137,8 +137,10 @@ def test_neutral_grid_present_lets_neutral_employees_calculate(db, fr):
     assert not any(r["blocked"] for r in rows.values()), [r.get("blockedReasonCode") for r in rows.values()]
     for emp in neutral:
         assert rows[emp.id]["monthlyGross"] > 0 and rows[emp.id]["monthlyNet"] > 0
-        # same pay as the 0% baseline, so the extra withheld is PAS from the grid band
-        assert rows[emp.id]["monthlyContributions"] > rows[baseline.id]["monthlyContributions"]
+        # same pay as the 0% baseline, so the extra withheld is PAS from the grid band: it shows in the PAS (income tax) column,
+        # and the social contributions ("other deductions") are identical
+        assert rows[emp.id]["monthlyTax"] > rows[baseline.id]["monthlyTax"] == 0
+        assert rows[emp.id]["monthlyContributions"] == rows[baseline.id]["monthlyContributions"]
         assert rows[emp.id]["monthlyNet"] < rows[baseline.id]["monthlyNet"]
     assert body["blockedSummary"] == [] and body["totals"]["blockedCount"] == 0
 
@@ -172,7 +174,8 @@ def test_the_personalised_rate_is_the_one_applied(db, fr):
     rows = {r["employeeId"]: r for r in _post_preview(db, fr.org.id, [e.id for e in fr.employees[:2]]).json()["employees"]}
     zero, rated = rows[fr.employees[0].id], rows[fr.employees[1].id]
     assert not zero["blocked"] and not rated["blocked"]
-    extra = Decimal(str(rated["monthlyContributions"])) - Decimal(str(zero["monthlyContributions"]))
+    assert rated["monthlyContributions"] == zero["monthlyContributions"]            # the PAS is not in "other deductions"
+    extra = Decimal(str(rated["monthlyTax"])) - Decimal(str(zero["monthlyTax"]))    # it is in the PAS (income tax) column
     assert extra > 0 and Decimal(str(rated["monthlyNet"])) == Decimal(str(zero["monthlyNet"])) - extra
 
 

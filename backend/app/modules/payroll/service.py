@@ -36478,6 +36478,12 @@ def payslip_lifecycle_status(payslip_status, run_status, revision_action: Option
     return LIFECYCLE_PUBLISHED if status == "Paid" else LIFECYCLE_GENERATED
 
 
+def _payslip_profile_mod():
+    from app.modules.payroll import payslip_profile
+
+    return payslip_profile
+
+
 def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) -> dict:
     # additional_compensation (and, defensively, the other money columns) can
     # be NULL on rows created before that column existed — the model's
@@ -36630,8 +36636,9 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         # jurisdiction-correct list of [{key,label,value}] read from the
         # payslip snapshot (India -> IFSC in the `ifsc` column; every other
         # country -> its compliance_fields routing codes).
-        "routing": bank_routing.resolve_routing(item, country=country),
-        "complianceFields": item.compliance_fields or {},
+        # The IBAN is masked here (country code + last 4), so no payslip output built from this dict can print it in full.
+        "routing": _payslip_profile_mod().safe_routing(bank_routing.resolve_routing(item, country=country)),
+        "complianceFields": _payslip_profile_mod().safe_compliance_fields(item.compliance_fields or {}, country),
         "status": item.status,
         "notes": item.notes,
         "calculationWarnings": getattr(item, "calculation_warnings", None),
@@ -36996,6 +37003,10 @@ def get_payslip_by_id(db: Session, payslip_id: int, organization_id: int = None)
     item, run = row
     country = item.country_code or _resolve_org_country(db, organization_id)
     data = _serialize_payslip(item, run, country=country)
+    # The employee CODE (FR015), not the internal database id, is what a payslip prints as the employee's ID.
+    from app.core.authz.scopes import organization_scoped
+    data["employeeCode"] = (organization_scoped(db, PayrollEmployee, item.organization_id)
+                            .filter(PayrollEmployee.id == item.employee_id).with_entities(PayrollEmployee.employee_code).scalar())
     _apply_revisions(db, item.organization_id, [data])
     return data, item, run
 
@@ -37620,6 +37631,55 @@ def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False
     return [(label, value) for _code, label, value in lines if value > 0]
 
 
+def _render_fr_payslip_pdf_or_none(db, data, item, run, company_name, company_address):
+    """France payslip PDF from the frozen engine snapshot and the employer profile / establishment; None -> generic layout."""
+    from app.modules.payroll import france_payslip_pdf as _fr
+    snap = getattr(item, "fr_calculation_snapshot", None)
+    if not snap:
+        return None
+    org_id = item.organization_id
+    profile = organization_scoped(db, EmployerFranceProfile, org_id).first()
+    est = None
+    siret = (snap.get("calculation") or {}).get("siret")
+    q = organization_scoped(db, FranceEstablishment, org_id)
+    if siret:
+        est = q.filter(FranceEstablishment.siret == siret).first()
+    if est is None:
+        est = q.filter(FranceEstablishment.is_active.is_(True)).order_by(FranceEstablishment.id).first()
+    full_time = None
+    try:
+        from app.modules.payroll.engine.tax_resolver import resolve_tax_configuration
+        _rates, _slabs, _pack = resolve_tax_configuration(db, "FR", payroll_date=run.pay_date)
+        for row in _rates or []:
+            if getattr(row, "component_key", None) == "fr_fulltime_monthly_hours":
+                full_time = getattr(row, "flat_amount", None)
+    except Exception:
+        full_time = None
+    view_data = dict(data, totalDeductions=item.total_deductions, netPay=item.net_pay)
+    view = _fr.fr_payslip_view(
+        view_data, snap,
+        profile={c: getattr(profile, c, None) for c in ("legal_name", "address", "siren", "urssaf_account", "idcc", "idcc_status")} if profile else {},
+        establishment={c: getattr(est, c, None) for c in ("siret", "name", "address")} if est else {},
+        full_time_hours=full_time, company_name=company_name, company_address=company_address,
+        period_label=run.period_label, period_start=run.period_start, period_end=run.period_end, pay_date=run.pay_date,
+        employee_family_labels=dict(_FR_EMPLOYEE_FAMILIES), employer_family_labels=dict(_FR_EMPLOYER_FAMILIES))
+    if view is None:
+        return None
+    return _fr.render_fr_payslip(view)
+
+
+def _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address):
+    from app.modules.payroll import uae_payslip_pdf as _ae
+    snap = getattr(item, "ae_calculation_snapshot", None)
+    if not snap:
+        return None
+    earnings, deductions = payslip_line_items_coded(dict(data), "AE")
+    view = _ae.ae_payslip_view(data, snap, earnings, deductions, total_deductions=item.total_deductions, net_pay=item.net_pay,
+                               company_name=company_name, company_address=company_address, period_label=run.period_label,
+                               pay_date=run.pay_date)
+    return _ae.render_ae_payslip(view) if view is not None else None
+
+
 def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: int = None) -> bytes:
     """Renders a professional PDF payslip document styled after the Nova Tech
     Solutions template: navy blue header, bordered grid tables, side-by-side
@@ -37702,6 +37762,18 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # below is India's (HRA, LOP, NEFT) and has no CFDI / payment states.
     if country == "MX" or (item.country_code or "").upper() == "MX":
         return _render_mx_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
+    # France (bulletin de paie): its own document with every contribution line, the PAS block and the French header. If the
+    # lines cannot be reconciled with the stored total the generic layout is kept (never print a statement that does not add up).
+    if country == "FR" or (item.country_code or "").upper() == "FR":
+        _fr_pdf = _render_fr_payslip_pdf_or_none(db, data, item, run, company_name, company_address)
+        if _fr_pdf is not None:
+            return _fr_pdf
+    # United Arab Emirates: lists the employee deduction lines the AE engine calculated (pension with base / rate), the employer
+    # contributions in their own section, and "No deductions" when there are none; the generic layout if they do not reconcile.
+    if country == "AE" or (item.country_code or "").upper() == "AE":
+        _ae_pdf = _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address)
+        if _ae_pdf is not None:
+            return _ae_pdf
     sym = _get_currency_symbol(country)
 
     def fmt(val):
@@ -37798,7 +37870,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     _id_rows = _payslip_identity_rows(country, data)
     if country == "IN":
         emp_rows = [
-            [("Employee Name", data["employee"]), ("Employee ID", str(data["employeeId"]))],
+            [("Employee Name", data["employee"]), ("Employee ID", str(data.get("employeeCode") or "-"))],
             [("Department", data["department"] or "-"), ("Designation", data.get("designation") or "-")],
             [("Date of Joining", fmt_date(data.get("dateOfJoining"))), (_id_rows[0][0], _id_rows[0][1] or "-")],
             [(_id_rows[1][0], _id_rows[1][1] or "-"), ("Bank", data.get("bankName") or "-")],
@@ -38371,7 +38443,7 @@ def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run
 
     heading("Employee", left, y)
     y = detail_grid([
-        [("Name", data["employee"]), ("Employee ID", data["employeeId"])],
+        [("Name", data["employee"]), ("Employee ID", data.get("employeeCode") or "-")],
         [("NI number", nino), ("NI category", ni_category)],
         [("Tax code", tax_code), ("Tax basis", uk["taxBasis"])],
         [("Department", data.get("department") or "-"), ("Job title", data.get("designation") or "-")],
@@ -38587,7 +38659,7 @@ def _render_blocked_payslip_pdf_bytes(data: dict, item: PayslipItem, run: Payrol
     id_row1, id_row2, id_row3 = _payslip_identity_rows(_normalize_country(data.get("country") or "IN"), data)
     emp_rows = [
         [("Employee Name", data["employee"] if data.get("employee") else f"Employee #{item.employee_id}"),
-         ("Employee ID", str(item.employee_id))],
+         ("Employee ID", data.get("employeeCode") or "-")],
         [("Department", data.get("department") or "-"), ("Designation", data.get("designation") or "-")],
         [("Period", run.period_label or "-"), (id_row1[0], id_row1[1] or "-")],
         [(id_row2[0], id_row2[1] or "-"), ("Bank", data.get("bankName") or "-")],
@@ -38779,7 +38851,7 @@ def _render_partial_payslip_pdf_bytes(data: dict, item: PayslipItem, run: Payrol
     id_row1, id_row2, id_row3 = _payslip_identity_rows(_normalize_country(data.get("country") or "DE"), data)
     emp_rows = [
         [("Employee Name", data["employee"] if data.get("employee") else f"Employee #{item.employee_id}"),
-         ("Employee ID", str(item.employee_id))],
+         ("Employee ID", data.get("employeeCode") or "-")],
         [("Department", data.get("department") or "-"), ("Designation", data.get("designation") or "-")],
         [("Period", run.period_label or "-"), (id_row1[0], id_row1[1] or "-")],
         [(id_row2[0], id_row2[1] or "-"), ("Bank", data.get("bankName") or "-")],
@@ -43875,6 +43947,91 @@ def list_france_establishment_rate_packs(
 _FR_PAS_APPLICATION_WINDOW_DAYS = 60
 
 
+# A rate this far into the legal range is shown with a warning ("check it against the DGFiP return"). It is an operational prompt, NOT a
+# statutory value: the legal maximum itself is always read from the Active France pack, never typed here.
+_FR_PAS_WARN_SHARE_OF_MAX = Decimal("0.75")
+
+
+def france_pas_rate_limits(db: Session, as_of: date) -> dict:
+    """The legal PAS range for a rate starting `as_of`, read from the Active France pack's own FR_PAS_NEUTRAL grid (its highest band
+    rate). Nothing is typed here: with no grid in the pack the maximum is None (unknown) and only the 0-100% sanity bound applies."""
+    from app.modules.payroll.engine.tax_resolver import resolve_tax_configuration
+
+    _rates, slabs, pack = resolve_tax_configuration(db, "FR", payroll_date=as_of)
+    tops = [Decimal(str(s.rate_pct)) for s in (slabs or [])
+            if getattr(s, "rule_type", None) == "FR_PAS_NEUTRAL" and getattr(s, "rate_pct", None) is not None]
+    if not tops:
+        return {"maxRatePct": None, "warnAbovePct": None, "source": None}
+    top = max(tops)
+    return {"maxRatePct": top, "warnAbovePct": top * _FR_PAS_WARN_SHARE_OF_MAX,
+            "source": f"France pack {getattr(pack, 'version', None) or getattr(pack, 'id', '')} neutral grid"}
+
+
+def france_pas_rate_warnings(db: Session, data: "FrancePASRateUpsert") -> List[str]:
+    """Non-blocking notes shown with a PERSONALIZED rate (the hard refusals are in ingest_france_pas_rate)."""
+    if data.rateType != "PERSONALIZED" or data.ratePct is None:
+        return []
+    limits = france_pas_rate_limits(db, data.effectiveFrom)
+    pct = Decimal(str(data.ratePct))
+    if limits["maxRatePct"] is None:
+        return ["The legal maximum PAS rate could not be read from the France pack (it has no neutral grid yet), so this rate was "
+                "only checked to be between 0 and 100%. Check it carefully against the DGFiP return."]
+    if pct > limits["warnAbovePct"]:
+        return [f"{pct}% is a high PAS rate (the legal maximum in the France pack is {limits['maxRatePct']}%). Check it against the "
+                "DGFiP rate return."]
+    return []
+
+
+_FR_PAS_LIVE_STATUSES = ("ACTIVE", "PENDING", "STALE")
+
+
+def _fr_pas_period_text(start: date, end: Optional[date]) -> str:
+    return f"{start} to {end}" if end else f"{start} onwards (open-ended)"
+
+
+def _fr_pas_replaceable(existing: FrancePASRate, new_from: date, new_to: Optional[date]) -> bool:
+    """The established replacement path: a NEW OPEN-ENDED rate starting after a still-open ACTIVE/PENDING one closes it the day before."""
+    return (new_to is None and existing.effective_to is None and existing.status in ("ACTIVE", "PENDING")
+            and existing.effective_from < new_from)
+
+
+def _fr_pas_conflicts(db: Session, organization_id: int, employee_id: int, new_from: date, new_to: Optional[date],
+                      exclude_ids: tuple = ()) -> List[FrancePASRate]:
+    """Live rows of the employee whose period really OVERLAPS [new_from, new_to] (new_to None = open-ended). A period that ends before the
+    next one starts does not overlap, so an earlier period received after the fact can be recorded."""
+    rows = (db.query(FrancePASRate)
+            .filter(FrancePASRate.organization_id == organization_id, FrancePASRate.employee_id == employee_id,
+                    FrancePASRate.status.in_(_FR_PAS_LIVE_STATUSES)).all())
+    out = []
+    for r in rows:
+        if r.id in exclude_ids:
+            continue
+        starts_before_new_ends = new_to is None or r.effective_from <= new_to
+        ends_after_new_starts = r.effective_to is None or r.effective_to >= new_from
+        if starts_before_new_ends and ends_after_new_starts:
+            out.append(r)
+    return out
+
+
+def _assert_fr_pas_period_free(db: Session, organization_id: int, employee_id: int, new_from: date, new_to: Optional[date],
+                               exclude_ids: tuple = ()) -> List[FrancePASRate]:
+    """Refuse a real overlap (naming the conflicting period). Returns the open rows the new rate REPLACES (to be closed on write)."""
+    replaced = []
+    for r in _fr_pas_conflicts(db, organization_id, employee_id, new_from, new_to, exclude_ids):
+        if _fr_pas_replaceable(r, new_from, new_to):
+            replaced.append(r)
+            continue
+        if new_to is None and r.effective_to is None and r.effective_from >= new_from:
+            raise BadRequestException(
+                f"Employee {employee_id} already has a PAS rate from {r.effective_from}; "
+                "a replacement must start after it (or record it as a correction).")
+        raise BadRequestException(
+            f"Employee {employee_id} already has a PAS rate (#{r.id}, {r.status}) for {_fr_pas_period_text(r.effective_from, r.effective_to)}; "
+            f"the new period {_fr_pas_period_text(new_from, new_to)} overlaps it. Give the new period an end date before "
+            f"{r.effective_from} (a closed earlier period is fine), or record it as a correction.")
+    return replaced
+
+
 def ingest_france_pas_rate(
     db: Session, organization_id: int, data: "FrancePASRateUpsert", actor_id: Optional[int] = None,
     *, require_approval: bool = False, validate_only: bool = False,
@@ -43900,6 +44057,11 @@ def ingest_france_pas_rate(
             raise BadRequestException("A PERSONALIZED PAS rate requires ratePct (DGFiP authority value).")
         if not (Decimal("0") <= Decimal(str(data.ratePct)) <= Decimal("100")):
             raise BadRequestException("A PAS rate must be between 0 and 100%.")
+        legal_max = france_pas_rate_limits(db, data.effectiveFrom)["maxRatePct"]
+        if legal_max is not None and Decimal(str(data.ratePct)) > legal_max:
+            raise BadRequestException(
+                f"A PAS rate of {data.ratePct}% is above the legal maximum of {legal_max}% in the France statutory pack. "
+                "Check the rate on the DGFiP rate return.")
         missing = [label for label, value in (("dgfipRateId", data.dgfipRateId),
                                               ("crmReference", data.crmReference),
                                               ("receivedDate", data.receivedDate)) if not value]
@@ -43930,9 +44092,11 @@ def ingest_france_pas_rate(
     if not employee:
         raise NotFoundException("PayrollEmployee", data.employeeId)
 
+    exclude = (data.correctionOfId,) if data.correctionOfId is not None else ()
     if validate_only:
-        # A dry run (the import preview): every rule above has passed and the employee exists; also check the correction target, then
-        # stop. Nothing is written.
+        # A dry run (the import preview): every rule above has passed and the employee exists; also check the correction target and the
+        # period overlap, then stop. Nothing is written.
+        _assert_fr_pas_period_free(db, organization_id, data.employeeId, data.effectiveFrom, data.effectiveTo, exclude)
         if data.correctionOfId is not None:
             prior = (db.query(FrancePASRate).filter(FrancePASRate.id == data.correctionOfId,
                                                     FrancePASRate.organization_id == organization_id).first())
@@ -43943,6 +44107,7 @@ def ingest_france_pas_rate(
                                           f"not {data.employeeId} — a correction must replace the same employee's rate.")
         return None
     if require_approval:
+        _assert_fr_pas_period_free(db, organization_id, data.employeeId, data.effectiveFrom, data.effectiveTo, exclude)
         return _stage_france_pas_rate(db, organization_id, data, source, actor_id)
 
     if data.correctionOfId is not None:
@@ -43956,19 +44121,10 @@ def ingest_france_pas_rate(
                 f"correctionOfId {data.correctionOfId} belongs to employee {prior.employee_id}, "
                 f"not {data.employeeId} — a correction must replace the same employee's rate."
             )
+        _assert_fr_pas_period_free(db, organization_id, data.employeeId, data.effectiveFrom, data.effectiveTo, exclude)
         prior.status = "CORRECTED"
     else:
-        open_rows = (db.query(FrancePASRate)
-                     .filter(FrancePASRate.organization_id == organization_id,
-                             FrancePASRate.employee_id == data.employeeId,
-                             FrancePASRate.status.in_(["ACTIVE", "PENDING"]),
-                             FrancePASRate.effective_to.is_(None)).all())
-        for previous in open_rows:
-            if previous.effective_from >= data.effectiveFrom:
-                raise BadRequestException(
-                    f"Employee {data.employeeId} already has a PAS rate from {previous.effective_from}; "
-                    "a replacement must start after it (or record it as a correction)."
-                )
+        for previous in _assert_fr_pas_period_free(db, organization_id, data.employeeId, data.effectiveFrom, data.effectiveTo):
             previous.status = "STALE"
             previous.effective_to = data.effectiveFrom - timedelta(days=1)
 
@@ -44005,8 +44161,9 @@ def ingest_france_pas_rate(
 
 def _stage_france_pas_rate(db: Session, organization_id: int, data: "FrancePASRateUpsert", source: str,
                            actor_id: Optional[int]) -> FrancePASRate:
-    """Org-entered PAS rate: stored AWAITING_APPROVAL. It resolves for NO payroll until a DIFFERENT user approves it
-    (approve_france_pas_rate), so nothing it supersedes or corrects is touched yet. The write is audited."""
+    """Org-entered PAS rate: stored AWAITING_APPROVAL. It resolves for NO payroll until it is approved
+    (approve_france_pas_rate: an Org Admin / Payroll Admin, the same person or another), so nothing it supersedes or corrects is touched
+    yet. The write is audited."""
     if data.correctionOfId is not None:
         prior = (db.query(FrancePASRate).filter(FrancePASRate.id == data.correctionOfId,
                                                 FrancePASRate.organization_id == organization_id).first())
@@ -44035,50 +44192,56 @@ def _stage_france_pas_rate(db: Session, organization_id: int, data: "FrancePASRa
 
 
 def approve_france_pas_rate(db: Session, organization_id: int, rate_id: int, approver_id: Optional[int],
-                            decision: str = "approve", reason: Optional[str] = None) -> FrancePASRate:
-    """A DIFFERENT user approves (or rejects) an org-entered PAS rate. Approval applies the supersede/correction effects that
-    were deferred at entry. Both outcomes are audited; a refused same-person attempt is audited too."""
+                            decision: str = "approve", reason: Optional[str] = None, confirmed: bool = False) -> FrancePASRate:
+    """An Org Admin / Payroll Admin of the organization approves (or rejects) an org-entered PAS rate. The caller's role gate is the
+    router's get_current_payroll_operator; this function enforces the rest.
+
+    The approver may be the person who entered the rate (approval_mode SELF_APPROVED) or a different user (SECOND_USER). A
+    self-approval is accepted ONLY with `confirmed=True` (the "I have checked this against the DGFiP rate return" tick). Both are
+    audited with entered_by, approved_by, approval_mode, the tick and the time; a refused attempt is audited too. Approval applies the
+    supersede/correction effects that were deferred at entry."""
     row = (db.query(FrancePASRate).filter(FrancePASRate.id == rate_id,
                                           FrancePASRate.organization_id == organization_id).first())
     if not row:
         raise NotFoundException("FrancePASRate", rate_id)
     if row.status != "AWAITING_APPROVAL":
         raise BadRequestException(f"Only a rate awaiting approval can be decided; this one is {row.status}.")
-    require_four_eyes(row.created_by_id, approver_id, "A PAS rate", db=db, entity_type="france_pas_rate",
-                      entity_id=row.id, current_status=row.status, attempted=decision)
+    if approver_id is None:
+        refuse_with_audit(db, "france_pas_rate", row.id, approver_id, row.status, decision, "A PAS rate needs an identified approver.")
+    mode = "SELF_APPROVED" if (row.created_by_id is not None and approver_id == row.created_by_id) else "SECOND_USER"
+    if decision == "approve" and mode == "SELF_APPROVED" and not confirmed:
+        refuse_with_audit(db, "france_pas_rate", row.id, approver_id, row.status, decision,
+                          "Approving your own PAS rate needs the confirmation: tick that you have checked it against the DGFiP rate return.")
     if decision == "reject":
         if not (reason or "").strip():
             raise BadRequestException("Say why the PAS rate is rejected.")
         row.status = "REJECTED"
     elif decision == "approve":
+        skip = (row.id,) + ((row.correction_of_id,) if row.correction_of_id is not None else ())
+        replaced = _assert_fr_pas_period_free(db, organization_id, row.employee_id, row.effective_from, row.effective_to, skip)
         if row.correction_of_id is not None:
             prior = db.query(FrancePASRate).filter(FrancePASRate.id == row.correction_of_id).first()
             if prior is not None:
                 prior.status = "CORRECTED"
-        else:
-            open_rows = (db.query(FrancePASRate)
-                         .filter(FrancePASRate.organization_id == organization_id, FrancePASRate.employee_id == row.employee_id,
-                                 FrancePASRate.id != row.id, FrancePASRate.status.in_(["ACTIVE", "PENDING"]),
-                                 FrancePASRate.effective_to.is_(None)).all())
-            for previous in open_rows:
-                if previous.effective_from >= row.effective_from:
-                    raise BadRequestException(
-                        f"Employee {row.employee_id} already has a PAS rate from {previous.effective_from}; "
-                        "a replacement must start after it (or record it as a correction).")
-            for previous in open_rows:
-                previous.status = "STALE"
-                previous.effective_to = row.effective_from - timedelta(days=1)
+        for previous in replaced:
+            previous.status = "STALE"
+            previous.effective_to = row.effective_from - timedelta(days=1)
         row.status = "ACTIVE" if row.effective_from <= date.today() else "PENDING"
     else:
         raise BadRequestException("decision must be approve or reject.")
+    from datetime import timezone as _tzu
+    decided_at = datetime.now(_tzu.utc)
+    if decision == "approve":
+        row.approved_by_id, row.approved_at, row.approval_mode, row.approval_confirmed = approver_id, decided_at, mode, bool(confirmed)
     db.commit()
     db.refresh(row)
     record_tax_audit(db, actor_id=approver_id, action=decision, entity_type="france_pas_rate", entity_id=row.id,
                      legal_reference="FR-008/FR-010",
-                     new_value={"status": row.status, "created_by_id": row.created_by_id, "reason": reason})
-    log_activity(db, organization_id, f"France PAS rate {row.id} {decision}d for employee {row.employee_id}.", actor_id=approver_id)
+                     new_value={"status": row.status, "entered_by_id": row.created_by_id, "approved_by_id": approver_id,
+                                "approval_mode": mode, "confirmed_against_dgfip_return": bool(confirmed),
+                                "decided_at": decided_at.isoformat(), "reason": reason})
+    log_activity(db, organization_id, f"France PAS rate {row.id} {decision}d for employee {row.employee_id} ({mode}).", actor_id=approver_id)
     return row
-
 
 
 def get_active_france_pas_rate(

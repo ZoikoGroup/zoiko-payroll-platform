@@ -196,11 +196,11 @@ def test_payslip_serialization_includes_routing(db, organization):
 
     payload = service._serialize_payslip(item, run, country="DE")
     assert payload["routing"] == [
-        {"key": "iban", "label": "IBAN", "value": "DE89370400440532013000"},
+        {"key": "iban", "label": "IBAN", "value": "DE" + "X" * 16 + "3000"},
         {"key": "bic", "label": "BIC", "value": "COBADEFFXXX"},
     ]
     assert payload["ifsc"] is None
-    assert payload["complianceFields"] == {"iban": "DE89370400440532013000", "bic": "COBADEFFXXX"}
+    assert payload["complianceFields"] == {"iban": "DE" + "X" * 16 + "3000", "bic": "COBADEFFXXX"}   # payslip: IBAN masked
 
 
 def test_build_bank_export_rows_sets_routing_per_item(db, organization):

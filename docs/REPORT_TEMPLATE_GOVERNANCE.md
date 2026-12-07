@@ -49,3 +49,15 @@ Templates stuck in Published because their approver also clicked Published are r
 - **A.** Can be activated after the fix.
 - **B.** Still blocked by the country's own activation gate. This fix doesn't change that, and the hook's own reason is shown.
 - **C.** Still blocked by four-eyes, because the approver is also the content editor. To recover: make a new version, have a different Super Admin approve it, publish and activate it, then supersede the old one.
+
+## Other maker-checker rule recorded here: France PAS rates (2026-12-07)
+
+> **Maker-checker change. Requires ZP-PRIV review (Rugvedh) before merge.**
+
+This is not a report-template rule; it is recorded here so every four-eyes relaxation lives in one governance document.
+
+- **Before:** an org-entered France PAS rate needed a *different* user to approve it (`require_four_eyes`).
+- **Now:** an Org Admin or Payroll Admin of the organisation approves any PAS rate of their own organisation, **including one they entered themselves**. A different admin approving still works. Other roles cannot approve; the Super Admin PAS routes stay retired.
+- **Guard rails kept:** a self-approval is refused unless the approver ticked "I have checked this against the DGFiP rate return" (the refusal is audited); a rate above the legal maximum in the Active France pack is refused; the rate is used by no payroll until approved.
+- **Record:** `created_by_id`, `approved_by_id`, `approved_at`, `approval_mode` (`SELF_APPROVED` | `SECOND_USER`), `approval_confirmed`; the audit row carries the same fields. Details: `docs/FRANCE_PAS_DATA_RUNBOOK.md` section 7.
+- **Not changed:** every other maker-checker rule (packs, report templates, NZ/JP/MX profiles, filings) still needs a second person.

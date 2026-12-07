@@ -106,11 +106,11 @@ def test_employee_cells_never_contain_empty_values_or_the_payment_mode_filler():
     from app.modules.payroll import payslip_profile as p
 
     ident = [("TRN", None), ("Payment Mode", "EFT"), ("Bank/Branch Code", "12-3")]
-    cells = p.employee_detail_cells("JM", {"employee": "A", "employeeId": 1, "department": "", "designation": None,
+    cells = p.employee_detail_cells("JM", {"employee": "A", "employeeCode": "E1", "department": "", "designation": None,
                                            "dateOfJoining": "-", "bankName": None, "bankAccount": None,
                                            "routing": [{"label": "Bank/Branch Code", "value": "12-3"}]},
                                     ident, lambda a: "-")
-    assert cells == [("Employee Name", "A"), ("Employee ID", "1"), ("Bank/Branch Code", "12-3")]
+    assert cells == [("Employee Name", "A"), ("Employee ID", "E1"), ("Bank/Branch Code", "12-3")]
 
 
 @pytest.mark.parametrize("module_name", ["belgium_payslip_pdf", "mexico_payslip_pdf"])
@@ -183,10 +183,10 @@ def test_identifier_rows_match_the_frontend_payslip_definition(country, label, k
     assert re.search(rf'{country}: \{{ label: "{re.escape(label)}", get: \(p\) => p\.complianceFields\?\.{key} \}}', js), "frontend definition"
     rows = service._payslip_identity_rows(country, {"complianceFields": {key: "VALUE-1"}})
     assert rows[0] == (label, "VALUE-1") and len(rows) == 3
-    cells = payslip_profile.employee_detail_cells(country, {"employee": "A", "employeeId": 1}, rows, lambda a: "-")
+    cells = payslip_profile.employee_detail_cells(country, {"employee": "A", "employeeCode": "E1"}, rows, lambda a: "-")
     assert (label, "VALUE-1") in cells and not any(value in (None, "", "-") for _l, value in cells)
     empty = payslip_profile.employee_detail_cells(
-        country, {"employee": "A", "employeeId": 1}, service._payslip_identity_rows(country, {"complianceFields": {}}), lambda a: "-")
+        country, {"employee": "A", "employeeCode": "E1"}, service._payslip_identity_rows(country, {"complianceFields": {}}), lambda a: "-")
     assert [lbl for lbl, _v in empty] == ["Employee Name", "Employee ID"]            # no blank identifier row
 
 
@@ -196,5 +196,5 @@ def test_countries_with_no_identifier_source_show_no_identifier_rows(country):
     from app.modules.payroll import payslip_profile, service
 
     cells = payslip_profile.employee_detail_cells(
-        country, {"employee": "A", "employeeId": 1}, service._payslip_identity_rows(country, {"complianceFields": {}}), lambda a: "-")
+        country, {"employee": "A", "employeeCode": "E1"}, service._payslip_identity_rows(country, {"complianceFields": {}}), lambda a: "-")
     assert [lbl for lbl, _v in cells] == ["Employee Name", "Employee ID"]
