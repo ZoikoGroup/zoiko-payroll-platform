@@ -331,7 +331,8 @@ class StandardStrategy(PayrollStrategy):
             # contributions incl. PAS withholding). Same additive mechanism
             # as au_statutory_deductions_total above — every other country's
             # .get() returns the 0 default, so no other calculation changes.
-            + deductions.get("fr_employee_total", Decimal("0"))
+            # France puts the PAS in `tds` (added above), and fr_employee_total already includes it: remove it here so it counts once.
+            + deductions.get("fr_employee_total", Decimal("0")) - deductions.get("fr_pas_withheld", Decimal("0"))
             + deductions.get("ie_employee_total", Decimal("0"))
             # Singapore Employment Act authorised salary deductions (absent → 0 for every other country).
             + deductions.get("sgp_salary_deductions_total", Decimal("0"))
