@@ -27,6 +27,19 @@ const long = "x".repeat(300);
 check("long unknown reason is cut to a preview", rb.shortBlockedReason({ blockedReasonMessage: long }).length <= 112 && rb.shortBlockedReason({ blockedReasonMessage: long }).endsWith("…"));
 check("falls back to the code", rb.shortBlockedReason({ blockedReasonCode: "SOME_CODE" }) === "SOME_CODE");
 
+// Italy employer setup (2026-12-07): short, whole lines instead of a sentence cut mid-word.
+const itScope = "no INPS contribution-rate rows configured for CSC_70501 — an unconfigured classification never falls back to a national average rate (IT-002)";
+check("Italy: missing INPS rows name the classification", rb.shortReasonFor("X", itScope) === "No INPS rates for CSC_70501 (Italy Employer Profile / Italy pack)");
+check("Italy: the banner groups them without cutting", rb.blockedBannerText([{ code: "X", count: 20, message: itScope }, { code: "Y", count: 1, message: "no Italian statutory profile in force for the pay date" }], 21)
+  === "21 employees blocked: No INPS rates for CSC_70501 (Italy Employer Profile / Italy pack) (20); no Italian statutory profile in force for the pay date (1). The readiness panel lists what to fix.");
+check("Italy: no CSC", rb.shortReasonFor("X", "the INPS rate depends on the employer's CSC code (spec §7); none is configured") === "Italy Employer Profile: CSC code not set");
+
+const compliance = read("modules/payroll/Compliances/CompliancePage.jsx");
+check("Compliance opens the tab named in ?tab= (readiness links)", compliance.includes('new URLSearchParams(location.search).get("tab")')
+  && compliance.includes("tabs.indexOf(tabByName)"));
+check("Italy Employer Profile tab shows for 'Italy' as well as 'IT'",
+  compliance.includes('normalizeCountryCode(companyDetails.jurisdictionCountry) === "IT" ? [IT_EMPLOYER_TAB]'));
+
 const real = rb.describePreviewFailure({ status: 400, errorCode: "MISSING_COMPLIANCE_CONFIGURATION", message: "No statutory configuration found for 'active statutory pack' (FR)", requestId: "req-1" });
 check("a real server error shows its code, message and request id", real.text.includes("[MISSING_COMPLIANCE_CONFIGURATION]") && real.text.includes("active statutory pack") && real.text.includes("Request ID: req-1") && !real.unexpected);
 const generic = rb.describePreviewFailure({ status: 500, errorCode: "INTERNAL_SERVER_ERROR", message: "Something went wrong on the server. Please try again later." });

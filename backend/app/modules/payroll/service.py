@@ -1850,6 +1850,14 @@ def _resolve_effective_rate_inputs(
         # worker's explicit ch_* profile fields (switzerland_service), never
         # from a legacy work_state that could select a canton pack here.
         state = None
+    if country == "IT":
+        # Italy (2026-12-07): the §7 INPS matrix only exists in the canonical pack. An organisation's own copy
+        # cannot carry it — get_contribution_rates drops every CSC-scoped row (jurisdiction_state) and the sync
+        # copies neither the scope nor one row per class — so an org never assigned the pack blocked every
+        # employee with "no INPS contribution-rate rows configured for CSC_...". The Active pack is therefore
+        # always used when one exists (italy_rate_map + gap-fill below); with no pack at all the org's own rows
+        # are still the fallback, as before.
+        org_opted_in = True
     if country in _CANONICAL_PACK_ONLY_COUNTRIES:
         from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
         from app.modules.payroll.engine.tax_resolver import resolve_tax_configuration

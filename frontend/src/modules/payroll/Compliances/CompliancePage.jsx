@@ -74,6 +74,7 @@ export default function CompliancePage() {
   // until another tab is clicked. Tracked by name, since its index shifts
   // once the country-specific tabs load.
   const [countriesRequested, setCountriesRequested] = useState(() => location.state?.tab === "Countries");
+  const [tabByName, setTabByName] = useState(() => new URLSearchParams(location.search).get("tab") || "");
   const [documents, setDocuments] = useState([]);
   const [calcMode, setCalcMode] = useState("standard");
   // Latest payroll run's resolved regions, per country (each payslip carries
@@ -192,7 +193,7 @@ export default function CompliancePage() {
     ...baseTabs,
     COUNTRIES_TAB,
     ...(companyDetails.jurisdictionCountry === "SG" ? [IR21_TAB] : []),
-    ...(companyDetails.jurisdictionCountry === "IT" ? [IT_EMPLOYER_TAB] : []),
+    ...(normalizeCountryCode(companyDetails.jurisdictionCountry) === "IT" ? [IT_EMPLOYER_TAB] : []),
     ...(companyDetails.jurisdictionCountry === "HK" ? [HK_TAB] : []),
     ...(companyDetails.jurisdictionCountry === "SA" ? [SA_TAB] : []),
     ...(isSwitzerland ? [CH_EMPLOYER_TAB] : []),
@@ -206,7 +207,11 @@ export default function CompliancePage() {
     ...(isMalaysia ? [MY_TAB] : []),
     ...(isBelgium ? [BE_TAB] : []),
   ];
-  const selectedTab = countriesRequested ? tabs.indexOf(COUNTRIES_TAB) : activeTab;
+  // ?tab=<tab name> (e.g. the payroll readiness card's "Italy Employer Profile" link) opens that tab once
+  // it exists; a click on any tab clears it.
+  const requestedTabIndex = tabByName ? tabs.indexOf(tabByName) : -1;
+  const selectedTab = countriesRequested ? tabs.indexOf(COUNTRIES_TAB)
+    : requestedTabIndex >= 0 ? requestedTabIndex : activeTab;
   const currentTab = tabs[selectedTab];
 
   const handleUpdate = (field, value) => {
@@ -279,7 +284,7 @@ export default function CompliancePage() {
           return (
             <button
               key={t}
-              onClick={() => { if (!disabled) { setActiveTab(i); setCountriesRequested(false); } }}
+              onClick={() => { if (!disabled) { setActiveTab(i); setCountriesRequested(false); setTabByName(""); } }}
               className={`px-4 py-2 rounded-[12px] text-[13px] font-semibold transition-all duration-200 ${
                 disabled ? "text-foreground-muted opacity-40 cursor-not-allowed" : selectedTab === i ? "bg-surface text-primary shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-foreground-muted hover:text-foreground"
               }`}

@@ -528,6 +528,106 @@ def _it_tax_domicile(ctx: Ctx):
     return None
 
 
+# ── Italy employer (2026-12-07) ──────────────────────────────────────────
+# A run blocked all 41 / 20 Italian employees on the employer's CSC classification and the readiness panel listed only
+# employee tasks. Same lookups and words as engine/countries/italy.py (_classification_rows, _fis_row, TFR headcount);
+# the INPS matrix is read from the same Active pack the run uses (service._resolve_effective_rate_inputs, IT).
+
+_IT_EMPLOYER_PATH = "/payroll/compliances?tab=Italy%20Employer%20Profile"
+
+
+def _it_employer(ctx: Ctx):
+    from app.modules.payroll.models import EmployerItalyProfile
+
+    return ctx.memo(("it_employer", ctx.org_id), lambda: ctx.db.query(EmployerItalyProfile)
+                    .filter(EmployerItalyProfile.organization_id == ctx.org_id).first())
+
+
+def _it_scope(employer) -> Optional[str]:
+    csc = str(getattr(employer, "csc_code", None) or "").strip().upper()
+    ca = str(getattr(employer, "ca_code", None) or "").strip().upper()
+    return (f"CSC_{csc}" + (f"_CA_{ca}" if ca else "")) if csc else None
+
+
+def _it_matrix(ctx: Ctx) -> List:
+    return [r for r in _engine_state(ctx)["rates"] if (getattr(r, "jurisdiction_state", None) or "").startswith("CSC_")]
+
+
+@requirement(key="it.org.employer_profile", country="IT", level="org", category="ORG",
+             label="Italy employer profile (CSC / CA classification with INPS rates, income-support fund)",
+             fix=Fix(ORG_SCREEN, "Audit & Compliance → Italy Employer Profile", path=_IT_EMPLOYER_PATH,
+                     who="org admin / payroll admin"),
+             description="INPS rates are looked up from the employer's CSC (+ CA) classification and the fund position; "
+                         "an unconfigured classification never falls back to a national average rate.")
+def _it_employer_profile(ctx: Ctx):
+    if _engine_state(ctx)["gate"] is not None:                # the pack gate already reports it
+        return None
+    employer = _it_employer(ctx)
+    scope = _it_scope(employer)
+    if scope is None:
+        return "the INPS rate depends on the employer's CSC code (spec §7); none is configured"
+    matrix = _it_matrix(ctx)
+    if not any((r.jurisdiction_state or "") == scope for r in matrix):
+        configured = sorted({r.jurisdiction_state for r in matrix})
+        return (f"no INPS contribution-rate rows configured for {scope} — an unconfigured classification never falls "
+                f"back to a national average rate (IT-002). The Active Italy pack has rows for: "
+                f"{', '.join(configured) or 'none'} (check the CSC / CA against the INPS registration, or Zoiko "
+                f"Super Admin adds {scope} to the pack)")
+    status = employer.fund_status if isinstance(employer.fund_status, dict) else {}
+    fund = str(status.get("fund") or "").strip().upper()
+    if not fund:
+        return "the employer's income-support fund position (FIS / CIG / sector fund) is not captured (IT-001)"
+    if fund == "SECTOR_FUND":
+        return "sector bilateral-fund rates are not configured; they differ by sector and cannot be assumed (IT-020)"
+    if fund == "FIS" and str(status.get("fisBand") or "").strip().upper() not in ("UP_TO_5", "OVER_5"):
+        return "FIS applies but the employer size band (UP_TO_5 / OVER_5) is not captured"
+    if fund not in ("FIS", "CIG"):
+        return f"unknown fund position {fund}"
+    return None
+
+
+@requirement(key="it.org.prior_year_headcount", country="IT", level="org", category="ORG",
+             label="Italy prior-year average headcount (TFR kept by the employer / Fondo Tesoreria)",
+             fix=Fix(ORG_SCREEN, "Audit & Compliance → Italy Employer Profile: Prior-year average headcount",
+                     path=_IT_EMPLOYER_PATH, who="org admin / payroll admin"),
+             description="Only needed when an employee's TFR stays with the employer (AZIENDA) or goes to the Fondo Tesoreria.")
+def _it_prior_year_headcount(ctx: Ctx):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollEmployee as E
+
+    employer = _it_employer(ctx)
+    if employer is not None and employer.prior_year_avg_headcount is not None:
+        return None
+    affected = 0
+    for emp in ctx.db.query(E).filter(E.organization_id == ctx.org_id, E.country_code == "IT", E.status == "Active").all():
+        p = service.resolve_employee_statutory_profile(ctx.db, emp.id, ctx.org_id, as_of=ctx.pay_date)
+        if p is not None and str(getattr(p, "it_tfr_destination", None) or "").upper() in ("AZIENDA", "FONDO_TESORERIA"):
+            affected += 1
+    if not affected:
+        return None
+    return (f"whether TFR may stay with the employer or must go to the Fondo Tesoreria depends on the prior-year average "
+            f"headcount (IT-040) — {affected} employee(s) have TFR destination AZIENDA or FONDO_TESORERIA")
+
+
+@requirement(key="it.employee.inps_worker_class", country="IT", level="employee", category="EMP",
+             label="INPS rates for the employee's worker class",
+             fix=_employee_profile_fix("it_worker_class", "Employees → Update Employees / bulk edit: Worker class"),
+             description="The employer's CSC classification must have INPS rows for the worker's class (qualifica).")
+def _it_inps_worker_class(ctx: Ctx):
+    profile = _profile_for(ctx, "IT")
+    scope = _it_scope(_it_employer(ctx))
+    worker_class = str(getattr(profile, "it_worker_class", None) or "").strip().upper()
+    if profile is None or scope is None or not worker_class or _engine_state(ctx)["gate"] is not None:
+        return None                                           # the profile / employer cards report these
+    in_scope = [r for r in _it_matrix(ctx) if (r.jurisdiction_state or "") == scope]
+    if not in_scope:
+        return None                                           # the employer card reports the classification
+    configured = sorted({str(r.tax_regime or "").upper() for r in in_scope})
+    if worker_class in configured:
+        return None
+    return f"no INPS rows for worker class {worker_class} within {scope} (configured: {', '.join(configured) or 'none'})"
+
+
 @requirement(key="ch.employee.statutory_profile", country="CH", level="employee", category="EMP",
              label="Swiss statutory profile (work canton, residence, tax at source)",
              fix=_employee_profile_fix("ch_work_canton", "Employee form / import / fill-in sheet, or the Switzerland panel on the employee page"),
