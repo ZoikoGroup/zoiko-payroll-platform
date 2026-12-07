@@ -240,7 +240,7 @@ export default function ReportsPage() {
 
   const handleDownloadBankFile = useCallback(async (report, country) => {
     if (!report?.id) return;
-    const format = bankFileFormat[report.id] || "csv";
+    const format = bankFileFormat[report.id] || "pdf";
     setDownloadingBankFileId(country ? `${report.id}:${country}` : report.id);
     try {
       if (!country) {
@@ -488,14 +488,14 @@ export default function ReportsPage() {
                             {r.status === "available" ? (
                               <div className="flex items-center gap-2">
                                 <select
-                                  value={bankFileFormat[r.id] || "csv"}
+                                  value={bankFileFormat[r.id] || "pdf"}
                                   onChange={(e) => setBankFileFormat((prev) => ({ ...prev, [r.id]: e.target.value }))}
                                   className="rounded-[10px] border border-border bg-background px-2.5 py-2 text-[12px] font-semibold text-foreground focus:outline-none focus:border-category-teal focus:ring-2 focus:ring-category-teal/20"
                                 >
+                                  <option value="pdf">PDF</option>
                                   <option value="csv">CSV</option>
                                   <option value="xlsx">Excel (.xlsx)</option>
                                   <option value="txt">TXT</option>
-                                  <option value="pdf">PDF</option>
                                 </select>
                                 {bankCountries.length > 1 || (!scopeAll && bankCountries.length === 1 && (r.countries || []).length > 1) ? (
                                   <div className="flex flex-wrap items-center gap-1.5">
