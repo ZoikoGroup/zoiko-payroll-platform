@@ -278,20 +278,24 @@ def test_06_each_payslip_pdf_is_in_its_own_currency(client, headers):
 
 
 def test_06b_uk_payslip_has_the_uk_layout(client, headers):
-    """A UK payslip carries what UK employees and HMRC rely on — NI number
-    and category, tax code and basis, tax period, employer references, year
-    to date, employer NI/pension — and none of India's layout (HRA, NEFT,
-    amount in words)."""
+    """A UK employee payslip carries NI number and category, tax code and
+    basis, tax period, employer references, net salary in words, payment
+    mode, salary credit date, and the complete two-line footer — while
+    omitting Year to date, Employer contributions, and India-only fields."""
     item = _STATE["items"]["UK"]
     r = client.get(f"/api/payroll/payslips/{item.id}/download", headers=headers)
     assert r.status_code == 200, r.text[:300]
     text = "".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(r.content)).pages)
     for expected in ("NI number", "NI category", "Tax code", "Tax basis", "Tax period", "Pay date",
-                     "Employer PAYE ref", "Accounts Office ref", "Year to date", "Employer National Insurance",
-                     "Income tax (PAYE)", "National Insurance", "BACS", "NET PAY"):
-        assert expected in text, (expected, text[:600])
-    for india_only in ("House Rent Allowance", "NEFT", "in Words", "Salary Month"):
-        assert india_only not in text, (india_only, text[:600])
+                     "Employer PAYE ref", "Accounts Office ref", "Income tax (PAYE)", "National Insurance",
+                     "BACS", "NET PAY", "Net Salary in Words", "Payment Mode", "Bank Transfer (BACS)",
+                     "Salary Credit Date", "Keep this payslip",
+                     "This is a computer-generated payslip and does not require a signature."):
+        assert expected in text, (expected, text[:800])
+    for excluded in ("House Rent Allowance", "NEFT", "Salary Month",
+                     "Year to date", "Employer contributions", "Employer National Insurance",
+                     "Employer pension"):
+        assert excluded not in text, (excluded, text[:800])
 
     r = client.get(f"/api/payroll/payslips/{item.id}", headers=headers)
     assert r.status_code == 200, r.text

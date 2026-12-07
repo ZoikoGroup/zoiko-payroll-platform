@@ -148,7 +148,7 @@ JURISDICTION_TAX_SCHEMAS = {
         ],
     },
     "UK": {
-        "label": "Company Registration Number (CRN) / VAT",
+        "label": "Company Registration Number (CRN) / VAT / PAYE / Accounts Office",
         "currency": "GBP",
         "fields": [
             {
@@ -163,6 +163,20 @@ JURISDICTION_TAX_SCHEMAS = {
                 "label": "VAT Number",
                 "pattern": r"^\s*(GB\s*)?[0-9]{3}\s?[0-9]{4}\s?[0-9]{2}\s*$",
                 "example": "GB 123 4567 89",
+                "primary": False,
+            },
+            {
+                "key": "paye_reference",
+                "label": "Employer PAYE Reference",
+                "pattern": r"^\d{3}/[A-Za-z0-9]{1,10}$",
+                "example": "123/AB45678",
+                "primary": False,
+            },
+            {
+                "key": "accounts_office_reference",
+                "label": "Accounts Office Reference",
+                "pattern": r"^\d{3}[Pp][A-Za-z]\d{7}[A-Za-z0-9]$",
+                "example": "123PX00012345",
                 "primary": False,
             },
         ],

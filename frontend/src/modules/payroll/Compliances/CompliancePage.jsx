@@ -227,6 +227,11 @@ export default function CompliancePage() {
       if (primaryField && key === primaryField.key) {
         next.taxNo = value;
       }
+      if (key === "paye_reference") {
+        next.payeReference = value;
+      } else if (key === "accounts_office_reference") {
+        next.accountsOfficeReference = value;
+      }
       return next;
     });
   };

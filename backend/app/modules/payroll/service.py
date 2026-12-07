@@ -30588,7 +30588,14 @@ def create_employee_statutory_profile_version(
         for col, value in _switzerland_service.ch_statutory_profile_values(db, employee, data, latest_ch).items():
             setattr(row, col, value)
     db.add(row)
-    db.commit()
+    # 2026-12-07: the employee import creates profiles inside a per-row SAVEPOINT (begin_nested); a commit there closed it
+    # ("Can't operate on closed transaction inside context manager") and failed every row with declared facts. Inside a
+    # savepoint: flush only; the import's own final commit saves the row and its audit together.
+    nested = db.in_nested_transaction()
+    if nested:
+        db.flush()
+    else:
+        db.commit()
     db.refresh(row)
 
     record_tax_audit(
@@ -30599,7 +30606,7 @@ def create_employee_statutory_profile_version(
             "effective_from": str(data.effective_from),
             "effective_to": str(data.effective_to) if data.effective_to else None,
         },
-        reason=data.reason,
+        reason=data.reason, auto_commit=not nested,
     )
     return _attach_main_secondary_consistency_warning(row)
 
@@ -38171,6 +38178,9 @@ def uk_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
     ).first()
     tax_code = (getattr(employee, "tax_code", None) or cf.get("paye_tax_code") or "").strip() or "1257L"
     ytd = _uk_year_to_date(db, item, run)
+    tax_ids = (getattr(company, "tax_identifiers", None) or {}) if company else {}
+    paye_ref = getattr(company, "paye_reference", None) or tax_ids.get("paye_reference")
+    accounts_office_ref = getattr(company, "accounts_office_reference", None) or tax_ids.get("accounts_office_reference")
     return {
         "taxCode": tax_code,
         "taxBasis": _uk_tax_basis(tax_code),
@@ -38182,8 +38192,8 @@ def uk_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
         "periodStart": run.period_start.isoformat(),
         "periodEnd": run.period_end.isoformat(),
         "payDate": run.pay_date.isoformat(),
-        "payeReference": getattr(company, "paye_reference", None),
-        "accountsOfficeReference": getattr(company, "accounts_office_reference", None),
+        "payeReference": paye_ref,
+        "accountsOfficeReference": accounts_office_ref,
         "ytd": {
             "gross": ytd["gross"], "tax": ytd["tax"], "ni": ytd["ni"], "pension": ytd["pension"],
             "studentLoan": ytd["student_loan"], "postgradLoan": ytd["postgrad_loan"],
@@ -38194,20 +38204,20 @@ def uk_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
 
 def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run: PayrollRun,
                                  company_name: str, company_address: str) -> bytes:
-    """A UK payslip in the layout UK employees expect (Employment Rights Act
-    1996 s.8 itemised pay statement plus the details HMRC and employees rely
-    on): employer PAYE and Accounts Office references, NI number and NI
+    """A UK employee payslip (Employment Rights Act 1996 s.8 itemised pay
+    statement plus HMRC PAYE/Accounts Office references, NI number and NI
     category letter, tax code and basis, tax period, pay period and pay
-    date, payments and deductions in UK terms, year-to-date totals for the
-    tax year, and the employer's NI and pension contributions (shown for
-    information — they are not deducted from pay). No India-specific
-    content (HRA, NEFT, amount in words)."""
+    date, employee-facing payments and deductions, net salary in words,
+    payment mode / salary credit date, and statutory footer). Employer-side
+    contributions and year-to-date employer totals belong on Run Detail /
+    Payroll Register, not on the employee payslip."""
     import io
 
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
     from reportlab.pdfgen import canvas
+    from app.modules.payroll import payslip_profile as _payslip_profile
 
     uk = uk_payslip_details(db, item, run)
     tax_code, ni_category, tax_month = uk["taxCode"], uk["niCategory"], uk["taxMonth"]
@@ -38395,44 +38405,47 @@ def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run
     c.drawRightString(right - 3 * mm, y - net_h + 3.6 * mm, money(net))
     y -= net_h + 8 * mm
 
-    # Year to date and employer contributions, side by side.
-    ytd_rows = [
-        ("Gross pay", ytd["gross"]),
-        ("Income tax (PAYE)", ytd["tax"]),
-        ("National Insurance", ytd["ni"]),
-        ("Workplace pension", ytd["pension"]),
-    ]
-    if ytd["student_loan"]:
-        ytd_rows.append(("Student loan", ytd["student_loan"]))
-    if ytd["postgrad_loan"]:
-        ytd_rows.append(("Postgraduate loan", ytd["postgrad_loan"]))
-    ytd_rows.append(("Net pay", ytd["net"]))
-    y_ytd = amount_table(f"Year to date ({ytd['tax_year']})", ytd_rows[:-1], "Net pay", ytd_rows[-1][1], left, y, half)
+    # Net salary in words.
+    c.setFillColor(gray_900)
+    c.setFont(FB, 11)
+    c.drawString(left, y, "Net Salary in Words")
+    y -= 5.5 * mm
+    c.setFont(F, 10.5)
+    c.drawString(left, y, _payslip_profile.net_in_words(net, "UK", _get_currency_code("UK")))
+    y -= 9 * mm
 
-    employer_rows = [
-        ("Employer National Insurance", float(data.get("employerNi") or 0)),
-        ("Employer pension", float(data.get("employerPension") or 0)),
-    ]
-    y_emp = amount_table("Employer contributions", employer_rows, "Employer NI to date",
-                         ytd["employer_ni"], left + half + 4 * mm, y, half)
-    c.setFillColor(gray_500)
-    c.setFont(F, 8)
-    c.drawString(left + half + 4 * mm, y_emp - 4.5 * mm, f"Employer pension to date: {money(ytd['employer_pension'])}")
-    c.drawString(left + half + 4 * mm, y_emp - 8.5 * mm, "Paid by your employer — not deducted from your pay.")
-    status = data.get("autoEnrolmentStatus")
-    if status:
-        c.drawString(left + half + 4 * mm, y_emp - 12.5 * mm,
-                     f"Pension auto-enrolment: {str(status).replace('_', ' ').title()}")
-    y = min(y_ytd, y_emp - 14 * mm)
-
-    # Footer.
+    # Payment details: 2x2 table (Payment Mode + Salary Credit Date).
+    pd_row_h = 8.5 * mm
+    col_mid = left + page_w / 2
     c.setStrokeColor(gray_300)
     c.setLineWidth(0.4)
-    c.line(left, 12 * mm, right, 12 * mm)
-    c.setFont(F, 8.5)
+    c.rect(left, y - 2 * pd_row_h, page_w, 2 * pd_row_h, fill=False, stroke=True)
+    c.line(col_mid, y, col_mid, y - 2 * pd_row_h)
+    c.line(left, y - pd_row_h, right, y - pd_row_h)
+    pay_cells = [
+        ("Payment Mode", bank_routing.payslip_payment_mode_text("UK")),
+        ("Salary Credit Date", day(run.pay_date)),
+    ]
     c.setFillColor(gray_500)
-    c.drawCentredString(width / 2, 8 * mm,
+    c.setFont(FB, 9)
+    for idx, (label, _val) in enumerate(pay_cells):
+        c.drawString((left if idx == 0 else col_mid) + 3 * mm, y - pd_row_h + 2.9 * mm, label)
+    c.setFillColor(gray_900)
+    c.setFont(F, 10)
+    for idx, (_label, val) in enumerate(pay_cells):
+        c.drawString((left if idx == 0 else col_mid) + 3 * mm, y - 2 * pd_row_h + 2.9 * mm, val)
+
+    # Footer: HMRC guidance line + standard computer-generated payslip disclaimer.
+    c.setStrokeColor(gray_300)
+    c.setLineWidth(0.4)
+    c.line(left, 16 * mm, right, 16 * mm)
+    c.setFillColor(gray_500)
+    c.setFont(F, 8.5)
+    c.drawCentredString(width / 2, 11.8 * mm,
                         "Keep this payslip — you may need it as proof of income. Questions about your tax code: HMRC, gov.uk/tax-codes.")
+    c.setFont(F, 8.5)
+    c.drawCentredString(width / 2, 8 * mm,
+                        "This is a computer-generated payslip and does not require a signature.")
     c.setStrokeColor(gray_300)
     c.setLineWidth(0.8)
     c.rect(6 * mm, 6 * mm, width - 12 * mm, height - 12 * mm, fill=0, stroke=1)
@@ -40696,9 +40709,13 @@ def upload_compliance_document(
                     if entity.get("utr") and not company_row.tax_no:
                         company_row.tax_no = entity["utr"]
                         needs_commit = True
-                    if entity.get("payeReference") and not company_row.employer_id:
-                        company_row.employer_id = entity["payeReference"]
-                        needs_commit = True
+                    if entity.get("payeReference"):
+                        if not company_row.employer_id:
+                            company_row.employer_id = entity["payeReference"]
+                            needs_commit = True
+                        if not company_row.paye_reference:
+                            company_row.paye_reference = entity["payeReference"]
+                            needs_commit = True
                 elif resolved_country == "US":
                     if entity.get("ein") and not company_row.tax_no:
                         company_row.tax_no = entity["ein"]
@@ -40855,6 +40872,13 @@ def get_company_details(db: Session, organization_id: int) -> CompanyComplianceD
             if merged != (row.tax_identifiers or None):
                 row.tax_identifiers = merged
                 changed = True
+        if row.tax_identifiers:
+            if not row.paye_reference and row.tax_identifiers.get("paye_reference"):
+                row.paye_reference = row.tax_identifiers["paye_reference"]
+                changed = True
+            if not row.accounts_office_reference and row.tax_identifiers.get("accounts_office_reference"):
+                row.accounts_office_reference = row.tax_identifiers["accounts_office_reference"]
+                changed = True
         if changed:
             db.commit()
             db.refresh(row)
@@ -40991,10 +41015,34 @@ def update_company_details(db: Session, organization_id: int, data: CompanyDetai
         else:
             validated = {k: v for k, v in tax_identifiers_payload.items() if v}
         row.tax_identifiers = validated or None
+        # Keep dedicated UK HMRC reference columns in sync with tax_identifiers.
+        if jurisdiction_code == "UK":
+            if "paye_reference" in validated:
+                row.paye_reference = validated["paye_reference"]
+            elif "payeReference" not in payload:
+                row.paye_reference = None
+            if "accounts_office_reference" in validated:
+                row.accounts_office_reference = validated["accounts_office_reference"]
+            elif "accountsOfficeReference" not in payload:
+                row.accounts_office_reference = None
         # Mirror the primary identifier into the legacy tax_no column unless the
         # caller explicitly overrode taxNo in the same payload.
         if "taxNo" not in payload:
             row.tax_no = primary_tax_value(jurisdiction_code, validated) or row.tax_no
+    elif (row.jurisdiction_country or "").upper() == "UK" and (
+        "payeReference" in payload or "accountsOfficeReference" in payload
+    ):
+        # Direct API/form updates without taxIdentifiers still mirror to tax_identifiers.
+        synced = dict(row.tax_identifiers or {})
+        if row.paye_reference:
+            synced["paye_reference"] = row.paye_reference
+        else:
+            synced.pop("paye_reference", None)
+        if row.accounts_office_reference:
+            synced["accounts_office_reference"] = row.accounts_office_reference
+        else:
+            synced.pop("accounts_office_reference", None)
+        row.tax_identifiers = synced or None
 
     # First explicit admin save unlocks the mandatory Payroll onboarding gate
     # and locks the jurisdiction in place (see check above) — immutable once
