@@ -1607,7 +1607,10 @@ def _check_missing_required_keys(rate_map: dict, slabs: list, country: str) -> L
 # canton's ACTIVE QST tariff FILE (switzerland_service.lookup_qst_rate).
 # Netherlands wage tax comes from the Belastingdienst table files (NL-005),
 # imported via netherlands_tables_service, not from TaxSlab.
-_NO_TAX_SLAB_COUNTRIES = ("CH", "NL")
+# Ireland's PAYE comes from each employee's Revenue Payroll Notification (cut-off
+# point and credits) plus the pack's rate keys (standard/higher rate, USC, PRSI);
+# ireland.py reads no TaxSlab row, and the live IE pack has none.
+_NO_TAX_SLAB_COUNTRIES = ("CH", "NL", "IE")
 
 
 def _assert_jurisdiction_ready(rate_map: dict, slabs: list, country: str, organization_id: Optional[int]) -> None:
@@ -1624,7 +1627,12 @@ def _assert_jurisdiction_ready(rate_map: dict, slabs: list, country: str, organi
 
     if country not in _VALIDATION_ENABLED_COUNTRIES:
         return
-    missing = _check_missing_required_keys(rate_map, slabs, country)
+    from app.modules.payroll.engine.countries.shared import key_is_skippable
+
+    # Values only an EMPLOYER_ONLY / OPTIONAL / CHECK component reads do not refuse the employee
+    # (component-level skip-and-continue, 2026-12-06): that component is skipped and listed instead.
+    missing = [m for m in _check_missing_required_keys(rate_map, slabs, country)
+               if not key_is_skippable(country, m["key"])]
     if missing or (not slabs and country not in _NO_TAX_SLAB_COUNTRIES):
         bad_key = missing[0]["key"] if missing else "tax slabs"
         raise MissingComplianceConfigurationError(bad_key, country, organization_id)
@@ -1698,6 +1706,98 @@ def _assert_single_active_pack(db: Session, country: str, payroll_date, organiza
         raise MissingComplianceConfigurationError(
             f"a single active statutory pack — {count} Active packs overlap {on.isoformat()}: {named}; "
             "Super Admin must end-date one", country, organization_id)
+
+
+def _fill_group_a_gaps(db: Session, country: str, rate_map: dict, slabs: list, payroll_date,
+                       organization_id: Optional[int]) -> tuple:
+    """Group A (IE, SE, IT, CH, NZ), 2026-12-04: before the readiness check refuses,
+    take each missing REQUIRED value, and the tax brackets if there are none, from the
+    newest Active country-level pack (in force on, or ended before, the payroll date)
+    that has it — the Active pack first, then earlier years. This is how a Group C
+    organisation keeps calculating on its last known values, instead of every
+    employee being blocked. Only values no pack has ever held still block.
+
+    Examples: Sweden's 2027 pack is Active without the 8 employer contribution
+    rates, which then come from the 2026 pack; an organisation's own copy that
+    missed two Italian keys added to the pack later gets them from the pack.
+    Every value taken this way is logged as [pack-gap-fill]."""
+    import logging
+
+    from app.modules.payroll.engine.tax_resolver import CARRY_FORWARD_COUNTRIES
+
+    logger = logging.getLogger("zoiko")
+
+    if country not in CARRY_FORWARD_COUNTRIES:
+        return rate_map, slabs
+    missing = _check_missing_required_keys(rate_map, slabs, country)
+    need_slabs = not slabs and country not in _NO_TAX_SLAB_COUNTRIES
+
+    def _no_value(row) -> bool:
+        return (row.flat_amount is None and row.employee_rate_pct is None and row.employer_rate_pct is None
+                and not (getattr(row, "text_value", None) or "").strip())
+
+    # Rows that hold no value at all: an organisation copy made before 2026-12-05
+    # dropped every text setting (NZ rounding rules, deduction order ...).
+    empty_keys = [k for k, r in rate_map.items() if r is not None and getattr(r, "organization_id", None) and _no_value(r)]
+    if not missing and not need_slabs and not empty_keys:
+        return rate_map, slabs
+
+    as_of = payroll_date or date.today()
+    packs = (
+        db.query(JurisdictionPack)
+        .filter(
+            JurisdictionPack.pack_type == "tax", JurisdictionPack.status == "Active",
+            JurisdictionPack.jurisdiction_country == country,
+            JurisdictionPack.jurisdiction_state.is_(None), JurisdictionPack.jurisdiction_locality.is_(None),
+            (JurisdictionPack.effective_from.is_(None)) | (JurisdictionPack.effective_from <= as_of),
+        )
+        .order_by(sa_case((JurisdictionPack.effective_from.is_(None), 1), else_=0).asc(),
+                  JurisdictionPack.effective_from.desc(), JurisdictionPack.id.desc())
+        .all()
+    )
+    rate_map = dict(rate_map)
+    if empty_keys:
+        canonical = {}
+        for pack in packs:
+            for r in db.query(ContributionRate).filter(ContributionRate.organization_id.is_(None),
+                                                       ContributionRate.jurisdiction_pack_id == pack.id).all():
+                key = _normalize_engine_component_key(r.component_key)
+                if key in empty_keys and key not in canonical and not _no_value(r):
+                    canonical[key] = (r, pack.pack_id)
+        for key, (row, pack_id) in canonical.items():
+            rate_map[key] = row
+        if canonical:
+            logger.warning("[pack-gap-fill] country=%s org=%s date=%s %d empty setting(s) taken from the pack: %s",
+                           country, organization_id, as_of, len(canonical), ", ".join(sorted(canonical)))
+    for item in missing:
+        key, side = item["key"], item["side"]
+        for pack in packs:
+            row = next((
+                r for r in db.query(ContributionRate).filter(
+                    ContributionRate.organization_id.is_(None), ContributionRate.jurisdiction_pack_id == pack.id,
+                ).all()
+                if _normalize_engine_component_key(r.component_key) == key
+                and (getattr(r, f"{side}_rate_pct", None) is not None if side else r.flat_amount is not None)
+            ), None)
+            if row is not None:
+                rate_map[key] = row
+                logger.warning("[pack-gap-fill] country=%s org=%s date=%s key=%s taken from %s",
+                               country, organization_id, as_of, key, pack.pack_id)
+                break
+    if need_slabs:
+        for pack in packs:
+            pack_slabs = (
+                db.query(TaxSlab)
+                .filter(TaxSlab.organization_id.is_(None), TaxSlab.jurisdiction_pack_id == pack.id)
+                .order_by(TaxSlab.sort_order, TaxSlab.min_amount)
+                .all()
+            )
+            if pack_slabs:
+                slabs = pack_slabs
+                logger.warning("[pack-gap-fill] country=%s org=%s date=%s tax brackets taken from %s",
+                               country, organization_id, as_of, pack.pack_id)
+                break
+    return rate_map, slabs
 
 
 def _resolve_effective_rate_inputs(
@@ -1784,6 +1884,8 @@ def _resolve_effective_rate_inputs(
                 # Federal-pack rows only; canton rows reach the engine per
                 # canton through switzerland_service.ch_calc_context.
                 canonical_rate_map = _switzerland_service.ch_rate_map(canonical_rates)
+            canonical_rate_map, canonical_slabs = _fill_group_a_gaps(
+                db, country, canonical_rate_map, canonical_slabs, payroll_date, organization_id)
             _assert_jurisdiction_ready(canonical_rate_map, canonical_slabs, country, organization_id)
             return canonical_rate_map, canonical_slabs, canonical_rates, pack
     # India's Old and New regime bracket tables are two complete,
@@ -1805,6 +1907,7 @@ def _resolve_effective_rate_inputs(
         )
     }
     slabs = get_tax_slabs(db, organization_id, country=country, tax_regime=effective_tax_regime, payroll_date=payroll_date)
+    rate_map, slabs = _fill_group_a_gaps(db, country, rate_map, slabs, payroll_date, organization_id)
     _assert_jurisdiction_ready(rate_map, slabs, country, organization_id)
     return rate_map, slabs, None, None
 
@@ -8175,6 +8278,11 @@ def sync_org_rates_from_canonical(
             # instead of staying scoped to the regime it was actually
             # configured for.
             filing_status=cr.filing_status, tax_regime=cr.tax_regime,
+            # Text-valued parameters (rounding rules, deduction order, method
+            # names, KiwiSaver rate lists, Swiss QST model ...). Until 2026-12-04
+            # only Sweden copied this, so an organisation's own copy of every
+            # other country lost them all (NZ: 22 settings empty -> blocked).
+            text_value=cr.text_value,
         )
         if country == "SE":
             # Sweden's temporary youth reduction is defined by the ROW's own
@@ -22126,6 +22234,12 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                                            calc.study_loan_deduction, getattr(calc, "au_statutory_deductions_total", 0))
                     if emp_country == "AU" else None
                 ),
+                # Calculated, but with values derived because the employee record had
+                # none, or a check that could not run (Ireland today). Empty otherwise.
+                "warnings": [w for attr in ("ie_warnings", "it_warnings", "ch_warnings", "nz_warnings", "calculation_warnings")
+                             for w in (getattr(calc, attr, None) or [])],
+                # Components skipped and set to 0 (EMPLOYER_ONLY / OPTIONAL / CHECK), each with its reason.
+                "skippedComponents": list(getattr(calc, "skipped_components", None) or []),
                 # total_deductions includes tds; subtract it here so "Contributions"
                 # and "Taxes" are non-overlapping components that add up to the
                 # actual total deduction, matching how the UI displays them side
@@ -23599,6 +23713,7 @@ _IE_YTD_COMPONENTS = (
     "ie_prsi_reckonable",  # ytd_taxable_wages = reckonable pay, PRSI has no employee tax
     "ie_prsi_weeks",       # ytd_tax_withheld  = contribution weeks to date
     "ie_mff_earnings",     # ytd_taxable_wages = MyFutureFund earnings before this period
+    "ie_emergency_weeks",  # ytd_tax_withheld  = contribution weeks already paid on the Emergency basis
 )
 
 
@@ -23664,6 +23779,7 @@ def _load_ie_ytd(db: Session, employee_id: int, pay_date) -> dict:
         "prsi_reckonable_ytd": _ie_component_value(rows, "ie_prsi_reckonable", "ytd_taxable_wages"),
         "prsi_contribution_weeks_ytd": _ie_component_value(rows, "ie_prsi_weeks", "ytd_tax_withheld"),
         "mff_earnings_ytd_before": _ie_component_value(rows, "ie_mff_earnings", "ytd_taxable_wages"),
+        "emergency_weeks_before": _ie_component_value(rows, "ie_emergency_weeks", "ytd_tax_withheld"),
     }
 
 
@@ -23685,10 +23801,24 @@ def _upsert_ie_ytd_accumulator(db: Session, employee_id: int, organization_id: i
     """
     if payslip_id is None:
         return  # preview / non-persisted calculation — never advances a cumulative
+    tax_year = _ie_tax_year(pay_date)
+    if (result.ie_paye_basis or "").upper() == "EMERGENCY" and result.ie_prsi_contribution_weeks:
+        # The emergency week counter (IE-008) is the number of weeks this employee
+        # has already been paid on the Emergency basis this tax year: kept here so
+        # the next period's counter is derived from real committed payroll.
+        em_rows = _ie_ytd_rows_for_update(db, employee_id, tax_year)
+        em_row = em_rows.get("ie_emergency_weeks")
+        if em_row is None:
+            em_row = PayrollYtdAccumulator(employee_id=employee_id, tax_year=str(tax_year),
+                                           tax_component="ie_emergency_weeks",
+                                           ytd_taxable_wages=Decimal("0"), ytd_tax_withheld=Decimal("0"))
+            db.add(em_row)
+        em_row.ytd_tax_withheld = (em_row.ytd_tax_withheld or Decimal("0")) + Decimal(str(result.ie_prsi_contribution_weeks))
+        em_row.last_updated_payslip_id = payslip_id
+        db.flush()
     ytd_after = result.ie_ytd_after
     if not ytd_after:
         return  # Week 1 / Emergency basis produce no cumulative state
-    tax_year = _ie_tax_year(pay_date)
     rows = _ie_ytd_rows_for_update(db, employee_id, tax_year)
 
     def _row_for(component: str):
@@ -23871,6 +24001,72 @@ def upsert_ie_rpn_snapshot(
     return row
 
 
+# MyFutureFund (Ireland pension auto-enrolment) statuses, as notified by NAERSA.
+IE_MFF_STATUSES = ("NOT_ENROLLED", "ENROLLED", "SELF_EMPLOYED", "RETIRED", "SUSPENDED", "EXEMPT")
+
+
+def list_ie_myfuturefund_statuses(db: Session, organization_id: int, employee_id: int) -> list:
+    employee = get_employee_by_id(db, employee_id, organization_id)
+    return (
+        db.query(IrelandMyFutureFundStatus)
+        .filter(IrelandMyFutureFundStatus.organization_id == organization_id,
+                IrelandMyFutureFundStatus.employee_id == employee.id)
+        .order_by(IrelandMyFutureFundStatus.effective_from.desc(), IrelandMyFutureFundStatus.id.desc())
+        .all()
+    )
+
+
+def record_ie_myfuturefund_status(db: Session, organization_id: int, employee_id: int, data,
+                                  actor_id: Optional[int] = None) -> "IrelandMyFutureFundStatus":
+    """Record the NAERSA-notified MyFutureFund status from `effective_from` (IE-018).
+
+    Effective-dated and append-only: the status currently open is closed the day
+    before the new one starts. A status may not start on or before the start of
+    the one already in force (record a correction as a new, later status)."""
+    employee = get_employee_by_id(db, employee_id, organization_id)
+    if (employee.country_code or "").upper() != "IE":
+        raise BadRequestException("MyFutureFund status applies to Irish employees only.")
+    status = (data.status or "").strip().upper()
+    if status not in IE_MFF_STATUSES:
+        raise BadRequestException(f"status must be one of {list(IE_MFF_STATUSES)}.")
+    if status == "EXEMPT" and not (data.exemption_reference or "").strip():
+        raise BadRequestException("An EXEMPT status needs the exemption reference (for example the occupational pension scheme).")
+    for pct in (data.employee_contribution_pct, data.employer_contribution_pct):
+        if pct is not None and not (Decimal("0") <= pct <= Decimal("100")):
+            raise BadRequestException("Contribution percentages must be between 0 and 100.")
+    current = (
+        db.query(IrelandMyFutureFundStatus)
+        .filter(IrelandMyFutureFundStatus.organization_id == organization_id,
+                IrelandMyFutureFundStatus.employee_id == employee.id,
+                IrelandMyFutureFundStatus.effective_to.is_(None))
+        .order_by(IrelandMyFutureFundStatus.effective_from.desc())
+        .first()
+    )
+    if current is not None:
+        if current.effective_from >= data.effective_from:
+            raise BadRequestException(
+                f"A MyFutureFund status already starts on {current.effective_from.isoformat()}; "
+                "a new status must start after it.")
+        current.effective_to = data.effective_from - timedelta(days=1)
+    row = IrelandMyFutureFundStatus(
+        organization_id=organization_id, employee_id=employee.id, status=status,
+        status_reason=data.status_reason.strip(), effective_from=data.effective_from,
+        employee_contribution_pct=data.employee_contribution_pct,
+        employer_contribution_pct=data.employer_contribution_pct,
+        exemption_reference=(data.exemption_reference or "").strip() or None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    record_tax_audit(
+        db, actor_id=actor_id, action="create", entity_type="ie_myfuturefund_status", entity_id=row.id,
+        old_value=None,
+        new_value={"employee_id": employee.id, "status": status, "effective_from": data.effective_from.isoformat()},
+        legal_reference="ZP-IE-ENG-001 IE-018 MyFutureFund status", reason=data.status_reason.strip(),
+    )
+    return row
+
+
 def record_ie_rpn_snapshot(
     db: Session,
     organization_id: int,
@@ -24018,27 +24214,70 @@ def _resolve_ie_calc_inputs(db: Session, organization_id: int, employee, payroll
     """
     rpn = _load_ie_rpn(db, employee.id, payroll_date)
     myfuturefund = _load_ie_myfuturefund_status(db, employee.id, payroll_date)
+    derived_notes: List[str] = []
+    if not myfuturefund:
+        # No recorded NAERSA status row: the status declared on the employee
+        # record (form / import field "myfuturefund_status"), if any.
+        declared_status = str((getattr(employee, "compliance_fields", None) or {}).get("myfuturefund_status") or "").strip()
+        if declared_status:
+            myfuturefund = {"status": declared_status.upper(), "status_reason": "Declared on the employee record"}
+        else:
+            # MyFutureFund deductions start only on a NAERSA enrolment notice
+            # (IE-018); with none recorded, no deduction is the lawful result.
+            myfuturefund = {"status": "NOT_ENROLLED", "status_reason": "No NAERSA status recorded", "derived": True}
+            derived_notes.append("MyFutureFund: no NAERSA status recorded, so no auto-enrolment deduction (NOT_ENROLLED).")
     ytd = _load_ie_ytd(db, employee.id, payroll_date)
 
     # IE-005: PPSN presence on the RPN drives the Emergency basis treatment
     # (higher rate, no credit), so it is the authority value, not merely
     # whether the employee record happens to carry a PPSN.
+    # The Irish facts live on the employee's statutory profile version in force
+    # on the pay date (EmployeeStatutoryProfile ie_* columns). Until 2026-12-04
+    # they were read off the employee record, which has no such columns, so
+    # every Irish employee looked empty and was blocked (IE_PRSI_CLASS_MISSING).
+    profile = resolve_employee_statutory_profile(db, employee.id, organization_id, as_of=payroll_date)
+    if profile is not None and (profile.country_code or "").upper() != "IE":
+        profile = None
+
+    # Second source: the Irish fields the employee form / import already collects
+    # into compliance_fields (IEEmployeeValidation.FIELD_SPECS), keyed without
+    # the ie_ prefix. A statutory profile version, when there is one, wins.
+    declared = dict(getattr(employee, "compliance_fields", None) or {})
+
+    def fact(name):
+        value = getattr(profile, name, None) if profile is not None else None
+        if value in (None, ""):
+            value = declared.get(name[3:] if name.startswith("ie_") else name)
+        if value in (None, ""):
+            value = getattr(employee, name, None)
+        return None if value == "" else value
+
     ppsn_supplied = rpn.get("ppsn_supplied")
     if ppsn_supplied is None:
-        ppsn_supplied = bool(getattr(employee, "ie_ppsn", None))
+        ppsn_supplied = bool(fact("ie_ppsn"))
 
     employee_facts = {
-        "prsi_class": getattr(employee, "ie_prsi_class", None),
-        "prsi_exemption_reference": getattr(employee, "ie_prsi_exemption_reference", None),
-        "usc_status": getattr(employee, "ie_usc_status", None),
+        "prsi_class": fact("ie_prsi_class"),
+        "prsi_exemption_reference": fact("ie_prsi_exemption_reference"),
+        "usc_status": fact("ie_usc_status"),
         "ppsn_supplied": bool(ppsn_supplied),
-        "ppsn": getattr(employee, "ie_ppsn", None),
-        "sector_wage_order": getattr(employee, "ie_sector_wage_order", None),
-        "contracted_weekly_hours": getattr(employee, "ie_contracted_weekly_hours", None),
-        "emergency_reason": getattr(employee, "ie_emergency_reason", None),
-        "emergency_week": getattr(employee, "ie_emergency_week", None),
-        "pension_scheme_reference": getattr(employee, "ie_pension_scheme_reference", None),
+        "ppsn": fact("ie_ppsn"),
+        "sector_wage_order": fact("ie_sector_wage_order"),
+        "contracted_weekly_hours": fact("ie_contracted_weekly_hours"),
+        "emergency_reason": fact("ie_emergency_reason"),
+        "emergency_week": fact("ie_emergency_week"),
+        "pension_scheme_reference": fact("ie_pension_scheme_reference"),
     }
+    if not rpn and employee_facts["ppsn_supplied"] and employee_facts["emergency_week"] in (None, ""):
+        # No Revenue RPN held: the Emergency basis applies (IE-008). Its week counter
+        # is the weeks already paid on that basis this tax year, from committed
+        # payroll (ie_emergency_weeks), plus one. Shown on the payslip, never silent.
+        weeks_before = ytd.get("emergency_weeks_before") or Decimal("0")
+        week = int(weeks_before) + 1
+        employee_facts["emergency_week"] = week
+        employee_facts["emergency_reason"] = employee_facts["emergency_reason"] or f"No Revenue RPN held (derived week {week})"
+        derived_notes.append(f"Emergency tax: no Revenue RPN held, emergency week {week} derived from this year's payroll.")
+    employee_facts["derived_notes"] = derived_notes
 
     return {
         "ireland_pay_date": payroll_date,
@@ -27217,6 +27456,14 @@ def _monthly_gross_for(db: Session, organization_id: int, employee, country: str
                                     as_of=as_of, calculation_mode=calculation_mode)
 
 
+def _calculation_warnings_record(result) -> Optional[dict]:
+    """The payslip audit record of skipped components and row warnings (None when nothing was skipped or derived)."""
+    skipped = list(getattr(result, "skipped_components", None) or [])
+    warnings = [w for attr in ("ie_warnings", "it_warnings", "ch_warnings", "nz_warnings", "calculation_warnings")
+                for w in (getattr(result, attr, None) or [])]
+    return {"skipped": skipped, "warnings": warnings} if (skipped or warnings) else None
+
+
 def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, slabs, country: str,
                              calculation_mode: str = "standard", attendance_records: List["PayrollAttendanceRecord"] = None,
                              allowance_components: list = None, resolved_pack=None,
@@ -27753,6 +28000,8 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         "au_calculation_trace": result.au_calculation_trace,
         "sgp_calculation_trace": _sg_trace_with_pwm_classification(result.sgp_calculation_trace, employee),
         "hk_calculation_trace": result.hk_calculation_trace,
+        # Component-level skip-and-continue (2026-12-06): what was skipped and why, same as the preview row.
+        "calculation_warnings": _calculation_warnings_record(result),
         # Brazil (ZP-BR-ENG-001 Phase 6): flat BR statutory fields on PayslipItem
         "br_base_inss": result.br_base_inss,
         "br_inss_employee": result.br_inss_employee,
@@ -29996,9 +30245,60 @@ def _validate_statutory_profile_fields(country_code: str, data: EmployeeStatutor
         errors.extend(_it_profile_field_errors(data))
     if country_code == "CH":
         errors.extend(_switzerland_service.ch_statutory_profile_errors(data))
+    if country_code == "IE":
+        errors.extend(_ie_profile_field_errors(data))
 
     if errors:
         raise BadRequestException("; ".join(errors))
+
+
+# Ireland (ZP-IE-ENG-001) employee facts. PRSI: the certified launch cohort in
+# engine/countries/ireland.py; anything else is refused here, never coerced.
+_IE_PPSN_PATTERN = re.compile(r"^\d{7}[A-W][A-IW]?$")
+_IE_USC_STATUSES = ("STANDARD", "REDUCED", "EXEMPT")
+_IE_SECTOR_WAGE_ORDERS = ("NONE", "ERO", "SEO")
+
+
+def _ie_profile_field_errors(data: EmployeeStatutoryProfileCreate) -> List[str]:
+    from app.modules.payroll.engine.countries.ireland import PRSI_LAUNCH_SUBCLASSES
+
+    errors = []
+    ppsn = (data.ie_ppsn or "").strip().upper().replace(" ", "")
+    if ppsn and not _IE_PPSN_PATTERN.match(ppsn):
+        errors.append("ie_ppsn must be 7 digits followed by one or two letters (for example 1234567T).")
+    prsi = (data.ie_prsi_class or "").strip().upper()
+    if prsi and prsi not in PRSI_LAUNCH_SUBCLASSES:
+        errors.append(f"ie_prsi_class must be one of {list(PRSI_LAUNCH_SUBCLASSES)}.")
+    usc = (data.ie_usc_status or "").strip().upper()
+    if usc and usc not in _IE_USC_STATUSES:
+        errors.append(f"ie_usc_status must be one of {list(_IE_USC_STATUSES)}.")
+    sector = (data.ie_sector_wage_order or "").strip().upper()
+    if sector and sector not in _IE_SECTOR_WAGE_ORDERS:
+        errors.append(f"ie_sector_wage_order must be one of {list(_IE_SECTOR_WAGE_ORDERS)}.")
+    hours = data.ie_contracted_weekly_hours
+    if hours is not None and not (Decimal("0") < hours <= Decimal("100")):
+        errors.append("ie_contracted_weekly_hours must be greater than 0 and at most 100.")
+    if data.ie_emergency_week is not None and not 1 <= data.ie_emergency_week <= 53:
+        errors.append("ie_emergency_week must be between 1 and 53.")
+    return errors
+
+
+def _ie_profile_columns(data: EmployeeStatutoryProfileCreate) -> dict:
+    """The Irish columns of a new profile version, normalised (upper-case codes, PPSN without spaces)."""
+    def code(value):
+        return (value or "").strip().upper() or None
+
+    return {
+        "ie_ppsn": code((data.ie_ppsn or "").replace(" ", "")),
+        "ie_prsi_class": code(data.ie_prsi_class),
+        "ie_prsi_exemption_reference": (data.ie_prsi_exemption_reference or "").strip() or None,
+        "ie_usc_status": code(data.ie_usc_status),
+        "ie_contracted_weekly_hours": data.ie_contracted_weekly_hours,
+        "ie_sector_wage_order": code(data.ie_sector_wage_order),
+        "ie_emergency_week": data.ie_emergency_week,
+        "ie_emergency_reason": (data.ie_emergency_reason or "").strip() or None,
+        "ie_pension_scheme_reference": (data.ie_pension_scheme_reference or "").strip() or None,
+    }
 
 
 def _it_profile_field_errors(data) -> list:
@@ -30273,6 +30573,9 @@ def create_employee_statutory_profile_version(
                                                       EmployeeStatutoryProfile.effective_from < data.effective_from)
             .order_by(EmployeeStatutoryProfile.effective_from.desc()).first())
         for col, value in jurisdiction_hooks.call(country_code, "statutory_profile_values", db, employee, data, latest).items():
+            setattr(row, col, value)
+    if country_code == "IE":
+        for col, value in _ie_profile_columns(data).items():
             setattr(row, col, value)
     if country_code == "CH":
         # Switzerland is not a jurisdiction_hooks module (its other hooks do not
@@ -33509,6 +33812,17 @@ def bulk_update_employees(db: Session, data: BulkEmployeeRequest, organization_i
     for emp in updated_employees:
         db.refresh(emp)
 
+    # Like create / update / import: facts declared on the employee (bulk edit, fill-in sheet) create the
+    # country's first statutory profile (SE / IT / CH in force; NZ / JP DRAFT for a second approver; MX).
+    # Until 2026-12-06 bulk update skipped this, so payroll kept saying "no statutory profile" after a bulk fill.
+    for emp in updated_employees:
+        try:
+            _declared_profiles_module().apply_declared_profiles(db, emp, actor_id)
+        except Exception as exc:                      # the facts are saved; only the profile was refused
+            db.rollback()
+            failed.append({"row": {"id": emp.id, "name": emp.name},
+                           "reason": f"Saved, but the statutory profile was not created: {getattr(exc, 'detail', None) or exc}"})
+
     log_db = None
     try:
         from app.database import SessionLocal as _LogSession
@@ -36291,6 +36605,7 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "complianceFields": item.compliance_fields or {},
         "status": item.status,
         "notes": item.notes,
+        "calculationWarnings": getattr(item, "calculation_warnings", None),
         # Phase 8BS: Germany's germany_calculation_snapshot (RV/ALV/GKV/PV
         # trace, blocked-reason, wage-tax provenance) was persisted since
         # Phase 7 but never reached ANY payslip API response — meaning no

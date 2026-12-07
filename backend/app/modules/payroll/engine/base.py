@@ -910,6 +910,9 @@ class PayrollContext:
     # it_part_time_hours is then required.
     it_is_part_time: bool = False
     it_part_time_hours: Decimal = None
+    # Values taken as zero because none was recorded (opening balances, 2026-12-05);
+    # returned as it_warnings and shown on the row.
+    it_derived_notes: list = None
     it_ccnl_weekly_hours: Decimal = None
     # §11 benefits. it_fringe_amount (above) is this period's fringe value;
     # the year-to-date value is required whenever there is any.
@@ -1236,6 +1239,12 @@ class PayrollContext:
 @dataclass
 class PayrollResult:
     """Output bundle — all figures needed for a PayslipItem and preview."""
+
+    # Component-level skip-and-continue (2026-12-06): components a country skipped because they
+    # could not be calculated and are classified EMPLOYER_ONLY / OPTIONAL / CHECK (shared.ComponentLedger),
+    # each {component, kind, key, reason, why}; and the plain-language warnings for the row / payslip.
+    skipped_components: list = None
+    calculation_warnings: list = None
 
     # Attendance
     payroll_days: int = PAYROLL_DAYS
@@ -1690,6 +1699,9 @@ class PayrollResult:
     ie_tax_year: int = None
     ie_calculation_trace: dict = None
     ie_ytd_after: dict = None
+    # Values derived because the employee record had none, and checks that could not run
+    # (shown on the preview / payslip; the employee is still calculated).
+    ie_warnings: list = None
 
     # Sweden (ZP-SE-ENG-001) — returned by engine/countries/sweden.py and
     # propagated by engine/standard.py, same additive pattern as the ie_*
@@ -1793,6 +1805,7 @@ class PayrollResult:
     it_ytd_after: dict = None
     it_employee_total: Decimal = Decimal("0")
     it_calculation_trace: dict = None
+    it_warnings: list = None
     # Switzerland (CH spec): the whole dict countries/switzerland.py returns
     # (lines, totals, ch_calculation_trace) — one field rather than ~40, read
     # by switzerland_service.ch_payslip_snapshot / post_ch_payslip_ytd. None
@@ -1821,6 +1834,8 @@ class PayrollResult:
     ch_fak_education_total: Decimal = Decimal("0")
     # Snapshot / trace (lines, bases, accumulators, hashes).
     ch_calculation_trace: dict = None
+    # Document values used because a canton pack had none (2026-12-05).
+    ch_warnings: list = None
 
     # ── Saudi Arabia (ZP-SA-ENG-001) ───────────────────────────────────────────
     # The whole dict countries/saudi_arabia.py returns (branch breakdown,
@@ -1858,6 +1873,7 @@ class PayrollResult:
     # New Zealand (ZP-NZ-ENG-001): the whole NZ dict (separate bases, obligations,
     # accumulator deltas, exceptions, trace and hashes). None for every other country.
     nz_result: dict = None
+    nz_warnings: list = None
     # Poland (ZP-PL-ENG-001): the whole PL dict (separate bases, every ZUS /
     # health / PPK / fund component, applicability decisions, accumulator deltas,
     # exceptions, trace and hashes). None for every other country. No PESEL,

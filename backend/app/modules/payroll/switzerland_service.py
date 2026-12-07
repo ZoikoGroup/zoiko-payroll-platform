@@ -1113,7 +1113,13 @@ def _in_force(row_from, row_to, on: date) -> bool:
 
 def _active_pack(db: Session, canton: Optional[str], on: date) -> Optional[JurisdictionPack]:
     """The Active CH pack in force on `on` for exactly this canton (None =
-    the federal pack). Never falls back from a canton to the federal pack."""
+    the federal pack). Never falls back from a canton to the federal pack.
+
+    With no pack in force on `on` (a new year's pack not loaded yet), the most
+    recent Active pack of the same canton (or federal) that has already ended is
+    carried forward, logged as [pack-carry-forward] (Group A, 2026-12-04)."""
+    from app.modules.payroll.engine.tax_resolver import find_latest_ended_pack
+
     q = db.query(JurisdictionPack).filter(
         JurisdictionPack.jurisdiction_country == "CH", JurisdictionPack.status == "Active",
         JurisdictionPack.jurisdiction_locality.is_(None),
@@ -1122,12 +1128,17 @@ def _active_pack(db: Session, canton: Optional[str], on: date) -> Optional[Juris
         (JurisdictionPack.effective_from.is_(None)) | (JurisdictionPack.effective_from <= on),
         (JurisdictionPack.effective_to.is_(None)) | (JurisdictionPack.effective_to >= on),
     )
-    return q.order_by(JurisdictionPack.effective_from.desc(), JurisdictionPack.id.desc()).first()
+    pack = q.order_by(JurisdictionPack.effective_from.desc(), JurisdictionPack.id.desc()).first()
+    if pack is None:
+        pack = find_latest_ended_pack(db, "CH", canton, on, locality_must_be_null=True)
+    return pack
 
 
 def _pack_params(db: Session, pack: Optional[JurisdictionPack], on: date) -> Dict[str, ContributionRate]:
     if pack is None:
         return {}
+    if pack.effective_to is not None and on > pack.effective_to:
+        on = pack.effective_to          # carried-forward pack: its last day's values
     rows = db.query(ContributionRate).filter(ContributionRate.jurisdiction_pack_id == pack.id).all()
     return {r.component_key: r for r in rows if _in_force(r.effective_from, r.effective_to, on)}
 
@@ -1391,10 +1402,27 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
             params = _pack_params(db, qst_pack, on)
             model_row, file_row = params.get("ch_qst_model"), params.get("ch_qst_tariff_file_id")
             model = (model_row.text_value or "").strip().upper() if model_row is not None else ""
+            if not model:
+                # Owner decision 2026-12-05: an empty canton pack takes the model the
+                # content document gives (S9: FR/GE/TI/VD/VS annual, the rest monthly).
+                model = "ANNUAL" if qst_canton in CH_QST_ANNUAL_MODEL_CANTONS else "MONTHLY"
+                inputs.setdefault("derivedNotes", []).append(
+                    f"Tax at source: the {qst_canton} pack has no QST model; {model} used (content document S9).")
             if model not in CH_QST_MODELS:
                 _block(blocked, "ch_qst_model", f"the {qst_canton} pack does not set the QST model (MONTHLY | ANNUAL)")
             raw_id = (file_row.text_value or "").strip() if file_row is not None else ""
             tariff = db.get(ChQstTariffFile, int(raw_id)) if raw_id.isdigit() else None
+            if tariff is None and not raw_id:
+                # The canton pack does not name a tariff file: use the ACTIVE imported
+                # tariff file of that canton in force on the date, if Zoiko imported one.
+                candidates = (db.query(ChQstTariffFile)
+                              .filter(ChQstTariffFile.canton == qst_canton, ChQstTariffFile.status == "ACTIVE")
+                              .order_by(ChQstTariffFile.effective_from.desc(), ChQstTariffFile.id.desc())
+                              .all())
+                tariff = next((t for t in candidates if _in_force(t.effective_from, t.effective_to, on)), None)
+                if tariff is not None:
+                    inputs.setdefault("derivedNotes", []).append(
+                        f"Tax at source: the {qst_canton} pack names no tariff file; ACTIVE tariff file {tariff.id} used.")
             reason = None
             if tariff is None:
                 reason = f"the {qst_canton} pack does not point to a QST tariff file"
@@ -1418,7 +1446,12 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
                 ("ch_compensation_office", "compensation_office_scheme_id", "COMPENSATION_OFFICE", "compensation office"),
                 ("ch_fak_scheme", "fak_scheme_id", "FAK", "FAK fund")):
             s, why = _live_scheme(db, getattr(entity, attr), organization_id, scheme_type, on)
-            if s is None:
+            if s is None and scheme_type == "FAK":
+                # Component skip (2026-12-06): the FAK fund contribution is an employer-only cost;
+                # without a live FAK scheme it is not calculated (shown on the row), the rest is.
+                inputs.setdefault("derivedNotes", []).append(
+                    f"Family-allowance fund contribution not calculated: {label}: {why}.")
+            elif s is None:
                 _block(blocked, key, f"{label}: {why}")
             schemes[scheme_type] = s.id if s else None
     bvg_eligible = _bvg_eligibility(employee, federal_params, on, blocked) if federal is not None else None
@@ -1441,7 +1474,8 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
         if get("ch_ktg_policy_scheme_id") is not None:
             s, why = _live_scheme(db, get("ch_ktg_policy_scheme_id"), organization_id, "KTG_POLICY", on)
             if s is None:
-                _block(blocked, "ch_ktg_policy", f"KTG policy: {why}")
+                # Component skip (2026-12-06): KTG is optional insurance; not calculated, shown on the row.
+                inputs.setdefault("derivedNotes", []).append(f"Sickness allowance insurance (KTG) not calculated: {why}.")
             schemes["KTG_POLICY"] = s.id if s else None
     inputs["schemes"] = schemes
 
@@ -2045,6 +2079,9 @@ def ch_calc_context(db: Session, organization_id: int, employee, payroll_date: d
         "ch_fak_entitlements": i["fakEntitlements"], "ch_absence_earnings": i["absenceEarnings"],
         "ch_children_count": profile.ch_children_count,
         "ch_qst_subject": i["qstSubject"],
+        # Values taken from the content document because the canton pack had none
+        # (2026-12-05); the engine returns them as ch_warnings on the row.
+        "ch_derived_notes": list(i.get("derivedNotes") or []),
     }
     if schemes.get("KTG_POLICY"):
         attrs.update(ch_ktg_policy_scheme_id=schemes["KTG_POLICY"], ch_ktg_scheme_rules=scheme_rules("KTG_POLICY"))

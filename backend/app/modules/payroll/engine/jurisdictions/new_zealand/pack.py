@@ -118,6 +118,8 @@ class NzPack:
         self.as_of = as_of
         self.rounding_events: list = []
         self._used: dict = {}
+        # Documented values used because an authority table had no rows (shown on the row).
+        self.warnings: list = []
 
     def block(self, key: str, reason: str):
         raise E.NZCalculationBlockedError(key, reason, self.organization_id)

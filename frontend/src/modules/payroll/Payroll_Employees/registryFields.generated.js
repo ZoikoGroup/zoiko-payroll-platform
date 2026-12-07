@@ -2,6 +2,30 @@
 // Regenerate: python backend/scripts/export_declared_fields_js.py
 // Facts declared here become DRAFT statutory profiles (a different user approves) - see declared_profiles.py.
 export const REGISTRY_FIELD_SPECS = {
+  CH: [
+    { key: "ch_work_canton", label: "Work canton", type: "select", upper: true, choices: ["CH-AG", "CH-AI", "CH-AR", "CH-BE", "CH-BL", "CH-BS", "CH-FR", "CH-GE", "CH-GL", "CH-GR", "CH-JU", "CH-LU", "CH-NE", "CH-NW", "CH-OW", "CH-SG", "CH-SH", "CH-SO", "CH-SZ", "CH-TG", "CH-TI", "CH-UR", "CH-VD", "CH-VS", "CH-ZG", "CH-ZH"] },
+    { key: "ch_residence_country", label: "Residence country (ISO code)", type: "text", pattern: /^[A-Za-z]{2}$/, error: "Residence country is a two-letter code (CH, FR, DE, IT, AT ...)." },
+    { key: "ch_residence_canton", label: "Residence canton (Swiss residents)", type: "select", upper: true, choices: ["CH-AG", "CH-AI", "CH-AR", "CH-BE", "CH-BL", "CH-BS", "CH-FR", "CH-GE", "CH-GL", "CH-GR", "CH-JU", "CH-LU", "CH-NE", "CH-NW", "CH-OW", "CH-SG", "CH-SH", "CH-SO", "CH-SZ", "CH-TG", "CH-TI", "CH-UR", "CH-VD", "CH-VS", "CH-ZG", "CH-ZH"] },
+    { key: "ch_qst_canton", label: "Tax-at-source canton", type: "select", upper: true, choices: ["CH-AG", "CH-AI", "CH-AR", "CH-BE", "CH-BL", "CH-BS", "CH-FR", "CH-GE", "CH-GL", "CH-GR", "CH-JU", "CH-LU", "CH-NE", "CH-NW", "CH-OW", "CH-SG", "CH-SH", "CH-SO", "CH-SZ", "CH-TG", "CH-TI", "CH-UR", "CH-VD", "CH-VS", "CH-ZG", "CH-ZH"], note: "Only for employees taxed at source (QST)." },
+    { key: "ch_permit_type", label: "Residence permit", type: "text", pattern: /^[A-Za-z]{1,3}$/, error: "Permit type is its letter code (e.g. B, C, G, L)." },
+    { key: "ch_qst_subject", label: "Taxed at source (QST)", type: "select", upper: true, choices: ["YES", "NO", "REVIEW_REQUIRED"] },
+    { key: "ch_qst_tariff_code", label: "QST tariff code", type: "text", pattern: /^[A-Za-z][0-9]{1,2}[YNyn]$/, error: "QST tariff code is like A0N (tariff letter, children, church tax Y/N)." },
+    { key: "ch_marital_status", label: "Marital status", type: "select", upper: true, choices: ["SINGLE", "MARRIED", "REGISTERED_PARTNERSHIP", "DIVORCED", "WIDOWED", "SEPARATED"] },
+    { key: "ch_children_count", label: "Children", type: "text", pattern: /^\d{1,2}$/, error: "Children must be a whole number." },
+    { key: "ch_church_tax", label: "Church tax", type: "select", upper: true, choices: ["YES", "NO"] },
+    { key: "ch_weekly_hours", label: "Weekly hours", type: "text", pattern: /^\d{1,3}(\.\d{1,2})?$/, error: "Weekly hours must be a number such as 42." },
+  ],
+  IT: [
+    { key: "it_worker_class", label: "Worker class (INPS qualifica)", type: "select", upper: true, choices: ["OPERAIO", "IMPIEGATO", "QUADRO", "DIRIGENTE"], note: "Must match a class the INPS rate table in the Italy pack has." },
+    { key: "it_contract_type", label: "Contract type", type: "select", upper: true, choices: ["INDETERMINATO", "APPRENDISTATO", "DETERMINATO"] },
+    { key: "it_tfr_destination", label: "TFR destination", type: "select", upper: true, choices: ["AZIENDA", "FONDO_PENSIONE", "FONDO_TESORERIA"], note: "FONDO_PENSIONE also needs the pension fund name." },
+    { key: "it_pension_fund", label: "Pension fund (for FONDO_PENSIONE)", type: "text" },
+    { key: "it_tax_domicile_region", label: "Tax domicile region (ISTAT code)", type: "select", upper: true, choices: ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"] },
+    { key: "it_tax_domicile_comune", label: "Tax domicile comune (cadastral code)", type: "text", pattern: /^[A-Za-z][0-9]{3}$/, error: "The comune is its cadastral code: a letter and three digits (e.g. F205 = Milano)." },
+    { key: "it_cnel_code", label: "CCNL code (CNEL)", type: "text" },
+    { key: "it_cnel_level", label: "CCNL level", type: "text" },
+    { key: "it_contractual_weekly_hours", label: "Contractual weekly hours", type: "text", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "Contractual weekly hours must be a number such as 40." },
+  ],
   JP: [
     { key: "jp_residency_status", label: "Tax residency", type: "select", upper: true, choices: ["RESIDENT", "NON_RESIDENT"] },
     { key: "jp_declaration_class", label: "Withholding declaration class", type: "select", upper: true, choices: ["PRIMARY", "SECONDARY"] },
@@ -28,5 +52,13 @@ export const REGISTRY_FIELD_SPECS = {
     { key: "nz_pay_frequency", label: "Pay frequency", type: "select", upper: true, choices: ["WEEKLY", "FORTNIGHTLY", "FOUR_WEEKLY", "MONTHLY"] },
     { key: "nz_kiwisaver_state", label: "KiwiSaver membership", type: "select", upper: true, choices: ["NOT_MEMBER", "CONTRIBUTING", "OPTED_OUT", "SAVINGS_SUSPENSION", "NOT_ELIGIBLE"] },
     { key: "nz_kiwisaver_employee_rate", label: "KiwiSaver employee rate (%)", type: "text", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "KiwiSaver employee rate must be a percentage such as 3.5." },
+  ],
+  SE: [
+    { key: "se_tax_status", label: "Tax status (Skatteverket)", type: "select", upper: true, choices: ["A_TAX", "OTHER", "SINK", "SPECIAL_DECISION"], note: "A_TAX for an ordinary employee; SINK also needs the SINK status." },
+    { key: "se_income_role", label: "Income role", type: "select", upper: true, choices: ["MAIN_INCOME", "ONE_TIME_PAYMENT", "POST_EMPLOYMENT", "SUPPLEMENTARY_INCOME"], note: "MAIN_INCOME for the main employer; SUPPLEMENTARY_INCOME pays the flat side-income rate." },
+    { key: "se_tax_table", label: "Tax table", type: "select", upper: true, choices: ["29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42"], note: "From the employee's Skatteverket tax decision (table 29 to 42)." },
+    { key: "se_tax_column", label: "Tax column", type: "select", upper: true, choices: ["1", "2", "3", "4", "5", "6"], note: "From the Skatteverket tax decision (column 1 to 6)." },
+    { key: "se_sink_status", label: "SINK status", type: "select", upper: true, choices: ["EXPIRED", "NOT_APPLICABLE", "PENDING", "VALID"], note: "Only for SINK (non-resident) employees." },
+    { key: "se_social_insurance_status", label: "Social insurance", type: "select", upper: true, choices: ["A1", "FOREIGN_COVERAGE", "SOCIAL_SECURITY_AGREEMENT", "SWEDISH"] },
   ],
 };

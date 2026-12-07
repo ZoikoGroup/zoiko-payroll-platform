@@ -327,12 +327,16 @@ def test_lpt_instructed_without_rate_blocks():
     assert excinfo.value.code == "IE_LPT_RATE_MISSING"
 
 
-def test_nmw_requires_working_hours_evidence():
+def test_nmw_check_without_working_hours_is_skipped_with_a_warning():
+    """2026-12-04: the minimum-wage check is a compliance check, not a pay input. Without
+    contracted hours it cannot run (IE-035: never assume 40 hours), so the employee is still
+    calculated and the skipped check is reported as a warning instead of blocking."""
     ctx = ie_context()
     ctx.ireland_employee = {k: v for k, v in ctx.ireland_employee.items() if k != "contracted_weekly_hours"}
-    with pytest.raises(IrelandCalculationBlockedError) as excinfo:
-        calculate(ctx)
-    assert excinfo.value.code == "IE_NMW_HOURS_EVIDENCE_MISSING"
+    result = calculate(ctx)
+    assert result["ie_effective_hourly"] is None
+    assert any("Minimum-wage check skipped" in w for w in result["ie_warnings"])
+    assert result["ie_calculation_trace"]["labour"]["nmw_check_skipped"] is True
 
 
 def test_nmw_breach_blocks():

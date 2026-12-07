@@ -46,7 +46,8 @@ so the existing MISSING_COMPLIANCE_CONFIGURATION 400 handler applies unchanged.
 from decimal import Decimal
 
 from app.modules.payroll.engine.base import PayrollContext, _round2
-from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+from app.modules.payroll.engine.countries.italy_content import COMPONENT_POLICY
+from app.modules.payroll.engine.countries.shared import ComponentLedger, MissingComplianceConfigurationError
 
 _COUNTRY = "IT"
 ZERO = Decimal("0")
@@ -1122,11 +1123,24 @@ def calculate(ctx: PayrollContext) -> dict:
     if profile is None:
         pack.block("italy_statutory_profile", "no Italian statutory profile in force for the pay date")
 
-    fringe = resolve_benefits(ctx, pack, profile)
+    # Component-level skip-and-continue (2026-12-06): INPS, IRPEF and the surtaxes are mandatory;
+    # benefits (optional) and the TFR reserve (employer-only) that cannot be calculated are 0 and
+    # listed (COMPONENT_POLICY).
+    ledger = ComponentLedger(COMPONENT_POLICY)
+    prior_fringe = _round2(_dec(getattr(ctx, "it_ytd_fringe_prior", None)))
+    fringe = ledger.run("benefits", lambda: resolve_benefits(ctx, pack, profile), {
+        "amount": ZERO, "child_declared": False, "evidence_ok": True, "fringe_limit": None,
+        "fringe_ytd_after": prior_fringe, "fringe_taxable": ZERO, "fringe_crossed_now": False,
+        "meal_taxable": ZERO, "meals": {}, "irpef_taxable": ZERO, "inps_taxable": ZERO})
     contributions = resolve_contributions(ctx, pack, profile, fringe["inps_taxable"])
     # TFR accrues on cash remuneration; benefits in kind are not part of it here.
-    tfr = resolve_tfr(ctx, pack, profile, contributions["actual_base"],
-                      contributions["contributory_base"])
+    tfr = ledger.run("tfr", lambda: resolve_tfr(ctx, pack, profile, contributions["actual_base"],
+                                                contributions["contributory_base"]), {
+        "gross_accrual": ZERO, "inps_offset": ZERO, "net": ZERO, "unrounded": ZERO, "destination": None,
+        "routing_complete": False, "tesoreria_below_threshold": False},
+        # Where the TFR goes (employer / Tesoreria / pension fund) is a legal routing rule, not a missing
+        # pack value: a wrong or unknown destination still blocks. Only missing TFR pack values are skipped.
+        never_skip=("it_tfr_destination", "it_pension_fund", "it_prior_year_avg_headcount"))
     # Taxable benefits are income that is NOT paid in cash: they raise taxable
     # income but never net pay.
     taxable = _round2(_dec(ctx.gross) - contributions["employee"] + fringe["irpef_taxable"])
@@ -1278,5 +1292,8 @@ def calculate(ctx: PayrollContext) -> dict:
         "it_meal_voucher_taxable": fringe["meal_taxable"],
         "it_employee_total": employee_total,
         "it_ytd_after": ytd_after,
-        "it_calculation_trace": trace,
+        "it_calculation_trace": {**trace, "skippedComponents": ledger.skipped},
+        "it_warnings": list(getattr(ctx, "it_derived_notes", None) or []),
+        "skipped_components": ledger.skipped,
+        "calculation_warnings": ledger.warnings(),
     }

@@ -6652,6 +6652,48 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/employees/{employee_id}/ireland/myfuturefund-status",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "myfuturefund-status",
+   "principals": [
+    "employee",
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_ie_myfuturefund_statuses"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/employees/{employee_id}/ireland/myfuturefund-status",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "myfuturefund-status",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_ie_myfuturefund_statuses"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/employees/{employee_id}/statutory-profile",
    "data_class": "worker",
    "action": "read",

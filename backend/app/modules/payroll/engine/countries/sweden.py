@@ -63,6 +63,7 @@ from decimal import Decimal
 
 from app.modules.payroll.engine.base import PayrollContext, _round2
 from app.modules.payroll.engine.countries.shared import (
+    ComponentLedger,
     MissingComplianceConfigurationError,
     resolve_periods_per_year,
 )
@@ -107,6 +108,16 @@ SE_ONE_TIME_PAYMENT_RULE = "SE_ONE_TIME_PAYMENT"
 # The one backend catalog of seedable Sweden parameters — each key is a
 # ContributionRate.component_key. Parity-tested against the frontend's
 # seComponentConfig.js. Kind: employer_pct | employee_pct | amount.
+# Component classification for skip-and-continue (shared.ComponentLedger). (kind, why, value-key prefixes)
+COMPONENT_POLICY = {
+    "withholding": ("MANDATORY", "preliminary income tax (Skatteverket table/column or decision)", ("se_sink", "se_supplementary_rate")),
+    "employer_contribution": ("EMPLOYER_ONLY", "arbetsgivaravgifter: employer cost, does not change net pay",
+                              ("se_er_", "se_older_cohort_max_birth_year", "se_zero_cohort", "se_youth")),
+    "occupational_pension": ("OPTIONAL", "collective-agreement / plan pension shares", ("se_pension",)),
+    "slp": ("EMPLOYER_ONLY", "special payroll tax on pension costs", ("se_slp",)),
+}
+
+
 SE_PARAMETER_KEYS = {
     "se_er_age_pension": "employer_pct",
     "se_er_health_insurance": "employer_pct",
@@ -602,10 +613,18 @@ def calculate(ctx: PayrollContext) -> dict:
     pack = _Pack(ctx.rate_map, getattr(ctx, "se_organization_id", None))
     profile = getattr(ctx, "sweden_statutory_profile", None)
 
-    employer = resolve_employer_contribution(ctx, pack, pay_date)
+    # Component-level skip-and-continue (2026-12-06): withholding is mandatory; employer-only
+    # and optional components that cannot be calculated are 0 and listed (COMPONENT_POLICY).
+    ledger = ComponentLedger(COMPONENT_POLICY)
+    employer = ledger.run("employer_contribution", lambda: resolve_employer_contribution(ctx, pack, pay_date), {
+        "se_employer_contribution": Decimal("0"), "se_employer_contribution_rate": None,
+        "se_employer_contribution_cohort": None, "se_employer_contribution_components": [],
+        "se_employer_contribution_base": Decimal("0"), "se_youth_applied": False, "se_month_compensation": Decimal("0")})
     withholding = resolve_withholding(ctx, pack, pay_date)
-    pension = resolve_occupational_pension(ctx, pack)
-    slp = resolve_slp(ctx, pack)
+    pension = ledger.run("occupational_pension", lambda: resolve_occupational_pension(ctx, pack), {
+        "se_occupational_pension_employee": Decimal("0"), "se_occupational_pension_employer": Decimal("0"),
+        "se_pension_plan": None})
+    slp = ledger.run("slp", lambda: resolve_slp(ctx, pack), Decimal("0"))
 
     preliminary_tax = withholding["se_preliminary_tax"]
     employee_total = _round2(
@@ -660,5 +679,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "se_tax_status": withholding.get("se_tax_status"),
         "se_occupational_pension_employee": pension["se_occupational_pension_employee"],
         "se_employee_total": employee_total,
-        "se_calculation_trace": trace,
+        "se_calculation_trace": {**trace, "skippedComponents": ledger.skipped},
+        "skipped_components": ledger.skipped,
+        "calculation_warnings": ledger.warnings(),
     }

@@ -47,6 +47,19 @@ COMUNE_TABLE_PREFIX = "COM_"     # + cadastral code     → "COM_F205"
 # ── Scalar engine parameter keys (mirrors italy.IT_PARAMETER_KEYS) ──────────
 # Each is a ContributionRate.component_key. Kind: employer_pct | employee_pct |
 # amount. Rates are PERCENT numbers (9.19 = 9.19%), France's convention.
+# Component classification for skip-and-continue (shared.ComponentLedger). (kind, why, value-key prefixes)
+COMPONENT_POLICY = {
+    "contributions": ("MANDATORY", "INPS contributions (employee and employer)", ("it_ivs", "it_contributory", "it_inps")),
+    "irpef": ("MANDATORY", "IRPEF income tax withholding", ("it_detrazione", "it_irpef")),
+    "local_tax": ("MANDATORY", "regional / municipal surtax", ("it_add",)),
+    "wedge": ("MANDATORY", "tax-wedge credit / settlement", ("it_wedge",)),
+    # Benefits are taxable income: skipping them would understate the employee's tax, so an employee who HAS
+    # benefits still blocks when they cannot be valued (an employee without benefits is unaffected).
+    "benefits": ("CONDITIONAL_MANDATORY", "fringe benefits and meal vouchers (taxable income)", ("it_fringe", "it_meal")),
+    "tfr": ("EMPLOYER_ONLY", "TFR severance reserve: employer accrual, does not change net pay", ("it_tfr",)),
+}
+
+
 IT_PARAMETER_KEYS = {
     "it_ivs_additional_pct": "employee_pct",
     "it_ivs_additional_threshold": "amount",

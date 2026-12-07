@@ -55,13 +55,13 @@ from hashlib import sha256
 import json
 
 from app.modules.payroll.engine.base import PayrollContext, _round2
-from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+from app.modules.payroll.engine.countries.shared import ComponentLedger, MissingComplianceConfigurationError
 from app.modules.payroll.engine.countries.switzerland_content import (
     CH_AHV, CH_ALV, CH_BVG, CH_EO, CH_IV, CH_KTG, CH_LA, CH_QST, CH_UVG, CH_WAGE_FLOOR,
     CH_YTD_COMPONENTS, CH_OBLIGATIONS, CH_QST_ANNUAL_MODEL_CANTONS, CH_CANTON_CODES,
     CH_QST_MONTHS_PER_YEAR, CH_QST_PCT_DIVISOR,
     CH_ABSENCE_ALLOWANCE_EARNING, CH_ABSENCE_EARNING_TYPES, CH_EARNING_EMPLOYER_TOPUP,
-    CH_FAK_AMOUNT_KEYS, CH_MONTHS_PER_YEAR, CH_WAGE_FLOOR_BASES,
+    CH_FAK_AMOUNT_KEYS, CH_MONTHS_PER_YEAR, CH_WAGE_FLOOR_BASES, COMPONENT_POLICY,
 )
 
 # Federal obligations only — the ones this federal calculator handles.
@@ -101,6 +101,8 @@ class _Pack:
     def __init__(self, rate_map: dict, organization_id):
         self.rate_map = rate_map or {}
         self.organization_id = organization_id
+        # Document values used because a canton pack had none (shown on the row).
+        self.warnings = []
 
     def block(self, key: str, reason: str):
         raise SwitzerlandCalculationBlockedError(key, reason, self.organization_id)
@@ -780,10 +782,16 @@ def _calculate_fak_allowances(ctx: PayrollContext, pack: _Pack):
             pack.block("ch_fak_canton", f"entitlement {ent_id}: no CH-XX canton to pay it from")
         row = _canton_param(ctx, canton, canton_key)
         amount = getattr(row, "flat_amount", None) if row is not None else None
-        if amount is None:
-            pack.block(f"{canton_key}:{canton}", f"the {canton} pack has no {allowance_type} allowance amount")
-        amount = _dec(amount)
         minimum = pack.require_amount(minimum_key)
+        if amount is None:
+            # Owner decision 2026-12-05: an empty canton pack pays the federal minimum
+            # from the content document (S8); the canton may pay more, so it is flagged.
+            amount = minimum
+            note = (f"Family allowance: the {canton} pack has no {allowance_type.lower()} amount; "
+                    f"federal minimum CHF {minimum} paid (the canton may pay more).")
+            if note not in pack.warnings:
+                pack.warnings.append(note)
+        amount = _dec(amount)
         if amount < minimum:
             pack.block("ch_fak_below_federal_minimum",
                        f"{canton} {allowance_type} allowance {amount} is below the federal minimum {minimum} "
@@ -918,6 +926,10 @@ def calculate(ctx: PayrollContext) -> dict:
 
     org_id = getattr(ctx, "organization_id", None)
     pack = _Pack(ctx.rate_map, org_id)
+    # Component-level skip-and-continue (2026-12-06): AHV/IV/EO/ALV, BVG, UVG and QST stay mandatory;
+    # KTG (optional), the FAK employer contribution (employer-only) and the wage-floor check (CHECK; a
+    # breach still blocks) are 0 / not run and listed when they cannot be calculated (COMPONENT_POLICY).
+    ledger = ComponentLedger(COMPONENT_POLICY)
 
     # 0. Absence-benefit allowances / top-ups join the earnings as their own
     #    earning types (classified per obligation like any other earning).
@@ -1015,7 +1027,7 @@ def calculate(ctx: PayrollContext) -> dict:
 
     # 8. KTG (sickness) — only when a LIVE KTG_POLICY scheme is assigned; the
     #    policy's rate/split on KTG's own classified base.
-    ktg = _calculate_ktg(ctx, pack, ktg_base)
+    ktg = ledger.run("ktg", lambda: _calculate_ktg(ctx, pack, ktg_base), None)
     ktg_employee = ktg["employee"] if ktg else ZERO
     ktg_employer = ktg["employer"] if ktg else ZERO
 
@@ -1034,7 +1046,9 @@ def calculate(ctx: PayrollContext) -> dict:
 
     # 10b. FAK contribution (employer from the FAK scheme; employee share only
     #      where the work canton's pack configures one) on the AHV base.
-    fak_contrib = _calculate_fak_contributions(ctx, pack, bases.get(CH_AHV, ZERO))
+    fak_contrib = ledger.run("fak_contribution", lambda: _calculate_fak_contributions(ctx, pack, bases.get(CH_AHV, ZERO)),
+                             {"employer_pct": ZERO, "employee_pct": None, "canton": getattr(ctx, "ch_work_canton", None),
+                              "employer": ZERO, "employee": ZERO})
 
     # 11. Totals
     employee_total = (ahv_ee + iv_ee + eo_ee + alv_ee + bvg_ee + uvg_employee + ktg_employee + qst_total
@@ -1050,7 +1064,9 @@ def calculate(ctx: PayrollContext) -> dict:
     family_allowance_total = fak_child_total + fak_education_total
 
     # 11c. Wage floor — a blocking validation, never a top-up.
-    wage_floor = _check_wage_floor(ctx, pack)
+    wage_floor = ledger.run("wage_floor", lambda: _check_wage_floor(ctx, pack),
+                            {"rule": "NOT_CHECKED", "basis": None, "skipped": [], "checks": []},
+                            never_skip=("ch_wage_floor_shortfall",))
     absence_total = sum((_dec(ctx.earnings.get(t)) for t in CH_ABSENCE_EARNING_TYPES), ZERO)
 
     # 12. Build lines for snapshot (AHV/IV/EO/ALV/Admin lines)
@@ -1280,6 +1296,9 @@ def calculate(ctx: PayrollContext) -> dict:
         # Absence-benefit earnings (part of gross, each its own earning type)
         "ch_absence_earnings_total": absence_total,
         # Snapshot / trace
+        "ch_warnings": list(getattr(ctx, "ch_derived_notes", None) or []) + list(pack.warnings),
+        "skipped_components": ledger.skipped,
+        "calculation_warnings": ledger.warnings(),
         "ch_calculation_trace": {
             "lines": lines,
             "bases": {k: str(v) for k, v in bases.items()},

@@ -122,12 +122,21 @@ def calculate_paye(gross: Decimal, code: TaxCode, profile, frequency: str, pay_d
 
     if code.income_class != MAIN:
         pack.block(E.TAX_CODE_UNSUPPORTED, f"tax code {code.code} has no calculation branch")
-    methods = [r for r in pack.table(content.NZ_PAYE_METHOD_RULE, "paye_main_method")
-               if upper(field(r, "filing_status")) == frequency]
-    method = _single(pack, methods, f"paye_main_method:{frequency}", f"PAYE method for {frequency}")
-    if upper(field(method, "tax_formula")) != ANNUALISE_BANDS:
-        pack.block(E.keyed(E.ROW_MISSING, "paye_main_method", frequency), "unknown PAYE method")
-    factor = dec(field(method, "flat_amount"))
+    all_methods = pack.table(content.NZ_PAYE_METHOD_RULE, "paye_main_method", required=False)
+    if not all_methods and frequency in content.NZ_DOCUMENTED_ANNUALISATION:
+        # Owner decision 2026-12-05: with no method rows in the pack, annualise by the
+        # pay periods per year documented in the engine plan (P3_CALCULATION_ENGINE_PLAN,
+        # IMPLEMENTATION_HANDOFF_P3_P10) and say so on the payslip. Rows added to the
+        # pack through the normal approval flow replace this.
+        factor = Decimal(content.NZ_DOCUMENTED_ANNUALISATION[frequency])
+        pack.warnings.append(f"PAYE: the pack has no main-method rows; {frequency.lower()} pay annualised x {factor} "
+                             "(documented method).")
+    else:
+        methods = [r for r in all_methods if upper(field(r, "filing_status")) == frequency]
+        method = _single(pack, methods, f"paye_main_method:{frequency}", f"PAYE method for {frequency}")
+        if upper(field(method, "tax_formula")) != ANNUALISE_BANDS:
+            pack.block(E.keyed(E.ROW_MISSING, "paye_main_method", frequency), "unknown PAYE method")
+        factor = dec(field(method, "flat_amount"))
     if factor <= ZERO:
         pack.block(E.keyed(E.ROW_MISSING, "paye_main_method", frequency), "the annualisation factor is not set")
     annual = gross * factor

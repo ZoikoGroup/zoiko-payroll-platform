@@ -928,6 +928,11 @@ class EmployeeStatutoryProfile(Base):
     ie_emergency_reason        = Column(Text, nullable=True)
     ie_emergency_week          = Column(Integer, nullable=True)
 
+    @property
+    def ie_ppsn_on_file(self) -> "bool | None":
+        """API view of the PPSN: whether one is recorded, never the number itself."""
+        return bool(self.ie_ppsn) if self.country_code == "IE" else None
+
     # ── Sweden (SE) statutory attributes (ZP-SE-ENG-001 §2/§11 WorkerTaxProfile
     # + §20/§21 worker & social-insurance profile) ────────────────────────────
     # The applicability resolver (engine/countries/sweden.py) reads these in
@@ -1881,6 +1886,9 @@ class PayslipItem(Base):
     tax_policy_pack_id = Column(Integer, ForeignKey("payroll_jurisdiction_packs.id"), nullable=True)
     tax_policy_version  = Column(String(20), nullable=True)
     tax_rule_snapshot   = Column(JSON, nullable=True)
+    # Component-level skip-and-continue (2026-12-06): {"skipped": [{component, kind, key, reason, why}],
+    # "warnings": [...]} for components that could not be calculated and were set to 0 (audit). NULL = none.
+    calculation_warnings = Column(JSON, nullable=True)
     # Same immutability contract as tax_rule_snapshot above, for YTD-based
     # caps (Canada CPP/CPP2/EI today) instead of rate/slab values: freezes
     # the before/after cumulative figures this payslip actually consumed

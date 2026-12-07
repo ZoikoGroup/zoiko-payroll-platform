@@ -24,6 +24,7 @@ at the time.
 
 from __future__ import annotations
 
+import logging
 from datetime import date as date_cls
 from typing import List, Optional, Tuple
 
@@ -32,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.payroll.models import ContributionRate, JurisdictionPack, TaxSlab
 
+_logger = logging.getLogger("zoiko")
 
 # Rule types that represent a genuine income-tax bracket (something
 # _calculate_annual_tax can actually compute a progressive tax from).
@@ -154,7 +156,46 @@ def _find_active_tax_pack(
         pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state == state))
         if pack and _pack_has_income_tax_slabs(db, pack.id):
             return pack
-    return _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state.is_(None)))
+    pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state.is_(None)))
+    if pack is None and country in CARRY_FORWARD_COUNTRIES:
+        pack = find_latest_ended_pack(db, country, None, as_of, tax_regime=tax_regime)
+    return pack
+
+
+# Group A (2026-12-04): when no Active pack covers the date (a new year's pack not
+# loaded yet), these countries keep calculating with the most recent Active pack
+# that has already ended, the way Group C countries keep using their last copied
+# rates, instead of refusing every employee. Each use is logged as
+# [pack-carry-forward] and pinned on the payslip's tax snapshot as that pack.
+CARRY_FORWARD_COUNTRIES = frozenset({"IE", "SE", "IT", "CH", "NZ"})
+
+
+def find_latest_ended_pack(
+    db: Session, country: str, state: Optional[str], as_of: date_cls, *,
+    tax_regime: Optional[str] = None, locality_must_be_null: bool = False,
+) -> Optional[JurisdictionPack]:
+    """The most recent Active tax pack for (country, state) that ENDED before
+    `as_of`. Never a pack that starts after `as_of`, never a Draft/Approved pack."""
+    q = db.query(JurisdictionPack).filter(
+        JurisdictionPack.pack_type == "tax",
+        JurisdictionPack.status == "Active",
+        JurisdictionPack.jurisdiction_country == country,
+        JurisdictionPack.jurisdiction_state.is_(None) if state is None else JurisdictionPack.jurisdiction_state == state,
+        JurisdictionPack.effective_to.isnot(None),
+        JurisdictionPack.effective_to < as_of,
+        (JurisdictionPack.effective_from.is_(None)) | (JurisdictionPack.effective_from <= as_of),
+    )
+    if locality_must_be_null:
+        q = q.filter(JurisdictionPack.jurisdiction_locality.is_(None))
+    if tax_regime:
+        q = q.filter(or_(JurisdictionPack.tax_regime.is_(None), JurisdictionPack.tax_regime == tax_regime))
+    pack = q.order_by(JurisdictionPack.effective_to.desc(), JurisdictionPack.id.desc()).first()
+    if pack is not None:
+        _logger.warning(
+            "[pack-carry-forward] country=%s state=%s date=%s: no Active pack in force; "
+            "using %s (ended %s)", country, state, as_of, pack.pack_id, pack.effective_to,
+        )
+    return pack
 
 
 def resolve_tax_configuration(
@@ -232,6 +273,10 @@ def _resolve_uncached(
     pack = _find_active_tax_pack(db, country, state, tax_regime, as_of)
     if not pack:
         return [], [], None
+    if pack.effective_to is not None and pack.effective_to < as_of:
+        # A carried-forward pack (CARRY_FORWARD_COUNTRIES): use the rows that were
+        # in force on its last day, so rows with their own date window carry too.
+        as_of = pack.effective_to
 
     rates = (
         db.query(ContributionRate)

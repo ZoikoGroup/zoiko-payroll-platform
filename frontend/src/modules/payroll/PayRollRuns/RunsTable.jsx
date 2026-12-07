@@ -288,11 +288,31 @@ export default function RunsTable({
                                 <span className="h-1.5 w-1.5 rounded-full bg-error" />
                                 {emp.blocked ? "Blocked" : "Not calculated"}
                               </span>
+                            ) : emp.warnings?.length ? (
+                              <span
+                                title={emp.warnings.join(" | ")}
+                                data-testid="warning-status"
+                                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-warning/10 text-warning cursor-help"
+                              >
+                                <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+                                Calculated, check
+                              </span>
                             ) : (
                               <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-primary/10 text-primary">
                                 <span className="h-1.5 w-1.5 rounded-full bg-primary" />
                                 Ready
                               </span>
+                            )}
+                            {!emp.blocked && emp.warnings?.length > 0 && (
+                              <p className="mt-1 max-w-[240px] text-[10px] leading-tight text-warning" title={emp.warnings.join(" | ")}
+                                 data-testid="warning-reason">
+                                {emp.warnings[0]}{emp.warnings.length > 1 ? ` (+${emp.warnings.length - 1} more)` : ""}
+                              </p>
+                            )}
+                            {!emp.blocked && emp.skippedComponents?.length > 0 && (
+                              <p className="mt-0.5 max-w-[240px] text-[10px] leading-tight text-warning" data-testid="skipped-components">
+                                Not calculated: {emp.skippedComponents.map((s) => s.component).join(", ")}
+                              </p>
                             )}
                             {emp.blocked && (emp.blockedReasonMessage || emp.blockedReasonCode) && (
                               <p className="mt-1 max-w-[240px] text-[10px] leading-tight text-error" title={shortBlockedReason(emp)}

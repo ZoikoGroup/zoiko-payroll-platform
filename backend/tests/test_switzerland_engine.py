@@ -810,18 +810,16 @@ def test_ktg_base_differs_from_uvg():
     assert {l["base"] for l in uvgb_lines} == {"11000.00"}
 
 
-def test_ktg_assigned_without_rate_blocks():
-    ctx = _uvg_ctx(ktg_classified=True, ktg_rules={})
-    with pytest.raises(SwitzerlandCalculationBlockedError) as exc:
-        calculate(ctx)
-    assert "ch_ktg_policy:rate_missing" in str(exc.value.key)
+def test_ktg_assigned_without_rate_is_skipped():
+    """KTG is OPTIONAL since 2026-12-06: not calculated (0) and listed with its reason."""
+    out = calculate(_uvg_ctx(ktg_classified=True, ktg_rules={}))
+    assert [(s["component"], s["key"]) for s in out["skipped_components"]] == [("ktg", "ch_ktg_policy:rate_missing")]
 
 
-def test_ktg_assigned_without_share_blocks():
-    ctx = _uvg_ctx(ktg_classified=True, ktg_rules={"rate_pct": "1.2"})
-    with pytest.raises(SwitzerlandCalculationBlockedError) as exc:
-        calculate(ctx)
-    assert "ch_ktg_policy:share_missing" in str(exc.value.key)
+def test_ktg_assigned_without_share_is_skipped():
+    """KTG is OPTIONAL since 2026-12-06: not calculated (0) and listed with its reason."""
+    out = calculate(_uvg_ctx(ktg_classified=True, ktg_rules={"rate_pct": "1.2"}))
+    assert [(s["component"], s["key"]) for s in out["skipped_components"]] == [("ktg", "ch_ktg_policy:share_missing")]
 
 
 # ── CH Step 10: QST (Quellensteuer) — canton model + tariff row from context ─
@@ -1064,12 +1062,11 @@ def test_qst_aperiodic_without_rate_row_blocks():
     assert "ch_qst_aperiodic_rate" in str(exc.value.key)
 
 
-def test_ktg_assigned_without_rules_blocks():
+def test_ktg_assigned_without_rules_is_skipped():
     ctx = _uvg_ctx(ktg_classified=True, ktg_rules={"rate_pct": "1.2", "employee_share_pct": "25"})
     ctx.ch_ktg_scheme_rules = None
-    with pytest.raises(SwitzerlandCalculationBlockedError) as exc:
-        calculate(ctx)
-    assert "ch_ktg_policy:rules_missing" in str(exc.value.key)
+    out = calculate(ctx)
+    assert [(s["component"], s["key"]) for s in out["skipped_components"]] == [("ktg", "ch_ktg_policy:rules_missing")]
 
 
 @pytest.mark.parametrize("share", ["150", "-1"])
