@@ -37639,6 +37639,18 @@ def _render_fr_payslip_pdf_or_none(db, data, item, run, company_name, company_ad
     return _fr.render_fr_payslip(view)
 
 
+def _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address):
+    from app.modules.payroll import uae_payslip_pdf as _ae
+    snap = getattr(item, "ae_calculation_snapshot", None)
+    if not snap:
+        return None
+    earnings, deductions = payslip_line_items_coded(dict(data), "AE")
+    view = _ae.ae_payslip_view(data, snap, earnings, deductions, total_deductions=item.total_deductions, net_pay=item.net_pay,
+                               company_name=company_name, company_address=company_address, period_label=run.period_label,
+                               pay_date=run.pay_date)
+    return _ae.render_ae_payslip(view) if view is not None else None
+
+
 def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: int = None) -> bytes:
     """Renders a professional PDF payslip document styled after the Nova Tech
     Solutions template: navy blue header, bordered grid tables, side-by-side
@@ -37727,6 +37739,12 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         _fr_pdf = _render_fr_payslip_pdf_or_none(db, data, item, run, company_name, company_address)
         if _fr_pdf is not None:
             return _fr_pdf
+    # United Arab Emirates: lists the employee deduction lines the AE engine calculated (pension with base / rate), the employer
+    # contributions in their own section, and "No deductions" when there are none; the generic layout if they do not reconcile.
+    if country == "AE" or (item.country_code or "").upper() == "AE":
+        _ae_pdf = _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address)
+        if _ae_pdf is not None:
+            return _ae_pdf
     sym = _get_currency_symbol(country)
 
     def fmt(val):
