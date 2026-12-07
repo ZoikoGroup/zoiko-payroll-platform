@@ -43772,6 +43772,56 @@ def france_pas_rate_warnings(db: Session, data: "FrancePASRateUpsert") -> List[s
     return []
 
 
+_FR_PAS_LIVE_STATUSES = ("ACTIVE", "PENDING", "STALE")
+
+
+def _fr_pas_period_text(start: date, end: Optional[date]) -> str:
+    return f"{start} to {end}" if end else f"{start} onwards (open-ended)"
+
+
+def _fr_pas_replaceable(existing: FrancePASRate, new_from: date, new_to: Optional[date]) -> bool:
+    """The established replacement path: a NEW OPEN-ENDED rate starting after a still-open ACTIVE/PENDING one closes it the day before."""
+    return (new_to is None and existing.effective_to is None and existing.status in ("ACTIVE", "PENDING")
+            and existing.effective_from < new_from)
+
+
+def _fr_pas_conflicts(db: Session, organization_id: int, employee_id: int, new_from: date, new_to: Optional[date],
+                      exclude_ids: tuple = ()) -> List[FrancePASRate]:
+    """Live rows of the employee whose period really OVERLAPS [new_from, new_to] (new_to None = open-ended). A period that ends before the
+    next one starts does not overlap, so an earlier period received after the fact can be recorded."""
+    rows = (db.query(FrancePASRate)
+            .filter(FrancePASRate.organization_id == organization_id, FrancePASRate.employee_id == employee_id,
+                    FrancePASRate.status.in_(_FR_PAS_LIVE_STATUSES)).all())
+    out = []
+    for r in rows:
+        if r.id in exclude_ids:
+            continue
+        starts_before_new_ends = new_to is None or r.effective_from <= new_to
+        ends_after_new_starts = r.effective_to is None or r.effective_to >= new_from
+        if starts_before_new_ends and ends_after_new_starts:
+            out.append(r)
+    return out
+
+
+def _assert_fr_pas_period_free(db: Session, organization_id: int, employee_id: int, new_from: date, new_to: Optional[date],
+                               exclude_ids: tuple = ()) -> List[FrancePASRate]:
+    """Refuse a real overlap (naming the conflicting period). Returns the open rows the new rate REPLACES (to be closed on write)."""
+    replaced = []
+    for r in _fr_pas_conflicts(db, organization_id, employee_id, new_from, new_to, exclude_ids):
+        if _fr_pas_replaceable(r, new_from, new_to):
+            replaced.append(r)
+            continue
+        if new_to is None and r.effective_to is None and r.effective_from >= new_from:
+            raise BadRequestException(
+                f"Employee {employee_id} already has a PAS rate from {r.effective_from}; "
+                "a replacement must start after it (or record it as a correction).")
+        raise BadRequestException(
+            f"Employee {employee_id} already has a PAS rate (#{r.id}, {r.status}) for {_fr_pas_period_text(r.effective_from, r.effective_to)}; "
+            f"the new period {_fr_pas_period_text(new_from, new_to)} overlaps it. Give the new period an end date before "
+            f"{r.effective_from} (a closed earlier period is fine), or record it as a correction.")
+    return replaced
+
+
 def ingest_france_pas_rate(
     db: Session, organization_id: int, data: "FrancePASRateUpsert", actor_id: Optional[int] = None,
     *, require_approval: bool = False, validate_only: bool = False,
@@ -43832,9 +43882,11 @@ def ingest_france_pas_rate(
     if not employee:
         raise NotFoundException("PayrollEmployee", data.employeeId)
 
+    exclude = (data.correctionOfId,) if data.correctionOfId is not None else ()
     if validate_only:
-        # A dry run (the import preview): every rule above has passed and the employee exists; also check the correction target, then
-        # stop. Nothing is written.
+        # A dry run (the import preview): every rule above has passed and the employee exists; also check the correction target and the
+        # period overlap, then stop. Nothing is written.
+        _assert_fr_pas_period_free(db, organization_id, data.employeeId, data.effectiveFrom, data.effectiveTo, exclude)
         if data.correctionOfId is not None:
             prior = (db.query(FrancePASRate).filter(FrancePASRate.id == data.correctionOfId,
                                                     FrancePASRate.organization_id == organization_id).first())
@@ -43845,6 +43897,7 @@ def ingest_france_pas_rate(
                                           f"not {data.employeeId} — a correction must replace the same employee's rate.")
         return None
     if require_approval:
+        _assert_fr_pas_period_free(db, organization_id, data.employeeId, data.effectiveFrom, data.effectiveTo, exclude)
         return _stage_france_pas_rate(db, organization_id, data, source, actor_id)
 
     if data.correctionOfId is not None:
@@ -43858,19 +43911,10 @@ def ingest_france_pas_rate(
                 f"correctionOfId {data.correctionOfId} belongs to employee {prior.employee_id}, "
                 f"not {data.employeeId} — a correction must replace the same employee's rate."
             )
+        _assert_fr_pas_period_free(db, organization_id, data.employeeId, data.effectiveFrom, data.effectiveTo, exclude)
         prior.status = "CORRECTED"
     else:
-        open_rows = (db.query(FrancePASRate)
-                     .filter(FrancePASRate.organization_id == organization_id,
-                             FrancePASRate.employee_id == data.employeeId,
-                             FrancePASRate.status.in_(["ACTIVE", "PENDING"]),
-                             FrancePASRate.effective_to.is_(None)).all())
-        for previous in open_rows:
-            if previous.effective_from >= data.effectiveFrom:
-                raise BadRequestException(
-                    f"Employee {data.employeeId} already has a PAS rate from {previous.effective_from}; "
-                    "a replacement must start after it (or record it as a correction)."
-                )
+        for previous in _assert_fr_pas_period_free(db, organization_id, data.employeeId, data.effectiveFrom, data.effectiveTo):
             previous.status = "STALE"
             previous.effective_to = data.effectiveFrom - timedelta(days=1)
 
@@ -43963,23 +44007,15 @@ def approve_france_pas_rate(db: Session, organization_id: int, rate_id: int, app
             raise BadRequestException("Say why the PAS rate is rejected.")
         row.status = "REJECTED"
     elif decision == "approve":
+        skip = (row.id,) + ((row.correction_of_id,) if row.correction_of_id is not None else ())
+        replaced = _assert_fr_pas_period_free(db, organization_id, row.employee_id, row.effective_from, row.effective_to, skip)
         if row.correction_of_id is not None:
             prior = db.query(FrancePASRate).filter(FrancePASRate.id == row.correction_of_id).first()
             if prior is not None:
                 prior.status = "CORRECTED"
-        else:
-            open_rows = (db.query(FrancePASRate)
-                         .filter(FrancePASRate.organization_id == organization_id, FrancePASRate.employee_id == row.employee_id,
-                                 FrancePASRate.id != row.id, FrancePASRate.status.in_(["ACTIVE", "PENDING"]),
-                                 FrancePASRate.effective_to.is_(None)).all())
-            for previous in open_rows:
-                if previous.effective_from >= row.effective_from:
-                    raise BadRequestException(
-                        f"Employee {row.employee_id} already has a PAS rate from {previous.effective_from}; "
-                        "a replacement must start after it (or record it as a correction).")
-            for previous in open_rows:
-                previous.status = "STALE"
-                previous.effective_to = row.effective_from - timedelta(days=1)
+        for previous in replaced:
+            previous.status = "STALE"
+            previous.effective_to = row.effective_from - timedelta(days=1)
         row.status = "ACTIVE" if row.effective_from <= date.today() else "PENDING"
     else:
         raise BadRequestException("decision must be approve or reject.")
