@@ -145,10 +145,11 @@ def safe_routing(routing):
     if not isinstance(routing, list):
         return routing
     out = []
-    for r in mask_routing(routing):
+    for r in routing:
         if isinstance(r, dict) and r.get("key") == "iban":
-            r = {**r, "value": mask_iban(r.get("value")) if r.get("value") else r.get("value")}
-        out.append(r)
+            out.append({**r, "value": mask_iban(r.get("value")) if r.get("value") else r.get("value")})   # from the RAW value
+        else:
+            out.extend(mask_routing([r]))
     return out
 
 
