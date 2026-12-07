@@ -2,7 +2,7 @@
 Lazy imports only (tests/conftest.py documents why)."""
 from decimal import Decimal
 
-FULL_IBAN = "FR7630006000011234567890189"
+FULL_IBAN = "FR7630006000011234567890188"
 SNAP = {
     "net_social": "3700.00", "net_imposable": "3800.00", "net_a_payer": "3500.00", "employer_total": "1500.00",
     "bases": {"gross": "4333.33", "pas": "3800.00"},
@@ -81,7 +81,7 @@ def test_mask_iban_keeps_country_and_last_four_only():
     from app.modules.payroll.employee_validation import mask_iban
 
     masked = mask_iban(FULL_IBAN)
-    assert masked.startswith("FR") and masked.endswith("0189") and FULL_IBAN not in masked
+    assert masked.startswith("FR") and masked.endswith("0188") and FULL_IBAN not in masked
     assert mask_iban(masked) == masked
     assert mask_iban(None) is None
 
