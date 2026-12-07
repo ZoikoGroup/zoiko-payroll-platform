@@ -1113,7 +1113,7 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
         },
         "employee": {
             "name": data.get("employee") or "",
-            "id": data.get("employeeId"),
+            "id": data.get("employeeCode") or "",      # the employee code (FR015), never the internal database id
             "department": data.get("department") or "",
             "designation": data.get("designation") or "",
             "date_of_joining": _fmt_date(data.get("dateOfJoining")),

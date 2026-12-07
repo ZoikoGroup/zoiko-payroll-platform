@@ -542,7 +542,7 @@ def _ae_pension(ctx: Ctx):
 
 @requirement(key="ae.employee.gcc_pack_row", country="AE", level="employee", category="SPEC",
              label="GCC home-country contribution rates in the pack",
-             fix=Fix(SPEC_GAP, "ZP-AE-ENG-001 gives no GCC rates; Super Admin must add 'ae_gcc_<cc>' from an official source", who="Zoiko Super Admin"),
+             fix=_super_admin("united-arab-emirates", "Compliance > United Arab Emirates > Contribution rates: add 'ae_gcc_<cc>' (employee and employer share) from the home authority's official source"),
              description="GCC nationals always block until an 'ae_gcc_<cc>' row exists.")
 def _ae_gcc_row(ctx: Ctx):
     f = _facts(ctx.emp)
