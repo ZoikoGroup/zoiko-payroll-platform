@@ -342,7 +342,7 @@ def _fr_establishment(ctx: Ctx):
 
 
 @requirement(key="nz.org.employer_profile", country="NZ", level="org", category="ORG", label="Employer profile (IRD, remittance class) - Active",
-             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > New Zealand (a second person approves)", path="/payroll/compliance",
+             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > New Zealand (a second person approves)", path="/payroll/compliances?tab=nz",
                      who="org admin + second approver"),
              description="NZ_EMPLOYER_PROFILE_MISSING: an Active employer profile is required.")
 def _nz_employer(ctx: Ctx):
@@ -356,7 +356,7 @@ def _nz_employer(ctx: Ctx):
 @requirement(key="jp.org.employer_registration", country="JP", level="org", category="ORG",
              label="Employer registration (insurer type, prefecture, EI industry class) - Active",
              fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > Japan > Employer registration (a second person approves)",
-                     path="/payroll/compliance", who="org admin + second approver"),
+                     path="/payroll/compliances?tab=jp", who="org admin + second approver"),
              description="The Japan engine reads the Active registration for insurer, prefecture and employment-insurance class.")
 def _jp_registration(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpEmployerRegistration as R
@@ -367,8 +367,8 @@ def _jp_registration(ctx: Ctx):
 
 
 @requirement(key="mx.org.imss_registration", country=_MX_CODE, level="org", category="ORG", label="IMSS employer registration (registro patronal) - Active",
-             fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > Mexico > IMSS registrations (a second org admin approves, D-28)",
-                     path="/payroll/employer-statutory?tab=mx", who="org admin + second approver"),
+             fix=Fix(ORG_SCREEN, "Payroll > Compliances > Mexico Compliance Centre > IMSS registrations (a second org admin approves, D-28)",
+                     path="/payroll/compliances?tab=mx", who="org admin + second approver"),
              description="MX_NO_REGISTRATION: an ACTIVE, in-force IMSS registration is required.")
 def _mx_registration(ctx: Ctx):
     from app.modules.payroll.models import PayrollMxImssRegistration as R
