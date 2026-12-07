@@ -105,13 +105,13 @@ export default function JPComplianceCentreTab() {
         actions={[{ label: "Approve", show: isDraft, run: (r) => approveJpEmployerRegistration(r.id), ok: "Registration approved." }]}
         fields={[
           { key: "effective_from", label: "Effective from", type: "date", required: true },
-          { key: "corporate_number", label: "Corporate number (13 digits)" },
+          { key: "corporate_number", label: "Corporate number (13 digits, check digit verified)" },
           { key: "withholding_tax_office", label: "Withholding tax office" },
           { key: "withholding_payer_status", label: "Withholding payment", type: "select", options: ["STANDARD", "SMALL_EMPLOYER_SPECIAL"] },
           { key: "jps_office_symbol", label: "JPS office symbol" },
           { key: "jps_office_number", label: "JPS office number" },
           { key: "health_insurer_type", label: "Health insurer", type: "select", options: ["KYOKAI_KENPO", "HEALTH_INSURANCE_SOCIETY"], required: true },
-          { key: "health_insurer_prefecture", label: "Kyokai prefecture (JIS 01-47)" },
+          { key: "health_insurer_prefecture", label: "Kyokai prefecture (JIS 01-47, required for Kyokai Kenpo)" },
           { key: "health_insurer_code", label: "Society insurer code" },
           { key: "si_deduction_timing", label: "SI deduction timing", type: "select", options: ["CURRENT_MONTH", "FOLLOWING_MONTH"] },
           { key: "labour_insurance_number", label: "Labour insurance number (14 digits)" },
