@@ -537,6 +537,74 @@ def _ch_statutory_profile(ctx: Ctx):
             else f"no CH statutory profile is in force on {ctx.pay_date.isoformat()}")
 
 
+# ── Netherlands, 2026-12-07 ───────────────────────────────────────────────
+# A run blocked every NL employee with "employee has no Netherlands statutory profile in force on the pay date" while
+# readiness listed nothing. Same order and words as engine/countries/netherlands.calculate; the profile is created from
+# the employee form / import / bulk edit (declared_profiles) or the Netherlands panel on the employee page.
+
+_NL_FIX = "Employees → Update Employees / import / fill-in sheet (Netherlands payroll facts), or the Netherlands panel"
+
+
+@requirement(key="nl.employee.statutory_profile", country="NL", level="employee", category="EMP",
+             label="Dutch statutory profile (table colour, Zvw path, employee insurances)",
+             fix=_employee_profile_fix("nl_table_color", _NL_FIX),
+             description="Wage-tax table, Zvw and employee-insurance premiums come only from this profile; never assumed.")
+def _nl_statutory_profile(ctx: Ctx):
+    return (None if _profile_for(ctx, "NL") is not None
+            else "employee has no Netherlands statutory profile in force on the pay date")
+
+
+@requirement(key="nl.employee.date_of_birth", country="NL", level="employee", category="EMP", label="Date of birth",
+             fix=_employee_profile_fix("date_of_birth", "Employee form / import: Date of birth"),
+             description="Decides the AOW cohort of the wage-tax table and the minimum-wage age.")
+def _nl_date_of_birth(ctx: Ctx):
+    return None if ctx.emp.date_of_birth else "date of birth is required (AOW cohort, minimum-wage age)"
+
+
+@requirement(key="nl.employee.profile_facts", country="NL", level="employee", category="EMP",
+             label="Dutch profile facts (cross-border status, table colour, insurances, Zvw path)",
+             fix=_employee_profile_fix("nl_zvw_path", _NL_FIX),
+             description="Each fact the calculation needs from the profile; the first one missing is named.")
+def _nl_profile_facts(ctx: Ctx):
+    from app.modules.payroll.engine.jurisdictions.netherlands.zvw import ZvwPathError, normalise_path
+
+    p = _profile_for(ctx, "NL")
+    if p is None:                                            # the profile card reports it
+        return None
+    if (p.nl_cross_border_status or "NONE").upper() not in ("NONE", "SUPPORTED"):
+        return "unsupported cross-border / A1 case — live payroll is blocked (spec §11)"
+    color = (p.nl_table_color or "").upper()
+    if not color:
+        return "wage-tax table colour not recorded on the employee's NL profile"
+    if color != "WHITE":
+        return "GREEN-table (former employment) payments are not certified in this release (NL-001)"
+    if p.nl_ei_insured is None:
+        return "employee-insurance coverage is not recorded on the NL profile"
+    if not p.nl_ei_insured and not p.nl_insurance_exception_code:
+        return "employee is not insured for the employee insurances but no exception code/evidence is recorded"
+    try:
+        normalise_path(p.nl_zvw_path)
+    except ZvwPathError as exc:
+        return str(exc)
+    return None
+
+
+@requirement(key="nl.employee.contract", country="NL", level="employee", category="EMP",
+             label="Dutch contract version (AWf class)",
+             fix=Fix(ORG_SCREEN, "Employees → the employee → Netherlands panel: Contract", path="/payroll/employees",
+                     who="org admin / payroll admin"),
+             description="An insured employee's AWf low/high rate is derived from the contract in force; never assumed.")
+def _nl_contract(ctx: Ctx):
+    from app.modules.payroll import netherlands_service
+
+    p = _profile_for(ctx, "NL")
+    if p is None or not p.nl_ei_insured:
+        return None
+    if netherlands_service.contract_in_force(ctx.db, ctx.org_id, ctx.emp.id, ctx.pay_date) is not None:
+        return None
+    return "no contract version in force — the AWf class is derived from contract facts (NL-015)"
+
+
 _AE_NATIONALITY = ("EXPATRIATE", "UAE_NATIONAL", "GCC_NATIONAL")
 _AE_GCC = ("SA", "KW", "OM", "BH", "QA")
 

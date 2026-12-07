@@ -166,7 +166,36 @@ def _ch() -> List[Declared]:
     ]
 
 
-_BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch}
+# Netherlands (2026-12-07): the NL statutory profile was only creatable one employee at a time in the Netherlands panel,
+# so a bulk-imported workforce stayed blocked with "no Netherlands statutory profile in force". Same values as
+# netherlands_service._ALLOWED (a test keeps them identical); not imported for the same load-order reason as SE above.
+NL_TABLE_COLORS = ("WHITE", "GREEN")
+NL_ZVW_PATHS = ("EMPLOYER_LEVY", "EMPLOYEE_CONTRIBUTION")
+NL_CROSS_BORDER_STATUSES = ("NONE", "SUPPORTED", "BLOCKED")
+
+
+def _nl() -> List[Declared]:
+    return [
+        Declared("nl_table_color", "Wage-tax table colour", "select", NL_TABLE_COLORS,
+                 note="WHITE for ordinary employment income; GREEN (former employment) is not certified in this release."),
+        Declared("nl_zvw_path", "Zvw path", "select", NL_ZVW_PATHS,
+                 note="EMPLOYER_LEVY for ordinary employees; never assumed."),
+        Declared("nl_ei_insured", "Insured for employee insurances (WW/WIA/ZW)", "select", _YES_NO,
+                 note="NO also needs the insurance exception code."),
+        Declared("nl_insurance_exception_code", "Insurance exception code (when not insured)", "text"),
+        Declared("nl_cross_border_status", "Cross-border / A1 status", "select", NL_CROSS_BORDER_STATUSES,
+                 note="NONE for an ordinary Dutch employee; BLOCKED stops payroll."),
+        Declared("nl_contract_hours_per_week", "Contract hours per week", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",
+                 error="Contract hours per week must be a number such as 40."),
+        Declared("nl_vacation_allowance_pct", "Vacation allowance (%)", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",
+                 error="Vacation allowance must be a percentage such as 8."),
+        Declared("nl_voluntary_extra_withholding", "Voluntary extra wage tax (EUR per period)", "text",
+                 pattern=r"^\d{1,7}(\.\d{1,2})?$", error="Voluntary extra wage tax must be an amount in EUR."),
+    ]
+
+
+_BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch,
+                                                      "NL": _nl}
 
 
 def declared_fields(country: str) -> List[Declared]:
@@ -282,7 +311,7 @@ def _same_value(current, wanted) -> bool:
 
 
 def _declared_profile(db, employee, facts: dict, actor_id, country: str, convert=None) -> List[str]:
-    """SE / IT / CH: the statutory profile from the declared facts (in force at once, validated by the country's own
+    """SE / IT / CH / NL: the statutory profile from the declared facts (in force at once, validated by the country's own
     profile rules).
 
     - No profile yet: the first version, effective from the date of joining.
@@ -340,6 +369,14 @@ def _ch_convert(values: dict) -> dict:
     return values
 
 
+def _nl_convert(values: dict) -> dict:
+    if "nl_ei_insured" in values:
+        values["nl_ei_insured"] = str(values["nl_ei_insured"]).upper() == "YES"
+    if "nl_insurance_exception_code" in values:
+        values["nl_insurance_exception_code"] = str(values["nl_insurance_exception_code"]).strip().upper()
+    return values
+
+
 def _upper_convert(*keys):
     def convert(values: dict) -> dict:
         for key in keys:
@@ -352,7 +389,8 @@ def _upper_convert(*keys):
 _APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
           "SE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SE"),
           "IT": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "IT", _upper_convert("it_tax_domicile_comune")),
-          "CH": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "CH", _ch_convert)}
+          "CH": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "CH", _ch_convert),
+          "NL": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "NL", _nl_convert)}
 
 
 def apply_declared_profiles(db, employee, actor_id: Optional[int] = None) -> List[str]:
