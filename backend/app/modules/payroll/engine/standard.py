@@ -576,6 +576,7 @@ class StandardStrategy(PayrollStrategy):
             ie_tax_year=deductions.get("ie_tax_year"),
             ie_calculation_trace=deductions.get("ie_calculation_trace"),
             ie_ytd_after=deductions.get("ie_ytd_after"),
+            ie_warnings=deductions.get("ie_warnings"),
             # Sweden (ZP-SE-ENG-001) — everything countries/sweden.py
             # returns; .get with the PayrollResult default keeps every
             # other country's result unchanged.
@@ -657,6 +658,7 @@ class StandardStrategy(PayrollStrategy):
             it_ytd_after=deductions.get("it_ytd_after"),
             it_employee_total=deductions.get("it_employee_total", Decimal("0")),
             it_calculation_trace=deductions.get("it_calculation_trace"),
+            it_warnings=deductions.get("it_warnings"),
             ch_result=deductions if "ch_calculation_trace" in deductions else None,
             # the flat ch_* PayrollResult fields (declared in base.py, previously
             # never populated — every one read 0): filled from the same CH dict
@@ -685,6 +687,9 @@ class StandardStrategy(PayrollStrategy):
             jp_result=deductions.get("jp_result"),
             # New Zealand (ZP-NZ-ENG-001). Absent from every non-NZ calculator dict.
             nz_result=deductions.get("nz_result"),
+            nz_warnings=deductions.get("nz_warnings"),
+            skipped_components=deductions.get("skipped_components"),
+            calculation_warnings=deductions.get("calculation_warnings"),
             # Poland (ZP-PL-ENG-001). Absent from every non-PL calculator dict.
             pl_result=deductions.get("pl_result"),
             # Malaysia (ZP-MY-ENG-001). Absent from every non-MY calculator dict.

@@ -632,6 +632,21 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             </div>
             )}
 
+            {/* COMPONENTS NOT CALCULATED (component-level skip-and-continue, 2026-12-06) */}
+            {!isBlocked && (payslip.calculationWarnings?.skipped?.length > 0 || payslip.calculationWarnings?.warnings?.length > 0) && (
+            <div className="mb-5 rounded-[8px] border border-warning/30 bg-warning/10 px-4 py-3" data-testid="payslip-calculation-warnings">
+              <p className="text-[13px] font-bold text-warning mb-1">Components not calculated</p>
+              <ul className="list-disc pl-5 text-[12px] text-warning">
+                {(payslip.calculationWarnings.skipped || []).map((s, i) => (
+                  <li key={`s${i}`}>{s.component}: {s.kind === "EMPLOYER_ONLY" ? "employer cost not calculated" : "not calculated"} ({s.reason})</li>
+                ))}
+                {(payslip.calculationWarnings.skipped || []).length === 0 && (payslip.calculationWarnings.warnings || []).map((w, i) => (
+                  <li key={`w${i}`}>{w}</li>
+                ))}
+              </ul>
+            </div>
+            )}
+
             {/* NET SALARY IN WORDS */}
             {!isBlocked && !isUk && (
             <div className="mb-5">

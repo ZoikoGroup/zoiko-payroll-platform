@@ -80,26 +80,39 @@ def calculate_kiwisaver(base: Decimal, election, dob, pay_date: date, pack: NzPa
             pack.block(E.KS_RATE_UNSUPPORTED, f"employee rate {employee_rate}% is not a standard KiwiSaver rate")
     employee = rnd(base * employee_rate / HUNDRED)
 
-    if dob is None:
-        pack.block(E.KS_AGE_UNKNOWN, "the member's date of birth is needed for employer contributions")
-    age = age_on(dob, pay_date)
-    compulsory = pack.amount("nz_ks_employer_min_age") <= age < pack.amount("nz_ks_employer_max_age")
-    minimum = pack.pct("nz_ks_employer_min_rate")
-    if reduction and field(election, "employer_matches_reduction"):
-        minimum = pack.pct("nz_ks_temporary_reduction_rate")
-    stated = field(election, "employer_rate_pct")
-    if compulsory:
-        employer_rate = dec(stated) if stated is not None else minimum
-        if employer_rate < minimum:
-            pack.block(E.KS_EMPLOYER_RATE_BELOW_MINIMUM,
-                       f"employer rate {employer_rate}% is below the compulsory minimum {minimum}%")
+    def employer_part():
+        if dob is None:
+            pack.block(E.KS_AGE_UNKNOWN, "the member's date of birth is needed for employer contributions")
+        age = age_on(dob, pay_date)
+        compulsory = pack.amount("nz_ks_employer_min_age") <= age < pack.amount("nz_ks_employer_max_age")
+        minimum = pack.pct("nz_ks_employer_min_rate")
+        if reduction and field(election, "employer_matches_reduction"):
+            minimum = pack.pct("nz_ks_temporary_reduction_rate")
+        stated = field(election, "employer_rate_pct")
+        if compulsory:
+            employer_rate = dec(stated) if stated is not None else minimum
+            if employer_rate < minimum:
+                pack.block(E.KS_EMPLOYER_RATE_BELOW_MINIMUM,
+                           f"employer rate {employer_rate}% is below the compulsory minimum {minimum}%")
+        else:
+            employer_rate = dec(stated) if stated is not None else ZERO
+        employer_gross = rnd(base * employer_rate / HUNDRED)
+        esct_rate, esct = None, ZERO
+        if employer_gross > ZERO:
+            esct_rate = _esct.resolve_esct_rate(election, pack)["rate"]
+            esct = _esct.calculate_esct(employer_gross, esct_rate, pack)
+        return age, compulsory, employer_rate, employer_gross, esct_rate, esct
+
+    # Component skip (2026-12-06): employer KiwiSaver + ESCT are employer-only; when they cannot be
+    # calculated they are 0 and listed (the employee deduction above is unaffected). A rate below the
+    # compulsory minimum is a real breach and still blocks.
+    ledger = getattr(pack, "ledger", None)
+    if ledger is None:
+        age, compulsory, employer_rate, employer_gross, esct_rate, esct = employer_part()
     else:
-        employer_rate = dec(stated) if stated is not None else ZERO
-    employer_gross = rnd(base * employer_rate / HUNDRED)
-    esct_rate, esct = None, ZERO
-    if employer_gross > ZERO:
-        esct_rate = _esct.resolve_esct_rate(election, pack)["rate"]
-        esct = _esct.calculate_esct(employer_gross, esct_rate, pack)
+        age, compulsory, employer_rate, employer_gross, esct_rate, esct = ledger.run(
+            "kiwisaver_employer", employer_part, (None, False, ZERO, ZERO, None, ZERO),
+            never_skip=(E.KS_EMPLOYER_RATE_BELOW_MINIMUM,))
     steps = [{"step": "employeeRate", "value": str(employee_rate), "note": "reduction" if reduction else None},
              {"step": "employee", "value": money(employee), "note": None},
              {"step": "employerRate", "value": str(employer_rate),

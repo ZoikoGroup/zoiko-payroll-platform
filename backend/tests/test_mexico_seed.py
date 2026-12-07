@@ -422,9 +422,13 @@ def test_validation_behaviour_is_unchanged_for_every_other_country():
     for country in ("US", "UK", "IN", "AU", "CA", "DE", "FR"):        # not opted in: still a no-op
         assert country not in _VALIDATION_ENABLED_COUNTRIES
         service._assert_jurisdiction_ready({}, [], country, None)
-    for country in sorted(_VALIDATION_SET_BEFORE_MX):               # opted in before MX: still refuse empty
+    # Opted in before MX: still refuse empty. Except IE (2026-12-04): it has no generic
+    # required key and its tax never comes from TaxSlab rows, so this shared gate has
+    # nothing to check; ireland.py itself refuses missing mandatory 2026 content.
+    for country in sorted(_VALIDATION_SET_BEFORE_MX - {"IE"}):
         with pytest.raises(MissingComplianceConfigurationError):
             service._assert_jurisdiction_ready({}, [], country, None)
+    service._assert_jurisdiction_ready({}, [], "IE", None)
     with pytest.raises(MissingComplianceConfigurationError):
         service._assert_jurisdiction_ready({}, [], "MX", None)
     with pytest.raises(MissingComplianceConfigurationError):

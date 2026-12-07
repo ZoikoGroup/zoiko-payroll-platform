@@ -484,6 +484,24 @@ REFUSED_TAX_CODES = tuple(code for code, _cls, status, *_ in NZ_TAX_CODES if sta
 # Each is filled ONLY from an archived authority artefact (source code in
 # the key) and signed at the named gate. Empty → every calculation needing
 # it BLOCKS.
+# Main-code PAYE annualisation by pay periods per year, as documented in the engine plan
+# (docs/new_zealand/P3_CALCULATION_ENGINE_PLAN.md: annual = gross x period_factor;
+# IMPLEMENTATION_HANDOFF_P3_P10.md main_paye). Owner decision 2026-12-05: used, with a warning
+# on the payslip, only while the pack's paye_main_method table has no rows.
+# Component classification for skip-and-continue (shared.ComponentLedger). (kind, why, value-key prefixes)
+COMPONENT_POLICY = {
+    "paye": ("MANDATORY", "PAYE income tax (tax code required)", ("nz_paye",)),
+    "acc_levy": ("MANDATORY", "ACC earner levy", ("nz_acc",)),
+    "kiwisaver_employee": ("CONDITIONAL_MANDATORY", "employee KiwiSaver for members", ("nz_ks_employee", "nz_ks_default")),
+    "student_loan": ("CONDITIONAL_MANDATORY", "student loan for SL tax codes", ("nz_sl",)),
+    "child_support": ("CONDITIONAL_MANDATORY", "child support with an IRD notice", ("nz_cs",)),
+    "kiwisaver_employer": ("EMPLOYER_ONLY", "employer KiwiSaver contribution and ESCT; employee pay unchanged",
+                           ("nz_ks_employer", "nz_esct")),
+}
+
+
+NZ_DOCUMENTED_ANNUALISATION = {"WEEKLY": "52", "FORTNIGHTLY": "26", "FOUR_WEEKLY": "13", "MONTHLY": "12"}
+
 NZ_EMPTY_TABLES = {
     # IRD payday PAYE method for main codes: period annualisation factors,
     # whole-dollar steps and order of operations (S1).

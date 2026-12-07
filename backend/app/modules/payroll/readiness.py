@@ -250,6 +250,11 @@ def _ae_pack_rates(ctx: Ctx):
     return f"{len(miss)} UAE pack row(s) have no value: {', '.join(miss)}" if miss else None
 
 
+# Empty authority tables the engine no longer needs because it uses a documented value with a row warning
+# (owner decision 2026-12-05): NZ main-code annualisation (content.NZ_DOCUMENTED_ANNUALISATION).
+_TABLES_WITH_DOCUMENTED_FALLBACK = {("NZ", "paye_main_method")}
+
+
 def _empty_tables_check(catalog_name: str, tables: dict, slug: str):
     def check(ctx: Ctx):
         from app.modules.payroll.models import TaxSlab
@@ -262,6 +267,8 @@ def _empty_tables_check(catalog_name: str, tables: dict, slug: str):
         for name, spec in tables.items():
             if spec.get("employer_content"):
                 continue
+            if (catalog_name, name) in _TABLES_WITH_DOCUMENTED_FALLBACK:
+                continue                                            # the engine uses the documented value (shown as a row warning)
             rts = spec.get("rule_types") or spec.get("rule_type")
             rts = (rts,) if isinstance(rts, str) else tuple(rts or ())
             if not rts:
@@ -411,6 +418,92 @@ def _fr_emp_pas(ctx: Ctx):
 
     return None if service.get_active_france_pas_rate(ctx.db, ctx.org_id, ctx.emp.id, as_of=ctx.pay_date) else \
         f"France PAS rate not available: no PAS record covers {ctx.pay_date.isoformat()} (PAS_NOT_RESOLVED)."
+
+
+# ── Ireland (ZP-IE-ENG-001), 2026-12-04 ──────────────────────────────────
+# Only the employee facts the Irish engine still BLOCKS on. The emergency week counter, the
+# MyFutureFund status and the minimum-wage check's working hours are derived / skipped with a
+# warning on the row instead (service._resolve_ie_calc_inputs, ireland.assert_labour_compliance),
+# so they are not "missing" here. Facts are read like payroll reads them: the statutory profile
+# version in force on the pay date first, then the employee form / import fields.
+
+def _ie_fact(ctx: Ctx, key: str):
+    from app.modules.payroll import service
+
+    profile = ctx.memo(("ie_profile", ctx.emp.id), lambda: service.resolve_employee_statutory_profile(
+        ctx.db, ctx.emp.id, ctx.org_id, as_of=ctx.pay_date))
+    if profile is not None and (profile.country_code or "").upper() == "IE":
+        value = getattr(profile, f"ie_{key}", None)
+        if value not in (None, ""):
+            return value
+    value = _facts(ctx.emp).get(key)
+    return None if value in (None, "") else value
+
+
+@requirement(key="ie.employee.prsi_class", country="IE", level="employee", category="EMP", label="PRSI class",
+             fix=_employee_profile_fix("prsi_class", "Employee form / import: PRSI Class"),
+             description="IE_PRSI_CLASS_MISSING / IE_PRSI_CLASS_UNSUPPORTED: the class decides PRSI; never defaulted.")
+def _ie_prsi_class(ctx: Ctx):
+    from app.modules.payroll.engine.countries.ireland import (
+        PRSI_CLASS_MISSING_MESSAGE, PRSI_LAUNCH_SUBCLASSES, prsi_class_unsupported_message,
+    )
+
+    value = str(_ie_fact(ctx, "prsi_class") or "").strip().upper()
+    if not value:
+        return f"{PRSI_CLASS_MISSING_MESSAGE} (Set the PRSI Class, usually A1, on the employee.)"
+    if value not in PRSI_LAUNCH_SUBCLASSES:
+        return prsi_class_unsupported_message(value)
+    return None
+
+
+@requirement(key="ie.employee.sector_wage_order", country="IE", level="employee", category="SPEC",
+             label="Sector wage order (ERO / SEO) rates",
+             fix=Fix(SPEC_GAP, "No certified ERO / SEO sector rates exist yet; set Sector Wage Order to NONE if it does not apply",
+                     who="spec owner"),
+             description="IE_SECTOR_RATE_ORDER_UNCONFIGURED: an ERO / SEO employee blocks until certified sector rates exist.")
+def _ie_sector_wage_order(ctx: Ctx):
+    value = str(_ie_fact(ctx, "sector_wage_order") or "NONE").strip().upper()
+    return (f"the employee is flagged as subject to a {value} sector wage order and no certified sector rate is configured."
+            if value in ("ERO", "SEO") else None)
+
+
+# ── Sweden, Italy, Switzerland (Group A), 2026-12-05 ─────────────────────
+# Each needs the employee's statutory profile in force on the pay date. The reason is the engine's own block text
+# (readiness wording parity); the fix is the employee form / import / fill-in sheet, whose first declaration creates
+# the profile (declared_profiles), or the country's panel on the employee page.
+
+def _profile_for(ctx: Ctx, country: str):
+    from app.modules.payroll import service
+
+    profile = ctx.memo(("profile", ctx.emp.id), lambda: service.resolve_employee_statutory_profile(
+        ctx.db, ctx.emp.id, ctx.org_id, as_of=ctx.pay_date))
+    return profile if profile is not None and (profile.country_code or "").upper() == country else None
+
+
+@requirement(key="se.employee.tax_profile", country="SE", level="employee", category="EMP",
+             label="Swedish tax profile (tax status, income role, tax table and column)",
+             fix=_employee_profile_fix("se_tax_status", "Employee form / import / fill-in sheet: Tax status, Income role, Tax table, Tax column"),
+             description="The withholding resolver needs the Skatteverket tax decision facts; never assumed.")
+def _se_tax_profile(ctx: Ctx):
+    return (None if _profile_for(ctx, "SE") is not None
+            else "an A-tax/SINK worker with no withholding profile blocks payroll (spec §5)")
+
+
+@requirement(key="it.employee.statutory_profile", country="IT", level="employee", category="EMP",
+             label="Italian statutory profile (worker class, contract, TFR, tax domicile)",
+             fix=_employee_profile_fix("it_worker_class", "Employee form / import / fill-in sheet, or the Italy panel on the employee page"),
+             description="INPS class, TFR destination and the regional / municipal surcharge come from this profile.")
+def _it_statutory_profile(ctx: Ctx):
+    return None if _profile_for(ctx, "IT") is not None else "no Italian statutory profile in force for the pay date"
+
+
+@requirement(key="ch.employee.statutory_profile", country="CH", level="employee", category="EMP",
+             label="Swiss statutory profile (work canton, residence, tax at source)",
+             fix=_employee_profile_fix("ch_work_canton", "Employee form / import / fill-in sheet, or the Switzerland panel on the employee page"),
+             description="Cantons, tax-at-source tariff and family allowances come only from this profile; never inferred.")
+def _ch_statutory_profile(ctx: Ctx):
+    return (None if _profile_for(ctx, "CH") is not None
+            else f"no CH statutory profile is in force on {ctx.pay_date.isoformat()}")
 
 
 _AE_NATIONALITY = ("EXPATRIATE", "UAE_NATIONAL", "GCC_NATIONAL")

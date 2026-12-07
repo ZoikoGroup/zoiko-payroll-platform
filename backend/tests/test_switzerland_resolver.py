@@ -183,6 +183,29 @@ def _wrong_floor(db, w):
     w.profile.ch_wage_floor_agreement_id = a.id
 
 
+def test_an_empty_qst_model_takes_the_documented_canton_model(db, world):
+    """Owner decision 2026-12-05: GE is an annual-model canton in the content document (S9)."""
+    _no_model(db, world)
+    db.commit()
+    out = _resolve(db, world)
+    assert "ch_qst_model" not in _keys(out)
+    assert out["inputs"]["qst"]["model"] == "ANNUAL"
+    assert any("ANNUAL used" in n for n in out["inputs"]["derivedNotes"])
+
+
+@pytest.mark.parametrize("note, mutate", [
+    ("Family-allowance fund contribution not calculated", _raw_status("fak", "APPROVED")),
+    ("Sickness allowance insurance (KTG) not calculated", _status("ktg", "RETIRED")),
+])
+def test_employer_only_and_optional_schemes_are_listed_not_blocking(db, world, note, mutate):
+    """Since 2026-12-06 a missing FAK fund (employer-only) or KTG policy (optional) is skipped and listed."""
+    mutate(db, world)
+    db.commit()
+    out = _resolve(db, world)
+    assert not {"ch_fak_scheme", "ch_ktg_policy"} & set(_keys(out))
+    assert any(note in n for n in out["inputs"]["derivedNotes"])
+
+
 @pytest.mark.parametrize("expected, mutate", [
     ("ch_entity_profile", _no_entity),
     ("ch_worker_profile", _no_profile),
@@ -198,17 +221,14 @@ def _wrong_floor(db, w):
     ("ch_federal_pack", _status("federal", "Draft")),
     ("ch_work_canton_pack", _status("zh", "Draft")),
     ("ch_qst_canton_pack", _status("ge", "Draft")),
-    ("ch_qst_model", _no_model),
     ("ch_qst_tariff_file", _status("tariff", "SUPERSEDED")),
     ("ch_compensation_office", _status("comp", "RETIRED")),
-    ("ch_fak_scheme", _raw_status("fak", "APPROVED")),
     ("ch_bvg_entry_threshold", _no_threshold),
     ("ch_date_of_birth", lambda db, w: setattr(w.employee, "date_of_birth", None)),
     ("ch_annual_salary", lambda db, w: setattr(w.employee, "ctc", Decimal("0"))),
     ("ch_bvg_plan", _set("ch_bvg_plan_scheme_id", None)),
     ("ch_uvg_policy", _set("ch_uvg_policy_scheme_id", None)),
     ("ch_uvg_risk_class", _set("ch_uvg_risk_class", "Z9")),
-    ("ch_ktg_policy", _status("ktg", "RETIRED")),
     ("ch_wage_floor", _wrong_floor),
     *[(f"ch_taxability:{c}", _no_rule(c)) for c in COMPONENTS],
     ("ch_pay_frequency", lambda db, w: setattr(w.employee, "pay_frequency", "Weekly")),

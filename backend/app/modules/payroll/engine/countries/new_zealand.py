@@ -170,6 +170,11 @@ def _regular_paye(base: Decimal, code, profile, frequency: str, pay_date, kind: 
 
 def calculate(ctx: PayrollContext) -> dict:
     pack = NzPack(ctx.rate_map, ctx.slabs, _organization_id(ctx), payday(ctx))
+    # Component-level skip-and-continue (2026-12-06): PAYE, ACC, employee KiwiSaver, student loan and
+    # child support stay mandatory; employer KiwiSaver + ESCT are skipped and listed when they cannot be
+    # calculated (content.COMPONENT_POLICY).
+    from app.modules.payroll.engine.countries.shared import ComponentLedger
+    pack.ledger = ComponentLedger(content.COMPONENT_POLICY)
     app = resolve_applicability(ctx, pack)
     pay_date, frequency, code, profile = payday(ctx), app["frequency"], app["taxCode"], app["profile"]
     kind = app["paymentKind"]
@@ -273,4 +278,5 @@ def calculate(ctx: PayrollContext) -> dict:
     }
     result["hashes"] = _hash.hashes(_hash.input_document(ctx, components, ks.age), pack.used(), result)
     return {"tds": tds, "nz_employee_total": employee_total, "employer_pension": ks.employer_gross,
-            "nz_result": result}
+            "nz_result": result, "nz_warnings": list(pack.warnings),
+            "skipped_components": pack.ledger.skipped, "calculation_warnings": pack.ledger.warnings()}

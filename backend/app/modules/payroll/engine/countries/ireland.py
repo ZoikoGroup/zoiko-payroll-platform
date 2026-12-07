@@ -3,6 +3,8 @@ from decimal import Decimal
 
 from app.modules.payroll.engine.base import PayrollContext, _round2
 from app.modules.payroll.engine.countries.shared import (
+    ComponentLedger,
+    key_is_skippable,
     is_parameter_configured,
     resolve_jurisdiction_parameter,
     resolve_periods_per_year,
@@ -17,6 +19,16 @@ PAYE_BASIS_EMERGENCY = "EMERGENCY"
 PAYE_BASES = (PAYE_BASIS_CUMULATIVE, PAYE_BASIS_WEEK_1, PAYE_BASIS_EMERGENCY)
 
 PRSI_LAUNCH_SUBCLASSES = ("A0", "AX", "AL", "A1")
+
+# Component classification for skip-and-continue (shared.ComponentLedger). (kind, why, value-key prefixes)
+COMPONENT_POLICY = {
+    "paye": ("MANDATORY", "PAYE income tax (RPN or emergency basis)", ("ie_tax_", "ie_emergency")),
+    "usc": ("MANDATORY", "Universal Social Charge", ("ie_usc",)),
+    "prsi": ("MANDATORY", "PRSI social insurance (class required)", ("ie_prsi",)),
+    "lpt": ("CONDITIONAL_MANDATORY", "Local Property Tax when Revenue instructs it", ("ie_lpt",)),
+    "myfuturefund": ("CONDITIONAL_MANDATORY", "auto-enrolment when NAERSA notified enrolment", ("ie_mff",)),
+    "labour_check": ("CHECK", "minimum-wage / sector-order check; a breach still blocks", ("ie_nmw", "ie_sick")),
+}
 MFF_CONTRIBUTORY_STATUSES = ("ENROLLED",)
 NMW_BAND_KEYS = {
     "UNDER_18": "ie_nmw_hourly_under_18",
@@ -475,23 +487,28 @@ def calculate_ax_credit(weekly_reckonable, lower, upper, credit_max) -> Decimal:
     return min(max(taper, ZERO), Decimal("1")) * max(credit_max, ZERO)
 
 
+# Block texts shared with payroll readiness (readiness.py), so the readiness entry and
+# the per-employee block always read the same.
+PRSI_CLASS_MISSING_MESSAGE = (
+    "Ireland payroll block: no PRSI class/subclass result for this employee. IE-016 "
+    "makes the class an eligibility result, not a free-form admin field, so it must be "
+    "resolved by preflight before the run proceeds."
+)
+
+
+def prsi_class_unsupported_message(subclass: str) -> str:
+    return (f"Ireland payroll block: PRSI class {subclass!r} is outside the certified launch "
+            f"cohort {list(PRSI_LAUNCH_SUBCLASSES)} (ZP-IE-ENG-001 §1 defers every non-Class-A "
+            "specialist class until separately certified).")
+
+
 def calculate_prsi(ctx, pack, period_reckonable) -> dict:
     subclass = (ctx.ireland_employee or {}).get("prsi_class")
     if not subclass:
-        raise IrelandCalculationBlockedError(
-            "IE_PRSI_CLASS_MISSING",
-            "Ireland payroll block: no PRSI class/subclass result for this employee. IE-016 "
-            "makes the class an eligibility result, not a free-form admin field, so it must be "
-            "resolved by preflight before the run proceeds.",
-        )
+        raise IrelandCalculationBlockedError("IE_PRSI_CLASS_MISSING", PRSI_CLASS_MISSING_MESSAGE)
     subclass = str(subclass).strip().upper()
     if subclass not in PRSI_LAUNCH_SUBCLASSES:
-        raise IrelandCalculationBlockedError(
-            "IE_PRSI_CLASS_UNSUPPORTED",
-            f"Ireland payroll block: PRSI class {subclass!r} is outside the certified launch "
-            f"cohort {list(PRSI_LAUNCH_SUBCLASSES)} (ZP-IE-ENG-001 §1 defers every non-Class-A "
-            "specialist class until separately certified).",
-        )
+        raise IrelandCalculationBlockedError("IE_PRSI_CLASS_UNSUPPORTED", prsi_class_unsupported_message(subclass))
     band_a0 = pack.amount("ie_prsi_band_a0_max")
     band_ax = pack.amount("ie_prsi_band_ax_max")
     band_al = pack.amount("ie_prsi_band_al_max")
@@ -788,14 +805,24 @@ def assert_labour_compliance(ctx, pack, pay_date, gross_payable) -> dict:
             "sector wage order and no certified sector rate is configured. ZP-IE-ENG-001 §11 "
             "gates sectoral rates explicitly rather than applying the national minimum wage.",
         )
+    sick_days = pack.amount("ie_sick_leave_days")
+    sick_pct = pack.employee_pct("ie_sick_leave_pct")
+    sick_cap = pack.amount("ie_sick_leave_daily_cap")
+    sick_service = pack.amount("ie_sick_leave_service_weeks")
     weekly_hours = employee.get("contracted_weekly_hours")
-    if weekly_hours is None:
-        raise IrelandCalculationBlockedError(
-            "IE_NMW_HOURS_EVIDENCE_MISSING",
-            "Ireland payroll block: the national minimum wage check requires working-hours "
-            "evidence (contracted_weekly_hours). IE-035 forbids deriving it from a salary "
-            "divided by a generic 40-hour week.",
-        )
+    if weekly_hours in (None, ""):
+        # The minimum-wage check is a compliance check, not a pay input. Without
+        # working-hours evidence it cannot run (IE-035 forbids assuming a 40-hour
+        # week), so the employee is still paid and the skipped check is reported
+        # as a warning on the payslip instead of blocking the whole calculation.
+        return {
+            "age": age, "nmw_band": band_key, "nmw_hourly": nmw_rate,
+            "contracted_weekly_hours": None, "hours_in_payment": None, "effective_hourly": None,
+            "nmw_breach": False, "nmw_check_skipped": True, "sector_wage_order": sector_order,
+            "sick_leave_days": sick_days, "sick_leave_pct": sick_pct,
+            "sick_leave_daily_cap": sick_cap, "sick_leave_service_weeks": sick_service,
+            "warning": "Minimum-wage check skipped: no contracted weekly hours on the employee record.",
+        }
     weekly_hours = _dec(weekly_hours)
     weeks = resolve_contribution_weeks(ctx.pay_frequency)
     hours_in_payment = weekly_hours * weeks
@@ -812,10 +839,6 @@ def assert_labour_compliance(ctx, pack, pay_date, gross_payable) -> dict:
             f"is below the 2026 {band_key} national minimum wage EUR {nmw_rate.quantize(Decimal('0.01'))} "
             f"for {hours_in_payment.quantize(Decimal('0.01'))} contracted hours in this payment.",
         )
-    sick_days = pack.amount("ie_sick_leave_days")
-    sick_pct = pack.employee_pct("ie_sick_leave_pct")
-    sick_cap = pack.amount("ie_sick_leave_daily_cap")
-    sick_service = pack.amount("ie_sick_leave_service_weeks")
     return {
         "age": age, "nmw_band": band_key, "nmw_hourly": nmw_rate,
         "contracted_weekly_hours": weekly_hours,
@@ -857,8 +880,33 @@ def calculate(ctx: PayrollContext) -> dict:
     prsi = calculate_prsi(ctx, pack, prsi_reckonable)
     mff = calculate_myfuturefund(ctx, pack, mff_base, gross)
     lpt = calculate_lpt(rpn, ctx, pack, paye)
-    labour = assert_labour_compliance(ctx, pack, pay_date, paye_payable)
+    # Component-level skip-and-continue (2026-12-06): PAYE / USC / PRSI stay mandatory. The labour
+    # check (minimum wage, sector order) is a CHECK: missing configuration skips it with a reason;
+    # a real breach (IE_NMW_BREACH) still blocks.
+    ledger = ComponentLedger(COMPONENT_POLICY)
+    labour = ledger.run("labour_check", lambda: assert_labour_compliance(ctx, pack, pay_date, paye_payable), {
+        "age": None, "nmw_band": None, "nmw_hourly": None, "contracted_weekly_hours": None, "hours_in_payment": None,
+        "effective_hourly": None, "nmw_breach": False, "nmw_check_skipped": True, "sector_wage_order": None},
+        # A breach, or an employee on a sector order with no certified sector rate, still blocks.
+        never_skip=("IE_NMW_BREACH", "IE_SECTOR_RATE_ORDER_UNCONFIGURED"))
+    # This pack reader records missing keys and refuses at the end (assert_complete) rather than
+    # raising at the read. Keys only a skippable component reads (minimum-wage rates, sick-pay
+    # parameters) do not refuse the employee: that component is listed as not run instead.
+    skippable_missing = sorted({k for k in pack.missing if key_is_skippable("IE", k)})
+    if skippable_missing:
+        pack.missing = [k for k in pack.missing if k not in skippable_missing]
+        labour = {**labour, "nmw_hourly": None, "nmw_band": None, "effective_hourly": None, "nmw_check_skipped": True}
+        ledger.skipped.append({"component": "labour_check", "kind": COMPONENT_POLICY["labour_check"][0],
+                               "key": ", ".join(skippable_missing),
+                               "reason": "no configured value in the active Ireland pack",
+                               "why": COMPONENT_POLICY["labour_check"][1]})
     pack.assert_complete()
+    # Values the service derived because the employee record had none (emergency
+    # week, MyFutureFund status) and checks that could not run: the employee is
+    # still calculated, and every one of these is shown on the preview / payslip.
+    warnings = list(employee.get("derived_notes") or [])
+    if labour.get("warning"):
+        warnings.append(labour["warning"])
 
     employee_pension, employer_pension = _pension_amounts(employee)
     paye_rounded = _round2(paye["paye"])
@@ -885,6 +933,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "myfuturefund": mff,
         "lpt": lpt,
         "labour": labour,
+        "warnings": warnings,
         "bases": {
             "gross": gross,
             "paye_payable": paye_payable,
@@ -941,7 +990,11 @@ def calculate(ctx: PayrollContext) -> dict:
         "ie_employer_prsi_total": prsi_er_rounded,
         "ie_nmw_rate": labour["nmw_hourly"],
         "ie_nmw_band": labour["nmw_band"],
-        "ie_effective_hourly": _round2(labour["effective_hourly"]),
+        "ie_effective_hourly": (_round2(labour["effective_hourly"])
+                                if labour["effective_hourly"] is not None else None),
+        "ie_warnings": warnings,
+        "skipped_components": ledger.skipped,
+        "calculation_warnings": ledger.warnings(),
         "ie_tax_year": trace["tax_year"],
         "ie_calculation_trace": trace,
         "ie_ytd_after": {

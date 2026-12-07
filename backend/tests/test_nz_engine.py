@@ -105,10 +105,12 @@ def test_precedence_from_the_pack_is_used():
 
 
 # ── shipped content stays fail-closed ───────────────────────────────────────
-def test_shipped_content_blocks_only_on_its_empty_authority_tables():
+def test_shipped_content_calculates_a_main_code_on_the_documented_method():
     # A legacy-seeded pack (labels carry "[PENDING G1]") no longer blocks on the
-    # marker; the first narrow block is the empty IRD PAYE method table.
-    _blocked(ctx(pack=build_pack(pending=True)), "NZ_TABLE_EMPTY:paye_main_method")
+    # marker, and since 2026-12-05 the empty PAYE method table no longer blocks a
+    # main code either: the documented annualisation is used and reported.
+    out = engine.calculate(ctx(pack=build_pack(pending=True)))
+    assert any("documented method" in w for w in out["nz_warnings"])
 
 
 def test_a_legacy_marked_pack_calculates_when_its_values_are_present():
@@ -117,10 +119,13 @@ def test_a_legacy_marked_pack_calculates_when_its_values_are_present():
     assert marked["netPay"] == plain["netPay"] and marked["obligations"] == plain["obligations"]
 
 
-def test_shipped_content_without_pending_still_blocks_on_empty_authority_tables():
+def test_empty_authority_tables_still_block_the_codes_that_need_them():
+    """The documented fallback covers only the main-code annualisation: an ME code still needs the IETC
+    table, which no document gives."""
     pack = build_pack(drop_tables=("NZ_PAYE_METHOD", "NZ_SECONDARY_RATE", "NZ_ND_RATE", "NZ_IETC",
                                    "NZ_CS_VARIATION"))
-    _blocked(ctx(pack=pack), "NZ_TABLE_EMPTY:paye_main_method")
+    assert engine.calculate(ctx(pack=pack))["nz_warnings"]
+    _blocked(ctx(pack=pack, nz_tax_profile=tax_profile(tax_code="ME")), "NZ_TABLE_EMPTY:ietc_parameters")
 
 
 # ── determinism, trace, privacy, purity ─────────────────────────────────────

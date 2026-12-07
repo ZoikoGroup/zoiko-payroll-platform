@@ -413,6 +413,11 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
         blocked: Boolean(e.blocked),
         blockedReasonCode: e.blockedReasonCode,
         blockedReasonMessage: e.blockedReasonMessage,
+        // Calculated, but with values derived because the employee record had none (e.g. Ireland's
+        // emergency week / MyFutureFund status) or a check that could not run.
+        warnings: Array.isArray(e.warnings) ? e.warnings : [],
+        // Components skipped and set to 0 (employer-only / optional / check), each with its reason.
+        skippedComponents: Array.isArray(e.skippedComponents) ? e.skippedComponents : [],
         payableDays: e.payableDays,
         totalWorkingDays: e.totalWorkingDays,
         prorated: e.prorated,
@@ -498,6 +503,17 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
           </p>
           <p className="mt-1 text-[12px] text-error">
             These employees are excluded from the totals above. Fix the cause, or untick them to continue without them.
+          </p>
+        </div>
+      )}
+
+      {enrichedEmployees.some((e) => !e.blocked && e.warnings?.length) && (
+        <div role="status" data-testid="warnings-banner" className="rounded-[14px] bg-warning/10 border border-warning/30 px-4 py-3">
+          <p className="text-[12px] font-bold text-warning">
+            {enrichedEmployees.filter((e) => !e.blocked && e.warnings?.length).length} employee(s) calculated with fallbacks: check before approving.
+          </p>
+          <p className="mt-1 text-[12px] text-warning">
+            Values were derived because the employee record had none (hover over each row&apos;s amber badge to see them). They are included in the totals.
           </p>
         </div>
       )}
