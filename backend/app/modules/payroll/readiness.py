@@ -410,7 +410,7 @@ def _fr_emp_facts(ctx: Ctx):
 
 @requirement(key="fr.employee.pas_rate", country="FR", level="employee", category="EMP",
              label="PAS (prélèvement à la source) rate record covering the pay date",
-             fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > PAS rates (enter or import the DGFiP rate return; a different user approves)",
+             fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > PAS rates (enter or import the DGFiP rate return; an Org Admin approves it)",
                      path="/payroll/employer-statutory?tab=fr", available=True, who="org admin / payroll admin + a different approver"),
              description="PAS_NOT_RESOLVED: no PERSONALIZED (CRM) or NEUTRAL record covers the pay date; nobody is ever guessed a rate (FR-008/009/010).")
 def _fr_emp_pas(ctx: Ctx):

@@ -5336,6 +5336,10 @@ class FrancePASRateResponse(BaseModel):
     status:             str
     correctionOfId:     Optional[int] = Field(None, validation_alias="correction_of_id", serialization_alias="correctionOfId")
     createdAt:          Optional[datetime] = Field(None, validation_alias="created_at", serialization_alias="createdAt")
+    approvedById:       Optional[int] = Field(None, validation_alias="approved_by_id", serialization_alias="approvedById")
+    approvedAt:         Optional[datetime] = Field(None, validation_alias="approved_at", serialization_alias="approvedAt")
+    approvalMode:       Optional[str] = Field(None, validation_alias="approval_mode", serialization_alias="approvalMode")  # SELF_APPROVED | SECOND_USER
+    approvalConfirmed:  Optional[bool] = Field(None, validation_alias="approval_confirmed", serialization_alias="approvalConfirmed")
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
 

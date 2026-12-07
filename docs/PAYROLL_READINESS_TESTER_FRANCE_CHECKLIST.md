@@ -5,7 +5,7 @@ CFP class), (2) every employee's cadre / short contract / apprentice (+ monthly 
 France pack also has no neutral PAS grid: that one is **Zoiko compliance's**, not yours, and does not block employees that have a personalised
 PAS rate.
 
-Not yet run in a real browser by the author: do it and screenshot each numbered step. Use two users for step 4 (a preparer and a different approver).
+Not yet run in a real browser by the author: do it and screenshot each numbered step. Step 4 can be done by one Org Admin (self-approval with the confirmation) or by two users (a preparer and another admin).
 
 ## A. Make Tester_france fillable (once, by a Super Admin)
 
@@ -36,9 +36,12 @@ GET /api/super-admin/organizations/test-flags                 (lists the marked 
    fill-in sheet** (one row per affected employee, only the missing columns), fill it in, then **Upload the filled sheet**: only those fields
    change, no employee is created, bad rows are listed with their reason.
 4. **Import PAS rates and a second user approves.** Click **Import PAS rates**: download the template (Excel or CSV, one row per employee), fill in
-   each rate from the DGFiP return (rate %, effective from, DGFiP reference, CRM reference, date received), upload. A "Check before saving"
-   preview shows every row (problems name their row and column); only then **Submit for approval**. Sign in as a *different* user: Employer
-   statutory > France > PAS rates: **Approve**. The preparer cannot approve (the refusal is audited).
+   each rate from the DGFiP return (rate %, effective from, DGFiP reference, CRM reference, date received), upload. Write dates as 2026-12-01 or
+   1 Dec 2026: a slash date such as 12/01/2026 is refused as ambiguous. A "Check before saving" preview shows every row with its dates in words
+   (problems name their row and column; a rate above the legal maximum is refused, a high one warned). Then **Approve all N rates**: a dialog lists
+   employee, rate, applies-from date and DGFiP reference and needs the tick "I have checked this against the DGFiP rate return". (The single form
+   is **Save & approve**, same dialog.) Rates already waiting show **Approve** / **Approve all N**. The list shows a **Self-approved** badge when
+   you approved your own entry; a second admin approving instead shows **Second user**. Super Admin and non-admin roles cannot approve.
 5. **Recalculate.** Back in the run: **Recalculate**. Expected: 0 blocked, every employee Ready, the PAS line in the payslip, and **Approve &
    Continue** enabled. The panel says nothing is left for you (and lists only what waits on Zoiko, if anything).
 
