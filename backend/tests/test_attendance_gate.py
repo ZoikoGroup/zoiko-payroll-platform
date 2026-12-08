@@ -190,7 +190,7 @@ def test_roster_gives_each_employee_the_country_the_gate_uses(db, organization):
     assert by_code["IN1"]["country_code"] == "IN"
     assert by_code["AU1"]["country_code"] == "AU"
     assert by_code["XX1"]["country_code"] == org_country
-    assert set(by_code["IN1"]) == {"id", "name", "employee_code", "department", "designation", "country_code"}
+    assert set(by_code["IN1"]) == {"id", "name", "employee_code", "department", "designation", "country_code", "status"}
 
 
 def test_policy_weekly_off_days_and_employment_type_scope(db, organization):

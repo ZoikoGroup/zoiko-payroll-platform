@@ -22,6 +22,12 @@ export function shortReasonFor(code, message) {
     return "Employee facts missing";
   }
   if (SHORT_BY_CODE[code]) return SHORT_BY_CODE[code];
+  // Italy employer setup (2026-12-07): the engine's sentences run past the preview length and were cut mid-word.
+  const itScope = /no INPS contribution-rate rows configured for (CSC_\S+)/.exec(text);
+  if (itScope) return `No INPS rates for ${itScope[1]} (Italy Employer Profile / Italy pack)`;
+  if (text.includes("the INPS rate depends on the employer's CSC code")) return "Italy Employer Profile: CSC code not set";
+  if (text.includes("income-support fund position")) return "Italy Employer Profile: income-support fund not set";
+  if (text.includes("FIS applies but the employer size band")) return "Italy Employer Profile: FIS size band not set";
   const line = text || String(code || "");
   return line.length > REASON_PREVIEW_LENGTH ? `${line.slice(0, REASON_PREVIEW_LENGTH).trimEnd()}…` : line;
 }

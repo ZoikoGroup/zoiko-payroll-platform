@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     # become Brazilian and the Brazil organisation API refuses. Leave UNSET in
     # production until G1–G8 are signed; tests / local harnesses set it.
     BR_TENANT_ONBOARDING_ENABLED: bool = False
+    # Italy pause switch (italy_dormancy, owner decision 2026-12-08). False = Italy is paused everywhere: sign-up,
+    # add-country, Italian employees, Italy payroll runs and the Italy write endpoints refuse. Existing data is kept;
+    # set true and restart to resume.
+    IT_TENANT_ONBOARDING_ENABLED: bool = False
     # ZA, JP, NZ, PL, MY and BE have no dormancy switch or canary list (gate
     # removal, owner decision 2026-11-25): like Spain they open on an Active
     # pack. Old *_TENANT_ONBOARDING_ENABLED / *_CANARY_ORG_IDS environment

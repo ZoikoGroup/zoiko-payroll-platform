@@ -320,6 +320,10 @@ def build_loonaangifte_return(
         raise NotFoundException("PayrollNlEmployerProfile", employer_profile_id)
     if not employer.loonheffingennummer:
         raise FilingError("the employer has no loonheffingennummer (NL-029)")
+    if not employer.registration_verified_at:
+        # Payroll approval only warns about this (2026-12-08); the return itself never goes out unverified.
+        raise FilingError("the employer's loonheffingennummer is not verified against the Belastingdienst "
+                          "registration letter (NL-029)")
 
     period_start, period_end = period_dates_for(tax_year, period_code, employer.return_period)
     due_date, payment_due_date = due_dates_for(tax_year, period_start, employer.return_period)

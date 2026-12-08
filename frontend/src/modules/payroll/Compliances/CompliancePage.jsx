@@ -35,6 +35,7 @@ import {
 import { getJurisdictionTaxFields } from "../../../utils/jurisdictionTax";
 import { usePayrollSetup } from "../PayrollSetupContext";
 import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
+import { usePausedCountries } from "../../../utils/pausedCountries";
 
 const BASE_TABS = ["Overview", "Company Details", "Contribution Rates", "Tax Configuration", "Documents"];
 // Tabs whose content is per country: a multi-country org picks which of its
@@ -62,6 +63,8 @@ const COMPLIANCE_TAB_KEYS = {
   jp: "Japan Compliance Centre",
   nz: "New Zealand Compliance Centre",
   mx: "Mexico Compliance Centre",
+  it: "Italy Employer Profile",
+  nl: "Netherlands Compliance Centre",
 };
 
 function regionsLabel(regions = []) {
@@ -89,6 +92,8 @@ export default function CompliancePage() {
   // its own country) — so a US employee's state never shows under India.
   const [resolvedRegionsByCountry, setResolvedRegionsByCountry] = useState({});
   const { countries: entitledCountries } = useEntitledCountries();
+  // Italy paused (italy_dormancy, 2026-12-08): no Italy Employer Profile tab while the server says so.
+  const italyPaused = usePausedCountries().includes("Italy");
   // Every non-removed country the org pays in (paused ones included —
   // their rates and filings still apply to payroll already run).
   const orgCountries = (entitledCountries || []).map((c) => ({ ...c, code: toEmployeeCountryCode(c.code) }));
@@ -201,7 +206,7 @@ export default function CompliancePage() {
     ...baseTabs,
     COUNTRIES_TAB,
     ...(companyDetails.jurisdictionCountry === "SG" ? [IR21_TAB] : []),
-    ...(companyDetails.jurisdictionCountry === "IT" ? [IT_EMPLOYER_TAB] : []),
+    ...(normalizeCountryCode(companyDetails.jurisdictionCountry) === "IT" && !italyPaused ? [IT_EMPLOYER_TAB] : []),
     ...(companyDetails.jurisdictionCountry === "HK" ? [HK_TAB] : []),
     ...(companyDetails.jurisdictionCountry === "SA" ? [SA_TAB] : []),
     ...(isSwitzerland ? [CH_EMPLOYER_TAB] : []),
@@ -237,6 +242,11 @@ export default function CompliancePage() {
       const primaryField = getJurisdictionTaxFields(prev.jurisdictionCountry).find((f) => f.primary);
       if (primaryField && key === primaryField.key) {
         next.taxNo = value;
+      }
+      if (key === "paye_reference") {
+        next.payeReference = value;
+      } else if (key === "accounts_office_reference") {
+        next.accountsOfficeReference = value;
       }
       return next;
     });

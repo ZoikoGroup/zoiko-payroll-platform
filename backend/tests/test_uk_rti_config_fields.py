@@ -56,3 +56,83 @@ def test_update_company_details_persists_paye_and_accounts_office_reference(db, 
     )
     assert updated.paye_reference == "123/AB45678"
     assert updated.accounts_office_reference == "123PX00012345"
+
+
+def test_uk_tax_identifiers_sync_to_paye_and_accounts_office_reference(db, organization):
+    service.get_company_details(db, organization.id)
+    updated = service.update_company_details(
+        db, organization.id,
+        CompanyDetailsUpdate(
+            jurisdictionCountry="UK",
+            taxIdentifiers={
+                "crn": "12345678",
+                "paye_reference": "083/AB12345",
+                "accounts_office_reference": "083PX00123456",
+            },
+        ),
+    )
+    assert updated.paye_reference == "083/AB12345"
+    assert updated.accounts_office_reference == "083PX00123456"
+    assert updated.tax_identifiers["paye_reference"] == "083/AB12345"
+    assert updated.tax_identifiers["accounts_office_reference"] == "083PX00123456"
+
+
+def test_uk_payslip_pdf_header_refs_footer_and_no_employer_or_ytd(db, organization):
+    import io
+    from datetime import date
+    from decimal import Decimal
+    from pypdf import PdfReader
+    from app.modules.payroll.models import PayrollRun, PayslipItem, PayslipStatus, PayrollStatus
+
+    company = service.get_company_details(db, organization.id)
+    company.jurisdiction_country = "UK"
+    company.paye_reference = None
+    company.accounts_office_reference = None
+    company.tax_identifiers = {
+        "paye_reference": "456/CD78910",
+        "accounts_office_reference": "456PA00098765",
+    }
+    db.flush()
+
+    emp = service.create_employee(
+        db,
+        EmployeeCreate(
+            employee_code="UKPAY1", name="Archie Khan", countryCode="UK",
+            complianceFields=_UK_COMPLIANCE_FIELDS,
+        ),
+        organization.id,
+    )
+    run = PayrollRun(
+        organization_id=organization.id, run_code="RUN-UK-TEST",
+        period_label="Sep 2026", period_start=date(2026, 9, 1),
+        period_end=date(2026, 9, 30), pay_date=date(2026, 9, 30),
+        status=PayrollStatus.APPROVED,
+    )
+    db.add(run)
+    db.flush()
+    item = PayslipItem(
+        organization_id=organization.id, payroll_run_id=run.id, employee_id=emp.id,
+        employee_name=emp.name, country_code="UK",
+        basic_salary=Decimal("3000.00"), gross_pay=Decimal("3000.00"),
+        tds=Decimal("400.00"), ni_employee=Decimal("150.00"),
+        employer_ni=Decimal("350.00"), employer_pension=Decimal("90.00"),
+        total_deductions=Decimal("550.00"), net_pay=Decimal("2450.00"),
+        status=PayslipStatus.PAID,
+    )
+    db.add(item)
+    db.commit()
+
+    pdf_bytes = service.generate_payslip_pdf_bytes(db, item.id, organization.id)
+    text = "".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf_bytes)).pages)
+
+    assert "Employer PAYE ref: 456/CD78910" in text
+    assert "Accounts Office ref: 456PA00098765" in text
+    assert "Net Salary in Words" in text
+    assert "Pounds Sterling" in text
+    assert "Payment Mode" in text
+    assert "Bank Transfer (BACS)" in text
+    assert "Salary Credit Date" in text
+    assert "Keep this payslip" in text
+    assert "This is a computer-generated payslip and does not require a signature." in text
+    for excluded in ("Year to date", "Employer contributions", "Employer National Insurance", "Employer pension"):
+        assert excluded not in text

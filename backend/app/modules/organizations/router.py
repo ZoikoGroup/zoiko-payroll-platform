@@ -557,7 +557,9 @@ def create_organization(
     # endpoint instead. Checked before any tax-ID validation for the same
     # reason: an unsupported country should surface this message, not a
     # confusing tax-ID schema error.
-    block_reason = get_jurisdiction_onboarding_block_reason(db, data.country)
+    from app.modules.payroll.italy_dormancy import refusal as italy_refusal
+
+    block_reason = italy_refusal(data.country) or get_jurisdiction_onboarding_block_reason(db, data.country)
     if block_reason:
         raise BadRequestException(block_reason)
 

@@ -23,10 +23,12 @@ export const JURISDICTION_TAX_SCHEMAS = {
     ],
   },
   UK: {
-    label: "Company Registration Number (CRN) / VAT",
+    label: "Company Registration Number (CRN) / VAT / PAYE / Accounts Office",
     fields: [
       { key: "crn", label: "Company Registration Number (CRN)", pattern: "^[0-9]{8}$|^[A-Z]{2}[0-9]{6}$", example: "12345678", primary: true },
       { key: "vat_number", label: "VAT Number", pattern: "^\\s*(GB\\s*)?[0-9]{3}\\s?[0-9]{4}\\s?[0-9]{2}\\s*$", example: "GB 123 4567 89", primary: false },
+      { key: "paye_reference", label: "Employer PAYE Reference", pattern: "^\\d{3}/[A-Za-z0-9]{1,10}$", example: "123/AB45678", primary: false },
+      { key: "accounts_office_reference", label: "Accounts Office Reference", pattern: "^\\d{3}[Pp][A-Za-z]\\d{7}[A-Za-z0-9]$", example: "123PX00012345", primary: false },
     ],
   },
   // Steuernummer is the only required German ID (payroll files wage tax

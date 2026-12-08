@@ -159,7 +159,9 @@ def select_table_key(ctx: Any, *, special_remuneration: bool = False) -> NlTable
     if period_code is None and not special_remuneration:
         raise NLBlock("ctx.payroll_period_code required for NL wage-tax table selection")
     dob = getattr(ctx, "employee_date_of_birth", None) or getattr(ctx, "date_of_birth", None)
-    if dob is None:
+    # Owner decision 2026-12-08: with no date of birth the calculation sets nl_aow_cohort (BELOW_AOW) and warns.
+    cohort_override = getattr(ctx, "nl_aow_cohort", None)
+    if dob is None and not cohort_override:
         raise NLBlock("employee_date_of_birth required to determine AOW cohort")
     color = getattr(ctx, "nl_table_color", None)
     if not color:
@@ -172,7 +174,8 @@ def select_table_key(ctx: Any, *, special_remuneration: bool = False) -> NlTable
         table_kind=TableKind.SPECIAL_REMUNERATION if special_remuneration else TableKind.PERIOD,
         period=None if special_remuneration else PeriodCode(str(period_code).upper()),
         residence_variant=getattr(ctx, "nl_residence_variant", None) or "NL",
-        aow_cohort=_aow_cohort_from_dob(dob, ctx.pay_date, getattr(ctx, "nl_aow_age_years", None)),
+        aow_cohort=(AowCohort(cohort_override) if dob is None
+                    else _aow_cohort_from_dob(dob, ctx.pay_date, getattr(ctx, "nl_aow_age_years", None))),
         with_tax_credit=bool(getattr(ctx, "nl_with_tax_credit", False)),
     )
 

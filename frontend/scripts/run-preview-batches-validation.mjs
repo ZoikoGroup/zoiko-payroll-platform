@@ -176,6 +176,14 @@ check("Compliance form pre-fills the primary field only from a matching legacy t
     stub.includes('data-testid="payslip-calculation-warnings"') && stub.includes("Components not calculated"));
 }
 
+// ── Update Employees: country payroll facts (2026-12-07) ──
+{
+  const panel = read("modules/payroll/Payroll_Employees/EmployeeBulkEditPanel.jsx");
+  check("Update Employees offers the country's payroll facts", panel.includes("REGISTRY_FIELD_SPECS") && panel.includes("countryFactFields(commonCountry)"));
+  check("country facts are validated like the fill-in sheet", panel.includes("validateOneField(field.spec"));
+  check("country facts are saved as compliance fields", panel.includes("patch.complianceFields"));
+}
+
 if (failures.length) {
   console.error(`run-preview-batches validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

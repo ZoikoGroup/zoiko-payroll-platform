@@ -41,6 +41,8 @@ KNOWN_PUBLIC = {
     # Microsoft / Apple sign-in and Company SSO discovery (auth/social.py):
     # the same pre-login shape as Google above.
     ("GET", "/api/auth/providers"),
+    # Sign-up hides paused countries (Italy, italy_dormancy): a static list, no data.
+    ("GET", "/api/auth/paused-countries"),
     ("GET", "/api/auth/microsoft/login"),
     ("GET", "/api/auth/microsoft/register"),
     ("GET", "/api/auth/microsoft/callback"),

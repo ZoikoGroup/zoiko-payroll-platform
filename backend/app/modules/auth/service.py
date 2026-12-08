@@ -1291,8 +1291,9 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
     # before validate_tax_identifiers_or_raise below so an unsupported
     # country surfaces this clear message, not a confusing tax-ID error.
     from app.modules.payroll.engine.tax_resolver import get_jurisdiction_onboarding_block_reason
+    from app.modules.payroll.italy_dormancy import refusal as italy_refusal
 
-    block_reason = get_jurisdiction_onboarding_block_reason(db, data.country)
+    block_reason = italy_refusal(data.country) or get_jurisdiction_onboarding_block_reason(db, data.country)
     if block_reason:
         raise BadRequestException(block_reason)
 
@@ -1511,6 +1512,9 @@ def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Op
     # its release gates are complete. Evaluation signup must not bypass the
     # same registry and canonical-pack readiness check used for production.
     from app.core.jurisdiction import get_jurisdiction_code
+    from app.modules.payroll.italy_dormancy import refusal as italy_refusal
+    if italy_refusal(data.country):                     # Italy paused (2026-12-08)
+        raise BadRequestException(italy_refusal(data.country))
     if get_jurisdiction_code(data.country) == "BR":
         from app.modules.payroll.engine.tax_resolver import get_jurisdiction_onboarding_block_reason
 

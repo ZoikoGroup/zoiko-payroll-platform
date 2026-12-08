@@ -19,7 +19,7 @@ function fmtDate(v) {
   }
 }
 
-const FORMAT_LABELS = { csv: "CSV", xlsx: "Excel (.xlsx)", txt: "TXT" };
+const FORMAT_LABELS = { csv: "CSV", xlsx: "Excel (.xlsx)", txt: "TXT", pdf: "PDF" };
 
 // Mixed-country run: totals per country, each in its own currency.
 const COUNTRY_TOTAL_COLUMNS = [
@@ -153,7 +153,7 @@ export default function ApprovalDialog({ run, targetStatus = "Approved", onClose
               {isApprovedStep && (
                 <SummaryRow
                   label="Bank File Format"
-                  value={FORMAT_LABELS[summary?.bankFormat] || (summary?.bankFormat || "CSV").toUpperCase()}
+                  value={FORMAT_LABELS[summary?.bankFormat] || (summary?.bankFormat || "PDF").toUpperCase()}
                 />
               )}
             </div>
@@ -205,7 +205,7 @@ export default function ApprovalDialog({ run, targetStatus = "Approved", onClose
                       {isMultiCountry
                         ? "Generate one bank transfer file per country (each in that country’s currency) in this run’s Banking Policy format "
                         : "Generate the bank transfer file for this run’s Banking Policy format "}
-                      ({FORMAT_LABELS[summary?.bankFormat] || "CSV"}) and download it.
+                      ({FORMAT_LABELS[summary?.bankFormat] || (summary?.bankFormat || "PDF").toUpperCase()}) and download it.
                     </p>
                     {Object.entries(downloadResults).map(([country, result]) => (
                       <p key={country || "all"} className="text-[12px] text-foreground mb-3">

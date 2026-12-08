@@ -110,7 +110,7 @@ class PayrollPolicyResponse(BaseModel):
 
     basic_pct: Decimal = Field(Decimal("50"), alias="basicPct")
     hra_pct: Decimal = Field(Decimal("20"), alias="hraPct")
-    bank_export_format: str = Field("csv", alias="bankExportFormat")
+    bank_export_format: str = Field("pdf", alias="bankExportFormat")
     attendance_required: bool = Field(True, alias="attendanceRequired")
     attendance_required_employment_types: Optional[List[str]] = Field(None, alias="attendanceRequiredEmploymentTypes")
     attendance_weekly_off_days: Optional[List[int]] = Field(None, alias="attendanceWeeklyOffDays")
