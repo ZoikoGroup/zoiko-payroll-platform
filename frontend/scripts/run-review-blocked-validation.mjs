@@ -35,8 +35,7 @@ check("Italy: the banner groups them without cutting", rb.blockedBannerText([{ c
 check("Italy: no CSC", rb.shortReasonFor("X", "the INPS rate depends on the employer's CSC code (spec §7); none is configured") === "Italy Employer Profile: CSC code not set");
 
 const compliance = read("modules/payroll/Compliances/CompliancePage.jsx");
-check("Compliance opens the tab named in ?tab= (readiness links)", compliance.includes('new URLSearchParams(location.search).get("tab")')
-  && compliance.includes("tabs.indexOf(tabByName)"));
+check("Compliance ?tab=it opens the Italy Employer Profile (readiness link)", compliance.includes('it: "Italy Employer Profile"'));
 check("Italy Employer Profile tab shows for 'Italy' as well as 'IT'",
   compliance.includes('normalizeCountryCode(companyDetails.jurisdictionCountry) === "IT" ? [IT_EMPLOYER_TAB]'));
 

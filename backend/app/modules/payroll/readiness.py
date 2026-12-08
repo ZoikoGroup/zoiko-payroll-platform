@@ -342,7 +342,7 @@ def _fr_establishment(ctx: Ctx):
 
 
 @requirement(key="nz.org.employer_profile", country="NZ", level="org", category="ORG", label="Employer profile (IRD, remittance class) - Active",
-             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > New Zealand (a second person approves)", path="/payroll/compliance",
+             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > New Zealand (a second person approves)", path="/payroll/compliances?tab=nz",
                      who="org admin + second approver"),
              description="NZ_EMPLOYER_PROFILE_MISSING: an Active employer profile is required.")
 def _nz_employer(ctx: Ctx):
@@ -356,7 +356,7 @@ def _nz_employer(ctx: Ctx):
 @requirement(key="jp.org.employer_registration", country="JP", level="org", category="ORG",
              label="Employer registration (insurer type, prefecture, EI industry class) - Active",
              fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > Japan > Employer registration (a second person approves)",
-                     path="/payroll/compliance", who="org admin + second approver"),
+                     path="/payroll/compliances?tab=jp", who="org admin + second approver"),
              description="The Japan engine reads the Active registration for insurer, prefecture and employment-insurance class.")
 def _jp_registration(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpEmployerRegistration as R
@@ -367,8 +367,8 @@ def _jp_registration(ctx: Ctx):
 
 
 @requirement(key="mx.org.imss_registration", country=_MX_CODE, level="org", category="ORG", label="IMSS employer registration (registro patronal) - Active",
-             fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > Mexico > IMSS registrations (a second org admin approves, D-28)",
-                     path="/payroll/employer-statutory?tab=mx", who="org admin + second approver"),
+             fix=Fix(ORG_SCREEN, "Payroll > Compliances > Mexico Compliance Centre > IMSS registrations (a second org admin approves, D-28)",
+                     path="/payroll/compliances?tab=mx", who="org admin + second approver"),
              description="MX_NO_REGISTRATION: an ACTIVE, in-force IMSS registration is required.")
 def _mx_registration(ctx: Ctx):
     from app.modules.payroll.models import PayrollMxImssRegistration as R
@@ -533,7 +533,7 @@ def _it_tax_domicile(ctx: Ctx):
 # employee tasks. Same lookups and words as engine/countries/italy.py (_classification_rows, _fis_row, TFR headcount);
 # the INPS matrix is read from the same Active pack the run uses (service._resolve_effective_rate_inputs, IT).
 
-_IT_EMPLOYER_PATH = "/payroll/compliances?tab=Italy%20Employer%20Profile"
+_IT_EMPLOYER_PATH = "/payroll/compliances?tab=it"
 
 
 def _it_employer(ctx: Ctx):
@@ -741,7 +741,8 @@ def _ae_pension(ctx: Ctx):
 
 @requirement(key="ae.employee.gcc_pack_row", country="AE", level="employee", category="SPEC",
              label="GCC home-country contribution rates in the pack",
-             fix=_super_admin("united-arab-emirates", "Compliance > United Arab Emirates > Contribution rates: add 'ae_gcc_<cc>' (employee and employer share) from the home authority's official source"),
+             fix=Fix(SPEC_GAP, "ZP-AE-ENG-001 gives no GCC rates; Super Admin must add 'ae_gcc_<cc>' (employee and employer share) from the home authority's official source in Compliance > United Arab Emirates > Contribution rates",
+                     path="/super-admin/compliance/united-arab-emirates", who="Zoiko Super Admin"),
              description="GCC nationals always block until an 'ae_gcc_<cc>' row exists.")
 def _ae_gcc_row(ctx: Ctx):
     f = _facts(ctx.emp)
@@ -835,8 +836,8 @@ def _nz_tax_profile(ctx: Ctx):
 
 @requirement(key="jp.employee.worker_tax_profile", country="JP", level="employee", category="EMP",
              label="Worker tax profile (declaration class, dependants, residency) - Active",
-             fix=Fix(ORG_SCREEN, "Employee detail > Japan panel (org admin + second approver); Part C adds the fields to the form and import",
-                     path="/payroll/employees", field="jp_worker_tax_profile", who="org admin + second approver"),
+             fix=Fix(ORG_SCREEN, "Payroll > Compliances > Japan Compliance Centre > Worker tax profiles: import, or Employee records (org admin + second approver)",
+                     path="/payroll/compliances?tab=jp", field="jp_worker_tax_profile", who="org admin + second approver"),
              description="jp_worker_tax_profile: no Japan worker tax profile is in force.")
 def _jp_profile(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpWorkerTaxProfile as P

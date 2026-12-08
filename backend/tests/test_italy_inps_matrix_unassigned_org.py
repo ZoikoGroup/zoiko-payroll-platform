@@ -100,7 +100,7 @@ def test_readiness_names_an_unconfigured_classification_and_what_the_pack_has(db
     reason = org["it.org.employer_profile"]["reason"]
     assert "no INPS contribution-rate rows configured for CSC_7010101_CA_0J" in reason
     assert "CSC_70501" in reason                                         # what the Active pack does have
-    assert org["it.org.employer_profile"]["fix"]["path"] == "/payroll/compliances?tab=Italy%20Employer%20Profile"
+    assert org["it.org.employer_profile"]["fix"]["path"] == "/payroll/compliances?tab=it"
 
 
 @pytest.mark.parametrize("profile,words", [

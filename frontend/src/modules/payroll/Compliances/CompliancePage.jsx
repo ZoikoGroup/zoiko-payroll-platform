@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { Shield, Lock, Info } from "lucide-react";
 import { useToast } from "../ToastContext";
 import ComplianceForm from "./ComplianceForm";
@@ -57,6 +57,14 @@ const defaultCompany = {
   settlementAcc: "",
 };
 
+// Readiness "Fill in" links open a country tab with ?tab=<key> (keys are checked by tests/test_readiness_links_resolve.py).
+const COMPLIANCE_TAB_KEYS = {
+  jp: "Japan Compliance Centre",
+  nz: "New Zealand Compliance Centre",
+  mx: "Mexico Compliance Centre",
+  it: "Italy Employer Profile",
+};
+
 function regionsLabel(regions = []) {
   if (regions.length === 0) return "—";
   if (regions.length === 1) return regions[0];
@@ -67,6 +75,8 @@ export default function CompliancePage() {
   const { addToast } = useToast();
   const { refresh: refreshPayrollSetup } = usePayrollSetup();
   const location = useLocation();
+  const [urlParams] = useSearchParams();
+  const [userPickedTab, setUserPickedTab] = useState(false);
   const [companyDetails, setCompanyDetails] = useState(defaultCompany);
   const [activeTab, setActiveTab] = useState(0);
   // Billing pages link straight to Compliance > Countries
@@ -74,7 +84,6 @@ export default function CompliancePage() {
   // until another tab is clicked. Tracked by name, since its index shifts
   // once the country-specific tabs load.
   const [countriesRequested, setCountriesRequested] = useState(() => location.state?.tab === "Countries");
-  const [tabByName, setTabByName] = useState(() => new URLSearchParams(location.search).get("tab") || "");
   const [documents, setDocuments] = useState([]);
   const [calcMode, setCalcMode] = useState("standard");
   // Latest payroll run's resolved regions, per country (each payslip carries
@@ -207,11 +216,9 @@ export default function CompliancePage() {
     ...(isMalaysia ? [MY_TAB] : []),
     ...(isBelgium ? [BE_TAB] : []),
   ];
-  // ?tab=<tab name> (e.g. the payroll readiness card's "Italy Employer Profile" link) opens that tab once
-  // it exists; a click on any tab clears it.
-  const requestedTabIndex = tabByName ? tabs.indexOf(tabByName) : -1;
-  const selectedTab = countriesRequested ? tabs.indexOf(COUNTRIES_TAB)
-    : requestedTabIndex >= 0 ? requestedTabIndex : activeTab;
+  const linkedTab = COMPLIANCE_TAB_KEYS[urlParams.get("tab")];
+  const linkedIndex = !userPickedTab && linkedTab ? tabs.indexOf(linkedTab) : -1;
+  const selectedTab = countriesRequested ? tabs.indexOf(COUNTRIES_TAB) : (linkedIndex >= 0 ? linkedIndex : activeTab);
   const currentTab = tabs[selectedTab];
 
   const handleUpdate = (field, value) => {
@@ -284,7 +291,7 @@ export default function CompliancePage() {
           return (
             <button
               key={t}
-              onClick={() => { if (!disabled) { setActiveTab(i); setCountriesRequested(false); setTabByName(""); } }}
+              onClick={() => { if (!disabled) { setUserPickedTab(true); setActiveTab(i); setCountriesRequested(false); } }}
               className={`px-4 py-2 rounded-[12px] text-[13px] font-semibold transition-all duration-200 ${
                 disabled ? "text-foreground-muted opacity-40 cursor-not-allowed" : selectedTab === i ? "bg-surface text-primary shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-foreground-muted hover:text-foreground"
               }`}
