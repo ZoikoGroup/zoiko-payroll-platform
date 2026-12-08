@@ -98,7 +98,7 @@ class PayrollPolicy(Base):
     # payroll run (see app/modules/payroll/bank_export/). Independent of the
     # older Banking integration toggles above — this is a dedicated setting
     # for the new export pipeline, not a provider enable/disable flag.
-    bank_export_format = Column(String(10), default="csv", nullable=False)   # csv | xlsx | txt | pdf
+    bank_export_format = Column(String(10), default="pdf", nullable=False)   # csv | xlsx | txt | pdf
 
     # Attendance gate (see payroll/service.py check_attendance_readiness):
     # when on, a payroll run is refused until every in-scope employee has an

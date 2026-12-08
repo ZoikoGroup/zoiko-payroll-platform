@@ -75,10 +75,12 @@ export default function EmployeeListPage() {
     [entitledEmployeeCodes],
   );
   const showJurisdictionFilter = jurisdictionOptions.length > 1;
-  // A blank employee country means the org's primary country.
+  // A blank employee country means the organization's own country — the
+  // company jurisdiction first, as the server roster, Attendance, Leave and
+  // the payroll run all resolve it (service._resolve_org_country).
   const employeeJurisdiction = useCallback(
-    (emp) => toEmployeeCountryCode(emp?.countryCode || emp?.country_code || defaultCountryCode),
-    [defaultCountryCode],
+    (emp) => toEmployeeCountryCode(emp?.countryCode || emp?.country_code || orgCountryCode || defaultCountryCode),
+    [orgCountryCode, defaultCountryCode],
   );
   const visibleEmployees = useMemo(
     () => (jurisdiction ? employees.filter((e) => employeeJurisdiction(e) === jurisdiction) : employees),

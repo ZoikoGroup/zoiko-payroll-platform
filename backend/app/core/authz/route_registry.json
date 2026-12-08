@@ -1763,6 +1763,20 @@
   },
   {
    "method": "GET",
+   "path": "/api/auth/paused-countries",
+   "data_class": "public",
+   "action": "read",
+   "resource": "paused-countries",
+   "principals": [],
+   "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/auth/providers",
    "data_class": "public",
    "action": "read",

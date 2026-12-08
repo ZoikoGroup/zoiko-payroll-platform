@@ -19,7 +19,8 @@ def test_a_wrong_codice_fiscale_is_rejected(cf):
 
 
 def test_italy_has_a_registered_strategy_with_a_sensitive_codice_fiscale():
-    strategy = ev._STRATEGIES["IT"]
+    strategy = ev._DORMANT_STRATEGIES["IT"]          # paused 2026-12-08 (italy_dormancy)
+    assert ev._dormant_strategy("IT") is strategy      # the suite runs with IT_TENANT_ONBOARDING_ENABLED on
     assert strategy.duplicate_field == "codice_fiscale"
     assert "codice_fiscale" in strategy.SENSITIVE_FIELDS
 

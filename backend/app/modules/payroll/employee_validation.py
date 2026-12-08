@@ -2377,7 +2377,6 @@ _STRATEGIES = {
     "SG": SGEmployeeValidation,
     "HK": HKEmployeeValidation,
     "SE": SEEmployeeValidation,
-    "IT": ITEmployeeValidation,
     "CH": CHEmployeeValidation,
     "SA": SAEmployeeValidation,
     "NL": NLEmployeeValidation,
@@ -2448,6 +2447,8 @@ _DORMANT_STRATEGIES = {
     "MX": MXEmployeeValidation,
     # Brazil (ZP-BR-ENG-001 Phase 3): dormant until BR_TENANT_ONBOARDING_ENABLED.
     "BR": BREmployeeValidation,
+    # Italy: paused 2026-12-08 (italy_dormancy) until IT_TENANT_ONBOARDING_ENABLED.
+    "IT": ITEmployeeValidation,
 }
 
 # Ordinary countries (gate removal, owner decision 2026-11-25): no dormancy
@@ -2471,6 +2472,10 @@ def _dormant_strategy(code: str):
         from app.modules.payroll import brazil_dormancy
 
         return strategy if brazil_dormancy.onboarding_enabled() else None
+    if code == "IT":
+        from app.modules.payroll import italy_dormancy
+
+        return strategy if italy_dormancy.onboarding_enabled() else None
     from app.modules.payroll import mexico_dormancy
 
     # Phase 10e: the kill switch only — no session here. A Mexican employee
@@ -2643,7 +2648,7 @@ def _register_declared_fields() -> None:
     from app.modules.payroll import declared_profiles
 
     for strategy in (NZEmployeeValidation, JPEmployeeValidation, MXEmployeeValidation,
-                     SEEmployeeValidation, ITEmployeeValidation, CHEmployeeValidation):
+                     SEEmployeeValidation, ITEmployeeValidation, CHEmployeeValidation, NLEmployeeValidation):
         strategy.FIELD_SPECS = {**strategy.FIELD_SPECS, **declared_profiles.field_specs(strategy.country_code)}
 
 

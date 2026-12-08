@@ -1,13 +1,14 @@
 import { Building, Factory, FileText, Landmark, MapPin } from "lucide-react";
 
-import { REGISTRATION_COUNTRIES, getStatesForCountryName } from "../../../utils/registrationRegions";
+import { getStatesForCountryName } from "../../../utils/registrationRegions";
+import { useOpenRegistrationCountries } from "../../../utils/pausedCountries";
 import { getJurisdictionTaxFields, getJurisdictionTaxSchema } from "../../../utils/jurisdictionTax";
 import CountrySelect from "../../jurisdiction/CountrySelect";
 import { DIAL_CODES } from "../PhoneInput";
 import { Field, IconInput, IconSelect, StepHeading, errorId } from "./fields";
 
-// Each registration country with its ISO code, so the picker can show its flag.
-const COUNTRY_OPTIONS = REGISTRATION_COUNTRIES.map((name) => ({ value: name, label: name, code: DIAL_CODES[name]?.[0] }));
+// Each open registration country with its ISO code, so the picker can show its flag.
+const countryOptions = (names) => names.map((name) => ({ value: name, label: name, code: DIAL_CODES[name]?.[0] }));
 
 export const COMPANY_TYPES = [
   "Private Limited", "Public Limited", "Limited Liability Company (LLC)", "Sole Proprietorship",
@@ -24,6 +25,7 @@ export const INDUSTRIES = [
 // registration field(s) flow after it, so the step stays short enough to
 // sit beside the brand panel without scrolling on a 1366 x 768 screen.
 export default function OrganizationStep({ form, errors, onChange, onCountryChange, onTaxChange }) {
+  const COUNTRY_OPTIONS = countryOptions(useOpenRegistrationCountries());
   const states = getStatesForCountryName(form.country);
   const taxFields = getJurisdictionTaxFields(form.country);
   const taxSchema = getJurisdictionTaxSchema(form.country);

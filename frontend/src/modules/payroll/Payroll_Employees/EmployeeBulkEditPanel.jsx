@@ -5,6 +5,8 @@ import { useToast } from "../ToastContext";
 import {
   EmployeePicker, FieldChecklist, WizardError, WizardFooter, WizardSteps, sectionLabelClass, wizardInputClass,
 } from "./EmployeeWizardParts";
+import { REGISTRY_FIELD_SPECS } from "./registryFields.generated";
+import { specFor, validateOneField } from "./fillInSheet";
 
 // Same editable field set as EmployeeForm.jsx — reused so this panel, the
 // single-employee form, and the Send Template form builder never drift out
@@ -25,7 +27,25 @@ export const STANDARD_EMPLOYEE_FIELDS = [
   { key: "uan", label: "UAN (PF)", type: "text" },
 ];
 
-const FIELDS = STANDARD_EMPLOYEE_FIELDS;
+// Country payroll facts (2026-12-07): when every selected employee is in one country, that country's payroll facts
+// can be set for all of them too (Italy region / comune, Sweden tax table, ...). They are saved into the employee's
+// compliance fields through the same bulk update, which creates (or corrects with a new version) the statutory profile.
+// Unique identifiers (tax IDs, IBAN) are deliberately not offered: one value for many employees makes no sense.
+const EXTRA_COUNTRY_FACTS = {
+  IE: ["prsi_class", "usc_status", "contracted_weekly_hours", "sector_wage_order", "emergency_week", "myfuturefund_status"],
+};
+const CF = "cf:";
+
+function countryFactFields(country) {
+  if (!country) return [];
+  const keys = [...(REGISTRY_FIELD_SPECS[country] || []).map((s) => s.key), ...(EXTRA_COUNTRY_FACTS[country] || [])];
+  return keys.map((key) => specFor(country, key) || (REGISTRY_FIELD_SPECS[country] || []).find((s) => s.key === key))
+    .filter(Boolean)
+    .map((spec) => ({
+      key: `${CF}${spec.key}`, factKey: spec.key, label: spec.label, spec,
+      type: spec.choices ? "select" : "text", options: spec.choices || [],
+    }));
+}
 
 const STEPS = [
   { id: "employees", label: "Select employees" },
@@ -58,11 +78,17 @@ export default function EmployeeBulkEditPanel({ employees, selectedIds, onSaved,
   }, [step]);
 
   const fieldLabel = (field) => (field.type === "number" && symbol ? `${field.label.replace(/\)$/, "")}, ${symbol})` : field.label);
-  const activeFields = FIELDS.filter((f) => checked[f.key]);
   const selectedEmployees = useMemo(
     () => (employees || []).filter((e) => pickedIds.has(e.id)),
     [employees, pickedIds],
   );
+  // The one country every selected employee belongs to (null when they are mixed): its payroll facts are offered.
+  const commonCountry = useMemo(() => {
+    const codes = new Set(selectedEmployees.map((e) => String(e.countryCode || e.country_code || orgCountryCode || "").toUpperCase()));
+    return codes.size === 1 ? [...codes][0] || null : null;
+  }, [selectedEmployees, orgCountryCode]);
+  const FIELDS = useMemo(() => [...STANDARD_EMPLOYEE_FIELDS, ...countryFactFields(commonCountry)], [commonCountry]);
+  const activeFields = FIELDS.filter((f) => checked[f.key]);
   const employeeCount = selectedEmployees.length;
 
   function goTo(next) {
@@ -86,6 +112,10 @@ export default function EmployeeBulkEditPanel({ employees, selectedIds, onSaved,
       if (field.type === "number" && (!Number.isFinite(Number(raw)) || Number(raw) < 0)) {
         return `"${fieldLabel(field)}" must be a number of 0 or more.`;
       }
+      if (field.spec) {
+        const { errors } = validateOneField(field.spec, raw);
+        if (errors.length) return errors.join("; ");
+      }
     }
     return "";
   }
@@ -102,6 +132,10 @@ export default function EmployeeBulkEditPanel({ employees, selectedIds, onSaved,
   function buildPatch() {
     const patch = {};
     for (const field of activeFields) {
+      if (field.spec) {                                   // a country payroll fact -> complianceFields
+        patch.complianceFields = { ...(patch.complianceFields || {}), [field.factKey]: validateOneField(field.spec, values[field.key]).value };
+        continue;
+      }
       let v = values[field.key];
       if (field.type === "number") v = Number(v);
       else if (field.uppercase) v = String(v).trim().toUpperCase();
@@ -212,7 +246,7 @@ export default function EmployeeBulkEditPanel({ employees, selectedIds, onSaved,
           <div>
             <span className={sectionLabelClass}>Which fields, and what should they become?</span>
             <FieldChecklist
-              fields={FIELDS.map((f) => ({ key: f.key, label: fieldLabel(f) }))}
+              fields={FIELDS.map((f) => ({ key: f.key, label: fieldLabel(f), hint: f.spec ? `${commonCountry} payroll` : undefined }))}
               checked={checked}
               onToggle={toggleField}
               renderExtra={({ key }) => {

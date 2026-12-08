@@ -53,7 +53,8 @@ class Requirement:
     fix: Fix
     check: Callable[["Ctx"], Optional[str]]
     description: str = ""                # one line: what it is and why payroll needs it
-    severity: str = "blocking"           # "warning": advance notice only (never blocks, never makes the run "not ready"); listed under `warnings`
+    severity: str = "blocking"           # "warning": payroll still runs (a fallback / skipped component, or an advance notice): shown, never blocks, not counted
+    advance: bool = False                # an advance notice (pack window ending, known spec gap): reported under `warnings`, not in pack / org
 
 
 @dataclass
@@ -510,6 +511,137 @@ def _it_statutory_profile(ctx: Ctx):
     return None if _profile_for(ctx, "IT") is not None else "no Italian statutory profile in force for the pay date"
 
 
+@requirement(key="it.employee.tax_domicile", country="IT", level="employee", category="EMP",
+             label="Italian tax domicile with surtax content (region and comune)",
+             fix=_employee_profile_fix("it_tax_domicile_region",
+                                       "Employees → Update Employees (Region / Comune), the fill-in sheet, or the Italy panel"),
+             description="The regional and municipal surtax are read for the TAX DOMICILE; only domiciles with surtax content in "
+                         "the Active pack can be calculated, and a national rate is never substituted.")
+def _it_tax_domicile(ctx: Ctx):
+    """2026-12-07: the run blocked on 'no surtax content configured for tax domicile REG_12' while readiness said nothing was
+    missing. Same lookup and words as italy.resolve_local_tax / _local_liability."""
+    from app.modules.payroll.engine.countries import italy
+
+    profile = _profile_for(ctx, "IT")
+    slabs = _engine_state(ctx)["slabs"]
+    if profile is None or not slabs:                         # the profile card / pack gate already report these
+        return None
+    region = italy._upper(getattr(profile, "it_tax_domicile_region", None))
+    comune = italy._upper(getattr(profile, "it_tax_domicile_comune", None))
+    if not region:
+        return ("the regional surtax depends on the TAX DOMICILE region (ISTAT code); the workplace is never a substitute "
+                "(IT-013)")
+    if not comune:
+        return ("the municipal surtax depends on the TAX DOMICILE comune (cadastral code); the workplace is never a "
+                "substitute (IT-013)")
+    for rule, table in ((italy.IT_ADDREG_RULE, f"{italy.REGION_TABLE_PREFIX}{region}"),
+                        (italy.IT_ADDCOM_RULE, f"{italy.COMUNE_TABLE_PREFIX}{comune}")):
+        if not italy._rows(slabs, rule, table):
+            return (f"no surtax content configured for tax domicile {table}; a national rate is never substituted "
+                    "(IT-012/IT-013)")
+    return None
+
+
+# ── Italy employer (2026-12-07) ──────────────────────────────────────────
+# A run blocked all 41 / 20 Italian employees on the employer's CSC classification and the readiness panel listed only
+# employee tasks. Same lookups and words as engine/countries/italy.py (_classification_rows, _fis_row, TFR headcount);
+# the INPS matrix is read from the same Active pack the run uses (service._resolve_effective_rate_inputs, IT).
+
+_IT_EMPLOYER_PATH = "/payroll/compliances?tab=it"
+
+
+def _it_employer(ctx: Ctx):
+    from app.modules.payroll.models import EmployerItalyProfile
+
+    return ctx.memo(("it_employer", ctx.org_id), lambda: ctx.db.query(EmployerItalyProfile)
+                    .filter(EmployerItalyProfile.organization_id == ctx.org_id).first())
+
+
+def _it_scope(employer) -> Optional[str]:
+    csc = str(getattr(employer, "csc_code", None) or "").strip().upper()
+    ca = str(getattr(employer, "ca_code", None) or "").strip().upper()
+    return (f"CSC_{csc}" + (f"_CA_{ca}" if ca else "")) if csc else None
+
+
+def _it_matrix(ctx: Ctx) -> List:
+    return [r for r in _engine_state(ctx)["rates"] if (getattr(r, "jurisdiction_state", None) or "").startswith("CSC_")]
+
+
+@requirement(key="it.org.employer_profile", country="IT", level="org", category="ORG",
+             label="Italy employer profile (CSC / CA classification with INPS rates, income-support fund)",
+             fix=Fix(ORG_SCREEN, "Audit & Compliance → Italy Employer Profile", path=_IT_EMPLOYER_PATH,
+                     who="org admin / payroll admin"),
+             description="INPS rates are looked up from the employer's CSC (+ CA) classification and the fund position; "
+                         "an unconfigured classification never falls back to a national average rate.")
+def _it_employer_profile(ctx: Ctx):
+    if _engine_state(ctx)["gate"] is not None:                # the pack gate already reports it
+        return None
+    employer = _it_employer(ctx)
+    scope = _it_scope(employer)
+    if scope is None:
+        return "the INPS rate depends on the employer's CSC code (spec §7); none is configured"
+    matrix = _it_matrix(ctx)
+    if not any((r.jurisdiction_state or "") == scope for r in matrix):
+        configured = sorted({r.jurisdiction_state for r in matrix})
+        return (f"no INPS contribution-rate rows configured for {scope} — an unconfigured classification never falls "
+                f"back to a national average rate (IT-002). The Active Italy pack has rows for: "
+                f"{', '.join(configured) or 'none'} (check the CSC / CA against the INPS registration, or Zoiko "
+                f"Super Admin adds {scope} to the pack)")
+    status = employer.fund_status if isinstance(employer.fund_status, dict) else {}
+    fund = str(status.get("fund") or "").strip().upper()
+    if not fund:
+        return "the employer's income-support fund position (FIS / CIG / sector fund) is not captured (IT-001)"
+    if fund == "SECTOR_FUND":
+        return "sector bilateral-fund rates are not configured; they differ by sector and cannot be assumed (IT-020)"
+    if fund == "FIS" and str(status.get("fisBand") or "").strip().upper() not in ("UP_TO_5", "OVER_5"):
+        return "FIS applies but the employer size band (UP_TO_5 / OVER_5) is not captured"
+    if fund not in ("FIS", "CIG"):
+        return f"unknown fund position {fund}"
+    return None
+
+
+@requirement(key="it.org.prior_year_headcount", country="IT", level="org", category="ORG",
+             label="Italy prior-year average headcount (TFR kept by the employer / Fondo Tesoreria)",
+             fix=Fix(ORG_SCREEN, "Audit & Compliance → Italy Employer Profile: Prior-year average headcount",
+                     path=_IT_EMPLOYER_PATH, who="org admin / payroll admin"),
+             description="Only needed when an employee's TFR stays with the employer (AZIENDA) or goes to the Fondo Tesoreria.")
+def _it_prior_year_headcount(ctx: Ctx):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollEmployee as E
+
+    employer = _it_employer(ctx)
+    if employer is not None and employer.prior_year_avg_headcount is not None:
+        return None
+    affected = 0
+    for emp in ctx.db.query(E).filter(E.organization_id == ctx.org_id, E.country_code == "IT", E.status == "Active").all():
+        p = service.resolve_employee_statutory_profile(ctx.db, emp.id, ctx.org_id, as_of=ctx.pay_date)
+        if p is not None and str(getattr(p, "it_tfr_destination", None) or "").upper() in ("AZIENDA", "FONDO_TESORERIA"):
+            affected += 1
+    if not affected:
+        return None
+    return (f"whether TFR may stay with the employer or must go to the Fondo Tesoreria depends on the prior-year average "
+            f"headcount (IT-040) — {affected} employee(s) have TFR destination AZIENDA or FONDO_TESORERIA")
+
+
+@requirement(key="it.employee.inps_worker_class", country="IT", level="employee", category="EMP",
+             label="INPS rates for the employee's worker class",
+             fix=_employee_profile_fix("it_worker_class", "Employees → Update Employees / bulk edit: Worker class"),
+             description="The employer's CSC classification must have INPS rows for the worker's class (qualifica).")
+def _it_inps_worker_class(ctx: Ctx):
+    profile = _profile_for(ctx, "IT")
+    scope = _it_scope(_it_employer(ctx))
+    worker_class = str(getattr(profile, "it_worker_class", None) or "").strip().upper()
+    if profile is None or scope is None or not worker_class or _engine_state(ctx)["gate"] is not None:
+        return None                                           # the profile / employer cards report these
+    in_scope = [r for r in _it_matrix(ctx) if (r.jurisdiction_state or "") == scope]
+    if not in_scope:
+        return None                                           # the employer card reports the classification
+    configured = sorted({str(r.tax_regime or "").upper() for r in in_scope})
+    if worker_class in configured:
+        return None
+    return f"no INPS rows for worker class {worker_class} within {scope} (configured: {', '.join(configured) or 'none'})"
+
+
 @requirement(key="ch.employee.statutory_profile", country="CH", level="employee", category="EMP",
              label="Swiss statutory profile (work canton, residence, tax at source)",
              fix=_employee_profile_fix("ch_work_canton", "Employee form / import / fill-in sheet, or the Switzerland panel on the employee page"),
@@ -517,6 +649,150 @@ def _it_statutory_profile(ctx: Ctx):
 def _ch_statutory_profile(ctx: Ctx):
     return (None if _profile_for(ctx, "CH") is not None
             else f"no CH statutory profile is in force on {ctx.pay_date.isoformat()}")
+
+
+# ── Netherlands, 2026-12-07 / 2026-12-08 ─────────────────────────────────
+# Same order and words as engine/countries/netherlands.calculate. Since 2026-12-08 (owner decisions, like Ireland) a
+# missing profile fact, date of birth or classification uses a documented fallback and employer-only premiums are
+# skipped, so those findings are WARNINGS (payroll runs, the row says what was assumed or skipped). Only an
+# unsupported cross-border case and a GREEN table still block the employee.
+
+_NL_FIX = "Employees → Update Employees / import / fill-in sheet (Netherlands payroll facts), or the Netherlands panel"
+_NL_EMPLOYER_FIX = Fix(ORG_SCREEN, "Employer statutory → Netherlands: employer premium decisions (Aof / Whk)",
+                       path="/payroll/employer-statutory?tab=nl", who="org admin / payroll admin")
+
+
+def _nl_effective(ctx: Ctx):
+    """(profile in force, the facts the calculation will use, the required facts nobody recorded)."""
+    from app.modules.payroll.engine.countries.netherlands import NL_REQUIRED_FACTS, _recorded_value, effective_profile
+
+    profile = _profile_for(ctx, "NL")
+    recorded = _facts(ctx.emp)
+    facts, _notes = effective_profile(profile, recorded)
+    if profile is not None:
+        missing = [k for k in NL_REQUIRED_FACTS if getattr(profile, k, None) is None]
+    else:
+        missing = [k for k in NL_REQUIRED_FACTS if _recorded_value(k, recorded.get(k)) is None]
+    if facts.get("nl_ei_insured") is False and not facts.get("nl_insurance_exception_code"):
+        missing.append("nl_insurance_exception_code")
+    return profile, facts, missing
+
+
+@requirement(key="nl.employee.statutory_profile", country="NL", level="employee", category="EMP", severity="warning",
+             label="Dutch statutory profile (table colour, Zvw path, employee insurances)",
+             fix=_employee_profile_fix("nl_table_color", _NL_FIX),
+             description="Without it payroll uses the facts on the employee record and the ordinary-employee defaults "
+                         "(WHITE table, employer-paid Zvw, insured, no cross-border case), shown on the payslip.")
+def _nl_statutory_profile(ctx: Ctx):
+    profile, _facts_used, missing = _nl_effective(ctx)
+    if profile is not None and not missing:
+        return None
+    if profile is None and not missing:
+        return ("Netherlands statutory profile not created yet - the recorded facts are used; save the employee "
+                "(Bulk edit) to create it")
+    head = ("no Netherlands statutory profile yet" if profile is None
+            else "the Netherlands statutory profile is incomplete")
+    return f"{head}; payroll uses the ordinary-employee default for each fact not recorded: {', '.join(missing)}"
+
+
+@requirement(key="nl.employee.date_of_birth", country="NL", level="employee", category="EMP", label="Date of birth",
+             severity="warning",
+             fix=_employee_profile_fix("date_of_birth", "Employee form / import: Date of birth"),
+             description="Decides the AOW cohort of the wage-tax table and the minimum-wage age.")
+def _nl_date_of_birth(ctx: Ctx):
+    return (None if ctx.emp.date_of_birth else
+            "date of birth not recorded: wage tax uses the below-AOW-age table and the minimum-wage check is not run")
+
+
+@requirement(key="nl.employee.profile_facts", country="NL", level="employee", category="EMP",
+             label="Dutch profile facts that stop payroll (cross-border / A1 case, GREEN table)",
+             fix=_employee_profile_fix("nl_cross_border_status", _NL_FIX),
+             description="An unsupported cross-border case or a GREEN-table payment is never calculated in this release.")
+def _nl_profile_facts(ctx: Ctx):
+    _profile, facts, _missing = _nl_effective(ctx)
+    if str(facts.get("nl_cross_border_status") or "NONE").upper() not in ("NONE", "SUPPORTED"):
+        return "unsupported cross-border / A1 case — live payroll is blocked (spec §11)"
+    if str(facts.get("nl_table_color") or "WHITE").upper() != "WHITE":
+        return "GREEN-table (former employment) payments are not certified in this release (NL-001)"
+    return None
+
+
+@requirement(key="nl.employee.contract", country="NL", level="employee", category="EMP", severity="warning",
+             label="Dutch contract version (AWf class)",
+             fix=Fix(ORG_SCREEN, "Employees → the employee → Netherlands panel: Contract", path="/payroll/employees",
+                     who="org admin / payroll admin"),
+             description="An insured employee's AWf low/high rate is derived from the contract in force; without it the "
+                         "employer premiums are not calculated (the employee is still paid).")
+def _nl_contract(ctx: Ctx):
+    from app.modules.payroll import netherlands_service
+
+    _profile, facts, _missing = _nl_effective(ctx)
+    if not facts.get("nl_ei_insured"):
+        return None
+    if netherlands_service.contract_in_force(ctx.db, ctx.org_id, ctx.emp.id, ctx.pay_date) is not None:
+        return None
+    return ("no contract version in force — the employer premiums (AWf / Aof / Wko / Whk) are not calculated until "
+            "one is recorded (NL-015)")
+
+
+@requirement(key="nl.org.employer_profile", country="NL", level="org", category="ORG", severity="warning",
+             label="Netherlands employer registration (loonheffingennummer, CAO status)",
+             fix=Fix(ORG_SCREEN, "Audit & Compliance → Netherlands Compliance Centre → Employer",
+                     path="/payroll/compliances?tab=nl", who="org admin / payroll admin"),
+             description="Not used for any payslip amount; the wage-tax return (loonaangifte) is refused without it.")
+def _nl_employer_profile(ctx: Ctx):
+    from app.modules.payroll.models import PayrollNlEmployerProfile as P
+
+    row = (ctx.db.query(P).filter(P.organization_id == ctx.org_id, P.effective_to.is_(None)).first())
+    if row is None:
+        return "no Netherlands employer profile — needed before the wage-tax return (loonaangifte) is filed"
+    gaps = []
+    if not row.loonheffingennummer or not row.registration_verified_at:
+        gaps.append("loonheffingennummer not recorded / not verified")
+    if row.cao_status == "UNKNOWN":
+        gaps.append("CAO / sector-pension applicability is UNKNOWN")
+    return "; ".join(gaps) or None
+
+
+@requirement(key="nl.org.premium_decision", country="NL", level="org", category="ORG", severity="warning",
+             label="Netherlands employer premium decision for the year (Aof size class, Whk rates)", fix=_NL_EMPLOYER_FIX,
+             description="Without it the employer premiums AWf / Aof / Wko / Whk are skipped (0, listed on each payslip).")
+def _nl_premium_decision(ctx: Ctx):
+    from app.modules.payroll import netherlands_service
+
+    if netherlands_service.premium_decision_in_force(ctx.db, ctx.org_id, ctx.pay_date) is not None:
+        return None
+    return (f"no ACTIVE employer premium decision for {ctx.pay_date.year} — employer premiums are not calculated "
+            "(NL-017)")
+
+
+@requirement(key="nl.org.earning_classifications", country="NL", level="org", category="ORG", severity="warning",
+             label="Netherlands earning classifications (wage tax, insurances, Zvw, pension)",
+             fix=_super_admin("netherlands", "Super Admin → Netherlands → Earning classification"),
+             description="An unclassified pay component is treated as regular wage on every axis and listed.")
+def _nl_earning_classifications(ctx: Ctx):
+    from app.modules.payroll import netherlands_service
+
+    have = netherlands_service.earning_classifications(ctx.db, ctx.org_id, ctx.pay_date)
+    missing = [c for c in ("base_salary", "hra", "special_allowance", "overtime", "additional_compensation")
+               if c not in have]
+    if not missing:
+        return None
+    return ("no ACTIVE classification for " + ", ".join(missing)
+            + " — treated as regular wage (taxed, insured, Zvw, pensionable) when paid (NL-047)")
+
+
+@requirement(key="nl.pack.wage_tax_table", country="NL", level="pack", category="PACK",
+             label="Official Belastingdienst wage-tax table for the year (WHITE, monthly)",
+             fix=_super_admin("netherlands", "Super Admin → Netherlands: import and activate the wage-tax table file"),
+             description="Wage tax is mandatory and is never estimated: an employee with a BSN needs the ACTIVE table.")
+def _nl_wage_tax_table(ctx: Ctx):
+    from app.modules.payroll import netherlands_service
+
+    table = netherlands_service._table(ctx.db, tax_year=ctx.pay_date.year, color="WHITE", residence="NL",
+                                       period="MONTHLY", special=False, on=ctx.pay_date)
+    return None if table else (f"no ACTIVE official WHITE monthly wage-tax table for {ctx.pay_date.year} "
+                               "(import and activate the Belastingdienst file — gate G1)")
 
 
 _AE_NATIONALITY = ("EXPATRIATE", "UAE_NATIONAL", "GCC_NATIONAL")
@@ -887,7 +1163,7 @@ def _register_pack_window_warnings() -> None:
     for cc in sorted(ALL_CODE_TO_COUNTRY_NAME):
         name = _country_name(cc)
         REQUIREMENTS.append(Requirement(
-            key=f"{cc.lower()}.pack.successor_needed", country=cc, level="pack", category="GATE", severity="warning",
+            key=f"{cc.lower()}.pack.successor_needed", country=cc, level="pack", category="GATE", severity="warning", advance=True,
             label=f"{name} statutory pack ends soon and no successor is active",
             fix=_super_admin(name.lower().replace(" ", "-"), f"Compliance > {name}: create, approve and activate the next pack before this one ends"),
             check=_pack_window_warning,
@@ -911,7 +1187,7 @@ def _za_brs_catalogue_warning(ctx: Ctx):
 
 
 REQUIREMENTS.append(Requirement(
-    key="za.org.brs_catalogue", country="ZA", level="org", category="SPEC", severity="warning",
+    key="za.org.brs_catalogue", country="ZA", level="org", category="SPEC", severity="warning", advance=True,
     label="SARS BRS source-code catalogue",
     fix=Fix(SPEC_GAP, "Waiting on the archived SARS BRS source-code catalogue (Zoiko compliance); nobody can enter this", available=False,
             who="Zoiko compliance (official SARS BRS)"),
@@ -945,7 +1221,7 @@ def _za_sunday_hours_warning(ctx: Ctx):
 
 
 REQUIREMENTS.append(Requirement(
-    key="za.org.sunday_multiplier", country="ZA", level="org", category="SPEC", severity="warning",
+    key="za.org.sunday_multiplier", country="ZA", level="org", category="SPEC", severity="warning", advance=True,
     label="Sunday work multiplier (BCEA s16)",
     fix=Fix(SPEC_GAP, "One Sunday multiplier applies to everyone; a per-employee 'ordinarily works Sundays' rule is not built yet", available=False,
             who="Zoiko product / compliance"),
@@ -1043,7 +1319,9 @@ def _validator_check(country: str):
 def _register_validator_requirements() -> None:
     from app.modules.payroll import employee_validation as ev
 
-    for cc in sorted(ev._STRATEGIES):
+    # Italy's validator sits in _DORMANT_STRATEGIES while Italy is paused (italy_dormancy, 2026-12-08); its requirement
+    # stays registered so it is back the moment the flag is on (Italy runs are refused before readiness while paused).
+    for cc in sorted({*ev._STRATEGIES, "IT"}):
         REQUIREMENTS.append(Requirement(
             key=f"{cc.lower()}.employee.compliance_fields", country=cc, level="employee", category="EMP",
             label=f"{_country_name(cc)} employee statutory identifiers and facts",
@@ -1078,7 +1356,7 @@ def requirements_for(country: str, level: Optional[str] = None) -> List[Requirem
 
 def _finding(req: Requirement, reason: str, emp=None) -> dict:
     out = {"key": req.key, "level": req.level, "country": req.country, "category": req.category, "label": req.label,
-           "reason": reason,
+           "reason": reason, "severity": req.severity,
            "fix": {"kind": req.fix.kind, "where": req.fix.where, "path": req.fix.path, "field": req.fix.field,
                    "available": req.fix.available, "who": req.fix.who}}
     if emp is not None:
@@ -1128,7 +1406,7 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
                            "message": "TEST pack in use: synthetic values, not statutory. Pack-level data is not required for this test organization."}
     for level, bucket in (("pack", "pack"), ("org", "org")):
         for req in requirements_for(country, level):
-            if req.severity == "warning":
+            if req.advance:
                 # Advance notice. Never blocks and never affects `ready`. A test pack's window is synthetic: no notice for it.
                 if level == "pack" and test_pack is not None:
                     continue
@@ -1157,7 +1435,8 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
                 if sug:
                     suggestions[(req.key, emp.id)] = sug
     ctx.emp = None
-    out["ready"] = not (out["pack"] or out["org"] or out["employees"])
+    out["ready"] = not any(f.get("severity", "blocking") != "warning"
+                           for f in (*out["pack"], *out["org"], *out["employees"]))
     # The same findings grouped by cause (one card per task); the per-employee lists above are unchanged.
     out["tasks"], out["progress"] = readiness_tasks.build(out, _country_name(country), suggestions)
     return out
@@ -1196,7 +1475,7 @@ def pack_completeness(db: Session, country: str, pay_date: Optional[date] = None
     ctx = Ctx(db=db, org_id=0, country=country, period_start=on.replace(day=1), period_end=on, pay_date=on)
     items = []
     for req in requirements_for(country, "pack"):
-        if req.severity == "warning":
+        if req.advance:
             continue                                     # the pack windows below carry this for the Super Admin
         reason = req.check(ctx)
         if reason:

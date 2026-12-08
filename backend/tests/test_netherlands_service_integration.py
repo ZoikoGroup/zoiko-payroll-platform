@@ -238,30 +238,32 @@ def test_stale_vcr_blocks_approval(db, nlx):
     assert exc.value.status_code == 409 and "vcr_stale" in exc.value.detail
 
 
-def test_cao_unknown_blocks_approval(db, nlx):
+def test_cao_unknown_warns_at_approval_but_does_not_block(db, nlx):
+    # Owner decision 2026-12-08: the employer registration warns at approval; the filing still needs it.
     db.query(PayrollNlEmployerProfile).update({"cao_status": "UNKNOWN"})
     db.commit()
     run = _run(db, nlx.org, 3)
     service.generate_payslips_for_run(db, run, nlx.org.id)
+    checks = nl.nl_run_preflight(db, run)
+    assert [c["severity"] for c in checks if c["key"] == "cao_status"] == ["WARN"]
     service.advance_payroll_run_status(db, run.id, PREPARER, nlx.org.id)
-    with pytest.raises(HTTPException) as exc:
-        service.advance_payroll_run_status(db, run.id, APPROVER, nlx.org.id)
-    assert "cao_status" in exc.value.detail
+    service.advance_payroll_run_status(db, run.id, APPROVER, nlx.org.id)
 
 
 # ── fail-closed surfacing ─────────────────────────────────────────────────
 
-def test_missing_premium_decision_fails_the_payslip_closed(db, nlx):
+def test_missing_premium_decision_skips_the_employer_premiums(db, nlx):
+    # Owner decision 2026-12-08 (like Ireland): employer-only premiums are skipped and listed; the employee is paid.
     db.query(nl.PayrollNlEmployerPremiumDecision).update({"status": "SUPERSEDED"})
     db.commit()
     run = _run(db, nlx.org, 3)
-    # Since 2026-12-03 the blocked employee is a FAILED payslip carrying the
-    # reason (zero figures — still fail-closed) instead of aborting the run.
     service.generate_payslips_for_run(db, run, nlx.org.id)
     item = _item(db, run, nlx.emp)
-    assert item.status == PayslipStatus.FAILED
-    assert item.notes.startswith("[nl_premium_decision]")
-    assert not item.net_pay
+    assert item.status != PayslipStatus.FAILED
+    assert item.net_pay
+    snap = item.nl_calculation_snapshot
+    assert [s["key"] for s in snap["skippedComponents"]] == ["nl_premium_decision"]
+    assert (item.calculation_warnings or {}).get("skipped")
 
 
 def test_missing_bsn_uses_the_anonymous_rate(db, nlx):

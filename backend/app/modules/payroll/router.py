@@ -3005,7 +3005,7 @@ def bulk_upsert_holidays(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.bulk_upsert_holidays(db, current_user.organization_id, data.holidays)
+    return service.bulk_upsert_holidays(db, current_user.organization_id, data.holidays, country=data.country)
 
 
 @payroll_router.delete(
@@ -3064,13 +3064,14 @@ def list_attendance(
     employeeId: Optional[int] = Query(None),
     limit: int = Query(1000, ge=1, le=5000),
     offset: int = Query(0, ge=0),
+    country: Optional[str] = Query(None, max_length=200, description="Only employees whose effective country is this code (or one of these comma-separated codes)"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     return service.get_attendance_records(
         db, current_user.organization_id,
         start_date=startDate, end_date=endDate, employee_id=employeeId,
-        limit=limit, offset=offset,
+        limit=limit, offset=offset, country=country,
     )
 
 
@@ -3085,13 +3086,14 @@ def list_attendance_page(
     employeeId: Optional[int] = Query(None),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    country: Optional[str] = Query(None, max_length=200, description="Only employees whose effective country is this code (or one of these comma-separated codes)"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     return service.get_attendance_records_page(
         db, current_user.organization_id,
         start_date=startDate, end_date=endDate, employee_id=employeeId,
-        limit=limit, offset=offset,
+        limit=limit, offset=offset, country=country,
     )
 
 
@@ -3138,6 +3140,7 @@ def attendance_summary_by_employee(
     search: Optional[str] = Query(None, max_length=200),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    country: Optional[str] = Query(None, max_length=200, description="Only employees whose effective country is this code (or one of these comma-separated codes)"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -3146,7 +3149,7 @@ def attendance_summary_by_employee(
     return service.get_attendance_summary_by_employee(
         db, current_user.organization_id,
         start_date=startDate, end_date=endDate,
-        search=search, limit=limit, offset=offset,
+        search=search, limit=limit, offset=offset, country=country,
     )
 
 
@@ -5942,6 +5945,8 @@ def upsert_italy_employer_profile(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     from app.modules.payroll import italy_service
 
     return italy_service.upsert_employer_profile(db, current_user.organization_id, data, actor_id=current_user.id)
@@ -5963,6 +5968,8 @@ def create_italy_filing_outbox_item(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.create_italy_filing_outbox_item(db, current_user.organization_id, data, actor_id=current_user.id)
 
 
@@ -5993,6 +6000,8 @@ def transition_italy_filing_outbox_item(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.transition_italy_filing_outbox_item(
         db, current_user.organization_id, item_id, status, last_error=last_error, actor_id=current_user.id)
 
@@ -6035,6 +6044,8 @@ def upsert_italy_f24_causale(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.upsert_italy_f24_causale(
         db, current_user.organization_id, data, actor_id=current_user.id)
 
@@ -6066,6 +6077,8 @@ def build_italy_f24_lines(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.build_italy_f24_lines(
         db, current_user.organization_id, data, actor_id=current_user.id)
 
@@ -6108,6 +6121,8 @@ def build_italy_lul_entries(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.build_italy_lul_entries(
         db, current_user.organization_id, data, actor_id=current_user.id)
 
@@ -6124,6 +6139,8 @@ def correct_italy_lul_entry(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.correct_italy_lul_entry(
         db, current_user.organization_id, entry_id, data, actor_id=current_user.id)
 
@@ -6172,6 +6189,8 @@ def post_italy_tfr_accrual(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.post_italy_tfr_accrual(
         db, current_user.organization_id, data.payrollRunId, actor_id=current_user.id)
 
@@ -6186,6 +6205,8 @@ def post_italy_tfr_revaluation(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.post_italy_tfr_revaluation(
         db, current_user.organization_id, data.taxYear,
         data.istatFoiIncreasePct, data.months, actor_id=current_user.id)

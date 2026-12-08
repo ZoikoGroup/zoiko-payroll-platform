@@ -1866,6 +1866,14 @@ def _resolve_effective_rate_inputs(
         # worker's explicit ch_* profile fields (switzerland_service), never
         # from a legacy work_state that could select a canton pack here.
         state = None
+    if country == "IT":
+        # Italy (2026-12-07): the §7 INPS matrix only exists in the canonical pack. An organisation's own copy
+        # cannot carry it — get_contribution_rates drops every CSC-scoped row (jurisdiction_state) and the sync
+        # copies neither the scope nor one row per class — so an org never assigned the pack blocked every
+        # employee with "no INPS contribution-rate rows configured for CSC_...". The Active pack is therefore
+        # always used when one exists (italy_rate_map + gap-fill below); with no pack at all the org's own rows
+        # are still the fallback, as before.
+        org_opted_in = True
     if country in _CANONICAL_PACK_ONLY_COUNTRIES:
         from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
         from app.modules.payroll.engine.tax_resolver import resolve_tax_configuration
@@ -21622,6 +21630,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     _preview_started = _time.monotonic()
 
     country = _normalize_country(country)
+    # Italy paused (2026-12-08, italy_dormancy): no Italian calculation at all.
+    from app.modules.payroll.italy_dormancy import refusal as _italy_refusal
+    if _italy_refusal(country):
+        raise BadRequestException(_italy_refusal(country))
     # Pay schedule (venu 2026-12-03): a non-monthly preview pays CTC / periods
     # per year with the frequency passed to the calculator, exactly like a run
     # created with that schedule (see _compute_payslip_values).
@@ -22722,7 +22734,7 @@ def list_holidays(db: Session, organization_id: int, year: int = None, country: 
 
     query = db.query(PayrollHoliday).filter(PayrollHoliday.organization_id == organization_id)
     if country:
-        query = query.filter(PayrollHoliday.country == country)
+        query = query.filter(PayrollHoliday.country.in_(_country_code_aliases(country)))
     if year:
         query = query.filter(
             PayrollHoliday.date >= date(year, 1, 1),
@@ -22731,16 +22743,28 @@ def list_holidays(db: Session, organization_id: int, year: int = None, country: 
     return query.order_by(PayrollHoliday.date).all()
 
 
-def bulk_upsert_holidays(db: Session, organization_id: int, holidays: list) -> List[PayrollHoliday]:
+def bulk_upsert_holidays(db: Session, organization_id: int, holidays: list,
+                         country: Optional[str] = None) -> List[PayrollHoliday]:
     """holidays: list of objects/dicts with .date / .name (or ["date"]/["name"]).
-    Admin-added/edited holidays are tagged with the org's current jurisdiction
-    and category="Company" — distinct from category="National" seeded
-    defaults — without ever overwriting country/category on rows that
+    Admin-added/edited holidays are tagged with `country` — any country the
+    org runs payroll in — or, when none is given, the org's current
+    jurisdiction, and category="Company" (distinct from category="National"
+    seeded defaults), without ever overwriting country/category on rows that
     already exist (only `name` is updated on conflict, as before)."""
-    company = db.query(CompanyComplianceDetails).filter(
-        CompanyComplianceDetails.organization_id == organization_id
-    ).first()
-    country = _normalize_country(getattr(company, "jurisdiction_country", None))
+    if country:
+        from app.modules.billing.jurisdiction_entitlement import org_payroll_countries
+
+        country = _normalize_country(country)
+        allowed = {_normalize_country(c) for c in org_payroll_countries(db, organization_id) if c}
+        if country not in allowed:
+            raise BadRequestException(
+                f"{country} is not one of your organization's payroll countries, so holidays can't be added for it."
+            )
+    else:
+        company = db.query(CompanyComplianceDetails).filter(
+            CompanyComplianceDetails.organization_id == organization_id
+        ).first()
+        country = _normalize_country(getattr(company, "jurisdiction_country", None))
 
     result = []
     for h in holidays:
@@ -30126,6 +30150,7 @@ def get_employee_roster(db: Session, organization_id: int,
                 PayrollEmployee.department,
                 PayrollEmployee.designation,
                 PayrollEmployee.country_code,
+                PayrollEmployee.status,
             )
         ), organization_id)
     if status:
@@ -30145,6 +30170,7 @@ def get_employee_roster(db: Session, organization_id: int,
             "department": emp.department,
             "designation": emp.designation,
             "country_code": (emp.country_code or org_country or "").strip().upper() or None,
+            "status": emp.status,
         }
         for emp in query.all()
     ]
@@ -30609,7 +30635,14 @@ def create_employee_statutory_profile_version(
         for col, value in _switzerland_service.ch_statutory_profile_values(db, employee, data, latest_ch).items():
             setattr(row, col, value)
     db.add(row)
-    db.commit()
+    # 2026-12-07: the employee import creates profiles inside a per-row SAVEPOINT (begin_nested); a commit there closed it
+    # ("Can't operate on closed transaction inside context manager") and failed every row with declared facts. Inside a
+    # savepoint: flush only; the import's own final commit saves the row and its audit together.
+    nested = db.in_nested_transaction()
+    if nested:
+        db.flush()
+    else:
+        db.commit()
     db.refresh(row)
 
     record_tax_audit(
@@ -30620,7 +30653,7 @@ def create_employee_statutory_profile_version(
             "effective_from": str(data.effective_from),
             "effective_to": str(data.effective_to) if data.effective_to else None,
         },
-        reason=data.reason,
+        reason=data.reason, auto_commit=not nested,
     )
     return _attach_main_secondary_consistency_warning(row)
 
@@ -38317,6 +38350,9 @@ def uk_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
     ).first()
     tax_code = (getattr(employee, "tax_code", None) or cf.get("paye_tax_code") or "").strip() or "1257L"
     ytd = _uk_year_to_date(db, item, run)
+    tax_ids = (getattr(company, "tax_identifiers", None) or {}) if company else {}
+    paye_ref = getattr(company, "paye_reference", None) or tax_ids.get("paye_reference")
+    accounts_office_ref = getattr(company, "accounts_office_reference", None) or tax_ids.get("accounts_office_reference")
     return {
         "taxCode": tax_code,
         "taxBasis": _uk_tax_basis(tax_code),
@@ -38328,8 +38364,8 @@ def uk_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
         "periodStart": run.period_start.isoformat(),
         "periodEnd": run.period_end.isoformat(),
         "payDate": run.pay_date.isoformat(),
-        "payeReference": getattr(company, "paye_reference", None),
-        "accountsOfficeReference": getattr(company, "accounts_office_reference", None),
+        "payeReference": paye_ref,
+        "accountsOfficeReference": accounts_office_ref,
         "ytd": {
             "gross": ytd["gross"], "tax": ytd["tax"], "ni": ytd["ni"], "pension": ytd["pension"],
             "studentLoan": ytd["student_loan"], "postgradLoan": ytd["postgrad_loan"],
@@ -38340,20 +38376,20 @@ def uk_payslip_details(db: Session, item: PayslipItem, run: PayrollRun) -> dict:
 
 def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run: PayrollRun,
                                  company_name: str, company_address: str) -> bytes:
-    """A UK payslip in the layout UK employees expect (Employment Rights Act
-    1996 s.8 itemised pay statement plus the details HMRC and employees rely
-    on): employer PAYE and Accounts Office references, NI number and NI
+    """A UK employee payslip (Employment Rights Act 1996 s.8 itemised pay
+    statement plus HMRC PAYE/Accounts Office references, NI number and NI
     category letter, tax code and basis, tax period, pay period and pay
-    date, payments and deductions in UK terms, year-to-date totals for the
-    tax year, and the employer's NI and pension contributions (shown for
-    information — they are not deducted from pay). No India-specific
-    content (HRA, NEFT, amount in words)."""
+    date, employee-facing payments and deductions, net salary in words,
+    payment mode / salary credit date, and statutory footer). Employer-side
+    contributions and year-to-date employer totals belong on Run Detail /
+    Payroll Register, not on the employee payslip."""
     import io
 
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
     from reportlab.pdfgen import canvas
+    from app.modules.payroll import payslip_profile as _payslip_profile
 
     uk = uk_payslip_details(db, item, run)
     tax_code, ni_category, tax_month = uk["taxCode"], uk["niCategory"], uk["taxMonth"]
@@ -38541,44 +38577,47 @@ def _render_uk_payslip_pdf_bytes(db: Session, data: dict, item: PayslipItem, run
     c.drawRightString(right - 3 * mm, y - net_h + 3.6 * mm, money(net))
     y -= net_h + 8 * mm
 
-    # Year to date and employer contributions, side by side.
-    ytd_rows = [
-        ("Gross pay", ytd["gross"]),
-        ("Income tax (PAYE)", ytd["tax"]),
-        ("National Insurance", ytd["ni"]),
-        ("Workplace pension", ytd["pension"]),
-    ]
-    if ytd["student_loan"]:
-        ytd_rows.append(("Student loan", ytd["student_loan"]))
-    if ytd["postgrad_loan"]:
-        ytd_rows.append(("Postgraduate loan", ytd["postgrad_loan"]))
-    ytd_rows.append(("Net pay", ytd["net"]))
-    y_ytd = amount_table(f"Year to date ({ytd['tax_year']})", ytd_rows[:-1], "Net pay", ytd_rows[-1][1], left, y, half)
+    # Net salary in words.
+    c.setFillColor(gray_900)
+    c.setFont(FB, 11)
+    c.drawString(left, y, "Net Salary in Words")
+    y -= 5.5 * mm
+    c.setFont(F, 10.5)
+    c.drawString(left, y, _payslip_profile.net_in_words(net, "UK", _get_currency_code("UK")))
+    y -= 9 * mm
 
-    employer_rows = [
-        ("Employer National Insurance", float(data.get("employerNi") or 0)),
-        ("Employer pension", float(data.get("employerPension") or 0)),
-    ]
-    y_emp = amount_table("Employer contributions", employer_rows, "Employer NI to date",
-                         ytd["employer_ni"], left + half + 4 * mm, y, half)
-    c.setFillColor(gray_500)
-    c.setFont(F, 8)
-    c.drawString(left + half + 4 * mm, y_emp - 4.5 * mm, f"Employer pension to date: {money(ytd['employer_pension'])}")
-    c.drawString(left + half + 4 * mm, y_emp - 8.5 * mm, "Paid by your employer — not deducted from your pay.")
-    status = data.get("autoEnrolmentStatus")
-    if status:
-        c.drawString(left + half + 4 * mm, y_emp - 12.5 * mm,
-                     f"Pension auto-enrolment: {str(status).replace('_', ' ').title()}")
-    y = min(y_ytd, y_emp - 14 * mm)
-
-    # Footer.
+    # Payment details: 2x2 table (Payment Mode + Salary Credit Date).
+    pd_row_h = 8.5 * mm
+    col_mid = left + page_w / 2
     c.setStrokeColor(gray_300)
     c.setLineWidth(0.4)
-    c.line(left, 12 * mm, right, 12 * mm)
-    c.setFont(F, 8.5)
+    c.rect(left, y - 2 * pd_row_h, page_w, 2 * pd_row_h, fill=False, stroke=True)
+    c.line(col_mid, y, col_mid, y - 2 * pd_row_h)
+    c.line(left, y - pd_row_h, right, y - pd_row_h)
+    pay_cells = [
+        ("Payment Mode", bank_routing.payslip_payment_mode_text("UK")),
+        ("Salary Credit Date", day(run.pay_date)),
+    ]
     c.setFillColor(gray_500)
-    c.drawCentredString(width / 2, 8 * mm,
+    c.setFont(FB, 9)
+    for idx, (label, _val) in enumerate(pay_cells):
+        c.drawString((left if idx == 0 else col_mid) + 3 * mm, y - pd_row_h + 2.9 * mm, label)
+    c.setFillColor(gray_900)
+    c.setFont(F, 10)
+    for idx, (_label, val) in enumerate(pay_cells):
+        c.drawString((left if idx == 0 else col_mid) + 3 * mm, y - 2 * pd_row_h + 2.9 * mm, val)
+
+    # Footer: HMRC guidance line + standard computer-generated payslip disclaimer.
+    c.setStrokeColor(gray_300)
+    c.setLineWidth(0.4)
+    c.line(left, 16 * mm, right, 16 * mm)
+    c.setFillColor(gray_500)
+    c.setFont(F, 8.5)
+    c.drawCentredString(width / 2, 11.8 * mm,
                         "Keep this payslip — you may need it as proof of income. Questions about your tax code: HMRC, gov.uk/tax-codes.")
+    c.setFont(F, 8.5)
+    c.drawCentredString(width / 2, 8 * mm,
+                        "This is a computer-generated payslip and does not require a signature.")
     c.setStrokeColor(gray_300)
     c.setLineWidth(0.8)
     c.rect(6 * mm, 6 * mm, width - 12 * mm, height - 12 * mm, fill=0, stroke=1)
@@ -39787,6 +39826,38 @@ def import_attendance_xlsx(
     )
 
 
+def _country_code_aliases(country: Optional[str]) -> set:
+    """The spellings an employee/holiday country code may be stored under:
+    the United Kingdom is "UK" on employee records and "GB" in ISO lists.
+    Accepts one code or a comma-separated list ("NZ,ZA")."""
+    codes = set()
+    for part in str(country or "").split(","):
+        code = part.strip().upper()
+        if code:
+            codes |= {"UK", "GB"} if code in ("UK", "GB") else {code}
+    return codes
+
+
+def _employee_ids_in_country(db: Session, organization_id: int, country: Optional[str]) -> Optional[List[int]]:
+    """Ids of the org's employees (any status) whose effective country is
+    `country`: their own country_code, else the organization's country — the
+    same rule get_employee_roster and check_attendance_readiness use. None
+    when no country is given (no filter)."""
+    codes = _country_code_aliases(country)
+    if not codes:
+        return None
+    org_country = (_resolve_org_country(db, organization_id) or "").strip().upper()
+    from app.core.authz.scopes import organization_scoped
+
+    rows = organization_scoped(db, PayrollEmployee, organization_id).with_entities(
+        PayrollEmployee.id, PayrollEmployee.country_code,
+    ).all()
+    return [
+        emp_id for emp_id, own in rows
+        if ((own or "").strip().upper() or org_country) in codes
+    ]
+
+
 def _attendance_records_base_query(
     db: Session,
     organization_id: int,
@@ -39795,6 +39866,7 @@ def _attendance_records_base_query(
     end_date: Optional[date] = None,
     employee_id: Optional[int] = None,
     with_employee_columns: bool = True,
+    country_employee_ids: Optional[List[int]] = None,
 ):
     """Shared filtered query for attendance reads.
 
@@ -39828,6 +39900,10 @@ def _attendance_records_base_query(
         query = query.filter(PayrollAttendanceRecord.date <= end_date)
     if employee_id:
         query = query.filter(PayrollAttendanceRecord.employee_id == employee_id)
+    # Country filter (see _employee_ids_in_country): resolved once by the
+    # caller so paged reads don't recompute it per query.
+    if country_employee_ids is not None:
+        query = query.filter(PayrollAttendanceRecord.employee_id.in_(country_employee_ids or [-1]))
     return query
 
 
@@ -39862,6 +39938,7 @@ def get_attendance_records(
     employee_id: Optional[int] = None,
     limit: int = 1000,
     offset: int = 0,
+    country: Optional[str] = None,
 ) -> List[dict]:
     """Fetch attendance records with optional date range and employee filter.
 
@@ -39874,6 +39951,7 @@ def get_attendance_records(
     query = _attendance_records_base_query(
         db, organization_id,
         start_date=start_date, end_date=end_date, employee_id=employee_id,
+        country_employee_ids=_employee_ids_in_country(db, organization_id, country),
     )
     query = query.order_by(PayrollAttendanceRecord.date.desc())
     if limit > 0:
@@ -39896,6 +39974,7 @@ def get_attendance_records_page(
     employee_id: Optional[int] = None,
     limit: int = 100,
     offset: int = 0,
+    country: Optional[str] = None,
 ) -> dict:
     """Page through attendance records with an exact total.
 
@@ -39904,10 +39983,11 @@ def get_attendance_records_page(
     whether another fetch is worth making, instead of inferring the end of the
     data from a short page.
     """
+    country_ids = _employee_ids_in_country(db, organization_id, country)
     total = _attendance_records_base_query(
         db, organization_id,
         start_date=start_date, end_date=end_date, employee_id=employee_id,
-        with_employee_columns=False,
+        with_employee_columns=False, country_employee_ids=country_ids,
     ).count()
 
     # Fetch one extra row so hasMore is exact without a second COUNT query:
@@ -39916,6 +39996,7 @@ def get_attendance_records_page(
         _attendance_records_base_query(
             db, organization_id,
             start_date=start_date, end_date=end_date, employee_id=employee_id,
+            country_employee_ids=country_ids,
         )
         .order_by(PayrollAttendanceRecord.date.desc(), PayrollAttendanceRecord.id.desc())
         .limit(limit + 1)
@@ -39932,7 +40013,7 @@ def get_attendance_records_page(
         _attendance_records_base_query(
             db, organization_id,
             start_date=start_date, end_date=end_date, employee_id=employee_id,
-            with_employee_columns=False,
+            with_employee_columns=False, country_employee_ids=country_ids,
         )
         .with_entities(
             sa_func.min(PayrollAttendanceRecord.date),
@@ -39989,8 +40070,13 @@ def get_attendance_summary_by_employee(
     search: Optional[str] = None,
     limit: int = 100,
     offset: int = 0,
+    country: Optional[str] = None,
 ) -> dict:
     """Per-employee attendance aggregates over a date range, paged.
+
+    `country` limits it to employees whose effective country matches (see
+    _employee_ids_in_country), so totals, the employee count and paging all
+    follow the Attendance page's country filter.
 
     This exists so the Summary tab no longer has to download every attendance
     row in order to count days. Counts are aggregated by the database; the
@@ -40020,6 +40106,7 @@ def get_attendance_summary_by_employee(
     base = _attendance_records_base_query(
         db, organization_id,
         start_date=start_date, end_date=end_date, with_employee_columns=False,
+        country_employee_ids=_employee_ids_in_country(db, organization_id, country),
     ).filter(PayrollAttendanceRecord.date <= today)
 
     # Free-text employee search has to happen here, not in the browser, or it
@@ -40842,9 +40929,13 @@ def upload_compliance_document(
                     if entity.get("utr") and not company_row.tax_no:
                         company_row.tax_no = entity["utr"]
                         needs_commit = True
-                    if entity.get("payeReference") and not company_row.employer_id:
-                        company_row.employer_id = entity["payeReference"]
-                        needs_commit = True
+                    if entity.get("payeReference"):
+                        if not company_row.employer_id:
+                            company_row.employer_id = entity["payeReference"]
+                            needs_commit = True
+                        if not company_row.paye_reference:
+                            company_row.paye_reference = entity["payeReference"]
+                            needs_commit = True
                 elif resolved_country == "US":
                     if entity.get("ein") and not company_row.tax_no:
                         company_row.tax_no = entity["ein"]
@@ -40985,6 +41076,10 @@ def get_company_details(db: Session, organization_id: int) -> CompanyComplianceD
             from app.modules.payroll.brazil_dormancy import entering_brazil_refusal
             if code and entering_brazil_refusal(row.jurisdiction_country, code):
                 code = None
+            # Italy (paused 2026-12-08): never back-fill INTO Italy either.
+            from app.modules.payroll.italy_dormancy import entering_italy_refusal
+            if code and entering_italy_refusal(row.jurisdiction_country, code):
+                code = None
             # JP, NZ, PL, MY, BE have no dormancy switch (gate removal 2026-11-25).
             if code and row.jurisdiction_country != code:
                 row.jurisdiction_country = code
@@ -41000,6 +41095,13 @@ def get_company_details(db: Session, organization_id: int) -> CompanyComplianceD
             merged = _merge_tax_identifiers(row.tax_identifiers, org.tax_identifiers)
             if merged != (row.tax_identifiers or None):
                 row.tax_identifiers = merged
+                changed = True
+        if row.tax_identifiers:
+            if not row.paye_reference and row.tax_identifiers.get("paye_reference"):
+                row.paye_reference = row.tax_identifiers["paye_reference"]
+                changed = True
+            if not row.accounts_office_reference and row.tax_identifiers.get("accounts_office_reference"):
+                row.accounts_office_reference = row.tax_identifiers["accounts_office_reference"]
                 changed = True
         if changed:
             db.commit()
@@ -41082,6 +41184,10 @@ def update_company_details(db: Session, organization_id: int, data: CompanyDetai
     br_refusal = entering_brazil_refusal(row.jurisdiction_country, incoming_country)
     if br_refusal:
         raise BadRequestException(br_refusal)
+    from app.modules.payroll.italy_dormancy import entering_italy_refusal
+    it_refusal = entering_italy_refusal(row.jurisdiction_country, incoming_country)
+    if it_refusal:
+        raise BadRequestException(it_refusal)
     # JP, NZ, PL, MY, BE have no dormancy switch (gate removal 2026-11-25).
 
     field_map = {
@@ -41137,10 +41243,34 @@ def update_company_details(db: Session, organization_id: int, data: CompanyDetai
         else:
             validated = {k: v for k, v in tax_identifiers_payload.items() if v}
         row.tax_identifiers = validated or None
+        # Keep dedicated UK HMRC reference columns in sync with tax_identifiers.
+        if jurisdiction_code == "UK":
+            if "paye_reference" in validated:
+                row.paye_reference = validated["paye_reference"]
+            elif "payeReference" not in payload:
+                row.paye_reference = None
+            if "accounts_office_reference" in validated:
+                row.accounts_office_reference = validated["accounts_office_reference"]
+            elif "accountsOfficeReference" not in payload:
+                row.accounts_office_reference = None
         # Mirror the primary identifier into the legacy tax_no column unless the
         # caller explicitly overrode taxNo in the same payload.
         if "taxNo" not in payload:
             row.tax_no = primary_tax_value(jurisdiction_code, validated) or row.tax_no
+    elif (row.jurisdiction_country or "").upper() == "UK" and (
+        "payeReference" in payload or "accountsOfficeReference" in payload
+    ):
+        # Direct API/form updates without taxIdentifiers still mirror to tax_identifiers.
+        synced = dict(row.tax_identifiers or {})
+        if row.paye_reference:
+            synced["paye_reference"] = row.paye_reference
+        else:
+            synced.pop("paye_reference", None)
+        if row.accounts_office_reference:
+            synced["accounts_office_reference"] = row.accounts_office_reference
+        else:
+            synced.pop("accounts_office_reference", None)
+        row.tax_identifiers = synced or None
 
     # First explicit admin save unlocks the mandatory Payroll onboarding gate
     # and locks the jurisdiction in place (see check above) — immutable once
@@ -42495,7 +42625,28 @@ def _enrich_leave_allocation(db: Session, record: PayrollLeaveAllocation, organi
     }
 
 
+def _require_org_employees(db: Session, organization_id: Optional[int], employee_ids) -> None:
+    """Refuse a leave write naming an employee outside the caller's
+    organization (or one that does not exist). Checked before anything is
+    written, so a mixed batch never half-saves."""
+    wanted = {i for i in employee_ids if i is not None}
+    if not organization_id:
+        raise BadRequestException("Leave can only be recorded inside an organization.")
+    if not wanted:
+        return
+    from app.core.authz.scopes import organization_scoped
+
+    found = {
+        row[0] for row in organization_scoped(db, PayrollEmployee, organization_id)
+        .with_entities(PayrollEmployee.id).filter(PayrollEmployee.id.in_(wanted)).all()
+    }
+    missing = sorted(wanted - found)
+    if missing:
+        raise NotFoundException("Employee in your organization", ", ".join(str(i) for i in missing[:10]))
+
+
 def bulk_save_leaves(db: Session, data, organization_id: int) -> List[dict]:
+    _require_org_employees(db, organization_id, [item.employeeId for item in data.records])
     results = []
     for item in data.records:
         payload = item.model_dump()
@@ -42759,10 +42910,11 @@ def _check_leave_balance(db: Session, organization_id: int, record: PayrollLeave
 
 def create_payroll_leave_request(db: Session, data, organization_id: int) -> dict:
     from app.modules.payroll import nz_leave_service
+    employee_id = data.employeeId if hasattr(data, "employeeId") else data.employee_id
+    _require_org_employees(db, organization_id, [employee_id])
     nz_leave_service.guard_generic_request(db, data, organization_id)
     start = data.startDate if hasattr(data, "startDate") else data.start_date
     end = data.endDate if hasattr(data, "endDate") else data.end_date
-    employee_id = data.employeeId if hasattr(data, "employeeId") else data.employee_id
     leave_type = data.leaveType if hasattr(data, "leaveType") else data.leave_type
     if end < start:
         raise BadRequestException("The leave end date is before its start date.")
