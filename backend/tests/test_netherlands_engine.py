@@ -177,9 +177,11 @@ class TestF6MinimumWage:
         assert nl["status"] == "BLOCKED_EXCEPTIONS"
         assert any(e["code"] == "MIN_WAGE_BREACH" and e["severity"] == "BLOCK" for e in nl["exceptions"])
 
-    def test_youth_january_rate_missing_is_a_block_exception(self):
+    def test_youth_january_rate_missing_skips_the_check(self):
+        # 2026-12-08: an unverifiable minimum wage is a skipped CHECK (listed), no longer a BLOCK.
         nl = _nl(date_of_birth=date(2007, 6, 1))["nl_result"]  # age 18 in January 2026
-        assert any(e["code"] == "MIN_WAGE_UNVERIFIED" for e in nl["exceptions"])
+        assert any(s["component"] == "minimum_wage" and s["key"] == "MIN_WAGE_UNVERIFIED" for s in nl["skippedComponents"])
+        assert not any(e["severity"] == "BLOCK" for e in nl["exceptions"])
 
 
 class TestFailClosed:
@@ -188,11 +190,7 @@ class TestFailClosed:
 
     @pytest.mark.parametrize("override,key", [
         ({"nl_wage_tax_table": None}, "nl_wage_tax_table"),
-        ({"nl_premium_decision": None}, "nl_premium_decision"),
-        ({"nl_contract": None}, "nl_contract"),
         ({"nl_vcr_before": None}, "nl_vcr_before"),
-        ({"nl_earning_classifications": {}}, "nl_earning_classification"),
-        ({"nl_statutory_profile": None}, "nl_statutory_profile"),
         ({"pay_frequency": "Bi-Weekly"}, "nl_payroll_period"),
     ])
     def test_missing_input_blocks(self, override, key):
@@ -200,16 +198,72 @@ class TestFailClosed:
             _nl(**override)
         assert exc.value.key == key
 
-    def test_missing_premium_rate_blocks(self):
+    # ── skip-and-continue / fallbacks (owner decisions 2026-12-08, like Ireland) ──
+    @pytest.mark.parametrize("override,key", [
+        ({"nl_premium_decision": None}, "nl_premium_decision"),
+        ({"nl_contract": None}, "nl_contract"),
+    ])
+    def test_missing_employer_premium_input_skips_the_premiums(self, override, key):
+        full = _nl()
+        out = _nl(**override)
+        nl = out["nl_result"]
+        assert [(s["component"], s["key"]) for s in nl["skippedComponents"]] == [("employee_insurance", key)]
+        assert {nl["employeeInsurance"][k] for k in ("awf", "aof", "wko", "whk")} == {"0.00"}
+        assert out["tds"] == full["tds"]                                    # wage tax unchanged
+        assert any("employer cost not calculated" in w for w in nl["warnings"])
+
+    def test_missing_premium_rate_skips_the_premiums(self):
         rates = dict(RATES)
         rates.pop("nl_awf_low_pct")
-        with pytest.raises(NetherlandsCalculationBlockedError, match="nl_awf_low_pct"):
-            _nl(rate_map=rates)
+        nl = _nl(rate_map=rates)["nl_result"]
+        assert nl["skippedComponents"][0]["component"] == "employee_insurance"
+        assert "nl_awf_low_pct" in nl["skippedComponents"][0]["reason"]
 
-    def test_missing_zvw_path_blocks(self):
+    def test_missing_zvw_path_defaults_to_the_employer_levy(self):
         profile = SimpleNamespace(**{**vars(PROFILE), "nl_zvw_path": None})
-        with pytest.raises(NetherlandsCalculationBlockedError, match="Zvw path"):
+        nl = _nl(nl_statutory_profile=profile)["nl_result"]
+        assert nl["zvw"]["path"] == "EMPLOYER_LEVY"
+        assert any("Zvw path EMPLOYER_LEVY" in w for w in nl["warnings"])
+
+    def test_missing_zvw_employer_rate_skips_the_levy(self):
+        rates = {k: v for k, v in RATES.items() if k != "nl_zvw_employer_pct"}
+        nl = _nl(rate_map=rates)["nl_result"]
+        assert any(s["component"] == "zvw_levy" for s in nl["skippedComponents"])
+        assert nl["zvw"]["employerLevy"] == "0.00"
+
+    def test_no_profile_uses_the_recorded_facts_then_the_defaults(self):
+        full = _nl()
+        out = _nl(nl_statutory_profile=None, nl_recorded_facts={"nl_table_color": "white", "nl_ei_insured": "YES"})
+        nl = out["nl_result"]
+        assert out["tds"] == full["tds"]
+        assert nl["inputs"]["profile"]["nl_table_color"] == "WHITE"
+        assert nl["inputs"]["profile"]["nl_zvw_path"] == "EMPLOYER_LEVY"
+        assert any(w.startswith("No Netherlands statutory profile in force") and "Zvw path EMPLOYER_LEVY" in w
+                   for w in nl["warnings"])
+
+    def test_unclassified_earning_is_regular_wage(self):
+        full = _nl()
+        out = _nl(nl_earning_classifications={})
+        assert out["tds"] == full["tds"]
+        assert any("treated as regular wage" in w for w in out["nl_result"]["warnings"])
+
+    def test_missing_date_of_birth_uses_the_below_aow_table_and_skips_the_minimum_wage(self):
+        full = _nl()
+        out = _nl(date_of_birth=None)
+        nl = out["nl_result"]
+        assert out["tds"] == full["tds"]
+        assert any(s["component"] == "minimum_wage" for s in nl["skippedComponents"])
+        assert any("Date of birth not recorded" in w for w in nl["warnings"])
+
+    def test_unsupported_cross_border_still_blocks(self):
+        profile = SimpleNamespace(**{**vars(PROFILE), "nl_cross_border_status": "BLOCKED"})
+        with pytest.raises(NetherlandsCalculationBlockedError) as exc:
             _nl(nl_statutory_profile=profile)
+        assert exc.value.key == "nl_cross_border_status"
+
+    def test_a_complete_calculation_skips_nothing(self):
+        nl = _nl()["nl_result"]
+        assert nl["skippedComponents"] == [] and nl["warnings"] == []
 
     def test_missing_period_max_blocks(self):
         with pytest.raises(NetherlandsCalculationBlockedError, match="NL_PERIOD_MAX"):

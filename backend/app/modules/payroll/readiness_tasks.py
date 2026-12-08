@@ -15,7 +15,7 @@ from typing import Callable, Dict, List, Optional
 # ── which fields does a reason name? (the reasons are the engine's / validator's own wording) ──────────────────────────────────
 
 _VALIDATOR = re.compile(r"\b([a-z][a-z0-9_]*) is required for [A-Z]{2} employees")
-_AFTER_COLON = re.compile(r"(?:never assumed|\(FR-013\)): (.+?)\.?$")
+_AFTER_COLON = re.compile(r"(?:never assumed|\(FR-013\)|each fact not recorded): (.+?)\.?$")
 
 
 def fields_in_reason(reason: str) -> List[str]:

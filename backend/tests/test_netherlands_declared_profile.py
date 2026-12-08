@@ -89,25 +89,51 @@ def test_the_fields_reach_the_dutch_employee_form_specs():
 
 # ── readiness ───────────────────────────────────────────────────────────────
 
-def test_readiness_names_a_missing_profile_in_the_engines_words(db, organization):
-    emp = _employee(db, organization, {})
+def test_readiness_warns_about_a_missing_profile_naming_only_the_facts_not_recorded(db, organization):
+    # 2026-12-08: payroll runs on the ordinary-employee defaults, so this is a WARNING naming what is assumed.
+    emp = _employee(db, organization, {"nl_table_color": "WHITE", "nl_ei_insured": "YES"})
 
-    found = _findings(db, organization, emp)
+    out = payroll_readiness(db, organization.id, "NL", PERIOD, employee_ids=[emp.id])
+    finding = next(f for f in out["employees"] if f["key"] == "nl.employee.statutory_profile")
 
-    assert found["nl.employee.statutory_profile"] == "employee has no Netherlands statutory profile in force on the pay date"
-    assert "nl.employee.profile_facts" not in found and "nl.employee.contract" not in found
+    assert finding["severity"] == "warning"
+    assert finding["reason"].endswith("each fact not recorded: nl_zvw_path, nl_cross_border_status")
+    card = next(t for t in out["tasks"] if t["key"] == "nl.employee.statutory_profile")
+    assert card["short"] == "Missing: nl zvw path, nl cross border status"           # not every Dutch field
+    assert "nl.employee.profile_facts" not in {f["key"] for f in out["employees"]}
+
+
+def test_recorded_facts_without_a_profile_ask_only_for_a_save(db, organization):
+    emp = _employee(db, organization, NL_FACTS)                 # facts recorded, profile never created
+
+    reason = _findings(db, organization, emp)["nl.employee.statutory_profile"]
+
+    assert reason.startswith("Netherlands statutory profile not created yet")
+
+
+def test_missing_dutch_facts_are_warnings_not_blocks(db, organization):
+    emp = _employee(db, organization, {}, date_of_birth=None)
+
+    out = payroll_readiness(db, organization.id, "NL", PERIOD, employee_ids=[emp.id])
+
+    severity = {f["key"]: f["severity"] for f in out["employees"]}
+    assert severity["nl.employee.statutory_profile"] == severity["nl.employee.date_of_birth"] == "warning"
+    assert severity["nl.employee.contract"] == "warning"                 # employer premiums skipped, employee paid
+    org = {f["key"]: f["severity"] for f in out["org"]}
+    assert org["nl.org.employer_profile"] == org["nl.org.premium_decision"] == "warning"
+    warning_cards = [t for t in out["tasks"] if t["severity"] == "warning"]
+    assert out["progress"]["tasksLeft"] == len(out["tasks"]) - len(warning_cards) - out["progress"]["waitingOnZoiko"]
 
 
 def test_readiness_reports_a_missing_date_of_birth(db, organization):
     emp = _employee(db, organization, NL_FACTS, date_of_birth=None)
 
-    assert "date of birth is required" in _findings(db, organization, emp)["nl.employee.date_of_birth"]
+    assert "date of birth not recorded" in _findings(db, organization, emp)["nl.employee.date_of_birth"]
 
 
 @pytest.mark.parametrize("facts,words", [
     ({"nl_table_color": "GREEN"}, "GREEN-table"),
     ({"nl_cross_border_status": "BLOCKED"}, "cross-border"),
-    ({"nl_ei_insured": "NO"}, "no exception code"),
 ])
 def test_readiness_names_the_first_profile_fact_the_engine_blocks_on(db, organization, facts, words):
     emp = _employee(db, organization, {**NL_FACTS, **facts})
@@ -120,7 +146,15 @@ def test_readiness_names_a_missing_zvw_path(db, organization):
     emp = _employee(db, organization, {k: v for k, v in NL_FACTS.items() if k != "nl_zvw_path"})
     declared_profiles.apply_declared_profiles(db, emp, None)
 
-    assert "Zvw path not recorded" in _findings(db, organization, emp)["nl.employee.profile_facts"]
+    reason = _findings(db, organization, emp)["nl.employee.statutory_profile"]
+    assert reason.startswith("the Netherlands statutory profile is incomplete") and reason.endswith(": nl_zvw_path")
+
+
+def test_not_insured_without_an_exception_code_is_named(db, organization):
+    emp = _employee(db, organization, {**NL_FACTS, "nl_ei_insured": "NO"})
+    declared_profiles.apply_declared_profiles(db, emp, None)
+
+    assert _findings(db, organization, emp)["nl.employee.statutory_profile"].endswith(": nl_insurance_exception_code")
 
 
 def test_an_insured_employee_needs_a_contract_version(db, organization):

@@ -22,7 +22,14 @@ Order of calculation for one pay period:
      vacation-allowance accrual (NL-009), WKR contribution (NL-022/023).
 
 Missing statutory data raises NetherlandsCalculationBlockedError (the payslip
-fails closed). Compliance findings that an operator must resolve are returned
+fails closed) for the MANDATORY components only (owner decisions 2026-12-08,
+like Ireland): wage tax, a recorded pension / company car / expat facility and
+an unsupported cross-border case. Employer-only premiums (AWf / Aof / Wko / Whk,
+Zvw employer levy, WKR), the holiday-allowance accrual and the minimum-wage /
+sick-pay checks are skipped with their reason when their data is missing
+(COMPONENT_POLICY, shared.ComponentLedger); a real breach still blocks. Missing
+profile facts, date of birth and earning classifications use the documented
+ordinary-employee fallbacks (effective_profile), each shown as a warning. Compliance findings that an operator must resolve are returned
 as `exceptions` with severity BLOCK/WARN — a BLOCK stops run approval
 (netherlands_service.nl_run_preflight), never the preview.
 
@@ -38,9 +45,11 @@ import hashlib
 import json
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from .shared import MissingComplianceConfigurationError
+from types import SimpleNamespace
+
+from .shared import ComponentLedger, MissingComplianceConfigurationError
 from ..jurisdictions.netherlands import company_car, expat, minimum_wage, pension, sickness_pay
 from ..jurisdictions.netherlands import vacation_allowance, wkr
 from ..jurisdictions.netherlands.premiums import (
@@ -57,6 +66,37 @@ _COUNTRY = "NL"
 ZERO = Decimal("0.00")
 ENGINE_VERSION = "NL-ENGINE-2026.1"
 NL_PERIOD_MAX_RULE = "NL_PERIOD_MAX"
+
+# Component classification for skip-and-continue (shared.ComponentLedger, owner decisions 2026-12-08).
+# (kind, why, value-key prefixes only that component reads)
+COMPONENT_POLICY = {
+    "wage_tax": ("MANDATORY", "wage tax / national insurance (loonheffing)", ()),
+    "pension": ("CONDITIONAL_MANDATORY", "pension contribution when a scheme is recorded", ()),
+    "benefits": ("CONDITIONAL_MANDATORY", "company-car addition / expat facility when recorded", ()),
+    "employee_insurance": ("EMPLOYER_ONLY", "employer premiums AWf / Aof / Wko / Whk",
+                           ("nl_awf_", "nl_aof_", "nl_wko_", "nl_whk_")),
+    "zvw_levy": ("EMPLOYER_ONLY", "Zvw employer levy (income-related health insurance)", ("nl_zvw_employer",)),
+    "minimum_wage": ("CHECK", "hourly minimum-wage check; a breach still blocks", ()),
+    "sick_pay": ("CHECK", "sickness-pay floor check; pay below the floor still blocks", ("nl_sick_pay",)),
+    "vacation_allowance": ("OPTIONAL", "holiday-allowance accrual", ("nl_vacation_allowance",)),
+    "wkr": ("EMPLOYER_ONLY", "work-related costs scheme (WKR)", ("nl_wkr",)),
+}
+
+# The documented ordinary-employee facts used when the employee's own are not recorded (owner decision
+# 2026-12-08): WHITE table (GREEN is not certified anyway), employer-paid Zvw levy, insured for the employee
+# insurances, no cross-border case. Each use is listed as a warning on the preview and the payslip.
+NL_ORDINARY_DEFAULTS = {"nl_table_color": "WHITE", "nl_zvw_path": "EMPLOYER_LEVY", "nl_ei_insured": True,
+                        "nl_cross_border_status": "NONE"}
+NL_REQUIRED_FACTS = tuple(NL_ORDINARY_DEFAULTS)
+_PROFILE_FACTS = ("nl_table_color", "nl_residence_variant", "nl_zvw_path", "nl_ei_insured", "nl_insurance_exception_code",
+                  "nl_cross_border_status", "nl_voluntary_extra_withholding", "nl_vacation_allowance_pct",
+                  "nl_contract_hours_per_week")
+_DEFAULT_WORDS = {"nl_table_color": "table colour WHITE", "nl_zvw_path": "Zvw path EMPLOYER_LEVY",
+                  "nl_ei_insured": "insured YES", "nl_cross_border_status": "cross-border NONE"}
+# An earning code with no ACTIVE classification is treated as regular wage on every axis (owner decision
+# 2026-12-08); only base salary counts for the holiday allowance and the minimum wage.
+_REGULAR_WAGE = {"remuneration_type": "REGULAR", "wage_tax": True, "employee_insurance_wage": True, "zvw_wage": True,
+                 "pensionable": True, "wkr_treatment": "WAGE", "evidence_policy": "NONE", "fallback": True}
 
 
 class NLError(Exception):
@@ -148,6 +188,54 @@ def _profile_fact(profile, name):
     return profile.get(name) if isinstance(profile, Mapping) else getattr(profile, name, None)
 
 
+def _recorded_value(name: str, raw):
+    """A fact as the employee record holds it (form / import text) in the profile's own type; None if unusable."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    if name == "nl_ei_insured":
+        if isinstance(raw, bool):
+            return raw
+        text = str(raw).strip().upper()
+        return True if text in ("YES", "Y", "TRUE", "1") else False if text in ("NO", "N", "FALSE", "0") else None
+    if name in ("nl_voluntary_extra_withholding", "nl_vacation_allowance_pct", "nl_contract_hours_per_week"):
+        try:
+            return Decimal(str(raw).strip())
+        except Exception:                                    # noqa: BLE001 - an unusable entry is simply not used
+            return None
+    return str(raw).strip().upper()
+
+
+def effective_profile(profile, recorded: Optional[Mapping] = None) -> Tuple[dict, List[str]]:
+    """The profile facts the calculation uses, and a warning for each fact that was not on the profile.
+
+    With a profile in force its own values are used; only a missing REQUIRED fact takes the ordinary-employee
+    default. With no profile (the employee was saved before the profile existed, or never got one) the facts
+    recorded on the employee record are used, then the defaults. Pure: the service and the engine share it."""
+    recorded = recorded or {}
+    facts: Dict[str, Any] = {}
+    from_record: List[str] = []
+    defaulted: List[str] = []
+    for name in _PROFILE_FACTS:
+        value = _profile_fact(profile, name)
+        if value is None and profile is None:
+            value = _recorded_value(name, recorded.get(name))
+            if value is not None:
+                from_record.append(name)
+        if value is None and name in NL_ORDINARY_DEFAULTS:
+            value = NL_ORDINARY_DEFAULTS[name]
+            defaulted.append(name)
+        facts[name] = value
+    notes: List[str] = []
+    used = ", ".join(_DEFAULT_WORDS[n] for n in defaulted)
+    if profile is None:
+        notes.append("No Netherlands statutory profile in force: calculated from the employee record"
+                     + (f" with ordinary-employee defaults ({used})" if defaulted else "")
+                     + " - save the employee (Bulk edit) to create the profile.")
+    elif defaulted:
+        notes.append(f"Netherlands profile has no {', '.join(defaulted)}: ordinary-employee default used ({used}).")
+    return facts, notes
+
+
 def earnings_from_ctx(ctx) -> Dict[str, Decimal]:
     """The payslip's cash components as earning codes (same codes as CH)."""
     earnings = {"base_salary": ctx.basic, "hra": ctx.hra, "special_allowance": ctx.special_allowance,
@@ -202,6 +290,12 @@ def _exception(code: str, severity: str, message: str, **detail) -> dict:
     return {"code": code, "severity": severity, "message": message, **({"detail": _jsonable(detail)} if detail else {})}
 
 
+def _skip(ledger: ComponentLedger, name: str, key: str, reason: str) -> None:
+    """Record a skipped CHECK / OPTIONAL component that reported its gap without raising."""
+    ledger.skipped.append({"component": name, "kind": COMPONENT_POLICY[name][0], "key": key, "reason": reason,
+                           "why": COMPONENT_POLICY[name][1]})
+
+
 # ── Calculation ────────────────────────────────────────────────────────────
 
 def calculate(ctx) -> dict:
@@ -215,12 +309,15 @@ def calculate(ctx) -> dict:
     pay_date = getattr(ctx, "pay_date", None)
     if pay_date is None:
         raise block("pay_date", "the pay date is required for Dutch payroll")
-    profile = getattr(ctx, "nl_statutory_profile", None)
-    if profile is None:
-        raise block("nl_statutory_profile", "employee has no Netherlands statutory profile in force on the pay date")
+    profile, notes = effective_profile(getattr(ctx, "nl_statutory_profile", None),
+                                       getattr(ctx, "nl_recorded_facts", None))
+    ledger = ComponentLedger(COMPONENT_POLICY)
     dob = getattr(ctx, "date_of_birth", None)
     if dob is None:
-        raise block("date_of_birth", "date of birth is required (AOW cohort, minimum-wage age)")
+        # Owner decision 2026-12-08: the below-AOW-age table, no minimum-wage check, and a warning.
+        setattr(ctx, "nl_aow_cohort", "BELOW_AOW")
+        notes.append("Date of birth not recorded: wage tax uses the below-AOW-age table and the minimum-wage check "
+                     "is not run - record the date of birth.")
     if (_profile_fact(profile, "nl_cross_border_status") or "NONE").upper() not in ("NONE", "SUPPORTED"):
         raise block("nl_cross_border_status", "unsupported cross-border / A1 case — live payroll is blocked (spec §11)")
 
@@ -233,11 +330,15 @@ def calculate(ctx) -> dict:
 
     # 1. Earnings + classification (NL-047) ─────────────────────────────────
     earnings = {k: _d(v) for k, v in (getattr(ctx, "nl_earnings", None) or earnings_from_ctx(ctx)).items()}
-    classifications = getattr(ctx, "nl_earning_classifications", None) or {}
+    classifications = dict(getattr(ctx, "nl_earning_classifications", None) or {})
     unclassified = sorted(code for code, amount in earnings.items() if amount != 0 and code not in classifications)
     if unclassified:
-        raise block("nl_earning_classification",
-                    f"earning code(s) without an ACTIVE NL classification: {', '.join(unclassified)} (NL-047)")
+        # Owner decision 2026-12-08: regular wage on every axis (the conservative choice: taxed and insured).
+        for code in unclassified:
+            base = code == "base_salary"
+            classifications[code] = {**_REGULAR_WAGE, "vacation_allowance_basis": base, "minimum_wage_reckonable": base}
+        notes.append(f"Earning code(s) without an ACTIVE NL classification treated as regular wage: "
+                     f"{', '.join(unclassified)} - classify them in the Netherlands panel (NL-047).")
 
     def total(axis: str, *, special: Optional[bool] = None) -> Decimal:
         out = Decimal("0")
@@ -358,9 +459,15 @@ def calculate(ctx) -> dict:
     awf_class = None
     contract = getattr(ctx, "nl_contract", None)
     decision = getattr(ctx, "nl_premium_decision", None)
-    if ei_insured is None:
-        raise block("nl_ei_insured", "employee-insurance coverage is not recorded on the NL profile")
-    if ei_insured:
+
+    # Employer-only premiums (EMPLOYER_ONLY): no contract version, no employer premium decision or no rates in
+    # the pack skips them (0, listed with the reason); the employee's net pay does not depend on them.
+    def employee_insurance():
+        if not ei_insured:
+            if not _profile_fact(profile, "nl_insurance_exception_code"):
+                raise block("nl_insurance_exception_code",
+                            "employee is not insured for the employee insurances but no exception code/evidence is recorded")
+            return None
         if contract is None:
             raise block("nl_contract", "no contract version in force — the AWf class is derived from contract facts (NL-015)")
         if decision is None:
@@ -396,6 +503,13 @@ def calculate(ctx) -> dict:
             whk = calculate_whk(ei, emp_decision)
         except ValueError as exc:
             raise block("nl_employee_insurance", str(exc))
+        return {"ei": ei, "awf": awf, "aof": aof, "wko": wko, "whk": whk, "facts": facts,
+                "awf_class": awf_class, "revision_trigger": revision_trigger}
+
+    ei_out = ledger.run("employee_insurance", employee_insurance, None)
+    if ei_out:
+        ei, awf, aof, wko, whk = ei_out["ei"], ei_out["awf"], ei_out["aof"], ei_out["wko"], ei_out["whk"]
+        facts, awf_class, revision_trigger = ei_out["facts"], ei_out["awf_class"], ei_out["revision_trigger"]
         premiums_er = {"awf": awf.amount, "aof": aof.amount, "wko": wko.amount, "whk": whk.employer_total}
         whk_employee = whk.employee_recoverable
         vcr_after[VcrFamily.EI] = ei.new_state.as_dict()
@@ -411,22 +525,34 @@ def calculate(ctx) -> dict:
         trace.append({"code": "AWF_CLASS", "value": awf_class,
                       "reason": (f"AWf revision ({revision_trigger}) — high rate applies retroactively (NL-016)"
                                  if revision_trigger else facts.low_rate_reason() or "low-rate conditions not met")})
-    elif not _profile_fact(profile, "nl_insurance_exception_code"):
-        raise block("nl_insurance_exception_code", "employee is not insured for the employee insurances but no exception code/evidence is recorded")
 
     # 6. Zvw on its own series (NL-019..021) ──────────────────────────────────
     try:
         zvw_path = normalise_path(_profile_fact(profile, "nl_zvw_path"))
-        zvw_rates = get_zvw_rates_from_pack(rate_map)
-    except (ZvwPathError, PremiumConfigurationError) as exc:
+    except ZvwPathError as exc:
         raise block("nl_zvw", str(exc))
     zvw_family = VcrFamily.ZVW_LEVY if zvw_path == "EMPLOYER_LEVY" else VcrFamily.ZVW_CONTRIB
-    zvw_step = vcr_advance(state_from_dict(vcr_before.get(zvw_family)), VcrInput(zvw_base_period, period_max))
-    zvw = calculate_zvw_period(zvw_path, zvw_step, zvw_rates)
-    vcr_after[zvw_family] = zvw_step.new_state.as_dict()
-    vcr_increments[zvw_family] = str(zvw_step.base_increment)
-    trace.append({"code": "ZVW", "path": zvw_path, "base": str(zvw.base_increment), "rate": str(zvw.rate_pct),
-                  "amount": str(zvw.amount), "side": "EMPLOYER" if zvw_path == "EMPLOYER_LEVY" else "EMPLOYEE"})
+
+    def zvw_period():
+        try:
+            zvw_rates = get_zvw_rates_from_pack(rate_map)
+        except (ZvwPathError, PremiumConfigurationError) as exc:
+            raise block("nl_zvw", str(exc))
+        step = vcr_advance(state_from_dict(vcr_before.get(zvw_family)), VcrInput(zvw_base_period, period_max))
+        return step, calculate_zvw_period(zvw_path, step, zvw_rates)
+
+    # The employer levy is EMPLOYER_ONLY (skipped when its rate is missing); an employee contribution is a
+    # deduction from pay and stays mandatory.
+    zvw_out = ledger.run("zvw_levy", zvw_period, None) if zvw_path == "EMPLOYER_LEVY" else zvw_period()
+    if zvw_out:
+        zvw_step, zvw = zvw_out
+        vcr_after[zvw_family] = zvw_step.new_state.as_dict()
+        vcr_increments[zvw_family] = str(zvw_step.base_increment)
+        trace.append({"code": "ZVW", "path": zvw_path, "base": str(zvw.base_increment), "rate": str(zvw.rate_pct),
+                      "amount": str(zvw.amount), "side": "EMPLOYER" if zvw_path == "EMPLOYER_LEVY" else "EMPLOYEE"})
+    else:
+        zvw = SimpleNamespace(employer_levy=ZERO, employee_contribution=ZERO, rate_pct=None, base_increment=ZERO,
+                              amount=ZERO)
 
     # 7. Net pay and employer cost (NL-035/NL-048) ────────────────────────────
     zvw_employee = zvw.employee_contribution
@@ -443,16 +569,20 @@ def calculate(ctx) -> dict:
         hours = minimum_wage.period_hours(_profile_fact(profile, "nl_contract_hours_per_week"), periods_per_year)
     reckonable = total("minimum_wage_reckonable")
     mw_result = None
-    try:
-        mw_result = minimum_wage.check(slabs=slabs, date_of_birth=dob, pay_date=pay_date,
-                                       reckonable_wage=reckonable, hours=hours)
-        if not mw_result.compliant:
-            exceptions.append(_exception("MIN_WAGE_BREACH", "BLOCK",
-                                         f"hourly wage {mw_result.actual_hourly} is below the statutory "
-                                         f"{mw_result.required_hourly} ({mw_result.age_cohort}) (NL-041)",
-                                         shortfall=mw_result.shortfall))
-    except minimum_wage.MinimumWageError as exc:
-        exceptions.append(_exception("MIN_WAGE_UNVERIFIED", "BLOCK", str(exc)))
+    if dob is None:
+        _skip(ledger, "minimum_wage", "date_of_birth", "date of birth not recorded (minimum-wage age)")
+    else:
+        try:
+            mw_result = minimum_wage.check(slabs=slabs, date_of_birth=dob, pay_date=pay_date,
+                                           reckonable_wage=reckonable, hours=hours)
+            if not mw_result.compliant:
+                exceptions.append(_exception("MIN_WAGE_BREACH", "BLOCK",
+                                             f"hourly wage {mw_result.actual_hourly} is below the statutory "
+                                             f"{mw_result.required_hourly} ({mw_result.age_cohort}) (NL-041)",
+                                             shortfall=mw_result.shortfall))
+        except minimum_wage.MinimumWageError as exc:
+            # CHECK: missing hours / minimum-wage rows skip the check (a real breach above still blocks).
+            _skip(ledger, "minimum_wage", "MIN_WAGE_UNVERIFIED", str(exc))
 
     sickness = getattr(ctx, "nl_sickness", None)
     sickness_floor = None
@@ -465,26 +595,36 @@ def calculate(ctx) -> dict:
                 on=pay_date, contractual_wage=_d(ctx.basic),
                 min_wage_period=(mw_result.required_hourly * mw_result.hours) if mw_result else None)
         except (sickness_pay.SicknessPayError, KeyError, ValueError) as exc:
-            exceptions.append(_exception("SICK_PAY_UNVERIFIED", "BLOCK", str(exc)))
+            # CHECK: the floor cannot be verified -> skipped and listed; pay below a verified floor still blocks.
+            _skip(ledger, "sick_pay", "SICK_PAY_UNVERIFIED", str(exc))
         if sickness_floor and _d(ctx.gross) < sickness_floor.floor:
             exceptions.append(_exception("SICK_PAY_BELOW_FLOOR", "BLOCK",
                                          f"pay {ctx.gross} is below the sickness-pay floor {sickness_floor.floor} (NL-042)"))
 
-    try:
-        vac_pct = vacation_allowance.resolve_pct(_rate(rate_map, "nl_vacation_allowance_pct", required=False),
-                                                 _profile_fact(profile, "nl_vacation_allowance_pct"))
-    except vacation_allowance.VacationAllowanceError as exc:
-        raise block("nl_vacation_allowance", str(exc))
-    vac = vacation_allowance.accrue(
-        basis_amount=vacation_allowance.basis(earnings, classifications), pct=vac_pct,
-        prior_balance=_d(getattr(ctx, "nl_vacation_balance_before", None)),
-        payout=earnings.get("vacation_allowance", ZERO))
+    def vacation():
+        try:
+            vac_pct = vacation_allowance.resolve_pct(_rate(rate_map, "nl_vacation_allowance_pct", required=False),
+                                                     _profile_fact(profile, "nl_vacation_allowance_pct"))
+        except vacation_allowance.VacationAllowanceError as exc:
+            raise block("nl_vacation_allowance", str(exc))
+        return vacation_allowance.accrue(
+            basis_amount=vacation_allowance.basis(earnings, classifications), pct=vac_pct,
+            prior_balance=_d(getattr(ctx, "nl_vacation_balance_before", None)),
+            payout=earnings.get("vacation_allowance", ZERO))
 
-    try:
-        wkr_component = wkr.payslip_components({k: v for k, v in earnings.items() if v != 0}, classifications,
-                                               fiscal_wage=_q(table_wage + cash_special))
-    except wkr.WkrError as exc:
-        raise block("nl_wkr", str(exc))
+    vac = ledger.run("vacation_allowance", vacation, None)
+
+    def wkr_part():
+        try:
+            return wkr.payslip_components({k: v for k, v in earnings.items() if v != 0}, classifications,
+                                          fiscal_wage=_q(table_wage + cash_special))
+        except wkr.WkrError as exc:
+            raise block("nl_wkr", str(exc))
+
+    wkr_component = ledger.run("wkr", wkr_part, None)
+    warnings = notes + ledger.warnings()
+    for text in warnings:                                   # shown at approval (preflight), never silently dropped
+        exceptions.append(_exception("CALCULATION_WARNING", "WARN", text))
 
     # Frozen inputs: everything the calculation read, JSON-safe, so a
     # correction replays it exactly with no live pack/table lookup (NL-004).
@@ -535,13 +675,14 @@ def calculate(ctx) -> dict:
                               **{k: str(v) for k, v in premiums_er.items()},
                               "whkEmployeeRecoverable": str(whk_employee)},
         "zvw": {"path": zvw_path, "employerLevy": str(zvw.employer_levy),
-                "employeeContribution": str(zvw_employee), "rate": str(zvw.rate_pct)},
+                "employeeContribution": str(zvw_employee),
+                "rate": None if zvw.rate_pct is None else str(zvw.rate_pct)},
         "pension": pension_result.as_dict() if pension_result else None,
         "companyCars": [c.as_dict() for c in cars],
         "expat": expat_result.as_dict(),
         "minimumWage": mw_result.as_dict() if mw_result else None,
         "sicknessFloor": sickness_floor.as_dict() if sickness_floor else None,
-        "vacationAllowance": vac.as_dict(),
+        "vacationAllowance": vac.as_dict() if vac else None,
         "wkr": wkr_component,
         "vcr": {"periodMax": str(period_max), "before": _jsonable(vcr_before), "after": vcr_after,
                 "increments": vcr_increments},
@@ -551,6 +692,8 @@ def calculate(ctx) -> dict:
                    "netPay": str(net_pay), "employerPremiums": str(employer_premiums),
                    "pensionEmployer": str(pension_er), "employerCost": str(employer_cost)},
         "exceptions": exceptions,
+        "skippedComponents": ledger.skipped,
+        "warnings": warnings,
         "trace": trace,
         "inputs": frozen,
         "inputHash": _sha(frozen),
@@ -562,8 +705,11 @@ def calculate(ctx) -> dict:
         "employer_social_security": employer_premiums,
         "nl_employee_total": nl_employee_total,
         "nl_result": nl_result,
+        "skipped_components": ledger.skipped,
+        "calculation_warnings": warnings,
     }
 
 
 __all__ = ["calculate", "NLError", "NLBlock", "NetherlandsCalculationBlockedError", "normalise_period",
-           "earnings_from_ctx", "ENGINE_VERSION"]
+           "earnings_from_ctx", "ENGINE_VERSION", "COMPONENT_POLICY", "effective_profile", "NL_ORDINARY_DEFAULTS",
+           "NL_REQUIRED_FACTS"]

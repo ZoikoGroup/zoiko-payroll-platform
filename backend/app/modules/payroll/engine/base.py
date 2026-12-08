@@ -1113,6 +1113,7 @@ class PayrollContext:
     # BLOCKS (NetherlandsCalculationBlockedError) rather than guess any that
     # are missing; all default to None so every non-NL caller is unaffected.
     nl_statutory_profile: object = None        # EmployeeStatutoryProfile (nl_* facts)
+    nl_recorded_facts: dict = None             # the employee record's NL facts (used only when no profile is in force)
     nl_organization_id: int = None
     nl_employee_id: int = None
     nl_payroll_period: str = None              # overrides pay_frequency for the table period

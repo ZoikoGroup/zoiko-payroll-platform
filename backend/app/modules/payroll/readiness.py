@@ -53,6 +53,7 @@ class Requirement:
     fix: Fix
     check: Callable[["Ctx"], Optional[str]]
     description: str = ""                # one line: what it is and why payroll needs it
+    severity: str = "blocking"           # "warning": payroll still runs (a fallback / skipped component), shown, not counted
 
 
 @dataclass
@@ -637,72 +638,148 @@ def _ch_statutory_profile(ctx: Ctx):
             else f"no CH statutory profile is in force on {ctx.pay_date.isoformat()}")
 
 
-# ── Netherlands, 2026-12-07 ───────────────────────────────────────────────
-# A run blocked every NL employee with "employee has no Netherlands statutory profile in force on the pay date" while
-# readiness listed nothing. Same order and words as engine/countries/netherlands.calculate; the profile is created from
-# the employee form / import / bulk edit (declared_profiles) or the Netherlands panel on the employee page.
+# ── Netherlands, 2026-12-07 / 2026-12-08 ─────────────────────────────────
+# Same order and words as engine/countries/netherlands.calculate. Since 2026-12-08 (owner decisions, like Ireland) a
+# missing profile fact, date of birth or classification uses a documented fallback and employer-only premiums are
+# skipped, so those findings are WARNINGS (payroll runs, the row says what was assumed or skipped). Only an
+# unsupported cross-border case and a GREEN table still block the employee.
 
 _NL_FIX = "Employees → Update Employees / import / fill-in sheet (Netherlands payroll facts), or the Netherlands panel"
+_NL_EMPLOYER_FIX = Fix(ORG_SCREEN, "Employer statutory → Netherlands: employer premium decisions (Aof / Whk)",
+                       path="/payroll/employer-statutory?tab=nl", who="org admin / payroll admin")
 
 
-@requirement(key="nl.employee.statutory_profile", country="NL", level="employee", category="EMP",
+def _nl_effective(ctx: Ctx):
+    """(profile in force, the facts the calculation will use, the required facts nobody recorded)."""
+    from app.modules.payroll.engine.countries.netherlands import NL_REQUIRED_FACTS, _recorded_value, effective_profile
+
+    profile = _profile_for(ctx, "NL")
+    recorded = _facts(ctx.emp)
+    facts, _notes = effective_profile(profile, recorded)
+    if profile is not None:
+        missing = [k for k in NL_REQUIRED_FACTS if getattr(profile, k, None) is None]
+    else:
+        missing = [k for k in NL_REQUIRED_FACTS if _recorded_value(k, recorded.get(k)) is None]
+    if facts.get("nl_ei_insured") is False and not facts.get("nl_insurance_exception_code"):
+        missing.append("nl_insurance_exception_code")
+    return profile, facts, missing
+
+
+@requirement(key="nl.employee.statutory_profile", country="NL", level="employee", category="EMP", severity="warning",
              label="Dutch statutory profile (table colour, Zvw path, employee insurances)",
              fix=_employee_profile_fix("nl_table_color", _NL_FIX),
-             description="Wage-tax table, Zvw and employee-insurance premiums come only from this profile; never assumed.")
+             description="Without it payroll uses the facts on the employee record and the ordinary-employee defaults "
+                         "(WHITE table, employer-paid Zvw, insured, no cross-border case), shown on the payslip.")
 def _nl_statutory_profile(ctx: Ctx):
-    return (None if _profile_for(ctx, "NL") is not None
-            else "employee has no Netherlands statutory profile in force on the pay date")
+    profile, _facts_used, missing = _nl_effective(ctx)
+    if profile is not None and not missing:
+        return None
+    if profile is None and not missing:
+        return ("Netherlands statutory profile not created yet - the recorded facts are used; save the employee "
+                "(Bulk edit) to create it")
+    head = ("no Netherlands statutory profile yet" if profile is None
+            else "the Netherlands statutory profile is incomplete")
+    return f"{head}; payroll uses the ordinary-employee default for each fact not recorded: {', '.join(missing)}"
 
 
 @requirement(key="nl.employee.date_of_birth", country="NL", level="employee", category="EMP", label="Date of birth",
+             severity="warning",
              fix=_employee_profile_fix("date_of_birth", "Employee form / import: Date of birth"),
              description="Decides the AOW cohort of the wage-tax table and the minimum-wage age.")
 def _nl_date_of_birth(ctx: Ctx):
-    return None if ctx.emp.date_of_birth else "date of birth is required (AOW cohort, minimum-wage age)"
+    return (None if ctx.emp.date_of_birth else
+            "date of birth not recorded: wage tax uses the below-AOW-age table and the minimum-wage check is not run")
 
 
 @requirement(key="nl.employee.profile_facts", country="NL", level="employee", category="EMP",
-             label="Dutch profile facts (cross-border status, table colour, insurances, Zvw path)",
-             fix=_employee_profile_fix("nl_zvw_path", _NL_FIX),
-             description="Each fact the calculation needs from the profile; the first one missing is named.")
+             label="Dutch profile facts that stop payroll (cross-border / A1 case, GREEN table)",
+             fix=_employee_profile_fix("nl_cross_border_status", _NL_FIX),
+             description="An unsupported cross-border case or a GREEN-table payment is never calculated in this release.")
 def _nl_profile_facts(ctx: Ctx):
-    from app.modules.payroll.engine.jurisdictions.netherlands.zvw import ZvwPathError, normalise_path
-
-    p = _profile_for(ctx, "NL")
-    if p is None:                                            # the profile card reports it
-        return None
-    if (p.nl_cross_border_status or "NONE").upper() not in ("NONE", "SUPPORTED"):
+    _profile, facts, _missing = _nl_effective(ctx)
+    if str(facts.get("nl_cross_border_status") or "NONE").upper() not in ("NONE", "SUPPORTED"):
         return "unsupported cross-border / A1 case — live payroll is blocked (spec §11)"
-    color = (p.nl_table_color or "").upper()
-    if not color:
-        return "wage-tax table colour not recorded on the employee's NL profile"
-    if color != "WHITE":
+    if str(facts.get("nl_table_color") or "WHITE").upper() != "WHITE":
         return "GREEN-table (former employment) payments are not certified in this release (NL-001)"
-    if p.nl_ei_insured is None:
-        return "employee-insurance coverage is not recorded on the NL profile"
-    if not p.nl_ei_insured and not p.nl_insurance_exception_code:
-        return "employee is not insured for the employee insurances but no exception code/evidence is recorded"
-    try:
-        normalise_path(p.nl_zvw_path)
-    except ZvwPathError as exc:
-        return str(exc)
     return None
 
 
-@requirement(key="nl.employee.contract", country="NL", level="employee", category="EMP",
+@requirement(key="nl.employee.contract", country="NL", level="employee", category="EMP", severity="warning",
              label="Dutch contract version (AWf class)",
              fix=Fix(ORG_SCREEN, "Employees → the employee → Netherlands panel: Contract", path="/payroll/employees",
                      who="org admin / payroll admin"),
-             description="An insured employee's AWf low/high rate is derived from the contract in force; never assumed.")
+             description="An insured employee's AWf low/high rate is derived from the contract in force; without it the "
+                         "employer premiums are not calculated (the employee is still paid).")
 def _nl_contract(ctx: Ctx):
     from app.modules.payroll import netherlands_service
 
-    p = _profile_for(ctx, "NL")
-    if p is None or not p.nl_ei_insured:
+    _profile, facts, _missing = _nl_effective(ctx)
+    if not facts.get("nl_ei_insured"):
         return None
     if netherlands_service.contract_in_force(ctx.db, ctx.org_id, ctx.emp.id, ctx.pay_date) is not None:
         return None
-    return "no contract version in force — the AWf class is derived from contract facts (NL-015)"
+    return ("no contract version in force — the employer premiums (AWf / Aof / Wko / Whk) are not calculated until "
+            "one is recorded (NL-015)")
+
+
+@requirement(key="nl.org.employer_profile", country="NL", level="org", category="ORG", severity="warning",
+             label="Netherlands employer registration (loonheffingennummer, CAO status)",
+             fix=Fix(ORG_SCREEN, "Audit & Compliance → Netherlands Compliance Centre → Employer",
+                     path="/payroll/compliances?tab=nl", who="org admin / payroll admin"),
+             description="Not used for any payslip amount; the wage-tax return (loonaangifte) is refused without it.")
+def _nl_employer_profile(ctx: Ctx):
+    from app.modules.payroll.models import PayrollNlEmployerProfile as P
+
+    row = (ctx.db.query(P).filter(P.organization_id == ctx.org_id, P.effective_to.is_(None)).first())
+    if row is None:
+        return "no Netherlands employer profile — needed before the wage-tax return (loonaangifte) is filed"
+    gaps = []
+    if not row.loonheffingennummer or not row.registration_verified_at:
+        gaps.append("loonheffingennummer not recorded / not verified")
+    if row.cao_status == "UNKNOWN":
+        gaps.append("CAO / sector-pension applicability is UNKNOWN")
+    return "; ".join(gaps) or None
+
+
+@requirement(key="nl.org.premium_decision", country="NL", level="org", category="ORG", severity="warning",
+             label="Netherlands employer premium decision for the year (Aof size class, Whk rates)", fix=_NL_EMPLOYER_FIX,
+             description="Without it the employer premiums AWf / Aof / Wko / Whk are skipped (0, listed on each payslip).")
+def _nl_premium_decision(ctx: Ctx):
+    from app.modules.payroll import netherlands_service
+
+    if netherlands_service.premium_decision_in_force(ctx.db, ctx.org_id, ctx.pay_date) is not None:
+        return None
+    return (f"no ACTIVE employer premium decision for {ctx.pay_date.year} — employer premiums are not calculated "
+            "(NL-017)")
+
+
+@requirement(key="nl.org.earning_classifications", country="NL", level="org", category="ORG", severity="warning",
+             label="Netherlands earning classifications (wage tax, insurances, Zvw, pension)",
+             fix=_super_admin("netherlands", "Super Admin → Netherlands → Earning classification"),
+             description="An unclassified pay component is treated as regular wage on every axis and listed.")
+def _nl_earning_classifications(ctx: Ctx):
+    from app.modules.payroll import netherlands_service
+
+    have = netherlands_service.earning_classifications(ctx.db, ctx.org_id, ctx.pay_date)
+    missing = [c for c in ("base_salary", "hra", "special_allowance", "overtime", "additional_compensation")
+               if c not in have]
+    if not missing:
+        return None
+    return ("no ACTIVE classification for " + ", ".join(missing)
+            + " — treated as regular wage (taxed, insured, Zvw, pensionable) when paid (NL-047)")
+
+
+@requirement(key="nl.pack.wage_tax_table", country="NL", level="pack", category="PACK",
+             label="Official Belastingdienst wage-tax table for the year (WHITE, monthly)",
+             fix=_super_admin("netherlands", "Super Admin → Netherlands: import and activate the wage-tax table file"),
+             description="Wage tax is mandatory and is never estimated: an employee with a BSN needs the ACTIVE table.")
+def _nl_wage_tax_table(ctx: Ctx):
+    from app.modules.payroll import netherlands_service
+
+    table = netherlands_service._table(ctx.db, tax_year=ctx.pay_date.year, color="WHITE", residence="NL",
+                                       period="MONTHLY", special=False, on=ctx.pay_date)
+    return None if table else (f"no ACTIVE official WHITE monthly wage-tax table for {ctx.pay_date.year} "
+                               "(import and activate the Belastingdienst file — gate G1)")
 
 
 _AE_NATIONALITY = ("EXPATRIATE", "UAE_NATIONAL", "GCC_NATIONAL")
@@ -945,7 +1022,7 @@ def requirements_for(country: str, level: Optional[str] = None) -> List[Requirem
 
 def _finding(req: Requirement, reason: str, emp=None) -> dict:
     out = {"key": req.key, "level": req.level, "country": req.country, "category": req.category, "label": req.label,
-           "reason": reason,
+           "reason": reason, "severity": req.severity,
            "fix": {"kind": req.fix.kind, "where": req.fix.where, "path": req.fix.path, "field": req.fix.field,
                    "available": req.fix.available, "who": req.fix.who}}
     if emp is not None:
@@ -1007,7 +1084,8 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
                 if sug:
                     suggestions[(req.key, emp.id)] = sug
     ctx.emp = None
-    out["ready"] = not (out["pack"] or out["org"] or out["employees"])
+    out["ready"] = not any(f.get("severity", "blocking") != "warning"
+                           for f in (*out["pack"], *out["org"], *out["employees"]))
     # The same findings grouped by cause (one card per task); the per-employee lists above are unchanged.
     out["tasks"], out["progress"] = readiness_tasks.build(out, _country_name(country), suggestions)
     return out
