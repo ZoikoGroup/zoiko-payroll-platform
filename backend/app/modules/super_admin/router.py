@@ -5382,6 +5382,93 @@ async def belgium_content_workbook_import(pack_row_id: int, file: UploadFile = F
     return out
 
 
+# ── Japan: governed entry of the pack data the engine needs (ZP-JP-ENG-001) ──
+# Writes land in a DRAFT pack only; approval is the platform's pack approval (a second Super Admin who made none of this
+# version's edits). See payroll/japan_super_admin.py.
+@router.get("/compliance/japan/packs/{pack_row_id}/progress",
+            summary="Japan pack data progress per table (rows, approval, dates covered, 2027 covered)")
+def japan_pack_progress(pack_row_id: int, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import japan_super_admin
+
+    return japan_super_admin.progress(db, pack_row_id)
+
+
+@router.get("/compliance/japan/tables",
+            summary="The Japan authority tables that can be imported, with the exact columns the engine reads")
+def japan_import_tables(current_user=Depends(get_current_super_admin)):
+    from app.modules.payroll import japan_super_admin
+
+    return [{"table": spec.rule_type, "label": spec.label, "sources": list(spec.sources), "gate": spec.gate,
+             "datedByRow": spec.dated, "note": spec.note,
+             "columns": [{"name": c.name, "required": c.required, "hint": c.hint} for c in spec.columns]}
+            for spec in japan_super_admin.tables().values()]
+
+
+@router.get("/compliance/japan/import-template",
+            summary="CSV / XLSX template for one Japan table (one obviously fake example row, refused on import)")
+def japan_import_template(table: str = Query(...), format: str = Query("csv", pattern="^(csv|xlsx)$"),
+                          current_user=Depends(get_current_super_admin)):
+    from app.modules.payroll import japan_super_admin
+
+    name, data, media = japan_super_admin.import_template(table, format)
+    return Response(content=data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.post("/compliance/japan/packs/{pack_row_id}/tables/{table}/import",
+             summary="Import one Japan authority table from CSV / XLSX into a Draft pack (dry run by default; needs a source reference)")
+async def japan_import_table(pack_row_id: int, table: str, file: UploadFile = File(...), source_ref: str = Form(...),
+                             source_note: str = Form(...), reason: str = Form(...),
+                             source_document_id: Optional[int] = Form(None), dry_run: bool = Query(True),
+                             current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import japan_super_admin
+
+    data = await file.read()
+    out = japan_super_admin.import_table(db, pack_row_id, table, data, file.filename, source_ref=source_ref,
+                                         source_note=source_note, reason=reason, actor_id=getattr(current_user, "id", None),
+                                         source_document_id=source_document_id, dry_run=dry_run)
+    if out["written"]:
+        db.commit()
+    return out
+
+
+@router.get("/compliance/japan/packs/{pack_row_id}/earning-classes",
+            summary="Japan earning classification rows (the 25 REVIEW rows are editable; specification-decided rows are locked)")
+def japan_earning_classes(pack_row_id: int, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import japan_super_admin
+
+    return japan_super_admin.earning_classes(db, pack_row_id)
+
+
+@router.put("/compliance/japan/earning-classes/{row_id}",
+            summary="Set a REVIEW earning classification (INCLUDED / EXCLUDED / BONUS_PATH) with a source reference and a reason")
+def japan_set_earning_class(row_id: int, payload: dict = Body(...), current_user=Depends(get_current_super_admin),
+                            db: Session = Depends(get_db)):
+    from app.modules.payroll import japan_super_admin
+
+    out = japan_super_admin.set_earning_class(db, row_id, payload, getattr(current_user, "id", None))
+    db.commit()
+    return out
+
+
+@router.get("/compliance/japan/packs/{pack_row_id}/scalars",
+            summary="Japan jp_* parameters with their kind, value and the values the engine accepts")
+def japan_scalars(pack_row_id: int, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import japan_super_admin
+
+    return japan_super_admin.scalar_rows(db, pack_row_id)
+
+
+@router.put("/compliance/japan/scalars/{row_id}",
+            summary="Set a Japan jp_* parameter (needs a source reference and a reason; text only from the engine's vocabulary)")
+def japan_set_scalar(row_id: int, payload: dict = Body(...), current_user=Depends(get_current_super_admin),
+                     db: Session = Depends(get_db)):
+    from app.modules.payroll import japan_super_admin
+
+    out = japan_super_admin.set_scalar(db, row_id, payload, getattr(current_user, "id", None))
+    db.commit()
+    return out
+
+
 @router.post("/compliance/hong-kong/configuration/earning-codes/rows/{row_id}/split",
              summary="Effective-dated change of one HK earning-code catalogue row (editable packs only; reason + source; audited)")
 def hong_kong_earning_code_split(row_id: int, payload: HkCatalogueRowSplit,

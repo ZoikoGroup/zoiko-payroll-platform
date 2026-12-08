@@ -868,7 +868,10 @@ def _jp_payslip_hold_view(item) -> Optional[dict]:
 
 
 def _jp_statutory_editors(db: Session, pack) -> set:
-    return set()
+    """Super Admins who entered or changed Japan pack content: the pack approval refuses each of them."""
+    from app.modules.payroll import japan_super_admin
+
+    return japan_super_admin.statutory_editors(db, pack)
 
 
 def _jp_decision_state(db: Session, key: str) -> str:
