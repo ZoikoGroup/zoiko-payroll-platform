@@ -9,6 +9,7 @@ import {
   getHkEmployerReadiness, listHkTerminationResults, getHkIrdCaseHistory,
 } from "../../../service/payrollService";
 import HKReadinessPanel from "./HKReadinessPanel";
+import HKProfileImportPanel from "./HKProfileImportPanel";
 import HKCorrectionsPanel from "./HKCorrectionsPanel";
 import HKPrivacyPanel from "./HKPrivacyPanel";
 import { hkLabel } from "../../../components/jurisdiction/hong_kong/hkLabels";
@@ -586,7 +587,7 @@ export default function HKComplianceCentreTab() {
           </button>
         ))}
       </div>
-      {section === 0 && <HKReadinessPanel />}
+      {section === 0 && (<><HKReadinessPanel /><HKProfileImportPanel employees={employees} /></>)}
       {section === 1 && <TaxClearance employees={employees} />}
       {section === 2 && <IrdReporting />}
       {section === 3 && <Empf />}
