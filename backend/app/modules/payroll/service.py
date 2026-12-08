@@ -37710,14 +37710,22 @@ def _stamp_banner_on_pdf(pdf: bytes, text: str) -> bytes:
     return out.getvalue()
 
 
+def _stamps_jp_test_banner(fn):
+    """A Japan payslip produced from the synthetic TEST pack carries a red TEST DATA banner on every page. A decorator (not a wrapper
+    function) so the route / call graph the privacy registry is generated from keeps its original shape."""
+    import functools
+
+    @functools.wraps(fn)
+    def stamped(db, payslip_id, organization_id=None):
+        pdf = fn(db, payslip_id, organization_id)
+        banner = _jp_test_banner_text(db, payslip_id, organization_id)
+        return _stamp_banner_on_pdf(pdf, banner) if banner else pdf
+
+    return stamped
+
+
+@_stamps_jp_test_banner
 def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: int = None) -> bytes:
-    """The payslip PDF; a Japan payslip produced from the synthetic TEST pack carries a red TEST DATA banner on every page."""
-    pdf = _generate_payslip_pdf_bytes_inner(db, payslip_id, organization_id)
-    banner = _jp_test_banner_text(db, payslip_id, organization_id)
-    return _stamp_banner_on_pdf(pdf, banner) if banner else pdf
-
-
-def _generate_payslip_pdf_bytes_inner(db: Session, payslip_id: int, organization_id: int = None) -> bytes:
     """Renders a professional PDF payslip document styled after the Nova Tech
     Solutions template: navy blue header, bordered grid tables, side-by-side
     earnings/deductions, summary box, net-in-words, and disclaimer footer.
