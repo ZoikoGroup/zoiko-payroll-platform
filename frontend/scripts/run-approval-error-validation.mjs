@@ -23,5 +23,10 @@ need("Employees page opens ?employee=<id>", /searchParams\.get\("employee"\)/.te
 const api = read("service/api.js");
 need("api layer throws the response detail as the message", /detail = data\?\.detail \|\| data\?\.message/.test(api) && /createApiError\(detail/.test(api));
 
+// Item 6: the Bank branch placeholder must not show an Indian address to a non-India employee.
+const form = read("modules/payroll/Payroll_Employees/EmployeeForm.jsx");
+need("Bank branch placeholder is India-only", !/placeholder="e\.g\. MG Road, Bengaluru"/.test(form)
+  && /form\.countryCode === "IN" \? "e\.g\. MG Road, Bengaluru" : "Branch name or area"/.test(form));
+
 if (failures.length) { console.error("run-approval-error validation FAILED:\n - " + failures.join("\n - ")); process.exit(1); }
 console.log("run-approval-error validation passed");
