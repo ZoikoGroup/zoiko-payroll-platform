@@ -98,10 +98,11 @@ def test_strategy_map_and_message_unchanged():
     # + United Arab Emirates (ZP-AE-ENG-001): an ordinary (not dormant) country.
     # + ZA, NZ, PL, MY, BE: ordinary since the gate removal (owner decision 2026-11-25).
     assert list(_STRATEGIES) == ["IN", "US", "UK", "AU", "CA", "DE", "BB", "KY", "DO", "GY", "JM", "BS", "TT", "PR",
-                                 "FR", "IE", "SG", "HK", "SE", "IT", "CH", "SA", "NL", "AE", "ES",
+                                 "FR", "IE", "SG", "HK", "SE", "CH", "SA", "NL", "AE", "ES",
                                  "JP", "ZA", "NZ", "PL", "MY", "BE"]
     # Brazil (ZP-BR-ENG-001 Phase 3) is dormant like Mexico, behind its own flag.
-    assert list(_DORMANT_STRATEGIES) == ["MX", "BR"]
+    # Italy: paused 2026-12-08 (italy_dormancy, IT_TENANT_ONBOARDING_ENABLED).
+    assert list(_DORMANT_STRATEGIES) == ["MX", "BR", "IT"]
     assert all(not getattr(cls, "MASK_DUPLICATE_VALUE", False) for cls in _STRATEGIES.values())
 
 
@@ -132,9 +133,9 @@ def test_sensitive_field_set_only_gains_mexican_keys():
     # CPF / PIS / PIX / bank-account keys come only from there.
     # South Africa's national_id / tax_number, New Zealand's ird_number and
     # Malaysia's bank_account are ordinary since the gate removal (2026-11-25),
-    # so they are in `before`.
+    # so they are in `before`. Italy's codice_fiscale: its validator is dormant while Italy is paused (2026-12-08).
     assert SENSITIVE_COMPLIANCE_FIELDS - before == {
-        "rfc", "curp", "nss", "clabe", "cpf", "pis_nis", "pix_key"}
+        "rfc", "curp", "nss", "clabe", "cpf", "pis_nis", "pix_key", "codice_fiscale"}
     for cls in _STRATEGIES.values():                                     # no other country uses these keys
         assert not {"rfc", "curp", "nss", "clabe"} & set(cls.FIELD_SPECS), cls.country_code
 

@@ -21612,6 +21612,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     _preview_started = _time.monotonic()
 
     country = _normalize_country(country)
+    # Italy paused (2026-12-08, italy_dormancy): no Italian calculation at all.
+    from app.modules.payroll.italy_dormancy import refusal as _italy_refusal
+    if _italy_refusal(country):
+        raise BadRequestException(_italy_refusal(country))
     # Pay schedule (venu 2026-12-03): a non-monthly preview pays CTC / periods
     # per year with the frequency passed to the calculator, exactly like a run
     # created with that schedule (see _compute_payslip_values).
@@ -40998,6 +41002,10 @@ def get_company_details(db: Session, organization_id: int) -> CompanyComplianceD
             from app.modules.payroll.brazil_dormancy import entering_brazil_refusal
             if code and entering_brazil_refusal(row.jurisdiction_country, code):
                 code = None
+            # Italy (paused 2026-12-08): never back-fill INTO Italy either.
+            from app.modules.payroll.italy_dormancy import entering_italy_refusal
+            if code and entering_italy_refusal(row.jurisdiction_country, code):
+                code = None
             # JP, NZ, PL, MY, BE have no dormancy switch (gate removal 2026-11-25).
             if code and row.jurisdiction_country != code:
                 row.jurisdiction_country = code
@@ -41102,6 +41110,10 @@ def update_company_details(db: Session, organization_id: int, data: CompanyDetai
     br_refusal = entering_brazil_refusal(row.jurisdiction_country, incoming_country)
     if br_refusal:
         raise BadRequestException(br_refusal)
+    from app.modules.payroll.italy_dormancy import entering_italy_refusal
+    it_refusal = entering_italy_refusal(row.jurisdiction_country, incoming_country)
+    if it_refusal:
+        raise BadRequestException(it_refusal)
     # JP, NZ, PL, MY, BE have no dormancy switch (gate removal 2026-11-25).
 
     field_map = {

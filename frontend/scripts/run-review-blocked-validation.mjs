@@ -37,7 +37,8 @@ check("Italy: no CSC", rb.shortReasonFor("X", "the INPS rate depends on the empl
 const compliance = read("modules/payroll/Compliances/CompliancePage.jsx");
 check("Compliance ?tab=it opens the Italy Employer Profile (readiness link)", compliance.includes('it: "Italy Employer Profile"'));
 check("Italy Employer Profile tab shows for 'Italy' as well as 'IT'",
-  compliance.includes('normalizeCountryCode(companyDetails.jurisdictionCountry) === "IT" ? [IT_EMPLOYER_TAB]'));
+  compliance.includes('normalizeCountryCode(companyDetails.jurisdictionCountry) === "IT" && !italyPaused ? [IT_EMPLOYER_TAB]'));
+check("Italy Employer Profile tab is hidden while Italy is paused", compliance.includes('usePausedCountries().includes("Italy")'));
 
 const real = rb.describePreviewFailure({ status: 400, errorCode: "MISSING_COMPLIANCE_CONFIGURATION", message: "No statutory configuration found for 'active statutory pack' (FR)", requestId: "req-1" });
 check("a real server error shows its code, message and request id", real.text.includes("[MISSING_COMPLIANCE_CONFIGURATION]") && real.text.includes("active statutory pack") && real.text.includes("Request ID: req-1") && !real.unexpected);

@@ -908,7 +908,9 @@ def _validator_check(country: str):
 def _register_validator_requirements() -> None:
     from app.modules.payroll import employee_validation as ev
 
-    for cc in sorted(ev._STRATEGIES):
+    # Italy's validator sits in _DORMANT_STRATEGIES while Italy is paused (italy_dormancy, 2026-12-08); its requirement
+    # stays registered so it is back the moment the flag is on (Italy runs are refused before readiness while paused).
+    for cc in sorted({*ev._STRATEGIES, "IT"}):
         REQUIREMENTS.append(Requirement(
             key=f"{cc.lower()}.employee.compliance_fields", country=cc, level="employee", category="EMP",
             label=f"{_country_name(cc)} employee statutory identifiers and facts",

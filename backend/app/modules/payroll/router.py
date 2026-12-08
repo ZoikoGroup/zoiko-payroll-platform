@@ -5916,6 +5916,8 @@ def upsert_italy_employer_profile(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     from app.modules.payroll import italy_service
 
     return italy_service.upsert_employer_profile(db, current_user.organization_id, data, actor_id=current_user.id)
@@ -5937,6 +5939,8 @@ def create_italy_filing_outbox_item(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.create_italy_filing_outbox_item(db, current_user.organization_id, data, actor_id=current_user.id)
 
 
@@ -5967,6 +5971,8 @@ def transition_italy_filing_outbox_item(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.transition_italy_filing_outbox_item(
         db, current_user.organization_id, item_id, status, last_error=last_error, actor_id=current_user.id)
 
@@ -6009,6 +6015,8 @@ def upsert_italy_f24_causale(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.upsert_italy_f24_causale(
         db, current_user.organization_id, data, actor_id=current_user.id)
 
@@ -6040,6 +6048,8 @@ def build_italy_f24_lines(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.build_italy_f24_lines(
         db, current_user.organization_id, data, actor_id=current_user.id)
 
@@ -6082,6 +6092,8 @@ def build_italy_lul_entries(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.build_italy_lul_entries(
         db, current_user.organization_id, data, actor_id=current_user.id)
 
@@ -6098,6 +6110,8 @@ def correct_italy_lul_entry(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.correct_italy_lul_entry(
         db, current_user.organization_id, entry_id, data, actor_id=current_user.id)
 
@@ -6146,6 +6160,8 @@ def post_italy_tfr_accrual(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.post_italy_tfr_accrual(
         db, current_user.organization_id, data.payrollRunId, actor_id=current_user.id)
 
@@ -6160,6 +6176,8 @@ def post_italy_tfr_revaluation(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    from app.modules.payroll.italy_dormancy import assert_open as _italy_open
+    _italy_open()
     return service.post_italy_tfr_revaluation(
         db, current_user.organization_id, data.taxYear,
         data.istatFoiIncreasePct, data.months, actor_id=current_user.id)

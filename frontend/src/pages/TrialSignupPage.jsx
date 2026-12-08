@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Loader2, Eye, EyeOff, AlertCircle, Zap } from "lucide-react";
 import { apiFetch } from "../api/client";
-import { REGISTRATION_COUNTRIES } from "../utils/registrationRegions";
+import { useOpenRegistrationCountries } from "../utils/pausedCountries";
 import LandingHeader from "../landing/LandingHeader";
 import Footer from "../landing/Footer";
 
@@ -23,6 +23,7 @@ const labelStyle = {
 };
 
 export default function TrialSignupPage() {
+  const registrationCountries = useOpenRegistrationCountries();
   const navigate = useNavigate();
 
   const [form, setForm] = useState({
@@ -219,7 +220,7 @@ export default function TrialSignupPage() {
                   onBlur={e => e.target.style.borderColor = "#E5E7EB"}
                 >
                   <option value="">Select country</option>
-                  {REGISTRATION_COUNTRIES.map((c) => (
+                  {registrationCountries.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
