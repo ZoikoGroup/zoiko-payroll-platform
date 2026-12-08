@@ -15,8 +15,8 @@ export default function ApproveRunButton({ runId, onApproved, disabled = false, 
       await approveRun(runId);
       addToast?.("Payroll run approved successfully.", "success");
       if (onApproved) onApproved(runId);
-    } catch {
-      addToast?.("Failed to approve payroll run.", "error");
+    } catch (err) {
+      addToast?.(err?.message || "Failed to approve payroll run.", "error");
     } finally {
       setApproving(false);
     }

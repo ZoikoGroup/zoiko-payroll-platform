@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { Users, UserPlus, Upload, Download, RefreshCw, List, Search, Filter, X, Send, Inbox } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import { useToast } from "../ToastContext";
 import { getEmployees, getPayrollReadiness, bulkDeleteEmployees, getFormSubmissions, DEPARTMENTS, EMPLOYEE_STATUSES } from "../../../service/payrollService";
 import { getCurrencyForJurisdiction, getCountryNameFromCode } from "../../../utils/currency";
@@ -44,6 +45,9 @@ export default function EmployeeListPage() {
   // country filter, so this narrows the fetched list in the browser.
   const [jurisdiction, setJurisdiction] = useState("");
   const [selectedEmployee, setSelectedEmployee] = useState(null);
+  // Deep link from a run's preflight / readiness "Fill in": /payroll/employees?employee=<id> opens that employee's detail panel.
+  const [searchParams] = useSearchParams();
+  const deepLinkedId = searchParams.get("employee");
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [deleting, setDeleting] = useState(false);
   const [pendingSubmissionCount, setPendingSubmissionCount] = useState(0);
@@ -131,6 +135,13 @@ export default function EmployeeListPage() {
     });
     return () => { cancelled = true; };
   }, [countriesKey]);
+
+  useEffect(() => {
+    if (!deepLinkedId || !employees?.length) return;
+    const match = employees.find((e) => String(e.id) === String(deepLinkedId));
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot selection once the list has loaded
+    if (match) setSelectedEmployee((cur) => (cur?.id === match.id ? cur : match));
+  }, [deepLinkedId, employees]);
 
   const loadEmployees = useCallback(async () => {
     setLoading(true);

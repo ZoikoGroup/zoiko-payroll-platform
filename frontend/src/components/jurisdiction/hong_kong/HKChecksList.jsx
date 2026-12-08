@@ -1,3 +1,5 @@
+import { Link } from "react-router-dom";
+
 // Shared Hong Kong BLOCK / WARN / INFO list — renders the server's
 // engine/jurisdictions/hong_kong/preflight.py check dicts verbatim. The status
 // shown is the server's own summarize() result; this component never derives
@@ -33,6 +35,11 @@ export default function HKChecksList({ checks, empty = "No findings." }) {
           <span title={`Reference: ${c.code}`}>{c.message}</span>
           {c.source && <span className="block text-foreground-muted">Source: {c.source}</span>}
           {c.action && <span className="block text-foreground-muted">Action: {c.action}</span>}
+          {c.severity === "BLOCK" && c.employeeId && (
+            <Link to={`/payroll/employees?employee=${c.employeeId}`} className="mt-1 inline-block font-semibold underline">
+              Fill in
+            </Link>
+          )}
         </li>
       ))}
     </ul>
