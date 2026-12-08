@@ -13,7 +13,7 @@ from app.modules.payroll.readiness import payroll_readiness
 
 PERIOD = (date(2026, 11, 1), date(2026, 11, 30))
 
-NL_FACTS = {"bsn": "111222333", "nl_table_color": "white", "nl_zvw_path": "EMPLOYER_LEVY", "nl_ei_insured": "YES",
+NL_FACTS = {"nl_table_color": "white", "nl_zvw_path": "EMPLOYER_LEVY", "nl_ei_insured": "YES",
             "nl_cross_border_status": "NONE", "nl_contract_hours_per_week": "40", "nl_vacation_allowance_pct": "8"}
 
 
@@ -90,7 +90,7 @@ def test_the_fields_reach_the_dutch_employee_form_specs():
 # ── readiness ───────────────────────────────────────────────────────────────
 
 def test_readiness_names_a_missing_profile_in_the_engines_words(db, organization):
-    emp = _employee(db, organization, {"bsn": "111222333"})
+    emp = _employee(db, organization, {})
 
     found = _findings(db, organization, emp)
 
@@ -143,7 +143,7 @@ def test_a_not_insured_employee_needs_no_contract(db, organization):
 
 
 def test_the_profile_card_offers_bulk_edit_of_the_dutch_facts(db, organization):
-    emp = _employee(db, organization, {"bsn": "111222333"})
+    emp = _employee(db, organization, {})
 
     tasks = payroll_readiness(db, organization.id, "NL", PERIOD, employee_ids=[emp.id])["tasks"]
 

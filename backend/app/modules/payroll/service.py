@@ -39769,8 +39769,10 @@ def _employee_ids_in_country(db: Session, organization_id: int, country: Optiona
     if not codes:
         return None
     org_country = (_resolve_org_country(db, organization_id) or "").strip().upper()
-    rows = db.query(PayrollEmployee.id, PayrollEmployee.country_code).filter(
-        PayrollEmployee.organization_id == organization_id,
+    from app.core.authz.scopes import organization_scoped
+
+    rows = organization_scoped(db, PayrollEmployee, organization_id).with_entities(
+        PayrollEmployee.id, PayrollEmployee.country_code,
     ).all()
     return [
         emp_id for emp_id, own in rows
@@ -42546,11 +42548,11 @@ def _require_org_employees(db: Session, organization_id: Optional[int], employee
         raise BadRequestException("Leave can only be recorded inside an organization.")
     if not wanted:
         return
+    from app.core.authz.scopes import organization_scoped
+
     found = {
-        row[0] for row in db.query(PayrollEmployee.id).filter(
-            PayrollEmployee.organization_id == organization_id,
-            PayrollEmployee.id.in_(wanted),
-        ).all()
+        row[0] for row in organization_scoped(db, PayrollEmployee, organization_id)
+        .with_entities(PayrollEmployee.id).filter(PayrollEmployee.id.in_(wanted)).all()
     }
     missing = sorted(wanted - found)
     if missing:
