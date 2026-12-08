@@ -23,7 +23,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Body, Depends
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_org_admin, get_current_payroll_operator
+from app.core.dependencies import _role_value, get_current_org_admin, get_current_payroll_operator
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.database import get_db
 from app.modules.payroll import japan_service as jp
@@ -104,12 +104,14 @@ def jp_create_employer_registration(body: Dict[str, Any] = Body(...),
 
 
 @router.post("/employer/{registration_id}/approve",
-             summary="Approve a Japan employer registration (four-eyes, org admin)")
+             summary="Approve a Japan employer registration (org admin; approving your own record needs the confirmation)")
 def jp_approve_employer_registration(registration_id: int,
+                                  confirmed: bool = Body(False, embed=True),
                                   current_user=Depends(get_current_org_admin),
                                   db: Session = Depends(get_db)):
     row = jp.approve_employer_registration(db, _org_id(current_user), registration_id,
-                                           _actor(current_user))
+                                           _actor(current_user), actor_role=_role_value(current_user),
+                                           confirmed=confirmed)
     return _commit(db, row)
 
 
@@ -130,12 +132,14 @@ def jp_create_work_conditions(body: Dict[str, Any] = Body(...),
 
 
 @router.post("/work-conditions/{conditions_id}/approve",
-             summary="Approve DRAFT Japan work conditions (second person)")
+             summary="Approve DRAFT Japan work conditions (org admin; approving your own record needs the confirmation)")
 def jp_approve_work_conditions(conditions_id: int,
+                            confirmed: bool = Body(False, embed=True),
                             current_user=Depends(get_current_org_admin),
                             db: Session = Depends(get_db)):
     row = jp.approve_work_conditions(db, _org_id(current_user), conditions_id,
-                                     _actor(current_user))
+                                     _actor(current_user), actor_role=_role_value(current_user),
+                                     confirmed=confirmed)
     return _commit(db, row)
 
 
@@ -207,12 +211,14 @@ def jp_create_worker_tax_profile(employee_id: int, body: Dict[str, Any] = Body(.
 
 
 @router.post("/tax-profiles/{profile_id}/approve",
-             summary="Approve a Japan worker tax profile (four-eyes, org admin)")
+             summary="Approve a Japan worker tax profile (org admin; approving your own record needs the confirmation)")
 def jp_approve_worker_tax_profile(profile_id: int,
+                               confirmed: bool = Body(False, embed=True),
                                current_user=Depends(get_current_org_admin),
                                db: Session = Depends(get_db)):
     row = jp.approve_worker_tax_profile(db, _org_id(current_user), profile_id,
-                                        _actor(current_user))
+                                        _actor(current_user), actor_role=_role_value(current_user),
+                                        confirmed=confirmed)
     return _commit(db, row)
 
 
@@ -239,12 +245,14 @@ def jp_create_social_insurance_enrollment(employee_id: int,
 
 
 @router.post("/social-insurance/{enrollment_id}/approve",
-             summary="Approve a Japan social-insurance enrolment (four-eyes, org admin)")
+             summary="Approve a Japan social-insurance enrolment (org admin; approving your own record needs the confirmation)")
 def jp_approve_social_insurance_enrollment(enrollment_id: int,
+                                        confirmed: bool = Body(False, embed=True),
                                         current_user=Depends(get_current_org_admin),
                                         db: Session = Depends(get_db)):
     row = jp.approve_social_insurance_enrollment(db, _org_id(current_user), enrollment_id,
-                                                 _actor(current_user))
+                                                 _actor(current_user), actor_role=_role_value(current_user),
+                                                 confirmed=confirmed)
     return _commit(db, row)
 
 
@@ -329,12 +337,14 @@ def jp_create_employment_insurance_profile(employee_id: int,
 
 
 @router.post("/employment-insurance/{profile_id}/approve",
-             summary="Approve a Japan employment-insurance profile (four-eyes, org admin)")
+             summary="Approve a Japan employment-insurance profile (org admin; approving your own record needs the confirmation)")
 def jp_approve_employment_insurance_profile(profile_id: int,
+                                         confirmed: bool = Body(False, embed=True),
                                          current_user=Depends(get_current_org_admin),
                                          db: Session = Depends(get_db)):
     row = jp.approve_employment_insurance_profile(db, _org_id(current_user), profile_id,
-                                                  _actor(current_user))
+                                                  _actor(current_user), actor_role=_role_value(current_user),
+                                                  confirmed=confirmed)
     return _commit(db, row)
 
 
@@ -360,12 +370,14 @@ def jp_create_resident_tax_notice(employee_id: int, body: Dict[str, Any] = Body(
 
 
 @router.post("/resident-tax-notices/{assessment_id}/approve",
-             summary="Approve an imported Japan resident-tax notice (four-eyes, org admin)")
+             summary="Approve an imported Japan resident-tax notice (org admin; approving your own record needs the confirmation)")
 def jp_approve_resident_tax_notice(assessment_id: int,
+                                confirmed: bool = Body(False, embed=True),
                                 current_user=Depends(get_current_org_admin),
                                 db: Session = Depends(get_db)):
     row = jp.approve_resident_tax_assessment(db, _org_id(current_user), assessment_id,
-                                             _actor(current_user))
+                                             _actor(current_user), actor_role=_role_value(current_user),
+                                             confirmed=confirmed)
     return _commit(db, row)
 
 
@@ -449,7 +461,7 @@ def jp_request_my_number_reveal(vault_id: int, body: Dict[str, Any] = Body(...),
 
 
 @router.post("/my-numbers/{vault_id}/reveal-approve",
-             summary="Approve a My Number reveal (four-eyes, org admin)")
+             summary="Approve a My Number reveal (org admin; approving your own record needs the confirmation)")
 def jp_approve_my_number_reveal(vault_id: int,
                              current_user=Depends(get_current_org_admin),
                              db: Session = Depends(get_db)):
@@ -536,7 +548,7 @@ def jp_create_yea_declaration(employee_id: int, body: Dict[str, Any] = Body(...)
 
 
 @router.post("/year-end/declarations/{declaration_id}/approve",
-             summary="Approve a year-end declaration (second person)")
+             summary="Approve a year-end declaration (org admin; approving your own record needs the confirmation)")
 def jp_approve_yea_declaration(declaration_id: int, current_user=Depends(get_current_org_admin),
                             db: Session = Depends(get_db)):
     from app.modules.payroll import japan_year_end
@@ -566,7 +578,7 @@ def jp_calculate_yea_case(case_id: int, current_user=Depends(get_current_org_adm
     return _commit(db, row)
 
 
-@router.post("/year-end/cases/{case_id}/review", summary="Review a calculated year-end case (second person)")
+@router.post("/year-end/cases/{case_id}/review", summary="Review a calculated year-end case (org admin; approving your own record needs the confirmation)")
 def jp_review_yea_case(case_id: int, current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
     from app.modules.payroll import japan_year_end
     row = japan_year_end.review_case(db, _org_id(current_user), case_id, _actor(current_user))
@@ -601,7 +613,7 @@ def jp_list_obligations(status: Optional[str] = None, current_user=Depends(get_c
     return japan_filing.list_obligations(db, _org_id(current_user), status)
 
 
-@router.post("/obligations/{obligation_id}/approve", summary="Approve a remittance (second person)")
+@router.post("/obligations/{obligation_id}/approve", summary="Approve a remittance (org admin; approving your own record needs the confirmation)")
 def jp_approve_obligation(obligation_id: int, current_user=Depends(get_current_org_admin),
                        db: Session = Depends(get_db)):
     from app.modules.payroll import japan_filing

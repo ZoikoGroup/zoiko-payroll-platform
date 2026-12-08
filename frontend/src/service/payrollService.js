@@ -3057,10 +3057,10 @@ const jpOne = (res) => res?.data ?? res;
 export const getJpSummary = async () => jpOne(await api.get(`${JP}/summary`));
 export const listJpEmployerRegistrations = async () => jpList(await api.get(`${JP}/employer`));
 export const createJpEmployerRegistration = (payload) => api.post(`${JP}/employer`, payload);
-export const approveJpEmployerRegistration = (id) => api.post(`${JP}/employer/${id}/approve`, {});
+export const approveJpEmployerRegistration = (id, confirmed = false) => api.post(`${JP}/employer/${id}/approve`, { confirmed });
 export const listJpWorkConditions = async () => jpList(await api.get(`${JP}/work-conditions`));
 export const createJpWorkConditions = (payload) => api.post(`${JP}/work-conditions`, payload);
-export const approveJpWorkConditions = (id) => api.post(`${JP}/work-conditions/${id}/approve`, {});
+export const approveJpWorkConditions = (id, confirmed = false) => api.post(`${JP}/work-conditions/${id}/approve`, { confirmed });
 export const listJpBonusReports = async (status) =>
   jpList(await api.get(`${JP}/bonus-reports`, { params: status ? { status } : {} }));
 export const getJpEmployeeSummary = async (employeeId) =>
@@ -3069,12 +3069,12 @@ export const listJpTaxProfiles = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/tax-profiles`));
 export const createJpTaxProfile = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/tax-profiles`, payload);
-export const approveJpTaxProfile = (id) => api.post(`${JP}/tax-profiles/${id}/approve`, {});
+export const approveJpTaxProfile = (id, confirmed = false) => api.post(`${JP}/tax-profiles/${id}/approve`, { confirmed });
 export const listJpSocialInsurance = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/social-insurance`));
 export const createJpSocialInsurance = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/social-insurance`, payload);
-export const approveJpSocialInsurance = (id) => api.post(`${JP}/social-insurance/${id}/approve`, {});
+export const approveJpSocialInsurance = (id, confirmed = false) => api.post(`${JP}/social-insurance/${id}/approve`, { confirmed });
 export const listJpSocialInsuranceEvents = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/social-insurance-events`));
 export const createJpSocialInsuranceEvent = (employeeId, payload) =>
@@ -3085,12 +3085,12 @@ export const listJpEmploymentInsurance = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/employment-insurance`));
 export const createJpEmploymentInsurance = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/employment-insurance`, payload);
-export const approveJpEmploymentInsurance = (id) => api.post(`${JP}/employment-insurance/${id}/approve`, {});
+export const approveJpEmploymentInsurance = (id, confirmed = false) => api.post(`${JP}/employment-insurance/${id}/approve`, { confirmed });
 export const listJpResidentTaxNotices = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/resident-tax-notices`));
 export const createJpResidentTaxNotice = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/resident-tax-notices`, payload);
-export const approveJpResidentTaxNotice = (id) => api.post(`${JP}/resident-tax-notices/${id}/approve`, {});
+export const approveJpResidentTaxNotice = (id, confirmed = false) => api.post(`${JP}/resident-tax-notices/${id}/approve`, { confirmed });
 export const listJpAttendanceApprovals = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/attendance-approvals`));
 export const requestJpAttendanceApproval = (employeeId, payload) =>

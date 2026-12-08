@@ -103,7 +103,7 @@ export default function JPComplianceCentreTab() {
         columns={[periodCol,
           { label: "Health insurer", render: (r) => `${r.health_insurer_type || "—"} ${r.health_insurer_prefecture || r.health_insurer_code || ""}` },
           { label: "EI class", key: "ei_industry_class" }, statusCol]}
-        actions={[{ label: "Approve", show: isDraft, run: (r) => approveJpEmployerRegistration(r.id), ok: "Registration approved." }]}
+        actions={[{ label: "Approve", show: isDraft, confirmApproval: true, run: (r, confirmed) => approveJpEmployerRegistration(r.id, confirmed), ok: "Registration approved." }]}
         fields={[
           { key: "effective_from", label: "Effective from", type: "date", required: true },
           { key: "corporate_number", label: "Corporate number (13 digits, check digit verified)" },
@@ -131,7 +131,7 @@ export default function JPComplianceCentreTab() {
           { label: "Statutory day off", render: (r) => (r.statutory_day_off_weekday == null ? "Not recorded" : WEEKDAYS[r.statutory_day_off_weekday]) },
           { label: "Holidays off", render: (r) => (r.public_holidays_off == null ? "Not recorded" : r.public_holidays_off ? "Yes" : "No") },
           { label: "Prefecture", key: "workplace_prefecture" }, statusCol]}
-        actions={[{ label: "Approve", show: isDraft, run: (r) => approveJpWorkConditions(r.id), ok: "Work conditions approved." }]}
+        actions={[{ label: "Approve", show: isDraft, confirmApproval: true, run: (r, confirmed) => approveJpWorkConditions(r.id, confirmed), ok: "Work conditions approved." }]}
         fields={[
           { key: "effective_from", label: "Effective from", type: "date", required: true },
           { key: "working_time_system", label: "Working-time system", type: "select", options: ["STANDARD"], required: true },

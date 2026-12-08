@@ -109,7 +109,7 @@ export function JapanEmployeeRecords({ employeeId }) {
           { label: "Dependants", key: "dependants_count" },
           { label: "Resident tax", key: "resident_tax_collection" },
           statusCol]}
-        actions={[{ label: "Approve", show: isDraft, run: (r) => approveJpTaxProfile(r.id), ok: "Tax profile approved." }]}
+        actions={[{ label: "Approve", show: isDraft, confirmApproval: true, run: (r, confirmed) => approveJpTaxProfile(r.id, confirmed), ok: "Tax profile approved." }]}
         fields={[
           { key: "effective_from", label: "Effective from", type: "date", required: true },
           { key: "residency_status", label: "Residency", type: "select", options: ["RESIDENT", "NON_RESIDENT"] },
@@ -132,7 +132,7 @@ export function JapanEmployeeRecords({ employeeId }) {
           { label: "Basis", key: "smr_basis" },
           { label: "Care", key: "care_state" },
           statusCol]}
-        actions={[{ label: "Approve", show: isDraft, run: (r) => approveJpSocialInsurance(r.id), ok: "Enrolment approved." }]}
+        actions={[{ label: "Approve", show: isDraft, confirmApproval: true, run: (r, confirmed) => approveJpSocialInsurance(r.id, confirmed), ok: "Enrolment approved." }]}
         fields={[
           { key: "effective_from", label: "Effective from", type: "date", required: true },
           { key: "health_eligible", label: "Health insured", type: "bool", required: true },
@@ -188,7 +188,7 @@ export function JapanEmployeeRecords({ employeeId }) {
         columns={[periodCol,
           { label: "Insured", render: (r) => (r.insured ? "Yes" : "No") },
           { label: "Class", key: "industry_class" }, statusCol]}
-        actions={[{ label: "Approve", show: isDraft, run: (r) => approveJpEmploymentInsurance(r.id), ok: "Profile approved." }]}
+        actions={[{ label: "Approve", show: isDraft, confirmApproval: true, run: (r, confirmed) => approveJpEmploymentInsurance(r.id, confirmed), ok: "Profile approved." }]}
         fields={[
           { key: "effective_from", label: "Effective from", type: "date", required: true },
           { key: "insured", label: "Insured", type: "bool", required: true },
@@ -212,7 +212,7 @@ export function JapanEmployeeRecords({ employeeId }) {
           { label: "Total", render: (r) => (r.total_amount == null ? "—" : formatJpyAuto(r.total_amount)) },
           statusCol]}
         actions={[{ label: "Approve", show: (r) => r.status === "IMPORTED",
-          run: (r) => approveJpResidentTaxNotice(r.id), ok: "Notice approved." }]}
+          confirmApproval: true, run: (r, confirmed) => approveJpResidentTaxNotice(r.id, confirmed), ok: "Notice approved." }]}
         fields={[
           { key: "municipality_code", label: "Municipality code", required: true, placeholder: "6 digits" },
           { key: "fiscal_notice_year", label: "Notice year", type: "number", required: true },
