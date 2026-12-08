@@ -9097,7 +9097,8 @@
    "action": "read",
    "resource": "plan",
    "principals": [
-    "org_admin"
+    "org_admin",
+    "payroll_admin"
    ],
    "scope_level": "tenant",
    "field_classes": [],
@@ -9113,7 +9114,8 @@
    "action": "create",
    "resource": "profiles",
    "principals": [
-    "org_admin"
+    "org_admin",
+    "payroll_admin"
    ],
    "scope_level": "tenant",
    "field_classes": [],

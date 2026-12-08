@@ -60,7 +60,7 @@ import io
 from app.database import get_db
 from app.core import object_storage
 from app.core.dependencies import (
-    get_current_user, get_current_org_admin, get_current_payroll_operator, get_current_super_admin, get_organization_id,
+    get_current_user, get_current_payroll_operator, get_current_super_admin, get_organization_id,
 )
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException, ZoikoException
 from app.modules.billing.entitlements import require_writeable_workspace, require_active_subscription, require_scope_limit, require_not_dunning_restricted
@@ -4509,7 +4509,7 @@ def _hk_test_data(fn, *args):
     "/hong-kong/test-data/plan",
     summary="TEST organization only: the default Hong Kong statutory profiles the test-data filler would create (read only)",
 )
-def hk_test_data_plan(db: Session = Depends(get_db), current_user=Depends(get_current_org_admin)):
+def hk_test_data_plan(db: Session = Depends(get_db), current_user=Depends(get_current_payroll_operator)):
     from app.modules.payroll import hong_kong_test_data
 
     return _hk_test_data(hong_kong_test_data.hk_test_data_plan, db, current_user.organization_id)
@@ -4519,7 +4519,7 @@ def hk_test_data_plan(db: Session = Depends(get_db), current_user=Depends(get_cu
     "/hong-kong/test-data/profiles",
     summary="TEST organization only: record a default TEST statutory profile for every active HK employee without one (audited)",
 )
-def hk_test_data_create(db: Session = Depends(get_db), current_user=Depends(get_current_org_admin)):
+def hk_test_data_create(db: Session = Depends(get_db), current_user=Depends(get_current_payroll_operator)):
     from app.modules.payroll import hong_kong_test_data
 
     return _hk_test_data(hong_kong_test_data.create_hk_test_profiles, db, current_user.organization_id, getattr(current_user, "id", None))

@@ -29,7 +29,7 @@ import pytest
 
 from tests.test_hong_kong_e2e import MAKER, CHECKER, hk, _employee, _item, _month, _other_org, _profile  # noqa: F401
 
-HK_ROUTE_COUNT = 78           # 52 tenant /api/payroll/hong-kong/* + 26 Super Admin (pinned: review a new route's RBAC;
+HK_ROUTE_COUNT = 80           # 54 tenant /api/payroll/hong-kong/* + 26 Super Admin (pinned: review a new route's RBAC;
                               # +3 2026-10-14 pre-transition wage override list/request/approve, operator-gated like termination;
                               # +2 2026-10-15 earning-code catalogue: GET (read-only) and POST row split (governed
                               # edit: Draft pack, reason + source, audited) — both get_current_super_admin)

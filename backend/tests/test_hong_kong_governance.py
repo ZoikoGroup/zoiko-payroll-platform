@@ -421,6 +421,8 @@ def test_every_hk_route_authorizes_the_right_role(db, hk):
     refused = []
     permission_gated = {("POST", "/api/payroll/hong-kong/employees/{employee_id}/mpf-member-account"),
                         ("POST", "/api/payroll/hong-kong/empf/submissions/{submission_id}/filing-view")}
+    # The TEST-organization filler is refused (403) by the is_test_org flag itself, never by the role gate.
+    test_org_gated = {("GET", "/api/payroll/hong-kong/test-data/plan"), ("POST", "/api/payroll/hong-kong/test-data/profiles")}
     for principal, prefix in ((operator, "/api/payroll/"), (SA_A, "/api/super-admin/")):
         with _http(db, principal) as c:
             for m, p in routes:
@@ -431,8 +433,10 @@ def test_every_hk_route_authorizes_the_right_role(db, hk):
                         # by the HK_MPF_ACCOUNT_REVEAL check itself, never by the role gate.
                         if (m, p) in permission_gated and "HK_MPF_ACCOUNT_REVEAL" in res.text:
                             continue
+                        if (m, p) in test_org_gated and "NOT marked as a test organization" in res.text:
+                            continue
                         refused.append((m, p, res.status_code))
-    assert len(routes) == 78 and refused == [], refused
+    assert len(routes) == 80 and refused == [], refused
 
 
 def test_a_future_year_cannot_activate_without_vectors_and_never_reaches_current_payroll(db, hk):
