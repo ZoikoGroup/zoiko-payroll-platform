@@ -141,7 +141,7 @@ def test_single_head():
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(Config(str(BACKEND / "alembic.ini")))
-    assert list(script.get_heads()) == ["d5a1c7e3b9f2"]   # merge of Spain 86f1ec062709 + e4b7c2a9d1f3, on b5f3e8a1c6d9
+    assert list(script.get_heads()) == ["e6b2d8f4a1c3"]   # merge of Spain 86f1ec062709 + e4b7c2a9d1f3, on b5f3e8a1c6d9
     assert set(script.get_revision("b5f3e8a1c6d9").down_revision) == {REVISION, "d7a3f1c9e5b2"}
 
 

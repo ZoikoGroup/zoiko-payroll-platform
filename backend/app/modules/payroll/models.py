@@ -11865,6 +11865,8 @@ class PayrollZaEmployerRegistration(Base):
     status                = Column(String(12), nullable=False, default="DRAFT", server_default="DRAFT")  # DRAFT / ACTIVE / SUPERSEDED
     approved_by_id        = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     approved_at           = Column(DateTime(timezone=True), nullable=True)
+    approval_mode         = Column(String(20), nullable=True)   # SELF_APPROVED | SECOND_USER
+    approval_confirmed    = Column(Boolean, nullable=True)
     previous_version_id   = Column(Integer, ForeignKey("payroll_za_employer_registrations.id", ondelete="SET NULL"), nullable=True)
     # Chart-of-accounts map for the ZA payroll journal (spec §10; migration
     # 3880223bfaa0). NULL = not configured -> the journal BLOCKS, never a default.
@@ -11911,6 +11913,8 @@ class PayrollZaTaxDirective(Base):
     status                   = Column(String(12), nullable=False, default="CAPTURED", server_default="CAPTURED")
     approved_by_id           = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     approved_at              = Column(DateTime(timezone=True), nullable=True)
+    approval_mode            = Column(String(20), nullable=True)   # SELF_APPROVED | SECOND_USER
+    approval_confirmed       = Column(Boolean, nullable=True)
     applied_payslip_item_id  = Column(Integer, ForeignKey("payslip_items.id", ondelete="SET NULL"), nullable=True)
     created_by_id            = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at               = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

@@ -2993,11 +2993,12 @@ const ZA = "/api/payroll/south-africa";
 const zaList = (res) => (Array.isArray(res) ? res : res?.data || []);
 export const listZaEmployerRegistrations = async () => zaList(await api.get(`${ZA}/employer-registrations`));
 export const createZaEmployerRegistration = (payload) => api.post(`${ZA}/employer-registrations`, payload);
-export const approveZaEmployerRegistration = (registrationId) =>
-  api.post(`${ZA}/employer-registrations/${registrationId}/approve`, {});
+// confirmed=true is the Org Admin's explicit "approve it myself" for a record they entered; the server decides whether it is allowed.
+export const approveZaEmployerRegistration = (registrationId, confirmed = false) =>
+  api.post(`${ZA}/employer-registrations/${registrationId}/approve`, { confirmed });
 export const listZaDirectives = async (employeeId) => zaList(await api.get(`${ZA}/employees/${employeeId}/directives`));
 export const captureZaDirective = (employeeId, payload) => api.post(`${ZA}/employees/${employeeId}/directives`, payload);
-export const approveZaDirective = (directiveId) => api.post(`${ZA}/directives/${directiveId}/approve`, {});
+export const approveZaDirective = (directiveId, confirmed = false) => api.post(`${ZA}/directives/${directiveId}/approve`, { confirmed });
 export const revokeZaDirective = (directiveId) => api.post(`${ZA}/directives/${directiveId}/revoke`, {});
 export const listZaEtiLedger = async (employeeId) =>
   zaList(await api.get(`${ZA}/eti-ledger`, { params: employeeId ? { employee_id: employeeId } : {} }));

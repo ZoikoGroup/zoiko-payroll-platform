@@ -70,5 +70,10 @@ check("test-data panel renders nothing for a non-test org (plan 403)", /if \(pla
 check("test-data panel is mounted on the ZA Compliance Centre", /<ZATestDataPanel \/>/.test(tab));
 check("test-data panel reads useLoad as an array", /const \[plan, planError, , refresh\] = useLoad\(/.test(td));
 
+check("self-approval: confirmation dialog, SELF-APPROVED status, confirmed flag sent",
+  /data-testid="za-approval-dialog"/.test(tab) && /You entered this record\. Approve it yourself\?/.test(tab) && /SELF-APPROVED/.test(tab)
+  && /approveZaEmployerRegistration\(row\.id, confirmed\)/.test(tab) && /approveZaDirective\(row\.id, confirmed\)/.test(tab)
+  && /\{ confirmed \}/.test(read(resolve(SRC, "service/payrollService.js"))));
+
 if (failures.length) { console.error("za-profile-import validation FAILED:\n - " + failures.join("\n - ")); process.exit(1); }
 console.log("za-profile-import validation passed");

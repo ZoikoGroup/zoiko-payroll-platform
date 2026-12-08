@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, Query, status
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_payroll_operator, get_current_user, get_organization_id
+from app.core.dependencies import _role_value, get_current_payroll_operator, get_current_user, get_organization_id
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.database import get_db
 from app.modules.payroll.schemas import (
@@ -835,14 +835,14 @@ _ZA_REGISTRATION_FIELDS = (
     "uif_reference", "sdl_reference", "coida_reference", "sdl_liable",
     "sdl_exemption_reason", "eti_registered", "sector_code", "bargaining_council",
     "evidence_ref", "source_document_id", "status", "created_by_id",
-    "approved_by_id", "approved_at", "previous_version_id", "za_journal_accounts",
+    "approved_by_id", "approved_at", "previous_version_id", "approval_mode", "approval_confirmed", "za_journal_accounts",
 )
 
 _ZA_DIRECTIVE_FIELDS = (
     "id", "organization_id", "employee_id", "directive_number", "directive_type",
     "rate_pct", "amount", "tax_year", "issue_date", "effective_from", "effective_to",
     "instruction", "evidence_artifact_id", "evidence_sha256", "status",
-    "created_by_id", "approved_by_id", "approved_at", "applied_payslip_item_id",
+    "created_by_id", "approved_by_id", "approved_at", "approval_mode", "approval_confirmed", "applied_payslip_item_id",
 )
 
 _ZA_ETI_FIELDS = (
@@ -884,6 +884,7 @@ def create_za_employer_registration(
              summary="Approve a DRAFT South Africa employer registration (four-eyes)")
 def approve_za_employer_registration(
     registration_id: int,
+    confirmed: bool = Body(False, embed=True),
     organization_id: int = Depends(_za_org),
     current_user=Depends(get_current_payroll_operator),
     db: Session = Depends(get_db),
@@ -892,7 +893,8 @@ def approve_za_employer_registration(
 
     row = za.approve_za_employer_registration(db, registration_id,
                                               approver_id=current_user.id,
-                                              organization_id=organization_id)
+                                              organization_id=organization_id,
+                                              actor_role=_role_value(current_user), confirmed=confirmed)
     db.commit()
     db.refresh(row)
     return _za_row(row, _ZA_REGISTRATION_FIELDS)
@@ -972,6 +974,7 @@ def capture_za_directive(
              summary="Approve a CAPTURED tax directive (four-eyes)")
 def approve_za_directive(
     directive_id: int,
+    confirmed: bool = Body(False, embed=True),
     organization_id: int = Depends(_za_org),
     current_user=Depends(get_current_payroll_operator),
     db: Session = Depends(get_db),
@@ -979,7 +982,8 @@ def approve_za_directive(
     from app.modules.payroll import south_africa_service as za
 
     row = za.approve_za_directive(db, directive_id, approver_id=current_user.id,
-                                  organization_id=organization_id)
+                                  organization_id=organization_id,
+                                  actor_role=_role_value(current_user), confirmed=confirmed)
     db.commit()
     db.refresh(row)
     return _za_row(row, _ZA_DIRECTIVE_FIELDS)

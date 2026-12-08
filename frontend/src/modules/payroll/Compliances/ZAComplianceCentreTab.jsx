@@ -1,4 +1,6 @@
 import { useState } from "react";
+import Modal from "../../../components/Modal";
+import { useAuth } from "../../../context/AuthContext";
 import {
   approveZaDirective, approveZaEmployerRegistration, captureZaDirective, createZaEmployerRegistration,
   getEmployees, listZaDirectives, listZaEmployerRegistrations, listZaEtiLedger, revokeZaDirective,
@@ -39,6 +41,39 @@ function useRun(reload) {
   return [state, run];
 }
 
+// Approving a record you entered yourself (Org Admin only; the server refuses any other role) needs an explicit confirmation and is audited
+// as SELF-APPROVED. Approving someone else's record needs none.
+function ApproveDialog({ confirming, onCancel, onConfirm }) {
+  const { user } = useAuth();
+  const [checked, setChecked] = useState(false);
+  if (!confirming) return null;
+  const own = user?.id != null && confirming.row.created_by_id === user.id;
+  return (
+    <Modal title={own ? "Approve your own record?" : "Approve this record?"} onClose={onCancel}>
+      <div className="space-y-3" data-testid="za-approval-dialog">
+        <p className="text-[13px] text-foreground">
+          {own ? "You entered this record. Approve it yourself?" : "Approving makes this record count for payroll."}{" "}
+          It is recorded in the audit trail with your name, the time and whether you approved your own entry (SELF-APPROVED).
+        </p>
+        {own && (
+          <label className="flex items-start gap-2 text-[13px] text-foreground">
+            <input type="checkbox" className="mt-0.5" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+            <span>I have checked this record against the source document.</span>
+          </label>
+        )}
+        <div className="flex justify-end gap-2">
+          <button type="button" className={btn} onClick={onCancel}>Cancel</button>
+          <button type="button" className={btn} disabled={own && !checked} onClick={() => onConfirm(own && checked)}>
+            {own ? "Approve it myself" : "Approve"}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+const statusCol = { label: "Status", render: (r) => (r.approval_mode === "SELF_APPROVED" ? `${r.status} · SELF-APPROVED` : r.status) };
+
 function Status({ state, error }) {
   const message = error || state.error;
   return (
@@ -62,6 +97,7 @@ function EmployerRegistrations() {
   const [rows, error, loading, reload] = useLoad(listZaEmployerRegistrations);
   const [form, setForm] = useState(REG_BLANK);
   const [state, run] = useRun(reload);
+  const [confirming, setConfirming] = useState(null);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const submit = (e) => {
     e.preventDefault();
@@ -80,6 +116,8 @@ function EmployerRegistrations() {
         user has approved it.
       </p>
       <Status state={state} error={error} />
+      <ApproveDialog key={confirming?.row.id ?? "none"} confirming={confirming} onCancel={() => setConfirming(null)}
+        onConfirm={(confirmed) => { const row = confirming.row; setConfirming(null); run(() => approveZaEmployerRegistration(row.id, confirmed), "Registration approved."); }} />
       {loading ? <p className="text-[12px] text-foreground-muted">Loading…</p> : (
         <Table rows={rows} empty="No employer registration yet — South African payroll is blocked until one is approved."
           columns={[
@@ -90,12 +128,12 @@ function EmployerRegistrations() {
             { label: "SDL ref", key: "sdl_reference" },
             { label: "SDL", render: (r) => (r.sdl_liable ? "Liable" : `Exempt — ${r.sdl_exemption_reason || "no reason"}`) },
             { label: "ETI registered", render: (r) => (r.eti_registered ? "Yes" : "No") },
-            { label: "Status", key: "status" },
+            statusCol,
             {
               label: "",
               render: (r) => (r.status === "DRAFT" ? (
                 <button type="button" className={btn} disabled={state.busy}
-                  onClick={() => run(() => approveZaEmployerRegistration(r.id), "Registration approved.")}>
+                  onClick={() => setConfirming({ row: r, kind: "registration" })}>
                   Approve
                 </button>
               ) : null),
@@ -146,6 +184,7 @@ function Directives({ employees }) {
       .catch((e) => setLoadError(e?.message || "Could not load directives."));
   };
   const [state, run] = useRun(() => reload());
+  const [confirming, setConfirming] = useState(null);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const choose = (e) => { setEmployeeId(e.target.value); reload(e.target.value); };
   const unsupported = ["LUMP_SUM", "OTHER"].includes(form.directiveType);
@@ -170,6 +209,8 @@ function Directives({ employees }) {
         </select>
       </Field>
       <div className="mt-3"><Status state={state} error={loadError} /></div>
+      <ApproveDialog key={confirming?.row.id ?? "none"} confirming={confirming} onCancel={() => setConfirming(null)}
+        onConfirm={(confirmed) => { const row = confirming.row; setConfirming(null); run(() => approveZaDirective(row.id, confirmed), "Directive approved."); }} />
       {employeeId && (
         <>
           <Table rows={rows} empty="No directives for this employee."
@@ -181,14 +222,14 @@ function Directives({ employees }) {
               { label: "Tax year", key: "tax_year" },
               { label: "From", key: "effective_from" },
               { label: "To", key: "effective_to" },
-              { label: "Status", key: "status" },
+              statusCol,
               {
                 label: "",
                 render: (r) => (
                   <div className="flex gap-2">
                     {r.status === "CAPTURED" && (
                       <button type="button" className={btn} disabled={state.busy}
-                        onClick={() => run(() => approveZaDirective(r.id), "Directive approved.")}>Approve</button>
+                        onClick={() => setConfirming({ row: r, kind: "directive" })}>Approve</button>
                     )}
                     {["CAPTURED", "APPROVED"].includes(r.status) && (
                       <button type="button" className={btn} disabled={state.busy}
