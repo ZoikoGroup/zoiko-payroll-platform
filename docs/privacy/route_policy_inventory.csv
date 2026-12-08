@@ -485,6 +485,8 @@ POST,/api/payroll/hong-kong/tax-clearance/{hold_id}/release-approve,worker,creat
 POST,/api/payroll/hong-kong/tax-clearance/{hold_id}/release-request,worker,create,release-request,org_admin|payroll_admin,tenant,,,payroll_hk_payslip_corrections|payroll_hk_tax_clearance_hold_lines|payroll_hk_tax_clearance_holds|payslip_items,no,
 GET,/api/payroll/hong-kong/termination-results,worker,read,termination-results,org_admin|payroll_admin,tenant,,,payroll_hk_termination_results,no,
 POST,/api/payroll/hong-kong/termination/{result_id}/approve,worker,approve,approve,org_admin|payroll_admin,tenant,,,payroll_hk_termination_results,no,
+GET,/api/payroll/hong-kong/test-data/plan,tenant_config,read,plan,org_admin,tenant,,,,no,
+POST,/api/payroll/hong-kong/test-data/profiles,tenant_config,create,profiles,org_admin,tenant,,,,no,
 GET,/api/payroll/india/employee-benefit-valuations,worker,read,employee-benefit-valuations,org_admin|payroll_admin|support_temp,tenant,,,payroll_employee_benefit_valuations,no,
 POST,/api/payroll/india/employee-benefit-valuations,worker,create,employee-benefit-valuations,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees,no,
 PUT,/api/payroll/india/employee-benefit-valuations/{valuation_id}/issue,worker,update,issue,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations,no,

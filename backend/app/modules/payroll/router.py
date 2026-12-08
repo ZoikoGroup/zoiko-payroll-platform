@@ -60,7 +60,7 @@ import io
 from app.database import get_db
 from app.core import object_storage
 from app.core.dependencies import (
-    get_current_user, get_current_payroll_operator, get_current_super_admin, get_organization_id,
+    get_current_user, get_current_org_admin, get_current_payroll_operator, get_current_super_admin, get_organization_id,
 )
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException, ZoikoException
 from app.modules.billing.entitlements import require_writeable_workspace, require_active_subscription, require_scope_limit, require_not_dunning_restricted
@@ -4494,6 +4494,35 @@ def get_hk_payroll_preflight(
 )
 def get_hk_employer_readiness(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     return hong_kong_service.hk_employer_readiness(db, current_user.organization_id)
+
+
+def _hk_test_data(fn, *args):
+    from app.modules.payroll import synthetic_fill
+
+    try:
+        return fn(*args)
+    except synthetic_fill.FillRefused as exc:
+        raise ForbiddenException(str(exc))
+
+
+@payroll_router.get(
+    "/hong-kong/test-data/plan",
+    summary="TEST organization only: the default Hong Kong statutory profiles the test-data filler would create (read only)",
+)
+def hk_test_data_plan(db: Session = Depends(get_db), current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import hong_kong_test_data
+
+    return _hk_test_data(hong_kong_test_data.hk_test_data_plan, db, current_user.organization_id)
+
+
+@payroll_router.post(
+    "/hong-kong/test-data/profiles",
+    summary="TEST organization only: record a default TEST statutory profile for every active HK employee without one (audited)",
+)
+def hk_test_data_create(db: Session = Depends(get_db), current_user=Depends(get_current_org_admin)):
+    from app.modules.payroll import hong_kong_test_data
+
+    return _hk_test_data(hong_kong_test_data.create_hk_test_profiles, db, current_user.organization_id, getattr(current_user, "id", None))
 
 
 # ── Saudi Arabia (ZP-SA-ENG-001) — org-scoped readiness, preflight, fingerprint, corrections, preview ──

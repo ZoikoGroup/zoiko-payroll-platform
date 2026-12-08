@@ -9062,6 +9062,38 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/hong-kong/test-data/plan",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "plan",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/hong-kong/test-data/profiles",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "profiles",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/india/employee-benefit-valuations",
    "data_class": "worker",
    "action": "read",
