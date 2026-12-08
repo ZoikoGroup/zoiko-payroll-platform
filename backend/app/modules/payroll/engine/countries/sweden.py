@@ -44,6 +44,12 @@ publishes them in — never converted:
     the one-time amount (spec §3 "by applicable column and annual income
     band"); the annual income input is the worker fact se_annual_income,
     retained in the trace.
+Skatteverket's own tables in code (Option A, 2026-12-08): for an income year
+whose official tables are held in engine/jurisdictions/sweden/tax_tables.py
+(2026), the monthly table and the one-time table are read from there and
+the SE_TAX_TABLE / SE_ONE_TIME_PAYMENT rows are not consulted; the rows
+remain the path only for a year not held in code. The source is recorded
+in the result (se_tax_table_source) and the trace.
 The engine never derives a percentage from an amount band, never
 interpolates between bands and never infers municipal tax from a rate
 (spec §3: never one national percentage). Percent-type ContributionRate
@@ -67,6 +73,7 @@ from app.modules.payroll.engine.countries.shared import (
     MissingComplianceConfigurationError,
     resolve_periods_per_year,
 )
+from app.modules.payroll.engine.jurisdictions.sweden import tax_tables as skv
 
 _COUNTRY = "SE"
 ZERO = Decimal("0")
@@ -492,6 +499,14 @@ def resolve_withholding(ctx: PayrollContext, pack: _Pack, pay_date: date) -> dic
                     "one-time payment tables are keyed on expected annual income — not captured",
                     pack.organization_id,
                 )
+            if skv.has_tables(pay_date.year):
+                try:
+                    official = skv.one_time_rate(expected_annual, tax_year=pay_date.year, column=column)
+                except skv.SwedishTaxTableError as exc:
+                    raise SwedenCalculationBlockedError("se_tax_column", str(exc), pack.organization_id)
+                unrounded = official.rate_pct / HUNDRED * taxable_base
+                return _withholding_slice("ONE_TIME", _round2(unrounded), unrounded, table, column,
+                                          profile, _dec(expected_annual), periods, source=official.source)
             rows = [
                 r for r in ctx.slabs
                 if getattr(r, "rule_type", None) == SE_ONE_TIME_PAYMENT_RULE
@@ -525,6 +540,20 @@ def resolve_withholding(ctx: PayrollContext, pack: _Pack, pay_date: date) -> dic
                 "main-income withholding needs the worker's resolved tax table AND column (spec §5 step 3)",
                 pack.organization_id,
             )
+        if skv.has_tables(pay_date.year):
+            if periods != Decimal("12"):
+                raise SwedenCalculationBlockedError(
+                    "pay_frequency",
+                    f"Skatteverket's tax tables held here are the monthly tables; pay frequency "
+                    f"{ctx.pay_frequency or 'unset'} is not supported yet",
+                    pack.organization_id,
+                )
+            try:
+                official = skv.monthly_withholding(taxable_base, tax_year=pay_date.year, table=table, column=column)
+            except skv.SwedishTaxTableError as exc:
+                raise SwedenCalculationBlockedError("se_tax_table", str(exc), pack.organization_id)
+            return _withholding_slice("TAX_TABLE", _round2(official.withholding), official.withholding, table,
+                                      column, profile, annual_income, periods, source=official.source)
         rows = [
             r for r in ctx.slabs
             if getattr(r, "rule_type", None) == SE_TAX_TABLE_RULE
@@ -556,8 +585,11 @@ def resolve_withholding(ctx: PayrollContext, pack: _Pack, pay_date: date) -> dic
 
 
 def _withholding_slice(strategy: str, tax: Decimal, unrounded: Decimal, table, column,
-                       profile, annual_income: Decimal, periods: Decimal) -> dict:
+                       profile, annual_income: Decimal, periods: Decimal, source: str = None) -> dict:
+    """source: the published Skatteverket table used (None when no table was read, or when the
+    rate came from the organisation's configured rows)."""
     return {
+        "se_tax_table_source": source,
         "se_preliminary_tax": tax,
         "se_tax_strategy": strategy,
         "se_withholding_unrounded": unrounded,
@@ -641,6 +673,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "taxStrategy": withholding["se_tax_strategy"],
         "taxTable": withholding.get("se_tax_table"),
         "taxColumn": withholding.get("se_tax_column"),
+        "taxTableSource": withholding.get("se_tax_table_source"),
         "annualIncome": str(withholding.get("se_withholding_annual_income")),
         "periodsPerYear": str(withholding.get("se_withholding_periods")),
         "withholdingUnrounded": str(withholding.get("se_withholding_unrounded")),

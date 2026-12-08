@@ -93,11 +93,18 @@ def test_activation_requires_se_certification_pass(db, seeded):
         service.set_jurisdiction_pack_status(db, _pack(db).id, "Active", actor_id=ACTIVATOR)
 
 
-def test_activation_refused_while_tax_table_scaffolds_remain(db, seeded):
+def test_2026_table_scaffolds_do_not_block_because_the_official_tables_are_in_code(db, seeded):
+    # Option A: Skatteverket's 2026 tables are built into the engine, so the pack's scaffold rows are never read.
+    assert service.se_tables_held_in_code(_pack(db)) == 2026
+    assert service.se_activation_blockers(db, _pack(db)) == []
+
+
+def test_activation_refused_while_2027_tax_table_scaffolds_remain(db, seeded):
+    assert service.se_tables_held_in_code(_pack(db, "SE-PAYROLL-2027")) is None
     service.run_golden_test_certification(db, jurisdiction_country="SE", actor_id=CHECKER)
     with pytest.raises(BadRequestException, match="not complete enough"):
-        service.set_jurisdiction_pack_status(db, _pack(db).id, "Active", actor_id=ACTIVATOR)
-    assert _pack(db).status == "Draft"
+        service.set_jurisdiction_pack_status(db, _pack(db, "SE-PAYROLL-2027").id, "Active", actor_id=ACTIVATOR)
+    assert _pack(db, "SE-PAYROLL-2027").status == "Draft"
 
 
 def test_activation_blockers_list_2027_missing_components(db, seeded):
@@ -107,7 +114,8 @@ def test_activation_blockers_list_2027_missing_components(db, seeded):
     assert any("unfilled Draft scaffolds" in b for b in blockers)
 
 
-def test_filled_pack_has_no_content_blockers(db, seeded):
+def test_filled_pack_has_no_content_blockers(db, seeded, monkeypatch):
+    monkeypatch.setattr(service, "se_tables_held_in_code", lambda pack: None)   # exercise the configured-rows check
     pack = _pack(db)
     for s in db.query(TaxSlab).filter(TaxSlab.jurisdiction_pack_id == pack.id):
         s.assessment_basis, s.flat_amount = "AMOUNT", D("1000")
@@ -134,16 +142,19 @@ def test_readiness_is_never_ready_on_seeded_content(db, seeded):
     assert r["ready"] is False and r["packId"] is not None
     assert items["source_evidence"]["complete"] and items["parameters"]["complete"]
     assert items["agi_calendar"]["complete"] and items["agi_template"]["complete"]
-    for key in ("tax_tables", "certification", "specialist_review", "agi_xml", "parallel_payroll"):
+    assert items["tax_tables"]["complete"] and "built into the payroll engine" in items["tax_tables"]["detail"]
+    for key in ("certification", "specialist_review", "agi_xml", "parallel_payroll"):
         assert not items[key]["complete"], key
 
 
-def test_preview_blocks_on_scaffold_and_computes_youth_relief(db, seeded):
+def test_preview_uses_official_2026_table_over_scaffold_and_computes_youth_relief(db, seeded):
     pack = _pack(db)
-    blocked = service.preview_sweden_calculation(db, SwedenCalculationPreviewRequest(
+    # The seeded SE_TAX_TABLE rows are unfilled scaffolds; 2026 reads Skatteverket's tables held in code.
+    official = service.preview_sweden_calculation(db, SwedenCalculationPreviewRequest(
         jurisdictionPackId=pack.id, payDate=date(2026, 5, 25), gross=D("40000"), dateOfBirth=date(1990, 1, 1),
         taxTable="32", taxColumn="1"))
-    assert blocked["blocked"] and blocked["blockedKey"] == "se_tax_table"
+    assert not official["blocked"]
+    assert official["sweden"]["withholding"]["amount"] == "8151.00"      # table 32 column 1, 39,801–40,000
     ok = service.preview_sweden_calculation(db, SwedenCalculationPreviewRequest(
         jurisdictionPackId=pack.id, payDate=date(2026, 5, 25), gross=D("40000"), dateOfBirth=date(2005, 1, 1),
         incomeRole="SUPPLEMENTARY_INCOME"))

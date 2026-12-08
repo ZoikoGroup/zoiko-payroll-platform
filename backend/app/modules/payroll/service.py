@@ -9141,12 +9141,25 @@ def get_compliance_pack_health(db: Session) -> dict:
     }
 
 
+def se_tables_held_in_code(pack):
+    """The pack's income year when Skatteverket's tables for it are built into the engine, else None."""
+    from app.modules.payroll.engine.jurisdictions.sweden import tax_tables as skv
+    year = str(getattr(pack, "tax_year", None) or "").strip()[:4]
+    if not year.isdigit() and getattr(pack, "effective_from", None) is not None:
+        year = str(pack.effective_from.year)
+    return int(year) if year.isdigit() and skv.has_tables(int(year)) else None
+
+
 def se_activation_blockers(db: Session, pack) -> list:
     """ZP-SE-ENG-001 §37/§16 — why a Sweden tax pack may NOT go Active yet
     (empty list = complete). Checks the pack's OWN canonical rows, not an
     org's cache: every parameter the engine requires (fallback_registry) is
     configured, and every SE_TAX_TABLE / SE_ONE_TIME_PAYMENT row declares an
-    AMOUNT/PERCENT basis (an unfilled Draft scaffold never activates)."""
+    AMOUNT/PERCENT basis (an unfilled Draft scaffold never activates).
+
+    Option A (2026-12-08): for an income year whose Skatteverket tables are
+    held in code (engine/jurisdictions/sweden/tax_tables.py) the engine never
+    reads the pack's table rows, so their scaffolds are not a blocker."""
     from app.modules.payroll.engine.countries.sweden import SE_ONE_TIME_PAYMENT_RULE, SE_TAX_TABLE_RULE
     from app.modules.payroll.engine.fallback_registry import get_required_parameter_keys
 
@@ -9162,6 +9175,8 @@ def se_activation_blockers(db: Session, pack) -> list:
             getattr(row, f"{req['side']}_rate_pct", None) is not None if req["side"] else row.flat_amount is not None)
         if not configured:
             blockers.append(f"missing {req['key']} ({req['label']})")
+    if se_tables_held_in_code(pack):
+        return blockers
     slabs = db.query(TaxSlab).filter(TaxSlab.jurisdiction_pack_id == pack.id, TaxSlab.organization_id.is_(None)).all()
     tables = [s for s in slabs if s.rule_type == SE_TAX_TABLE_RULE]
     if not tables:
@@ -46164,8 +46179,13 @@ def get_se_readiness(db: Session, pack_id: Optional[int] = None) -> dict:
     table_blockers = [b for b in content_blockers if not b.startswith("missing ")]
     add("parameters", "Employer-contribution, SINK, SLP and cohort parameters configured", not param_blockers,
         "; ".join(param_blockers) or "All required parameters configured.")
-    add("tax_tables", "Tax tables 29–42 and one-time-payment tables entered from Skatteverket", not table_blockers,
-        "; ".join(table_blockers) or "All tax-table rows declare an AMOUNT/PERCENT basis.")
+    code_year = se_tables_held_in_code(pack)
+    if code_year:
+        add("tax_tables", "Tax tables 29–42 and one-time-payment tables from Skatteverket", True,
+            f"Skatteverket's {code_year} tables are built into the payroll engine; nothing to enter.")
+    else:
+        add("tax_tables", "Tax tables 29–42 and one-time-payment tables entered from Skatteverket", not table_blockers,
+            "; ".join(table_blockers) or "All tax-table rows declare an AMOUNT/PERCENT basis.")
     latest_run = (db.query(TestCertificationRun).filter(TestCertificationRun.jurisdiction_country == "SE")
                   .order_by(TestCertificationRun.run_at.desc(), TestCertificationRun.id.desc()).first())
     add("certification", "Golden-vector certification PASS", latest_run is not None and latest_run.status == "PASS",

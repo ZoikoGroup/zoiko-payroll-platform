@@ -1,7 +1,8 @@
 """engine/countries/sweden.py (ZP-SE-ENG-001 §3/§5/§6) — pure engine tests,
-no database. Tax-table figures here are ILLUSTRATIVE band values (the real
-Skatteverket tables are not yet entered); they exercise the lookup
-mechanics, not statutory amounts."""
+no database. For 2026 the tax figures are Skatteverket's published tables held
+in code (engine/jurisdictions/sweden/tax_tables.py). The SLABS below are
+ILLUSTRATIVE configured rows: they are only read for a year NOT held in code,
+so the row-lookup tests use a 2027 payment date (ROWS_YEAR)."""
 from datetime import date
 from decimal import Decimal as D
 from types import SimpleNamespace
@@ -49,6 +50,9 @@ SLABS = [
 ]
 
 
+ROWS_YEAR = date(2027, 5, 31)     # no Skatteverket tables held in code for 2027 → configured rows
+
+
 def _profile(**kw):
     base = dict(se_tax_status="A_TAX", se_income_role="MAIN_INCOME", se_tax_table="32", se_tax_column="1",
                 se_cba_status="NONE")
@@ -72,8 +76,34 @@ def test_standard_cohort_and_monthly_amount_band():
     assert r.se_employer_contribution_rate == D("31.42")
     assert r.se_employer_contribution == D("15710.00")
     assert r.employer_social_security == r.se_employer_contribution
+    # Skatteverket 2026, table 32 column 1, band 49,801–50,000: 11,351 SEK.
+    assert (r.se_preliminary_tax, r.se_tax_strategy) == (D("11351.00"), "TAX_TABLE")
+    assert r.net_pay == D("38649.00")
+    assert r.se_calculation_trace["taxTableSource"].startswith("Allmänna skattetabeller 2026")
+
+
+def test_official_tables_follow_the_workers_table_and_column():
+    assert _calc(profile=_profile(se_tax_table="34"), gross=D("35000")).se_preliminary_tax == D("7347.00")
+    assert _calc(profile=_profile(se_tax_table="34", se_tax_column="2"), gross=D("35000")).se_preliminary_tax         == D("7198.00")
+
+
+def test_official_tables_ignore_configured_rows_for_2026():
+    scaffold = [_band(se.SE_TAX_TABLE_RULE, D("0"), None, None)]          # an unfilled Draft row
+    assert _calc(slabs=scaffold).se_preliminary_tax == D("11351.00")
+    assert _calc(slabs=[]).se_preliminary_tax == D("11351.00")
+
+
+def test_official_tables_refuse_an_unpublished_table_or_column():
+    for profile in (_profile(se_tax_table="28"), _profile(se_tax_column="7")):
+        with pytest.raises(se.SwedenCalculationBlockedError) as exc:
+            _calc(profile=profile)
+        assert exc.value.key == "se_tax_table"
+
+
+def test_configured_rows_amount_band_for_a_year_not_held_in_code():
+    r = _calc(pay_date=ROWS_YEAR)
     assert (r.se_preliminary_tax, r.se_tax_strategy) == (D("7500.00"), "TAX_TABLE")
-    assert r.net_pay == D("42500.00")
+    assert r.se_calculation_trace["taxTableSource"] is None
 
 
 def test_components_are_traced_individually():
@@ -82,7 +112,9 @@ def test_components_are_traced_individually():
 
 
 def test_top_band_published_percentage():
-    assert _calc(gross=D("100000")).se_preliminary_tax == D("50000.00")
+    # Skatteverket 2026, table 32 column 1, 99,801–101,000: 36 % of the whole monthly pay.
+    assert _calc(gross=D("100000")).se_preliminary_tax == D("36000.00")
+    assert _calc(gross=D("100000"), pay_date=ROWS_YEAR).se_preliminary_tax == D("50000.00")
 
 
 def test_youth_split_and_accumulator():
@@ -128,7 +160,11 @@ def test_supplementary_income_is_never_the_table():
 
 def test_one_time_payment_uses_annual_income_band_percentage():
     r = _calc(profile=_profile(se_income_role="ONE_TIME_PAYMENT", se_annual_income=D("600000")), gross=D("20000"))
-    assert (r.se_preliminary_tax, r.se_tax_strategy) == (D("6400.00"), "ONE_TIME")
+    # Engångstabell 2026 column 1: 477,601–660,000 → 34 %.
+    assert (r.se_preliminary_tax, r.se_tax_strategy) == (D("6800.00"), "ONE_TIME")
+    r = _calc(profile=_profile(se_income_role="ONE_TIME_PAYMENT", se_annual_income=D("600000")), gross=D("20000"),
+              pay_date=ROWS_YEAR)
+    assert r.se_preliminary_tax == D("6400.00")                           # configured rows, 2027
     with pytest.raises(se.SwedenCalculationBlockedError) as exc:
         _calc(profile=_profile(se_income_role="ONE_TIME_PAYMENT"))
     assert exc.value.key == "se_annual_income"
@@ -153,7 +189,7 @@ def test_cash_limit_withholds_nothing_from_benefit_only_pay():
 
 @pytest.mark.parametrize("profile,slabs,key", [
     (None, None, "worker_tax_profile"),
-    (_profile(se_tax_table="40"), None, "se_tax_table"),
+    (_profile(se_tax_table="40"), None, "se_tax_table"),           # no configured rows for table 40
     (_profile(se_tax_column=None), None, "se_tax_table"),
     (_profile(se_tax_status="OTHER"), None, "se_tax_status"),
     (_profile(), [_band(se.SE_TAX_TABLE_RULE, D("0"), None, None)], "se_tax_table"),
@@ -164,7 +200,7 @@ def test_fail_closed_cases(profile, slabs, key):
     ctx_profile = profile if profile is not None else None
     with pytest.raises(se.SwedenCalculationBlockedError) as exc:
         ctx = PayrollContext(country="SE", gross=D("50000"), basic=D("50000"), pay_frequency="Monthly",
-                             pay_date=date(2026, 5, 31), date_of_birth=date(1990, 1, 1), rate_map=RATES,
+                             pay_date=ROWS_YEAR, date_of_birth=date(1990, 1, 1), rate_map=RATES,
                              slabs=SLABS if slabs is None else slabs, sweden_statutory_profile=ctx_profile,
                              se_organization_id=1)
         StandardStrategy().calculate(ctx)
@@ -175,7 +211,7 @@ def test_overlapping_bands_block():
     slabs = [_band(se.SE_TAX_TABLE_RULE, D("0"), D("60000"), "AMOUNT", amount=D("1")),
              _band(se.SE_TAX_TABLE_RULE, D("40000"), None, "AMOUNT", amount=D("2"))]
     with pytest.raises(se.SwedenCalculationBlockedError):
-        _calc(slabs=slabs)
+        _calc(slabs=slabs, pay_date=ROWS_YEAR)
 
 
 def test_monthly_table_refuses_other_pay_frequencies():
