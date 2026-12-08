@@ -659,6 +659,92 @@ def _jp_profile(ctx: Ctx):
     return None if row else "jp_worker_tax_profile: no Japan worker tax profile is in force."
 
 
+_HK_PROFILE_FIX = Fix(ORG_SCREEN, "Employees > open the employee > Hong Kong statutory profile (record a version)",
+                      path="/payroll/employees", field="hk_profile", who="org admin / payroll admin")
+
+
+@requirement(key="hk.employee.statutory_profile", country="HK", level="employee", category="EMP",
+             label="Hong Kong statutory profile",
+             fix=_HK_PROFILE_FIX,
+             description="HK_PROFILE_MISSING: the calculator and the run preflight block an employee with no Hong Kong statutory profile "
+                         "version in force on the pay date (resolved by the engine's own resolver).")
+def _hk_statutory_profile(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+
+    if hk.worker_facts(ctx.db, ctx.emp, ctx.pay_date) is not None:
+        return None
+    return "HK_PROFILE_MISSING: no Hong Kong statutory profile version is in force on the pay date."
+
+
+@requirement(key="hk.employee.identity", country="HK", level="employee", category="EMP",
+             label="Hong Kong identity document (HKID or passport)",
+             fix=Fix(EMPLOYEE_FORM, "Employee form / import: HKID or passport number", path="/payroll/employees",
+                     who="org admin / payroll admin"),
+             description="HK_IDENTITY_MISSING: the IRD employee identifier for IR56 reporting; the preflight blocks approval without it.")
+def _hk_identity(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+    from app.modules.payroll.engine.jurisdictions.hong_kong import preflight as pf
+
+    found = pf.identity_checks(hk._hk_preflight_employee_facts(ctx.emp))
+    return ("HK_IDENTITY_MISSING: no HKID or passport number is recorded.") if found else None
+
+
+@requirement(key="hk.employee.mpf_exemption_evidence", country="HK", level="employee", category="EMP",
+             label="MPF exemption evidence",
+             fix=_HK_PROFILE_FIX,
+             description="MPF_EXEMPT_WITHOUT_EVIDENCE: an exemption that needs evidence cannot be inferred; the preflight blocks approval.")
+def _hk_mpf_evidence(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+    from app.modules.payroll.engine.jurisdictions.hong_kong import mpf as hk_mpf
+
+    facts = hk.worker_facts(ctx.db, ctx.emp, ctx.pay_date)
+    if not facts:
+        return None                                  # reported by hk.employee.statutory_profile
+    code = facts.get("mpfExemptionCode")
+    if code in hk_mpf._EVIDENCE_REQUIRED and not facts.get("mpfExemptionEvidenceRef"):
+        return f"MPF_EXEMPT_WITHOUT_EVIDENCE: exemption {code} is recorded with no evidence reference."
+    return None
+
+
+@requirement(key="hk.employee.overtime_rate", country="HK", level="employee", category="EMP",
+             label="Contractual overtime rate (when overtime hours are recorded)",
+             fix=_HK_PROFILE_FIX,
+             description="HK_OVERTIME_RATE_NOT_RECORDED: verified overtime hours exist in the period but the profile has no contractual "
+                         "overtime hourly rate (0 if the contract gives none); the preflight blocks approval.")
+def _hk_overtime_rate(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+
+    _amount, facts = hk.overtime_pay(ctx.db, ctx.emp, ctx.period_start, ctx.period_end)
+    if facts.get("status") == "RATE_NOT_RECORDED":
+        return (f"HK_OVERTIME_RATE_NOT_RECORDED: {facts.get('hours')} verified overtime hours in the period but no "
+                "contractual overtime hourly rate is on the statutory profile.")
+    return None
+
+
+@requirement(key="hk.employee.continuous_contract", country="HK", level="employee", category="EMP",
+             label="Contractual weekly hours or daily work hours (continuous-contract status)",
+             fix=_HK_PROFILE_FIX,
+             description="EO_CC_UNDETERMINED: a week with neither recorded hours nor a contractual hours figure; continuity is never "
+                         "assumed, so the preflight blocks approval.")
+def _hk_continuous_contract(ctx: Ctx):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import hong_kong_service as hk
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
+
+    try:
+        cc = hk.continuous_contract(ctx.db, ctx.org_id, ctx.emp.id, ctx.period_end)
+    except (BadRequestException, HongKongCalculationBlockedError):
+        return None                                   # no profile / incomplete pack: reported by its own requirement
+    except Exception as exc:                           # the engine's own blocked-calculation HTTP error
+        if getattr(exc, "status_code", None) in (400, 409, 422):
+            return None
+        raise
+    if (cc or {}).get("status") == "UNDETERMINED":
+        return ("EO_CC_UNDETERMINED: a week of employment has neither recorded hours nor a contractual weekly hours figure "
+                "(continuity is never assumed).")
+    return None
+
+
 # ── spec gaps read from the engines themselves (nothing typed in here) ──────────
 
 class _SpecBlocked(Exception):

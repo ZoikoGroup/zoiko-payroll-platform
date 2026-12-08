@@ -1,0 +1,67 @@
+"""HK readiness parity: an employee the HK engine or the run preflight BLOCKS must never be shown as
+"Nothing is missing" by payroll readiness (the Employees-list badge and the run readiness panel read it).
+TEST data only; app modules are imported inside the tests (collection-order hazard)."""
+from datetime import date
+from decimal import Decimal as D
+
+from tests.test_hong_kong_e2e import _employee, _hours, _month, _profile, _spaced_codes, hk  # noqa: F401
+from tests.test_hong_kong_defects import _overtime_hours
+
+# preflight BLOCK code -> the readiness requirement that must name the same employee
+_PARITY = {
+    "HK_IDENTITY_MISSING": "hk.employee.identity",
+    "HK_OVERTIME_RATE_NOT_RECORDED": "hk.employee.overtime_rate",
+    "ENGINE_BLOCK:statutory_profile": "hk.employee.statutory_profile",
+    "EO_CC_UNDETERMINED": "hk.employee.continuous_contract",
+}
+
+
+def test_hk_blocked_employees_never_coexist_with_nothing_is_missing(db, hk, monkeypatch):
+    from app.modules.payroll import hong_kong_service, readiness
+    from app.modules.payroll.models import PayrollStatus
+
+    _spaced_codes(monkeypatch)
+    no_profile = _employee(db, hk.org.id, "NP1")                                   # never given a profile
+    no_identity = _employee(db, hk.org.id, "NI1", compliance_fields={"mpf_member_account": "MB-NI1"})
+    _profile(db, no_identity, hk.org.id, "2026-01-16")
+    no_rate = _employee(db, hk.org.id, "NR1")
+    _profile(db, no_rate, hk.org.id, "2026-01-16")
+    _overtime_hours(db, hk.org.id, no_rate.id, days=3)
+    run = _month(db, hk.org, 4, status=PayrollStatus.DRAFT)
+
+    checks = hong_kong_service.hk_payroll_preflight(db, hk.org.id, run.id)["checks"]
+    blocked = {}
+    for c in checks:
+        if c["severity"] == "BLOCK" and c.get("employeeId"):
+            blocked.setdefault(c["employeeId"], set()).add(c["code"])
+    assert {no_profile.id, no_identity.id, no_rate.id} <= set(blocked), blocked
+
+    ready = readiness.payroll_readiness(db, hk.org.id, "HK", (run.period_start, run.period_end), pay_date=run.pay_date)
+    by_emp = {}
+    for f in ready["employees"]:
+        by_emp.setdefault(f["employeeId"], set()).add(f["key"])
+    assert ready["ready"] is False
+    for emp_id, codes in blocked.items():
+        assert by_emp.get(emp_id), f"employee {emp_id} is preflight-blocked ({codes}) but readiness says nothing is missing"
+        for code in codes & set(_PARITY):
+            assert _PARITY[code] in by_emp[emp_id], (code, by_emp[emp_id])
+
+
+def test_hk_mpf_exemption_without_evidence_is_flagged(db, hk):
+    from app.modules.payroll import readiness
+
+    emp = _employee(db, hk.org.id, "EX1")
+    try:
+        _profile(db, emp, hk.org.id, "2026-01-16", hkgMpfExemptionCode="EXEMPT_ORSO")
+    except Exception:                                                              # the API itself may refuse; then nothing to flag
+        return
+    ready = readiness.payroll_readiness(db, hk.org.id, "HK", (date(2026, 4, 1), date(2026, 4, 30)))
+    assert any(f["key"] == "hk.employee.mpf_exemption_evidence" and f["employeeId"] == emp.id for f in ready["employees"])
+
+
+def test_hk_fully_recorded_employee_has_no_hk_findings(db, hk):
+    from app.modules.payroll import readiness
+
+    _hours(db, hk.org, hk.emp, date(2026, 1, 16), date(2026, 4, 30))
+    ready = readiness.payroll_readiness(db, hk.org.id, "HK", (date(2026, 4, 1), date(2026, 4, 30)))
+    assert [f for f in ready["employees"] if f["employeeId"] == hk.emp.id] == []
