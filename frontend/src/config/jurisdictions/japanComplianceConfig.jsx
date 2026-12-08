@@ -1,9 +1,10 @@
-import { Banknote, Calculator, Clock, FileCheck2, Gauge, Landmark, ListChecks, ShieldCheck, SlidersHorizontal, Upload } from "lucide-react";
+import { Banknote, Calculator, Clock, FileCheck2, Gauge, Landmark, ListChecks, ShieldCheck, SlidersHorizontal, TestTube, Upload } from "lucide-react";
 import JPOverviewDashboard from "../../components/jurisdiction/japan/JPOverviewDashboard";
 import JPPackRowsTab from "../../components/jurisdiction/japan/JPPackRowsTab";
 import JPEarningClassEditor from "../../components/jurisdiction/japan/JPEarningClassEditor";
 import JPImportTab from "../../components/jurisdiction/japan/JPImportTab";
 import JPScalarsTab from "../../components/jurisdiction/japan/JPScalarsTab";
+import JPTestModePanel from "../../components/jurisdiction/japan/JPTestModePanel";
 import SourceEvidencePanel from "../../components/jurisdiction/SourceEvidencePanel";
 
 // Super Admin Japan page (ZP-JP-ENG-001). Views of the canonical JP-PAYROLL pack; keys match
@@ -80,7 +81,8 @@ export function japanExtraTabs() {
     tab("jp-resident-tax", "Resident tax", Landmark, "jp-employment-insurance", group("residentTax")),
     tab("jp-labour", "Labour", Clock, "jp-resident-tax", group("labour")),
     tab("jp-earning", "Earning classification", ListChecks, "jp-labour", ({ pack }) => <JPEarningClassEditor pack={pack} />),
-    tab("sources", "Sources", FileCheck2, "jp-earning", () => <SourceEvidencePanel />),
+    tab("jp-test", "Test mode", TestTube, "jp-earning", () => <JPTestModePanel />),
+    tab("sources", "Sources", FileCheck2, "jp-test", () => <SourceEvidencePanel />),
   ];
 }
 

@@ -3638,3 +3638,8 @@ export const withdrawMyParallelImport = (id, reason) => api.post(`${MYP}/paralle
 export const explainMyParallelDifference = (id, reason) =>
   api.post(`${MYP}/parallel-differences/${id}/explain`, { reason });
 export const acceptMyParallelDifference = (id) => api.post(`${MYP}/parallel-differences/${id}/accept`, {});
+
+// Japan test-organization filler (organizations flagged as test organizations only; any other organization is refused with 403).
+export const getJpTestDataPlan = async () => jpOne(await api.get(`${JP}/test-data/plan`));
+export const createJpTestDrafts = async () => jpOne(await api.post(`${JP}/test-data/drafts`, {}));
+export const approveAllJpTestRecords = async (confirmed) => jpOne(await api.post(`${JP}/test-data/approve-all`, { confirmed }));

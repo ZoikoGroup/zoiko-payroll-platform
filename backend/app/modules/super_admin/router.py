@@ -5469,6 +5469,36 @@ def japan_set_scalar(row_id: int, payload: dict = Body(...), current_user=Depend
     return out
 
 
+# Japan TEST pack (JP-TEST-SYNTHETIC): synthetic, labelled "TEST - not statutory", visible ONLY to organizations flagged as test organizations.
+# Preview first (read only), then load. Same plan builder as scripts/load_jp_test_pack.py; refuses if a non-test pack would be touched; idempotent; audited.
+@router.get("/compliance/japan/test-pack",
+            summary="Japan TEST pack: what is loaded and exactly what a load would write (read only dry run)")
+def japan_test_pack_preview(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.payroll import japan_test_pack
+
+    return japan_test_pack.describe_jp_test_pack(db)
+
+
+class JapanTestPackLoad(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=500)
+    confirmed: bool = False
+
+
+@router.post("/compliance/japan/test-pack/load",
+             summary="Load / refresh the Japan TEST pack (synthetic values; test organizations only; audited)")
+def japan_test_pack_load(payload: JapanTestPackLoad, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import japan_test_pack
+
+    if not payload.confirmed:
+        raise BadRequestException("Confirm that you have read the preview: this loads SYNTHETIC values that only test organizations can use.")
+    try:
+        return japan_test_pack.load_jp_test_pack_with_audit(db, getattr(current_user, "id", None), payload.reason)
+    except japan_test_pack.TestPackRefused as exc:
+        db.rollback()
+        raise BadRequestException(f"Refused: {exc}")
+
+
 @router.post("/compliance/hong-kong/configuration/earning-codes/rows/{row_id}/split",
              summary="Effective-dated change of one HK earning-code catalogue row (editable packs only; reason + source; audited)")
 def hong_kong_earning_code_split(row_id: int, payload: HkCatalogueRowSplit,

@@ -10872,6 +10872,54 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/payroll/japan/test-data/approve-all",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "approve-all",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/japan/test-data/drafts",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "drafts",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/japan/test-data/plan",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "plan",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/payroll/japan/work-conditions",
    "data_class": "worker",
@@ -27925,6 +27973,38 @@
    "data_class": "platform",
    "action": "read",
    "resource": "tables",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/compliance/japan/test-pack",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "test-pack",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/compliance/japan/test-pack/load",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "load",
    "principals": [
     "super_admin"
    ],

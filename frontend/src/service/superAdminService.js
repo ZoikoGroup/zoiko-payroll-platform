@@ -1301,3 +1301,10 @@ export async function importJpTable(packRowId, table, file, fields, dryRun = tru
     { method: "POST", body: form });
   return res.json();
 }
+
+// Japan TEST mode: the synthetic test pack and the organizations flagged as test organizations (both Super Admin only, audited).
+export const getJpTestPack = () => apiFetch(`${JP_SA}/test-pack`);
+export const loadJpTestPack = (reason) => apiFetch(`${JP_SA}/test-pack/load`, { method: "POST", body: { reason, confirmed: true } });
+export const listTestOrganizations = () => apiFetch("/api/super-admin/organizations/test-flags");
+export const setTestOrganizationFlag = (organizationId, isTestOrg, reason) =>
+  apiFetch(`/api/super-admin/organizations/${organizationId}/test-flag`, { method: "PUT", body: { isTestOrg, reason } });

@@ -10,6 +10,7 @@ import JPRecordSection, { WEEKDAYS, isDraft, periodCol, statusCol } from "../../
 import { JapanEmployeeRecords } from "../Payroll_Employees/JapanStatutoryProfilePanel";
 import JPObligationsPanel from "./JPObligationsPanel";
 import JPTaxProfileImportPanel from "./JPTaxProfileImportPanel";
+import JPTestDataPanel from "./JPTestDataPanel";
 import JPParallelCyclesSection from "./JPParallelCyclesSection";
 import JPYearEndPanel from "./JPYearEndPanel";
 
@@ -148,6 +149,7 @@ export default function JPComplianceCentreTab() {
       <JPObligationsPanel />
       <JPYearEndPanel />
       <JPParallelCyclesSection />
+      <JPTestDataPanel />
       <JPTaxProfileImportPanel />
       <EmployeeRecords />
     </div>

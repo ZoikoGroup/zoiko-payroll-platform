@@ -23,7 +23,7 @@ def _log_session_on_the_test_database(monkeypatch, db):
 def _load_test_pack(db):
     from scripts import load_jp_test_pack as script
 
-    result = script.apply_plan(db, script.build_plan())
+    result = script.apply_jp_test_pack_plan(db, script.build_jp_test_pack_plan())
     db.commit()
     return result
 
@@ -85,7 +85,7 @@ def test_dry_run_writes_nothing_and_the_plan_is_all_labelled_test(db):
     assert script.run(db, False, out=lines.append) == 0
     assert db.query(JurisdictionPack).count() == 0
     assert any("DRY RUN" in l for l in lines)
-    plan = script.build_plan()
+    plan = script.build_jp_test_pack_plan()
     assert all("TEST" in s["label"] for s in plan["slabs"] if s["rule"] != "JP_EARNING_CLASS" or s["synthetic"])
     assert not [s for s in plan["slabs"] if s["rule"].startswith("JP_YEA")]
 
@@ -97,8 +97,8 @@ def test_the_script_never_rewrites_a_non_test_pack(db):
     db.add(JurisdictionPack(pack_id="JP-TEST-SYNTHETIC", version="1.0", jurisdiction_country="JP", pack_type="tax", status="Draft",
                             effective_from=date(2026, 1, 1), effective_to=date(2026, 12, 31), is_test_pack=False))
     db.commit()
-    with pytest.raises(SystemExit):
-        script.apply_plan(db, script.build_plan())
+    with pytest.raises(script.TestPackRefused):
+        script.apply_jp_test_pack_plan(db, script.build_jp_test_pack_plan())
 
 
 def test_the_script_is_idempotent_for_the_test_pack(db):
