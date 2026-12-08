@@ -45,6 +45,11 @@ export default function JPPayslipBreakdown({ snapshot, employeeName }) {
 
   return (
     <div className="mt-3 rounded-xl border border-border bg-surface p-4" data-testid="jp-payslip-breakdown">
+      {trace.testPack && (
+        <div role="alert" data-testid="jp-test-banner" className="mb-3 rounded-lg bg-red-700 px-3 py-2 text-center text-[12px] font-bold uppercase tracking-wide text-white">
+          {trace.testBanner || "TEST DATA – synthetic Japan values, not statutory"}
+        </div>
+      )}
       <div className="mb-3 flex items-center gap-2">
         <ListTree size={14} className="text-primary" />
         <p className="text-[13px] font-semibold text-foreground">

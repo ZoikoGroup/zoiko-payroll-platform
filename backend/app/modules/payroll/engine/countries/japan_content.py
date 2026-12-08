@@ -78,6 +78,11 @@ SPEC = "ZP-JP-ENG-001 v1.0"
 # SMR (September–August) and employment insurance (April–March) have their
 # own calendars, carried by row-level effective dates and calendar rows.
 JP_2026 = ("JP-PAYROLL-2026", date(2026, 1, 1), date(2026, 12, 31))
+# Japan TEST mode: the synthetic pack only organizations marked is_test_org can use (scripts/load_jp_test_pack.py). Its one scalar row
+# named TEST_PACK_MARKER_KEY tells the engine every result came from synthetic values and must be shown as TEST DATA.
+JP_TEST_PACK = ("JP-TEST-SYNTHETIC", date(2026, 1, 1), date(2027, 12, 31))
+TEST_PACK_MARKER_KEY = "jp_test_pack_marker"
+TEST_BANNER = "TEST DATA – synthetic Japan values, not statutory"
 TAX_YEAR = "2026"
 CURRENCY = "JPY"
 

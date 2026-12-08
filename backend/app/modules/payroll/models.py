@@ -3395,6 +3395,8 @@ class JurisdictionPack(Base):
     # held before "tax" packs existed), so this defaults to "policy" for
     # both new rows and the backfill of old ones.
     pack_type            = Column(String(10), nullable=False, default="policy", server_default="policy")
+    # Japan TEST mode (alembic c9d4e1a7b3f5): a synthetic pack only organizations marked is_test_org can resolve.
+    is_test_pack         = Column(Boolean, nullable=False, default=False, server_default="0")
 
     version              = Column(String(20), nullable=False, default="1.0")
     status               = Column(String(20), nullable=False, default="Draft")

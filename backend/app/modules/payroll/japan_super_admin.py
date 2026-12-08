@@ -687,6 +687,8 @@ def _spec_treatments() -> dict:
 def allowed_treatments(obligation: str, component: str) -> tuple:
     c = _content()
     out = ["INCLUDED", "EXCLUDED"]
+    if component == "OVERTIME" and obligation in ("OT_BASE", "MIN_WAGE"):
+        out.remove("INCLUDED")          # the engine refuses overtime inside its own premium base / the minimum-wage comparison
     if component == "BONUS" and obligation in ("OT_BASE", "MIN_WAGE"):
         out.append("BONUS_PATH")
     out.append("REVIEW")

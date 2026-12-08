@@ -352,6 +352,11 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             </div>
           ) : (
           <div className="ps-main px-7 py-6">
+            {payslip.jpCalculationSnapshot?.trace?.testPack && (
+              <div role="alert" data-testid="jp-test-banner" className="mb-4 rounded-lg bg-red-700 px-3 py-2 text-center text-[12px] font-bold uppercase tracking-wide text-white">
+                {payslip.jpCalculationSnapshot.trace.testBanner || "TEST DATA – synthetic Japan values, not statutory"}
+              </div>
+            )}
             {/* PAYSLIP TITLE */}
             <div className="text-center mb-6">
               <p className="text-lg font-extrabold text-foreground tracking-wide">PAYSLIP</p>

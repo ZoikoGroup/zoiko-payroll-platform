@@ -114,6 +114,11 @@ export default function PayrollReadinessPanel({ country, periodStart, periodEnd,
 
   return (
     <div className="space-y-2" data-testid="payroll-readiness-panel">
+      {data.testPack?.inUse && (
+        <div role="status" data-testid="readiness-test-pack" className="rounded-[12px] border border-red-700/40 bg-red-700/10 px-3 py-2 text-[12px] font-semibold text-red-700">
+          TEST pack in use ({data.testPack.packId}): {data.testPack.message}
+        </div>
+      )}
       {clean ? (
         <div className="flex items-start gap-2 rounded-[14px] border border-primary/20 bg-primary/5 px-4 py-3">
           <CheckCircle2 size={16} className="mt-0.5 flex-shrink-0 text-primary" />

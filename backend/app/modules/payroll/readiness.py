@@ -105,7 +105,8 @@ def _engine_state(ctx: Ctx) -> dict:
         try:
             if country in service._AMBIGUOUS_ACTIVE_PACK_REFUSED_COUNTRIES:
                 service._assert_single_active_pack(ctx.db, country, on, None)
-            rates, slabs, pack = resolve_tax_configuration(ctx.db, country, state=None, tax_regime=None, payroll_date=on)
+            rates, slabs, pack = resolve_tax_configuration(ctx.db, country, state=None, tax_regime=None, payroll_date=on,
+                                                           include_test_pack=service._org_may_use_test_pack(ctx.db, ctx.org_id, country))
             st["pack"] = pack                                # an Active pack with NO rows is still "the pack" (its empty tables are listed)
             if pack is None or not (rates or slabs):
                 if country in service._CANONICAL_PACK_ONLY_COUNTRIES or country == "FR":
@@ -126,6 +127,16 @@ def _engine_state(ctx: Ctx) -> dict:
             st["missing_keys"] = [m["label"] or m["key"] for m in service._check_missing_required_keys(rate_map, list(slabs), country)]
         return st
     return ctx.memo("engine_state", load)
+
+
+def _test_pack_in_use(ctx: Ctx):
+    """The synthetic test pack this organization resolves, or None (a real organization, or no test pack in force)."""
+    from app.modules.payroll import service
+
+    if not service._org_may_use_test_pack(ctx.db, ctx.org_id, ctx.country):
+        return None
+    pack = _engine_state(ctx)["pack"]
+    return pack if pack is not None and getattr(pack, "is_test_pack", False) else None
 
 
 def _active_tax_pack(ctx: Ctx):
@@ -785,7 +796,15 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
     ctx = Ctx(db=db, org_id=organization_id, country=country, period_start=start, period_end=end, pay_date=pay_date or end)
     out = {"country": country, "period": [start.isoformat(), end.isoformat()], "payDate": ctx.pay_date.isoformat(),
            "pack": [], "org": [], "employees": [], "excluded": _excluded(db, organization_id, country, start, employee_ids)}
+    # Japan TEST mode: a test organization resolved onto the synthetic test pack is not "waiting on Zoiko compliance" for the
+    # statutory pack data; it is told the TEST pack is in use. Organization and employee requirements still apply.
+    test_pack = _test_pack_in_use(ctx)
+    if test_pack is not None:
+        out["testPack"] = {"inUse": True, "packId": test_pack.pack_id, "version": test_pack.version,
+                           "message": "TEST pack in use: synthetic values, not statutory. Pack-level data is not required for this test organization."}
     for level, bucket in (("pack", "pack"), ("org", "org")):
+        if bucket == "pack" and test_pack is not None:
+            continue
         for req in requirements_for(country, level):
             reason = req.check(ctx)
             if reason:
