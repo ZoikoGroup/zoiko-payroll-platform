@@ -2186,6 +2186,36 @@
   },
   {
    "method": "GET",
+   "path": "/api/health/ready",
+   "data_class": "public",
+   "action": "read",
+   "resource": "ready",
+   "principals": [],
+   "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/health/version",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "version",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/jurisdictions/tax-schemas",
    "data_class": "public",
    "action": "read",
@@ -33193,6 +33223,36 @@
    "resource": "celery",
    "principals": [],
    "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/health/ready",
+   "data_class": "public",
+   "action": "read",
+   "resource": "ready",
+   "principals": [],
+   "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/health/version",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "version",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
    "field_classes": [],
    "retired_reason": null,
    "note": null,

@@ -31,6 +31,9 @@ KNOWN_PUBLIC = {
     ("GET", "/health"),
     ("GET", "/health/celery"),
     ("GET", "/api/health/celery"),
+    # Deployment verification (main.py): readiness only: {"status": "ok"|"unavailable"}. /health/version is Super Admin only.
+    ("GET", "/health/ready"),
+    ("GET", "/api/health/ready"),
     ("POST", "/api/auth/login"),
     ("POST", "/api/auth/register"),
     ("POST", "/api/auth/register-trial"),
