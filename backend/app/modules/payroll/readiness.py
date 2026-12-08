@@ -745,6 +745,119 @@ def _hk_continuous_contract(ctx: Ctx):
     return None
 
 
+# ── South Africa: every blocking fact the ZA engine reads, resolved the way the engine resolves it (south_africa_service.resolve_za_calc_inputs) ──
+
+_ZA_PROFILE_FIX = Fix(ORG_SCREEN, "Employees > open the employee > South Africa statutory profile (record a version effective on or before the pay date)",
+                      path="/payroll/employees", field="za_profile", who="org admin / payroll admin")
+
+
+@requirement(key="za.org.employer_registration", country="ZA", level="org", category="ORG",
+             label="Employer PAYE / UIF / SDL registration - Active",
+             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > South Africa > Employer registrations (a second approver, or the Org Admin self-approval)",
+                     path="/payroll/compliances?tab=za", who="org admin + approver"),
+             description="ZA-011: liability is an employer fact, never inferred. The engine blocks every employee without an ACTIVE registration for the pay date.")
+def _za_employer_registration(ctx: Ctx):
+    from app.modules.payroll import south_africa_service as za
+    from app.modules.payroll.models import PayrollZaEmployerRegistration as R
+
+    if za.get_za_employer_registration(ctx.db, ctx.org_id, ctx.pay_date) is not None:
+        return None
+    draft = (ctx.db.query(R).filter(R.organization_id == ctx.org_id, R.status == "DRAFT").first())
+    if draft is not None:
+        return ("ZA_EMPLOYER_REGISTRATION_AWAITING_APPROVAL: an employer registration exists only as a DRAFT (awaiting approval); "
+                "no active employer PAYE / UIF / SDL registration for the pay date.")
+    return "no active employer PAYE / UIF / SDL registration for the pay date (ZA-011: liability is an employer fact, never inferred)."
+
+
+def _za_profile(ctx: Ctx):
+    return _profile_for(ctx, "ZA")
+
+
+@requirement(key="za.employee.statutory_profile", country="ZA", level="employee", category="EMP",
+             label="South Africa statutory profile", fix=_ZA_PROFILE_FIX,
+             description="za_statutory_profile: no South African statutory profile version is in force for the pay date (resolved by the engine's own resolver).")
+def _za_statutory_profile(ctx: Ctx):
+    return None if _za_profile(ctx) is not None else "no South African statutory profile in force for the pay date"
+
+
+@requirement(key="za.employee.date_of_birth", country="ZA", level="employee", category="EMP",
+             label="Date of birth (age rebates)",
+             fix=Fix(EMPLOYEE_FORM, "Edit employee > Date of birth", path="/payroll/employees", field="date_of_birth", who="org admin / payroll admin"),
+             description="date_of_birth: required for the age rebates (spec §2).")
+def _za_dob(ctx: Ctx):
+    return None if getattr(ctx.emp, "date_of_birth", None) else "date of birth is required for the age rebates (spec §2)"
+
+
+@requirement(key="za.employee.tax_number", country="ZA", level="employee", category="EMP",
+             label="SARS income-tax reference number",
+             fix=Fix(EMPLOYEE_FORM, "Edit employee > SARS income-tax number", path="/payroll/employees", field="tax_number", who="org admin / payroll admin"),
+             description="za_tax_number: required for a supported SARS profile and IRP5 acceptance (spec §1, §9).")
+def _za_tax_number(ctx: Ctx):
+    from app.modules.payroll import south_africa_service as za
+
+    return None if za._za_has_tax_number(ctx.emp) else "no income tax reference number is recorded (required for a supported SARS profile and IRP5 acceptance)"
+
+
+@requirement(key="za.employee.profile_scope", country="ZA", level="employee", category="EMP",
+             label="Profile facts inside the certified scope (STANDARD employment, RESIDENT, not SEZ)",
+             fix=_ZA_PROFILE_FIX,
+             description="za_tax_residency / za_employment_type / za_scope: NON_RESIDENT, NON_STANDARD and SEZ employees are deferred scope and blocked.")
+def _za_profile_scope(ctx: Ctx):
+    prof = _za_profile(ctx)
+    if prof is None:
+        return None                                   # reported by za.employee.statutory_profile
+    residency = (prof.za_tax_residency or "").strip().upper()
+    employment = (prof.za_employment_type or "").strip().upper()
+    if not residency:
+        return "tax residency is not recorded (ZA-005)"
+    if residency != "RESIDENT":
+        return f"tax residency {residency!r} is deferred scope: non-resident and treaty cases are blocked until separately certified"
+    if not employment:
+        return "standard / non-standard employment is not recorded (ZA-005)"
+    if employment != "STANDARD":
+        return f"employment type {employment!r}: non-standard employment PAYE is not in the certified rule pack (spec §3)"
+    if prof.za_sez_employee is True:
+        return "SEZ-specific ETI is deferred scope (spec §1)"
+    return None
+
+
+@requirement(key="za.employee.uif_status", country="ZA", level="employee", category="EMP",
+             label="UIF contributor status (directors, exclusions)",
+             fix=_ZA_PROFILE_FIX,
+             description="za_uif_excluded / za_uif_exclusion_reason: a director's UIF status must be recorded explicitly; an exclusion needs its reason.")
+def _za_uif_status(ctx: Ctx):
+    prof = _za_profile(ctx)
+    if prof is None:
+        return None
+    if prof.za_is_director is True and prof.za_uif_excluded is None:
+        return "a director's UIF contributor status must be recorded explicitly (ZA-005): it is never assumed"
+    if prof.za_uif_excluded is True and not (prof.za_uif_exclusion_reason or "").strip():
+        return "UIF exclusion is recorded without its reason / evidence"
+    return None
+
+
+@requirement(key="za.employee.medical_dependants", country="ZA", level="employee", category="EMP",
+             label="Medical scheme dependants",
+             fix=_ZA_PROFILE_FIX,
+             description="za_medical_dependants: a medical scheme member must record the number of dependants; dependants without membership are contradictory.")
+def _za_medical(ctx: Ctx):
+    prof = _za_profile(ctx)
+    if prof is None:
+        return None
+    if prof.za_medical_scheme_member is True and prof.za_medical_dependants is None:
+        return "a medical scheme member must record the number of dependants (0 or more) for the medical tax credit"
+    if prof.za_medical_scheme_member is not True and (prof.za_medical_dependants or 0):
+        return "dependants are recorded but the employee is not a medical scheme member (contradictory facts)"
+    return None
+
+
+@requirement(key="de.employee.statutory_profile", country="DE", level="employee", category="EMP",
+             label="Germany statutory profile", fix=_employee_profile_fix("de_tax_class", "Employees > open the employee > Germany statutory profile (record a version effective on or before the pay date)"),
+             description="GermanyStatutoryProfileMissingError: no effective EmployeeStatutoryProfile exists for the employee on the payroll date (engine's own resolver).")
+def _de_statutory_profile(ctx: Ctx):
+    return None if _profile_for(ctx, "DE") is not None else "no effective Germany statutory profile exists for this employee on the payroll date"
+
+
 # ── spec gaps read from the engines themselves (nothing typed in here) ──────────
 
 class _SpecBlocked(Exception):

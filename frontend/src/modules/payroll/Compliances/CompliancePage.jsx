@@ -62,6 +62,7 @@ const COMPLIANCE_TAB_KEYS = {
   jp: "Japan Compliance Centre",
   nz: "New Zealand Compliance Centre",
   mx: "Mexico Compliance Centre",
+  za: "South Africa Compliance Centre",
 };
 
 function regionsLabel(regions = []) {
