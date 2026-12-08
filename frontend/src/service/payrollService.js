@@ -3096,6 +3096,11 @@ export const listJpAttendanceApprovals = async (employeeId) =>
 export const requestJpAttendanceApproval = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/attendance-approvals`, payload);
 export const approveJpAttendanceApproval = (id) => api.post(`${JP}/attendance-approvals/${id}/approve`, {});
+// Japan test-organization filler (organizations flagged as test organizations only; any other organization is refused with 403).
+export const getJpTestDataPlan = async () => jpOne(await api.get(`${JP}/test-data/plan`));
+export const createJpTestDrafts = async () => jpOne(await api.post(`${JP}/test-data/drafts`, {}));
+export const approveAllJpTestRecords = async (confirmed) => jpOne(await api.post(`${JP}/test-data/approve-all`, { confirmed }));
+
 export const getJpRunPreflight = async (runId) => jpOne(await api.get(`${JP}/runs/${runId}/preflight`));
 export const listJpMyNumbers = async (employeeId) =>
   jpList(await api.get(`${JP}/my-numbers`, { params: employeeId ? { employee_id: employeeId } : {} }));
@@ -3638,8 +3643,3 @@ export const withdrawMyParallelImport = (id, reason) => api.post(`${MYP}/paralle
 export const explainMyParallelDifference = (id, reason) =>
   api.post(`${MYP}/parallel-differences/${id}/explain`, { reason });
 export const acceptMyParallelDifference = (id) => api.post(`${MYP}/parallel-differences/${id}/accept`, {});
-
-// Japan test-organization filler (organizations flagged as test organizations only; any other organization is refused with 403).
-export const getJpTestDataPlan = async () => jpOne(await api.get(`${JP}/test-data/plan`));
-export const createJpTestDrafts = async () => jpOne(await api.post(`${JP}/test-data/drafts`, {}));
-export const approveAllJpTestRecords = async (confirmed) => jpOne(await api.post(`${JP}/test-data/approve-all`, { confirmed }));
