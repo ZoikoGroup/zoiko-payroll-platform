@@ -4,7 +4,7 @@ import { Check, Clock, Eye, EyeOff, Lock, Mail, UserRound } from "lucide-react";
 import { getTimezonesForCountryName } from "../../../utils/registrationRegions";
 import { AUTH_FOOTER_LINKS } from "../AuthLayout";
 import PhoneInput from "../PhoneInput";
-import { PASSWORD_CHECKS } from "./registerValidation";
+import { MAX, PASSWORD_CHECKS } from "./registerValidation";
 import { Field, FieldError, IconInput, IconSelect, StepHeading, controlClass, errorId, invalidProps } from "./fields";
 
 const termsLink = AUTH_FOOTER_LINKS.find((l) => l.label === "Terms")?.href;
@@ -28,10 +28,12 @@ export default function AdministratorStep({ form, errors, onChange, onPhoneCount
       <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
         <Field id="firstName" label="First name" required error={errors.firstName}>
           <IconInput icon={UserRound} id="firstName" required autoComplete="given-name" error={errors.firstName}
+            maxLength={MAX.name} autoCapitalize="words" spellCheck={false}
             value={form.firstName} onChange={(e) => onChange("firstName", e.target.value)} placeholder="e.g. Lennox" />
         </Field>
         <Field id="lastName" label="Last name" required error={errors.lastName}>
           <IconInput icon={UserRound} id="lastName" required autoComplete="family-name" error={errors.lastName}
+            maxLength={MAX.name} autoCapitalize="words" spellCheck={false}
             value={form.lastName} onChange={(e) => onChange("lastName", e.target.value)} placeholder="e.g. Green" />
         </Field>
         <Field id="adminEmail" label="Work email" required error={errors.adminEmail} hint={social?.emailHint}
@@ -64,6 +66,7 @@ export default function AdministratorStep({ form, errors, onChange, onPhoneCount
               <Lock size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500" aria-hidden="true" />
               <input id="password" type={showPassword ? "text" : "password"} autoComplete="new-password"
                 value={form.password} onChange={(e) => onChange("password", e.target.value)}
+                maxLength={MAX.password}
                 {...invalidProps("password", errors.password, true)}
                 placeholder="Create password"
                 className={controlClass({ withTrailing: true, invalid: Boolean(errors.password) })} />

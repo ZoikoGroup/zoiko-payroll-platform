@@ -17,7 +17,7 @@ import AdministratorStep from "../components/auth/register/AdministratorStep";
 import ReviewStep from "../components/auth/register/ReviewStep";
 import PlanStep, { usePublishedPlans } from "../components/auth/register/PlanStep";
 import { EMPTY_FORM, clearDraft, loadDraft, saveDraft } from "../components/auth/register/registerDraft";
-import { STEP_FIELDS, firstIncompleteStep, validateStep } from "../components/auth/register/registerValidation";
+import { STEP_FIELDS, firstIncompleteStep, sanitizeField, validateStep } from "../components/auth/register/registerValidation";
 
 // Create-account wizard: one step per screen.
 //
@@ -190,7 +190,7 @@ export default function RegisterPage() {
   }, []);
 
   function update(field, value) {
-    setForm((f) => ({ ...f, [field]: value }));
+    setForm((f) => ({ ...f, [field]: sanitizeField(field, value) }));
     clearError(field === "phoneNumber" ? "phone" : field);
   }
 

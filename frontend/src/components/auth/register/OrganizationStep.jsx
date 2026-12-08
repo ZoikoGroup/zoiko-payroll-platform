@@ -6,6 +6,7 @@ import { getJurisdictionTaxFields, getJurisdictionTaxSchema } from "../../../uti
 import CountrySelect from "../../jurisdiction/CountrySelect";
 import { DIAL_CODES } from "../PhoneInput";
 import { Field, IconInput, IconSelect, StepHeading, errorId } from "./fields";
+import { MAX } from "./registerValidation";
 
 // Each open registration country with its ISO code, so the picker can show its flag.
 const countryOptions = (names) => names.map((name) => ({ value: name, label: name, code: DIAL_CODES[name]?.[0] }));
@@ -37,6 +38,7 @@ export default function OrganizationStep({ form, errors, onChange, onCountryChan
       <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
         <Field id="orgName" label="Organization name" required error={errors.orgName}>
           <IconInput icon={Building} id="orgName" required autoComplete="organization" error={errors.orgName}
+            maxLength={MAX.organization}
             value={form.orgName} onChange={(e) => onChange("orgName", e.target.value)} placeholder="e.g. Zoiko Telecom" />
         </Field>
         <Field id="companyType" label="Company type" required error={errors.companyType}>
@@ -68,11 +70,13 @@ export default function OrganizationStep({ form, errors, onChange, onCountryChan
         </Field>
         <Field id="city" label="City" error={errors.city}>
           <IconInput icon={Landmark} id="city" value={form.city} autoComplete="address-level2"
+            maxLength={MAX.city} autoCapitalize="words" spellCheck={false}
             onChange={(e) => onChange("city", e.target.value)} placeholder="e.g. New York" />
         </Field>
 
         <Field id="address" label="Address" required error={errors.address} className="sm:col-span-2">
           <IconInput icon={MapPin} id="address" required autoComplete="street-address" error={errors.address}
+            maxLength={MAX.address}
             value={form.address} onChange={(e) => onChange("address", e.target.value)} placeholder="e.g. 123 Main St, Suite 100" />
         </Field>
         {taxFields.length > 0 ? (
@@ -83,6 +87,7 @@ export default function OrganizationStep({ form, errors, onChange, onCountryChan
               <Field key={f.key} id={id} label={f.label} required={Boolean(f.required)} error={error}
                 info={`${taxSchema.label} for payroll in ${form.country}. Format is checked when you continue.`}>
                 <IconInput icon={FileText} id={id} error={error} value={form.taxIdentifiers[f.key] || ""}
+                  maxLength={MAX.taxNo} autoCapitalize="characters" spellCheck={false}
                   onChange={(e) => onTaxChange(f.key, e.target.value)} placeholder={`e.g. ${f.example}`} />
               </Field>
             );
@@ -90,7 +95,8 @@ export default function OrganizationStep({ form, errors, onChange, onCountryChan
         ) : (
           <Field id="taxNo" label="Tax registration no." error={errors.taxNo}
             info="Your company's tax or business registration number for payroll filings.">
-            <IconInput icon={FileText} id="taxNo" value={form.taxNo} onChange={(e) => onChange("taxNo", e.target.value)}
+            <IconInput icon={FileText} id="taxNo" value={form.taxNo} maxLength={MAX.taxNo}
+              onChange={(e) => onChange("taxNo", e.target.value)}
               placeholder="e.g. EIN, VAT no." />
           </Field>
         )}
