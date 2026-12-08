@@ -898,6 +898,34 @@ def approve_za_employer_registration(
     return _za_row(row, _ZA_REGISTRATION_FIELDS)
 
 
+def _za_test_data(fn, *args):
+    from app.core.exceptions import ForbiddenException
+    from app.modules.payroll import synthetic_fill
+
+    try:
+        return fn(*args)
+    except synthetic_fill.FillRefused as exc:
+        raise ForbiddenException(str(exc))
+
+
+@router.get("/south-africa/test-data/plan",
+            summary="TEST organization only: the default South Africa statutory profiles the test-data filler would create (read only)")
+def za_test_data_plan(organization_id: int = Depends(_za_org), current_user=Depends(get_current_payroll_operator),
+                      db: Session = Depends(get_db)):
+    from app.modules.payroll import south_africa_test_data
+
+    return _za_test_data(south_africa_test_data.za_test_data_plan, db, organization_id)
+
+
+@router.post("/south-africa/test-data/profiles",
+             summary="TEST organization only: record a default TEST statutory profile for every active ZA employee without one (audited)")
+def za_test_data_create(organization_id: int = Depends(_za_org), current_user=Depends(get_current_payroll_operator),
+                        db: Session = Depends(get_db)):
+    from app.modules.payroll import south_africa_test_data
+
+    return _za_test_data(south_africa_test_data.create_za_test_profiles, db, organization_id, getattr(current_user, "id", None))
+
+
 @router.get("/south-africa/employees/{employee_id}/directives",
             summary="A South Africa employee's tax directives")
 def list_za_directives(employee_id: int, organization_id: int = Depends(_za_org),

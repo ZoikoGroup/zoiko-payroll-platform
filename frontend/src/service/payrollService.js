@@ -3035,6 +3035,9 @@ export const recordZaDeductionOrder = (employeeId, payload) =>
   api.post(`${ZA}/employees/${employeeId}/deduction-orders`, payload);
 export const createZaCorrection = (payslipId, payload) => api.post(`${ZA}/payslips/${payslipId}/corrections`, payload);
 export const getZaRunJournal = (runId) => api.get(`${ZA}/runs/${runId}/journal`);
+// Test-organization filler (server refuses any organization not marked as a test org).
+export const getZaTestDataPlan = () => api.get(`${ZA}/test-data/plan`);
+export const createZaTestProfiles = () => api.post(`${ZA}/test-data/profiles`, {});
 // Phase 10 — G6 parallel payroll cycles against an incumbent payroll. Four-eyes
 // (importer != acceptor, explainer != acceptor) is enforced server-side.
 export const listZaParallelImports = async (runId) =>

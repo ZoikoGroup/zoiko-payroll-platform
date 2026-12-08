@@ -1186,6 +1186,8 @@ POST,/api/payroll/south-africa/runs/{run_id}/overrides,worker,create,overrides,o
 GET,/api/payroll/south-africa/sars-payments,tenant_config,read,sars-payments,org_admin|payroll_admin|support_temp,tenant,,,,no,
 POST,/api/payroll/south-africa/sars-payments,tenant_config,create,sars-payments,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/south-africa/sars-payments/{payment_id}/reverse,tenant_config,create,reverse,org_admin|payroll_admin,tenant,,,,no,
+GET,/api/payroll/south-africa/test-data/plan,tenant_config,read,plan,org_admin|payroll_admin,tenant,,,,no,
+POST,/api/payroll/south-africa/test-data/profiles,tenant_config,create,profiles,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/south-africa/variances/{variance_id}/approve,tenant_config,approve,approve,org_admin|payroll_admin,tenant,,,,no,
 GET,/api/payroll/sweden/leave-ledgers,worker,read,leave-ledgers,org_admin|payroll_admin|support_temp,tenant,,,payroll_sweden_leave_ledgers,no,
 POST,/api/payroll/sweden/leave-ledgers,worker,create,leave-ledgers,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_sweden_leave_ledgers,no,

@@ -22908,6 +22908,40 @@
    "overridden": false
   },
   {
+   "method": "GET",
+   "path": "/api/payroll/south-africa/test-data/plan",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "plan",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/south-africa/test-data/profiles",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "profiles",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "POST",
    "path": "/api/payroll/south-africa/variances/{variance_id}/approve",
    "data_class": "tenant_config",

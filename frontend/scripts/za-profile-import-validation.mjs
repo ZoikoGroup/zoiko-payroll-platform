@@ -64,5 +64,11 @@ check("template and upload are disabled until employees load, and a load error i
 check("the tab reads useLoad as an array and throws on a failed load", /const \[employees, employeesError, employeesLoading\] = useLoad\(/.test(tab) && /throwOnError: true/.test(tab) && !/\{ data: employees \}/.test(tab));
 check("the panel is mounted on the ZA Compliance Centre", /<ZAProfileImportPanel employees=\{employees\}/.test(tab));
 
+const td = read(resolve(SRC, `${dir}ZATestDataPanel.jsx`));
+check("test-data panel previews via the plan before writing", /data-testid="za-test-data-preview"/.test(td) && /onClick=\{\(\) => setDialog\(true\)\}/.test(td) && /createZaTestProfiles\(\)/.test(td));
+check("test-data panel renders nothing for a non-test org (plan 403)", /if \(planError \|\| !plan\) return null;/.test(td));
+check("test-data panel is mounted on the ZA Compliance Centre", /<ZATestDataPanel \/>/.test(tab));
+check("test-data panel reads useLoad as an array", /const \[plan, planError, , refresh\] = useLoad\(/.test(td));
+
 if (failures.length) { console.error("za-profile-import validation FAILED:\n - " + failures.join("\n - ")); process.exit(1); }
 console.log("za-profile-import validation passed");
