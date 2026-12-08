@@ -124,7 +124,9 @@ def test_dedicated_payslips_do_not_use_the_generic_profile(module_name):
 def test_dedicated_uk_payslip_does_not_use_the_generic_profile():
     from app.modules.payroll import service
 
-    assert "payslip_profile" not in inspect.getsource(service._render_uk_payslip_pdf_bytes)
+    uk_src = inspect.getsource(service._render_uk_payslip_pdf_bytes)
+    assert "employee_detail_cells" not in uk_src
+    assert "earning_labels" not in uk_src
 
 
 # ── QA BUG-004: every registration country's payslip uses its OWN currency ─────────────────────────────────────

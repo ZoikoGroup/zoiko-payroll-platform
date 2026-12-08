@@ -975,7 +975,7 @@ export default function PayrollPolicyPage() {
                     <Field label="Bank Transfer File Format">
                       <select
                         className={inputClass}
-                        value={policy.bankExportFormat || "csv"}
+                        value={policy.bankExportFormat || "pdf"}
                         onChange={(e) => handleSaveGeneral({ bankExportFormat: e.target.value })}
                       >
                         <option value="csv">CSV</option>

@@ -166,7 +166,36 @@ def _ch() -> List[Declared]:
     ]
 
 
-_BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch}
+# Netherlands (2026-12-07): the NL statutory profile was only creatable one employee at a time in the Netherlands panel,
+# so a bulk-imported workforce stayed blocked with "no Netherlands statutory profile in force". Same values as
+# netherlands_service._ALLOWED (a test keeps them identical); not imported for the same load-order reason as SE above.
+NL_TABLE_COLORS = ("WHITE", "GREEN")
+NL_ZVW_PATHS = ("EMPLOYER_LEVY", "EMPLOYEE_CONTRIBUTION")
+NL_CROSS_BORDER_STATUSES = ("NONE", "SUPPORTED", "BLOCKED")
+
+
+def _nl() -> List[Declared]:
+    return [
+        Declared("nl_table_color", "Wage-tax table colour", "select", NL_TABLE_COLORS,
+                 note="WHITE for ordinary employment income; GREEN (former employment) is not certified in this release."),
+        Declared("nl_zvw_path", "Zvw path", "select", NL_ZVW_PATHS,
+                 note="EMPLOYER_LEVY for ordinary employees; never assumed."),
+        Declared("nl_ei_insured", "Insured for employee insurances (WW/WIA/ZW)", "select", _YES_NO,
+                 note="NO also needs the insurance exception code."),
+        Declared("nl_insurance_exception_code", "Insurance exception code (when not insured)", "text"),
+        Declared("nl_cross_border_status", "Cross-border / A1 status", "select", NL_CROSS_BORDER_STATUSES,
+                 note="NONE for an ordinary Dutch employee; BLOCKED stops payroll."),
+        Declared("nl_contract_hours_per_week", "Contract hours per week", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",
+                 error="Contract hours per week must be a number such as 40."),
+        Declared("nl_vacation_allowance_pct", "Vacation allowance (%)", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",
+                 error="Vacation allowance must be a percentage such as 8."),
+        Declared("nl_voluntary_extra_withholding", "Voluntary extra wage tax (EUR per period)", "text",
+                 pattern=r"^\d{1,7}(\.\d{1,2})?$", error="Voluntary extra wage tax must be an amount in EUR."),
+    ]
+
+
+_BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch,
+                                                      "NL": _nl}
 
 
 def declared_fields(country: str) -> List[Declared]:
@@ -268,24 +297,67 @@ def _camel(key: str) -> str:
     return head + "".join(p.title() for p in rest)
 
 
+def _same_value(current, wanted) -> bool:
+    if current is None or wanted is None:
+        return current is None and wanted is None
+    if isinstance(current, bool) or isinstance(wanted, bool):
+        return bool(current) == bool(wanted)
+    try:
+        from decimal import Decimal
+
+        return Decimal(str(current)) == Decimal(str(wanted))
+    except Exception:                                 # noqa: BLE001 - not numbers: compare as text
+        return str(current).strip().upper() == str(wanted).strip().upper()
+
+
 def _declared_profile(db, employee, facts: dict, actor_id, country: str, convert=None) -> List[str]:
-    """SE / IT / CH: create the first statutory profile version from the declared facts (in force at once, validated by the
-    country's own profile rules). Never touches an employee that already has a profile for that country."""
+    """SE / IT / CH / NL: the statutory profile from the declared facts (in force at once, validated by the country's own
+    profile rules).
+
+    - No profile yet: the first version, effective from the date of joining.
+    - A profile exists and the declared facts DIFFER from the version in force (2026-12-07, bulk edit / fill-in sheet
+      corrections): a NEW version carrying every other field of the current one, effective from the first day of the
+      current month (or the day after the current version starts, if later), so this month's payroll uses it. The old
+      version is closed and kept as history. Identical facts change nothing."""
+    from datetime import date as date_cls, timedelta
+
     from app.modules.payroll import service
     from app.modules.payroll.models import EmployeeStatutoryProfile as P
     from app.modules.payroll.schemas import EmployeeStatutoryProfileCreate
 
     keys = [d.key for d in declared_fields(country)]
     declared = {k: facts[k] for k in keys if facts.get(k) not in (None, "")}
-    if not declared or db.query(P.id).filter(P.employee_id == employee.id, P.country_code == country).first() is not None:
+    if not declared:
         return []
     if convert:
         declared = convert(dict(declared))
+    current = (db.query(P).filter(P.employee_id == employee.id, P.country_code == country)
+               .order_by(P.effective_from.desc(), P.id.desc()).first())
+    if current is None:
+        data = EmployeeStatutoryProfileCreate.model_validate({
+            "countryCode": country, "effectiveFrom": _effective_from(employee),
+            "reason": "Declared on the employee record (import / form)",
+            **{_camel(k): v for k, v in declared.items()}})
+        service.create_employee_statutory_profile_version(db, employee.id, employee.organization_id, data, actor_id)
+        return [f"{country} statutory profile"]
+
+    changed = {k: v for k, v in declared.items() if not _same_value(getattr(current, k, None), v)}
+    if not changed:
+        return []
+    prefix = country.lower() + "_"
+    carried = {}
+    for name, fld in EmployeeStatutoryProfileCreate.model_fields.items():
+        if name.startswith(prefix):
+            value = getattr(current, name, None)
+            if value is not None:
+                carried[fld.validation_alias if isinstance(fld.validation_alias, str) else name] = value
+    start = max(date_cls.today().replace(day=1), current.effective_from + timedelta(days=1))
     data = EmployeeStatutoryProfileCreate.model_validate({
-        "countryCode": country, "effectiveFrom": _effective_from(employee), "reason": "Declared on the employee record (import / form)",
+        **carried, "countryCode": country, "effectiveFrom": start,
+        "reason": "Corrected on the employee record (bulk edit / fill-in sheet / form): " + ", ".join(sorted(changed)),
         **{_camel(k): v for k, v in declared.items()}})
     service.create_employee_statutory_profile_version(db, employee.id, employee.organization_id, data, actor_id)
-    return [f"{country} statutory profile"]
+    return [f"{country} statutory profile updated from {start.isoformat()} ({', '.join(sorted(changed))})"]
 
 
 def _ch_convert(values: dict) -> dict:
@@ -294,6 +366,14 @@ def _ch_convert(values: dict) -> dict:
     for key in ("ch_permit_type", "ch_qst_tariff_code", "ch_residence_country"):
         if key in values:
             values[key] = str(values[key]).upper()
+    return values
+
+
+def _nl_convert(values: dict) -> dict:
+    if "nl_ei_insured" in values:
+        values["nl_ei_insured"] = str(values["nl_ei_insured"]).upper() == "YES"
+    if "nl_insurance_exception_code" in values:
+        values["nl_insurance_exception_code"] = str(values["nl_insurance_exception_code"]).strip().upper()
     return values
 
 
@@ -309,7 +389,8 @@ def _upper_convert(*keys):
 _APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
           "SE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SE"),
           "IT": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "IT", _upper_convert("it_tax_domicile_comune")),
-          "CH": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "CH", _ch_convert)}
+          "CH": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "CH", _ch_convert),
+          "NL": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "NL", _nl_convert)}
 
 
 def apply_declared_profiles(db, employee, actor_id: Optional[int] = None) -> List[str]:

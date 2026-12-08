@@ -45,6 +45,16 @@ export const REGISTRY_FIELD_SPECS = {
     { key: "mx_pay_frequency_code", label: "Pay frequency code (SAT)", type: "select", upper: true, choices: ["02", "04", "05", "10"], note: "Only mapped codes are listed; 01 Diario is an open decision (D-02)." },
     { key: "mx_salary_type", label: "Salary type", type: "select", upper: true, choices: ["FIXED", "VARIABLE", "MIXED"], note: "Anything other than FIXED also needs an opening balance." },
   ],
+  NL: [
+    { key: "nl_table_color", label: "Wage-tax table colour", type: "select", upper: true, choices: ["WHITE", "GREEN"], note: "WHITE for ordinary employment income; GREEN (former employment) is not certified in this release." },
+    { key: "nl_zvw_path", label: "Zvw path", type: "select", upper: true, choices: ["EMPLOYER_LEVY", "EMPLOYEE_CONTRIBUTION"], note: "EMPLOYER_LEVY for ordinary employees; never assumed." },
+    { key: "nl_ei_insured", label: "Insured for employee insurances (WW/WIA/ZW)", type: "select", upper: true, choices: ["YES", "NO"], note: "NO also needs the insurance exception code." },
+    { key: "nl_insurance_exception_code", label: "Insurance exception code (when not insured)", type: "text" },
+    { key: "nl_cross_border_status", label: "Cross-border / A1 status", type: "select", upper: true, choices: ["NONE", "SUPPORTED", "BLOCKED"], note: "NONE for an ordinary Dutch employee; BLOCKED stops payroll." },
+    { key: "nl_contract_hours_per_week", label: "Contract hours per week", type: "text", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "Contract hours per week must be a number such as 40." },
+    { key: "nl_vacation_allowance_pct", label: "Vacation allowance (%)", type: "text", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "Vacation allowance must be a percentage such as 8." },
+    { key: "nl_voluntary_extra_withholding", label: "Voluntary extra wage tax (EUR per period)", type: "text", pattern: /^\d{1,7}(\.\d{1,2})?$/, error: "Voluntary extra wage tax must be an amount in EUR." },
+  ],
   NZ: [
     { key: "nz_tax_code", label: "Tax code", type: "select", upper: true, choices: ["M", "ME", "M SL", "ME SL", "SB", "S", "SH", "ST", "SA", "SB SL", "S SL", "SH SL", "ST SL", "SA SL", "ND", "STC"], error: "Tax code is not a supported New Zealand code." },
     { key: "nz_tax_code_source", label: "Tax code source", type: "select", upper: true, choices: ["IR330_DECLARATION", "IRD_NOTICE", "NO_NOTIFICATION"] },

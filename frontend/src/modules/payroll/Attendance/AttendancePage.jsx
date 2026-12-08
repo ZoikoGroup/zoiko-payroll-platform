@@ -3,7 +3,9 @@ import { CalendarCheck, Clock, Users, FileText, List, CalendarDays, Save, Dollar
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../../context/AuthContext";
 import { useToast } from "../ToastContext";
-import { getEmployeeRoster, getEmployees, saveAttendanceRecordsInBatches, describeAttendanceSaveError, getAttendanceRecords, getAttendanceRecordsPaginated, getAttendanceSummaryByEmployee, getHolidays, getPayrollLeaveRequests } from "../../../service/payrollService";
+import { getEmployeeRoster, saveAttendanceRecordsInBatches, describeAttendanceSaveError, getAttendanceRecords, getAttendanceRecordsPaginated, getAttendanceSummaryByEmployee, getHolidays, getPayrollLeaveRequests, getActivePolicy } from "../../../service/payrollService";
+import { useCountryScope } from "../useCountryScope";
+import CountryScopeSelect from "../CountryScopeSelect";
 import * as XLSX from "xlsx";
 
 function lsKey(orgId) {
@@ -202,14 +204,25 @@ function getDateRange(days, startDate, calendarMonth = false) {
   };
 }
 
-function countBusinessDays(start, end, excludeWknds, holidaySet) {
+// Payroll Policy stores weekly off days as 0 = Monday … 6 = Sunday (Python
+// weekday()); Date.getDay() counts 0 = Sunday … 6 = Saturday.
+const DEFAULT_WEEKLY_OFF_JS_DAYS = [0, 6];
+const JS_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+function policyOffDaysToJs(days) {
+  if (!Array.isArray(days) || !days.length || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
+    return DEFAULT_WEEKLY_OFF_JS_DAYS;
+  }
+  return [...new Set(days.map((d) => (d + 1) % 7))].sort();
+}
+
+function countBusinessDays(start, end, excludeWknds, holidaySet, offDays = DEFAULT_WEEKLY_OFF_JS_DAYS) {
   let count = 0;
   const d = new Date(start + "T00:00:00");
   const endD = new Date(end + "T00:00:00");
   while (d <= endD) {
     const day = d.getDay();
     const ds = toLocalDateStr(d);
-    if (excludeWknds && (day === 0 || day === 6)) { d.setDate(d.getDate() + 1); continue; }
+    if (excludeWknds && offDays.includes(day)) { d.setDate(d.getDate() + 1); continue; }
     if (holidaySet && holidaySet.has(ds)) { d.setDate(d.getDate() + 1); continue; }
     count++;
     d.setDate(d.getDate() + 1);
@@ -223,8 +236,15 @@ export default function AttendancePage() {
   const { user } = useAuth();
   const orgId = user?.organization_id;
   const [activeTab, setActiveTab] = useState("overview");
+  // Active employees for `date`, merged with their saved attendance.
   const [records, setRecords] = useState([]);
+  // Every employee (any status), each with their effective country — the
+  // country dropdown and the employee counts come from this.
+  const [allEmployees, setAllEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
+  // Weekly off days from Payroll Policy (the same setting the payroll run's
+  // attendance check uses), in Date.getDay() numbering.
+  const [weeklyOffDays, setWeeklyOffDays] = useState(DEFAULT_WEEKLY_OFF_JS_DAYS);
   const [saving, setSaving] = useState(false);
   const [date, setDate] = useState(toLocalDateStr(new Date()));
   const [timeRange, setTimeRange] = useState(30);
@@ -275,6 +295,7 @@ export default function AttendancePage() {
   const [uploadSaving, setUploadSaving] = useState(false);
   const [uploadResult, setUploadResult] = useState(null);
   const [pendingOverrideRows, setPendingOverrideRows] = useState(null);
+  const [overrideNote, setOverrideNote] = useState("");
   const [checkingExistingAttendance, setCheckingExistingAttendance] = useState(false);
   const [uploadMode, setUploadMode] = useState("day");
   const [uploadMonth, setUploadMonth] = useState(new Date().getMonth());
@@ -283,12 +304,6 @@ export default function AttendancePage() {
   const [holidays, setHolidays] = useState([]);
   const [holidaysLoading, setHolidaysLoading] = useState(false);
   const [showClockChoice, setShowClockChoice] = useState(false);
-  // True company-wide headcount (every status), distinct from `records`
-  // (Active-only roster) and rangeEmployees (only employees with a saved
-  // attendance row in the selected range) — both of those undercount
-  // "Total Employees" whenever inactive employees exist or a range simply
-  // has no attendance saved for everyone yet.
-  const [totalEmployeeCount, setTotalEmployeeCount] = useState(0);
   // Summary tab pagination
   const [summaryPage, setSummaryPage] = useState(0);
   const SUMMARY_PAGE_SIZE = 50;
@@ -298,7 +313,9 @@ export default function AttendancePage() {
     setLoading(true);
     try {
       const [rosterData, savedRecords, leaveReqs] = await Promise.all([
-        getEmployeeRoster({ status: "Active" }),
+        // Every status: Active rows are the attendance list; the rest only
+        // count toward "Total Employees" and the country dropdown.
+        getEmployeeRoster(),
         getAttendanceRecords({ startDate: date, endDate: date }),
         getPayrollLeaveRequests({ status: "approved" }),
       ]);
@@ -313,7 +330,8 @@ export default function AttendancePage() {
       const savedMap = new Map(
         (Array.isArray(savedRecords) ? savedRecords : []).map((r) => [String(r.employeeId), r])
       );
-      let apiList = (Array.isArray(rosterData) ? rosterData : []).map((emp) => {
+      const roster = Array.isArray(rosterData) ? rosterData : [];
+      let apiList = roster.filter((emp) => emp.employeeStatus === "Active").map((emp) => {
         const saved = savedMap.get(String(emp.employeeId));
         if (saved) {
           return {
@@ -336,7 +354,7 @@ export default function AttendancePage() {
       });
       if (requestId === recordsRequestIdRef.current) {
         setRecords(apiList);
-        setTotalEmployeeCount(apiList.length);
+        setAllEmployees(roster);
       }
     } catch (err) {
       if (requestId === recordsRequestIdRef.current) {
@@ -350,6 +368,22 @@ export default function AttendancePage() {
   useEffect(() => {
     loadRecords();
   }, [loadRecords]);
+
+  // ── Country filter (one for the whole page) ──
+  const scope = useCountryScope({ employees: allEmployees, storageKey: `zoiko_attendance_country_${orgId || "x"}` });
+  const countryParam = scope.serverCountry;
+  const visibleRecords = useMemo(() => records.filter(scope.matches), [records, scope.matches]);
+  const visibleEmployeeCount = useMemo(() => allEmployees.filter(scope.matches).length, [allEmployees, scope.matches]);
+  const countrySuffix = scope.country ? `_${(scope.isOther ? "other" : scope.country).toLowerCase()}` : "";
+
+  useEffect(() => {
+    let cancelled = false;
+    getActivePolicy()
+      .then((policy) => { if (!cancelled) setWeeklyOffDays(policyOffDaysToJs(policy?.attendanceWeeklyOffDays)); })
+      .catch(() => { /* keep Sat/Sun, the policy default */ });
+    return () => { cancelled = true; };
+  }, []);
+  const weeklyOffLabel = weeklyOffDays.map((d) => JS_DAY_NAMES[d]).join(" & ");
 
   function todayStr() {
     return toLocalDateStr(new Date());
@@ -372,7 +406,7 @@ export default function AttendancePage() {
     const requestId = ++historyRequestIdRef.current;
     setHistoryLoading(true);
     const range = days === 0 ? null : getDateRange(days, filterStartDate, monthRange);
-    const params = range ? { startDate: range.start, endDate: range.end } : {};
+    const params = { ...(range ? { startDate: range.start, endDate: range.end } : {}), country: countryParam };
 
     try {
       // limit=1: only the span and total are read from this response.
@@ -392,7 +426,7 @@ export default function AttendancePage() {
     } finally {
       if (requestId === historyRequestIdRef.current) setHistoryLoading(false);
     }
-  }, [filterStartDate, monthRange]);
+  }, [filterStartDate, monthRange, countryParam]);
 
   // Per-employee aggregates for the Summary tab, computed by the server.
   // `summaryPage` is server-side, and `employeeSearch` is sent to the server so
@@ -406,6 +440,7 @@ export default function AttendancePage() {
       startDate: range?.start,
       endDate: range?.end,
       search: search?.trim() || undefined,
+      country: countryParam,
     };
     setSummaryLoading(true);
     try {
@@ -432,7 +467,7 @@ export default function AttendancePage() {
     } finally {
       if (requestId === summaryRequestIdRef.current) setSummaryLoading(false);
     }
-  }, [timeRange, filterStartDate, monthRange]);
+  }, [timeRange, filterStartDate, monthRange, countryParam]);
 
   useEffect(() => {
     loadHistory(timeRange);
@@ -548,15 +583,6 @@ export default function AttendancePage() {
 
   useEffect(() => { loadHolidays(); }, [loadHolidays]);
 
-  // Every holiday date of the organisation, whatever its country — only for
-  // the range statistics on screen. Deciding whether an employee works on a
-  // day uses holidayCountriesByDate / isHolidayFor below.
-  const holidayDates = useMemo(() => {
-    const set = new Set();
-    holidays.forEach((h) => { if (h.date) set.add(h.date); });
-    return set;
-  }, [holidays]);
-
   // date -> countries the holiday applies to ("" = every country). The org's
   // holiday list holds every country it pays in (IN, AU, IT, ...); a holiday
   // is a day off only for employees of its own country — the same rule as the
@@ -585,22 +611,44 @@ export default function AttendancePage() {
   function isWorkingDay(dateStr, country) {
     const d = new Date(dateStr + "T00:00:00");
     const day = d.getDay();
-    if (excludeWeekends && (day === 0 || day === 6)) return false;
+    if (excludeWeekends && weeklyOffDays.includes(day)) return false;
     if (excludeHolidays && isHolidayFor(dateStr, country)) return false;
     return true;
   }
 
+  // Holidays of the selected country (plus those with no country). With
+  // "All countries" and several countries it is null: working days differ
+  // per country, so no single number is shown.
+  const scopeCountries = useMemo(() => {
+    if (scope.country && !scope.isOther) return [scope.country];
+    const present = [...new Set(allEmployees.map(scope.countryOf).filter(Boolean))];
+    return present.length <= 1 ? present : null;
+  }, [scope.country, scope.isOther, scope.countryOf, allEmployees]);
+  const scopeHolidays = useMemo(() => {
+    if (!scopeCountries) return holidays;
+    const wanted = new Set(scopeCountries.flatMap((c) => (c === "UK" || c === "GB" ? ["UK", "GB"] : [c])));
+    return holidays.filter((h) => {
+      const c = String(h.country || "").trim().toUpperCase();
+      return !c || wanted.has(c);
+    });
+  }, [holidays, scopeCountries]);
+  const scopeHolidayDates = useMemo(() => new Set(scopeHolidays.map((h) => h.date).filter(Boolean)), [scopeHolidays]);
+
+  // Real working days in the selected period (weekly off days and the
+  // country's holidays left out). null = depends on the country.
   const totalBusinessDaysInRange = useMemo(() => {
+    if (!scopeCountries) return null;
+    const holidaySet = excludeHolidays ? scopeHolidayDates : null;
     if (timeRange === 0) {
       // Span comes from the server, not from the loaded rows. With paged
       // history only one page is in memory, so min/max over what is loaded
       // would shrink the reported range to whichever page happens to be held.
       if (!historyFirstDate) return 0;
-      return countBusinessDays(historyFirstDate, historyLastDate || todayStr(), excludeWeekends, holidayDates);
+      return countBusinessDays(historyFirstDate, historyLastDate || todayStr(), excludeWeekends, holidaySet, weeklyOffDays);
     }
     const { start, end } = getDateRange(timeRange, filterStartDate, monthRange);
-    return countBusinessDays(start, end, excludeWeekends, holidayDates);
-  }, [timeRange, filterStartDate, historyFirstDate, historyLastDate, excludeWeekends, holidayDates, monthRange]);
+    return countBusinessDays(start, end, excludeWeekends, holidaySet, weeklyOffDays);
+  }, [scopeCountries, timeRange, filterStartDate, historyFirstDate, historyLastDate, excludeWeekends, excludeHolidays, scopeHolidayDates, weeklyOffDays, monthRange]);
 
   // Per-employee attendance aggregates. These now come from the server
   // (/attendance/summary/by-employee), which counts in SQL. The previous
@@ -636,9 +684,9 @@ export default function AttendancePage() {
 
     // If the selected range has no saved attendance at all, fall back to
     // today's in-progress rows so the per-employee view is not simply blank.
-    if (Array.isArray(records) && records.length) {
+    if (Array.isArray(visibleRecords) && visibleRecords.length) {
       const map = new Map();
-      records.forEach((r) => {
+      visibleRecords.forEach((r) => {
         const key = r.employeeId || r.name || "unknown";
         if (map.has(key)) return;
         const isLeave = r.status === "leave";
@@ -665,7 +713,7 @@ export default function AttendancePage() {
     }
 
     return [];
-  }, [summaryRows, summaryError, records]);
+  }, [summaryRows, summaryError, visibleRecords]);
 
   // Search is applied server-side (see loadSummary), so these rows are already
   // filtered. The name is kept because the stat cards and both XLSX exports
@@ -690,12 +738,10 @@ export default function AttendancePage() {
     setSummaryPage(0);
   }
 
-  function updateRecord(idx, field, value) {
-    setRecords((prev) => {
-      const next = [...prev];
-      next[idx] = { ...next[idx], [field]: value };
-      return next;
-    });
+  // By employee id: the table shows a filtered list, so a row position
+  // would point at a different employee in `records`.
+  function updateRecord(employeeId, field, value) {
+    setRecords((prev) => prev.map((r) => (r.employeeId === employeeId ? { ...r, [field]: value } : r)));
   }
 
   // Permanently wipes UNSAVED draft edits (the local-storage cache used
@@ -756,7 +802,9 @@ export default function AttendancePage() {
   const handleSave = async () => {
     setSaving(true);
     try {
-      const payload = records.map((r) => ({
+      // Only the employees on screen (the selected country): never write
+      // default "present" rows for employees the user can't see.
+      const payload = visibleRecords.map((r) => ({
         employeeId: r.employeeId,
         name: r.name,
         date: date,
@@ -777,10 +825,11 @@ export default function AttendancePage() {
       const result = await saveAttendanceRecordsInBatches(payload);
       const savedCount = result.saved;
       const skippedCount = result.skipped;
+      const where = scope.label ? ` for ${scope.label}` : "";
       if (skippedCount > 0) {
-        addToast?.(`Saved ${savedCount} record(s). ${skippedCount} skipped.`, "warning");
+        addToast?.(`Saved ${savedCount} record(s)${where}. ${skippedCount} skipped.`, "warning");
       } else {
-        addToast?.("Attendance records saved.", "success");
+        addToast?.(`Attendance records saved${where}.`, "success");
       }
       await loadHistory(timeRange);
     } catch (err) {
@@ -817,10 +866,10 @@ export default function AttendancePage() {
       // Determine which employees to generate for
       let targetEmployees = [];
       if (bulkMode === "single") {
-        const emp = records.find((r) => r.employeeId === Number(bulkEmployeeId));
+        const emp = visibleRecords.find((r) => r.employeeId === Number(bulkEmployeeId));
         if (emp) targetEmployees.push(emp);
       } else {
-        targetEmployees = records;
+        targetEmployees = visibleRecords;
       }
 
       // `records` only contains Active employees (see loadRecords' getEmployeeRoster
@@ -831,8 +880,10 @@ export default function AttendancePage() {
       if (targetEmployees.length === 0) {
         addToast?.(
           bulkMode === "single"
-            ? "Selected employee is not Active — attendance can only be recorded for Active employees. Check their status on the Employees page."
-            : "No Active employees found to generate attendance for.",
+            ? (records.some((r) => r.employeeId === Number(bulkEmployeeId))
+              ? `The selected employee isn't in ${scope.label || "the selected country"}. Pick the employee again.`
+              : "Selected employee is not Active — attendance can only be recorded for Active employees. Check their status on the Employees page.")
+            : `No Active employees${scope.label ? ` in ${scope.label}` : ""} to generate attendance for.`,
           "error"
         );
         setBulkGenerating(false);
@@ -921,8 +972,8 @@ export default function AttendancePage() {
     // Countries of the employees being generated for: a date is left out only
     // if it is a day off for all of them (generation itself checks each one).
     const targets = bulkMode === "single"
-      ? records.filter((r) => r.employeeId === Number(bulkEmployeeId))
-      : records;
+      ? visibleRecords.filter((r) => r.employeeId === Number(bulkEmployeeId))
+      : visibleRecords;
     const countries = [...new Set(targets.map((r) => r.countryCode || ""))];
     if (countries.length === 0) countries.push("");
     let skipped = 0;
@@ -1066,6 +1117,15 @@ export default function AttendancePage() {
     return "present";
   }
 
+  // Month / Year sheet cells: blank, "off", weekend and holiday markers mean
+  // "no attendance that day" and are skipped, never saved as present.
+  const MATRIX_OFF_VALUES = new Set(["", "off", "o", "wo", "w/o", "weekend", "weekly off", "h", "hol", "holiday", "-"]);
+  const KNOWN_ATT_STATUS_VALUES = new Set([
+    "present", "p", "1", "yes", "y", "true",
+    "absent", "a", "0", "no", "n", "false",
+    "leave", "l", "pl", "cl", "sl", "ul", "lop", "half day",
+  ]);
+
   function normalizeAttLeaveType(val) {
     const s = String(val || "").trim().toLowerCase();
     if (s === "paid" || s === "pl" || s === "paid leave") return "paid";
@@ -1099,16 +1159,22 @@ export default function AttendancePage() {
       return null;
     }
 
+    // Every status, so a row for an Inactive employee or one in another
+    // country gets a clear reason instead of "not found". The roster gives
+    // each employee's effective country (own, else the organisation's).
     let payrollEmpList = [];
     try {
-      payrollEmpList = await getEmployees();
+      payrollEmpList = await getEmployeeRoster();
     } catch { payrollEmpList = []; }
     const employeeLookup = payrollEmpList.map((e) => ({
-      id: e.id,
+      id: e.employeeId,
       code: e.employeeCode || "",
       name: (e.name || "").trim().toLowerCase(),
+      displayName: e.name || "",
       department: e.department || "",
       country: e.countryCode || "",
+      countryCode: e.countryCode || "",
+      employeeStatus: e.employeeStatus || "",
     }));
 
     function isMatrixSheet(headers) {
@@ -1165,7 +1231,8 @@ export default function AttendancePage() {
           for (let day = 1; day <= daysInMonth; day++) {
             const d = new Date(uploadYear, monthFromSheet, day);
             const dow = d.getDay();
-            if (dow === 0 || dow === 6) continue;
+            // Weekly off days from Payroll Policy (Sat/Sun unless changed).
+            if (weeklyOffDays.includes(dow)) continue;
             if (isHolidayFor(toLocalDateStr(d), key)) continue;
             dates.push(toLocalDateStr(d));
           }
@@ -1325,10 +1392,10 @@ export default function AttendancePage() {
         const dept = deptKey ? String(rawRow[deptKey] || "").trim() : "";
         dayHeaders.forEach((dh) => {
           const dayNum = Number(dh);
-          const rawVal = String(rawRow[dh] || "").trim().toLowerCase();
+          const rawVal = String(rawRow[dh] ?? "").trim().toLowerCase();
+          if (MATRIX_OFF_VALUES.has(rawVal)) return;
           const isHalfDay = rawVal === "half day";
           const statusVal = normalizeAttStatus(rawRow[dh]);
-          if (statusVal === "off" && !rawRow[dh]) return;
           const dateStr = toLocalDateStr(new Date(uploadYear, monthFromSheet, dayNum));
           const record = {
             employeeId: empId,
@@ -1351,6 +1418,9 @@ export default function AttendancePage() {
           const errors = [];
           if (!record.name && !record.employeeId) errors.push("Employee name or ID is required");
           if (!record.date) errors.push("Date is required");
+          if (!KNOWN_ATT_STATUS_VALUES.has(rawVal)) {
+            errors.push(`Day ${dayNum}: "${String(rawRow[dh]).trim()}" is not a status. Use present, absent, leave, half day or off`);
+          }
           if (record.employeeId && record.name && matchedEmpName) {
             const uploadedName = record.name.toLowerCase().trim();
             if (!uploadedName.includes(matchedEmpName) && !matchedEmpName.includes(uploadedName)) {
@@ -1486,6 +1556,21 @@ export default function AttendancePage() {
           setUploadParseError("No data rows found. Make sure the first row has headers and there's at least one data row below it.");
           return;
         }
+        // Attendance is only recorded for Active employees, and only for the
+        // country selected at the top of the page — flag the rest here, before
+        // saving, instead of letting the server skip them silently.
+        const lookupById = new Map(employeeLookup.map((e) => [String(e.id), e]));
+        allParsed.forEach((row) => {
+          const emp = row.record.employeeId ? lookupById.get(String(row.record.employeeId)) : null;
+          if (!emp) return;
+          const who = emp.displayName || row.record.name || `Employee ${emp.code || emp.id}`;
+          if (emp.employeeStatus && emp.employeeStatus !== "Active") {
+            row.errors.push(`${who} is ${emp.employeeStatus} — attendance is only recorded for Active employees`);
+          }
+          if (scope.country && !scope.matches(emp)) {
+            row.errors.push(`${who} is in ${emp.countryCode || "another country"}, not ${scope.label} — choose "All countries" at the top to upload them`);
+          }
+        });
         setUploadParsedRows(allParsed);
       } catch (err) {
         setUploadParseError(err.message || "Could not read this file. Please ensure it's a valid .xlsx file.");
@@ -1514,16 +1599,21 @@ export default function AttendancePage() {
       return;
     }
 
-    // Check whether this org already has attendance saved anywhere in the
-    // date range this upload covers, before silently overwriting it.
+    // Check whether attendance is already saved for these employees' country
+    // (the page's country filter) in the date range this upload covers,
+    // before overwriting it. A failed check asks too, rather than assuming
+    // there is nothing to overwrite.
     const dates = validRows.map((r) => r.date).filter(Boolean).sort();
     const startDate = dates[0];
     const endDate = dates[dates.length - 1];
     if (startDate && endDate) {
       setCheckingExistingAttendance(true);
       try {
-        const existing = await getAttendanceRecords({ startDate, endDate });
-        if (Array.isArray(existing) && existing.length > 0) {
+        const existing = await getAttendanceRecordsPaginated({ startDate, endDate, country: countryParam }, 1, 0);
+        if (existing.error || existing.total > 0) {
+          setOverrideNote(existing.error
+            ? "We couldn't check whether attendance already exists for these dates. Saving will overwrite any attendance already saved for these employees on these dates."
+            : `${existing.total} attendance record(s)${scope.label ? ` for ${scope.label}` : ""} already exist between ${formatDisplayDate(startDate)} and ${formatDisplayDate(endDate)}. Saving overwrites the days in this sheet.`);
           setPendingOverrideRows(validRows);
           return;
         }
@@ -1638,11 +1728,10 @@ export default function AttendancePage() {
     // surfaced as "No employees found", so the template never downloaded.)
     let templateEmployees = [];
     try {
-      const data = await getEmployees({ status: "Active" });
-      const list = data?.items || data || [];
-      templateEmployees = list.map((e) => ({
-        name: e.name || `Employee ${e.employeeCode || e.id}`,
-        id: e.id,
+      const list = await getEmployeeRoster({ status: "Active" });
+      templateEmployees = (Array.isArray(list) ? list : []).filter(scope.matches).map((e) => ({
+        name: e.name || `Employee ${e.employeeCode || e.employeeId}`,
+        id: e.employeeId,
         code: e.employeeCode || "",
         dept: e.department || "",
       }));
@@ -1651,7 +1740,7 @@ export default function AttendancePage() {
       return;
     }
     if (templateEmployees.length === 0) {
-      addToast?.("No active employees found (or the employee list couldn't be loaded). Add active employees before downloading the template.", "error");
+      addToast?.(`No active employees${scope.label ? ` in ${scope.label}` : ""} found (or the employee list couldn't be loaded). Add active employees before downloading the template.`, "error");
       return;
     }
 
@@ -1684,7 +1773,7 @@ export default function AttendancePage() {
       const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
       ws["!cols"] = headers.map((h) => ({ wch: Math.max(h.length, 18) }));
       XLSX.utils.book_append_sheet(wb, ws, "Attendance");
-      XLSX.writeFile(wb, "attendance_upload_template.xlsx");
+      XLSX.writeFile(wb, `attendance_upload_template${countrySuffix}.xlsx`);
       return;
     }
 
@@ -1763,8 +1852,8 @@ export default function AttendancePage() {
 
     const clockTag = hasClockData ? "_with_clock" : "_summary";
     const fileName = uploadMode === "month"
-      ? `attendance_template_${monthNames[uploadMonth].toLowerCase()}_${uploadYear}${clockTag}.xlsx`
-      : `attendance_template_${uploadYear}${clockTag}.xlsx`;
+      ? `attendance_template_${monthNames[uploadMonth].toLowerCase()}_${uploadYear}${clockTag}${countrySuffix}.xlsx`
+      : `attendance_template_${uploadYear}${clockTag}${countrySuffix}.xlsx`;
     XLSX.writeFile(wb, fileName);
   }
 
@@ -1780,7 +1869,7 @@ export default function AttendancePage() {
     for (let offset = 0; ; offset += pageSize) {
       const res = await getAttendanceSummaryByEmployee({
         startDate: range?.start, endDate: range?.end,
-        search, limit: pageSize, offset,
+        country: countryParam, search, limit: pageSize, offset,
       });
       if (res.error) break;
       out.push(...res.items);
@@ -1796,7 +1885,7 @@ export default function AttendancePage() {
     const dateStamp = toLocalDateStr(now);
 
     if (activeTab === "overview") {
-      const rows = records.map((r) => ({
+      const rows = visibleRecords.map((r) => ({
         "Employee ID": r.employeeId || "",
         "Employee Name": r.name || "",
         "Department": r.department || "",
@@ -1812,8 +1901,8 @@ export default function AttendancePage() {
       const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ "Employee ID": "" }], { header: headers });
       ws["!cols"] = headers.map((h) => ({ wch: Math.max(h.length, 16) }));
       XLSX.utils.book_append_sheet(wb, ws, safeSheetName(`Daily ${date}`));
-      XLSX.writeFile(wb, `attendance_daily_${date}.xlsx`);
-      addToast("success", `Exported daily attendance for ${date}`);
+      XLSX.writeFile(wb, `attendance_daily_${date}${countrySuffix}.xlsx`);
+      addToast?.(`Exported daily attendance for ${date}`, "success");
       return;
     }
 
@@ -1827,7 +1916,7 @@ export default function AttendancePage() {
         "Department": emp.department || "",
         "Period Start": start,
         "Period End": end,
-        "Total Working Days": emp.totalDays || 0,
+        "Days Recorded": emp.totalDays || 0,
         "Present Days": emp.present,
         "Paid Leave": Number(emp.paidLeaves) || 0,
         "Unpaid Leave": Number(emp.unpaidLeaves) || 0,
@@ -1838,18 +1927,21 @@ export default function AttendancePage() {
       const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ "Employee ID": "" }], { header: headers });
       ws["!cols"] = headers.map((h) => ({ wch: Math.max(h.length, 16) }));
       XLSX.utils.book_append_sheet(wb, ws, safeSheetName(`Records ${start} to ${end}`));
-      XLSX.writeFile(wb, `attendance_records_${rangeLabel}_${dateStamp}.xlsx`);
-      addToast("success", `Exported attendance records (${start} → ${end})`);
+      XLSX.writeFile(wb, `attendance_records_${rangeLabel}${countrySuffix}_${dateStamp}.xlsx`);
+      addToast?.(`Exported attendance records (${start} → ${end})`, "success");
       return;
     }
 
     if (activeTab === "summary") {
       const summaryRows = [
-        { Metric: "Total Employees", Value: totalEmployeeCount },
+        ...(scope.label ? [{ Metric: "Country", Value: scope.label }] : []),
+        { Metric: "Total Employees", Value: visibleEmployeeCount },
+        { Metric: "Active Employees", Value: visibleRecords.length },
         { Metric: "Present Days", Value: rangePresent },
         { Metric: "Absent Days", Value: rangeAbsent },
         { Metric: "Leave Days", Value: rangeOnLeave },
-        { Metric: "Total Working Days", Value: totalWorkingDays },
+        { Metric: "Days Recorded", Value: daysRecorded },
+        { Metric: "Working Days in Period", Value: totalBusinessDaysInRange ?? "Varies by country" },
       ];
       const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
       wsSummary["!cols"] = [{ wch: 28 }, { wch: 14 }];
@@ -1859,7 +1951,7 @@ export default function AttendancePage() {
         "Employee ID": emp.employeeId || "",
         "Employee Name": emp.name || "",
         "Department": emp.department || "",
-        "Total Working Days": emp.totalDays || 0,
+        "Days Recorded": emp.totalDays || 0,
         "Present Days": emp.present || 0,
         "Absent Days": emp.absent || 0,
         "Leave Days": emp.leave || 0,
@@ -1869,23 +1961,25 @@ export default function AttendancePage() {
       const wsDetail = XLSX.utils.json_to_sheet(detailRows.length ? detailRows : [{ "Employee ID": "" }], { header: detailHeaders });
       wsDetail["!cols"] = detailHeaders.map((h) => ({ wch: Math.max(h.length, 16) }));
       XLSX.utils.book_append_sheet(wb, wsDetail, "Detail");
-      XLSX.writeFile(wb, `attendance_summary_${dateStamp}.xlsx`);
-      addToast("success", "Exported attendance summary");
+      XLSX.writeFile(wb, `attendance_summary${countrySuffix}_${dateStamp}.xlsx`);
+      addToast?.("Exported attendance summary", "success");
       return;
     }
 
-    addToast("error", "No data to export for this tab");
+    addToast?.("No data to export for this tab", "error");
   }
 
-  const present = records.filter((r) => r.status === "present").length;
-  const absent = records.filter((r) => r.status === "absent").length;
-  const onLeave = records.filter((r) => r.status === "leave").length;
+  const present = visibleRecords.filter((r) => r.status === "present").length;
+  const absent = visibleRecords.filter((r) => r.status === "absent").length;
+  const onLeave = visibleRecords.filter((r) => r.status === "leave").length;
 
   // Range-based summary metrics. These are org-wide sums computed by the server
   // across EVERY employee, not sums over the loaded page — the table is paged,
   // so summing filteredSummary would under-report as soon as a second page
   // exists.
-  const totalWorkingDays = summaryTotals.totalDays || 0;
+  // Recorded attendance days (every status) — not calendar working days,
+  // which is totalBusinessDaysInRange.
+  const daysRecorded = summaryTotals.totalDays || 0;
   const rangePresent = summaryTotals.present || 0;
   const rangeAbsent = summaryTotals.absent || 0;
   const rangeOnLeave = summaryTotals.leave || 0;
@@ -1939,6 +2033,7 @@ export default function AttendancePage() {
               className="px-3 py-1.5 rounded-[10px] text-[13px] font-semibold text-foreground-muted hover:bg-background dark:hover:bg-surface-muted hover:text-foreground transition-all"
             >+ Next Week</button>
           </div>
+          <CountryScopeSelect scope={scope} testId="attendance-country-filter" className="sm:w-56" />
           <button
             onClick={exportAttendance}
             className="flex items-center gap-2 bg-surface border border-border rounded-[12px] px-4 py-2.5 text-[13px] font-bold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary hover:shadow-[0_2px_8px_rgba(25,197,138,0.15)] hover:-translate-y-[1px]"
@@ -1986,6 +2081,12 @@ export default function AttendancePage() {
         </div>
       )}
 
+      {scope.country && (
+        <p className="text-[12px] font-semibold text-foreground-muted -mt-2" data-testid="attendance-country-note">
+          Showing {scope.label} · {visibleEmployeeCount} employee{visibleEmployeeCount === 1 ? "" : "s"} ({visibleRecords.length} Active). Every tab, save and export uses this country.
+        </p>
+      )}
+
       <div className="bg-surface-muted rounded-[14px] p-1 w-fit flex flex-wrap">
         {tabs.map((t) => (
           <button
@@ -2012,8 +2113,8 @@ export default function AttendancePage() {
                 <Users className="w-5 h-5 text-category-teal" />
               </div>
               <div>
-                <p className="text-[22px] font-bold text-foreground">{totalEmployeeCount}</p>
-                <p className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted">Total Employees</p>
+                <p className="text-[22px] font-bold text-foreground">{visibleRecords.length}</p>
+                <p className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted">Active Employees</p>
               </div>
             </div>
             <div className="bg-surface border border-border rounded-[18px] p-5 flex items-center gap-3 shadow-[0_1px_3px_rgba(0,0,0,0.04)] transition-all duration-200 hover:shadow-[0_8px_24px_rgba(0,0,0,0.06)] hover:-translate-y-[1px]">
@@ -2051,10 +2152,12 @@ export default function AttendancePage() {
             </h3>
             {loading ? (
               <div className="text-center py-8 text-foreground-muted text-[13px]">Loading employees...</div>
-            ) : records.length === 0 ? (
+            ) : visibleRecords.length === 0 ? (
               <div className="text-center py-8">
                 <CalendarCheck size={32} className="mx-auto mb-2 opacity-40" />
-                No employees found. Add employees in the Employees section first.
+                {scope.country && records.length > 0
+                  ? `No Active employees in ${scope.label} yet. Choose another country, or add employees there in the Employees section.`
+                  : "No employees found. Add employees in the Employees section first."}
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -2072,7 +2175,7 @@ export default function AttendancePage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {records.map((r, i) => (
+                    {visibleRecords.map((r, i) => (
                       <tr key={r.employeeId || i} className="hover:bg-background dark:hover:bg-surface-muted transition-colors">
                         <td className="px-4 py-3 font-medium text-foreground">
                           <div className="flex items-center gap-2.5">
@@ -2087,7 +2190,7 @@ export default function AttendancePage() {
                           <div className="flex items-center gap-2">
                             <select
                               value={r.status}
-                              onChange={(e) => updateRecord(i, "status", e.target.value)}
+                              onChange={(e) => updateRecord(r.employeeId, "status", e.target.value)}
                               className={`rounded-[10px] border px-2.5 py-1 text-[11px] font-bold focus:outline-none transition-all duration-200 ${
                                 r.status === "present" ? "bg-primary/10 border-primary/20 text-primary"
                                 : r.status === "absent" ? "bg-error/10 border-error/20 text-error"
@@ -2109,7 +2212,7 @@ export default function AttendancePage() {
                           {r.status === "leave" ? (
                             <select
                               value={r.leaveType || "paid"}
-                              onChange={(e) => updateRecord(i, "leaveType", e.target.value)}
+                              onChange={(e) => updateRecord(r.employeeId, "leaveType", e.target.value)}
                               className={`rounded-[10px] border px-2.5 py-1 text-[11px] font-bold focus:outline-none transition-all duration-200 ${
                                 r.leaveType === "unpaid" ? "bg-foreground-muted/10 border-border text-foreground-muted"
                                 : r.leaveType === "sick" ? "bg-error/10 border-error/20 text-error"
@@ -2131,12 +2234,12 @@ export default function AttendancePage() {
                             <input
                               type="time"
                               value={r.checkIn}
-                              onChange={(e) => updateRecord(i, "checkIn", e.target.value)}
+                              onChange={(e) => updateRecord(r.employeeId, "checkIn", e.target.value)}
                               className="w-20 rounded-[10px] border border-border bg-background px-2 py-1 text-[12px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200"
                             />
                             <select
                               value={r.checkInPeriod}
-                              onChange={(e) => updateRecord(i, "checkInPeriod", e.target.value)}
+                              onChange={(e) => updateRecord(r.employeeId, "checkInPeriod", e.target.value)}
                               className="w-14 rounded-[10px] border border-border bg-background px-1 py-1 text-[12px] font-semibold text-foreground-muted focus:outline-none focus:border-primary transition-all duration-200"
                             >
                               <option value="AM">AM</option>
@@ -2149,12 +2252,12 @@ export default function AttendancePage() {
                             <input
                               type="time"
                               value={r.checkOut}
-                              onChange={(e) => updateRecord(i, "checkOut", e.target.value)}
+                              onChange={(e) => updateRecord(r.employeeId, "checkOut", e.target.value)}
                               className="w-20 rounded-[10px] border border-border bg-background px-2 py-1 text-[12px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200"
                             />
                             <select
                               value={r.checkOutPeriod}
-                              onChange={(e) => updateRecord(i, "checkOutPeriod", e.target.value)}
+                              onChange={(e) => updateRecord(r.employeeId, "checkOutPeriod", e.target.value)}
                               className="w-14 rounded-[10px] border border-border bg-background px-1 py-1 text-[12px] font-semibold text-foreground-muted focus:outline-none focus:border-primary transition-all duration-200"
                             >
                               <option value="AM">AM</option>
@@ -2168,7 +2271,7 @@ export default function AttendancePage() {
                             min="0"
                             placeholder="0"
                             value={r.breakMinutes}
-                            onChange={(e) => updateRecord(i, "breakMinutes", e.target.value)}
+                            onChange={(e) => updateRecord(r.employeeId, "breakMinutes", e.target.value)}
                             className="w-16 rounded-[10px] border border-border bg-background px-2 py-1 text-[12px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200"
                           />
                         </td>
@@ -2223,7 +2326,7 @@ export default function AttendancePage() {
                     className="w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200"
                   >
                     <option value="">Select employee...</option>
-                    {records.map((r) => (
+                    {visibleRecords.map((r) => (
                       <option key={r.employeeId} value={r.employeeId}>{r.name}</option>
                     ))}
                   </select>
@@ -2280,11 +2383,11 @@ export default function AttendancePage() {
             <div className="flex flex-wrap items-center gap-4 mb-4 p-3 bg-background rounded-[12px] border border-border">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={excludeWeekends} onChange={(e) => setExcludeWeekends(e.target.checked)} className="accent-primary rounded" />
-                <span className="text-[13px] text-foreground-muted">Exclude Sat &amp; Sun</span>
+                <span className="text-[13px] text-foreground-muted">Exclude weekly off days ({weeklyOffLabel})</span>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={excludeHolidays} onChange={(e) => setExcludeHolidays(e.target.checked)} className="accent-primary rounded" />
-                <span className="text-[13px] text-foreground-muted">Exclude Holidays <span className="text-[11px] text-foreground-muted">({holidays.length} loaded)</span></span>
+                <span className="text-[13px] text-foreground-muted">Exclude Holidays <span className="text-[11px] text-foreground-muted">({scopeHolidays.length}{scopeCountries?.length === 1 ? ` for ${scopeCountries[0]}` : " across your countries"})</span></span>
               </label>
             </div>
 
@@ -2605,7 +2708,7 @@ export default function AttendancePage() {
                     <div className="bg-surface-muted rounded-[18px] shadow-xl w-full max-w-md mx-4 p-6">
                       <h3 className="text-[16px] font-bold text-foreground mb-2">Attendance already exists</h3>
                       <p className="text-[13px] text-foreground-muted mb-5">
-                        Attendance for this payroll period already exists. Do you want to override the existing attendance?
+                        {overrideNote || "Attendance for this payroll period already exists."} Do you want to override the existing attendance?
                       </p>
                       <div className="flex justify-end gap-3">
                         <button
@@ -2720,8 +2823,8 @@ export default function AttendancePage() {
                     <p className="text-[18px] font-bold text-foreground">{summaryTotal}</p>
                   </div>
                   <div className="bg-primary/10 rounded-[12px] p-3 text-center border border-primary/20">
-                    <p className="text-[11px] font-bold uppercase tracking-widest text-primary">Total Working Days</p>
-                    <p className="text-[18px] font-bold text-primary">{totalWorkingDays}</p>
+                    <p className="text-[11px] font-bold uppercase tracking-widest text-primary">Days Recorded</p>
+                    <p className="text-[18px] font-bold text-primary">{daysRecorded}</p>
                   </div>
                   <div className="bg-warning/10 rounded-[12px] p-3 text-center border border-warning/20">
                     <p className="text-[11px] font-bold uppercase tracking-widest text-warning">Present Days</p>
@@ -2739,7 +2842,7 @@ export default function AttendancePage() {
                       <tr className="border-b border-border">
                         <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Employee</th>
                         <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Department</th>
-                        <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Total Working Days</th>
+                        <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Days Recorded</th>
                         <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Present Days</th>
                         <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Paid Leave</th>
                         <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Unpaid Leave</th>
@@ -2826,11 +2929,11 @@ export default function AttendancePage() {
             <div className="space-y-4">
               <div className="flex items-center justify-between py-2 border-b border-border">
                 <span className="text-[13px] text-foreground-muted">Total Employees</span>
-                <span className="text-[18px] font-bold text-foreground">{totalEmployeeCount}</span>
+                <span className="text-[18px] font-bold text-foreground">{visibleEmployeeCount}</span>
               </div>
               <div className="flex items-center justify-between py-2 border-b border-border">
                 <span className="text-[13px] text-category-teal font-medium">Active Employees</span>
-                <span className="text-[18px] font-bold text-category-teal">{records.length}</span>
+                <span className="text-[18px] font-bold text-category-teal">{visibleRecords.length}</span>
               </div>
               <div className="flex items-center justify-between py-2 border-b border-border">
                 <span className="text-[13px] text-primary font-medium">Present Days</span>
@@ -2845,8 +2948,19 @@ export default function AttendancePage() {
                 <span className="text-[18px] font-bold text-info">{rangeOnLeave}</span>
               </div>
               <div className="flex items-center justify-between py-2 border-b border-border">
-                <span className="text-[13px] text-warning font-medium">Total Working Days (selected period)</span>
-                <span className="text-[18px] font-bold text-warning">{totalWorkingDays}</span>
+                <span className="text-[13px] text-foreground-muted font-medium">Days Recorded (all statuses)</span>
+                <span className="text-[18px] font-bold text-foreground">{daysRecorded}</span>
+              </div>
+              <div className="flex items-center justify-between py-2 border-b border-border">
+                <span className="text-[13px] text-warning font-medium">
+                  Working Days in Period
+                  <span className="block text-[11px] text-foreground-muted font-normal">
+                    {totalBusinessDaysInRange == null
+                      ? "Differs by country — choose a country at the top to see it"
+                      : `Calendar days minus weekly off days (${weeklyOffLabel})${excludeHolidays ? " and holidays" : ""}`}
+                  </span>
+                </span>
+                <span className="text-[18px] font-bold text-warning">{totalBusinessDaysInRange ?? "—"}</span>
               </div>
             </div>
           </div>

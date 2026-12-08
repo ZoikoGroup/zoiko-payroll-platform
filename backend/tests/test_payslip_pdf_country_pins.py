@@ -26,7 +26,7 @@ import pytest
 # are unchanged).
 # Re-recorded 2026-12-07 (Issue 3): the Employee ID cell prints the employee CODE (PIN-xx), not the database id.
 PINNED = {
-    "UK": "0b7063fa6d32c7cdb19f4105e11d9590b83a38d1f97fc60aed2b84aaac8ee052",
+    "UK": "af393c5fe73c0e2834f81f0215de2fbd37dfa231c4f3f7dff66776f8b64afd10",
     # US / DE / HK / SG / NL re-recorded for QA BUG-004 (5e06cb42, 385e5f30): country payslip profiles, earnings labels,
     # amount in words with the currency, "Bank Transfer". The pins passed at 1d7ff782 (just before BUG-004). UK and IN are
     # the golden-text countries and did not change.

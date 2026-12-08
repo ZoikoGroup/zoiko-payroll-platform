@@ -567,6 +567,8 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "bsn", label: "BSN (Burgerservicenummer)", type: "text", placeholder: "9 digits", required: true, strip: ". -", pattern: /^\d{9}$/, check: bsnPassesElfproef, error: "BSN must be the 9-digit Burgerservicenummer and pass the eleven-test — check it against the identity document." },
     { key: "iban", label: "IBAN", type: "text", placeholder: "NL + 16 characters", upper: true, strip: " ", pattern: /^NL\d{2}[A-Z]{4}\d{10}$/, check: ibanPassesMod97, error: "Dutch IBAN must be NL, 2 check digits, a 4-letter bank code and 10 digits, with valid check digits." },
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
+    // Payroll facts (generated from the backend): the first declaration creates the NL statutory profile.
+    ...REGISTRY_FIELD_SPECS.NL,
   ],
   // Mexico — mirrors backend MXEmployeeValidation (ZP-MX-ENG-001 §12). Format only:
   // the CURP / NSS / CLABE check digits await their saved sources (S31–S33),

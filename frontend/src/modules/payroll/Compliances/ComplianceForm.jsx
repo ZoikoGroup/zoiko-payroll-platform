@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Shield, Upload, Info } from "lucide-react";
 import { getCountryMeta } from "../../../service/payrollService";
+import { normalizeCountryCode } from "../../../utils/currency";
 import { getComplianceLabels } from "../../../utils/jurisdictionLabels";
 import {
   getJurisdictionTaxFields,
@@ -11,6 +12,7 @@ import { useOrganization } from "../../../context/OrganizationContext";
 import { useEntitledCountries } from "../EntitledCountriesContext";
 
 function getBaseFields(country, paysUk = false) {
+  const code = normalizeCountryCode(country) || country;
   const fields = [
     { label: "Company Legal Name", field: "name", type: "text" },
     { label: "Company Type", field: "type", type: "text" },
@@ -31,7 +33,7 @@ function getBaseFields(country, paysUk = false) {
   // === "BC" specifically — the engine checks each EMPLOYEE's own work
   // state, not the org's single default state, so an org whose default
   // state is elsewhere can still have BC employees.
-  if (country === "CA") {
+  if (code === "CA") {
     fields.push({
       label: "BC Employer Health Tax — Employer Classification",
       field: "bcEhtEmployerClassification",
@@ -62,10 +64,12 @@ function getBaseFields(country, paysUk = false) {
   // closed the same way for UK RTI.
   // Also for an org whose primary country isn't the UK but which pays UK
   // employees — their payslips and RTI filings carry these references.
-  if (country === "UK" || paysUk) {
+  // UK-default orgs edit both in the Business Registration & Tax
+  // Identification grid below (validated + synced to taxIdentifiers).
+  if (code !== "UK" && paysUk) {
     fields.push(
-      { label: "PAYE Reference", field: "payeReference", type: "text" },
-      { label: "Accounts Office Reference", field: "accountsOfficeReference", type: "text" },
+      { label: "PAYE Reference", field: "payeReference", type: "text", placeholder: "e.g. 123/AB45678" },
+      { label: "Accounts Office Reference", field: "accountsOfficeReference", type: "text", placeholder: "e.g. 123PX00012345" },
     );
   }
   return fields;
@@ -169,6 +173,7 @@ export default function ComplianceForm({ companyDetails, onUpdate, onTaxIdentifi
                 type="text"
                 value={companyDetails?.[f.field] || ""}
                 onChange={(e) => handleChange(f.field, e.target.value)}
+                placeholder={f.placeholder || ""}
                 className="w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground placeholder:text-foreground-muted focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200"
               />
             )}
@@ -224,7 +229,14 @@ export default function ComplianceForm({ companyDetails, onUpdate, onTaxIdentifi
               // fits that field: a German org registered before the Steuernummer
               // became primary holds its USt-IdNr. there, which is not a Steuernummer.
               const legacyTaxNo = companyDetails?.taxNo || "";
-              const legacyFallback = f.primary && legacyTaxNo && isJurisdictionTaxValueValid(f, legacyTaxNo) ? legacyTaxNo : "";
+              const legacyFallback =
+                f.primary && legacyTaxNo && isJurisdictionTaxValueValid(f, legacyTaxNo)
+                  ? legacyTaxNo
+                  : f.key === "paye_reference"
+                    ? (companyDetails?.payeReference || "")
+                    : f.key === "accounts_office_reference"
+                      ? (companyDetails?.accountsOfficeReference || "")
+                      : "";
               const value = companyDetails?.taxIdentifiers?.[f.key] ?? legacyFallback;
               const invalid = Boolean(value) && !isJurisdictionTaxValueValid(f, value);
               return (

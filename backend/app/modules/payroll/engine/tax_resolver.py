@@ -402,6 +402,12 @@ def get_jurisdiction_change_block_reason(db: Session, old_country: Optional[str]
     br_refusal = entering_brazil_refusal(old_country, new_country)
     if br_refusal:
         return br_refusal
+    # Italy (paused 2026-12-08, italy_dormancy).
+    from app.modules.payroll.italy_dormancy import entering_italy_refusal
+
+    it_refusal = entering_italy_refusal(old_country, new_country)
+    if it_refusal:
+        return it_refusal
     # ZA, JP, NZ, PL, MY and BE have no dormancy switch (owner decision 2026-11-25,
     # gate removal): like Spain, they open on the registry / Active-pack check below.
 

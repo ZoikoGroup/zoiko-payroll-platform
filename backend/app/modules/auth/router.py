@@ -369,6 +369,15 @@ def sign_in_providers():
     return social.provider_status()
 
 
+@router.get("/paused-countries", summary="Registration countries paused on this server (hidden from sign-up)")
+def paused_registration_countries():
+    """Public: sign-up hides these countries. Italy while IT_TENANT_ONBOARDING_ENABLED is off (italy_dormancy);
+    the backend refuses them anyway, this only keeps them out of the dropdown."""
+    from app.modules.payroll import italy_dormancy
+
+    return {"countries": ["Italy"] if italy_dormancy.paused() else []}
+
+
 @router.get("/microsoft/login", summary="Start Microsoft sign-in (existing account → session)")
 def microsoft_login(request: Request):
     return _social_start_response("microsoft", "login")

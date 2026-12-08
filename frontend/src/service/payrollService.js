@@ -759,9 +759,10 @@ export const getPayrollHolidays = async (year, country) => {
   return await api.get("/api/payroll/holidays", { params: { ...(year ? { year } : {}), ...(country ? { country } : {}) } });
 };
 
-export const upsertPayrollHolidays = async (holidays) => {
+export const upsertPayrollHolidays = async (holidays, country) => {
   // holidays: [{ date: "2026-01-26", name: "Republic Day" }, ...]
-  return await api.post("/api/payroll/holidays/bulk", { holidays });
+  // country: one of the org's payroll countries; omitted = the org's own.
+  return await api.post("/api/payroll/holidays/bulk", { holidays, ...(country ? { country } : {}) });
 };
 
 export const deletePayrollHoliday = async (id) => {
@@ -1105,6 +1106,10 @@ export const getEmployeeRoster = async (params = {}) => {
     // Add default attendance + compensation fields
     return records.map((emp) => ({
       employeeId: emp.id,
+      employeeCode: emp.employee_code || "",
+      // The employee's own status (Active / On Leave / Inactive) — `status`
+      // below is the attendance status of the row.
+      employeeStatus: emp.status || null,
       name: emp.name,
       department: emp.department,
       designation: emp.designation,
@@ -1245,11 +1250,13 @@ export const getAttendanceRecordsPaginated = async (params = {}, limit = 100, of
 // must not total just the loaded page, which under-reports as soon as there
 // is a second page.
 export const getAttendanceSummaryByEmployee = async (
-  { startDate, endDate, search, limit = 100, offset = 0 } = {}
+  { startDate, endDate, search, country, limit = 100, offset = 0 } = {}
 ) => {
   try {
+    // country: only employees whose effective country is this code (the
+    // Attendance page's country filter); omitted = every employee.
     const res = await api.get("/api/payroll/attendance/summary/by-employee", {
-      params: { startDate, endDate, search, limit, offset },
+      params: { startDate, endDate, search, country, limit, offset },
     });
     const items = Array.isArray(res) ? res : res?.data || res?.items || [];
     return {

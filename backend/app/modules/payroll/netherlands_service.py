@@ -970,11 +970,18 @@ def resolve_nl_calc_inputs(db: Session, organization_id: int, employee, as_of: O
         _, _, table_period = normalise_period(getattr(employee, "pay_frequency", None) or "Monthly")
     except Exception:
         table_period = None  # the engine raises the precise period block
-    color = getattr(profile, "nl_table_color", None)
-    residence = getattr(profile, "nl_residence_variant", None)
-    bsn = ((getattr(employee, "compliance_fields", None) or {}).get("bsn") or "").strip()
+    # The facts the calculation will use (owner decisions 2026-12-08): the profile's own, else the employee
+    # record's, else the ordinary-employee defaults; the engine lists each fallback as a warning.
+    from app.modules.payroll.engine.countries.netherlands import effective_profile
+
+    recorded = dict(getattr(employee, "compliance_fields", None) or {})
+    effective, _notes = effective_profile(profile, recorded)
+    color = effective.get("nl_table_color")
+    residence = effective.get("nl_residence_variant")
+    bsn = (recorded.get("bsn") or "").strip()
     return {
         "nl_statutory_profile": profile,
+        "nl_recorded_facts": recorded if profile is None else None,
         "nl_organization_id": organization_id,
         "nl_employee_id": employee.id,
         "nl_with_tax_credit": None if instruction is None else bool(instruction.apply_tax_credit),
@@ -1053,14 +1060,18 @@ def nl_run_preflight(db: Session, run: PayrollRun) -> List[dict]:
                .filter(PayrollNlEmployerProfile.organization_id == run.organization_id,
                        PayrollNlEmployerProfile.effective_to.is_(None)).first())
     if profile is None:
-        checks.append(_check(None, "employer_profile", "no Netherlands employer profile", "BLOCK", "employer",
+        # Owner decision 2026-12-08: the employer registration does not change any payslip amount, so it warns at
+        # approval; the wage-tax return (loonaangifte) still refuses without it (netherlands_filing_service).
+        checks.append(_check(None, "employer_profile", "no Netherlands employer profile - needed before the "
+                             "wage-tax return (loonaangifte) is filed", "WARN", "employer",
                              "Create the employer registration (spec §10)"))
     else:
         if not profile.loonheffingennummer or not profile.registration_verified_at:
-            checks.append(_check(None, "loonheffingennummer", "loonheffingennummer not recorded / not verified",
-                                 "BLOCK", "employer", "Verify against the Belastingdienst registration letter (NL-029)"))
+            checks.append(_check(None, "loonheffingennummer", "loonheffingennummer not recorded / not verified - "
+                                 "needed before the wage-tax return is filed", "WARN", "employer",
+                                 "Verify against the Belastingdienst registration letter (NL-029)"))
         if profile.cao_status == "UNKNOWN":
-            checks.append(_check(None, "cao_status", "CAO / mandatory pension applicability is UNKNOWN", "BLOCK",
+            checks.append(_check(None, "cao_status", "CAO / mandatory pension applicability is UNKNOWN", "WARN",
                                  "employer", "Resolve CAO and sector-pension applicability (NL-043)"))
     for item in _nl_items(db, run):
         snapshot = item.nl_calculation_snapshot

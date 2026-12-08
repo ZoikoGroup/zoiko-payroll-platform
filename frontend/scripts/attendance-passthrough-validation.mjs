@@ -274,7 +274,7 @@ describe("AttendancePage.jsx wiring", () => {
 
   it("reads totals off the summary response for the stat cards", () => {
     expect(PAGE_SRC).toContain("setSummaryTotals(res.totals || {");
-    expect(PAGE_SRC).toContain("const totalWorkingDays = summaryTotals.totalDays || 0");
+    expect(PAGE_SRC).toContain("const daysRecorded = summaryTotals.totalDays || 0");
   });
 
   it("passes search on both summary call sites", () => {

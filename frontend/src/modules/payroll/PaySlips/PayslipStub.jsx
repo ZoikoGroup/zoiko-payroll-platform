@@ -589,54 +589,6 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             </div>
             )}
 
-            {/* UK: tax-year-to-date totals and the employer's contributions */}
-            {!isBlocked && isUk && ukDetails && (
-            <div className="mb-5 grid grid-cols-2 gap-6" data-testid="uk-payslip-ytd">
-              <div className="rounded-[8px] border border-border p-4">
-                <p className="mb-2 text-[12px] font-bold uppercase tracking-wider text-foreground-muted">Year to date ({ukDetails.taxYear})</p>
-                <dl className="space-y-1 text-[13px]">
-                  {[
-                    ["Gross pay", ukDetails.ytd.gross],
-                    ["Income tax (PAYE)", ukDetails.ytd.tax],
-                    ["National Insurance", ukDetails.ytd.ni],
-                    ["Workplace pension", ukDetails.ytd.pension],
-                    ...(ukDetails.ytd.studentLoan ? [["Student loan", ukDetails.ytd.studentLoan]] : []),
-                    ...(ukDetails.ytd.postgradLoan ? [["Postgraduate loan", ukDetails.ytd.postgradLoan]] : []),
-                  ].map(([label, amount]) => (
-                    <div key={label} className="flex justify-between gap-3">
-                      <dt className="text-foreground-muted">{label}</dt><dd className="text-foreground">{fmt(amount)}</dd>
-                    </div>
-                  ))}
-                  <div className="flex justify-between gap-3 border-t border-border pt-1 font-semibold">
-                    <dt className="text-foreground">Net pay</dt><dd className="text-foreground">{fmt(ukDetails.ytd.net)}</dd>
-                  </div>
-                </dl>
-              </div>
-              <div className="rounded-[8px] border border-border p-4">
-                <p className="mb-2 text-[12px] font-bold uppercase tracking-wider text-foreground-muted">
-                  Employer contributions — not deducted from your pay
-                </p>
-                <dl className="space-y-1 text-[13px]">
-                  {[
-                    ["Employer National Insurance", payslip.employerNi],
-                    ["Employer pension", payslip.employerPension],
-                    ["Employer NI to date", ukDetails.ytd.employerNi],
-                    ["Employer pension to date", ukDetails.ytd.employerPension],
-                  ].map(([label, amount]) => (
-                    <div key={label} className="flex justify-between gap-3">
-                      <dt className="text-foreground-muted">{label}</dt><dd className="text-foreground">{fmt(amount)}</dd>
-                    </div>
-                  ))}
-                </dl>
-                {payslip.autoEnrolmentStatus && (
-                  <p className="mt-2 text-[12px] text-foreground-muted">
-                    Pension auto-enrolment: {String(payslip.autoEnrolmentStatus).replace(/_/g, " ").toLowerCase()}
-                  </p>
-                )}
-              </div>
-            </div>
-            )}
-
             {/* COMPONENTS NOT CALCULATED (component-level skip-and-continue, 2026-12-06) */}
             {!isBlocked && (payslip.calculationWarnings?.skipped?.length > 0 || payslip.calculationWarnings?.warnings?.length > 0) && (
             <div className="mb-5 rounded-[8px] border border-warning/30 bg-warning/10 px-4 py-3" data-testid="payslip-calculation-warnings">
@@ -653,7 +605,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             )}
 
             {/* NET SALARY IN WORDS */}
-            {!isBlocked && !isUk && (
+            {!isBlocked && (
             <div className="mb-5">
               <p className="text-[13px] font-bold text-foreground mb-2">Net Salary in Words</p>
               <p className="text-[13px] text-foreground-muted">
@@ -667,7 +619,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             <div className="border border-border rounded-[8px] overflow-hidden mb-6">
               <div className="grid grid-cols-2 border-b border-border">
                 <div className="px-4 py-3 text-[12px] font-bold text-foreground-muted uppercase tracking-wider border-r border-border">Payment Mode</div>
-                <div className="px-4 py-3 text-[12px] font-bold text-foreground-muted uppercase tracking-wider">{isUk ? "Pay Date" : "Salary Credit Date"}</div>
+                <div className="px-4 py-3 text-[12px] font-bold text-foreground-muted uppercase tracking-wider">Salary Credit Date</div>
               </div>
               <div className="grid grid-cols-2">
                 <div className="px-4 py-3 text-[13px] font-medium text-foreground border-r border-border">{payslipPaymentModeText(payslip.country || payslip.countryCode)}</div>
@@ -677,7 +629,12 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             )}
 
             {/* FOOTER */}
-            <div className="ps-footer border-t border-border pt-4 text-center">
+            <div className="ps-footer border-t border-border pt-4 text-center space-y-1">
+              {isUk && (
+                <p className="text-[11px] text-foreground-muted">
+                  Keep this payslip — you may need it as proof of income. Questions about your tax code: HMRC, gov.uk/tax-codes.
+                </p>
+              )}
               <p className="text-[11px] text-foreground-muted">This is a computer-generated payslip and does not require a signature.</p>
             </div>
           </div>
