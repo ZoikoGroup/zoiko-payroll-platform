@@ -2522,6 +2522,8 @@ export const prepareHkEmpfSubmission = (contributionPeriod) => api.post(`${HK}/e
 export const transitionHkEmpfSubmission = (id, payload) => api.post(`${HK}/empf/submissions/${id}/transition`, payload);
 export const estimateHkSalariesTax = (payload) => api.post(`${HK}/salaries-tax/estimate`, payload);
 export const getHkRunPreflight = (runId) => api.get(`${HK}/runs/${runId}/preflight`);
+export const getHkTestDataPlan = () => api.get(`${HK}/test-data/plan`);
+export const createHkTestProfiles = () => api.post(`${HK}/test-data/profiles`, {});
 export const getSaRunPreflight = (runId) => api.get(`${SA}/runs/${runId}/preflight`);
 export const getSaRunFingerprint = (runId) => api.get(`${SA}/runs/${runId}/fingerprint`);
 export const createSaCorrection = (payslipId, payload) => api.post(`${SA}/payslips/${payslipId}/correction`, payload);

@@ -61,5 +61,13 @@ check("the panel saves through the existing statutory-profile endpoint", /create
 check("the panel never destructures useLoad as an object", !/\{ data: employees \}/.test(panel));
 check("the panel is mounted on the HK Compliance Centre", /<HKProfileImportPanel employees=\{employees\} \/>/.test(read(resolve(SRC, `${dir}HKComplianceCentreTab.jsx`))));
 
+const td = read(resolve(SRC, `${dir}HKTestDataPanel.jsx`));
+const svcJs = read(resolve(SRC, "service/payrollService.js"));
+check("test-data panel reads useLoad as an array", /const \[plan, planError, , refresh\] = useLoad\(getHkTestDataPlan\)/.test(td));
+check("test-data panel renders nothing for a non-test org (plan refused)", /if \(planError \|\| !plan\) return null/.test(td));
+check("test-data panel previews via the plan before writing", /data-testid="hk-test-data-preview"/.test(td) && /onClick=\{\(\) => setDialog\(true\)\}/.test(td) && /createHkTestProfiles\(\)/.test(td));
+check("test-data panel is mounted on the HK Compliance Centre", /<HKTestDataPanel \/>/.test(read(resolve(SRC, `${dir}HKComplianceCentreTab.jsx`))));
+check("HK test-data calls use the plan and profiles routes", /\$\{HK\}\/test-data\/plan/.test(svcJs) && /\$\{HK\}\/test-data\/profiles/.test(svcJs));
+
 if (failures.length) { console.error("hk-profile-import validation FAILED:\n - " + failures.join("\n - ")); process.exit(1); }
 console.log("hk-profile-import validation passed");
