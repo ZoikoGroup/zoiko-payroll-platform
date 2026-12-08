@@ -1481,6 +1481,14 @@ POST,/api/super-admin/compliance/ireland/rpn-snapshots,worker,create,rpn-snapsho
 DELETE,/api/super-admin/compliance/ireland/rpn-snapshots/{snapshot_id},worker,delete,rpn-snapshots,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),payroll_ie_rpn_snapshots,yes,RPN snapshot hard delete is un-audited; retired with the rest of the RPN surface
 POST,/api/super-admin/compliance/italy/calculation-preview,platform,create,calculation-preview,super_admin,platform,,,,yes,verified synthetic: inline synthetic facts; returns gross/deductions/netPay only
 GET,/api/super-admin/compliance/italy/readiness,platform,read,readiness,super_admin,platform,,,,no,
+PUT,/api/super-admin/compliance/japan/earning-classes/{row_id},platform,update,earning-classes,super_admin,platform,,,,no,
+GET,/api/super-admin/compliance/japan/import-template,platform,read,import-template,super_admin,platform,,,,no,
+GET,/api/super-admin/compliance/japan/packs/{pack_row_id}/earning-classes,platform,read,earning-classes,super_admin,platform,,,,no,
+GET,/api/super-admin/compliance/japan/packs/{pack_row_id}/progress,platform,read,progress,super_admin,platform,,,,no,
+GET,/api/super-admin/compliance/japan/packs/{pack_row_id}/scalars,platform,read,scalars,super_admin,platform,,,,no,
+POST,/api/super-admin/compliance/japan/packs/{pack_row_id}/tables/{table}/import,platform,create,import,super_admin,platform,,,,no,
+PUT,/api/super-admin/compliance/japan/scalars/{row_id},platform,update,scalars,super_admin,platform,,,,no,
+GET,/api/super-admin/compliance/japan/tables,platform,read,tables,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/jurisdiction-summary,platform,read,jurisdiction-summary,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/jurisdictions,platform,read,jurisdictions,super_admin,platform,,,,no,
 POST,/api/super-admin/compliance/jurisdictions/{country}/service-registry,platform,create,service-registry,super_admin,platform,,,payroll_employees|payslip_items,yes,verified metadata: returns country/availability/updatedAt only
