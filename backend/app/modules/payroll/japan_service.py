@@ -1189,12 +1189,51 @@ def _jp_create_version(db: Session, model, organization_id: int, employee_id: Op
     return row
 
 
+def jp_corporate_number_ok(value: str) -> bool:
+    """NTA corporate number: 13 digits whose first digit is the check digit,
+    9 - (sum(Pn x Qn) mod 9) over the 12 base digits counted from the right
+    (Qn = 1 for odd n, 2 for even n). A public algorithm, not a statutory value."""
+    text = str(value or "")
+    if len(text) != 13 or not text.isdigit():
+        return False
+    base = text[1:][::-1]
+    total = sum(int(digit) * (1 if (n % 2 == 1) else 2) for n, digit in enumerate(base, start=1))
+    return int(text[0]) == 9 - (total % 9)
+
+
+def jp_registration_errors(data: dict) -> None:
+    """Field checks for an employer registration, run before it is saved as a DRAFT (the engine reads only an approved one)."""
+    from app.modules.payroll.engine.countries import japan_content as content
+
+    if data.get("health_insurer_type") not in content.HEALTH_INSURER_TYPES:
+        raise BadRequestException(f"health_insurer_type must be one of {', '.join(content.HEALTH_INSURER_TYPES)}.")
+    if data.get("ei_industry_class") not in content.EI_CLASSES:
+        raise BadRequestException(f"ei_industry_class must be one of {', '.join(content.EI_CLASSES)}.")
+    if data.get("withholding_payer_status") not in (None, "STANDARD", "SMALL_EMPLOYER_SPECIAL"):
+        raise BadRequestException("withholding_payer_status must be STANDARD or SMALL_EMPLOYER_SPECIAL.")
+    corporate = data.get("corporate_number")
+    if corporate is not None and not jp_corporate_number_ok(corporate):
+        raise BadRequestException("corporate_number must be the 13-digit NTA corporate number (its check digit does not match).")
+    labour = data.get("labour_insurance_number")
+    if labour is not None and not (str(labour).isdigit() and len(str(labour)) == 14):
+        raise BadRequestException("labour_insurance_number must be exactly 14 digits.")
+    prefecture = data.get("health_insurer_prefecture")
+    if prefecture is not None and not (str(prefecture).isdigit() and len(str(prefecture)) == 2 and 1 <= int(prefecture) <= 47):
+        raise BadRequestException("health_insurer_prefecture must be a two-digit JIS code 01-47.")
+    if data.get("health_insurer_type") == "KYOKAI_KENPO" and prefecture is None:
+        raise BadRequestException("Kyokai Kenpo needs the prefecture (JIS code 01-47): its health rate is set per prefecture.")
+    start, end = data.get("effective_from"), data.get("effective_to")
+    if start and end and end < start:
+        raise BadRequestException("effective_to cannot be before effective_from.")
+
+
 def record_employer_registration(db: Session, organization_id: int, payload: dict,
                                  actor_id: Optional[int]):
     m = _jp_models()
     data = _jp_clean(payload, JP_EMPLOYER_FIELDS,
                      required=("effective_from", "health_insurer_type",
                                "ei_industry_class"))
+    jp_registration_errors(data)
     return _jp_create_version(db, m.PayrollJpEmployerRegistration, organization_id, None,
                               data, actor_id, "jp_employer_registration")
 
@@ -1212,11 +1251,34 @@ def record_work_conditions(db: Session, organization_id: int, payload: dict,
                               data, actor_id, "jp_work_conditions")
 
 
+def jp_worker_profile_errors(data: dict) -> None:
+    """Field checks for a worker tax profile (declaration class, residency, dependants, prefecture) before it is saved as a DRAFT."""
+    from app.modules.payroll.engine.countries import japan_content as content
+
+    declaration = data.get("declaration_class")
+    if declaration is not None and declaration not in content.DECLARATION_CLASSES:
+        raise BadRequestException(f"declaration_class must be one of {', '.join(content.DECLARATION_CLASSES)} "
+                                  "(the withholding column; only the monthly primary and secondary columns are supported).")
+    residency = data.get("residency_status")
+    if residency is not None and residency not in content.RESIDENCY_STATUSES:
+        raise BadRequestException(f"residency_status must be one of {', '.join(content.RESIDENCY_STATUSES)}.")
+    dependants = data.get("dependants_count")
+    if dependants is not None and dependants < 0:
+        raise BadRequestException("dependants_count cannot be negative.")
+    prefecture = data.get("residence_prefecture")
+    if prefecture is not None and not (str(prefecture).isdigit() and len(str(prefecture)) == 2 and 1 <= int(prefecture) <= 47):
+        raise BadRequestException("residence_prefecture must be a two-digit JIS code 01-47.")
+    start, end = data.get("effective_from"), data.get("effective_to")
+    if start and end and end < start:
+        raise BadRequestException("effective_to cannot be before effective_from.")
+
+
 def record_worker_tax_profile(db: Session, organization_id: int, employee_id: int,
                               payload: dict, actor_id: Optional[int]):
     m = _jp_models()
     _jp_employee(db, organization_id, employee_id)
     data = _jp_clean(payload, JP_PROFILE_FIELDS, required=("effective_from",))
+    jp_worker_profile_errors(data)
     return _jp_create_version(db, m.PayrollJpWorkerTaxProfile, organization_id,
                               employee_id, data, actor_id, "jp_worker_tax_profile")
 
