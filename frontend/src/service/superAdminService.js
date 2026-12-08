@@ -143,24 +143,6 @@ export const listNlOrganizations = () => apiFetch(`${NL_SA}/organizations`);
 export const getNlEmployerReadiness = (orgId) =>
   apiFetch(`${NL_SA}/employer-profile/readiness`, { params: { org_id: orgId } });
 
-export const listNlTaxTables = () => apiFetch(`${NL_SA}/tax-tables`);
-export const transitionNlTaxTable = (id, action, reason) =>
-  apiFetch(`${NL_SA}/tax-tables/${id}/${action}`, { method: "PUT", body: reason ? { reason } : {} });
-// Multipart upload: apiFetch JSON-encodes bodies, so the file goes through fetch.
-export const importNlTaxTable = async (file, fields) => {
-  const formData = new FormData();
-  formData.append("file", file);
-  Object.entries(fields).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== "") formData.append(k, v); });
-  const token = getAccessToken();
-  const res = await fetch(`${API_BASE}${NL_SA}/tax-tables/import`, {
-    method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: formData,
-  });
-  let data = {};
-  try { data = await res.json(); } catch { /* non-JSON */ }
-  if (!res.ok) throw new Error(data.detail || "Import failed.");
-  return data;
-};
-
 export const getNlPackRows = (kind, on) => apiFetch(`${NL_SA}/${kind}`, { params: on ? { on } : {} });
 
 export const listNlEarningClassifications = () => apiFetch(`${NL_SA}/earning-classifications`);

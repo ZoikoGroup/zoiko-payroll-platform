@@ -68,26 +68,12 @@ def test_statutory_pack_content_is_read_only(db, nlx):
         assert c.post(f"{BASE}/wkr-bands", json={}).status_code == 405
 
 
-def test_tax_table_import_and_four_eyes(db, nlx):
-    # One principal per block: _http overrides the app's dependencies globally.
-    csv = b"wage_from,wage_to,aow_cohort,with_tax_credit,withholding_amount\n0,,BELOW_AOW,true,100.00\n"
+def test_tax_table_import_routes_are_removed(db, nlx):
+    # 2026-12-08 (Plan B): wage tax uses the official Rekenvoorschriften formula; there is no table import.
     with http(db, SA_A) as a:
-        r = a.post(f"{BASE}/tax-tables/import", files={"file": ("synthetic.csv", csv, "text/csv")},
-                   data={"jurisdiction_pack_id": nlx.pack.id, "tax_year": 2027, "table_color": "WHITE",
-                         "table_kind": "PERIOD", "period": "MONTH", "residence_variant": "NL"})
-        assert r.status_code == 200, r.text
-        fid = r.json()["id"]
-        assert r.json()["status"] == "IMPORTED"
-        assert a.put(f"{BASE}/tax-tables/{fid}/validate").json()["status"] == "VALIDATED"
-        assert a.put(f"{BASE}/tax-tables/{fid}/approve").status_code == 400        # importer cannot approve
-    with http(db, SA_B) as b:
-        r = b.put(f"{BASE}/tax-tables/{fid}/approve")
-        assert r.status_code == 200 and r.json()["status"] == "APPROVED", r.text
-        assert b.put(f"{BASE}/tax-tables/{fid}/activate").status_code == 400       # approver cannot activate
-        assert b.put(f"{BASE}/tax-tables/{fid}/reject", json={}).status_code == 400  # reason required
-    with http(db, SA_A) as a:
-        r = a.put(f"{BASE}/tax-tables/{fid}/activate")
-        assert r.status_code == 200 and r.json()["status"] == "ACTIVE", r.text
+        assert a.get(f"{BASE}/tax-tables").status_code in (404, 405)
+        assert a.post(f"{BASE}/tax-tables/import", files={"file": ("x.csv", b"x", "text/csv")}).status_code in (404, 405)
+        assert a.put(f"{BASE}/tax-tables/1/activate").status_code in (404, 405)
 
 
 def test_premium_decision_four_eyes(db, nlx):

@@ -645,8 +645,6 @@ def _ch_statutory_profile(ctx: Ctx):
 # unsupported cross-border case and a GREEN table still block the employee.
 
 _NL_FIX = "Employees → Update Employees / import / fill-in sheet (Netherlands payroll facts), or the Netherlands panel"
-_NL_EMPLOYER_FIX = Fix(ORG_SCREEN, "Employer statutory → Netherlands: employer premium decisions (Aof / Whk)",
-                       path="/payroll/employer-statutory?tab=nl", who="org admin / payroll admin")
 
 
 def _nl_effective(ctx: Ctx):
@@ -722,64 +720,24 @@ def _nl_contract(ctx: Ctx):
             "one is recorded (NL-015)")
 
 
-@requirement(key="nl.org.employer_profile", country="NL", level="org", category="ORG", severity="warning",
-             label="Netherlands employer registration (loonheffingennummer, CAO status)",
-             fix=Fix(ORG_SCREEN, "Audit & Compliance → Netherlands Compliance Centre → Employer",
-                     path="/payroll/compliances?tab=nl", who="org admin / payroll admin"),
-             description="Not used for any payslip amount; the wage-tax return (loonaangifte) is refused without it.")
-def _nl_employer_profile(ctx: Ctx):
-    from app.modules.payroll.models import PayrollNlEmployerProfile as P
-
-    row = (ctx.db.query(P).filter(P.organization_id == ctx.org_id, P.effective_to.is_(None)).first())
-    if row is None:
-        return "no Netherlands employer profile — needed before the wage-tax return (loonaangifte) is filed"
-    gaps = []
-    if not row.loonheffingennummer or not row.registration_verified_at:
-        gaps.append("loonheffingennummer not recorded / not verified")
-    if row.cao_status == "UNKNOWN":
-        gaps.append("CAO / sector-pension applicability is UNKNOWN")
-    return "; ".join(gaps) or None
-
-
-@requirement(key="nl.org.premium_decision", country="NL", level="org", category="ORG", severity="warning",
-             label="Netherlands employer premium decision for the year (Aof size class, Whk rates)", fix=_NL_EMPLOYER_FIX,
-             description="Without it the employer premiums AWf / Aof / Wko / Whk are skipped (0, listed on each payslip).")
-def _nl_premium_decision(ctx: Ctx):
-    from app.modules.payroll import netherlands_service
-
-    if netherlands_service.premium_decision_in_force(ctx.db, ctx.org_id, ctx.pay_date) is not None:
-        return None
-    return (f"no ACTIVE employer premium decision for {ctx.pay_date.year} — employer premiums are not calculated "
-            "(NL-017)")
-
-
-@requirement(key="nl.org.earning_classifications", country="NL", level="org", category="ORG", severity="warning",
-             label="Netherlands earning classifications (wage tax, insurances, Zvw, pension)",
-             fix=_super_admin("netherlands", "Super Admin → Netherlands → Earning classification"),
-             description="An unclassified pay component is treated as regular wage on every axis and listed.")
-def _nl_earning_classifications(ctx: Ctx):
-    from app.modules.payroll import netherlands_service
-
-    have = netherlands_service.earning_classifications(ctx.db, ctx.org_id, ctx.pay_date)
-    missing = [c for c in ("base_salary", "hra", "special_allowance", "overtime", "additional_compensation")
-               if c not in have]
-    if not missing:
-        return None
-    return ("no ACTIVE classification for " + ", ".join(missing)
-            + " — treated as regular wage (taxed, insured, Zvw, pensionable) when paid (NL-047)")
+# Owner decision 2026-12-08: no company-level (org) Netherlands checks here. The employer registration, the premium
+# decision and the earning classifications change no employee deduction: the registration is needed only to file the
+# loonaangifte (netherlands_filing_service refuses without it), a missing premium decision skips employer-only premiums
+# (listed on each payslip) and an unclassified pay item is regular wage (listed on the payslip).
 
 
 @requirement(key="nl.pack.wage_tax_table", country="NL", level="pack", category="PACK",
-             label="Official Belastingdienst wage-tax table for the year (WHITE, monthly)",
-             fix=_super_admin("netherlands", "Super Admin → Netherlands: import and activate the wage-tax table file"),
-             description="Wage tax is mandatory and is never estimated: an employee with a BSN needs the ACTIVE table.")
+             label="Official Belastingdienst wage-tax formula figures for the year",
+             fix=_super_admin("netherlands", "Zoiko adds the year's Belastingdienst Rekenvoorschriften figures"),
+             description="Wage tax is calculated by the Belastingdienst's own formula (Rekenvoorschriften); the "
+                         "official figures for the pay year must be in the platform.")
 def _nl_wage_tax_table(ctx: Ctx):
-    from app.modules.payroll import netherlands_service
+    from app.modules.payroll.engine.jurisdictions.netherlands import wage_tax_formula
 
-    table = netherlands_service._table(ctx.db, tax_year=ctx.pay_date.year, color="WHITE", residence="NL",
-                                       period="MONTHLY", special=False, on=ctx.pay_date)
-    return None if table else (f"no ACTIVE official WHITE monthly wage-tax table for {ctx.pay_date.year} "
-                               "(import and activate the Belastingdienst file — gate G1)")
+    if ctx.pay_date.year in wage_tax_formula.WAGE_TAX_PARAMETERS:
+        return None
+    return (f"the official Belastingdienst Rekenvoorschriften figures for {ctx.pay_date.year} are not in the platform "
+            "yet — wage tax cannot be calculated for this year")
 
 
 _AE_NATIONALITY = ("EXPATRIATE", "UAE_NATIONAL", "GCC_NATIONAL")

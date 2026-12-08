@@ -1,6 +1,5 @@
-import { Banknote, Building2, Calculator, ClipboardCheck, FileSpreadsheet, FileText, Landmark, Layers, ListChecks, Plane } from "lucide-react";
+import { Banknote, Building2, Calculator, ClipboardCheck, FileText, Landmark, Layers, ListChecks, Plane } from "lucide-react";
 import NLEmployerProfileTab from "../../components/jurisdiction/netherlands/NLEmployerProfileTab";
-import NLTaxTablesTab from "../../components/jurisdiction/netherlands/NLTaxTablesTab";
 import NLPackRowsTab from "../../components/jurisdiction/netherlands/NLPackRowsTab";
 import NLPremiumsTab from "../../components/jurisdiction/netherlands/NLPremiumsTab";
 import NLEarningClassificationTab from "../../components/jurisdiction/netherlands/NLEarningClassificationTab";
@@ -23,8 +22,7 @@ export function netherlandsExtraTabs(orgId) {
   const tab = (key, label, icon, after, render) => ({ key, label, icon, after, isVisible: always, render });
   return [
     tab("nl-employer", "Employer", Building2, "overview", () => <NLEmployerProfileTab orgId={orgId} />),
-    tab("nl-tax-tables", "Wage-tax tables", FileSpreadsheet, "nl-employer", ({ pack }) => <NLTaxTablesTab pack={pack} />),
-    tab("nl-pack-rows", "Statutory rows", Layers, "nl-tax-tables", () => <NLPackRowsTab />),
+    tab("nl-pack-rows", "Statutory rows", Layers, "nl-employer", () => <NLPackRowsTab />),
     tab("nl-premiums", "Premium decisions", Calculator, "nl-pack-rows", () => <NLPremiumsTab />),
     tab("nl-earnings", "Earning classification", ListChecks, "nl-premiums", () => <NLEarningClassificationTab />),
     tab("nl-expat", "Expat (30%)", Plane, "nl-earnings", () => <NLExpatRulesTab />),

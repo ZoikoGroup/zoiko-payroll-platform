@@ -119,8 +119,8 @@ def test_missing_dutch_facts_are_warnings_not_blocks(db, organization):
     severity = {f["key"]: f["severity"] for f in out["employees"]}
     assert severity["nl.employee.statutory_profile"] == severity["nl.employee.date_of_birth"] == "warning"
     assert severity["nl.employee.contract"] == "warning"                 # employer premiums skipped, employee paid
-    org = {f["key"]: f["severity"] for f in out["org"]}
-    assert org["nl.org.employer_profile"] == org["nl.org.premium_decision"] == "warning"
+    # 2026-12-08: no company-level Netherlands cards (they change no employee deduction).
+    assert not [f for f in out["org"] if f["key"].startswith("nl.org.")]
     warning_cards = [t for t in out["tasks"] if t["severity"] == "warning"]
     assert out["progress"]["tasksLeft"] == len(out["tasks"]) - len(warning_cards) - out["progress"]["waitingOnZoiko"]
 

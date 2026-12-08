@@ -189,7 +189,6 @@ class TestFailClosed:
         assert issubclass(NetherlandsCalculationBlockedError, MissingComplianceConfigurationError)
 
     @pytest.mark.parametrize("override,key", [
-        ({"nl_wage_tax_table": None}, "nl_wage_tax_table"),
         ({"nl_vcr_before": None}, "nl_vcr_before"),
         ({"pay_frequency": "Bi-Weekly"}, "nl_payroll_period"),
     ])
