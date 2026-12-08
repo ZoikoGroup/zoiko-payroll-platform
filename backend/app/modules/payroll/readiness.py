@@ -53,6 +53,7 @@ class Requirement:
     fix: Fix
     check: Callable[["Ctx"], Optional[str]]
     description: str = ""                # one line: what it is and why payroll needs it
+    severity: str = "blocking"           # "warning": advance notice only (never blocks, never makes the run "not ready"); listed under `warnings`
 
 
 @dataclass
@@ -64,6 +65,7 @@ class Ctx:
     period_end: date
     pay_date: date
     emp: object = None                   # set for employee-level checks
+    employee_ids: Optional[List[int]] = None   # the run's employee selection, when the caller scopes one
     _cache: Dict = field(default_factory=dict)
 
     def memo(self, key, fn):
@@ -858,6 +860,128 @@ def _de_statutory_profile(ctx: Ctx):
     return None if _profile_for(ctx, "DE") is not None else "no effective Germany statutory profile exists for this employee on the payroll date"
 
 
+# ── advance warnings (severity "warning": information only, never blocks) ──────────────────────────────────────────────────────
+
+# Statuses of pack_windows (the one implementation behind the Super Admin report) that mean "the next pack is not in place".
+_SUCCESSOR_TROUBLE = ("SUCCESSOR_NEEDED", "GAP", "ACTIVATE_SUCCESSOR", "CHECK_SUCCESSOR_DATES")
+PACK_WINDOW_WARN_DAYS = 60
+
+
+def _pack_window_warning(ctx: Ctx):
+    """The pay date is within 60 days of the end of the Active national pack and no usable successor starts the next day. Uses
+    pack_windows' own evaluation (same pack choice, same successor rule) with the horizon set to 60 days: nothing is invented here,
+    including the successor's name."""
+    from app.modules.payroll import pack_windows as pw
+
+    rows = pw.pack_windows(ctx.db, ctx.pay_date, PACK_WINDOW_WARN_DAYS, countries=[ctx.country])
+    for w in rows:
+        if w["status"] in _SUCCESSOR_TROUBLE:
+            return (f"{w['message']} This pay date ({ctx.pay_date.isoformat()}) is within {PACK_WINDOW_WARN_DAYS} days of the end of "
+                    f"the pack window; payroll after {w['neededBy']} blocks until a successor pack is active.")
+    return None
+
+
+def _register_pack_window_warnings() -> None:
+    from app.core.jurisdiction import ALL_CODE_TO_COUNTRY_NAME
+
+    for cc in sorted(ALL_CODE_TO_COUNTRY_NAME):
+        name = _country_name(cc)
+        REQUIREMENTS.append(Requirement(
+            key=f"{cc.lower()}.pack.successor_needed", country=cc, level="pack", category="GATE", severity="warning",
+            label=f"{name} statutory pack ends soon and no successor is active",
+            fix=_super_admin(name.lower().replace(" ", "-"), f"Compliance > {name}: create, approve and activate the next pack before this one ends"),
+            check=_pack_window_warning,
+            description="Advance notice: the Active pack for the pay date ends within 60 days and no successor pack starts the next day."))
+
+
+_register_pack_window_warnings()
+
+
+def _za_brs_catalogue_warning(ctx: Ctx):
+    from app.modules.payroll import south_africa_filing as filing
+    from app.modules.payroll.engine.countries import south_africa_content as content
+
+    try:
+        version = filing._text("za_brs_version")
+    except Exception:                                     # no pack value yet: the pack gate already says so
+        return None
+    if (content.ZA_BRS_CATALOG.get(version) or {}).get("source_codes"):
+        return None
+    return f"EMP501/IRP5 exports are previews - SARS BRS v{version} code catalogue not loaded."
+
+
+REQUIREMENTS.append(Requirement(
+    key="za.org.brs_catalogue", country="ZA", level="org", category="SPEC", severity="warning",
+    label="SARS BRS source-code catalogue",
+    fix=Fix(SPEC_GAP, "Waiting on the archived SARS BRS source-code catalogue (Zoiko compliance); nobody can enter this", available=False,
+            who="Zoiko compliance (official SARS BRS)"),
+    check=_za_brs_catalogue_warning,
+    description="Advance notice: payroll runs, but EMP501 / IRP5 filing exports stay previews until the catalogue is archived."))
+
+
+def _za_sunday_hours_warning(ctx: Ctx):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.models import PayrollEmployee as E
+    from app.modules.payroll.south_africa_lifecycle import za_hours
+
+    q = ctx.db.query(E).filter(E.organization_id == ctx.org_id, E.country_code == "ZA", E.status == "Active")
+    if ctx.employee_ids is not None:
+        q = q.filter(E.id.in_(ctx.employee_ids))
+    names = []
+    for e in q.order_by(E.id).all():
+        if e.date_of_joining and e.date_of_joining > ctx.period_start:
+            continue
+        try:
+            hours = za_hours(ctx.db, e, ctx.period_start, ctx.period_end)       # the same figures the run reads
+        except BadRequestException:
+            continue                                                            # unreadable hours are the run's own error
+        if hours and Decimal(hours.get("sunday") or "0") > 0:
+            names.append(e.name)
+    if not names:
+        return None
+    shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    return (f"Sunday multiplier 2.0 applied to everyone; BCEA s16 gives 1.5 to employees who ordinarily work Sundays - not yet "
+            f"supported. Sunday hours in this period: {shown}.")
+
+
+REQUIREMENTS.append(Requirement(
+    key="za.org.sunday_multiplier", country="ZA", level="org", category="SPEC", severity="warning",
+    label="Sunday work multiplier (BCEA s16)",
+    fix=Fix(SPEC_GAP, "One Sunday multiplier applies to everyone; a per-employee 'ordinarily works Sundays' rule is not built yet", available=False,
+            who="Zoiko product / compliance"),
+    check=_za_sunday_hours_warning,
+    description="Advance notice: the run applies one Sunday multiplier (2.0); employees who ordinarily work Sundays are owed 1.5."))
+
+
+# ── Australia: PAYG bands for the pay date, from the engine's own resolver ──────────────────────────────────────────────────────
+
+def _au_payg_bands(ctx: Ctx):
+    """The AU engine refuses a resident employee on Scale 1/2 with this message when no AU_PAYG_COEFFICIENT slab is in force
+    (australia._calculate_au_payg_schedule1). The slabs it reads come from service._resolve_effective_rate_inputs, called by the run
+    with the organization's own canonical-pack opt-in and the PERIOD END as the rate date (not the pay date); this calls that same
+    function with the same arguments, so it cannot disagree with the run. No pack / a missing required key is another row's job."""
+    from app.modules.payroll import service
+    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+
+    rate_date = ctx.period_end
+    try:
+        _rate_map, slabs, _rates, _pack = service._resolve_effective_rate_inputs(
+            ctx.db, ctx.org_id, "AU", rate_date, service._org_uses_canonical_tax_pack(ctx.db, ctx.org_id))
+    except MissingComplianceConfigurationError:
+        return None
+    if any(getattr(sl, "rule_type", None) == "AU_PAYG_COEFFICIENT" for sl in slabs):
+        return None
+    return (f"No Australian PAYG bands in force for {rate_date} - the Active Australian pack does not cover it. Enter and sign off a "
+            "pack whose effective dates include this date before running payroll.")
+
+
+REQUIREMENTS.append(Requirement(
+    key="au.pack.payg_bands", country="AU", level="pack", category="PACK", label="Australian PAYG Schedule 1 bands for the pay date",
+    fix=_super_admin("australia", "Compliance > Australia > PAYG: enter and sign off the Schedule 1 coefficient bands whose dates include the pay date"),
+    check=_au_payg_bands,
+    description="The engine refuses a resident employee on Scale 1/2 when no PAYG band is in force for the pay date (it never returns $0)."))
+
+
 # ── spec gaps read from the engines themselves (nothing typed in here) ──────────
 
 class _SpecBlocked(Exception):
@@ -992,9 +1116,10 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
     country = (country or "").upper()
     start, end = period
     suggestions: Dict[tuple, dict] = {}
-    ctx = Ctx(db=db, org_id=organization_id, country=country, period_start=start, period_end=end, pay_date=pay_date or end)
+    ctx = Ctx(db=db, org_id=organization_id, country=country, period_start=start, period_end=end, pay_date=pay_date or end,
+              employee_ids=employee_ids)
     out = {"country": country, "period": [start.isoformat(), end.isoformat()], "payDate": ctx.pay_date.isoformat(),
-           "pack": [], "org": [], "employees": [], "excluded": _excluded(db, organization_id, country, start, employee_ids)}
+           "pack": [], "org": [], "warnings": [], "employees": [], "excluded": _excluded(db, organization_id, country, start, employee_ids)}
     # Japan TEST mode: a test organization resolved onto the synthetic test pack is not "waiting on Zoiko compliance" for the
     # statutory pack data; it is told the TEST pack is in use. Organization and employee requirements still apply.
     test_pack = _test_pack_in_use(ctx)
@@ -1002,9 +1127,17 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
         out["testPack"] = {"inUse": True, "packId": test_pack.pack_id, "version": test_pack.version,
                            "message": "TEST pack in use: synthetic values, not statutory. Pack-level data is not required for this test organization."}
     for level, bucket in (("pack", "pack"), ("org", "org")):
-        if bucket == "pack" and test_pack is not None:
-            continue
         for req in requirements_for(country, level):
+            if req.severity == "warning":
+                # Advance notice. Never blocks and never affects `ready`. A test pack's window is synthetic: no notice for it.
+                if level == "pack" and test_pack is not None:
+                    continue
+                reason = req.check(ctx)
+                if reason:
+                    out["warnings"].append({**_finding(req, reason), "severity": "warning"})
+                continue
+            if bucket == "pack" and test_pack is not None:
+                continue
             reason = req.check(ctx)
             if reason:
                 out[bucket].append(_finding(req, reason))
@@ -1063,6 +1196,8 @@ def pack_completeness(db: Session, country: str, pay_date: Optional[date] = None
     ctx = Ctx(db=db, org_id=0, country=country, period_start=on.replace(day=1), period_end=on, pay_date=on)
     items = []
     for req in requirements_for(country, "pack"):
+        if req.severity == "warning":
+            continue                                     # the pack windows below carry this for the Super Admin
         reason = req.check(ctx)
         if reason:
             items.append(_finding(req, reason))

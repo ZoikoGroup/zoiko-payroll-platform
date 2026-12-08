@@ -138,6 +138,11 @@ def build(out: dict, country_name: str, suggestions: Optional[Dict[tuple, dict]]
         if t["fields"]:
             t["count"] = len(t["fields"])                               # "4 establishment details missing"
         tasks.append(t)
+    for f in out.get("warnings", []):
+        t = card(f)
+        t["kind"] = "notice"                                           # advance notice: shown, never counted as a task left
+        t["actions"] = []
+        tasks.append(t)
     by_key: Dict[tuple, dict] = {}
     for f in out.get("employees", []):
         k = (f["key"], f.get("severity", "blocking"))
@@ -159,9 +164,9 @@ def build(out: dict, country_name: str, suggestions: Optional[Dict[tuple, dict]]
     for t in by_key.values():                                          # the card's short line names every field any employee lacks
         t["short"] = short_reason(t["key"], t["label"], ("; ".join(f"{x} is required for XX employees" for x in t["fields"]) or t["reason"]), pay_date)
         t["actions"] = actions_for({"key": t["key"], "level": "employee", "fix": t["fix"]}, t["fields"])
-    order = {"company": 0, "employees": 1, "zoiko": 2}
+    order = {"company": 0, "employees": 1, "zoiko": 2, "notice": 3}
     tasks.sort(key=lambda t: (t["severity"] == "warning", order.get(t["kind"], 1)))
-    mine = [t for t in tasks if t["kind"] != "zoiko" and t["severity"] != "warning"]
+    mine = [t for t in tasks if t["kind"] not in ("zoiko", "notice") and t["severity"] != "warning"]
     zoiko = [t for t in tasks if t["kind"] == "zoiko"]
     n = len(mine)
     text = (f"{n} task{'s' if n != 1 else ''} left before {country_name} payroll can run" if n else

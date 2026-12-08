@@ -17,6 +17,7 @@ check("a progress line at the top", panel.includes('data-testid="readiness-progr
 check("Zoiko items are information only", panel.includes("Waiting on Zoiko compliance:") && panel.includes("nothing for you to enter"));
 check("actions the host does not handle are not shown", panel.includes("HANDLED_HERE") && panel.includes('typeof onAction === "function"'));
 check("link actions navigate, tool actions call the host", panel.includes('a.kind === "link" ? navigate(a.path) : onAction(task, a)'));
+check("advance warnings are listed separately and never counted as a task left", panel.includes('data-testid="readiness-warnings"') && panel.includes('t.kind === "notice"') && panel.includes('t.kind !== "notice"'));
 check("the excluded list is kept", panel.includes("Not in this run ("));
 
 if (failures.length) { console.error(`readiness-panel validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
