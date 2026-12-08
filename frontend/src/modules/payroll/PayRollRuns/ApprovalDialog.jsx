@@ -99,8 +99,9 @@ export default function ApprovalDialog({ run, targetStatus = "Approved", onClose
       await approveRun(run.id);
       setStage("confirmed");
       onApproved?.();
-    } catch {
-      setError(`Failed to ${meta.verb.toLowerCase()} this payroll run. Please try again.`);
+    } catch (err) {
+      // The server's own reason, verbatim (e.g. an HK preflight block names the employee and code); generic only when it sent none.
+      setError(err?.message || `Failed to ${meta.verb.toLowerCase()} this payroll run. Please try again.`);
       setStage("summary");
     }
   };

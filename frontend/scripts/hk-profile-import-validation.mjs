@@ -1,0 +1,73 @@
+// Hong Kong statutory profile bulk import: template pre-fill, row checks (same rules as the server), choice-list parity with the backend, wiring.
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src");
+const BACKEND = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "backend", "app", "modules", "payroll");
+const dir = "modules/payroll/Compliances/";
+const hk = await import(pathToFileURL(resolve(SRC, `${dir}hkStatutoryProfileImport.js`)).href);
+const read = (p) => readFileSync(p, "utf-8").replace(/\r\n/g, "\n");
+const failures = [];
+const check = (name, ok) => { if (!ok) failures.push(name); };
+
+// Choice lists must equal hong_kong_service._HK_PROFILE_CHOICES (the server's own list).
+const svc = read(resolve(BACKEND, "hong_kong_service.py"));
+const block = svc.match(/_HK_PROFILE_CHOICES = \{([\s\S]*?)\n\}/)[1];
+const serverChoices = {};
+for (const m of block.matchAll(/"hk_(\w+)": \(([^)]*)\)/g)) {
+  const camel = "hkg" + m[1].split("_").map((p) => p[0].toUpperCase() + p.slice(1)).join("");
+  serverChoices[camel] = [...m[2].matchAll(/"([A-Z_]+)"/g)].map((x) => x[1]);
+}
+for (const [k, list] of Object.entries(hk.HK_CHOICES)) {
+  check(`choice list ${k} equals the server's`, JSON.stringify(list) === JSON.stringify(serverChoices[k]));
+}
+check("evidence-required exemptions equal the server's", /code in \("EXEMPT_STATUTORY_SCHEME", "EXEMPT_ORSO", "EXEMPT_INBOUND"\)/.test(svc)
+  && hk.HK_EVIDENCE_REQUIRED.join() === "EXEMPT_STATUTORY_SCHEME,EXEMPT_ORSO,EXEMPT_INBOUND");
+
+const list = [{ id: 1, employeeCode: "HK001", name: "Chan", countryCode: "HK" }, { id: 2, employeeCode: "FR001", name: "Luc", countryCode: "FR" },
+  { id: 3, employeeCode: "HK002", name: "Wong", country_code: "HK" }];
+const emps = hk.hongKongEmployees(list);
+check("hongKongEmployees keeps only Hong Kong employees", emps.map((e) => e.employeeCode).join() === "HK001,HK002");
+const tpl = hk.hkTemplateAoa(emps);
+check("template pre-fills one row per HK employee with code and name", tpl.length === 3 && tpl[1][0] === "HK001" && tpl[2][1] === "Wong"
+  && tpl[1].length === hk.HK_TEMPLATE_HEADERS.length);
+
+const H = hk.HK_TEMPLATE_HEADERS;
+const row = (o) => H.map((h) => o[h] ?? "");
+const good = row({ "Employee ID": "HK001", "Effective from": "2026-01-16", "Employment relationship": "employee", "Pay basis": "Monthly", "Contractual weekly hours": "44",
+  "Contractual overtime rate per hour (HK$; 0 = none)": "0", "Residency": "resident", "MPF exemption": "NONE", "Likely chargeable to Salaries Tax (YES/NO)": "yes" });
+const ok = hk.parseHkProfileAoa([H, good], emps);
+check("a valid row parses with no errors", ok.errors.length === 0 && ok.rows.length === 1);
+const p = ok.rows[0]?.payload || {};
+check("payload uses the server's camelCase fields, upper-cased choices, 0 overtime kept", p.countryCode === "HK" && p.effectiveFrom === "2026-01-16" && p.hkgEmploymentRelationship === "EMPLOYEE"
+  && p.hkgPayBasis === "MONTHLY" && p.hkgContractualOvertimeHourlyRate === "0" && p.hkgLikelyChargeable === true && p.hkgResidencyStatus === "RESIDENT");
+check("an untouched template row is skipped silently", hk.parseHkProfileAoa([H, ...hk.hkTemplateAoa(emps).slice(1)], emps).rows.length === 0
+  && hk.parseHkProfileAoa([H, ...hk.hkTemplateAoa(emps).slice(1)], emps).errors.length === 0);
+const bad = (o) => hk.parseHkProfileAoa([H, row({ "Employee ID": "HK001", "Effective from": "2026-01-16", ...o })], emps).errors.join(" | ");
+check("an unknown choice names the row and column", /Row 2, column Pay basis: "weekly" is not valid/.test(bad({ "Pay basis": "weekly" })));
+check("weekly hours above 168 are refused", /Contractual weekly hours/.test(bad({ "Contractual weekly hours": "169" })));
+check("a negative overtime rate is refused", /Contractual overtime rate/.test(bad({ "Contractual overtime rate per hour (HK$; 0 = none)": "-1" })));
+check("an exemption that needs evidence is refused without it", /needs the evidence reference/.test(bad({ "MPF exemption": "EXEMPT_ORSO" })));
+check("...and accepted with it", bad({ "MPF exemption": "EXEMPT_ORSO", "MPF exemption evidence reference": "ORSO-123" }) === "");
+check("an unknown employee is named", /no Hong Kong employee "ZZ9"/.test(hk.parseHkProfileAoa([H, row({ "Employee ID": "ZZ9", "Effective from": "2026-01-16", "Pay basis": "MONTHLY" })], emps).errors.join()));
+check("an ambiguous date is refused", /Effective from/.test(bad({ "Pay basis": "MONTHLY", "Effective from": "01/02/2026" })));
+check("a missing Effective from column is reported", hk.parseHkProfileAoa([["Employee ID", "Pay basis"]], emps).errors.length === 1);
+const dup = hk.parseHkProfileAoa([H, good, good], emps);
+check("the same employee and date twice is refused", dup.errors.some((e) => /already appear on row 2/.test(e)));
+
+const panel = read(resolve(SRC, `${dir}HKProfileImportPanel.jsx`));
+check("the panel saves through the existing statutory-profile endpoint", /createEmployeeStatutoryProfile\(row\.employeeId, row\.payload\)/.test(panel));
+check("the panel never destructures useLoad as an object", !/\{ data: employees \}/.test(panel));
+check("the panel is mounted on the HK Compliance Centre", /<HKProfileImportPanel employees=\{employees\} \/>/.test(read(resolve(SRC, `${dir}HKComplianceCentreTab.jsx`))));
+
+const td = read(resolve(SRC, `${dir}HKTestDataPanel.jsx`));
+const svcJs = read(resolve(SRC, "service/payrollService.js"));
+check("test-data panel reads useLoad as an array", /const \[plan, planError, , refresh\] = useLoad\(getHkTestDataPlan\)/.test(td));
+check("test-data panel renders nothing for a non-test org (plan refused)", /if \(planError \|\| !plan\) return null/.test(td));
+check("test-data panel previews via the plan before writing", /data-testid="hk-test-data-preview"/.test(td) && /onClick=\{\(\) => setDialog\(true\)\}/.test(td) && /createHkTestProfiles\(\)/.test(td));
+check("test-data panel is mounted on the HK Compliance Centre", /<HKTestDataPanel \/>/.test(read(resolve(SRC, `${dir}HKComplianceCentreTab.jsx`))));
+check("HK test-data calls use the plan and profiles routes", /\$\{HK\}\/test-data\/plan/.test(svcJs) && /\$\{HK\}\/test-data\/profiles/.test(svcJs));
+
+if (failures.length) { console.error("hk-profile-import validation FAILED:\n - " + failures.join("\n - ")); process.exit(1); }
+console.log("hk-profile-import validation passed");

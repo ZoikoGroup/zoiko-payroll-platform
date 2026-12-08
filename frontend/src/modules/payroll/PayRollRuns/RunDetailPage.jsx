@@ -464,6 +464,15 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
         {loading && <div className="flex items-center gap-2 text-[13px] text-foreground-muted"><Loader2 size={13} className="animate-spin text-info" /> {previewProgress ? `Calculating ${previewProgress.done} of ${previewProgress.total} employees…` : "Loading..."}</div>}
       </div>
 
+      {(() => {
+        const testBanner = (previewData?.employees || []).map((e) => e.testPackBanner).find(Boolean);
+        return testBanner ? (
+          <div role="alert" data-testid="jp-test-pack-banner" className="rounded-[14px] bg-error px-4 py-2.5 text-[13px] font-bold text-white">
+            {testBanner}
+          </div>
+        ) : null;
+      })()}
+
       <ExcludedEmployeesAlert
         testId="run-preview-missing-alert"
         severity={noneCalculated ? "error" : "warning"}

@@ -529,6 +529,7 @@ def _no_monthly_obligations():
 def calculate(ctx: PayrollContext) -> dict:
     org_id = getattr(ctx, "jp_organization_id", None) or getattr(ctx, "organization_id", None)
     pack = _Pack(getattr(ctx, "rate_map", {}) or {}, org_id, as_of=ctx.pay_date)
+    test_data = pack.row(content.TEST_PACK_MARKER_KEY, required=False) is not None  # synthetic TEST pack (never a real one)
     applicability = resolve_applicability(ctx, pack)
     payment_kind = _upper(getattr(ctx, "jp_payment_kind", None)) or PAYMENT_SALARY
     if payment_kind not in PAYMENT_KINDS:
@@ -663,8 +664,10 @@ def calculate(ctx: PayrollContext) -> dict:
         "payFrequency": applicability["frequency"],
         "paymentKind": payment_kind,
         "residency": applicability["residency"],
-        "table_pack_id": content.JP_2026[0],
-        "tablePackId": content.JP_2026[0],
+        "table_pack_id": content.JP_TEST_PACK[0] if test_data else content.JP_2026[0],
+        "tablePackId": content.JP_TEST_PACK[0] if test_data else content.JP_2026[0],
+        "testPack": bool(test_data),
+        "testBanner": content.TEST_BANNER if test_data else None,
         "method": method,
         "declarationClass": applicability["declarationClass"],
         "dependants": applicability["dependants"],

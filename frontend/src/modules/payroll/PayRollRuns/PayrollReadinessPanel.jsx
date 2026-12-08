@@ -104,7 +104,8 @@ export default function PayrollReadinessPanel({ country, periodStart, periodEnd,
   const scoped = (data.tasks || []).map((t) => (t.kind === "employees" && idsKey
     ? { ...t, employees: t.employees.filter((e) => selected.has(String(e.employeeId))), count: t.employees.filter((e) => selected.has(String(e.employeeId))).length }
     : t)).filter((t) => t.kind !== "employees" || t.count > 0);
-  const mine = scoped.filter((t) => t.kind !== "zoiko");
+  const notices = scoped.filter((t) => t.kind === "notice");           // advance warnings: shown, never counted as a task left
+  const mine = scoped.filter((t) => t.kind !== "zoiko" && t.kind !== "notice");
   const zoiko = scoped.filter((t) => t.kind === "zoiko");
   const excluded = data.excluded || [];
   const clean = mine.length === 0 && zoiko.length === 0;
@@ -114,6 +115,11 @@ export default function PayrollReadinessPanel({ country, periodStart, periodEnd,
 
   return (
     <div className="space-y-2" data-testid="payroll-readiness-panel">
+      {data.testPack?.inUse && (
+        <div role="status" data-testid="readiness-test-pack" className="rounded-[12px] border border-red-700/40 bg-red-700/10 px-3 py-2 text-[12px] font-semibold text-red-700">
+          TEST pack in use ({data.testPack.packId}): {data.testPack.message}
+        </div>
+      )}
       {clean ? (
         <div className="flex items-start gap-2 rounded-[14px] border border-primary/20 bg-primary/5 px-4 py-3">
           <CheckCircle2 size={16} className="mt-0.5 flex-shrink-0 text-primary" />
@@ -127,6 +133,18 @@ export default function PayrollReadinessPanel({ country, periodStart, periodEnd,
       {scoped.length > 0 && (
         <ul className="space-y-2">
           {[...mine, ...zoiko].map((t) => <TaskCard key={`${t.key}-${t.severity}`} task={t} onAction={onAction} navigate={navigate} />)}
+        </ul>
+      )}
+      {notices.length > 0 && (
+        <ul className="space-y-2" data-testid="readiness-warnings" aria-label="Warnings">
+          {notices.map((t) => (
+            <li key={t.key} className="rounded-[12px] border border-warning/30 bg-warning/5 px-3 py-2.5" data-testid={`warning-${t.key}`}>
+              <p className="flex items-start gap-1.5 text-[12px] text-foreground">
+                <AlertTriangle size={13} className="mt-0.5 flex-shrink-0 text-warning" aria-hidden="true" />
+                <span><span className="font-bold">Warning: </span>{t.reason}</span>
+              </p>
+            </li>
+          ))}
         </ul>
       )}
       {excluded.length > 0 && (

@@ -868,7 +868,10 @@ def _jp_payslip_hold_view(item) -> Optional[dict]:
 
 
 def _jp_statutory_editors(db: Session, pack) -> set:
-    return set()
+    """Super Admins who entered or changed Japan pack content: the pack approval refuses each of them."""
+    from app.modules.payroll import japan_super_admin
+
+    return japan_super_admin.statutory_editors(db, pack)
 
 
 def _jp_decision_state(db: Session, key: str) -> str:
@@ -1303,9 +1306,38 @@ def record_employment_insurance_profile(db: Session, organization_id: int, emplo
                               employee_id, data, actor_id, "jp_employment_insurance_profile")
 
 
+def _jp_decide_approval(db: Session, row, actor_id: Optional[int], label: str, entity_type: str, *,
+                        actor_role: Optional[str], confirmed: bool) -> str:
+    """Maker-checker for the ORG-LEVEL Japan records. Returns the approval mode.
+
+    A different person approving is SECOND_USER (as before). The person who created the record may approve it ONLY when they are an
+    Org Admin (`actor_role == "org_admin"`) AND confirm ("You created this record. Approve it yourself?"): SELF_APPROVED. Any other role,
+    and any caller that passes no role (every service caller except the Org Admin routes), keeps the four-eyes rule. A refused attempt is
+    audited. Super Admin pack / content approval is a different code path and is untouched."""
+    from app.modules.payroll.service import refuse_with_audit, require_four_eyes
+
+    same_person = actor_id is not None and row.created_by_id is not None and actor_id == row.created_by_id
+    if not same_person or actor_role != "org_admin":
+        require_four_eyes(row.created_by_id, actor_id, f"Approving a Japan {label}", db=db, entity_type=entity_type,
+                          entity_id=row.id, current_status=row.status)
+        return "SECOND_USER"
+    if not confirmed:
+        refuse_with_audit(db, entity_type, row.id, actor_id, row.status, "approve",
+                          f"You created this Japan {label.replace('_', ' ')}. Approving your own record needs the confirmation: "
+                          "tick that you have checked it against the source document.")
+    return "SELF_APPROVED"
+
+
+def _jp_record_approval(row, db, actor_id, mode: str, confirmed: bool, entity_type: str, old: dict, new: dict, now) -> None:
+    row.approval_mode, row.approval_confirmed = mode, bool(confirmed)
+    _jp_audit(db, actor_id, "approved", entity_type, row.id, old=old,
+              new={**new, "entered_by_id": row.created_by_id, "approved_by_id": actor_id, "approval_mode": mode,
+                   "confirmed": bool(confirmed), "decided_at": now.isoformat()})
+
+
 def _jp_approve_version(db: Session, model, organization_id: int, row_id: int,
-                        actor_id: Optional[int], label: str):
-    from app.modules.payroll.service import require_four_eyes
+                        actor_id: Optional[int], label: str, *, actor_role: Optional[str] = None,
+                        confirmed: bool = False):
 
     row = (db.query(model).filter(model.id == row_id,
                                   model.organization_id == organization_id).first())
@@ -1315,9 +1347,7 @@ def _jp_approve_version(db: Session, model, organization_id: int, row_id: int,
         raise NotFoundException(f"Japan {label.replace('_', ' ')} not found.")
     if row.status != "DRAFT":
         raise BadRequestException(f"Only a DRAFT {label.replace('_', ' ')} can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, f"Approving a Japan {label}",
-                      db=db, entity_type=label, entity_id=row.id,
-                      current_status=row.status)
+    mode = _jp_decide_approval(db, row, actor_id, label, label, actor_role=actor_role, confirmed=confirmed)
     start = row.effective_from
     q = (db.query(model)
          .filter(model.organization_id == organization_id,
@@ -1333,24 +1363,28 @@ def _jp_approve_version(db: Session, model, organization_id: int, row_id: int,
             old.status = "SUPERSEDED"
     row.status = "ACTIVE"
     row.approved_by_id = actor_id
-    row.approved_at = datetime.utcnow()
+    now = datetime.utcnow()
+    row.approved_at = now
     db.flush()
-    _jp_audit(db, actor_id, "approved", label, row.id,
-              old={"status": "DRAFT"},
-              new={"status": "ACTIVE", "effective_from": start.isoformat()})
+    _jp_record_approval(row, db, actor_id, mode, confirmed, label, {"status": "DRAFT"},
+                        {"status": "ACTIVE", "effective_from": start.isoformat()}, now)
     return row
 
 
 def approve_employer_registration(db: Session, organization_id: int, row_id: int,
-                                  actor_id: Optional[int]):
+                                  actor_id: Optional[int], *, actor_role: Optional[str] = None,
+                                  confirmed: bool = False):
     return _jp_approve_version(db, _jp_models().PayrollJpEmployerRegistration,
-                               organization_id, row_id, actor_id, "jp_employer_registration")
+                               organization_id, row_id, actor_id, "jp_employer_registration", actor_role=actor_role,
+                               confirmed=confirmed)
 
 
 def approve_work_conditions(db: Session, organization_id: int, row_id: int,
-                            actor_id: Optional[int]):
+                            actor_id: Optional[int], *, actor_role: Optional[str] = None,
+                            confirmed: bool = False):
     return _jp_approve_version(db, _jp_models().PayrollJpWorkConditions,
-                               organization_id, row_id, actor_id, "jp_work_conditions")
+                               organization_id, row_id, actor_id, "jp_work_conditions", actor_role=actor_role,
+                               confirmed=confirmed)
 
 
 def list_bonus_reports(db: Session, organization_id: int, status: Optional[str] = None,
@@ -1490,23 +1524,29 @@ def approve_attendance_approval(db: Session, organization_id: int, approval_id: 
 
 
 def approve_worker_tax_profile(db: Session, organization_id: int, row_id: int,
-                               actor_id: Optional[int]):
+                               actor_id: Optional[int], *, actor_role: Optional[str] = None,
+                               confirmed: bool = False):
     return _jp_approve_version(db, _jp_models().PayrollJpWorkerTaxProfile,
-                               organization_id, row_id, actor_id, "jp_worker_tax_profile")
+                               organization_id, row_id, actor_id, "jp_worker_tax_profile", actor_role=actor_role,
+                               confirmed=confirmed)
 
 
 def approve_social_insurance_enrollment(db: Session, organization_id: int, row_id: int,
-                                        actor_id: Optional[int]):
+                                        actor_id: Optional[int], *, actor_role: Optional[str] = None,
+                                        confirmed: bool = False):
     return _jp_approve_version(db, _jp_models().PayrollJpSocialInsuranceEnrollment,
                                organization_id, row_id, actor_id,
-                               "jp_social_insurance_enrollment")
+                               "jp_social_insurance_enrollment", actor_role=actor_role,
+                               confirmed=confirmed)
 
 
 def approve_employment_insurance_profile(db: Session, organization_id: int, row_id: int,
-                                         actor_id: Optional[int]):
+                                         actor_id: Optional[int], *, actor_role: Optional[str] = None,
+                                         confirmed: bool = False):
     return _jp_approve_version(db, _jp_models().PayrollJpEmploymentInsuranceProfile,
                                organization_id, row_id, actor_id,
-                               "jp_employment_insurance_profile")
+                               "jp_employment_insurance_profile", actor_role=actor_role,
+                               confirmed=confirmed)
 
 
 def record_resident_tax_assessment(db: Session, organization_id: int, employee_id: int,
@@ -1550,9 +1590,8 @@ def record_resident_tax_assessment(db: Session, organization_id: int, employee_i
 
 
 def approve_resident_tax_assessment(db: Session, organization_id: int, row_id: int,
-                                    actor_id: Optional[int]):
-    from app.modules.payroll.service import require_four_eyes
-
+                                    actor_id: Optional[int], *, actor_role: Optional[str] = None,
+                                    confirmed: bool = False):
     m = _jp_models()
     Assessment = m.PayrollJpResidentTaxAssessment
     row = (db.query(Assessment)
@@ -1564,9 +1603,8 @@ def approve_resident_tax_assessment(db: Session, organization_id: int, row_id: i
         raise NotFoundException("Japan resident-tax notice not found.")
     if row.status != "IMPORTED":
         raise BadRequestException("Only an IMPORTED resident-tax notice can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a Japan resident-tax notice",
-                      db=db, entity_type="jp_resident_tax_assessment", entity_id=row.id,
-                      current_status=row.status)
+    mode = _jp_decide_approval(db, row, actor_id, "resident-tax notice", "jp_resident_tax_assessment",
+                               actor_role=actor_role, confirmed=confirmed)
     now = datetime.utcnow()
     for old in (db.query(Assessment)
                 .filter(Assessment.organization_id == organization_id,
@@ -1586,8 +1624,8 @@ def approve_resident_tax_assessment(db: Session, organization_id: int, row_id: i
     row.approved_by_id = actor_id
     row.approved_at = now
     db.flush()
-    _jp_audit(db, actor_id, "approved", "jp_resident_tax_assessment", row.id,
-              old={"status": "IMPORTED"}, new={"status": "APPROVED"})
+    _jp_record_approval(row, db, actor_id, mode, confirmed, "jp_resident_tax_assessment", {"status": "IMPORTED"},
+                        {"status": "APPROVED"}, now)
     return row
 
 # ======================================================================

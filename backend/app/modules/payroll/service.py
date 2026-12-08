@@ -1690,12 +1690,27 @@ _CANONICAL_PACK_ONLY_COUNTRIES = ("SG", "HK", "SA", "NL", "MX", "BR", "ZA", "PL"
 _AMBIGUOUS_ACTIVE_PACK_REFUSED_COUNTRIES = ("HK",)
 
 
+TEST_PACK_COUNTRIES = ("JP",)
+
+
+def _org_may_use_test_pack(db: Session, organization_id, country: str) -> bool:
+    """Japan TEST mode: only an organization an authorised Super Admin marked organizations.is_test_org resolves a pack flagged
+    is_test_pack. Every other organization (and a missing organization id) never sees one."""
+    if country not in TEST_PACK_COUNTRIES or not organization_id:
+        return False
+    from app.modules.organizations.models import Organization
+
+    org = db.get(Organization, organization_id)
+    return bool(org is not None and getattr(org, "is_test_org", False))
+
+
 def _assert_single_active_pack(db: Session, country: str, payroll_date, organization_id) -> None:
     from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
 
     on = payroll_date or date.today()
     packs = (db.query(JurisdictionPack.id, JurisdictionPack.pack_id, JurisdictionPack.version)
              .filter(JurisdictionPack.jurisdiction_country == country, JurisdictionPack.pack_type == "tax",
+                     JurisdictionPack.is_test_pack.is_(False),
                      JurisdictionPack.status == "Active", JurisdictionPack.jurisdiction_state.is_(None),
                      (JurisdictionPack.effective_from.is_(None)) | (JurisdictionPack.effective_from <= on),
                      (JurisdictionPack.effective_to.is_(None)) | (JurisdictionPack.effective_to >= on))
@@ -1747,6 +1762,7 @@ def _fill_group_a_gaps(db: Session, country: str, rate_map: dict, slabs: list, p
         db.query(JurisdictionPack)
         .filter(
             JurisdictionPack.pack_type == "tax", JurisdictionPack.status == "Active",
+            JurisdictionPack.is_test_pack.is_(False),
             JurisdictionPack.jurisdiction_country == country,
             JurisdictionPack.jurisdiction_state.is_(None), JurisdictionPack.jurisdiction_locality.is_(None),
             (JurisdictionPack.effective_from.is_(None)) | (JurisdictionPack.effective_from <= as_of),
@@ -1866,6 +1882,7 @@ def _resolve_effective_rate_inputs(
             _assert_single_active_pack(db, country, payroll_date, organization_id)
         canonical_rates, canonical_slabs, pack = resolve_tax_configuration(
             db, country, state=state, tax_regime=tax_regime, payroll_date=payroll_date,
+            include_test_pack=_org_may_use_test_pack(db, organization_id, country),
         )
         if pack is None or not (canonical_rates or canonical_slabs):
             raise MissingComplianceConfigurationError("active statutory pack", country, organization_id)
@@ -9083,7 +9100,7 @@ def get_compliance_pack_health(db: Session) -> dict:
             "country": p.jurisdiction_country, "packCount": 0, "statusCounts": {}, "activePack": None})
         c["packCount"] += 1
         c["statusCounts"][p.status] = c["statusCounts"].get(p.status, 0) + 1
-        if p.status == "Active" and not p.jurisdiction_state and not p.jurisdiction_locality:
+        if p.status == "Active" and not p.jurisdiction_state and not p.jurisdiction_locality and not p.is_test_pack:
             current = c["activePack"]
             # Prefer the version in force today; otherwise keep the first seen.
             if current is None or (in_force(p) and not current["inForceToday"]):
@@ -9099,7 +9116,7 @@ def get_compliance_pack_health(db: Session) -> dict:
     lo, hi = date(1, 1, 1), date(9999, 12, 31)
     scopes = {}
     for p in packs:
-        if p.status == "Active":
+        if p.status == "Active" and not p.is_test_pack:
             key = (p.jurisdiction_country, p.jurisdiction_state or "", p.jurisdiction_locality or "", p.tax_regime or "")
             scopes.setdefault(key, []).append(p)
     content = {}
@@ -9257,6 +9274,7 @@ def _overlapping_active_tax_pack(db: Session, row: JurisdictionPack, target_from
             JurisdictionPack.id != row.id,
             JurisdictionPack.pack_type == "tax",
             JurisdictionPack.status == "Active",
+            JurisdictionPack.is_test_pack.is_(False),
             JurisdictionPack.jurisdiction_country == row.jurisdiction_country,
             same(JurisdictionPack.jurisdiction_state, row.jurisdiction_state),
             same(JurisdictionPack.jurisdiction_locality, row.jurisdiction_locality),
@@ -22252,6 +22270,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                              for w in (getattr(calc, attr, None) or [])],
                 # Components skipped and set to 0 (EMPLOYER_ONLY / OPTIONAL / CHECK), each with its reason.
                 "skippedComponents": list(getattr(calc, "skipped_components", None) or []),
+                # Japan TEST mode: set only when this result came from the synthetic JP-TEST-SYNTHETIC pack (test organizations).
+                "testPackBanner": ((((getattr(calc, "jp_result", None) or {}).get("trace") or {}).get("testBanner"))
+                                   if emp_country == "JP" else None),
                 # total_deductions includes tds; subtract it here so "Contributions"
                 # and "Taxes" are non-overlapping components that add up to the
                 # actual total deduction, matching how the UI displays them side
@@ -37684,6 +37705,59 @@ def _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_addres
     return _ae.render_ae_payslip(view) if view is not None else None
 
 
+def _jp_test_banner_text(db: Session, payslip_id: int, organization_id: int = None) -> Optional[str]:
+    """The red banner text when this Japan payslip was produced from the synthetic TEST pack (its frozen trace says so), else None."""
+    q = db.query(PayslipItem.country_code, PayslipItem.jp_calculation_snapshot).filter(PayslipItem.id == payslip_id)
+    if organization_id:
+        q = q.filter(PayslipItem.organization_id == organization_id)
+    row = q.first()
+    if row is None or (row[0] or "").strip().upper() != "JP" or not row[1]:
+        return None
+    trace = (row[1] or {}).get("trace") or {}
+    return trace.get("testBanner") if trace.get("testPack") else None
+
+
+def _stamp_banner_on_pdf(pdf: bytes, text: str) -> bytes:
+    """Overlay a red banner across the top of every page (the payslip layout underneath is unchanged)."""
+    import io as _io
+
+    from pypdf import PdfReader, PdfWriter
+    from reportlab.lib import colors as _colors
+    from reportlab.pdfgen import canvas as _canvas
+
+    writer = PdfWriter(clone_from=_io.BytesIO(pdf))
+    for page in writer.pages:
+        width, height = float(page.mediabox.width), float(page.mediabox.height)
+        buf = _io.BytesIO()
+        c = _canvas.Canvas(buf, pagesize=(width, height))
+        c.setFillColor(_colors.HexColor("#B91C1C"))
+        c.rect(0, height - 16, width, 16, stroke=0, fill=1)
+        c.setFillColor(_colors.white)
+        c.setFont("Helvetica-Bold", 9)
+        c.drawCentredString(width / 2, height - 11.5, text)
+        c.save()
+        buf.seek(0)
+        page.merge_page(PdfReader(buf).pages[0])
+    out = _io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def _stamps_jp_test_banner(fn):
+    """A Japan payslip produced from the synthetic TEST pack carries a red TEST DATA banner on every page. A decorator (not a wrapper
+    function) so the route / call graph the privacy registry is generated from keeps its original shape."""
+    import functools
+
+    @functools.wraps(fn)
+    def stamped(db, payslip_id, organization_id=None):
+        pdf = fn(db, payslip_id, organization_id)
+        banner = _jp_test_banner_text(db, payslip_id, organization_id)
+        return _stamp_banner_on_pdf(pdf, banner) if banner else pdf
+
+    return stamped
+
+
+@_stamps_jp_test_banner
 def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: int = None) -> bytes:
     """Renders a professional PDF payslip document styled after the Nova Tech
     Solutions template: navy blue header, bordered grid tables, side-by-side

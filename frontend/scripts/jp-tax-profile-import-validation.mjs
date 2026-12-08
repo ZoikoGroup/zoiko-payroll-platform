@@ -12,6 +12,16 @@ const check = (name, ok) => { if (!ok) failures.push(name); };
 
 const employees = [{ id: 1, employeeCode: "JP001", name: "Taro" }, { id: 2, employeeCode: "JP002", name: "Hanako" }];
 const tpl = jp.jpTemplateAoa(employees);
+// The employee list the template is built from: only Japan employees, whichever country key the API uses, and every one of them.
+const list = [{ id: 1, employeeCode: "JP001", name: "Taro", countryCode: "JP" }, { id: 2, employeeCode: "FR001", name: "Luc", countryCode: "FR" },
+  { id: 3, employeeCode: "JP002", name: "Hanako", country_code: "JP" }, { id: 4, employeeCode: "JP003", name: "Ken", country: "JP" }];
+check("japanEmployees keeps every Japan employee (any country key), nobody else", jp.japanEmployees(list).map((e) => e.employeeCode).join() === "JP001,JP002,JP003"
+  && jp.japanEmployees({ items: list }).length === 3 && jp.japanEmployees(null).length === 0);
+const filled = jp.jpTemplateAoa(jp.japanEmployees(list));
+check("the template pre-fills one row per Japan employee with code and name", filled.length === 4 && filled[1][0] === "JP001" && filled[3][1] === "Ken");
+const panelSource = read(`${dir}JPTaxProfileImportPanel.jsx`);
+check("the panel reads useLoad as an array (an object destructure left the template empty)", /const \[employees, employeesError, employeesLoading\] = useLoad\(/.test(panelSource) && !/\{ data: employees \}/.test(panelSource));
+check("the template download is blocked until the employees have loaded", /employeesLoading \|\| employeesError \|\| !employees\) return/.test(panelSource));
 check("template: heading row + one row per Japan employee with ID and name", tpl.length === 3 && tpl[1][0] === "JP001" && tpl[1][1] === "Taro");
 check("an untouched template is skipped silently", jp.parseJpTaxProfileAoa(tpl, employees).rows.length === 0 && jp.parseJpTaxProfileAoa(tpl, employees).errors.length === 0);
 

@@ -2200,6 +2200,36 @@
   },
   {
    "method": "GET",
+   "path": "/api/health/ready",
+   "data_class": "public",
+   "action": "read",
+   "resource": "ready",
+   "principals": [],
+   "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/health/version",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "version",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/jurisdictions/tax-schemas",
    "data_class": "public",
    "action": "read",
@@ -9076,6 +9106,40 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/hong-kong/test-data/plan",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "plan",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/hong-kong/test-data/profiles",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "profiles",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/india/employee-benefit-valuations",
    "data_class": "worker",
    "action": "read",
@@ -10883,6 +10947,54 @@
    "scan_worker_tables": [
     "payroll_jp_worker_tax_profiles"
    ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/japan/test-data/approve-all",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "approve-all",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/japan/test-data/drafts",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "drafts",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/japan/test-data/plan",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "plan",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
    "overridden": false
   },
   {
@@ -22810,6 +22922,40 @@
    "overridden": false
   },
   {
+   "method": "GET",
+   "path": "/api/payroll/south-africa/test-data/plan",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "plan",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/south-africa/test-data/profiles",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "profiles",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "POST",
    "path": "/api/payroll/south-africa/variances/{variance_id}/approve",
    "data_class": "tenant_config",
@@ -27811,6 +27957,166 @@
    "data_class": "platform",
    "action": "read",
    "resource": "readiness",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/super-admin/compliance/japan/earning-classes/{row_id}",
+   "data_class": "platform",
+   "action": "update",
+   "resource": "earning-classes",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/compliance/japan/import-template",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "import-template",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/compliance/japan/packs/{pack_row_id}/earning-classes",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "earning-classes",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/compliance/japan/packs/{pack_row_id}/progress",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "progress",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/compliance/japan/packs/{pack_row_id}/scalars",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "scalars",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/compliance/japan/packs/{pack_row_id}/tables/{table}/import",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "import",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/super-admin/compliance/japan/scalars/{row_id}",
+   "data_class": "platform",
+   "action": "update",
+   "resource": "scalars",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/compliance/japan/tables",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "tables",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/compliance/japan/test-pack",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "test-pack",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/compliance/japan/test-pack/load",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "load",
    "principals": [
     "super_admin"
    ],
@@ -32967,6 +33273,36 @@
    "resource": "celery",
    "principals": [],
    "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/health/ready",
+   "data_class": "public",
+   "action": "read",
+   "resource": "ready",
+   "principals": [],
+   "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/health/version",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "version",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
    "field_classes": [],
    "retired_reason": null,
    "note": null,

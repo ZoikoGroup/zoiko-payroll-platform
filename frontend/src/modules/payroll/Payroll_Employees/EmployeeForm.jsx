@@ -370,7 +370,7 @@ export default function EmployeeForm({ employee, onSaved, onCancel, currencyInfo
               value={form.accountHolderName || ""} onChange={(e) => update("accountHolderName", e.target.value)} />
           </Field>
           <Field label="Bank branch">
-            <input className={inputClass} maxLength={150} placeholder="e.g. MG Road, Bengaluru"
+            <input className={inputClass} maxLength={150} placeholder={form.countryCode === "IN" ? "e.g. MG Road, Bengaluru" : "Branch name or area"}
               value={form.bankBranch || ""} onChange={(e) => update("bankBranch", e.target.value)} />
           </Field>
           {bankFieldsFor(form.countryCode).map((field) => {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { createEmployeeStatutoryProfile, getEmployeeStatutoryProfile } from "../../../service/payrollService";
+import { createEmployeeStatutoryProfile, fetchRuns, getEmployeeStatutoryProfile } from "../../../service/payrollService";
+import { defaultEffectiveFrom, runsNotCovered } from "./zaProfileDates";
 
 // South Africa statutory profile (ZP-ZA-ENG-001 §5, ZA-005; "ZA" — "SA" is
 // Saudi Arabia). The tax facts countries/south_africa.py resolves BEFORE it
@@ -36,11 +37,6 @@ const labelCls = "text-[11px] font-bold uppercase tracking-widest text-foregroun
 const inputCls = "mt-1.5 w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px]";
 const TRI = [["", "— not recorded"], ["true", "Yes"], ["false", "No"]];
 
-function todayISO() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
 function triValue(v) {
   if (v === true) return "true";
   if (v === false) return "false";
@@ -50,9 +46,18 @@ function triValue(v) {
 export default function SouthAfricaStatutoryProfilePanel({ employee, onClose }) {
   const [current, setCurrent] = useState(null);
   const [changes, setChanges] = useState({});
-  const [effectiveFrom, setEffectiveFrom] = useState(todayISO());
+  // Default: the later of the joining date and the current tax-year start (1 March), not today: a version dated after a pay period does not cover it.
+  const [effectiveFrom, setEffectiveFrom] = useState(() => defaultEffectiveFrom(employee?.dateOfJoining));
+  const [runs, setRuns] = useState([]);
   const [message, setMessage] = useState(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    fetchRuns().then((r) => { if (live) setRuns(Array.isArray(r) ? r : []); });
+    return () => { live = false; };
+  }, []);
+  const uncovered = runsNotCovered(effectiveFrom, runs);
 
   useEffect(() => {
     let live = true;
@@ -137,6 +142,12 @@ export default function SouthAfricaStatutoryProfilePanel({ employee, onClose }) 
               <p className={labelCls}>Effective from</p>
               <input type="date" className={inputCls} value={effectiveFrom} onChange={(e) => setEffectiveFrom(e.target.value)} />
             </div>
+            {uncovered.length > 0 && (
+              <p role="alert" className="basis-full text-[12px] text-warning" data-testid="za-effective-warning">
+                This date is after the pay date of {uncovered.length} open run(s) ({uncovered.slice(0, 3).map((r) => r.periodLabel || r.period_label || `#${r.id}`).join(", ")}
+                {uncovered.length > 3 ? ", …" : ""}): this version will not be in force for them, so those payslips stay blocked. Choose an earlier effective date to cover them.
+              </p>
+            )}
             <button type="submit" disabled={busy || Object.keys(changes).length === 0}
               className="rounded-lg bg-primary px-3 py-2 text-[12px] font-semibold text-white disabled:opacity-40">
               {busy ? "Saving…" : "Save new version"}
