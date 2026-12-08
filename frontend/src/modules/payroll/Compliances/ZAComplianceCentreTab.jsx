@@ -5,6 +5,7 @@ import {
 } from "../../../service/payrollService";
 import { card, useLoad } from "../../../components/jurisdiction/southAfrica/zaFormat";
 import { Table } from "../../../components/jurisdiction/southAfrica/zaShared";
+import ZAProfileImportPanel from "./ZAProfileImportPanel";
 
 // South Africa Compliance Centre (ZP-ZA-ENG-001 Phase 7; "ZA" — "SA" is Saudi
 // Arabia) — Payroll → Compliances, where every country's organisation set-up
@@ -254,8 +255,11 @@ function EtiLedger() {
 }
 
 export default function ZAComplianceCentreTab() {
-  const [employees] = useLoad(async () =>
-    (await getEmployees()).filter((emp) => (emp.countryCode || emp.country) === "ZA"));
+  // useLoad returns [data, error, loading, reload] (an array). throwOnError so a failed load shows an error instead of an empty list.
+  const [employees, employeesError, employeesLoading] = useLoad(async () => {
+    const res = await getEmployees({}, { throwOnError: true });
+    return (Array.isArray(res) ? res : res?.items || []).filter((emp) => (emp.countryCode || emp.country) === "ZA");
+  });
   return (
     <div className="flex flex-col gap-4" data-testid="za-compliance-centre">
       <div>
@@ -268,6 +272,7 @@ export default function ZAComplianceCentreTab() {
       <EmployerRegistrations />
       <Directives employees={employees || []} />
       <EtiLedger />
+      <ZAProfileImportPanel employees={employees} employeesError={employeesError} employeesLoading={employeesLoading} />
     </div>
   );
 }
