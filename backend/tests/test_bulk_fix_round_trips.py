@@ -194,3 +194,48 @@ def test_jp_bulk_facts_create_a_draft_only_and_the_employee_stays_blocked(db, or
     rows = db.query(P).filter(P.employee_id == e.id).all()
     assert rows and all(r.status == "DRAFT" for r in rows)                          # never ACTIVE from a bulk save
     assert "jp.employee.worker_tax_profile" in _keys(db, organization, "JP", e)    # four-eyes: still blocked until approved
+
+
+# ── follow-ups: card routing (ZA) and card fields (AE) ─────────────────────────────────────────────────────────────
+
+def test_za_profile_cards_open_the_compliance_centre_bulk_importer(db, organization):
+    from app.modules.payroll import readiness
+
+    for fix_key in ("za.employee.statutory_profile", "za.employee.profile_scope", "za.employee.uif_status", "za.employee.medical_dependants"):
+        req = [r for r in readiness.requirements_for("ZA", "employee") if r.key == fix_key][0]
+        assert req.fix.path == "/payroll/compliances?tab=za", fix_key
+    _emp(db, organization, "ZA", "ZA8", {"national_id": ZA_ID})
+    out = readiness.payroll_readiness(db, organization.id, "ZA", PERIOD, pay_date=PERIOD[1])
+    card = [t for t in out["tasks"] if t["key"] == "za.employee.statutory_profile"][0]
+    assert card["actions"] and card["actions"][0]["kind"] == "link" and card["actions"][0]["path"] == "/payroll/compliances?tab=za"
+
+
+def test_ae_cards_name_every_fact_the_validator_couples_so_one_save_succeeds(db, organization):
+    from app.modules.payroll import readiness
+
+    _emp(db, organization, "AE", "AE5", {})
+    out = readiness.payroll_readiness(db, organization.id, "AE", PERIOD, pay_date=PERIOD[1])
+    for key in ("ae.employee.nationality_category", "ae.employee.compliance_fields"):
+        card = [t for t in out["tasks"] if t["key"] == key][0]
+        assert card["fields"][0] == "nationality_category"
+        assert {"eos_regime", "pension_scheme", "pension_contribution_salary", "gcc_country",
+                "savings_enrollment_date", "savings_enrollment_basic_wage"} <= set(card["fields"]), card["fields"]
+        assert {"bulk_edit", "fill_sheet"} <= {a["kind"] for a in card["actions"]}
+
+
+def test_ae_the_columns_the_card_offers_save_in_one_bulk_update_for_each_category(db, organization):
+    expat = _emp(db, organization, "AE", "AE6", {})
+    national = _emp(db, organization, "AE", "AE7", {})
+    stuck = _emp(db, organization, "AE", "AE8", {})
+    out = _bulk(
+        db, organization,
+        {"id": expat.id, "name": expat.name, "complianceFields": {"nationality_category": "EXPATRIATE", "eos_regime": "TRADITIONAL"}},
+        {"id": national.id, "name": national.name, "complianceFields": {
+            "nationality_category": "UAE_NATIONAL", "pension_scheme": "GPSSA_LAW_57_2023", "pension_contribution_salary": "12000"}})
+    assert out["updated"] == 2 and not out["failed"], out["failed"]
+    for e in (expat, national):
+        assert "ae.employee.nationality_category" not in _keys(db, organization, "AE", e)
+    assert "ae.employee.nationality_category" in _keys(db, organization, "AE", stuck)      # untouched employee: still blocked, by name
+    # the validator still decides what applies: a nationality with the wrong coupled fact is refused, not defaulted
+    bad = _bulk(db, organization, {"id": stuck.id, "name": stuck.name, "complianceFields": {"nationality_category": "UAE_NATIONAL"}})
+    assert bad["updated"] == 0 and "pension_scheme" in bad["failed"][0]["reason"]

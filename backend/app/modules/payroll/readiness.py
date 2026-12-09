@@ -1026,8 +1026,9 @@ def _hk_continuous_contract(ctx: Ctx):
 
 # ── South Africa: every blocking fact the ZA engine reads, resolved the way the engine resolves it (south_africa_service.resolve_za_calc_inputs) ──
 
-_ZA_PROFILE_FIX = Fix(ORG_SCREEN, "Employees > open the employee > South Africa statutory profile (record a version effective on or before the pay date)",
-                      path="/payroll/employees", field="za_profile", who="org admin / payroll admin")
+_ZA_PROFILE_FIX = Fix(ORG_SCREEN, "Payroll > Compliances > South Africa Compliance Centre > Statutory profiles: import them for every employee at once "
+                      "(or Employees > open the employee > South Africa statutory profile; effective on or before the pay date)",
+                      path="/payroll/compliances?tab=za", field="za_profile", who="org admin / payroll admin")
 
 
 @requirement(key="za.org.employer_registration", country="ZA", level="org", category="ORG",
