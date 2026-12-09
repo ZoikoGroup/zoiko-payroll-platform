@@ -937,8 +937,9 @@ def _jp_profile(ctx: Ctx):
     return None if row else "jp_worker_tax_profile: no Japan worker tax profile is in force."
 
 
-_HK_PROFILE_FIX = Fix(ORG_SCREEN, "Employees > open the employee > Hong Kong statutory profile (record a version)",
-                      path="/payroll/employees", field="hk_profile", who="org admin / payroll admin")
+_HK_PROFILE_FIX = Fix(ORG_SCREEN, "Payroll > Compliances > Hong Kong Compliance Centre > Statutory profiles: import them for every employee at once "
+                      "(or Employees > open the employee > Hong Kong statutory profile)",
+                      path="/payroll/compliances?tab=hk", field="hk_profile", who="org admin / payroll admin")
 
 
 @requirement(key="hk.employee.statutory_profile", country="HK", level="employee", category="EMP",

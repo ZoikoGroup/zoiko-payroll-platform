@@ -63,6 +63,13 @@ def _validator_fields(f: dict) -> List[str]:
     return out
 
 
+# Requirements whose reason names no field and whose fix.field is not a single key: the employee-form fields that satisfy them (all of them are
+# compliance_fields keys declared in that country's validator, so Bulk edit and the fill-in sheet can save them).
+_FIELDS_BY_REQUIREMENT = {
+    "hk.employee.identity": ["hkid", "passport_number"],        # HKID or passport (HK_IDENTITY_MISSING: either one satisfies the IRD identifier)
+}
+
+
 def fields_for_finding(f: dict) -> List[str]:
     """The fields a finding asks for: those its reason names; otherwise (2026-12-06) the fields the employee form collects
     for that requirement: every declared profile fact of the country (SE / IT / CH tax profile, ...) when the requirement's
@@ -74,6 +81,8 @@ def fields_for_finding(f: dict) -> List[str]:
     found = _validator_fields(f)
     if found:
         return found
+    if f.get("key") in _FIELDS_BY_REQUIREMENT:
+        return list(_FIELDS_BY_REQUIREMENT[f["key"]])
     fix = f.get("fix") or {}
     if f.get("level") != "employee" or fix.get("kind") != "employee_form" or not fix.get("field"):
         return []

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { CheckCircle2, X } from "lucide-react";
 import { bulkUpdateEmployees } from "../../../service/payrollService";
-import { fieldHeading, specFor, validateOneField } from "./fillInSheet";
+import { bulkRowFor, fieldHeading, specFor, validateOneField } from "./fillInSheet";
 
 // Bulk edit of the employee facts a readiness card says are missing. The fields come from the card (the engine's / validator's own list),
 // the inputs from the same field specs the employee form uses. Select employees, set a value for all of them, override one employee if
@@ -70,7 +70,8 @@ export default function ReadinessBulkEditDialog({ task, country, onClose, onSave
     setSaving(true);
     setError("");
     try {
-      const res = await bulkUpdateEmployees(rows.map((r) => ({ id: r.id, name: r.name, complianceFields: r.complianceFields })));
+      // Real employee columns (date of birth) go at the top level of the row; only compliance facts go under complianceFields.
+      const res = await bulkUpdateEmployees(rows.map((r) => bulkRowFor(country, r.id, r.name, r.complianceFields)));
       setResult({ updated: res?.updated ?? (res?.employees || []).length, failed: res?.failed || [] });
       onSaved?.(res);
     } catch (err) {
