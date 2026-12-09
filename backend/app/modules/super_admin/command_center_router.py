@@ -38,7 +38,9 @@ from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_super_admin
-from app.core.jurisdiction import CODE_TO_COUNTRY_NAME, COUNTRY_NAME_TO_CODE, JURISDICTION_TAX_SCHEMAS
+from app.core.jurisdiction import (
+    ALL_CODE_TO_COUNTRY_NAME, CODE_TO_COUNTRY_NAME, COUNTRY_NAME_TO_CODE, JURISDICTION_TAX_SCHEMAS,
+)
 from app.database import get_db
 from app.modules.organizations.models import Organization
 from app.modules.billing import jurisdiction_entitlement
@@ -587,7 +589,8 @@ def _load_org_filing_coverage(db: Session) -> tuple[dict, list[dict]]:
     def _section(code: str) -> dict:
         if code not in jurisdictions:
             jurisdictions[code] = {
-                "label": CODE_TO_COUNTRY_NAME.get(code) or CODE_TO_COUNTRY_NAME.get({"GB": "UK"}.get(code, ""), code),
+                # ALL_ adds Canada (CA), which CODE_TO_COUNTRY_NAME lacks: the row read "CA" with no name (2026-12-09).
+                "label": ALL_CODE_TO_COUNTRY_NAME.get(code) or ALL_CODE_TO_COUNTRY_NAME.get({"GB": "UK"}.get(code, ""), code),
                 "total": 0,
                 "blocked_count": 0,
                 "total_orgs": 0,
