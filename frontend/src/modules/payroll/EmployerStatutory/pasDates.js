@@ -1,6 +1,7 @@
 // France PAS dates: always unambiguous. A date is written YYYY-MM-DD or with the month NAME (1 Dec 2026); a slash date such as 12/01/2026
 // is refused because it reads as 1 December or as 12 January depending on who wrote it (that exact input once stored 2026-01-12).
 // Plain JS (no JSX, no API) so scripts/pas-import-validation.mjs can run it under Node.
+import { normalizeDateValue } from "../Payroll_Employees/employeeImportValues.js";
 
 export const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const SHORT = MONTH_NAMES.map((m) => m.slice(0, 3).toLowerCase());
@@ -25,7 +26,9 @@ const monthFromName = (name) => SHORT.indexOf(String(name).slice(0, 3).toLowerCa
 // and "1 Dec 2026" / "1 December 2026" / "1-Dec-2026".
 export function parseUnambiguousDate(value) {
   if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? { error: "is not a valid date." } : { iso: value.toISOString().slice(0, 10) };
+    // A spreadsheet date cell is a Date at LOCAL midnight; toISOString() returns the previous day east of UTC. normalizeDateValue is time-zone safe.
+    const iso = Number.isNaN(value.getTime()) ? "" : normalizeDateValue(value);
+    return iso ? { iso } : { error: "is not a valid date." };
   }
   const s = String(value ?? "").trim();
   if (s === "") return { error: "is empty." };

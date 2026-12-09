@@ -1,7 +1,7 @@
 import { useState } from "react";
 import * as XLSX from "xlsx";
 import { Download, Upload } from "lucide-react";
-import { createEmployeeStatutoryProfile } from "../../../service/payrollService";
+import { createEmployeeStatutoryProfile, updateEmployee } from "../../../service/payrollService";
 import { csvToAoa } from "../EmployerStatutory/pasImport";
 import { hkTemplateAoa, hongKongEmployees, parseHkProfileAoa } from "./hkStatutoryProfileImport";
 
@@ -56,7 +56,9 @@ export default function HKProfileImportPanel({ employees }) {
     const failed = [];
     for (const row of preview.rows) {
       try {
-        await createEmployeeStatutoryProfile(row.employeeId, row.payload);
+        if (row.payload) await createEmployeeStatutoryProfile(row.employeeId, row.payload);
+        // The date of birth is the employee's own column (not part of the profile): set only where the employee has none.
+        if (row.dateOfBirth) await updateEmployee(row.employeeId, { dateOfBirth: row.dateOfBirth });
         saved += 1;
       } catch (err) {
         failed.push(`Row ${row.rowNumber} (${row.code}): ${err?.message || "refused"}`);
@@ -73,7 +75,7 @@ export default function HKProfileImportPanel({ employees }) {
       <p className="mt-1 text-[12px] text-foreground-muted">
         Employment relationship, pay basis, contractual hours and overtime rate, residency and MPF exemption for many employees at once. Dates are
         YYYY-MM-DD. Facts only: no MPF, tax or pay amount is entered. Every row is checked below before anything is saved; each valid row becomes a new
-        effective-dated version and earlier versions stay unchanged. Empty cells are left as they are.
+        effective-dated version and earlier versions stay unchanged. Empty cells are left as they are. The optional Date of birth column (needed for the MPF age check) is saved only for an employee who has none.
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" className={btn} disabled={!hk.length} onClick={() => downloadTemplate("xlsx")}><Download size={13} aria-hidden="true" /> Template (Excel)</button>
@@ -88,9 +90,10 @@ export default function HKProfileImportPanel({ employees }) {
         <div className="mt-3 text-[12px]" role="status" data-testid="hk-profile-preview">
           <p className="font-semibold text-foreground">{preview.rows.length} row(s) ready, {preview.errors.length} problem(s)</p>
           {preview.errors.length > 0 && <ul className="mt-1 list-disc pl-5 text-error" data-testid="hk-profile-errors">{preview.errors.map((m) => <li key={m}>{m}</li>)}</ul>}
+          {(preview.notes || []).length > 0 && <ul className="mt-1 list-disc pl-5 text-foreground-muted" data-testid="hk-profile-notes">{preview.notes.map((m) => <li key={m}>{m}</li>)}</ul>}
           {preview.rows.length > 0 && (
             <ul className="mt-1 list-disc pl-5 text-foreground">
-              {preview.rows.map((r) => <li key={r.rowNumber}>{r.name} ({r.code}): new version from {r.payload.effectiveFrom}</li>)}
+              {preview.rows.map((r) => <li key={r.rowNumber}>{r.name} ({r.code}): {r.payload ? `new version from ${r.payload.effectiveFrom}` : "no profile change"}{r.dateOfBirth ? `${r.payload ? ", " : ""}date of birth ${r.dateOfBirth}` : ""}</li>)}
             </ul>
           )}
           <div className="mt-2 flex gap-2">
@@ -101,7 +104,7 @@ export default function HKProfileImportPanel({ employees }) {
       )}
       {report && (
         <div className="mt-3 text-[12px]" role="status" data-testid="hk-profile-report">
-          <p className="font-semibold text-foreground">{report.saved} statutory profile version(s) recorded.</p>
+          <p className="font-semibold text-foreground">{report.saved} row(s) saved (statutory profile versions and / or dates of birth).</p>
           {report.failed.length > 0 && <ul className="mt-1 list-disc pl-5 text-error">{report.failed.map((m) => <li key={m}>{m}</li>)}</ul>}
         </div>
       )}
