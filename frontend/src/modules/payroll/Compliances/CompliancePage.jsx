@@ -61,6 +61,7 @@ const defaultCompany = {
 // Readiness "Fill in" links open a country tab with ?tab=<key> (keys are checked by tests/test_readiness_links_resolve.py).
 const COMPLIANCE_TAB_KEYS = {
   jp: "Japan Compliance Centre",
+  hk: "Hong Kong Compliance Centre",
   nz: "New Zealand Compliance Centre",
   mx: "Mexico Compliance Centre",
   za: "South Africa Compliance Centre",

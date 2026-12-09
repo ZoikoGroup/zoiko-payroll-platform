@@ -2,14 +2,57 @@
 // again through the employee import (which recognises the sheet by its name and updates just those fields of the employees it names).
 // Plain JS (no JSX, no API client) so scripts/fill-in-sheet-validation.mjs can run it under Node.
 import { COUNTRY_FIELD_SPECS, complianceColumnHeader, normalizeComplianceValue } from "./countryFieldSpecs.js";
+import { normalizeDateValue } from "./employeeImportValues.js";
 
 export const FILLIN_SHEET_NAME = "Fill-in sheet";
 export const FILLIN_ID_HEADING = "Employee ID";
 export const FILLIN_NAME_HEADING = "Employee name";
 
+// Readiness facts that are REAL employee columns, not compliance facts. The server saves them from a top-level key of the bulk row
+// (FIELD_MAP in service.py: `column` is that key); inside `complianceFields` they would be dropped silently. Today only the date of birth
+// (ZA asks for it; it is the one readiness field that is a PayrollEmployee column and in FIELD_MAP). A country that declares a compliance
+// spec with the same key keeps it as a compliance fact.
+export const TOP_LEVEL_FACT_SPECS = {
+  date_of_birth: {
+    key: "date_of_birth", column: "dateOfBirth", label: "Date of birth", type: "date", placeholder: "YYYY-MM-DD",
+    pattern: /^\d{4}-\d{2}-\d{2}$/, error: "Date of birth must be a real date in the format YYYY-MM-DD.",
+  },
+};
+
 export function specFor(country, key) {
-  return (COUNTRY_FIELD_SPECS[country] || []).find((s) => s.key === key) || null;
+  return (COUNTRY_FIELD_SPECS[country] || []).find((s) => s.key === key) || TOP_LEVEL_FACT_SPECS[key] || null;
 }
+
+const isTopLevelFact = (country, key) => Boolean(TOP_LEVEL_FACT_SPECS[key]) && !(COUNTRY_FIELD_SPECS[country] || []).some((s) => s.key === key);
+
+// One bulk-update row for an employee from the facts collected for them: real columns go at the top level, compliance facts under
+// `complianceFields` (omitted when there are none: an empty object would make the server re-validate the employee's whole compliance set).
+export function bulkRowFor(country, id, name, facts) {
+  const row = { id, name };
+  const compliance = {};
+  for (const [key, value] of Object.entries(facts || {})) {
+    if (isTopLevelFact(country, key)) row[TOP_LEVEL_FACT_SPECS[key].column] = value;
+    else compliance[key] = value;
+  }
+  if (Object.keys(compliance).length) row.complianceFields = compliance;
+  return row;
+}
+
+// A real-column date (date of birth) is accepted as a spreadsheet date cell (time-zone safe) or year-first text (2026-01-31, 2026/1/31).
+// Day/month-first text (03/04/1990) is NOT guessed: it is returned unchanged and refused by the pattern, so a birth date is never misread.
+function normalizeColumnDate(value) {
+  if (value === undefined || value === null || String(value).trim() === "") return "";
+  if (value instanceof Date) return normalizeDateValue(value);
+  const text = String(value).trim();
+  return /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(text) ? normalizeDateValue(text) : text;
+}
+
+const isRealDate = (iso) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+};
 
 // The column heading for a field: the same heading the normal import template uses, so a column means one thing everywhere.
 export function fieldHeading(country, key) {
@@ -35,7 +78,7 @@ export function buildFillInHelp(country, fields) {
 
 // One field's value checked against its spec: [] when fine (empty means "leave unchanged"), else messages. The server re-validates.
 export function validateOneField(spec, value) {
-  const v = normalizeComplianceValue(spec, value);
+  const v = spec.column && spec.type === "date" ? normalizeColumnDate(value) : normalizeComplianceValue(spec, value);
   if (v === "") return { value: "", errors: [] };
   const errors = [];
   let checked = v;
@@ -43,13 +86,15 @@ export function validateOneField(spec, value) {
   if (spec.upper) checked = checked.toUpperCase();
   if (spec.choices && !spec.choices.includes(checked) && !spec.choices.includes(v)) errors.push(`${spec.label} must be one of ${spec.choices.join(", ")}`);
   else if (spec.pattern && !spec.pattern.test(checked)) errors.push(spec.error || `${spec.label} format is invalid`);
+  else if (spec.column && spec.type === "date" && !isRealDate(checked)) errors.push(spec.error || `${spec.label} is not a real date`);
   return { value: spec.choices?.includes(v) ? v : checked, errors };
 }
 
 const norm = (s) => String(s ?? "").trim().toLowerCase();
 
 // Reads a fill-in sheet (rows of cells) against the employees that exist. Returns
-// { fields: [keys present], rows: [{ id, code, name, complianceFields, errors, empty }] }. Only fields whose column is in the sheet and whose
+// { fields: [keys present], rows: [{ id, code, name, complianceFields, errors, empty }] } (`complianceFields` holds every fact filled in; apply it
+// with bulkRowFor so a real column such as date_of_birth goes to its top-level key). Only fields whose column is in the sheet and whose
 // cell is non-empty are returned for an employee: nothing else is touched. An Employee ID that matches nobody is an error row.
 export function parseFillInAoa(country, aoa, existingEmployees) {
   const headerIdx = (aoa || []).findIndex((r) => (r || []).some((c) => norm(c) === norm(FILLIN_ID_HEADING)));
@@ -60,7 +105,8 @@ export function parseFillInAoa(country, aoa, existingEmployees) {
   for (let i = 0; i < header.length; i += 1) {
     const h = norm(header[i]);
     if (!h || i === idCol) continue;
-    const spec = (COUNTRY_FIELD_SPECS[country] || []).find((s) => norm(complianceColumnHeader({ ...s, country })) === h || norm(s.label) === h || s.key === h);
+    const spec = [...(COUNTRY_FIELD_SPECS[country] || []), ...Object.values(TOP_LEVEL_FACT_SPECS)]
+      .find((s) => norm(complianceColumnHeader({ ...s, country })) === h || norm(s.label) === h || s.key === h);
     if (spec) colField[i] = spec;
   }
   const byCode = new Map((existingEmployees || []).map((e) => [norm(e.employeeCode), e]));

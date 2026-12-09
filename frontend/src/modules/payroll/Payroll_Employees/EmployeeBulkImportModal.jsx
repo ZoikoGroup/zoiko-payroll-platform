@@ -4,7 +4,7 @@ import { Upload, Download, X, FileSpreadsheet, CheckCircle, AlertCircle } from "
 import * as XLSX from "xlsx";
 import { bulkCreateEmployees, bulkUpdateEmployees, EMPLOYMENT_TYPES, EMPLOYEE_STATUSES, DEPARTMENTS } from "../../../service/payrollService";
 import FillInSheetPanel from "./FillInSheetPanel";
-import { FILLIN_SHEET_NAME, parseFillInAoa } from "./fillInSheet";
+import { FILLIN_SHEET_NAME, bulkRowFor, parseFillInAoa } from "./fillInSheet";
 import { COUNTRIES, COUNTRY_FIELD_SPECS, COMPLIANCE_SPECS, DUPLICATE_ID_FIELDS, complianceColumnHeader, normalizeComplianceFields, validateComplianceFields } from "./countryFieldSpecs";
 import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
 import PlanLimitMessage, { isPlanLimitError, PLAN_SELECTION_ROUTE } from "../../../components/PlanLimitMessage";
@@ -622,7 +622,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, onFillInA
     const rows = fillIn.parsed.rows.filter((r) => r.errors.length === 0 && !r.empty);
     setFillIn((f) => ({ ...f, applying: true, error: "" }));
     try {
-      const res = await bulkUpdateEmployees(rows.map((r) => ({ id: r.id, name: r.name, complianceFields: r.complianceFields })));
+      const res = await bulkUpdateEmployees(rows.map((r) => bulkRowFor(importCountry, r.id, r.name, r.complianceFields)));
       setFillIn((f) => ({ ...f, applying: false, result: { updated: res?.updated ?? (res?.employees || []).length, failed: res?.failed || [] } }));
       onFillInApplied?.(res);
     } catch (err) {
