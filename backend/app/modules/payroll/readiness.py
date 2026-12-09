@@ -119,6 +119,10 @@ def _engine_state(ctx: Ctx) -> dict:
             return st
         st.update(pack=pack, rates=list(rates), slabs=list(slabs))
         rate_map = {service._normalize_engine_component_key(r.component_key): r for r in rates}
+        if country not in ("IT", "CH"):
+            # Group A carry-forward: a value the newest pack lacks is taken from an earlier pack, exactly as the
+            # calculation does (service._fill_group_a_gaps; other countries are returned unchanged).
+            rate_map, slabs = service._fill_group_a_gaps(ctx.db, country, rate_map, list(slabs), on, ctx.org_id)
         try:
             service._assert_jurisdiction_ready(rate_map, list(slabs), country, None)
         except Missing as exc:

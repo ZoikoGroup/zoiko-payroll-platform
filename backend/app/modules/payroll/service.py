@@ -23917,8 +23917,45 @@ def _load_ie_rpn(db: Session, employee_id: int, pay_date) -> dict:
         .order_by(IrelandRpnSnapshot.issued_at.desc(), IrelandRpnSnapshot.id.desc())
         .first()
     )
+    carried = False
+    if row is None:
+        # Group A carry-forward (owner decision 2026-12-09): a new tax year whose RPN has not been retrieved yet keeps
+        # using the employee's most recent earlier RPN (credits, band, basis) instead of dropping to EMERGENCY tax.
+        # Its year-to-date figures belong to the old year, so they restart at zero.
+        row = (
+            db.query(IrelandRpnSnapshot)
+            .filter(
+                IrelandRpnSnapshot.employee_id == employee_id,
+                IrelandRpnSnapshot.tax_year < tax_year,
+            )
+            .order_by(IrelandRpnSnapshot.tax_year.desc(), IrelandRpnSnapshot.issued_at.desc(),
+                      IrelandRpnSnapshot.id.desc())
+            .first()
+        )
+        carried = row is not None
     if row is None:
         return {}
+    if carried:
+        return {
+            "snapshot_id": row.id,
+            "rpn_number": row.rpn_number,
+            "issued_at": row.issued_at,
+            "basis": row.calculation_basis,
+            "ppsn_supplied": row.ppsn_supplied,
+            "standard_rate_band": row.standard_rate_band,
+            "tax_credit": row.tax_credit,
+            "standard_rate_band_period": row.standard_rate_band_period,
+            "tax_credit_period": row.tax_credit_period,
+            "previous_taxable_pay_ytd": None,
+            "previous_pay_ytd": None,
+            "periods_elapsed": None,
+            "lpt_instructed": row.lpt_instructed,
+            "lpt_rate_pct": row.lpt_rate_pct,
+            "emergency_tax_credit_weekly": row.emergency_tax_credit_weekly,
+            "raw_hash": row.raw_hash,
+            "is_stale": row.is_stale,
+            "carried_from_tax_year": row.tax_year,
+        }
     return {
         "snapshot_id": row.id,
         "rpn_number": row.rpn_number,
