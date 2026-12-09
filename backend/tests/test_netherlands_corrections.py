@@ -49,7 +49,13 @@ def test_frozen_inputs_replay_the_original_exactly(db, nlx):
 
 
 def test_a_changed_table_file_refuses_replay(db, nlx):
+    # A payslip calculated from an imported table (before 2026-12-08) replays from that exact file (NL-004).
     _, item = _committed_month(db, nlx, 3)
+    snap = dict(item.nl_calculation_snapshot)
+    snap["inputs"] = {**snap["inputs"], "wageTaxTable": {"fileId": nlx.table.id, "fileSha256": nlx.table.file_sha256,
+                                                         "tableKey": None}}
+    item.nl_calculation_snapshot = snap
+    db.commit()
     db.query(PayrollNlTaxTableFile).update({"file_sha256": "d" * 64})
     db.commit()
     with pytest.raises(BadRequestException, match="cannot be replayed exactly"):
@@ -64,15 +70,15 @@ def test_correction_recomputes_the_original_period_and_moves_vcr_at_the_latest_p
     out = _correct(db, nlx, march, {"base_salary": "4000"})
     t = out["totals"]
     assert t["gross"] == "-1000.00"
-    assert t["wageTax"] == "-325.08"                 # original March table: 1000.00 vs 1325.08
-    assert t["netPay"] == "-674.92"
+    assert t["wageTax"] == "-506.41"                 # Rekenvoorschriften formula: 818.67 (4000) vs 1325.08 (5000)
+    assert t["netPay"] == "-493.59"
     vcr = out["vcr"]
     assert vcr["increments"]["EI"] == "-1000.00" and vcr["after"]["EI"]["revision"] == 3   # appended, not rewritten
     delta = db.query(PayslipItem).filter(PayslipItem.id == out["deltaPayslipId"]).one()
     corr = delta.nl_calculation_snapshot["correction"]["delta"]
     assert corr["premium_awf"] == "-27.40"           # (5000 - 1000) x 2.74% - 137.00
     assert corr["zvwEr"] == "-61.00"                 # employer levy only — net is not touched by it
-    assert D(str(delta.net_pay)) == D("-674.92")
+    assert D(str(delta.net_pay)) == D("-493.59")
 
 
 def test_approving_the_correction_commits_append_only_ledgers(db, nlx):

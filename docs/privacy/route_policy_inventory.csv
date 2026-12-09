@@ -1629,9 +1629,6 @@ GET,/api/super-admin/compliance/netherlands/premium-decisions,worker,read,premiu
 POST,/api/super-admin/compliance/netherlands/premium-decisions,worker,create,premium-decisions,,tenant,,statutory action is tenant-run (ZP-PRIV decision 3),,yes,employer premium decisions are tenant config; tenant route exists
 PUT,/api/super-admin/compliance/netherlands/premium-decisions/{decision_id}/activate,worker,update,activate,,tenant,,statutory action is tenant-run (ZP-PRIV decision 3),,yes,activation moves to the tenant
 GET,/api/super-admin/compliance/netherlands/readiness,platform,read,readiness,super_admin,platform,,,,no,
-GET,/api/super-admin/compliance/netherlands/tax-tables,platform,read,tax-tables,super_admin,platform,,,,no,
-POST,/api/super-admin/compliance/netherlands/tax-tables/import,platform,create,import,super_admin,platform,,,,no,
-PUT,/api/super-admin/compliance/netherlands/tax-tables/{file_id}/{action},platform,update,tax-tables,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/netherlands/vcr,worker,read,vcr,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),,yes,per-employee cumulative wage snapshots (takes employee_id)
 GET,/api/super-admin/compliance/netherlands/wkr-bands,platform,read,wkr-bands,super_admin,platform,,,,no,
 PUT,/api/super-admin/compliance/new-zealand/configuration/rows/{kind}/{row_id},platform,update,rows,super_admin,platform,,,,no,

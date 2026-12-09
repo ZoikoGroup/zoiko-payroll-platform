@@ -8,7 +8,7 @@ Rules every route follows:
   * Super Admin only (get_current_super_admin).
   * Organisation-scoped data needs an explicit `org_id` — there is no default
     organisation (a default would silently act on another customer's data).
-  * Writes go through netherlands_service / netherlands_tables_service /
+  * Writes go through netherlands_service /
     netherlands_filing_service (which flush only) and are committed here.
   * Statutory pack content (minimum wage, WKR bands, car-addition windows) is
     READ-ONLY here: it changes only through the governed pack editor
@@ -23,7 +23,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -174,58 +174,8 @@ def get_employer_readiness(org_id: int = Query(...), current_user=Depends(get_cu
     return nl.get_employer_readiness_card(db, organization_id=org_id).model_dump(mode="json")
 
 
-# ── wage-tax tables (gate G1) — national authority data, not org-scoped ─────
-
-_TABLE_FIELDS = ("id", "jurisdiction_pack_id", "tax_year", "table_color", "table_kind", "period",
-                 "residence_variant", "source_filename", "source_url", "file_sha256", "row_count", "status",
-                 "validation_report", "imported_by", "validated_by", "approved_by", "activated_by",
-                 "effective_from", "effective_to", "superseded_by_id", "created_at")
-
-
-@router.get("/tax-tables", summary="Imported wage-tax table files")
-def list_tax_tables(status: Optional[str] = Query(None), current_user=Depends(get_current_super_admin),
-                    db: Session = Depends(get_db)):
-    from app.modules.payroll import netherlands_tables_service as tables
-
-    return [_row(f, _TABLE_FIELDS) for f in tables.list_table_files(db, status=status)]
-
-
-@router.post("/tax-tables/import", summary="Import an official Belastingdienst table file (CSV) as IMPORTED")
-async def import_tax_table(file: UploadFile = File(...), jurisdiction_pack_id: int = Form(...),
-                           tax_year: int = Form(...), table_color: str = Form(...), table_kind: str = Form(...),
-                           period: Optional[str] = Form(None), residence_variant: str = Form("NL"),
-                           source_url: Optional[str] = Form(None), current_user=Depends(get_current_super_admin),
-                           db: Session = Depends(get_db)):
-    from app.modules.payroll import netherlands_tables_service as tables
-
-    row = tables.import_table_file(
-        db, jurisdiction_pack_id=jurisdiction_pack_id, tax_year=tax_year, table_color=table_color,
-        table_kind=table_kind, period=period or None, residence_variant=residence_variant, source_url=source_url,
-        source_filename=file.filename or "upload.csv", file_bytes=await file.read(), actor_id=_actor(current_user))
-    return _row(_commit(db, row), _TABLE_FIELDS)
-
-
-@router.put("/tax-tables/{file_id}/{action}", summary="validate / approve / activate / reject (four-eyes)")
-def transition_tax_table(file_id: int, action: str, payload: Optional[Dict[str, Any]] = Body(None),
-                         current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    from app.modules.payroll import netherlands_tables_service as tables
-
-    actor = _actor(current_user)
-    if action == "validate":
-        row = tables.validate_table_file(db, file_id, actor)
-    elif action == "approve":
-        row = tables.approve_table_file(db, file_id, actor)
-    elif action == "activate":
-        row, _superseded = tables.activate_table_file(db, file_id, actor)
-    elif action == "reject":
-        reason = ((payload or {}).get("reason") or "").strip()
-        if not reason:
-            raise BadRequestException("a rejection needs a reason")
-        row = tables.reject_table_file(db, file_id, actor, reason)
-    else:
-        raise BadRequestException("action must be validate, approve, activate or reject")
-    return _row(_commit(db, row), _TABLE_FIELDS)
-
+# Wage-tax tables: no import routes. Wage tax is calculated by the Belastingdienst Rekenvoorschriften formula
+# (owner decision 2026-12-08); stored table files are kept only to replay payslips that used them.
 
 # ── statutory pack content — READ ONLY (governed pack editor owns writes) ────
 

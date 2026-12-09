@@ -16,7 +16,11 @@ this module never reads the database. The in-memory registry below is kept
 only for direct unit tests — the payroll path never depends on it, because a
 process-local cache is empty after a restart and differs between workers.
 
-BLOCKED until G1: without the official 2026 tables every lookup raises NLBlock.
+Owner decision 2026-12-08 (Plan B): ordinary period withholding is calculated by the Belastingdienst's own
+formula (Rekenvoorschriften voor de geautomatiseerde loonadministratie, wage_tax_formula.py), which the
+Belastingdienst states produces the published tables; spec NL-005 allows "a mathematically equivalent engine".
+Table rows are now used only to replay a payslip that was calculated from an imported table (NL-004), and for the
+special-remuneration (bijzondere beloningen) percentages, which the Rekenvoorschriften do not contain.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
+
+from . import wage_tax_formula
 
 
 class NLError(Exception):
@@ -249,6 +255,68 @@ def special_remuneration(ctx: Any, gross_wage: Decimal, rows: Optional[Sequence[
 _special_remuneration_lookup = special_remuneration
 
 
+def _formula_age_group(ctx: Any) -> Tuple[str, AowCohort]:
+    """Rekenvoorschriften table 2 group. The AOW-age rates apply from the 1st day of the calendar month in which
+    the employee reaches the AOW age (toelichting op tabel 3)."""
+    dob = getattr(ctx, "employee_date_of_birth", None) or getattr(ctx, "date_of_birth", None)
+    if dob is None:
+        override = getattr(ctx, "nl_aow_cohort", None)
+        if not override:
+            raise NLBlock("employee_date_of_birth required to determine AOW cohort")
+        if AowCohort(override) != AowCohort.BELOW_AOW:
+            raise NLBlock("an AOW-age employee needs a date of birth (the 1945/1946 rate group depends on it)")
+        return wage_tax_formula.BELOW_AOW, AowCohort.BELOW_AOW
+    aow_age = getattr(ctx, "nl_aow_age_years", None)
+    if aow_age is None:
+        raise NLBlock(f"statutory AOW age (nl_aow_age_years) for {ctx.pay_date.year} is not in the Active NL pack "
+                      "— cannot select the wage-tax age group")
+    aow_age = Decimal(str(aow_age))
+    total_months = int(aow_age) * 12 + int((aow_age - int(aow_age)) * 12)
+    reach_month = dob.year * 12 + (dob.month - 1) + total_months
+    reached = ctx.pay_date.year * 12 + (ctx.pay_date.month - 1) >= reach_month
+    group = wage_tax_formula.age_group_for(dob.year, reached)
+    return group, (AowCohort.AOW_AGE if reached else AowCohort.BELOW_AOW)
+
+
+def formula_period_withholding(ctx: Any, gross_wage: Decimal) -> NlWithholdingResult:
+    """Period withholding by the official Rekenvoorschriften formula (WHITE table, resident in the Netherlands)."""
+    if getattr(ctx, "pay_date", None) is None:
+        raise NLBlock("ctx.pay_date required for NL wage tax")
+    period_code = getattr(ctx, "payroll_period_code", None)
+    if period_code is None:
+        raise NLBlock("ctx.payroll_period_code required for NL wage tax")
+    color = getattr(ctx, "nl_table_color", None)
+    if not color:
+        raise NLBlock("wage-tax table colour not recorded on the employee's NL profile")
+    if TableColor(color) != TableColor.WHITE:
+        raise NLBlock("GREEN-table (former employment) payments are not certified in this release (NL-001)")
+    residence = getattr(ctx, "nl_residence_variant", None) or "NL"
+    if residence != "NL":
+        raise NLBlock(f"residence variant {residence!r} is not supported: the wage-tax formula covers employees "
+                      "resident in the Netherlands (standard situation) only")
+    if gross_wage < 0:
+        raise NLBlock("negative table wage — use the correction workflow, not a period calculation (NL-011)")
+    group, cohort = _formula_age_group(ctx)
+    with_credit = bool(getattr(ctx, "nl_with_tax_credit", False))
+    try:
+        result = wage_tax_formula.period_withholding(
+            gross_wage, str(period_code).upper(), tax_year=ctx.pay_date.year, age_group=group,
+            with_tax_credit=with_credit)
+    except wage_tax_formula.WageTaxFormulaError as exc:
+        raise NLBlock(str(exc))
+    key = NlTableKey(tax_year=ctx.pay_date.year, table_color=TableColor.WHITE, table_kind=TableKind.PERIOD,
+                     period=PeriodCode(str(period_code).upper()), residence_variant="NL", aow_cohort=cohort,
+                     with_tax_credit=with_credit)
+    source = wage_tax_formula.SOURCE_DOCUMENTS.get(ctx.pay_date.year, {}).get("rekenvoorschriften", {})
+    return NlWithholdingResult(table_key=key, gross_wage=gross_wage, withholding_amount=result.withholding,
+                               method=FORMULA_METHOD,
+                               row={**result.as_dict(), "source": source.get("title"),
+                                    "sourceSha256": source.get("sha256")})
+
+
+FORMULA_METHOD = "FORMULA_REKENVOORSCHRIFTEN"
+
+
 def anonymous_rate(gross_wage: Decimal, rate_pct: Decimal, *, tax_year: int = 0) -> NlWithholdingResult:
     """Anonymous-person withholding (NL-008): the pack's flat rate (52% in
     2026) with an explicit remediation warning — never a silent zero."""
@@ -277,14 +345,18 @@ def calculate_wage_tax(ctx: Any, gross_wage: Decimal, *,
                        anonymous_rate_pct: Optional[Decimal] = None,
                        voluntary_extra_amount: Optional[Decimal] = None,
                        rows: Optional[Sequence[Mapping[str, Any]]] = None,
-                       reference_annual_wage: Optional[Decimal] = None) -> NlWithholdingResult:
-    """Single entry point used by engine/countries/netherlands.py."""
+                       reference_annual_wage: Optional[Decimal] = None,
+                       formula: bool = False) -> NlWithholdingResult:
+    """Single entry point used by engine/countries/netherlands.py. `formula` = the Rekenvoorschriften calculation
+    for ordinary period wage; otherwise the given table rows (special remuneration, or replaying a table payslip)."""
     if anonymous:
         if anonymous_rate_pct is None:
             raise NLBlock("anonymous-person rate not configured in the active pack (nl_anonymous_rate_pct)")
         result = anonymous_rate(gross_wage, anonymous_rate_pct, tax_year=ctx.pay_date.year)
     elif special_remuneration:
         result = _special_remuneration_lookup(ctx, gross_wage, rows=rows, reference_annual_wage=reference_annual_wage)
+    elif formula:
+        result = formula_period_withholding(ctx, gross_wage)
     else:
         result = lookup_period_withholding(ctx, gross_wage, rows=rows)
 

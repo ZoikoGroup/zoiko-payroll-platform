@@ -168,7 +168,10 @@ def test_generation_writes_the_snapshot_and_keeps_employer_cost_out_of_net(db, n
                                          "awfClass": "LOW"}
     assert snap["zvw"]["employerLevy"] == "305.00"
     assert D(str(item.net_pay)) == D("3674.92")           # employer premiums never reduce net (NL-035)
-    assert snap["inputs"]["wageTaxTable"]["fileId"] == nlx.table.id
+    # 2026-12-08 (Plan B): the official Rekenvoorschriften formula, not the imported table (F1: €1,325.08).
+    assert snap["inputs"]["wageTaxTable"] is None
+    assert snap["inputs"]["wageTaxMethod"] == "FORMULA_REKENVOORSCHRIFTEN"
+    assert snap["wageTax"]["lines"][0]["row"]["annual_wage"] == "59994"
     assert snap["vcr"]["after"]["EI"]["revision"] == 1
 
 
@@ -238,14 +241,15 @@ def test_stale_vcr_blocks_approval(db, nlx):
     assert exc.value.status_code == 409 and "vcr_stale" in exc.value.detail
 
 
-def test_cao_unknown_warns_at_approval_but_does_not_block(db, nlx):
-    # Owner decision 2026-12-08: the employer registration warns at approval; the filing still needs it.
+def test_cao_unknown_is_not_listed_at_approval_and_does_not_block(db, nlx):
+    # Owner decision 2026-12-08: company details change no payslip amount, so approval does not list them; the
+    # loonaangifte filing still needs a verified registration.
     db.query(PayrollNlEmployerProfile).update({"cao_status": "UNKNOWN"})
     db.commit()
     run = _run(db, nlx.org, 3)
     service.generate_payslips_for_run(db, run, nlx.org.id)
     checks = nl.nl_run_preflight(db, run)
-    assert [c["severity"] for c in checks if c["key"] == "cao_status"] == ["WARN"]
+    assert not [c for c in checks if c["key"] in ("employer_profile", "loonheffingennummer", "cao_status")]
     service.advance_payroll_run_status(db, run.id, PREPARER, nlx.org.id)
     service.advance_payroll_run_status(db, run.id, APPROVER, nlx.org.id)
 

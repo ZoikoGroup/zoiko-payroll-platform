@@ -422,7 +422,7 @@ class TestCommittedPayrollOnly:
         lines = db.query(PayrollNlLoonaangifteLine).filter_by(return_id=correction.id).all()
         assert len(lines) == 1 and lines[0].line_type == "CORRECTION"
         assert lines[0].wage_lb_phf == D("4000.00")
-        assert correction.total_wage_tax == D("1000.00")      # replaced, not 1325.08 + (-325.08) + ...
+        assert correction.total_wage_tax == D("818.67")       # replaced (formula, €4,000), not 1325.08 + (-506.41) + ...
 
     def test_default_idempotency_key_is_deterministic(self, db, nlx):
         _run_and_approve(db, nlx, 3)

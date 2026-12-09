@@ -55,6 +55,7 @@ export default function PhoneInput({ id, country, onCountryChange, number, onNum
       <div className="min-w-0 flex-1">
         <input
           id={id} type="tel" autoComplete="tel-national" inputMode="tel"
+          pattern="[0-9()\s-]*" maxLength={20}
           value={number} onChange={(e) => onNumberChange(e.target.value)}
           aria-invalid={invalid || undefined} aria-describedby={describedBy} aria-required="true"
           placeholder="Phone number" className={`${authInputClass()} h-11 ${invalid ? INVALID : ""}`}
