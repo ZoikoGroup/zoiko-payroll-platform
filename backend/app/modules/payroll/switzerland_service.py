@@ -2319,15 +2319,19 @@ def _canton_status(db: Session, canton: str, name: str, on: date, federal_params
         minimum = minimum.flat_amount if minimum is not None else None
         fak[allowance] = {"amount": value, "federalMinimum": minimum,
                           "aboveMinimum": value is not None and minimum is not None and value >= minimum}
-    tariff_ok = ((tariff is not None and tariff.canton == canton and tariff.status == "ACTIVE"
-                  and _in_force(tariff.effective_from, tariff.effective_to, on))
-                 or _qst_tariffs.latest_year(on.year) is not None)      # ESTV tariffs held in code
+    file_in_force = (tariff is not None and tariff.canton == canton and tariff.status == "ACTIVE"
+                     and _in_force(tariff.effective_from, tariff.effective_to, on))
+    builtin_year = None if file_in_force else _qst_tariffs.latest_year(on.year)   # ESTV tariffs held in code
+    tariff_ok = file_in_force or builtin_year is not None
+    # The payroll resolver takes the model from the content document when the canton pack has none (2026-12-05).
+    model = model or ("ANNUAL" if canton in CH_QST_ANNUAL_MODEL_CANTONS else "MONTHLY")
     ready = (pack is not None and model in CH_QST_MODELS and tariff_ok
              and all(f["aboveMinimum"] for f in fak.values()))
     return {"canton": canton, "name": name, "packId": pack.id if pack else None,
             "packVersion": pack.version if pack else None, "qstModel": model,
             "annualModel": canton in CH_QST_ANNUAL_MODEL_CANTONS,
             "tariffFileId": tariff.id if tariff else None, "tariffFileStatus": tariff.status if tariff else None,
+            "builtinTariffYear": builtin_year,
             "fak": fak, "ready": ready}
 
 

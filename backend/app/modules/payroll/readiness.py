@@ -642,6 +642,22 @@ def _ch_statutory_profile(ctx: Ctx):
             else f"no CH statutory profile is in force on {ctx.pay_date.isoformat()}")
 
 
+@requirement(key="ch.employee.payroll_inputs", country="CH", level="employee", category="EMP",
+             label="Swiss payroll inputs (employer profile, AHV fund, UVG / BVG schemes, cantons, tax at source)",
+             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > Swiss Employer Profile (schemes), and the Switzerland "
+                                 "panel on the employee page", path="/payroll/compliances?tab=ch", who="org admin"),
+             description="Exactly what the Swiss payroll run checks before calculating (switzerland_service."
+                         "resolve_ch_calc_inputs): every reason this employee would be blocked, in its own words.")
+def _ch_payroll_inputs(ctx: Ctx):
+    from app.modules.payroll.switzerland_service import resolve_ch_calc_inputs
+
+    if _profile_for(ctx, "CH") is None:
+        return None                                     # ch.employee.statutory_profile already reports it
+    resolved = resolve_ch_calc_inputs(ctx.db, ctx.org_id, ctx.emp, ctx.pay_date, ctx.period_start, ctx.period_end)
+    blocks = [b for b in resolved["blocked"] if b["key"] != "ch_worker_profile"]
+    return "; ".join(b["reason"] for b in blocks) or None
+
+
 # ── Netherlands, 2026-12-07 / 2026-12-08 ─────────────────────────────────
 # Same order and words as engine/countries/netherlands.calculate. Since 2026-12-08 (owner decisions, like Ireland) a
 # missing profile fact, date of birth or classification uses a documented fallback and employer-only premiums are

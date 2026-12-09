@@ -421,3 +421,18 @@ def test_the_snapshot_reaches_the_api_for_the_trace_drawer(db, ch):
     for rows in (items, payslips):
         snap = rows[0]["chCalculationSnapshot"]
         assert snap["trace"]["lines"] and snap["totalsAll"]["ch_qst_total"] and "frozenContext" in snap
+
+
+def test_readiness_lists_each_swiss_employee_blocker_in_the_run_s_own_words(db, ch):
+    """2026-12-09: the readiness page names exactly what the Swiss run would block on (resolve_ch_calc_inputs)."""
+    from app.modules.payroll import readiness
+
+    start, pay = date(2026, 3, 1), date(2026, 3, 31)
+    keys = lambda rep: [f for f in rep["employees"] if f["key"] == "ch.employee.payroll_inputs"]
+    assert keys(readiness.payroll_readiness(db, ch.org.id, "CH", (start, pay), pay_date=pay)) == []
+    profile = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == ch.emp.id).one()
+    profile.ch_uvg_policy_scheme_id = None
+    db.commit()
+    found = keys(readiness.payroll_readiness(db, ch.org.id, "CH", (start, pay), pay_date=pay))
+    assert len(found) == 1 and "UVG policy (always required)" in found[0]["reason"]
+    assert found[0]["severity"] == "blocking" and found[0]["fix"]["path"] == "/payroll/compliances?tab=ch"

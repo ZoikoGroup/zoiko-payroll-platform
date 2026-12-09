@@ -37,7 +37,7 @@ export const switzerlandComplianceConfig = {
       render: () => <CHCantonStatusTab />,
     },
     {
-      key: "qst", label: "QST Tariff Files", icon: FileSearch, after: "cantons",
+      key: "qst", label: "QST Tariffs", icon: FileSearch, after: "cantons",
       isVisible: () => true,
       render: (props) => <CHQstTariffTab {...props} />,
     },
