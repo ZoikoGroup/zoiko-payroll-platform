@@ -181,6 +181,19 @@ def test_without_an_imported_tariff_file_the_estv_tariff_in_code_is_used(db, ch)
     assert switzerland_service._qst_rate_from(db, "ESTV:2026:CH-ZH", "A", 0, False, D("8000"))[0] == D("8.66")
 
 
+def test_an_imported_full_tariff_code_calculates(db, ch):
+    """2026-12-09: a worker imported with the full ESTV code "A0N" (and no separate children / church fields) is taxed
+    at source like one recorded as "A" + 0 children + no church tax (ESTV ZH A0N at 8,000: 8.66 %)."""
+    ch.tariff.status = "SUPERSEDED"
+    profile = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == ch.emp.id).one()
+    profile.ch_qst_tariff_code, profile.ch_children_count, profile.ch_church_tax = "A0N", None, None
+    db.commit()
+    run = _run(db, ch.org, 3)
+    service.generate_payslips_for_run(db, run, ch.org.id)
+    snap = _item(db, run, ch.emp).ch_calculation_snapshot
+    assert D(snap["totals"]["ch_qst_total"]) == D("692.80")
+
+
 def test_ytd_is_posted_once_and_the_next_month_reads_it(db, ch):
     march = _run(db, ch.org, 3)
     service.generate_payslips_for_run(db, march, ch.org.id)

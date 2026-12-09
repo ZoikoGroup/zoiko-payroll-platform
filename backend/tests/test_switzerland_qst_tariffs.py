@@ -94,3 +94,18 @@ def test_every_bundled_band_equals_the_estv_file():
                 assert (t.starts[i], t.min_tax[i], t.rates[i]) == (int(line[24:33]), int(line[45:54]), int(line[54:59]))
                 checked += 1
     assert checked == qt.SOURCE_DOCUMENTS[2026]["bundled_bands"]
+
+
+@pytest.mark.parametrize("code,children,church,expected", [
+    ("A0N", None, None, ("A", 0, False)),        # import / bulk edit: the full ESTV code carries its own facts
+    ("b2y", 0, False, ("B", 2, True)),           # ...and wins over separate fields
+    ("A", 1, True, ("A", 1, True)),              # Switzerland panel: letter + separate fields
+    ("G9N", None, None, ("G", 9, False)),
+    (None, 0, False, (None, 0, False)),
+])
+def test_split_qst_code_accepts_the_full_code_and_the_letter(code, children, church, expected):
+    assert qt.split_qst_code(code, children, church) == expected
+
+
+def test_lookup_with_the_full_code_equals_the_letter_with_fields():
+    assert _q("CH-ZH", "A0N", None, None, "5000").rate_pct == _q("CH-ZH", "A", 0, False, "5000").rate_pct == D("5.52")

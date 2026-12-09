@@ -156,8 +156,9 @@ def _ch() -> List[Declared]:
         Declared("ch_permit_type", "Residence permit", "text", pattern=r"^[A-Za-z]{1,3}$",
                  error="Permit type is its letter code (e.g. B, C, G, L)."),
         Declared("ch_qst_subject", "Taxed at source (QST)", "select", tuple(CH_QST_SUBJECT_VALUES)),
-        Declared("ch_qst_tariff_code", "QST tariff code", "text", pattern=r"^[A-Za-z][0-9]{1,2}[YNyn]$",
-                 error="QST tariff code is like A0N (tariff letter, children, church tax Y/N)."),
+        Declared("ch_qst_tariff_code", "QST tariff code", "text", pattern=r"^[A-Za-z]([0-9]{1,2}[YNyn])?$",
+                 error="QST tariff code is the tariff letter (A) or the full ESTV code like A0N (letter, children, "
+                       "church tax Y/N)."),
         Declared("ch_marital_status", "Marital status", "select", ("SINGLE", "MARRIED", "REGISTERED_PARTNERSHIP", "DIVORCED", "WIDOWED", "SEPARATED")),
         Declared("ch_children_count", "Children", "text", pattern=r"^\d{1,2}$", error="Children must be a whole number."),
         Declared("ch_church_tax", "Church tax", "select", _YES_NO),

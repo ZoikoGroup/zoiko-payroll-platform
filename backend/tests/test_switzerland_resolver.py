@@ -498,3 +498,13 @@ def test_rules_effective_reports_what_is_in_force(db, world, admin):
     assert ge["cantonPack"]["id"] == world.ge.id and [t["id"] for t in ge["qstTariffFiles"]] == [world.tariff.id]
     # Group A carry-forward: with no 2027 pack loaded, the packs that ended on 31 December 2026 keep applying.
     assert later["federalPack"]["id"] == world.federal.id and later["cantonPack"]["id"] == world.zh.id
+
+
+def test_an_imported_full_tariff_code_resolves_without_separate_fields(db, world):
+    """2026-12-09: the import / bulk edit record "A0N"; the panel records "A" + children + church tax. Both resolve."""
+    world.profile.ch_qst_tariff_code, world.profile.ch_children_count, world.profile.ch_church_tax = "A0N", None, None
+    db.commit()
+    out = _resolve(db, world)
+    assert out["ready"] is True, out["blocked"]
+    q = out["inputs"]["qst"]
+    assert (q["tariffCode"], q["children"], q["churchTax"]) == ("A", 0, False)

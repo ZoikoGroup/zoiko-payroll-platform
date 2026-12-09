@@ -1391,6 +1391,10 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
         profile = None
     get = (lambda attr: getattr(profile, attr, None)) if profile is not None else (lambda attr: None)
     inputs["workerProfileId"] = profile.id if profile else None
+    # The tariff group with its children / church tax, whether the profile holds the full ESTV code ("A0N", from the
+    # import / bulk edit) or the group letter with separate fields (the Switzerland panel) - 2026-12-09.
+    qst_group, qst_children, qst_church = _qst_tariffs.split_qst_code(
+        get("ch_qst_tariff_code"), get("ch_children_count"), get("ch_church_tax"))
 
     # 3. cantons — explicit ch_* fields only
     work, residence, residence_country = get("ch_work_canton"), get("ch_residence_canton"), get("ch_residence_country")
@@ -1413,11 +1417,11 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
         if qst_subject == "YES":
             if not _valid_canton(qst_canton):
                 _block(blocked, "ch_qst_canton", "a QST-liable worker needs a CH-XX QST canton")
-            if not get("ch_qst_tariff_code"):
+            if not qst_group:
                 _block(blocked, "ch_qst_tariff_code", "a QST-liable worker needs a tariff code")
-            if get("ch_children_count") is None:
+            if qst_children is None:
                 _block(blocked, "ch_children_count", "children count is needed for the QST tariff")
-            if get("ch_church_tax") is None:
+            if qst_church is None:
                 _block(blocked, "ch_church_tax", "church-tax liability is needed for the QST tariff")
     inputs["cantons"] = {"work": work, "residence": residence, "residenceCountry": residence_country,
                          "qst": qst_canton if qst_subject == "YES" else None}
@@ -1506,8 +1510,7 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
             inputs["qst"] = {"packId": qst_pack.id, "model": model or None,
                              "tariffFileId": tariff.id if tariff is not None and not reason and not builtin else None,
                              "builtinTariff": builtin,
-                             "tariffCode": get("ch_qst_tariff_code"), "children": get("ch_children_count"),
-                             "churchTax": get("ch_church_tax")}
+                             "tariffCode": qst_group, "children": qst_children, "churchTax": qst_church}
 
     # 7. schemes LIVE on the date
     schemes: dict = {}

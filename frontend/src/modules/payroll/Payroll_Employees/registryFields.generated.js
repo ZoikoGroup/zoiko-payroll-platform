@@ -9,7 +9,7 @@ export const REGISTRY_FIELD_SPECS = {
     { key: "ch_qst_canton", label: "Tax-at-source canton", type: "select", upper: true, choices: ["CH-AG", "CH-AI", "CH-AR", "CH-BE", "CH-BL", "CH-BS", "CH-FR", "CH-GE", "CH-GL", "CH-GR", "CH-JU", "CH-LU", "CH-NE", "CH-NW", "CH-OW", "CH-SG", "CH-SH", "CH-SO", "CH-SZ", "CH-TG", "CH-TI", "CH-UR", "CH-VD", "CH-VS", "CH-ZG", "CH-ZH"], note: "Only for employees taxed at source (QST)." },
     { key: "ch_permit_type", label: "Residence permit", type: "text", pattern: /^[A-Za-z]{1,3}$/, error: "Permit type is its letter code (e.g. B, C, G, L)." },
     { key: "ch_qst_subject", label: "Taxed at source (QST)", type: "select", upper: true, choices: ["YES", "NO", "REVIEW_REQUIRED"] },
-    { key: "ch_qst_tariff_code", label: "QST tariff code", type: "text", pattern: /^[A-Za-z][0-9]{1,2}[YNyn]$/, error: "QST tariff code is like A0N (tariff letter, children, church tax Y/N)." },
+    { key: "ch_qst_tariff_code", label: "QST tariff code", type: "text", pattern: /^[A-Za-z]([0-9]{1,2}[YNyn])?$/, error: "QST tariff code is the tariff letter (A) or the full ESTV code like A0N (letter, children, church tax Y/N)." },
     { key: "ch_marital_status", label: "Marital status", type: "select", upper: true, choices: ["SINGLE", "MARRIED", "REGISTERED_PARTNERSHIP", "DIVORCED", "WIDOWED", "SEPARATED"] },
     { key: "ch_children_count", label: "Children", type: "text", pattern: /^\d{1,2}$/, error: "Children must be a whole number." },
     { key: "ch_church_tax", label: "Church tax", type: "select", upper: true, choices: ["YES", "NO"] },

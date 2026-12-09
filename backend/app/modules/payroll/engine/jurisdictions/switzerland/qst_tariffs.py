@@ -143,9 +143,25 @@ def codes(year: int, canton: str) -> list:
     return sorted(_canton_tables(year, _canton2(canton)))
 
 
+def split_qst_code(tariff_code, children, church_tax):
+    """(tariff group, children, church tax) from what a worker profile holds. The employee import / bulk edit record
+    the full ESTV code ("A0N": group, children, church tax Y/N) while the Switzerland panel records the group letter
+    ("A") with separate children and church-tax fields (2026-12-09: an imported "A0N" blocked at calculation). A
+    full code carries its own children and church tax and wins; a letter keeps the separate fields."""
+    import re
+
+    text = (tariff_code or "").strip().upper().replace(" ", "")
+    m = re.fullmatch(r"([A-Z])(\d{1,2})([YN])", text)
+    if m:
+        group, count, church = m.groups()
+        return group, int(count), church == "Y"
+    return (text or None), children, church_tax
+
+
 def qst_code(tariff_code: str, children: Optional[int], church_tax: Optional[bool]) -> str:
     """The ESTV QSt code for a worker's tariff group, children and church-tax answer."""
-    group = (tariff_code or "").strip().upper()
+    group, children, church_tax = split_qst_code(tariff_code, children, church_tax)
+    group = group or ""
     church = "Y" if church_tax else "N"
     if group in CATEGORY_CODES:
         return f"{group}{church}"
