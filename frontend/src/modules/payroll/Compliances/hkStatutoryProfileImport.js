@@ -2,14 +2,16 @@
 // under Node. Every row is checked here with the SAME rules as the server's _hk_statutory_profile_errors (choice lists are compared with the backend
 // by the validation script) BEFORE anything is saved; every problem names its row and column. Rows are saved through the existing
 // POST /api/payroll/employees/{id}/statutory-profile, so each becomes a new effective-dated version and the server checks it again.
-// Facts only: no MPF, tax or pay figure is entered. Nothing is defaulted: an empty cell is not sent and the server carries the earlier value forward.
+// Date of birth (a real employee column, needed for the MPF age-coverage check) is saved through the employee update, only where the employee has none; a row with only
+// a date of birth records no profile version. Facts only: no MPF, tax or pay figure is entered. Nothing is defaulted: an empty cell is not sent and the server carries the earlier value forward.
 
 import { parseUnambiguousDate } from "../EmployerStatutory/pasDates.js";
+import { normalizeDateValue } from "../Payroll_Employees/employeeImportValues.js";
 
 export const HK_TEMPLATE_HEADERS = [
   "Employee ID", "Employee name (not read)", "Effective from", "Employment relationship", "Pay basis", "Contractual weekly hours",
   "Contractual overtime rate per hour (HK$; 0 = none)", "Residency", "Identity document", "MPF exemption", "MPF exemption evidence reference",
-  "Likely chargeable to Salaries Tax (YES/NO)", "Reason / source",
+  "Likely chargeable to Salaries Tax (YES/NO)", "Reason / source", "Date of birth (YYYY-MM-DD; only where none is recorded)",
 ];
 
 // Same lists as hong_kong_service._HK_PROFILE_CHOICES.
@@ -37,6 +39,7 @@ const ALIASES = {
   employeeCode: ["employee id", "employeecode", "employee code", "id"],
   effectiveFrom: ["effective from", "effectivefrom", "from", "start"],
   reason: ["reason / source", "reason", "source"],
+  dateOfBirth: ["date of birth (yyyy-mm-dd; only where none is recorded)", "date of birth", "dob"],
   ...Object.fromEntries(COLUMNS.map(([k, , names]) => [k, names])),
 };
 const norm = (s) => String(s ?? "").trim().toLowerCase();
@@ -51,8 +54,8 @@ export function hkTemplateAoa(employees) {
 
 const choiceKey = (v) => String(v ?? "").trim().toUpperCase().replace(/[\s-]+/g, "_");
 
-// Rows of cells -> { rows: [{ rowNumber, code, name, employeeId, payload }], errors: ["Row 3, column Residency: ..."] }. `payload` is the body of the
-// statutory-profile POST. A row with nothing filled in apart from the identifying columns (an untouched template row) is skipped silently.
+// Rows of cells -> { rows: [{ rowNumber, code, name, employeeId, payload, dateOfBirth }], errors: ["Row 3, column Residency: ..."], notes }. `payload` is the body of the
+// statutory-profile POST (null for a date-of-birth-only row); `dateOfBirth` (ISO) is set only for an employee whose record has none. A row with nothing filled in apart from the identifying columns (an untouched template row) is skipped silently.
 export function parseHkProfileAoa(aoa, employees) {
   const errors = [];
   if (!aoa || !aoa.length) return { rows: [], errors: ["The file is empty."] };
@@ -63,13 +66,16 @@ export function parseHkProfileAoa(aoa, employees) {
   if (errors.length) return { rows: [], errors };
   const byCode = new Map((employees || []).map((e) => [norm(e.employeeCode), e]));
   const rows = [];
+  const notes = [];
   const seen = new Map();
   aoa.slice(1).forEach((cells, i) => {
     const rowNumber = i + 2;
     const rec = {};
     head.forEach((k, c) => { if (k) rec[k] = cells[c]; });
     const text = (k) => String(rec[k] ?? "").trim();
-    if (!COLUMNS.some(([k]) => text(k) !== "") && text("reason") === "") return;
+    const profileTouched = COLUMNS.some(([k]) => text(k) !== "") || text("reason") !== "";
+    const dobTouched = text("dateOfBirth") !== "" || rec.dateOfBirth instanceof Date;
+    if (!profileTouched && !dobTouched) return;
     const code = text("employeeCode");
     const emp = byCode.get(norm(code));
     if (!emp) { errors.push(`Row ${rowNumber}, column Employee ID: no Hong Kong employee "${code}".`); return; }
@@ -98,17 +104,28 @@ export function parseHkProfileAoa(aoa, employees) {
     if (HK_EVIDENCE_REQUIRED.includes(payload.hkgMpfExemptionCode) && !payload.hkgMpfExemptionEvidenceRef) {
       rowErrors.push(`Row ${rowNumber}, column MPF exemption evidence reference: ${payload.hkgMpfExemptionCode} needs the evidence reference (the exemption is never inferred).`);
     }
-    const eff = parseUnambiguousDate(rec.effectiveFrom);
-    if (eff.error) rowErrors.push(`Row ${rowNumber}, column Effective from: ${eff.error}`);
-    else {
-      payload.effectiveFrom = eff.iso;
-      const dupKey = `${emp.id}|${eff.iso}`;
-      if (seen.has(dupKey)) rowErrors.push(`Row ${rowNumber}: the same employee and effective date already appear on row ${seen.get(dupKey)}.`);
-      else seen.set(dupKey, rowNumber);
+    if (profileTouched) {                                            // a row with only a date of birth records no profile version: no Effective from needed
+      const eff = parseUnambiguousDate(rec.effectiveFrom);
+      if (eff.error) rowErrors.push(`Row ${rowNumber}, column Effective from: ${eff.error}`);
+      else {
+        payload.effectiveFrom = eff.iso;
+        const dupKey = `${emp.id}|${eff.iso}`;
+        if (seen.has(dupKey)) rowErrors.push(`Row ${rowNumber}: the same employee and effective date already appear on row ${seen.get(dupKey)}.`);
+        else seen.set(dupKey, rowNumber);
+      }
+      if (text("reason")) payload.reason = text("reason");
     }
-    if (text("reason")) payload.reason = text("reason");
+    let dob = null;
+    if (dobTouched) {
+      // A spreadsheet date cell is read time-zone safe; text must be unambiguous (03/04/1990 is refused, never guessed).
+      const d = rec.dateOfBirth instanceof Date ? { iso: normalizeDateValue(rec.dateOfBirth) } : parseUnambiguousDate(rec.dateOfBirth);
+      if (d.error || !d.iso) rowErrors.push(`Row ${rowNumber}, column Date of birth: ${d.error || "is not a date."}`);
+      else if (emp.dateOfBirth || emp.date_of_birth) notes.push(`Row ${rowNumber} (${code}): date of birth not changed, one is already recorded (this import never overwrites it).`);
+      else dob = d.iso;
+    }
     if (rowErrors.length) { errors.push(...rowErrors); return; }
-    rows.push({ rowNumber, code, name: emp.name, employeeId: emp.id, payload });
+    if (!profileTouched && !dob) return;                              // only a date of birth that was already recorded: nothing to do
+    rows.push({ rowNumber, code, name: emp.name, employeeId: emp.id, payload: profileTouched ? payload : null, dateOfBirth: dob });
   });
-  return { rows, errors };
+  return { rows, errors, notes };
 }

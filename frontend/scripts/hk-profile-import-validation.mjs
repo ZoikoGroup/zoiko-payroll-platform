@@ -61,6 +61,21 @@ check("the panel saves through the existing statutory-profile endpoint", /create
 check("the panel never destructures useLoad as an object", !/\{ data: employees \}/.test(panel));
 check("the panel is mounted on the HK Compliance Centre", /<HKProfileImportPanel employees=\{employees\} \/>/.test(read(resolve(SRC, `${dir}HKComplianceCentreTab.jsx`))));
 
+// Date of birth: a real employee column, saved via the employee update, only where none is recorded; a DOB-only row records no profile version.
+const DOB = H.find((h) => h.startsWith("Date of birth"));
+check("the template has a Date of birth column", Boolean(DOB));
+const dobOnly = hk.parseHkProfileAoa([H, row({ "Employee ID": "HK001", [DOB]: "1990-01-31" })], emps);
+check("a date-of-birth-only row parses with no Effective from and no profile payload", dobOnly.errors.length === 0 && dobOnly.rows.length === 1
+  && dobOnly.rows[0].payload === null && dobOnly.rows[0].dateOfBirth === "1990-01-31");
+const both = hk.parseHkProfileAoa([H, row({ "Employee ID": "HK001", "Effective from": "2026-01-16", "Pay basis": "MONTHLY", [DOB]: new Date(Date.UTC(1985, 5, 15)) })], emps);
+check("a profile row can carry the date of birth too (spreadsheet date cell, time-zone safe)", both.rows[0]?.payload?.hkgPayBasis === "MONTHLY" && both.rows[0].dateOfBirth === "1985-06-15");
+const withDob = hk.parseHkProfileAoa([H, row({ "Employee ID": "HK001", [DOB]: "1990-01-31" })], [{ ...emps[0], dateOfBirth: "1970-05-05" }, emps[1]]);
+check("a recorded date of birth is never overwritten, and the file says so", withDob.rows.length === 0 && withDob.notes.some((n) => /already recorded/.test(n)));
+check("an ambiguous or impossible date of birth is refused", /Date of birth/.test(hk.parseHkProfileAoa([H, row({ "Employee ID": "HK001", [DOB]: "03/04/1990" })], emps).errors.join())
+  && /Date of birth/.test(hk.parseHkProfileAoa([H, row({ "Employee ID": "HK001", [DOB]: "1990-02-31" })], emps).errors.join()));
+check("the panel sets the date of birth through the employee update, only for rows that carry one", /if \(row\.dateOfBirth\) await updateEmployee\(row\.employeeId, \{ dateOfBirth: row\.dateOfBirth \}\)/.test(panel)
+  && /if \(row\.payload\) await createEmployeeStatutoryProfile/.test(panel));
+
 const td = read(resolve(SRC, `${dir}HKTestDataPanel.jsx`));
 const svcJs = read(resolve(SRC, "service/payrollService.js"));
 check("test-data panel reads useLoad as an array", /const \[plan, planError, , refresh\] = useLoad\(getHkTestDataPlan\)/.test(td));

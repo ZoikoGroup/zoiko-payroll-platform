@@ -239,3 +239,51 @@ def test_ae_the_columns_the_card_offers_save_in_one_bulk_update_for_each_categor
     # the validator still decides what applies: a nationality with the wrong coupled fact is refused, not defaulted
     bad = _bulk(db, organization, {"id": stuck.id, "name": stuck.name, "complianceFields": {"nationality_category": "UAE_NATIONAL"}})
     assert bad["updated"] == 0 and "pension_scheme" in bad["failed"][0]["reason"]
+
+
+# ── Hong Kong: date of birth (MPF age coverage) ────────────────────────────────────────────────────────────────────
+
+def test_hk_date_of_birth_has_its_own_card_with_bulk_actions(db, organization):
+    from app.modules.payroll import readiness
+
+    _emp(db, organization, "HK", "HK4", {})
+    out = readiness.payroll_readiness(db, organization.id, "HK", PERIOD, pay_date=PERIOD[1])
+    card = [t for t in out["tasks"] if t["key"] == "hk.employee.date_of_birth"][0]
+    assert card["fields"] == ["date_of_birth"] and {a["kind"] for a in card["actions"]} == {"bulk_edit", "fill_sheet"}
+    assert "MPF coverage" in card["reason"]
+
+
+def test_hk_date_of_birth_saved_in_bulk_clears_the_card_and_untouched_employees_stay_blocked(db, organization):
+    a = _emp(db, organization, "HK", "HK5", {})
+    b = _emp(db, organization, "HK", "HK6", {})
+    assert "hk.employee.date_of_birth" in _keys(db, organization, "HK", a)
+    out = _bulk(db, organization, {"id": a.id, "name": a.name, "dateOfBirth": "1988-03-09"})      # the row bulkRowFor("HK", ...) builds
+    assert out["updated"] == 1 and not out["failed"], out["failed"]
+    db.refresh(a)
+    assert a.date_of_birth == date(1988, 3, 9)
+    assert "hk.employee.date_of_birth" not in _keys(db, organization, "HK", a)
+    assert "hk.employee.date_of_birth" in _keys(db, organization, "HK", b)                         # still blocked, by name
+    bad = _bulk(db, organization, {"id": b.id, "name": b.name, "dateOfBirth": "09/03/1988"})
+    assert bad["updated"] == 0 and "not a valid date" in bad["failed"][0]["reason"]
+    db.refresh(b)
+    assert b.date_of_birth is None
+
+
+def test_hk_readiness_row_agrees_with_the_engines_mpf_coverage_block(db, organization):
+    """Parity: the engine's own MPF coverage function refuses without a date of birth exactly where readiness names it, and stops refusing
+    once the date is recorded. (Structural test inputs only: no statutory value is asserted.)"""
+    from app.modules.payroll.engine.jurisdictions.hong_kong import mpf
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
+
+    params = {"values": {"mpf_regular_employee_min_age": 18, "mpf_regular_employee_max_age": 64, "mpf_regular_employee_days": 60,
+                         "mpf_contribution_day": 10, "mpf_inbound_exempt_months": 13}}
+    facts = {"employmentRelationship": "EMPLOYEE", "mpfExemptionCode": "NONE", "dateOfJoining": "2020-01-01"}
+    with pytest.raises(HongKongCalculationBlockedError) as exc:
+        mpf.resolve_coverage(dict(facts), date(2026, 11, 1), date(2026, 11, 30), params)
+    assert getattr(exc.value, "key", None) == "date_of_birth" or "date_of_birth" in str(exc.value)
+    assert mpf.resolve_coverage({**facts, "dateOfBirth": "1988-03-09"}, date(2026, 11, 1), date(2026, 11, 30), params)["status"] == "COVERED"
+    e = _emp(db, organization, "HK", "HK7", {})
+    assert "hk.employee.date_of_birth" in _keys(db, organization, "HK", e)
+    e.date_of_birth = date(1988, 3, 9)
+    db.commit()
+    assert "hk.employee.date_of_birth" not in _keys(db, organization, "HK", e)

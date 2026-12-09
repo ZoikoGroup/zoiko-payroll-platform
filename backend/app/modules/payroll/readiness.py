@@ -968,6 +968,19 @@ def _hk_identity(ctx: Ctx):
     return ("HK_IDENTITY_MISSING: no HKID or passport number is recorded.") if found else None
 
 
+@requirement(key="hk.employee.date_of_birth", country="HK", level="employee", category="EMP",
+             label="Date of birth (MPF coverage, ages 18-64)",
+             fix=Fix(EMPLOYEE_FORM, "Employee form / import, the Hong Kong statutory profile import (Date of birth column), or Bulk edit",
+                     path="/payroll/employees", field="date_of_birth", who="org admin / payroll admin"),
+             description="date_of_birth: the MPF age-coverage check (hong_kong mpf.resolve_coverage) refuses an employee with no date of birth.")
+def _hk_date_of_birth(ctx: Ctx):
+    # The same fact the engine reads: the employee's own column (engine/countries/hong_kong.calculate copies ctx.date_of_birth into the
+    # worker facts) or a worker-facts dateOfBirth. No profile is needed to ask for it.
+    if getattr(ctx.emp, "date_of_birth", None):
+        return None
+    return "date_of_birth: date of birth is required to decide MPF coverage (18-64)."
+
+
 @requirement(key="hk.employee.mpf_exemption_evidence", country="HK", level="employee", category="EMP",
              label="MPF exemption evidence",
              fix=_HK_PROFILE_FIX,
