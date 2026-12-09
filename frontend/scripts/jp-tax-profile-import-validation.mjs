@@ -1,4 +1,6 @@
 // Japan worker tax profile bulk import: template, parser (bad class, negative dependants, unknown employee, ambiguous dates) and wiring.
+// The regression block below needs a zone east of UTC; pin it before any Date is created.
+process.env.TZ = "Asia/Kolkata";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -48,6 +50,16 @@ const tab = read(`${dir}JPComplianceCentreTab.jsx`);
 check("the Japan Compliance Centre shows the import panel", tab.includes("<JPTaxProfileImportPanel />"));
 const panel = read(`${dir}JPTaxProfileImportPanel.jsx`);
 check("the panel previews before saving and saves through the existing create call", panel.includes("jp-tax-profile-preview") && panel.includes("createJpTaxProfile") && panel.includes("as drafts"));
+
+// Regression: a spreadsheet date cell is a Date at LOCAL midnight. East of UTC, toISOString() returns the PREVIOUS day (1 April read as 31 March).
+// parseUnambiguousDate (shared) now reads it through the time-zone-safe normalizeDateValue.
+const localMidnight = new Date(2026, 3, 1);
+check("test setup: in this zone local midnight's UTC day is the previous day (the old off-by-one is reproducible)", localMidnight.toISOString().slice(0, 10) === "2026-03-31");
+const dateRow = jp.parseJpTaxProfileAoa([tpl[0], ["JP001", "Taro", "PRIMARY", "RESIDENT", "2", localMidnight, new Date(2026, 2, 20), "13"]], employees);
+check("JP: Date cells (Effective from, Declaration received on) at local midnight keep their calendar day", dateRow.errors.length === 0
+  && dateRow.rows[0]?.payload.effective_from === "2026-04-01" && dateRow.rows[0]?.payload.declaration_received_on === "2026-03-20");
+check("JP: a text date is unchanged and an ambiguous slash date is still refused", jp.parseJpTaxProfileAoa([tpl[0], ["JP001", "Taro", "PRIMARY", "RESIDENT", "2", "2026-04-01", "", "13"]], employees).rows[0]?.payload.effective_from === "2026-04-01"
+  && /ambiguous/.test(jp.parseJpTaxProfileAoa([tpl[0], ["JP001", "Taro", "PRIMARY", "RESIDENT", "2", "04/01/2026", "", "13"]], employees).errors.join(" ")));
 
 if (failures.length) { console.error("jp-tax-profile-import validation FAILED:\n - " + failures.join("\n - ")); process.exit(1); }
 console.log("jp-tax-profile-import validation passed");

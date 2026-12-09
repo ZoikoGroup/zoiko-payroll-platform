@@ -6,7 +6,6 @@
 // (the engine treats that differently from No) and is never coerced to No. Date of birth lives on the employee record and is only applied where empty.
 
 import { parseUnambiguousDate } from "../EmployerStatutory/pasDates.js";
-import { normalizeDateValue } from "../Payroll_Employees/employeeImportValues.js";
 
 export const ZA_TEMPLATE_HEADERS = [
   "Employee ID", "Employee name (not read)", "Effective from", "Employment type", "Tax residency", "Director (YES/NO)", "Medical scheme member (YES/NO)",
@@ -112,8 +111,7 @@ export function parseZaProfileAoa(aoa, employees) {
     if (text("zaEvidenceRef")) payload.zaEvidenceRef = text("zaEvidenceRef");
     for (const [k, label] of [["effectiveFrom", "Effective from"], ["zaEtiFirstQualifyingMonth", "ETI first qualifying month"], ["dateOfBirth", "Date of birth"]]) {
       if (k !== "effectiveFrom" && text(k) === "" && !(rec[k] instanceof Date)) continue;
-      // A spreadsheet date cell is a Date at local midnight; toISOString() (what parseUnambiguousDate does) shifts it to the previous day east of UTC.
-      const d = rec[k] instanceof Date && !Number.isNaN(rec[k].getTime()) ? { iso: normalizeDateValue(rec[k]) } : parseUnambiguousDate(rec[k]);
+      const d = parseUnambiguousDate(rec[k]);
       if (d.error) rowErrors.push(`Row ${rowNumber}, column ${label}: ${d.error}`);
       else if (k === "effectiveFrom") payload.effectiveFrom = d.iso;
       else if (k === "zaEtiFirstQualifyingMonth") payload.zaEtiFirstQualifyingMonth = d.iso;

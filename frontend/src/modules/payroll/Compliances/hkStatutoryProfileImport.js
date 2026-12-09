@@ -6,7 +6,6 @@
 // a date of birth records no profile version. Facts only: no MPF, tax or pay figure is entered. Nothing is defaulted: an empty cell is not sent and the server carries the earlier value forward.
 
 import { parseUnambiguousDate } from "../EmployerStatutory/pasDates.js";
-import { normalizeDateValue } from "../Payroll_Employees/employeeImportValues.js";
 
 export const HK_TEMPLATE_HEADERS = [
   "Employee ID", "Employee name (not read)", "Effective from", "Employment relationship", "Pay basis", "Contractual weekly hours",
@@ -118,7 +117,7 @@ export function parseHkProfileAoa(aoa, employees) {
     let dob = null;
     if (dobTouched) {
       // A spreadsheet date cell is read time-zone safe; text must be unambiguous (03/04/1990 is refused, never guessed).
-      const d = rec.dateOfBirth instanceof Date ? { iso: normalizeDateValue(rec.dateOfBirth) } : parseUnambiguousDate(rec.dateOfBirth);
+      const d = parseUnambiguousDate(rec.dateOfBirth);
       if (d.error || !d.iso) rowErrors.push(`Row ${rowNumber}, column Date of birth: ${d.error || "is not a date."}`);
       else if (emp.dateOfBirth || emp.date_of_birth) notes.push(`Row ${rowNumber} (${code}): date of birth not changed, one is already recorded (this import never overwrites it).`);
       else dob = d.iso;

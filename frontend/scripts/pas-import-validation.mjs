@@ -1,4 +1,6 @@
 // Part 2: PAS bulk import (template, parser, validation preview before saving, deep link) and the SIRET check on the establishment form.
+// The regression block below needs a zone east of UTC; pin it before any Date is created.
+process.env.TZ = "Asia/Kolkata";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -71,6 +73,15 @@ check("?open=setup opens the establishment form, or the rate period form when an
 const tab = read(`${dir}FranceTab.jsx`);
 check("?section= picks the France section", tab.includes('params.get("section")'));
 check("?tab=fr picks the tab", read(`${dir}EmployerStatutoryPage.jsx`).includes('urlParams.get("tab")'));
+
+// Regression: a spreadsheet date cell is a Date at LOCAL midnight. East of UTC, toISOString() returns the PREVIOUS day (1 April read as 31 March).
+// parseUnambiguousDate (shared) now reads it through the time-zone-safe normalizeDateValue.
+const localMidnight = new Date(2026, 3, 1);
+check("test setup: in this zone local midnight's UTC day is the previous day (the old off-by-one is reproducible)", localMidnight.toISOString().slice(0, 10) === "2026-03-31");
+const dateRow = pas.parsePasAoa([tpl[0], ["E1", "Alice", "PERSONALIZED", "7", new Date(2026, 11, 1), "DG-1", "CRM-1", new Date(2026, 10, 25), new Date(2027, 11, 31)]], employees);
+check("FR PAS: Date cells (Effective from, Date received, Effective to) at local midnight keep their calendar day", dateRow.errors.length === 0
+  && dateRow.rows[0]?.payload.effectiveFrom === "2026-12-01" && dateRow.rows[0]?.payload.receivedDate === "2026-11-25" && dateRow.rows[0]?.payload.effectiveTo === "2027-12-31");
+check("shared parseUnambiguousDate: a Date reads as its own calendar day; an invalid Date is refused", dates.parseUnambiguousDate(localMidnight).iso === "2026-04-01" && Boolean(dates.parseUnambiguousDate(new Date(NaN)).error));
 
 if (failures.length) { console.error(`pas-import validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("pas-import validation passed");
