@@ -1670,9 +1670,13 @@ def check_jurisdiction_readiness(
         "packId": pack.pack_id if pack else None,
         "packVersion": pack.version if pack else None,
         "source": "canonical" if pack else ("org-cached" if rate_map else "none"),
-        "ready": not missing_keys and bool(slabs),
+        # Same rule as _assert_jurisdiction_ready (the calculation's own gate): countries whose tax does not come
+        # from TaxSlab rows (_NO_TAX_SLAB_COUNTRIES: CH, NL, IE) are ready without slabs. Until 2026-12-09 this
+        # demanded slabs from every country, so creating an Ireland run failed with "No statutory configuration
+        # found for 'tax slabs' (IE)" although the preview calculated every employee.
+        "ready": not missing_keys and (bool(slabs) or country in _NO_TAX_SLAB_COUNTRIES),
         "missingKeys": missing_keys,
-        "missingSlabs": not bool(slabs),
+        "missingSlabs": not bool(slabs) and country not in _NO_TAX_SLAB_COUNTRIES,
     }
 
 
@@ -34432,7 +34436,9 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     )
     org_country = _resolve_org_country(db, organization_id)
     if org_country and org_country in _VALIDATION_ENABLED_COUNTRIES:
-        readiness = check_jurisdiction_readiness(db, organization_id, org_country)
+        # the run's own pay date (not today), so the guard resolves the same pack the payslips will use
+        readiness = check_jurisdiction_readiness(db, organization_id, org_country,
+                                                 payroll_date=getattr(data, "pay_date", None) or data.period_end)
         if not readiness["ready"]:
             bad_key = readiness["missingKeys"][0]["key"] if readiness["missingKeys"] else "tax slabs"
             raise MissingComplianceConfigurationError(bad_key, org_country, organization_id)
@@ -37449,6 +37455,23 @@ def _allowance_code(key) -> str:
     return f"allowance_{slug or 'other'}"
 
 
+# Income-tax withholding label per jurisdiction for countries the two backend label maps below did not list
+# (2026-12-09: a Netherlands payslip PDF read "TDS", India's term). Same words as the on-screen payslip
+# (frontend/src/utils/jurisdictionLabels.js INCOME_TAX_LABELS), so the PDF and the screen never disagree.
+_MORE_INCOME_TAX_LABELS = {
+    "SE": "Preliminary Tax", "CH": "Source Tax (QST)", "NL": "Loonheffing (wage tax)",
+    "BR": "IRRF (Imposto de Renda)", "ZA": "PAYE", "JP": "Withholding Income Tax",
+    "NZ": "PAYE (incl. ACC earner levy)", "MX": "ISR (Impuesto sobre la Renta)", "PL": "PIT Advance (zaliczka)",
+    "MY": "PCB / MTD", "ES": "IRPF (retención)",
+    "BE": "Professional withholding (précompte professionnel / bedrijfsvoorheffing)",
+}
+
+
+def _income_tax_label(labels: dict, country: str) -> str:
+    """The jurisdiction's own term (the historic "TDS" default is unchanged for countries listed nowhere)."""
+    return labels.get(country) or _MORE_INCOME_TAX_LABELS.get(country) or "TDS"
+
+
 def payslip_line_items_coded(data: dict, country: str):
     """payslip_line_items with a stable code on every line:
     ([(code, label, amount)], [(code, label, amount)]). The code names the
@@ -37557,7 +37580,7 @@ def payslip_line_items_coded(data: dict, country: str):
             ("Solidaritätszuschlag (Soli)", "soli"),
         ]
     else:
-        income_tax_line_items = [(income_tax_labels.get(country, "TDS"), "tds")]
+        income_tax_line_items = [(_income_tax_label(income_tax_labels, country), "tds")]
     pf_esi_labels = {
         "DE": {"pf": "Pension Insurance", "esi": "Social Insurance (Health / Unemployment / Care)"},
         "CA": {"esi": "Employment Insurance (EI)"},
@@ -42626,7 +42649,7 @@ def get_dashboard_breakdowns(db: Session, organization_id: int = None, year: int
             ("Local Tax", "local_tax"),
         ]
     else:
-        income_tax_fields = [(income_tax_labels.get(country, "TDS"), "tds")]
+        income_tax_fields = [(_income_tax_label(income_tax_labels, country), "tds")]
     deduction_fields = [
         *income_tax_fields,
         (pf_esi_labels.get("pf", "Provident Fund (PF)"), "pf"),
