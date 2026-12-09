@@ -49,6 +49,14 @@ export const COMPLIANCE_SAMPLE_VALUES = {
   jp_dependants_count: "0", jp_health_eligible: "YES", jp_pension_eligible: "YES",
   mx_daily_salary: "500.00", mx_seniority_date: "2026-01-15", mx_work_state: "CDMX",
   employment_class: "STANDARD",
+  // 2026-12-09: a new Swedish organisation imported with these columns blank and every employee blocked
+  // ("no withholding profile"). The example is an ordinary main-job employee; table and column come from each
+  // employee's own Skatteverket tax decision.
+  se_tax_status: "A_TAX", se_income_role: "MAIN_INCOME", se_tax_table: "32", se_tax_column: "1",
+  se_social_insurance_status: "SWEDISH",
+  // Switzerland: same reason - an ordinary resident not taxed at source.
+  ch_work_canton: "CH-ZH", ch_residence_country: "CH", ch_residence_canton: "CH-ZH", ch_qst_subject: "NO",
+  ch_weekly_hours: "42",
 };
 
 // Per-country samples, over COMPLIANCE_SAMPLE_VALUES: each IBAN in that
