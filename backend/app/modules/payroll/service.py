@@ -19240,15 +19240,12 @@ def _ch_refuse_locked_run(run: PayrollRun, country: Optional[str]) -> None:
 
 def _ch_before_run_transition(db: Session, run: PayrollRun, next_status, actor_id) -> None:
     """CH-gated hook of advance_payroll_run_status (a run without CH payslips
-    is untouched). APPROVED: the approver is not the preparer and every
-    resolver check passes again now. AUTHORIZED / PAID: the approval was a
-    four-eyes one and nothing it was bound to has changed (fingerprint)."""
+    is untouched). APPROVED: every resolver check passes again now. AUTHORIZED / PAID: nothing the approval was
+    bound to has changed (fingerprint). Owner decision 2026-12-09: the preparer may approve their own Swiss run
+    (no preparer / approver separation, like Sweden)."""
     if not _run_has_country_payslips(db, run, "CH"):
         return
     if next_status == PayrollStatus.APPROVED:
-        if run.created_by is None or actor_id is None or actor_id == run.created_by:
-            raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-                "Swiss payroll approval needs a user other than the run's preparer."))
         blocks = _switzerland_service.ch_run_preflight(db, run)
         if blocks:
             raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
@@ -19256,9 +19253,9 @@ def _ch_before_run_transition(db: Session, run: PayrollRun, next_status, actor_i
                     f"{b['key']} (employee {b['employeeId']})" for b in blocks[:10])))
         return
     if next_status in (PayrollStatus.AUTHORIZED, PayrollStatus.PAID):
-        if run.approved_by is None or run.approved_by == run.created_by:
+        if run.approved_by is None:
             raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-                "Swiss payroll cannot be authorized or paid: its approver must differ from its preparer."))
+                "Swiss payroll cannot be authorized or paid before it is approved."))
         _ch_verify_run_approval(db, run, actor_id)
 
 
@@ -33258,7 +33255,7 @@ def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> 
     employee = PayrollEmployee(organization_id=organization_id, **employee_data)
     db.add(employee)
     db.flush()
-    _declared_profiles_module().apply_declared_profiles(db, employee, None)      # NZ / JP / MX: DRAFT profiles, never ACTIVE
+    _declared_profiles_module().apply_declared_profiles(db, employee, None)      # NZ in force at once (2026-12-09); JP / MX: DRAFT profiles
     db.commit()
     db.refresh(employee)
 
@@ -33789,7 +33786,7 @@ def bulk_create_employees(db: Session, data: BulkEmployeeRequest, organization_i
                 employee = PayrollEmployee(**mapped)
                 db.add(employee)
                 db.flush()
-                # NZ / JP / MX facts declared in the import become DRAFT profile versions (a second person still approves);
+                # NZ facts declared in the import are in force at once (2026-12-09); JP / MX become DRAFT versions;
                 # a refused record fails THIS row with its exact reason.
                 _declared_profiles_module().apply_declared_profiles(db, employee, actor_id)
             created_employees.append(employee)
@@ -33923,7 +33920,7 @@ def bulk_update_employees(db: Session, data: BulkEmployeeRequest, organization_i
         db.refresh(emp)
 
     # Like create / update / import: facts declared on the employee (bulk edit, fill-in sheet) create the
-    # country's first statutory profile (SE / IT / CH in force; NZ / JP DRAFT for a second approver; MX).
+    # country's first statutory profile (SE / IT / CH / NZ in force; JP DRAFT for a second approver; MX).
     # Until 2026-12-06 bulk update skipped this, so payroll kept saying "no statutory profile" after a bulk fill.
     for emp in updated_employees:
         try:

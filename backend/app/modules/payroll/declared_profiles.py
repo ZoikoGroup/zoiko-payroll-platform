@@ -164,6 +164,9 @@ def _ch() -> List[Declared]:
         Declared("ch_church_tax", "Church tax", "select", _YES_NO),
         Declared("ch_weekly_hours", "Weekly hours", "text", pattern=r"^\d{1,3}(\.\d{1,2})?$",
                  error="Weekly hours must be a number such as 42."),
+        Declared("ch_uvg_risk_class", "UVG risk class", "text", pattern=r"^[A-Za-z0-9_-]{1,20}$",
+                 error="UVG risk class is the code from the employer's accident policy (e.g. A1).",
+                 note="Optional when the employer's accident policy has only one risk class."),
     ]
 
 
@@ -236,7 +239,7 @@ def _apply_nz(db, employee, facts: dict, actor_id) -> List[str]:
         nz.record_nz_tax_profile(db, employee.organization_id, employee.id, {
             "effective_from": _effective_from(employee), "tax_code": code, "tax_code_source": facts["nz_tax_code_source"],
             "ird_number_state": facts["nz_ird_number_state"]}, actor_id, reason="Declared on the employee record (import / form)")
-        done.append("tax profile (draft)")
+        done.append("tax profile")
     state = str(facts.get("nz_kiwisaver_state") or "").upper()
     if state and db.query(K.id).filter(K.employee_id == employee.id).first() is None:
         payload = {"effective_from": _effective_from(employee), "membership_state": state}
@@ -244,7 +247,7 @@ def _apply_nz(db, employee, facts: dict, actor_id) -> List[str]:
             payload["employee_rate_pct"] = facts["nz_kiwisaver_employee_rate"]
         nz.record_nz_kiwisaver_election(db, employee.organization_id, employee.id, payload, actor_id,
                                         reason="Declared on the employee record (import / form)")
-        done.append("KiwiSaver election (draft)")
+        done.append("KiwiSaver election")
     return done
 
 

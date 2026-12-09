@@ -225,8 +225,6 @@ def test_employer_only_and_optional_schemes_are_listed_not_blocking(db, world, n
     ("ch_bvg_entry_threshold", _no_threshold),
     ("ch_date_of_birth", lambda db, w: setattr(w.employee, "date_of_birth", None)),
     ("ch_annual_salary", lambda db, w: setattr(w.employee, "ctc", Decimal("0"))),
-    ("ch_bvg_plan", _set("ch_bvg_plan_scheme_id", None)),
-    ("ch_uvg_policy", _set("ch_uvg_policy_scheme_id", None)),
     ("ch_uvg_risk_class", _set("ch_uvg_risk_class", "Z9")),
     ("ch_wage_floor", _wrong_floor),
     *[(f"ch_taxability:{c}", _no_rule(c)) for c in COMPONENTS],
@@ -508,3 +506,23 @@ def test_an_imported_full_tariff_code_resolves_without_separate_fields(db, world
     assert out["ready"] is True, out["blocked"]
     q = out["inputs"]["qst"]
     assert (q["tariffCode"], q["children"], q["churchTax"]) == ("A", 0, False)
+
+
+
+def test_an_unassigned_employee_uses_the_employers_only_live_policy_and_risk_class(db, world):
+    """Owner decision 2026-12-09 (like the Netherlands' documented defaults): no BVG plan / UVG policy / risk class on
+    the profile -> the employer's ONLY live plan / policy and the policy's ONLY risk class are used."""
+    p = world.profile
+    p.ch_bvg_plan_scheme_id, p.ch_uvg_policy_scheme_id, p.ch_uvg_risk_class = None, None, None
+    db.commit()
+    out = _resolve(db, world)
+    assert out["ready"] is True, out["blocked"]
+    assert out["inputs"]["schemes"]["UVG_POLICY"] == world.uvg.id and out["inputs"]["schemes"]["BVG_PLAN"] == world.bvg.id
+    assert out["inputs"]["uvgRiskClass"] == "A1"
+
+
+def test_with_two_live_policies_nothing_is_guessed(db, world):
+    _scheme(db, world.org.id, "UVG_POLICY", "UVG-SECOND", {"insurer": "T", "risk_classes": [{"code": "A1"}]})
+    world.profile.ch_uvg_policy_scheme_id = None
+    db.commit()
+    assert "ch_uvg_policy" in _keys(_resolve(db, world))

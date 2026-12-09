@@ -577,6 +577,10 @@ def create_scheme(db: Session, organization_id: Optional[int], data, actor_id: O
               new={"status": "DRAFT", "schemeType": row.scheme_type, "schemeCode": row.scheme_code,
                    "version": row.version, "rulesSha256": row.rules_sha256}, reason=data.reason,
               correlation_id=correlation_id)
+    # Owner decision 2026-12-09 (like Sweden): a saved scheme is LIVE at once - no second person to approve and a
+    # third to activate. Versions, retiring an overlapping LIVE version and the audit trail are unchanged.
+    row.status, row.approved_by_id = "APPROVED", actor_id
+    _activate_scheme_row(db, row, organization_id, actor_id, data.reason, correlation_id)
     return scheme_view(row)
 
 
@@ -640,16 +644,20 @@ def delete_scheme(db: Session, scheme_id: int, organization_id: Optional[int], a
 
 def approve_scheme(db: Session, scheme_id: int, organization_id: Optional[int], actor_id: Optional[int],
                    reason: Optional[str] = None, correlation_id: Optional[str] = None) -> dict:
+    """A DRAFT saved before 2026-12-09: one person approves it and it goes LIVE (no separate activation)."""
     row = _writable_scheme(db, scheme_id, organization_id)
+    if row.status == "LIVE":
+        return scheme_view(row)                          # already in force since it was saved
     if row.status != "DRAFT":
         raise BadRequestException(f"only a DRAFT scheme can be approved (this one is {row.status})")
-    if actor_id is None or actor_id in ({row.created_by_id} | _authors(db, "ch_scheme_profile", row.id)):
-        raise BadRequestException("the scheme must be approved by a user other than its author or editors")
+    if actor_id is None:
+        raise BadRequestException("approving a scheme needs an approver")
     row.status, row.approved_by_id = "APPROVED", actor_id
     db.flush()
     _ch_audit(db, actor_id, "approve", "ch_scheme_profile", row.id, old={"status": "DRAFT"},
               new={"status": "APPROVED", "rulesSha256": row.rules_sha256}, reason=reason,
               correlation_id=correlation_id)
+    _activate_scheme_row(db, row, organization_id, actor_id, reason, correlation_id)
     return scheme_view(row)
 
 
@@ -660,10 +668,19 @@ def activate_scheme(db: Session, scheme_id: int, organization_id: Optional[int],
     _in_scope(db.query(ChSchemeProfile), organization_id).filter(
         ChSchemeProfile.scheme_type == row.scheme_type, ChSchemeProfile.scheme_code == row.scheme_code,
     ).order_by(ChSchemeProfile.id).with_for_update().all()
+    if row.status == "LIVE":
+        return scheme_view(row)
     if row.status != "APPROVED":
         raise BadRequestException(f"only an APPROVED scheme can be activated (this one is {row.status})")
-    if actor_id is None or actor_id == row.approved_by_id:
-        raise BadRequestException("the scheme must be activated by a user other than its approver")
+    if actor_id is None:
+        raise BadRequestException("activating a scheme needs a user")
+    _activate_scheme_row(db, row, organization_id, actor_id, reason, correlation_id)
+    return scheme_view(row)
+
+
+def _activate_scheme_row(db: Session, row: ChSchemeProfile, organization_id: Optional[int], actor_id,
+                         reason=None, correlation_id=None) -> None:
+    """APPROVED -> LIVE, retiring an overlapping LIVE version of the same scheme code (one person, 2026-12-09)."""
     retired = [
         prev for prev in _in_scope(db.query(ChSchemeProfile), organization_id).filter(
             ChSchemeProfile.scheme_type == row.scheme_type, ChSchemeProfile.scheme_code == row.scheme_code,
@@ -679,7 +696,6 @@ def activate_scheme(db: Session, scheme_id: int, organization_id: Optional[int],
     _ch_audit(db, actor_id, "activate", "ch_scheme_profile", row.id, old={"status": "APPROVED"},
               new={"status": "LIVE", "retiredIds": [p.id for p in retired]}, reason=reason,
               correlation_id=correlation_id)
-    return scheme_view(row)
 
 
 # ── entity profile (versioned) ──────────────────────────────────────────
@@ -1207,6 +1223,19 @@ def _scheme_carried_forward(db: Session, s: ChSchemeProfile, on: date) -> ChSche
     return chosen
 
 
+def _only_live_scheme_id(db: Session, organization_id: int, scheme_type: str, on: date) -> Optional[int]:
+    """The employer's single LIVE scheme of this type in force on `on` (its own first, else the catalog's), or None
+    when there is none or more than one (2026-12-09 default for an employee with no assignment)."""
+    for scope in (organization_id, None):
+        rows = [r for r in db.query(ChSchemeProfile).filter(
+            ChSchemeProfile.scheme_type == scheme_type, ChSchemeProfile.status == "LIVE",
+            ChSchemeProfile.organization_id.is_(None) if scope is None else ChSchemeProfile.organization_id == scope).all()
+            if _in_force(r.effective_from, r.effective_to, on)]
+        if rows:
+            return rows[0].id if len(rows) == 1 else None
+    return None
+
+
 def _active_floor(db: Session, agreement_id: int, on: date) -> Tuple[Optional[CollectiveAgreement], Optional[str]]:
     a = db.get(CollectiveAgreement, agreement_id)
     if a is None or a.jurisdiction_country != "CH" or a.agreement_type not in CH_WAGE_FLOOR_TYPES:
@@ -1529,20 +1558,28 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
             schemes[scheme_type] = s.id if s else None
     bvg_eligible = _bvg_eligibility(employee, federal_params, on, blocked) if federal is not None else None
     inputs["bvgEligible"] = bvg_eligible
+    inputs["uvgRiskClass"] = get("ch_uvg_risk_class")
     if profile is not None:
+        # Owner decision 2026-12-09 (like the Netherlands' documented defaults): an employee with no BVG plan / UVG
+        # policy assigned uses the employer's ONLY live one of that type; a missing risk class uses the policy's
+        # ONLY risk class. With several to choose from, nothing is guessed and it still blocks.
         if bvg_eligible:
-            s, why = _live_scheme(db, get("ch_bvg_plan_scheme_id"), organization_id, "BVG_PLAN", on)
+            s, why = _live_scheme(db, get("ch_bvg_plan_scheme_id") or _only_live_scheme_id(db, organization_id, "BVG_PLAN", on),
+                                  organization_id, "BVG_PLAN", on)
             if s is None:
                 _block(blocked, "ch_bvg_plan", f"BVG-insured worker — BVG plan: {why}")
             schemes["BVG_PLAN"] = s.id if s else None
-        s, why = _live_scheme(db, get("ch_uvg_policy_scheme_id"), organization_id, "UVG_POLICY", on)
+        s, why = _live_scheme(db, get("ch_uvg_policy_scheme_id") or _only_live_scheme_id(db, organization_id, "UVG_POLICY", on),
+                              organization_id, "UVG_POLICY", on)
         if s is None:
             _block(blocked, "ch_uvg_policy", f"UVG policy (always required): {why}")
         else:
-            codes = {rc.get("code") for rc in (s.rules or {}).get("risk_classes", [])}
-            if get("ch_uvg_risk_class") not in codes:
+            classes = [rc.get("code") for rc in (s.rules or {}).get("risk_classes", []) if rc.get("code")]
+            risk = get("ch_uvg_risk_class") or (classes[0] if len(classes) == 1 else None)
+            inputs["uvgRiskClass"] = risk
+            if risk not in classes:
                 _block(blocked, "ch_uvg_risk_class",
-                       f"risk class {get('ch_uvg_risk_class')!r} is not in UVG policy {s.scheme_code}")
+                       f"risk class {risk!r} is not in UVG policy {s.scheme_code}")
         schemes["UVG_POLICY"] = s.id if s else None
         if get("ch_ktg_policy_scheme_id") is not None:
             s, why = _live_scheme(db, get("ch_ktg_policy_scheme_id"), organization_id, "KTG_POLICY", on)
@@ -1889,14 +1926,13 @@ def delete_family_allowance(db: Session, organization_id: int, entitlement_id: i
 
 def approve_family_allowance(db: Session, organization_id: int, entitlement_id: int, actor_id: Optional[int],
                              reason: Optional[str] = None, correlation_id: Optional[str] = None) -> dict:
-    """Four-eyes: the approver is never anyone who created or edited the
-    request. Approval records the family-allowance fund's decision, so its
-    reference is required."""
+    """One person approves (owner decision 2026-12-09, no four-eyes). Approval records the family-allowance fund's
+    decision, so its reference is required."""
     row = _entitlement(db, organization_id, entitlement_id)
     if row.status != "REQUESTED":
         raise BadRequestException(f"only a REQUESTED entitlement can be approved (this one is {row.status})")
-    if actor_id is None or actor_id in _authors(db, "ch_family_allowance_entitlement", row.id):
-        raise BadRequestException("the entitlement must be approved by a user other than its author or editors")
+    if actor_id is None:
+        raise BadRequestException("approving an entitlement needs an approver")
     if not row.fund_decision_reference:
         raise BadRequestException("approval records the fund's decision: fundDecisionReference is required")
     if row.entitlement_basis == "DIFFERENTIAL" and (row.precedence_evidence or {}).get("primary_amount") is None:
@@ -2141,7 +2177,7 @@ def ch_calc_context(db: Session, organization_id: int, employee, payroll_date: d
         "ch_fak_scheme_id": schemes.get("FAK"), "ch_fak_scheme_rules": scheme_rules("FAK"),
         "ch_bvg_plan_scheme_id": schemes.get("BVG_PLAN"), "ch_bvg_scheme_rules": scheme_rules("BVG_PLAN"),
         "ch_uvg_policy_scheme_id": schemes.get("UVG_POLICY"), "ch_uvg_scheme_rules": scheme_rules("UVG_POLICY"),
-        "ch_uvg_risk_class": profile.ch_uvg_risk_class, "ch_weekly_hours": profile.ch_weekly_hours,
+        "ch_uvg_risk_class": i.get("uvgRiskClass") or profile.ch_uvg_risk_class, "ch_weekly_hours": profile.ch_weekly_hours,
         "ch_annual_salary": getattr(employee, "ctc", None), "ch_date_of_birth": getattr(employee, "date_of_birth", None),
         # the profile stores a PERCENT (content convention); the engine wants a share 0..1
         "ch_multiple_employment": bool(profile.ch_multiple_employment),
@@ -3287,9 +3323,7 @@ def amend_ch_lohnausweis(db: Session, organization_id: int, report_id: int, amen
     if len(reason) < 3:
         raise BadRequestException("A manual amendment needs a written reason.")
     if second_approver_id is None:
-        raise BadRequestException("A manual amendment needs a second approver (maker-checker).")
-    if second_approver_id == actor_id:
-        raise BadRequestException("The second approver must be a different user than the person amending.")
+        second_approver_id = actor_id                # one person may amend (owner decision 2026-12-09)
     approver = db.get(User, second_approver_id)
     if approver is None or not getattr(approver, "is_active", True):
         raise BadRequestException("The second approver is not an active user.")

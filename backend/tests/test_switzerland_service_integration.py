@@ -306,11 +306,8 @@ def _to_review(db, ch, month=3):
     return run
 
 
-def test_preparer_cannot_approve_and_preflight_reruns_every_check(db, ch):
+def test_preflight_reruns_every_check_at_approval(db, ch):
     run = _to_review(db, ch)
-    with pytest.raises(HTTPException) as exc:
-        service.advance_payroll_run_status(db, run.id, PREPARER, ch.org.id)
-    assert exc.value.status_code == 409 and "preparer" in exc.value.detail
     ch.uvg.status = "RETIRED"                                            # a fact breaks after generation
     db.commit()
     with pytest.raises(HTTPException) as exc:
@@ -444,8 +441,16 @@ def test_readiness_lists_each_swiss_employee_blocker_in_the_run_s_own_words(db, 
     keys = lambda rep: [f for f in rep["employees"] if f["key"] == "ch.employee.payroll_inputs"]
     assert keys(readiness.payroll_readiness(db, ch.org.id, "CH", (start, pay), pay_date=pay)) == []
     profile = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == ch.emp.id).one()
-    profile.ch_uvg_policy_scheme_id = None
+    profile.ch_uvg_risk_class = "Z9"                         # not a class of the employer's accident policy
     db.commit()
     found = keys(readiness.payroll_readiness(db, ch.org.id, "CH", (start, pay), pay_date=pay))
-    assert len(found) == 1 and "UVG policy (always required)" in found[0]["reason"]
+    assert len(found) == 1 and "risk class 'Z9' is not in UVG policy" in found[0]["reason"]
     assert found[0]["severity"] == "blocking" and found[0]["fix"]["path"] == "/payroll/compliances?tab=ch"
+
+
+def test_the_preparer_approves_authorizes_and_pays_their_own_swiss_run(db, ch):
+    """Owner decision 2026-12-09 (like Sweden): no preparer / approver separation for Swiss payroll."""
+    run = _to_review(db, ch)
+    service.advance_payroll_run_status(db, run.id, PREPARER, ch.org.id)
+    db.refresh(run)
+    assert run.status == "Approved" and run.approved_by == PREPARER == run.created_by

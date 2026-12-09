@@ -360,7 +360,7 @@ def _fr_establishment(ctx: Ctx):
 
 
 @requirement(key="nz.org.employer_profile", country="NZ", level="org", category="ORG", label="Employer profile (IRD, remittance class) - Active",
-             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > New Zealand (a second person approves)", path="/payroll/compliances?tab=nz",
+             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > New Zealand (in force as soon as it is saved)", path="/payroll/compliances?tab=nz",
                      who="org admin + second approver"),
              description="NZ_EMPLOYER_PROFILE_MISSING: an Active employer profile is required.")
 def _nz_employer(ctx: Ctx):
@@ -850,8 +850,8 @@ def _mx_opening(ctx: Ctx):
 
 @requirement(key="nz.employee.tax_profile", country="NZ", level="employee", category="EMP",
              label="IRD tax code / tax profile (Active, in force)",
-             fix=Fix(ORG_SCREEN, "Employee detail > New Zealand statutory profile (org admin + second approver); Part C adds the fields to the form and import",
-                     path="/payroll/employees", field="nz_tax_code", who="org admin + second approver"),
+             fix=Fix(ORG_SCREEN, "Employee detail > New Zealand statutory profile, or the employee form / import (in force as soon as it is saved)",
+                     path="/payroll/employees", field="nz_tax_code", who="org admin / payroll admin"),
              description="NZ_TAX_PROFILE_MISSING: PAYE cannot be computed without an approved tax code.")
 def _nz_tax_profile(ctx: Ctx):
     from app.modules.payroll.models import PayrollNzEmployeeTaxProfile as P

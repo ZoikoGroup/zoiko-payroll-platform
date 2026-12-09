@@ -14,6 +14,7 @@ export const REGISTRY_FIELD_SPECS = {
     { key: "ch_children_count", label: "Children", type: "text", pattern: /^\d{1,2}$/, error: "Children must be a whole number." },
     { key: "ch_church_tax", label: "Church tax", type: "select", upper: true, choices: ["YES", "NO"] },
     { key: "ch_weekly_hours", label: "Weekly hours", type: "text", pattern: /^\d{1,3}(\.\d{1,2})?$/, error: "Weekly hours must be a number such as 42." },
+    { key: "ch_uvg_risk_class", label: "UVG risk class", type: "text", pattern: /^[A-Za-z0-9_-]{1,20}$/, error: "UVG risk class is the code from the employer's accident policy (e.g. A1).", note: "Optional when the employer's accident policy has only one risk class." },
   ],
   IT: [
     { key: "it_worker_class", label: "Worker class (INPS qualifica)", type: "select", upper: true, choices: ["OPERAIO", "IMPIEGATO", "QUADRO", "DIRIGENTE"], note: "Must match a class the INPS rate table in the Italy pack has." },
