@@ -30,6 +30,7 @@ always be replayed against the exact rows it used (lookup_qst_rate).
 """
 
 import hashlib
+import logging
 import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -39,6 +40,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.modules.payroll.engine.countries.switzerland_content import CH_CANTON_CODES
+from app.modules.payroll.engine.jurisdictions.switzerland import qst_tariffs as _qst_tariffs
 from app.modules.payroll.models import ChQstTariffFile, ChQstTariffRow
 
 SPEC = "CH spec — QST tariff ingestion"
@@ -1111,6 +1113,17 @@ def _in_force(row_from, row_to, on: date) -> bool:
     return (row_from is None or row_from <= on) and (row_to is None or on <= row_to)
 
 
+def _latest_ended_tariff(candidates, on: date):
+    """The ACTIVE tariff file of a canton that ended most recently before `on` (Group A carry-forward)."""
+    ended = [t for t in candidates if t.effective_to is not None and t.effective_to < on]
+    if not ended:
+        return None
+    chosen = max(ended, key=lambda t: (t.effective_to, t.id))
+    logging.getLogger("zoiko").warning("[ch-carry-forward] QST tariff file %s (%s) ended %s, used on %s",
+                                       chosen.id, chosen.canton, chosen.effective_to, on)
+    return chosen
+
+
 def _active_pack(db: Session, canton: Optional[str], on: date) -> Optional[JurisdictionPack]:
     """The Active CH pack in force on `on` for exactly this canton (None =
     the federal pack). Never falls back from a canton to the federal pack.
@@ -1168,8 +1181,30 @@ def _live_scheme(db: Session, scheme_id: Optional[int], organization_id: int, sc
     if s.status != "LIVE":
         return None, f"{s.scheme_code} v{s.version} is {s.status}, not LIVE"
     if not _in_force(s.effective_from, s.effective_to, on):
-        return None, f"{s.scheme_code} v{s.version} is not in force on {on.isoformat()}"
+        if s.effective_from is not None and on < s.effective_from:
+            return None, f"{s.scheme_code} v{s.version} is not in force on {on.isoformat()}"
+        return _scheme_carried_forward(db, s, on), None
     return s, None
+
+
+def _scheme_carried_forward(db: Session, s: ChSchemeProfile, on: date) -> ChSchemeProfile:
+    """Group A carry-forward (owner decision 2026-12-09): the assigned scheme version has ended (e.g. an annual
+    insurer contract dated to 31 December). A LIVE version of the same scheme in force on `on` is used when there
+    is one; otherwise the most recent LIVE version that has ended keeps applying, instead of blocking."""
+    versions = db.query(ChSchemeProfile).filter(
+        ChSchemeProfile.scheme_type == s.scheme_type, ChSchemeProfile.scheme_code == s.scheme_code,
+        ChSchemeProfile.status == "LIVE",
+        (ChSchemeProfile.organization_id.is_(None) if s.organization_id is None
+         else ChSchemeProfile.organization_id == s.organization_id),
+    ).all()
+    current = [v for v in versions if _in_force(v.effective_from, v.effective_to, on)]
+    if current:
+        return max(current, key=lambda v: (v.effective_from or date.min, v.id))
+    ended = [v for v in versions if v.effective_to is not None and v.effective_to < on]
+    chosen = max(ended, key=lambda v: (v.effective_to, v.id)) if ended else s
+    logging.getLogger("zoiko").warning("[ch-carry-forward] scheme %s %s ended %s; v%s used on %s",
+                                       s.scheme_type, s.scheme_code, s.effective_to, chosen.version, on)
+    return chosen
 
 
 def _active_floor(db: Session, agreement_id: int, on: date) -> Tuple[Optional[CollectiveAgreement], Optional[str]]:
@@ -1179,7 +1214,18 @@ def _active_floor(db: Session, agreement_id: int, on: date) -> Tuple[Optional[Co
     if a.status != "Active":
         return None, f"{a.agreement_code} v{a.version} is {a.status}, not Active"
     if not _in_force(a.effective_from, a.effective_to, on):
-        return None, f"{a.agreement_code} v{a.version} is not in force on {on.isoformat()}"
+        if a.effective_from is not None and on < a.effective_from:
+            return None, f"{a.agreement_code} v{a.version} is not in force on {on.isoformat()}"
+        # Group A carry-forward (2026-12-09): an ended agreement keeps applying until a newer Active version of the
+        # same agreement covers the date (that version is used when it exists).
+        versions = db.query(CollectiveAgreement).filter(
+            CollectiveAgreement.jurisdiction_country == "CH", CollectiveAgreement.agreement_code == a.agreement_code,
+            CollectiveAgreement.agreement_type == a.agreement_type, CollectiveAgreement.status == "Active").all()
+        current = [v for v in versions if _in_force(v.effective_from, v.effective_to, on)]
+        if current:
+            return max(current, key=lambda v: (v.effective_from or date.min, v.id)), None
+        ended = [v for v in versions if v.effective_to is not None and v.effective_to < on]
+        return (max(ended, key=lambda v: (v.effective_to, v.id)) if ended else a), None
     return a, None
 
 
@@ -1420,6 +1466,8 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
                               .order_by(ChQstTariffFile.effective_from.desc(), ChQstTariffFile.id.desc())
                               .all())
                 tariff = next((t for t in candidates if _in_force(t.effective_from, t.effective_to, on)), None)
+                if tariff is None:
+                    tariff = _latest_ended_tariff(candidates, on)
                 if tariff is not None:
                     inputs.setdefault("derivedNotes", []).append(
                         f"Tax at source: the {qst_canton} pack names no tariff file; ACTIVE tariff file {tariff.id} used.")
@@ -1431,11 +1479,33 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
             elif tariff.status != "ACTIVE":
                 reason = f"tariff file {tariff.id} is {tariff.status}, not ACTIVE"
             elif not _in_force(tariff.effective_from, tariff.effective_to, on):
-                reason = f"tariff file {tariff.id} is not in force on {on.isoformat()}"
+                # Group A carry-forward (2026-12-09): the canton's tariff file for the new year is not loaded yet.
+                # An ACTIVE file of the canton in force on the date wins; otherwise the latest ended one applies.
+                candidates = (db.query(ChQstTariffFile)
+                              .filter(ChQstTariffFile.canton == qst_canton, ChQstTariffFile.status == "ACTIVE")
+                              .all())
+                current = [t for t in candidates if _in_force(t.effective_from, t.effective_to, on)]
+                if current:
+                    tariff = max(current, key=lambda t: (t.effective_from or date.min, t.id))
+                elif tariff.effective_from is not None and on < tariff.effective_from:
+                    reason = f"tariff file {tariff.id} is not in force on {on.isoformat()}"
+                else:
+                    tariff = _latest_ended_tariff(candidates, on) or tariff
+            # ESTV's official tariffs held in code (owner decision 2026-12-09, like the Netherlands formula and
+            # Sweden's tables): used whenever no imported ACTIVE file of the canton is in force on the date, so a
+            # worker taxed at source never waits for a file upload. A later year without built-in tariffs keeps the
+            # latest built-in year (Group A carry-forward).
+            builtin = None
+            db_in_force = (tariff is not None and not reason and tariff.canton == qst_canton
+                           and tariff.status == "ACTIVE" and _in_force(tariff.effective_from, tariff.effective_to, on))
+            builtin_year = _qst_tariffs.latest_year(on.year)
+            if not db_in_force and builtin_year is not None:
+                builtin, reason = _qst_tariffs.tariff_id(builtin_year, qst_canton), None
             if reason:
                 _block(blocked, "ch_qst_tariff_file", reason)
             inputs["qst"] = {"packId": qst_pack.id, "model": model or None,
-                             "tariffFileId": tariff.id if tariff is not None and not reason else None,
+                             "tariffFileId": tariff.id if tariff is not None and not reason and not builtin else None,
+                             "builtinTariff": builtin,
                              "tariffCode": get("ch_qst_tariff_code"), "children": get("ch_children_count"),
                              "churchTax": get("ch_church_tax")}
 
@@ -2087,22 +2157,40 @@ def ch_calc_context(db: Session, organization_id: int, employee, payroll_date: d
         attrs.update(ch_ktg_policy_scheme_id=schemes["KTG_POLICY"], ch_ktg_scheme_rules=scheme_rules("KTG_POLICY"))
     qst = i.get("qst")
     if i["qstSubject"] == "YES" and qst:
-        tariff = db.get(ChQstTariffFile, qst["tariffFileId"])
+        if qst.get("builtinTariff"):
+            file_id, file_sha = qst["builtinTariff"], _builtin_tariff_sha(qst["builtinTariff"])
+        else:
+            tariff = db.get(ChQstTariffFile, qst["tariffFileId"])
+            file_id, file_sha = tariff.id, tariff.file_sha256
         attrs.update(ch_qst_canton=i["cantons"]["qst"], ch_qst_model=qst["model"],
-                     ch_qst_tariff_code=qst["tariffCode"], ch_qst_tariff_file_id=tariff.id,
-                     ch_qst_tariff_file_sha256=tariff.file_sha256, ch_qst_children=qst["children"],
+                     ch_qst_tariff_code=qst["tariffCode"], ch_qst_tariff_file_id=file_id,
+                     ch_qst_tariff_file_sha256=file_sha, ch_qst_children=qst["children"],
                      ch_qst_church_tax=qst["churchTax"])
         incomes = qst_lookup_incomes(SimpleNamespace(rate_map={}, **attrs))
         for attr, income in (("ch_qst_rate", incomes["periodic"]), ("ch_qst_aperiodic_rate", incomes["aperiodic"])):
             if income is None:
                 continue
             try:
-                rate, min_tax, row_id = lookup_qst_rate(db, tariff.id, qst["tariffCode"], qst["children"],
-                                                        qst["churchTax"], income)
-            except (NotFoundException, BadRequestException) as exc:
-                raise _blocked_error(attr, f"QST tariff lookup: {exc.detail}", organization_id)
+                rate, min_tax, row_id = _qst_rate_from(db, file_id, qst["tariffCode"], qst["children"],
+                                                       qst["churchTax"], income)
+            except (NotFoundException, BadRequestException, _qst_tariffs.QstTariffError) as exc:
+                raise _blocked_error(attr, f"QST tariff lookup: {getattr(exc, 'detail', exc)}", organization_id)
             attrs[attr] = {"rate_pct": rate, "min_tax": min_tax, "row_id": row_id}
     return attrs
+
+
+def _builtin_tariff_sha(builtin_id: str) -> str:
+    return _qst_tariffs.SOURCE_DOCUMENTS[int(builtin_id.split(":")[1])]["sha256"]
+
+
+def _qst_rate_from(db: Session, file_id, tariff_code, children, church_tax, income):
+    """(rate_pct, min_tax, row_id) from an imported tariff file (by id) or ESTV's tariffs held in code
+    ("ESTV:<year>:CH-XX") - the same answer shape either way, so payslips replay identically."""
+    if _qst_tariffs.is_builtin_tariff_id(file_id):
+        _, year, canton = str(file_id).split(":")
+        hit = _qst_tariffs.lookup(int(year), canton, tariff_code, children, church_tax, income)
+        return hit.rate_pct, hit.min_tax, hit.row_id
+    return lookup_qst_rate(db, int(file_id), tariff_code, children, church_tax, income)
 
 
 def apply_ch_context(ctx, attrs: dict) -> None:
@@ -2231,8 +2319,9 @@ def _canton_status(db: Session, canton: str, name: str, on: date, federal_params
         minimum = minimum.flat_amount if minimum is not None else None
         fak[allowance] = {"amount": value, "federalMinimum": minimum,
                           "aboveMinimum": value is not None and minimum is not None and value >= minimum}
-    tariff_ok = (tariff is not None and tariff.canton == canton and tariff.status == "ACTIVE"
-                 and _in_force(tariff.effective_from, tariff.effective_to, on))
+    tariff_ok = ((tariff is not None and tariff.canton == canton and tariff.status == "ACTIVE"
+                  and _in_force(tariff.effective_from, tariff.effective_to, on))
+                 or _qst_tariffs.latest_year(on.year) is not None)      # ESTV tariffs held in code
     ready = (pack is not None and model in CH_QST_MODELS and tariff_ok
              and all(f["aboveMinimum"] for f in fak.values()))
     return {"canton": canton, "name": name, "packId": pack.id if pack else None,
@@ -2544,16 +2633,25 @@ def _apply_corrected_inputs(db: Session, frozen: dict, corrected: dict, organiza
         ctx = ch_thaw_context(new)
         incomes = qst_lookup_incomes(ctx)
         file_id = attrs.get("ch_qst_tariff_file_id")
-        tariff = db.get(ChQstTariffFile, int(file_id)) if file_id is not None else None
-        if tariff is None or tariff.canton != attrs.get("ch_qst_canton"):
-            raise BadRequestException(f"QST tariff file {file_id} is not a file of {attrs.get('ch_qst_canton')}")
-        attrs["ch_qst_tariff_file_sha256"] = tariff.file_sha256
+        if _qst_tariffs.is_builtin_tariff_id(file_id):
+            if str(file_id).split(":")[2] != attrs.get("ch_qst_canton"):
+                raise BadRequestException(f"QST tariff {file_id} is not a tariff of {attrs.get('ch_qst_canton')}")
+            attrs["ch_qst_tariff_file_sha256"] = _builtin_tariff_sha(file_id)
+        else:
+            tariff = db.get(ChQstTariffFile, int(file_id)) if file_id is not None else None
+            if tariff is None or tariff.canton != attrs.get("ch_qst_canton"):
+                raise BadRequestException(f"QST tariff file {file_id} is not a file of {attrs.get('ch_qst_canton')}")
+            attrs["ch_qst_tariff_file_sha256"] = tariff.file_sha256
         for attr, income in (("ch_qst_rate", incomes["periodic"]), ("ch_qst_aperiodic_rate", incomes["aperiodic"])):
             attrs.pop(attr, None)
             if income is None:
                 continue
-            rate, min_tax, row_id = lookup_qst_rate(db, tariff.id, attrs.get("ch_qst_tariff_code"),
-                                                    attrs.get("ch_qst_children"), attrs.get("ch_qst_church_tax"), income)
+            try:
+                rate, min_tax, row_id = _qst_rate_from(db, file_id, attrs.get("ch_qst_tariff_code"),
+                                                       attrs.get("ch_qst_children"), attrs.get("ch_qst_church_tax"),
+                                                       income)
+            except _qst_tariffs.QstTariffError as exc:
+                raise BadRequestException(f"QST tariff lookup: {exc}")
             attrs[attr] = _json_safe({"rate_pct": rate, "min_tax": min_tax, "row_id": row_id})
     return new
 

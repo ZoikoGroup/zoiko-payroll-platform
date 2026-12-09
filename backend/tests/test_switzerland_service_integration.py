@@ -165,6 +165,22 @@ def test_run_generation_writes_the_snapshot_and_a_consistent_net_pay(db, ch):
     assert snap["trace"]["resolved_versions"]["federal_pack_id"] == ch.federal.id
 
 
+def test_without_an_imported_tariff_file_the_estv_tariff_in_code_is_used(db, ch):
+    """Owner decision 2026-12-09: no upload needed - with no imported file in force (here the file is superseded),
+    the run takes tax at source from ESTV's official 2026 tariff held in code (ZH A0N, 7,951-8,000.99: 8.66 %)."""
+    ch.tariff.status = "SUPERSEDED"
+    db.commit()
+    run = _run(db, ch.org, 3)
+    service.generate_payslips_for_run(db, run, ch.org.id)
+    snap = _item(db, run, ch.emp).ch_calculation_snapshot
+    qst = snap["trace"]["qst"]
+    assert qst["tariff_file_id"] == "ESTV:2026:CH-ZH" and D(qst["rate_pct"]) == D("8.66")
+    assert qst["file_sha256"] == "619b53e364545ffcd32e01669983326f79e5dea82c520de5e158c4e9e10943d6"
+    assert D(snap["totals"]["ch_qst_total"]) == D("692.80")             # 8000 x 8.66 %
+    # A correction replay of such a payslip reads the same built-in tariff.
+    assert switzerland_service._qst_rate_from(db, "ESTV:2026:CH-ZH", "A", 0, False, D("8000"))[0] == D("8.66")
+
+
 def test_ytd_is_posted_once_and_the_next_month_reads_it(db, ch):
     march = _run(db, ch.org, 3)
     service.generate_payslips_for_run(db, march, ch.org.id)

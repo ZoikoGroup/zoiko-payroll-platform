@@ -26,7 +26,7 @@ COMPONENTS = ("ch_ahv", "ch_iv", "ch_eo", "ch_alv", "ch_uvg", "ch_bvg", "ch_ktg"
 def _pack(db, canton, pack_id, params=None, status="Active"):
     from app.modules.payroll.models import ContributionRate, JurisdictionPack
 
-    pack = JurisdictionPack(pack_id=pack_id, jurisdiction_country="CH", jurisdiction_state=canton, version="1.0",
+    pack = JurisdictionPack(pack_id=pack_id, jurisdiction_country="CH", jurisdiction_state=canton, version="1.0", pack_type="tax",
                             status=status, effective_from=date(2026, 1, 1), effective_to=date(2026, 12, 31))
     db.add(pack)
     db.flush()
@@ -221,7 +221,6 @@ def test_employer_only_and_optional_schemes_are_listed_not_blocking(db, world, n
     ("ch_federal_pack", _status("federal", "Draft")),
     ("ch_work_canton_pack", _status("zh", "Draft")),
     ("ch_qst_canton_pack", _status("ge", "Draft")),
-    ("ch_qst_tariff_file", _status("tariff", "SUPERSEDED")),
     ("ch_compensation_office", _status("comp", "RETIRED")),
     ("ch_bvg_entry_threshold", _no_threshold),
     ("ch_date_of_birth", lambda db, w: setattr(w.employee, "date_of_birth", None)),
@@ -255,14 +254,93 @@ def test_missing_worker_profile_blocks_without_inventing_worker_facts(db, world)
     assert not {"ch_work_canton", "ch_qst_subject", "ch_uvg_policy"} & set(keys)   # never re-reported as defaults
 
 
-def test_tariff_file_must_be_the_qst_cantons_own_and_in_force(db, world):
+def test_imported_file_in_force_wins_and_otherwise_the_estv_tariff_in_code_is_used(db, world):
+    # An ACTIVE imported file of the QST canton in force on the date is used as before.
+    out = _resolve(db, world)
+    assert out["inputs"]["qst"]["tariffFileId"] == world.tariff.id and out["inputs"]["qst"]["builtinTariff"] is None
+    # Without one (wrong canton, superseded, not started, ended) ESTV's 2026 tariff held in code is used: no block.
+    for mutate in (dict(canton="CH-VD"), dict(status="SUPERSEDED"), dict(effective_from=date(2026, 4, 1)),
+                   dict(effective_to=date(2026, 2, 28))):
+        for key, value in mutate.items():
+            setattr(world.tariff, key, value)
+        db.commit()
+        out = _resolve(db, world)
+        assert out["ready"] is True, mutate
+        assert out["inputs"]["qst"]["builtinTariff"] == "ESTV:2026:CH-GE" and out["inputs"]["qst"]["tariffFileId"] is None
+        world.tariff.canton, world.tariff.status = "CH-GE", "ACTIVE"
+        world.tariff.effective_from, world.tariff.effective_to = date(2026, 1, 1), date(2026, 12, 31)
+        db.commit()
+    # 2027: no 2027 tariffs in code yet, so the 2026 ESTV tariff carries forward.
+    assert _resolve(db, world, on=date(2027, 1, 31))["inputs"]["qst"]["builtinTariff"] == "ESTV:2026:CH-GE"
+
+
+def test_tariff_file_must_be_the_qst_cantons_own_and_in_force(db, world, monkeypatch):
+    """Without ESTV tariffs in code (a year before any is built in), the imported-file rules apply unchanged."""
+    from app.modules.payroll.engine.jurisdictions.switzerland import qst_tariffs
+
+    monkeypatch.setattr(qst_tariffs, "latest_year", lambda year: None)
     world.tariff.canton = "CH-VD"
     db.commit()
     out = _resolve(db, world)
     assert _keys(out) == ["ch_qst_tariff_file"] and "belongs to CH-VD" in out["blocked"][0]["reason"]
-    world.tariff.canton, world.tariff.effective_to = "CH-GE", date(2026, 2, 28)
+    world.tariff.canton, world.tariff.effective_from = "CH-GE", date(2026, 4, 1)      # not started yet: blocks
     db.commit()
     assert "not in force" in _resolve(db, world)["blocked"][0]["reason"]
+    # An ENDED file is carried forward (Group A, 2026-12-09) instead of blocking.
+    world.tariff.effective_from, world.tariff.effective_to = date(2026, 1, 1), date(2026, 2, 28)
+    db.commit()
+    out = _resolve(db, world)
+    assert out["ready"] is True and out["inputs"]["qst"]["tariffFileId"] == world.tariff.id
+
+
+def _dated_scheme(db, org_id, scheme_type, code, rules, effective_from, effective_to=None, version="1.0"):
+    from app.modules.payroll.models import ChSchemeProfile
+
+    s = ChSchemeProfile(organization_id=org_id, scheme_type=scheme_type, scheme_code=code, name=f"TEST {code}",
+                        rules=rules, version=version, status="LIVE", effective_from=effective_from,
+                        effective_to=effective_to)
+    db.add(s)
+    db.flush()
+    return s
+
+
+def _assign_2026_only_schemes(db, w):
+    """LIVE schemes (and the employer profile version) are immutable, so the year-dated versions are separate rows
+    assigned on the worker profile in place of the open ones (the same resolver serves the employer's schemes)."""
+    end = date(2026, 12, 31)
+    w.uvg26 = _dated_scheme(db, w.org.id, "UVG_POLICY", "UVG-26", {"insurer": "T", "risk_classes": [{"code": "A1"}]},
+                            date(2026, 1, 1), end)
+    w.bvg26 = _dated_scheme(db, w.org.id, "BVG_PLAN", "BVG-26", {"bands": []}, date(2026, 1, 1), end)
+    w.profile.ch_uvg_policy_scheme_id, w.profile.ch_bvg_plan_scheme_id = w.uvg26.id, w.bvg26.id
+    db.commit()
+
+
+def test_2027_carries_ended_packs_schemes_and_tariff_file_forward(db, world):
+    """Group A carry-forward (owner decision 2026-12-09): on a 2027 date with every pack, the schemes and the tariff
+    file dated to 31 December 2026, the worker still resolves with last year's items instead of blocking."""
+    _assign_2026_only_schemes(db, world)
+    out = _resolve(db, world, on=date(2027, 1, 31))
+    assert out["ready"] is True and out["blocked"] == []
+    i = out["inputs"]
+    assert i["federalPack"]["id"] == world.federal.id and i["workCantonPack"]["id"] == world.zh.id
+    assert i["qst"]["builtinTariff"] == "ESTV:2026:CH-GE"          # the ended imported file yields to ESTV in code
+    assert i["schemes"]["UVG_POLICY"] == world.uvg26.id
+    assert i["schemes"]["BVG_PLAN"] == world.bvg26.id
+
+
+def test_a_newer_live_scheme_version_in_force_wins_over_the_ended_one(db, world):
+    _assign_2026_only_schemes(db, world)
+    newer = _dated_scheme(db, world.org.id, "UVG_POLICY", "UVG-26", {"insurer": "T", "risk_classes": [{"code": "A1"}]},
+                          date(2027, 1, 1), version="2.0")
+    db.commit()
+    out = _resolve(db, world, on=date(2027, 1, 31))
+    assert out["ready"] is True and out["inputs"]["schemes"]["UVG_POLICY"] == newer.id
+    # A scheme that has not started yet on the date still blocks.
+    later = _dated_scheme(db, world.org.id, "UVG_POLICY", "UVG-LATER", {"insurer": "T", "risk_classes": [{"code": "A1"}]},
+                          date(2026, 6, 1))
+    world.profile.ch_uvg_policy_scheme_id = later.id
+    db.commit()
+    assert "ch_uvg_policy" in _keys(_resolve(db, world))
 
 
 def test_bvg_and_ktg_are_only_required_when_they_apply(db, world):
@@ -418,4 +496,5 @@ def test_rules_effective_reports_what_is_in_force(db, world, admin):
     assert {s["id"] for s in seat["schemes"]} == {world.comp.id, world.fak.id, world.bvg.id, world.uvg.id, world.ktg.id}
     assert seat["taxability"]["ch_ahv"] == {"base_salary": True}
     assert ge["cantonPack"]["id"] == world.ge.id and [t["id"] for t in ge["qstTariffFiles"]] == [world.tariff.id]
-    assert later["federalPack"] is None and later["cantonPack"] is None
+    # Group A carry-forward: with no 2027 pack loaded, the packs that ended on 31 December 2026 keep applying.
+    assert later["federalPack"]["id"] == world.federal.id and later["cantonPack"]["id"] == world.zh.id
