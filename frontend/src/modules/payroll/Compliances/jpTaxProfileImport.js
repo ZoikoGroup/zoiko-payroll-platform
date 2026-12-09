@@ -24,6 +24,10 @@ const keyForHeading = (h) => Object.entries(ALIASES).find(([, names]) => names.i
 export const DECLARATION_CLASSES = { PRIMARY: "PRIMARY", SECONDARY: "SECONDARY", "甲": "PRIMARY", "乙": "SECONDARY", KOU: "PRIMARY", KO: "PRIMARY", OTSU: "SECONDARY" };
 export const RESIDENCY = ["RESIDENT", "NON_RESIDENT"];
 
+// The organization's Japan employees from the employee list (the API answers countryCode; older shapes country_code / country).
+export const japanEmployees = (list) =>
+  (Array.isArray(list) ? list : list?.items || []).filter((e) => (e.countryCode || e.country_code || e.country) === "JP");
+
 export function jpTemplateAoa(employees) {
   return [JP_TEMPLATE_HEADERS, ...(employees || []).map((e) => [e.employeeCode || "", e.name || "", "", "", "", "", "", ""])];
 }

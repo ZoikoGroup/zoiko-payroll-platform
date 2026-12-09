@@ -63,6 +63,7 @@ const COMPLIANCE_TAB_KEYS = {
   jp: "Japan Compliance Centre",
   nz: "New Zealand Compliance Centre",
   mx: "Mexico Compliance Centre",
+  za: "South Africa Compliance Centre",
   it: "Italy Employer Profile",
   nl: "Netherlands Compliance Centre",
   ch: "Swiss Employer Profile",

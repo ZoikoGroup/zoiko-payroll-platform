@@ -15,9 +15,11 @@ Router mounting:
   - /api/assist          → Zoiko Payroll Assist (its own prefix /assist)
 """
 
+import functools
 import logging
 import re
 import sys
+from pathlib import Path
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
@@ -382,6 +384,101 @@ def health_check():
     from app.database import check_connection
 
     return {"status": "ok", "database": "connected" if check_connection() else "unavailable"}
+
+
+# ── Deployment verification (read-only; never exposes URLs, credentials or settings) ──
+
+@functools.lru_cache(maxsize=1)
+def _release_commit() -> str:
+    """The commit this process was started from: APP_RELEASE_SHA when the deploy
+    sets it, else the checkout's HEAD (the deploy runs from a git checkout)."""
+    import os
+    import subprocess
+
+    sha = (os.getenv("APP_RELEASE_SHA") or "").strip()
+    if sha:
+        return sha
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(Path(__file__).resolve().parents[1]),
+                             capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or "unknown"
+    except Exception:  # git missing / not a checkout
+        return "unknown"
+
+
+@functools.lru_cache(maxsize=1)
+def _code_migration_heads() -> tuple:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    root = Path(__file__).resolve().parents[1]
+    cfg = Config(str(root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(root / "alembic"))
+    return tuple(sorted(ScriptDirectory.from_config(cfg).get_heads()))
+
+
+def _environment_name() -> str:
+    import os
+
+    return (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "").strip().lower() or "unset"
+
+
+from app.core.dependencies import get_current_super_admin as _super_admin_dep  # noqa: E402
+from app.database import get_db as _db_dep  # noqa: E402
+
+
+@app.get("/health/version", tags=["Health"])
+@app.get("/api/health/version", tags=["Health"])
+def health_version(current_user=Depends(_super_admin_dep), db=Depends(_db_dep)):
+    """Super Admin only: which build and schema this process runs (commit, environment, app version, database revisions)."""
+    from sqlalchemy import text as _text
+    from app.config import settings
+
+    try:
+        revisions = sorted(r[0] for r in db.execute(_text("SELECT version_num FROM alembic_version")))
+    except Exception:  # the cause stays in the server log, never in the response
+        logger.warning("version check could not read alembic_version", exc_info=True)
+        revisions = []
+    return {"commit": _release_commit(), "environment": _environment_name(), "appVersion": settings.APP_VERSION,
+            "codeMigrationHeads": list(_code_migration_heads()), "databaseRevisions": revisions}
+
+
+_READY_TTL_SECONDS = 10.0
+_ready_cache = {"at": 0.0, "ok": None}
+
+
+def _ready_probe() -> bool:
+    """True when the database answers and its migration revision equals the code's single head. Cached for _READY_TTL_SECONDS so
+    anonymous callers cannot make every request hit the database."""
+    import time
+    from sqlalchemy import text as _text
+    from app.database import engine
+
+    now = time.monotonic()
+    if _ready_cache["ok"] is not None and now - _ready_cache["at"] < _READY_TTL_SECONDS:
+        return _ready_cache["ok"]
+    ok = False
+    try:
+        heads = list(_code_migration_heads())
+        with engine.connect() as conn:
+            revisions = sorted(r[0] for r in conn.execute(_text("SELECT version_num FROM alembic_version")))
+        ok = len(heads) == 1 and revisions == heads
+    except Exception:  # the cause stays in the server log, never in the response
+        logger.warning("readiness check could not read alembic_version", exc_info=True)
+    _ready_cache.update(at=now, ok=ok)
+    return ok
+
+
+@app.get("/health/ready", tags=["Health"])
+@app.get("/api/health/ready", tags=["Health"])
+def health_ready():
+    """Public. {"status":"ok"} (200) only when the database answers AND is on the code's migration head, else {"status":"unavailable"}
+    (503). No revision, commit or environment values are exposed here."""
+    from fastapi.responses import JSONResponse
+
+    if _ready_probe():
+        return {"status": "ok"}
+    return JSONResponse(status_code=503, content={"status": "unavailable"})
 
 
 @app.get("/health/celery", tags=["Health"])

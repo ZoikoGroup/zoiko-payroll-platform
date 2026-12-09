@@ -83,7 +83,11 @@ check("Every Japan client call matches a route the backend declares", () => {
 });
 // An exception approval names the exception (its key + note) and a year-end
 // apply names the target run; every other approve / apply sends only the id.
-const DECISION_ARGS = { approveJpRunException: 3, applyJpYeaCase: 2 };
+// The six org-level records an Org Admin may approve themselves also send the confirmation tick (id, confirmed).
+const DECISION_ARGS = {
+  approveJpRunException: 3, applyJpYeaCase: 2, approveJpEmployerRegistration: 2, approveJpWorkConditions: 2, approveJpTaxProfile: 2,
+  approveJpSocialInsurance: 2, approveJpEmploymentInsurance: 2, approveJpResidentTaxNotice: 2,
+};
 check("Approve / apply calls send only the id, never a form", () => {
   const bad = [...jpBlock.matchAll(/export const (approveJp\w+|applyJp\w+) = \(([^)]*)\)/g)]
     .filter(([, name, args]) => args.split(",").length !== (DECISION_ARGS[name] || 1));

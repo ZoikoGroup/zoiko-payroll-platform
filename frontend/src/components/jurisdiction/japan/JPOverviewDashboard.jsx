@@ -1,16 +1,10 @@
 import { useMemo } from "react";
 import { AlertTriangle, RefreshCw } from "lucide-react";
-import { card, isPending } from "./jpFormat";
+import { isPending } from "./jpFormat";
+import JPProgressPanel from "./JPProgressPanel";
 
 // Japan pack overview (ZP-JP-ENG-001). Counts come from the selected pack's
 // canonical rows.
-
-const TABLES = [
-  ["JP_WHT_MONTHLY", "NTA monthly table", "G1"], ["JP_WHT_CMP_EID", "Computer method: income deduction", "G1"],
-  ["JP_WHT_CMP_RATE", "Computer method: rates", "G1"], ["JP_WHT_BONUS", "NTA bonus-rate table", "G1"],
-  ["JP_SMR_GRADE", "SMR grades (health / pension)", "G3"], ["JP_HEALTH_RATE", "Kyokai prefectural health rates", "G3"],
-  ["JP_MIN_WAGE", "Prefectural minimum wages", "G4"], ["JP_HOLIDAY", "Statutory holidays", "G4"],
-];
 
 export default function JPOverviewDashboard({ pack, rates, slabs, onReload }) {
   const stats = useMemo(() => {
@@ -20,9 +14,6 @@ export default function JPOverviewDashboard({ pack, rates, slabs, onReload }) {
       pending: all.filter(isPending).length,
       notConfigured: (rates || []).filter((r) => r.flatAmount == null && r.textValue == null
         && r.employeeRatePct == null && r.employerRatePct == null).length,
-      tables: TABLES.map(([ruleType, label, gate]) => ({
-        ruleType, label, gate, count: (slabs || []).filter((r) => r.ruleType === ruleType).length,
-      })),
     };
   }, [pack, rates, slabs]);
 
@@ -55,17 +46,7 @@ export default function JPOverviewDashboard({ pack, rates, slabs, onReload }) {
         Japan remains PLANNED. {stats.pending} row{stats.pending === 1 ? "" : "s"} marked PENDING G1 and {stats.notConfigured} parameter
         {stats.notConfigured === 1 ? "" : "s"} not configured. Japan payroll stays blocked until every release gate is evidenced and signed.
       </div>
-      <div className={card}>
-        <h3 className="mb-2 text-[14px] font-semibold text-foreground">Authority tables</h3>
-        <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {stats.tables.map((t) => (
-            <li key={t.ruleType} className="flex justify-between rounded-lg border border-border px-3 py-2 text-[12px]">
-              <span>{t.label} <span className="text-foreground-muted">({t.gate})</span></span>
-              <span className={t.count ? "font-mono text-foreground" : "font-semibold text-warning"}>{t.count ? `${t.count} rows` : "Empty"}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
+      <JPProgressPanel pack={pack} slabs={slabs} rates={rates} />
     </div>
   );
 }

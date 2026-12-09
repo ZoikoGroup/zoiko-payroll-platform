@@ -1239,3 +1239,54 @@ export async function importBeContentWorkbook(packRowId, file, reason, dryRun = 
     { method: "POST", body: form });
   return res.json();
 }
+
+// Japan (ZP-JP-ENG-001): governed entry of the pack data the engine needs. Imports go to a Draft pack only (dry run
+// unless dryRun is false); every write needs a source reference (S1-S17) and a reason; a second Super Admin approves
+// the pack. See payroll/japan_super_admin.py.
+const JP_SA = "/api/super-admin/compliance/japan";
+async function jpFetchRaw(path, init = {}) {
+  const token = getAccessToken();
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init, headers: { ...(init.headers || {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+  });
+  if (!res.ok) {
+    let data = {};
+    try { data = await res.json(); } catch { data = {}; }
+    throw new Error(typeof data.detail === "string" ? data.detail : data.message || "The request was refused.");
+  }
+  return res;
+}
+export const getJpTables = () => apiFetch(`${JP_SA}/tables`);
+export const getJpProgress = (packRowId) => apiFetch(`${JP_SA}/packs/${packRowId}/progress`);
+export const getJpEarningClasses = (packRowId) => apiFetch(`${JP_SA}/packs/${packRowId}/earning-classes`);
+export const setJpEarningClass = (rowId, payload) => apiFetch(`${JP_SA}/earning-classes/${rowId}`, { method: "PUT", body: payload });
+export const getJpScalars = (packRowId) => apiFetch(`${JP_SA}/packs/${packRowId}/scalars`);
+export const setJpScalar = (rowId, payload) => apiFetch(`${JP_SA}/scalars/${rowId}`, { method: "PUT", body: payload });
+export async function downloadJpTemplate(table, format = "csv") {
+  const res = await jpFetchRaw(`${JP_SA}/import-template?table=${encodeURIComponent(table)}&format=${format === "xlsx" ? "xlsx" : "csv"}`);
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `japan_${table.toLowerCase()}_template.${format === "xlsx" ? "xlsx" : "csv"}`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 100);
+}
+export async function importJpTable(packRowId, table, file, fields, dryRun = true) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("source_ref", fields.sourceRef || "");
+  form.append("source_note", fields.sourceNote || "");
+  form.append("reason", fields.reason || "");
+  const res = await jpFetchRaw(`${JP_SA}/packs/${packRowId}/tables/${encodeURIComponent(table)}/import?dry_run=${dryRun ? "true" : "false"}`,
+    { method: "POST", body: form });
+  return res.json();
+}
+
+// Japan TEST mode: the synthetic test pack and the organizations flagged as test organizations (both Super Admin only, audited).
+export const getJpTestPack = () => apiFetch(`${JP_SA}/test-pack`);
+export const loadJpTestPack = (reason) => apiFetch(`${JP_SA}/test-pack/load`, { method: "POST", body: { reason, confirmed: true } });
+export const listTestOrganizations = () => apiFetch("/api/super-admin/organizations/test-flags");
+export const setTestOrganizationFlag = (organizationId, isTestOrg, reason) =>
+  apiFetch(`/api/super-admin/organizations/${organizationId}/test-flag`, { method: "PUT", body: { isTestOrg, reason } });

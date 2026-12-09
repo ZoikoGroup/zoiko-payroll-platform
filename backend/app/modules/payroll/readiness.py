@@ -53,7 +53,8 @@ class Requirement:
     fix: Fix
     check: Callable[["Ctx"], Optional[str]]
     description: str = ""                # one line: what it is and why payroll needs it
-    severity: str = "blocking"           # "warning": payroll still runs (a fallback / skipped component), shown, not counted
+    severity: str = "blocking"           # "warning": payroll still runs (a fallback / skipped component, or an advance notice): shown, never blocks, not counted
+    advance: bool = False                # an advance notice (pack window ending, known spec gap): reported under `warnings`, not in pack / org
 
 
 @dataclass
@@ -65,6 +66,7 @@ class Ctx:
     period_end: date
     pay_date: date
     emp: object = None                   # set for employee-level checks
+    employee_ids: Optional[List[int]] = None   # the run's employee selection, when the caller scopes one
     _cache: Dict = field(default_factory=dict)
 
     def memo(self, key, fn):
@@ -106,7 +108,8 @@ def _engine_state(ctx: Ctx) -> dict:
         try:
             if country in service._AMBIGUOUS_ACTIVE_PACK_REFUSED_COUNTRIES:
                 service._assert_single_active_pack(ctx.db, country, on, None)
-            rates, slabs, pack = resolve_tax_configuration(ctx.db, country, state=None, tax_regime=None, payroll_date=on)
+            rates, slabs, pack = resolve_tax_configuration(ctx.db, country, state=None, tax_regime=None, payroll_date=on,
+                                                           include_test_pack=service._org_may_use_test_pack(ctx.db, ctx.org_id, country))
             st["pack"] = pack                                # an Active pack with NO rows is still "the pack" (its empty tables are listed)
             if pack is None or not (rates or slabs):
                 if country in service._CANONICAL_PACK_ONLY_COUNTRIES or country == "FR":
@@ -131,6 +134,16 @@ def _engine_state(ctx: Ctx) -> dict:
             st["missing_keys"] = [m["label"] or m["key"] for m in service._check_missing_required_keys(rate_map, list(slabs), country)]
         return st
     return ctx.memo("engine_state", load)
+
+
+def _test_pack_in_use(ctx: Ctx):
+    """The synthetic test pack this organization resolves, or None (a real organization, or no test pack in force)."""
+    from app.modules.payroll import service
+
+    if not service._org_may_use_test_pack(ctx.db, ctx.org_id, ctx.country):
+        return None
+    pack = _engine_state(ctx)["pack"]
+    return pack if pack is not None and getattr(pack, "is_test_pack", False) else None
 
 
 def _active_tax_pack(ctx: Ctx):
@@ -861,6 +874,327 @@ def _jp_profile(ctx: Ctx):
     return None if row else "jp_worker_tax_profile: no Japan worker tax profile is in force."
 
 
+_HK_PROFILE_FIX = Fix(ORG_SCREEN, "Employees > open the employee > Hong Kong statutory profile (record a version)",
+                      path="/payroll/employees", field="hk_profile", who="org admin / payroll admin")
+
+
+@requirement(key="hk.employee.statutory_profile", country="HK", level="employee", category="EMP",
+             label="Hong Kong statutory profile",
+             fix=_HK_PROFILE_FIX,
+             description="HK_PROFILE_MISSING: the calculator and the run preflight block an employee with no Hong Kong statutory profile "
+                         "version in force on the pay date (resolved by the engine's own resolver).")
+def _hk_statutory_profile(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+
+    if hk.worker_facts(ctx.db, ctx.emp, ctx.pay_date) is not None:
+        return None
+    return "HK_PROFILE_MISSING: no Hong Kong statutory profile version is in force on the pay date."
+
+
+@requirement(key="hk.employee.identity", country="HK", level="employee", category="EMP",
+             label="Hong Kong identity document (HKID or passport)",
+             fix=Fix(EMPLOYEE_FORM, "Employee form / import: HKID or passport number", path="/payroll/employees",
+                     who="org admin / payroll admin"),
+             description="HK_IDENTITY_MISSING: the IRD employee identifier for IR56 reporting; the preflight blocks approval without it.")
+def _hk_identity(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+    from app.modules.payroll.engine.jurisdictions.hong_kong import preflight as pf
+
+    found = pf.identity_checks(hk._hk_preflight_employee_facts(ctx.emp))
+    return ("HK_IDENTITY_MISSING: no HKID or passport number is recorded.") if found else None
+
+
+@requirement(key="hk.employee.mpf_exemption_evidence", country="HK", level="employee", category="EMP",
+             label="MPF exemption evidence",
+             fix=_HK_PROFILE_FIX,
+             description="MPF_EXEMPT_WITHOUT_EVIDENCE: an exemption that needs evidence cannot be inferred; the preflight blocks approval.")
+def _hk_mpf_evidence(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+    from app.modules.payroll.engine.jurisdictions.hong_kong import mpf as hk_mpf
+
+    facts = hk.worker_facts(ctx.db, ctx.emp, ctx.pay_date)
+    if not facts:
+        return None                                  # reported by hk.employee.statutory_profile
+    code = facts.get("mpfExemptionCode")
+    if code in hk_mpf._EVIDENCE_REQUIRED and not facts.get("mpfExemptionEvidenceRef"):
+        return f"MPF_EXEMPT_WITHOUT_EVIDENCE: exemption {code} is recorded with no evidence reference."
+    return None
+
+
+@requirement(key="hk.employee.overtime_rate", country="HK", level="employee", category="EMP",
+             label="Contractual overtime rate (when overtime hours are recorded)",
+             fix=_HK_PROFILE_FIX,
+             description="HK_OVERTIME_RATE_NOT_RECORDED: verified overtime hours exist in the period but the profile has no contractual "
+                         "overtime hourly rate (0 if the contract gives none); the preflight blocks approval.")
+def _hk_overtime_rate(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+
+    _amount, facts = hk.overtime_pay(ctx.db, ctx.emp, ctx.period_start, ctx.period_end)
+    if facts.get("status") == "RATE_NOT_RECORDED":
+        return (f"HK_OVERTIME_RATE_NOT_RECORDED: {facts.get('hours')} verified overtime hours in the period but no "
+                "contractual overtime hourly rate is on the statutory profile.")
+    return None
+
+
+@requirement(key="hk.employee.continuous_contract", country="HK", level="employee", category="EMP",
+             label="Contractual weekly hours or daily work hours (continuous-contract status)",
+             fix=_HK_PROFILE_FIX,
+             description="EO_CC_UNDETERMINED: a week with neither recorded hours nor a contractual hours figure; continuity is never "
+                         "assumed, so the preflight blocks approval.")
+def _hk_continuous_contract(ctx: Ctx):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import hong_kong_service as hk
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
+
+    try:
+        cc = hk.continuous_contract(ctx.db, ctx.org_id, ctx.emp.id, ctx.period_end)
+    except (BadRequestException, HongKongCalculationBlockedError):
+        return None                                   # no profile / incomplete pack: reported by its own requirement
+    except Exception as exc:                           # the engine's own blocked-calculation HTTP error
+        if getattr(exc, "status_code", None) in (400, 409, 422):
+            return None
+        raise
+    if (cc or {}).get("status") == "UNDETERMINED":
+        return ("EO_CC_UNDETERMINED: a week of employment has neither recorded hours nor a contractual weekly hours figure "
+                "(continuity is never assumed).")
+    return None
+
+
+# ── South Africa: every blocking fact the ZA engine reads, resolved the way the engine resolves it (south_africa_service.resolve_za_calc_inputs) ──
+
+_ZA_PROFILE_FIX = Fix(ORG_SCREEN, "Employees > open the employee > South Africa statutory profile (record a version effective on or before the pay date)",
+                      path="/payroll/employees", field="za_profile", who="org admin / payroll admin")
+
+
+@requirement(key="za.org.employer_registration", country="ZA", level="org", category="ORG",
+             label="Employer PAYE / UIF / SDL registration - Active",
+             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > South Africa > Employer registrations (a second approver, or the Org Admin self-approval)",
+                     path="/payroll/compliances?tab=za", who="org admin + approver"),
+             description="ZA-011: liability is an employer fact, never inferred. The engine blocks every employee without an ACTIVE registration for the pay date.")
+def _za_employer_registration(ctx: Ctx):
+    from app.modules.payroll import south_africa_service as za
+    from app.modules.payroll.models import PayrollZaEmployerRegistration as R
+
+    if za.get_za_employer_registration(ctx.db, ctx.org_id, ctx.pay_date) is not None:
+        return None
+    draft = (ctx.db.query(R).filter(R.organization_id == ctx.org_id, R.status == "DRAFT").first())
+    if draft is not None:
+        return ("ZA_EMPLOYER_REGISTRATION_AWAITING_APPROVAL: an employer registration exists only as a DRAFT (awaiting approval); "
+                "no active employer PAYE / UIF / SDL registration for the pay date.")
+    return "no active employer PAYE / UIF / SDL registration for the pay date (ZA-011: liability is an employer fact, never inferred)."
+
+
+def _za_profile(ctx: Ctx):
+    return _profile_for(ctx, "ZA")
+
+
+@requirement(key="za.employee.statutory_profile", country="ZA", level="employee", category="EMP",
+             label="South Africa statutory profile", fix=_ZA_PROFILE_FIX,
+             description="za_statutory_profile: no South African statutory profile version is in force for the pay date (resolved by the engine's own resolver).")
+def _za_statutory_profile(ctx: Ctx):
+    return None if _za_profile(ctx) is not None else "no South African statutory profile in force for the pay date"
+
+
+@requirement(key="za.employee.date_of_birth", country="ZA", level="employee", category="EMP",
+             label="Date of birth (age rebates)",
+             fix=Fix(EMPLOYEE_FORM, "Edit employee > Date of birth", path="/payroll/employees", field="date_of_birth", who="org admin / payroll admin"),
+             description="date_of_birth: required for the age rebates (spec §2).")
+def _za_dob(ctx: Ctx):
+    return None if getattr(ctx.emp, "date_of_birth", None) else "date of birth is required for the age rebates (spec §2)"
+
+
+@requirement(key="za.employee.tax_number", country="ZA", level="employee", category="EMP",
+             label="SARS income-tax reference number",
+             fix=Fix(EMPLOYEE_FORM, "Edit employee > SARS income-tax number", path="/payroll/employees", field="tax_number", who="org admin / payroll admin"),
+             description="za_tax_number: required for a supported SARS profile and IRP5 acceptance (spec §1, §9).")
+def _za_tax_number(ctx: Ctx):
+    from app.modules.payroll import south_africa_service as za
+
+    return None if za._za_has_tax_number(ctx.emp) else "no income tax reference number is recorded (required for a supported SARS profile and IRP5 acceptance)"
+
+
+@requirement(key="za.employee.profile_scope", country="ZA", level="employee", category="EMP",
+             label="Profile facts inside the certified scope (STANDARD employment, RESIDENT, not SEZ)",
+             fix=_ZA_PROFILE_FIX,
+             description="za_tax_residency / za_employment_type / za_scope: NON_RESIDENT, NON_STANDARD and SEZ employees are deferred scope and blocked.")
+def _za_profile_scope(ctx: Ctx):
+    prof = _za_profile(ctx)
+    if prof is None:
+        return None                                   # reported by za.employee.statutory_profile
+    residency = (prof.za_tax_residency or "").strip().upper()
+    employment = (prof.za_employment_type or "").strip().upper()
+    if not residency:
+        return "tax residency is not recorded (ZA-005)"
+    if residency != "RESIDENT":
+        return f"tax residency {residency!r} is deferred scope: non-resident and treaty cases are blocked until separately certified"
+    if not employment:
+        return "standard / non-standard employment is not recorded (ZA-005)"
+    if employment != "STANDARD":
+        return f"employment type {employment!r}: non-standard employment PAYE is not in the certified rule pack (spec §3)"
+    if prof.za_sez_employee is True:
+        return "SEZ-specific ETI is deferred scope (spec §1)"
+    return None
+
+
+@requirement(key="za.employee.uif_status", country="ZA", level="employee", category="EMP",
+             label="UIF contributor status (directors, exclusions)",
+             fix=_ZA_PROFILE_FIX,
+             description="za_uif_excluded / za_uif_exclusion_reason: a director's UIF status must be recorded explicitly; an exclusion needs its reason.")
+def _za_uif_status(ctx: Ctx):
+    prof = _za_profile(ctx)
+    if prof is None:
+        return None
+    if prof.za_is_director is True and prof.za_uif_excluded is None:
+        return "a director's UIF contributor status must be recorded explicitly (ZA-005): it is never assumed"
+    if prof.za_uif_excluded is True and not (prof.za_uif_exclusion_reason or "").strip():
+        return "UIF exclusion is recorded without its reason / evidence"
+    return None
+
+
+@requirement(key="za.employee.medical_dependants", country="ZA", level="employee", category="EMP",
+             label="Medical scheme dependants",
+             fix=_ZA_PROFILE_FIX,
+             description="za_medical_dependants: a medical scheme member must record the number of dependants; dependants without membership are contradictory.")
+def _za_medical(ctx: Ctx):
+    prof = _za_profile(ctx)
+    if prof is None:
+        return None
+    if prof.za_medical_scheme_member is True and prof.za_medical_dependants is None:
+        return "a medical scheme member must record the number of dependants (0 or more) for the medical tax credit"
+    if prof.za_medical_scheme_member is not True and (prof.za_medical_dependants or 0):
+        return "dependants are recorded but the employee is not a medical scheme member (contradictory facts)"
+    return None
+
+
+@requirement(key="de.employee.statutory_profile", country="DE", level="employee", category="EMP",
+             label="Germany statutory profile", fix=_employee_profile_fix("de_tax_class", "Employees > open the employee > Germany statutory profile (record a version effective on or before the pay date)"),
+             description="GermanyStatutoryProfileMissingError: no effective EmployeeStatutoryProfile exists for the employee on the payroll date (engine's own resolver).")
+def _de_statutory_profile(ctx: Ctx):
+    return None if _profile_for(ctx, "DE") is not None else "no effective Germany statutory profile exists for this employee on the payroll date"
+
+
+# ── advance warnings (severity "warning": information only, never blocks) ──────────────────────────────────────────────────────
+
+# Statuses of pack_windows (the one implementation behind the Super Admin report) that mean "the next pack is not in place".
+_SUCCESSOR_TROUBLE = ("SUCCESSOR_NEEDED", "GAP", "ACTIVATE_SUCCESSOR", "CHECK_SUCCESSOR_DATES")
+PACK_WINDOW_WARN_DAYS = 60
+
+
+def _pack_window_warning(ctx: Ctx):
+    """The pay date is within 60 days of the end of the Active national pack and no usable successor starts the next day. Uses
+    pack_windows' own evaluation (same pack choice, same successor rule) with the horizon set to 60 days: nothing is invented here,
+    including the successor's name."""
+    from app.modules.payroll import pack_windows as pw
+
+    rows = pw.pack_windows(ctx.db, ctx.pay_date, PACK_WINDOW_WARN_DAYS, countries=[ctx.country])
+    for w in rows:
+        if w["status"] in _SUCCESSOR_TROUBLE:
+            return (f"{w['message']} This pay date ({ctx.pay_date.isoformat()}) is within {PACK_WINDOW_WARN_DAYS} days of the end of "
+                    f"the pack window; payroll after {w['neededBy']} blocks until a successor pack is active.")
+    return None
+
+
+def _register_pack_window_warnings() -> None:
+    from app.core.jurisdiction import ALL_CODE_TO_COUNTRY_NAME
+
+    for cc in sorted(ALL_CODE_TO_COUNTRY_NAME):
+        name = _country_name(cc)
+        REQUIREMENTS.append(Requirement(
+            key=f"{cc.lower()}.pack.successor_needed", country=cc, level="pack", category="GATE", severity="warning", advance=True,
+            label=f"{name} statutory pack ends soon and no successor is active",
+            fix=_super_admin(name.lower().replace(" ", "-"), f"Compliance > {name}: create, approve and activate the next pack before this one ends"),
+            check=_pack_window_warning,
+            description="Advance notice: the Active pack for the pay date ends within 60 days and no successor pack starts the next day."))
+
+
+_register_pack_window_warnings()
+
+
+def _za_brs_catalogue_warning(ctx: Ctx):
+    from app.modules.payroll import south_africa_filing as filing
+    from app.modules.payroll.engine.countries import south_africa_content as content
+
+    try:
+        version = filing._text("za_brs_version")
+    except Exception:                                     # no pack value yet: the pack gate already says so
+        return None
+    if (content.ZA_BRS_CATALOG.get(version) or {}).get("source_codes"):
+        return None
+    return f"EMP501/IRP5 exports are previews - SARS BRS v{version} code catalogue not loaded."
+
+
+REQUIREMENTS.append(Requirement(
+    key="za.org.brs_catalogue", country="ZA", level="org", category="SPEC", severity="warning", advance=True,
+    label="SARS BRS source-code catalogue",
+    fix=Fix(SPEC_GAP, "Waiting on the archived SARS BRS source-code catalogue (Zoiko compliance); nobody can enter this", available=False,
+            who="Zoiko compliance (official SARS BRS)"),
+    check=_za_brs_catalogue_warning,
+    description="Advance notice: payroll runs, but EMP501 / IRP5 filing exports stay previews until the catalogue is archived."))
+
+
+def _za_sunday_hours_warning(ctx: Ctx):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.models import PayrollEmployee as E
+    from app.modules.payroll.south_africa_lifecycle import za_hours
+
+    q = ctx.db.query(E).filter(E.organization_id == ctx.org_id, E.country_code == "ZA", E.status == "Active")
+    if ctx.employee_ids is not None:
+        q = q.filter(E.id.in_(ctx.employee_ids))
+    names = []
+    for e in q.order_by(E.id).all():
+        if e.date_of_joining and e.date_of_joining > ctx.period_start:
+            continue
+        try:
+            hours = za_hours(ctx.db, e, ctx.period_start, ctx.period_end)       # the same figures the run reads
+        except BadRequestException:
+            continue                                                            # unreadable hours are the run's own error
+        if hours and Decimal(hours.get("sunday") or "0") > 0:
+            names.append(e.name)
+    if not names:
+        return None
+    shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    return (f"Sunday multiplier 2.0 applied to everyone; BCEA s16 gives 1.5 to employees who ordinarily work Sundays - not yet "
+            f"supported. Sunday hours in this period: {shown}.")
+
+
+REQUIREMENTS.append(Requirement(
+    key="za.org.sunday_multiplier", country="ZA", level="org", category="SPEC", severity="warning", advance=True,
+    label="Sunday work multiplier (BCEA s16)",
+    fix=Fix(SPEC_GAP, "One Sunday multiplier applies to everyone; a per-employee 'ordinarily works Sundays' rule is not built yet", available=False,
+            who="Zoiko product / compliance"),
+    check=_za_sunday_hours_warning,
+    description="Advance notice: the run applies one Sunday multiplier (2.0); employees who ordinarily work Sundays are owed 1.5."))
+
+
+# ── Australia: PAYG bands for the pay date, from the engine's own resolver ──────────────────────────────────────────────────────
+
+def _au_payg_bands(ctx: Ctx):
+    """The AU engine refuses a resident employee on Scale 1/2 with this message when no AU_PAYG_COEFFICIENT slab is in force
+    (australia._calculate_au_payg_schedule1). The slabs it reads come from service._resolve_effective_rate_inputs, called by the run
+    with the organization's own canonical-pack opt-in and the PERIOD END as the rate date (not the pay date); this calls that same
+    function with the same arguments, so it cannot disagree with the run. No pack / a missing required key is another row's job."""
+    from app.modules.payroll import service
+    from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+
+    rate_date = ctx.period_end
+    try:
+        _rate_map, slabs, _rates, _pack = service._resolve_effective_rate_inputs(
+            ctx.db, ctx.org_id, "AU", rate_date, service._org_uses_canonical_tax_pack(ctx.db, ctx.org_id))
+    except MissingComplianceConfigurationError:
+        return None
+    if any(getattr(sl, "rule_type", None) == "AU_PAYG_COEFFICIENT" for sl in slabs):
+        return None
+    return (f"No Australian PAYG bands in force for {rate_date} - the Active Australian pack does not cover it. Enter and sign off a "
+            "pack whose effective dates include this date before running payroll.")
+
+
+REQUIREMENTS.append(Requirement(
+    key="au.pack.payg_bands", country="AU", level="pack", category="PACK", label="Australian PAYG Schedule 1 bands for the pay date",
+    fix=_super_admin("australia", "Compliance > Australia > PAYG: enter and sign off the Schedule 1 coefficient bands whose dates include the pay date"),
+    check=_au_payg_bands,
+    description="The engine refuses a resident employee on Scale 1/2 when no PAYG band is in force for the pay date (it never returns $0)."))
+
+
 # ── spec gaps read from the engines themselves (nothing typed in here) ──────────
 
 class _SpecBlocked(Exception):
@@ -997,11 +1331,28 @@ def payroll_readiness(db: Session, organization_id: int, country: str, period: T
     country = (country or "").upper()
     start, end = period
     suggestions: Dict[tuple, dict] = {}
-    ctx = Ctx(db=db, org_id=organization_id, country=country, period_start=start, period_end=end, pay_date=pay_date or end)
+    ctx = Ctx(db=db, org_id=organization_id, country=country, period_start=start, period_end=end, pay_date=pay_date or end,
+              employee_ids=employee_ids)
     out = {"country": country, "period": [start.isoformat(), end.isoformat()], "payDate": ctx.pay_date.isoformat(),
-           "pack": [], "org": [], "employees": [], "excluded": _excluded(db, organization_id, country, start, employee_ids)}
+           "pack": [], "org": [], "warnings": [], "employees": [], "excluded": _excluded(db, organization_id, country, start, employee_ids)}
+    # Japan TEST mode: a test organization resolved onto the synthetic test pack is not "waiting on Zoiko compliance" for the
+    # statutory pack data; it is told the TEST pack is in use. Organization and employee requirements still apply.
+    test_pack = _test_pack_in_use(ctx)
+    if test_pack is not None:
+        out["testPack"] = {"inUse": True, "packId": test_pack.pack_id, "version": test_pack.version,
+                           "message": "TEST pack in use: synthetic values, not statutory. Pack-level data is not required for this test organization."}
     for level, bucket in (("pack", "pack"), ("org", "org")):
         for req in requirements_for(country, level):
+            if req.advance:
+                # Advance notice. Never blocks and never affects `ready`. A test pack's window is synthetic: no notice for it.
+                if level == "pack" and test_pack is not None:
+                    continue
+                reason = req.check(ctx)
+                if reason:
+                    out["warnings"].append({**_finding(req, reason), "severity": "warning"})
+                continue
+            if bucket == "pack" and test_pack is not None:
+                continue
             reason = req.check(ctx)
             if reason:
                 out[bucket].append(_finding(req, reason))
@@ -1061,6 +1412,8 @@ def pack_completeness(db: Session, country: str, pay_date: Optional[date] = None
     ctx = Ctx(db=db, org_id=0, country=country, period_start=on.replace(day=1), period_end=on, pay_date=on)
     items = []
     for req in requirements_for(country, "pack"):
+        if req.advance:
+            continue                                     # the pack windows below carry this for the Super Admin
         reason = req.check(ctx)
         if reason:
             items.append(_finding(req, reason))

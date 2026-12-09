@@ -1,4 +1,6 @@
 import { useState } from "react";
+import Modal from "../../Modal";
+import { useAuth } from "../../../context/AuthContext";
 import { card, useLoad } from "./jpFormat";
 import { Table } from "./jpShared";
 
@@ -80,6 +82,9 @@ export default function JPRecordSection({
   const [rows, loadError, loading, reload] = useLoad(load);
   const [values, setValues] = useState(() => emptyValues(fields));
   const [state, setState] = useState({ busy: false, error: null, notice: null });
+  const { user } = useAuth();
+  const [confirming, setConfirming] = useState(null);          // { action, row } for an org-level approval that needs the confirmation
+  const [checked, setChecked] = useState(false);
 
   const run = async (fn, notice) => {
     setState({ busy: true, error: null, notice: null });
@@ -107,14 +112,42 @@ export default function JPRecordSection({
       <div className="flex flex-wrap gap-1">
         {actions.filter((a) => a.show(row)).map((a) => (
           <button key={a.label} type="button" className={btn} disabled={state.busy}
-            onClick={() => run(() => a.run(row), a.ok)}>{a.label}</button>
+            onClick={() => (a.confirmApproval ? (setChecked(false), setConfirming({ action: a, row })) : run(() => a.run(row), a.ok))}>{a.label}</button>
         ))}
       </div>
     ),
   }] : [];
 
+  const ownRecord = confirming && user?.id != null && confirming.row.created_by_id === user.id;
+  const confirmDialog = confirming && (
+    <Modal title={ownRecord ? "Approve your own record?" : "Approve this record?"} onClose={() => setConfirming(null)}>
+      <div className="space-y-3" data-testid="jp-approval-dialog">
+        <p className="text-[13px] text-foreground">
+          {ownRecord
+            ? "You created this record. Approve it yourself?"
+            : "Approving makes this record count for payroll."}{" "}
+          It is recorded in the audit trail with your name, the time and whether you approved your own entry (SELF-APPROVED).
+        </p>
+        {ownRecord && (
+          <label className="flex items-start gap-2 text-[13px] text-foreground">
+            <input type="checkbox" className="mt-0.5" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+            <span>I have checked this record against the source document.</span>
+          </label>
+        )}
+        <div className="flex justify-end gap-2">
+          <button type="button" className={btn} onClick={() => setConfirming(null)}>Cancel</button>
+          <button type="button" className={btnPrimary} disabled={ownRecord && !checked}
+            onClick={() => { const { action, row } = confirming; setConfirming(null); run(() => action.run(row, ownRecord && checked), action.ok); }}>
+            {ownRecord ? "Approve it myself" : "Approve"}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+
   return (
     <section className={card} data-testid={testId}>
+      {confirmDialog}
       <h3 className="text-[14px] font-semibold text-foreground">{title}</h3>
       {description && <p className="mb-3 text-[12px] text-foreground-muted">{description}</p>}
       {loadError && <p role="alert" className="text-[12px] text-error">{loadError}</p>}
@@ -141,7 +174,13 @@ export default function JPRecordSection({
   );
 }
 
-export const statusCol = { label: "Status", render: (row) => row.status ?? row.submission_status ?? "—" };
+export const statusCol = {
+  label: "Status",
+  render: (row) => {
+    const status = row.status ?? row.submission_status ?? "—";
+    return row.approval_mode === "SELF_APPROVED" ? `${status} · SELF-APPROVED` : status;
+  },
+};
 export const periodCol = {
   label: "In force",
   render: (row) => `${row.effective_from || "—"} → ${row.effective_to || "open"}`,

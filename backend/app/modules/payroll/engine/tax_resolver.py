@@ -85,6 +85,7 @@ def _pack_has_income_tax_slabs(db: Session, pack_id: int) -> bool:
 
 def _find_active_tax_pack(
     db: Session, country: str, state: Optional[str], tax_regime: Optional[str], as_of: date_cls,
+    include_test_pack: bool = False,
 ) -> Optional[JurisdictionPack]:
     """Find the tax pack Active on `as_of`, preferring an exact state match
     and falling back to the country-level (state IS NULL) pack — the same
@@ -101,13 +102,16 @@ def _find_active_tax_pack(
     real bands (UK's Scotland, a US state) is unaffected — this check is
     always true for those, so behavior for them is unchanged."""
 
-    def _query(state_filter):
+    def _query(state_filter, test_pack=False):
+        # Japan TEST mode: a pack flagged is_test_pack is invisible here unless the caller is a test organization
+        # (include_test_pack), which is tried first and only ever for the country-level pack.
         q = (
             db.query(JurisdictionPack)
             .filter(
                 JurisdictionPack.pack_type == "tax",
                 JurisdictionPack.status == "Active",
                 JurisdictionPack.jurisdiction_country == country,
+                JurisdictionPack.is_test_pack.is_(test_pack),
             )
         )
         q = state_filter(q)
@@ -152,6 +156,10 @@ def _find_active_tax_pack(
             JurisdictionPack.updated_at.desc(),
         ).first()
 
+    if include_test_pack:
+        test_pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state.is_(None)), test_pack=True)
+        if test_pack is not None:
+            return test_pack
     if state:
         pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state == state))
         if pack and _pack_has_income_tax_slabs(db, pack.id):
@@ -180,6 +188,7 @@ def find_latest_ended_pack(
     q = db.query(JurisdictionPack).filter(
         JurisdictionPack.pack_type == "tax",
         JurisdictionPack.status == "Active",
+        JurisdictionPack.is_test_pack.is_(False),
         JurisdictionPack.jurisdiction_country == country,
         JurisdictionPack.jurisdiction_state.is_(None) if state is None else JurisdictionPack.jurisdiction_state == state,
         JurisdictionPack.effective_to.isnot(None),
@@ -205,6 +214,7 @@ def resolve_tax_configuration(
     state: Optional[str] = None,
     tax_regime: Optional[str] = None,
     payroll_date: Optional[date_cls] = None,
+    include_test_pack: bool = False,
 ) -> Tuple[List[ContributionRate], List[TaxSlab], Optional[JurisdictionPack]]:
     """Return (contribution_rates, tax_slabs, pack) for the canonical tax
     configuration applicable to this jurisdiction on `payroll_date`.
@@ -238,6 +248,9 @@ def resolve_tax_configuration(
     )
 
     as_of = payroll_date or date_cls.today()
+    if include_test_pack:
+        # A test organization: never read from or written to the shared cache (it only ever holds real packs).
+        return _resolve_uncached(db, country, state=state, tax_regime=tax_regime, as_of=as_of, include_test_pack=True)
     # Captured before the DB read and reused for the store: see
     # current_tax_cache_version for the stale-write race this closes.
     version = current_tax_cache_version()
@@ -264,6 +277,7 @@ def _resolve_uncached(
     state: Optional[str],
     tax_regime: Optional[str],
     as_of: date_cls,
+    include_test_pack: bool = False,
 ) -> Tuple[List[ContributionRate], List[TaxSlab], Optional[JurisdictionPack]]:
     """The authoritative resolution, always reading live rows.
 
@@ -271,7 +285,7 @@ def _resolve_uncached(
     has exactly one place to fall back to, and so the bypass is callable
     for tests that need to prove cached and uncached resolution agree.
     """
-    pack = _find_active_tax_pack(db, country, state, tax_regime, as_of)
+    pack = _find_active_tax_pack(db, country, state, tax_regime, as_of, include_test_pack=include_test_pack)
     if not pack:
         return [], [], None
     if pack.effective_to is not None and pack.effective_to < as_of:

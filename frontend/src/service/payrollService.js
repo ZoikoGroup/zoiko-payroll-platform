@@ -2529,6 +2529,8 @@ export const prepareHkEmpfSubmission = (contributionPeriod) => api.post(`${HK}/e
 export const transitionHkEmpfSubmission = (id, payload) => api.post(`${HK}/empf/submissions/${id}/transition`, payload);
 export const estimateHkSalariesTax = (payload) => api.post(`${HK}/salaries-tax/estimate`, payload);
 export const getHkRunPreflight = (runId) => api.get(`${HK}/runs/${runId}/preflight`);
+export const getHkTestDataPlan = () => api.get(`${HK}/test-data/plan`);
+export const createHkTestProfiles = () => api.post(`${HK}/test-data/profiles`, {});
 export const getSaRunPreflight = (runId) => api.get(`${SA}/runs/${runId}/preflight`);
 export const getSaRunFingerprint = (runId) => api.get(`${SA}/runs/${runId}/fingerprint`);
 export const createSaCorrection = (payslipId, payload) => api.post(`${SA}/payslips/${payslipId}/correction`, payload);
@@ -2998,11 +3000,12 @@ const ZA = "/api/payroll/south-africa";
 const zaList = (res) => (Array.isArray(res) ? res : res?.data || []);
 export const listZaEmployerRegistrations = async () => zaList(await api.get(`${ZA}/employer-registrations`));
 export const createZaEmployerRegistration = (payload) => api.post(`${ZA}/employer-registrations`, payload);
-export const approveZaEmployerRegistration = (registrationId) =>
-  api.post(`${ZA}/employer-registrations/${registrationId}/approve`, {});
+// confirmed=true is the Org Admin's explicit "approve it myself" for a record they entered; the server decides whether it is allowed.
+export const approveZaEmployerRegistration = (registrationId, confirmed = false) =>
+  api.post(`${ZA}/employer-registrations/${registrationId}/approve`, { confirmed });
 export const listZaDirectives = async (employeeId) => zaList(await api.get(`${ZA}/employees/${employeeId}/directives`));
 export const captureZaDirective = (employeeId, payload) => api.post(`${ZA}/employees/${employeeId}/directives`, payload);
-export const approveZaDirective = (directiveId) => api.post(`${ZA}/directives/${directiveId}/approve`, {});
+export const approveZaDirective = (directiveId, confirmed = false) => api.post(`${ZA}/directives/${directiveId}/approve`, { confirmed });
 export const revokeZaDirective = (directiveId) => api.post(`${ZA}/directives/${directiveId}/revoke`, {});
 export const listZaEtiLedger = async (employeeId) =>
   zaList(await api.get(`${ZA}/eti-ledger`, { params: employeeId ? { employee_id: employeeId } : {} }));
@@ -3040,6 +3043,9 @@ export const recordZaDeductionOrder = (employeeId, payload) =>
   api.post(`${ZA}/employees/${employeeId}/deduction-orders`, payload);
 export const createZaCorrection = (payslipId, payload) => api.post(`${ZA}/payslips/${payslipId}/corrections`, payload);
 export const getZaRunJournal = (runId) => api.get(`${ZA}/runs/${runId}/journal`);
+// Test-organization filler (server refuses any organization not marked as a test org).
+export const getZaTestDataPlan = () => api.get(`${ZA}/test-data/plan`);
+export const createZaTestProfiles = () => api.post(`${ZA}/test-data/profiles`, {});
 // Phase 10 — G6 parallel payroll cycles against an incumbent payroll. Four-eyes
 // (importer != acceptor, explainer != acceptor) is enforced server-side.
 export const listZaParallelImports = async (runId) =>
@@ -3064,10 +3070,10 @@ const jpOne = (res) => res?.data ?? res;
 export const getJpSummary = async () => jpOne(await api.get(`${JP}/summary`));
 export const listJpEmployerRegistrations = async () => jpList(await api.get(`${JP}/employer`));
 export const createJpEmployerRegistration = (payload) => api.post(`${JP}/employer`, payload);
-export const approveJpEmployerRegistration = (id) => api.post(`${JP}/employer/${id}/approve`, {});
+export const approveJpEmployerRegistration = (id, confirmed = false) => api.post(`${JP}/employer/${id}/approve`, { confirmed });
 export const listJpWorkConditions = async () => jpList(await api.get(`${JP}/work-conditions`));
 export const createJpWorkConditions = (payload) => api.post(`${JP}/work-conditions`, payload);
-export const approveJpWorkConditions = (id) => api.post(`${JP}/work-conditions/${id}/approve`, {});
+export const approveJpWorkConditions = (id, confirmed = false) => api.post(`${JP}/work-conditions/${id}/approve`, { confirmed });
 export const listJpBonusReports = async (status) =>
   jpList(await api.get(`${JP}/bonus-reports`, { params: status ? { status } : {} }));
 export const getJpEmployeeSummary = async (employeeId) =>
@@ -3076,12 +3082,12 @@ export const listJpTaxProfiles = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/tax-profiles`));
 export const createJpTaxProfile = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/tax-profiles`, payload);
-export const approveJpTaxProfile = (id) => api.post(`${JP}/tax-profiles/${id}/approve`, {});
+export const approveJpTaxProfile = (id, confirmed = false) => api.post(`${JP}/tax-profiles/${id}/approve`, { confirmed });
 export const listJpSocialInsurance = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/social-insurance`));
 export const createJpSocialInsurance = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/social-insurance`, payload);
-export const approveJpSocialInsurance = (id) => api.post(`${JP}/social-insurance/${id}/approve`, {});
+export const approveJpSocialInsurance = (id, confirmed = false) => api.post(`${JP}/social-insurance/${id}/approve`, { confirmed });
 export const listJpSocialInsuranceEvents = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/social-insurance-events`));
 export const createJpSocialInsuranceEvent = (employeeId, payload) =>
@@ -3092,17 +3098,22 @@ export const listJpEmploymentInsurance = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/employment-insurance`));
 export const createJpEmploymentInsurance = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/employment-insurance`, payload);
-export const approveJpEmploymentInsurance = (id) => api.post(`${JP}/employment-insurance/${id}/approve`, {});
+export const approveJpEmploymentInsurance = (id, confirmed = false) => api.post(`${JP}/employment-insurance/${id}/approve`, { confirmed });
 export const listJpResidentTaxNotices = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/resident-tax-notices`));
 export const createJpResidentTaxNotice = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/resident-tax-notices`, payload);
-export const approveJpResidentTaxNotice = (id) => api.post(`${JP}/resident-tax-notices/${id}/approve`, {});
+export const approveJpResidentTaxNotice = (id, confirmed = false) => api.post(`${JP}/resident-tax-notices/${id}/approve`, { confirmed });
 export const listJpAttendanceApprovals = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/attendance-approvals`));
 export const requestJpAttendanceApproval = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/attendance-approvals`, payload);
 export const approveJpAttendanceApproval = (id) => api.post(`${JP}/attendance-approvals/${id}/approve`, {});
+// Japan test-organization filler (organizations flagged as test organizations only; any other organization is refused with 403).
+export const getJpTestDataPlan = async () => jpOne(await api.get(`${JP}/test-data/plan`));
+export const createJpTestDrafts = async () => jpOne(await api.post(`${JP}/test-data/drafts`, {}));
+export const approveAllJpTestRecords = async (confirmed) => jpOne(await api.post(`${JP}/test-data/approve-all`, { confirmed }));
+
 export const getJpRunPreflight = async (runId) => jpOne(await api.get(`${JP}/runs/${runId}/preflight`));
 export const listJpMyNumbers = async (employeeId) =>
   jpList(await api.get(`${JP}/my-numbers`, { params: employeeId ? { employee_id: employeeId } : {} }));

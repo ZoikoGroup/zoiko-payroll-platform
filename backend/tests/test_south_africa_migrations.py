@@ -201,7 +201,8 @@ def test_new_tables_match_the_models_exactly(model_engine):
             conn.execute(sa.text(f'DROP TABLE "{table}"'))
     _run(engine, "upgrade")
     for table in NEW_TABLES:
-        later = P9_COLUMNS.get(table, set())                    # added by Phase 9's own revision
+        # added by Phase 9's own revision, and approval_mode/_confirmed by the later Org Admin self-approval revision e6b2d8f4a1c3
+        later = P9_COLUMNS.get(table, set()) | ({"approval_mode", "approval_confirmed"} if table in ("payroll_za_employer_registrations", "payroll_za_tax_directives") else set())
         assert _cols(engine, table) == {c.name for c in metadata.tables[table].columns} - later, table
 
 

@@ -141,8 +141,10 @@ def test_new_tables_match_the_models_exactly(model_engine):
         for table in reversed(NEW_TABLES):
             conn.execute(sa.text(f'DROP TABLE "{table}"'))
     _run(engine, "upgrade")
+    # approval_mode / approval_confirmed were added to six of these tables by the LATER revision d5a1c7e3b9f2 (Org Admin self-approval).
+    later = {"approval_mode", "approval_confirmed"}
     for table in NEW_TABLES:
-        assert _cols(engine, table) == {c.name for c in metadata.tables[table].columns}, table
+        assert _cols(engine, table) == {c.name for c in metadata.tables[table].columns} - later, table
 
 
 def test_shared_columns_exist_on_the_models_and_are_added_literally():

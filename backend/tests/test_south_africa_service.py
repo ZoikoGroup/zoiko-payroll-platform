@@ -84,6 +84,7 @@ def test_registration_refuses_invalid_payloads(db, organization, overrides):
 
 def test_registration_four_eyes_and_supersede(db, organization):
     first = _registration(db, organization)
+    db.commit()      # a refused approval is audited, which rolls back anything still pending (as in production, the row is already committed)
     with pytest.raises(Exception) as exc:
         svc.approve_za_employer_registration(db, first.id, approver_id=1,
                                              organization_id=organization.id)

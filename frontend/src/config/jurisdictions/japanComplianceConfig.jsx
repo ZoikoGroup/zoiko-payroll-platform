@@ -1,11 +1,15 @@
-import { Banknote, Calculator, Clock, FileCheck2, Gauge, Landmark, ListChecks, ShieldCheck } from "lucide-react";
+import { Banknote, Calculator, Clock, FileCheck2, Gauge, Landmark, ListChecks, ShieldCheck, SlidersHorizontal, TestTube, Upload } from "lucide-react";
 import JPOverviewDashboard from "../../components/jurisdiction/japan/JPOverviewDashboard";
 import JPPackRowsTab from "../../components/jurisdiction/japan/JPPackRowsTab";
-import EarningClassMatrix from "../../components/jurisdiction/EarningClassMatrix";
+import JPEarningClassEditor from "../../components/jurisdiction/japan/JPEarningClassEditor";
+import JPImportTab from "../../components/jurisdiction/japan/JPImportTab";
+import JPScalarsTab from "../../components/jurisdiction/japan/JPScalarsTab";
+import JPTestModePanel from "../../components/jurisdiction/japan/JPTestModePanel";
 import SourceEvidencePanel from "../../components/jurisdiction/SourceEvidencePanel";
 
-// Super Admin Japan page (ZP-JP-ENG-001). Read-only views of the canonical
-// JP-PAYROLL pack; keys match engine/countries/japan_content.py.
+// Super Admin Japan page (ZP-JP-ENG-001). Views of the canonical JP-PAYROLL pack; keys match
+// engine/countries/japan_content.py. Data is entered through Import, Earning classification and Parameters (Draft pack only,
+// source reference + reason on every change); the pack is approved by a second Super Admin.
 
 const always = () => true;
 
@@ -69,22 +73,16 @@ export function japanExtraTabs() {
   const tab = (key, label, icon, after, render) => ({ key, label, icon, after, isVisible: always, render });
   const group = (name) => ({ rates, slabs }) => <JPPackRowsTab {...GROUPS[name]} rates={rates} slabs={slabs} />;
   return [
-    tab("jp-withholding", "Withholding", Calculator, "overview", group("withholding")),
+    tab("jp-import", "Import data", Upload, "overview", ({ pack, onReload }) => <JPImportTab pack={pack} onImported={onReload} />),
+    tab("jp-scalars", "Parameters", SlidersHorizontal, "jp-import", ({ pack }) => <JPScalarsTab pack={pack} />),
+    tab("jp-withholding", "Withholding", Calculator, "jp-scalars", group("withholding")),
     tab("jp-social-insurance", "Social insurance", ShieldCheck, "jp-withholding", group("socialInsurance")),
     tab("jp-employment-insurance", "Employment insurance", Banknote, "jp-social-insurance", group("employmentInsurance")),
     tab("jp-resident-tax", "Resident tax", Landmark, "jp-employment-insurance", group("residentTax")),
     tab("jp-labour", "Labour", Clock, "jp-resident-tax", group("labour")),
-    tab("jp-earning", "Earning classification", ListChecks, "jp-labour", ({ slabs }) => (
-      <EarningClassMatrix
-        slabs={slabs}
-        ruleType="JP_EARNING_CLASS"
-        title="Earning classification (WHT / SI / EI / overtime base / minimum wage)"
-        description="Each obligation has its own base (JP-018). REVIEW blocks a live calculation until the component is classified with signed evidence."
-        obligations={["WHT", "SI", "EI", "OT_BASE", "MIN_WAGE"]}
-        componentOrder={["SALARY", "OVERTIME", "ALLOWANCE", "COMMUTING_ALLOWANCE", "BONUS", "OTHER_EARNINGS"]}
-      />
-    )),
-    tab("sources", "Sources", FileCheck2, "jp-earning", () => <SourceEvidencePanel />),
+    tab("jp-earning", "Earning classification", ListChecks, "jp-labour", ({ pack }) => <JPEarningClassEditor pack={pack} />),
+    tab("jp-test", "Test mode", TestTube, "jp-earning", () => <JPTestModePanel />),
+    tab("sources", "Sources", FileCheck2, "jp-test", () => <SourceEvidencePanel />),
   ];
 }
 

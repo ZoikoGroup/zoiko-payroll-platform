@@ -295,21 +295,59 @@ def _za_directive_or_404(db: Session, directive_id: int, organization_id: Option
     return row
 
 
+def _za_decide_approval(db: Session, row, approver_id: Optional[int], label: str, entity_type: str, *,
+                        actor_role: Optional[str], confirmed: bool) -> str:
+    """Maker-checker for ZA employer registrations and tax directives. Returns the approval mode.
+
+    A different person approving is SECOND_USER. The person who entered the record may approve it ONLY when they are an Org Admin
+    (`actor_role == "org_admin"`) AND confirm: SELF_APPROVED. Any other role, and any caller that passes no role, keeps four-eyes.
+    A refused attempt is audited."""
+    from app.modules.payroll.service import refuse_with_audit
+
+    same_person = approver_id is not None and row.created_by_id == approver_id
+    if approver_id is None:
+        raise BadRequestException(f"The same operator cannot approve their own {label} (four-eyes).")
+    if not same_person:
+        return "SECOND_USER"
+    if actor_role != "org_admin":
+        refuse_with_audit(db, entity_type, row.id, approver_id, row.status, "approve",
+                          f"The same operator cannot approve their own {label} (four-eyes).")
+    if not confirmed:
+        refuse_with_audit(db, entity_type, row.id, approver_id, row.status, "approve",
+                          f"You entered this {label}. Approving your own record needs the confirmation: "
+                          "tick that you have checked it against the source document.")
+    return "SELF_APPROVED"
+
+
+def _za_record_approval(db: Session, row, approver_id: int, mode: str, confirmed: bool, entity_type: str, old_status: str, now) -> None:
+    from app.modules.payroll.service import record_tax_audit
+
+    row.approval_mode, row.approval_confirmed = mode, bool(confirmed)
+    record_tax_audit(db, actor_id=approver_id, action="approved", entity_type=entity_type, entity_id=row.id,
+                     old_value={"status": old_status},
+                     new_value={"status": row.status, "entered_by_id": row.created_by_id, "approved_by_id": approver_id,
+                                "approval_mode": mode, "confirmed": bool(confirmed), "decided_at": now.isoformat()},
+                     auto_commit=False)
+
+
 def approve_za_directive(db: Session, directive_id: int, *, approver_id: int,
-                         organization_id: Optional[int] = None):
+                         organization_id: Optional[int] = None, actor_role: Optional[str] = None,
+                         confirmed: bool = False):
     """Four-eyes (ZA-007): only a CAPTURED directive can be approved, and the
-    approver must differ from the operator who captured it."""
+    approver must differ from the operator who captured it. Exception: an Org Admin may approve a directive they captured
+    themselves after an explicit confirmation (SELF_APPROVED, audited)."""
     from app.modules.payroll.models import PayrollZaTaxDirective
 
     row = _za_directive_or_404(db, directive_id, organization_id)
     if row.status != "CAPTURED":
         raise BadRequestException(f"Tax directive {row.id} is {row.status}; only a CAPTURED directive "
                                   "can be approved.")
-    if approver_id is None or row.created_by_id == approver_id:
-        raise BadRequestException("The same operator cannot approve their own tax directive (four-eyes).")
+    mode = _za_decide_approval(db, row, approver_id, "tax directive", "za_tax_directive", actor_role=actor_role, confirmed=confirmed)
     row.status = "APPROVED"
     row.approved_by_id = approver_id
-    row.approved_at = datetime.utcnow()
+    now = row.approved_at = datetime.utcnow()
+    db.flush()
+    _za_record_approval(db, row, approver_id, mode, confirmed, "za_tax_directive", "CAPTURED", now)
     db.flush()
     return row
 
@@ -638,14 +676,15 @@ def create_za_employer_registration(db: Session, organization_id: int, data, act
 
 
 def approve_za_employer_registration(db: Session, registration_id: int, *, approver_id: int,
-                                      organization_id: Optional[int] = None):
+                                      organization_id: Optional[int] = None, actor_role: Optional[str] = None,
+                                      confirmed: bool = False):
     from app.modules.payroll.models import PayrollZaEmployerRegistration
 
     row = _za_registration_or_404(db, registration_id, organization_id)
     if row.status != "DRAFT":
         raise BadRequestException(f"Registration {row.id} is {row.status}; only a DRAFT registration can be approved.")
-    if approver_id is None or row.created_by_id == approver_id:
-        raise BadRequestException("The same operator cannot approve their own employer registration (four-eyes).")
+    mode = _za_decide_approval(db, row, approver_id, "employer registration", "za_employer_registration",
+                               actor_role=actor_role, confirmed=confirmed)
 
     active = (db.query(PayrollZaEmployerRegistration)
               .filter(PayrollZaEmployerRegistration.organization_id == row.organization_id,
@@ -662,7 +701,9 @@ def approve_za_employer_registration(db: Session, registration_id: int, *, appro
 
     row.status = "ACTIVE"
     row.approved_by_id = approver_id
-    row.approved_at = datetime.utcnow()
+    now = row.approved_at = datetime.utcnow()
+    db.flush()
+    _za_record_approval(db, row, approver_id, mode, confirmed, "za_employer_registration", "DRAFT", now)
     db.flush()
     return row
 
