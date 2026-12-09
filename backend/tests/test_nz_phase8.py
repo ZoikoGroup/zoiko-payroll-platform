@@ -168,9 +168,7 @@ def test_settlement_match_is_four_eyes_and_only_matched_money_pays(db, world):
                                                                  "payment_reference": "IR-1", "reason": "PAYE paid"}, 1)
     db.commit()
     assert paye.status == "OPEN"                                         # recorded is not paid
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        rem.match_settlement(db, organization.id, first.id, 1)
-    rem.match_settlement(db, organization.id, first.id, 2)
+    rem.match_settlement(db, organization.id, first.id, 1)    # one person approves (owner decision 2026-12-09, no four-eyes)
     assert (paye.status, paye.settled) == ("PART_PAID", D("600"))
     second = rem.record_settlement(db, organization.id, paye.id, {"amount": "53.29", "paid_on": "2026-11-19",
                                                                   "payment_reference": "IR-2", "reason": "balance"}, 1)
@@ -205,9 +203,7 @@ def test_approved_filing_change_makes_a_new_version_and_submitted_an_amendment(d
     organization, employee, _profile = world
     first, _ = make_run(db, organization, employee)
     [v1] = paid(db, first)
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        fil.approve_filing(db, organization.id, v1.id, 1)
-    fil.approve_filing(db, organization.id, v1.id, 2)
+    fil.approve_filing(db, organization.id, v1.id, 1)    # one person approves (owner decision 2026-12-09, no four-eyes)
     db.commit()
     second, _ = make_run(db, organization, employee, kind="OUT_OF_CYCLE", snap=snapshot(scale=D("0.5")))
     [v2] = paid(db, second)
@@ -324,9 +320,7 @@ def test_child_support_shortfall_can_be_approved_and_reblocks_on_change(db, worl
     row = life.request_run_exception(db, organization.id, run.id, body, 1)
     assert life.request_run_exception(db, organization.id, run.id, body, 1).id == row.id
     db.commit()
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        life.approve_run_exception(db, organization.id, row.id, 1)
-    life.approve_run_exception(db, organization.id, row.id, 2)
+    life.approve_run_exception(db, organization.id, row.id, 1)    # one person approves (owner decision 2026-12-09, no four-eyes)
     db.commit()
     assert "NZ_CS_SHORTFALL" not in codes()
     item.nz_calculation_snapshot = {**item.nz_calculation_snapshot, "hashes": {"resultHash": "recalculated"}}
