@@ -1085,7 +1085,12 @@ def _pack_window_warning(ctx: Ctx):
     pack_windows' own evaluation (same pack choice, same successor rule) with the horizon set to 60 days: nothing is invented here,
     including the successor's name."""
     from app.modules.payroll import pack_windows as pw
+    from app.modules.payroll.engine.tax_resolver import CARRY_FORWARD_COUNTRIES
 
+    if ctx.country in CARRY_FORWARD_COUNTRIES:
+        # Owner decision 2026-12-09: these countries keep calculating on the ended pack (tax_resolver carry-forward),
+        # so "payroll after <end> blocks" is not true for them and no notice is shown.
+        return None
     rows = pw.pack_windows(ctx.db, ctx.pay_date, PACK_WINDOW_WARN_DAYS, countries=[ctx.country])
     for w in rows:
         if w["status"] in _SUCCESSOR_TROUBLE:

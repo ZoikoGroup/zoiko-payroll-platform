@@ -158,11 +158,11 @@ check("Compliance form pre-fills the primary field only from a matching legacy t
     merged2.employees[0].warnings.length === 1 && merged2.employees[1].warnings.length === 0);
   const detail = read("modules/payroll/PayRollRuns/RunDetailPage.jsx");
   check("preview rows carry the server's warnings", detail.includes("warnings: Array.isArray(e.warnings) ? e.warnings : []"));
-  check("a banner names employees calculated with fallbacks",
-    detail.includes('data-testid="warnings-banner"') && detail.includes("calculated with fallbacks"));
+  // Owner decision 2026-12-09: the warnings stay in the data but are no longer shown.
+  check("no 'calculated with fallbacks' banner", !detail.includes('data-testid="warnings-banner"') && !detail.includes("calculated with fallbacks"));
   const table = read("modules/payroll/PayRollRuns/RunsTable.jsx");
-  check("a calculated row with warnings shows 'Calculated, check' and the first warning",
-    table.includes('data-testid="warning-status"') && table.includes("Calculated, check") && table.includes('data-testid="warning-reason"'));
+  check("a calculated row with warnings shows Ready, not 'Calculated, check'",
+    !table.includes('data-testid="warning-status"') && !table.includes("Calculated, check") && !table.includes('data-testid="warning-reason"'));
 }
 
 // ── Component-level skip-and-continue (2026-12-06) ──
@@ -170,10 +170,10 @@ check("Compliance form pre-fills the primary field only from a matching legacy t
   const detail = read("modules/payroll/PayRollRuns/RunDetailPage.jsx");
   check("preview rows carry the skipped components", detail.includes("skippedComponents: Array.isArray(e.skippedComponents)"));
   const table = read("modules/payroll/PayRollRuns/RunsTable.jsx");
-  check("a row lists the components not calculated", table.includes('data-testid="skipped-components"') && table.includes("Not calculated:"));
+  check("a row no longer lists components not calculated (2026-12-09)", !table.includes('data-testid="skipped-components"') && !table.includes("Not calculated:"));
   const stub = read("modules/payroll/PaySlips/PayslipStub.jsx");
-  check("the payslip shows the components not calculated",
-    stub.includes('data-testid="payslip-calculation-warnings"') && stub.includes("Components not calculated"));
+  check("the payslip shows no 'components not calculated' box (2026-12-09)",
+    !stub.includes('data-testid="payslip-calculation-warnings"') && !stub.includes("Components not calculated"));
 }
 
 // ── Update Employees: country payroll facts (2026-12-07) ──

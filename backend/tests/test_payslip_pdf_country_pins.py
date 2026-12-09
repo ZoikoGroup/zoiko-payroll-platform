@@ -25,6 +25,7 @@ import pytest
 # (DE/NL -> SEPA, US -> ACH, HK -> FPS / Autopay, SG -> GIRO / FAST; IN and UK
 # are unchanged).
 # Re-recorded 2026-12-07 (Issue 3): the Employee ID cell prints the employee CODE (PIN-xx), not the database id.
+# NL re-recorded 2026-12-09: the wage-tax line reads "Loonheffing (wage tax)" instead of India's "TDS".
 PINNED = {
     "UK": "af393c5fe73c0e2834f81f0215de2fbd37dfa231c4f3f7dff66776f8b64afd10",
     # US / DE / HK / SG / NL re-recorded for QA BUG-004 (5e06cb42, 385e5f30): country payslip profiles, earnings labels,
@@ -37,7 +38,7 @@ PINNED = {
     "HK": "5b090369f7ec5cd656f865f9dc996d5e5bdd3a573052bf17805b1f19a0350012",
     "SG": "aa1808f1ada029f0830dd303c1f556541d364993819999090ac644cba35983b0",
     "IN": "35210f54fdb49e139871b3b71ba3b9dd9e83d4cdd67c474f86f5828b757a7bf1",
-    "NL": "aba97ddac0577136184ae0d610b4b8c2d7456decbc6717991ba77142222cee0a",
+    "NL": "b03d45988b27299f242325f151be8d66bde07932b29eccfcb3f79227f65ddfb5",
 }
 
 

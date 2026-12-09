@@ -516,16 +516,8 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
         </div>
       )}
 
-      {enrichedEmployees.some((e) => !e.blocked && e.warnings?.length) && (
-        <div role="status" data-testid="warnings-banner" className="rounded-[14px] bg-warning/10 border border-warning/30 px-4 py-3">
-          <p className="text-[12px] font-bold text-warning">
-            {enrichedEmployees.filter((e) => !e.blocked && e.warnings?.length).length} employee(s) calculated with fallbacks: check before approving.
-          </p>
-          <p className="mt-1 text-[12px] text-warning">
-            Values were derived because the employee record had none (hover over each row&apos;s amber badge to see them). They are included in the totals.
-          </p>
-        </div>
-      )}
+      {/* Owner decision 2026-12-09: no fallback-values banner. Each row's derived values stay in its
+          calculation record (warnings are still carried in the preview data), they are just not shown as a warning. */}
 
       {!previewData?.employees && !loading && (
         <div role="alert" data-testid="preview-error-banner" className="rounded-[14px] bg-error/10 border border-error/30 px-4 py-3 text-[12px] text-error">
