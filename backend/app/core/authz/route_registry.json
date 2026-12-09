@@ -16027,8 +16027,6 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
-    "payroll_employee_statutory_profiles",
-    "payroll_employees",
     "payroll_nl_vcr_snapshots",
     "payslip_items"
    ],

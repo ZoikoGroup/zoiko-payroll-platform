@@ -661,7 +661,7 @@ def _ch_payroll_inputs(ctx: Ctx):
 # ── Netherlands, 2026-12-07 / 2026-12-08 ─────────────────────────────────
 # Same order and words as engine/countries/netherlands.calculate. Since 2026-12-08 (owner decisions, like Ireland) a
 # missing profile fact, date of birth or classification uses a documented fallback and employer-only premiums are
-# skipped, so those findings are WARNINGS (payroll runs, the row says what was assumed or skipped). Only an
+# skipped; since 2026-12-09 that happens without any warning (kept in the payslip's audit snapshot only). Only an
 # unsupported cross-border case and a GREEN table still block the employee.
 
 _NL_FIX = "Employees → Update Employees / import / fill-in sheet (Netherlands payroll facts), or the Netherlands panel"
@@ -683,32 +683,6 @@ def _nl_effective(ctx: Ctx):
     return profile, facts, missing
 
 
-@requirement(key="nl.employee.statutory_profile", country="NL", level="employee", category="EMP", severity="warning",
-             label="Dutch statutory profile (table colour, Zvw path, employee insurances)",
-             fix=_employee_profile_fix("nl_table_color", _NL_FIX),
-             description="Without it payroll uses the facts on the employee record and the ordinary-employee defaults "
-                         "(WHITE table, employer-paid Zvw, insured, no cross-border case), shown on the payslip.")
-def _nl_statutory_profile(ctx: Ctx):
-    profile, _facts_used, missing = _nl_effective(ctx)
-    if profile is not None and not missing:
-        return None
-    if profile is None and not missing:
-        return ("Netherlands statutory profile not created yet - the recorded facts are used; save the employee "
-                "(Bulk edit) to create it")
-    head = ("no Netherlands statutory profile yet" if profile is None
-            else "the Netherlands statutory profile is incomplete")
-    return f"{head}; payroll uses the ordinary-employee default for each fact not recorded: {', '.join(missing)}"
-
-
-@requirement(key="nl.employee.date_of_birth", country="NL", level="employee", category="EMP", label="Date of birth",
-             severity="warning",
-             fix=_employee_profile_fix("date_of_birth", "Employee form / import: Date of birth"),
-             description="Decides the AOW cohort of the wage-tax table and the minimum-wage age.")
-def _nl_date_of_birth(ctx: Ctx):
-    return (None if ctx.emp.date_of_birth else
-            "date of birth not recorded: wage tax uses the below-AOW-age table and the minimum-wage check is not run")
-
-
 @requirement(key="nl.employee.profile_facts", country="NL", level="employee", category="EMP",
              label="Dutch profile facts that stop payroll (cross-border / A1 case, GREEN table)",
              fix=_employee_profile_fix("nl_cross_border_status", _NL_FIX),
@@ -722,28 +696,13 @@ def _nl_profile_facts(ctx: Ctx):
     return None
 
 
-@requirement(key="nl.employee.contract", country="NL", level="employee", category="EMP", severity="warning",
-             label="Dutch contract version (AWf class)",
-             fix=Fix(ORG_SCREEN, "Employees → the employee → Netherlands panel: Contract", path="/payroll/employees",
-                     who="org admin / payroll admin"),
-             description="An insured employee's AWf low/high rate is derived from the contract in force; without it the "
-                         "employer premiums are not calculated (the employee is still paid).")
-def _nl_contract(ctx: Ctx):
-    from app.modules.payroll import netherlands_service
-
-    _profile, facts, _missing = _nl_effective(ctx)
-    if not facts.get("nl_ei_insured"):
-        return None
-    if netherlands_service.contract_in_force(ctx.db, ctx.org_id, ctx.emp.id, ctx.pay_date) is not None:
-        return None
-    return ("no contract version in force — the employer premiums (AWf / Aof / Wko / Whk) are not calculated until "
-            "one is recorded (NL-015)")
-
-
+# Owner decision 2026-12-09: no Netherlands WARNING checks either (missing profile, date of birth, contract): payroll
+# runs on the documented ordinary-employee defaults without a message. Only nl.employee.profile_facts (cross-border /
+# GREEN table) still blocks.
 # Owner decision 2026-12-08: no company-level (org) Netherlands checks here. The employer registration, the premium
 # decision and the earning classifications change no employee deduction: the registration is needed only to file the
 # loonaangifte (netherlands_filing_service refuses without it), a missing premium decision skips employer-only premiums
-# (listed on each payslip) and an unclassified pay item is regular wage (listed on the payslip).
+# and an unclassified pay item is regular wage (both recorded in the payslip's audit snapshot).
 
 
 @requirement(key="nl.pack.wage_tax_table", country="NL", level="pack", category="PACK",
@@ -754,7 +713,7 @@ def _nl_contract(ctx: Ctx):
 def _nl_wage_tax_table(ctx: Ctx):
     from app.modules.payroll.engine.jurisdictions.netherlands import wage_tax_formula
 
-    if ctx.pay_date.year in wage_tax_formula.WAGE_TAX_PARAMETERS:
+    if wage_tax_formula.latest_year(ctx.pay_date.year) is not None:    # a later year carries the latest figures
         return None
     return (f"the official Belastingdienst Rekenvoorschriften figures for {ctx.pay_date.year} are not in the platform "
             "yet — wage tax cannot be calculated for this year")

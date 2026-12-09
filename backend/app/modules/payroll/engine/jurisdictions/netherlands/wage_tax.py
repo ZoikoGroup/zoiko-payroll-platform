@@ -298,16 +298,18 @@ def formula_period_withholding(ctx: Any, gross_wage: Decimal) -> NlWithholdingRe
         raise NLBlock("negative table wage — use the correction workflow, not a period calculation (NL-011)")
     group, cohort = _formula_age_group(ctx)
     with_credit = bool(getattr(ctx, "nl_with_tax_credit", False))
+    # The pay year's figures when held; otherwise the latest earlier year's (carry-forward, 2026-12-09).
+    formula_year = wage_tax_formula.latest_year(ctx.pay_date.year) or ctx.pay_date.year
     try:
         result = wage_tax_formula.period_withholding(
-            gross_wage, str(period_code).upper(), tax_year=ctx.pay_date.year, age_group=group,
+            gross_wage, str(period_code).upper(), tax_year=formula_year, age_group=group,
             with_tax_credit=with_credit)
     except wage_tax_formula.WageTaxFormulaError as exc:
         raise NLBlock(str(exc))
     key = NlTableKey(tax_year=ctx.pay_date.year, table_color=TableColor.WHITE, table_kind=TableKind.PERIOD,
                      period=PeriodCode(str(period_code).upper()), residence_variant="NL", aow_cohort=cohort,
                      with_tax_credit=with_credit)
-    source = wage_tax_formula.SOURCE_DOCUMENTS.get(ctx.pay_date.year, {}).get("rekenvoorschriften", {})
+    source = wage_tax_formula.SOURCE_DOCUMENTS.get(formula_year, {}).get("rekenvoorschriften", {})
     return NlWithholdingResult(table_key=key, gross_wage=gross_wage, withholding_amount=result.withholding,
                                method=FORMULA_METHOD,
                                row={**result.as_dict(), "source": source.get("title"),

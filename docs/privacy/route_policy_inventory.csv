@@ -844,7 +844,7 @@ POST,/api/payroll/netherlands/premium-decisions,tenant_config,create,premium-dec
 PUT,/api/payroll/netherlands/premium-decisions/{decision_id}/activate,tenant_config,update,activate,org_admin|payroll_admin,tenant,,,,no,
 GET,/api/payroll/netherlands/readiness,tenant_config,read,readiness,org_admin|payroll_admin,tenant,,,,no,
 GET,/api/payroll/netherlands/runs/{run_id}/fingerprint,worker,read,fingerprint,org_admin|payroll_admin,tenant,,,payslip_items,no,
-GET,/api/payroll/netherlands/runs/{run_id}/preflight,worker,read,preflight,org_admin|payroll_admin,tenant,,,payroll_employee_statutory_profiles|payroll_employees|payroll_nl_vcr_snapshots|payslip_items,no,
+GET,/api/payroll/netherlands/runs/{run_id}/preflight,worker,read,preflight,org_admin|payroll_admin,tenant,,,payroll_nl_vcr_snapshots|payslip_items,no,
 POST,/api/payroll/netherlands/runs/{run_id}/salary-batch,worker,create,salary-batch,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_nl_payment_items|payroll_nl_vcr_snapshots|payslip_items,no,
 GET,/api/payroll/netherlands/runs/{run_id}/salary-batch/preview,worker,read,preview,org_admin|payroll_admin,tenant,,,payroll_employees|payslip_items,no,
 PUT,/api/payroll/netherlands/sickness-events/{event_id}/close,worker,update,close,org_admin|payroll_admin,tenant,,,payroll_nl_sickness_events,no,

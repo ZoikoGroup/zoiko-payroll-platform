@@ -119,6 +119,14 @@ class FormulaResult:
         return {k: (str(v) if isinstance(v, Decimal) else v) for k, v in asdict(self).items()}
 
 
+def latest_year(on_or_before: int) -> Optional[int]:
+    """The most recent year whose official figures are held here that is not after `on_or_before`. A new year whose
+    Rekenvoorschriften are not added yet keeps using the latest figures (owner decision 2026-12-09: no Dutch payroll
+    blocked at the year change; the real year's figures take over as soon as they are added)."""
+    years = [y for y in WAGE_TAX_PARAMETERS if y <= on_or_before]
+    return max(years) if years else None
+
+
 def parameters_for(tax_year: int, age_group: str) -> Dict[str, Decimal]:
     year = WAGE_TAX_PARAMETERS.get(tax_year)
     if year is None:
