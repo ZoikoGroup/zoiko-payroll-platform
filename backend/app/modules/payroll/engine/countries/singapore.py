@@ -456,12 +456,12 @@ def parse_shg_instruction(value):
     contribute or wish to contribute a different amount can contact the
     respective SHGs". The instructed amount replaces that fund's band
     amount; no alternate value is ever assumed (employee_validation requires
-    the SHG evidence reference with it). Unset BLOCKS: the SHG
-    determination must be made explicitly. Returns (codes, {fund: amount})."""
+    the SHG evidence reference with it). Returns (codes, {fund: amount}).
+
+    Owner decision 2026-12-09 (like the Netherlands' documented defaults): an employee with no SHG determination
+    recorded is treated as NONE (no SHG deduction) instead of blocking payroll. Record the fund to deduct it."""
     if value is None or not str(value).strip():
-        raise SingaporeCalculationBlockedError(
-            "sgp_shg_funds", "SHG determination is required (use NONE when no fund applies)",
-        )
+        return [], {}
     codes, overrides = [], {}
     for part in (p.strip().upper() for p in str(value).split(",") if p.strip()):
         code, _, amount = part.partition("=")

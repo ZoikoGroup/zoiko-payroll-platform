@@ -544,11 +544,19 @@ def test_shg_residency_eligibility(residency, work_pass, fund, eligible):
         assert exc.value.key == "sgp_shg_funds"
 
 
-@pytest.mark.parametrize("value", [None, "", "XYZ", "NONE,CDAC"])
-def test_invalid_or_missing_shg_determination_blocks(value):
+@pytest.mark.parametrize("value", ["XYZ", "NONE,CDAC"])
+def test_invalid_shg_determination_blocks(value):
     with pytest.raises(SingaporeCalculationBlockedError) as exc:
         singapore.calculate(_ctx("6000", sgp_shg_funds=value))
     assert exc.value.key == "sgp_shg_funds"
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_unrecorded_shg_is_none(value):
+    """Owner decision 2026-12-09 (like the Netherlands' defaults): no SHG determination recorded = NONE, the employee
+    is paid with no SHG deduction instead of blocking."""
+    assert singapore.parse_shg_instruction(value) == ([], {})
+    assert singapore.calculate(_ctx("6000", sgp_shg_funds=value)) is not None
 
 
 def test_missing_shg_band_blocks():

@@ -1289,6 +1289,44 @@ REQUIREMENTS.append(Requirement(
     description="Required (SG-002): an unrecorded class is never assumed to be STANDARD; the preview and the run block this employee."))
 
 
+def _sg_cpf_facts(ctx: Ctx):
+    """2026-12-09: readiness listed only the employment class, while the run blocked every employee without a date
+    of birth / CPF residency / work pass (a production organisation showed 1 task, 10 employees blocked). Same
+    checks and words as the engine (resolve_cpf_cohort, the CPF age band) and the approval preflight (NRIC)."""
+    from calendar import monthrange
+    from types import SimpleNamespace
+
+    from app.modules.payroll.engine.countries.singapore import SingaporeCalculationBlockedError, resolve_cpf_cohort
+    from app.modules.payroll.engine.jurisdictions.singapore.preflight import identity_checks
+    from app.modules.payroll.service import _sg_preflight_employee_facts
+
+    emp, on = ctx.emp, ctx.pay_date
+    month_start, month_end = on.replace(day=1), on.replace(day=monthrange(on.year, on.month)[1])
+    reasons = []
+    if not emp.date_of_birth:
+        reasons.append("date of birth is required for the CPF age band")
+    facts = SimpleNamespace(**{name: getattr(emp, name, None) for name in (
+        "sgp_cpf_residency_status", "sgp_spr_effective_date", "sgp_cpf_contribution_arrangement", "sgp_work_pass_type",
+        "sgp_work_pass_issue_date", "sgp_work_pass_end_date", "sgp_shg_funds")})
+    try:
+        resolve_cpf_cohort(facts, month_start, month_end)
+    except SingaporeCalculationBlockedError as exc:
+        reasons.append(exc.reason)
+    reasons += [c["message"] for c in identity_checks(_sg_preflight_employee_facts(emp))]
+    return "; ".join(reasons) or None
+
+
+REQUIREMENTS.append(Requirement(
+    key="sg.employee.cpf_facts", country="SG", level="employee", category="EMP",
+    label="Singapore CPF details (date of birth, residency, work pass, NRIC)",
+    fix=_employee_profile_fix("cpf_residency_status", "Employee form / import / bulk edit: date of birth, CPF residency "
+                                                      "(SC / SPR / FOREIGN), work pass type (NONE for citizens and SPRs), "
+                                                      "SPR effective date, NRIC/FIN"),
+    check=_sg_cpf_facts,
+    description="The CPF cohort and age band come from these facts; the preview and the run block the employee while one "
+                "is missing or contradictory (SG-001)."))
+
+
 # ═════════════════════════════════ SERVICE ═════════════════════════════════
 
 def requirements_for(country: str, level: Optional[str] = None) -> List[Requirement]:
