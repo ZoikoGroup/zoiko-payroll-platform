@@ -310,7 +310,8 @@ def _same_value(current, wanted) -> bool:
         return str(current).strip().upper() == str(wanted).strip().upper()
 
 
-def _declared_profile(db, employee, facts: dict, actor_id, country: str, convert=None) -> List[str]:
+def _declared_profile(db, employee, facts: dict, actor_id, country: str, convert=None, keys=None, rename=None,
+                      first_only: bool = False) -> List[str]:
     """SE / IT / CH / NL: the statutory profile from the declared facts (in force at once, validated by the country's own
     profile rules).
 
@@ -325,10 +326,12 @@ def _declared_profile(db, employee, facts: dict, actor_id, country: str, convert
     from app.modules.payroll.models import EmployeeStatutoryProfile as P
     from app.modules.payroll.schemas import EmployeeStatutoryProfileCreate
 
-    keys = [d.key for d in declared_fields(country)]
+    keys = list(keys) if keys is not None else [d.key for d in declared_fields(country)]
     declared = {k: facts[k] for k in keys if facts.get(k) not in (None, "")}
     if not declared:
         return []
+    if rename:                      # form fact name -> profile column name (DE: steuerklasse -> de_tax_class)
+        declared = {rename.get(k, k): v for k, v in declared.items()}
     if convert:
         declared = convert(dict(declared))
     current = (db.query(P).filter(P.employee_id == employee.id, P.country_code == country)
@@ -341,6 +344,8 @@ def _declared_profile(db, employee, facts: dict, actor_id, country: str, convert
         service.create_employee_statutory_profile_version(db, employee.id, employee.organization_id, data, actor_id)
         return [f"{country} statutory profile"]
 
+    if first_only:                  # an existing profile is the authority (effective-dated); never overwritten from the form
+        return []
     changed = {k: v for k, v in declared.items() if not _same_value(getattr(current, k, None), v)}
     if not changed:
         return []
@@ -386,11 +391,25 @@ def _upper_convert(*keys):
     return convert
 
 
+# Germany (2026-12-10): the employee form / import / bulk edit / API already collect "Steuerklasse" as the compliance field
+# `steuerklasse`, but nothing turned it into the EmployeeStatutoryProfile the Germany engine reads, so an employee with the class
+# on file stayed "missing payroll data" and blocked ("No effective EmployeeStatutoryProfile"). Only the facts that have a real
+# counterpart on the profile are carried: the tax class. Steuer-ID / RV-Nummer stay compliance fields (the profile has no column
+# for them). Krankenkasse is free text while the profile's de_health_fund_code is a registry code: no mapping is guessed.
+# First declaration only (like NZ / JP / MX): a German profile carries effective-dated ELStAM history (Class I, then III from 1 Jul),
+# so a stale form value must never rewrite it; later class changes are recorded in the Germany statutory profile panel.
+# Not in _BUILDERS on purpose: the form already has its own (required) Steuerklasse spec, which must not be loosened.
+DE_FORM_TO_PROFILE = {"steuerklasse": "de_tax_class"}
+
+
 _APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
           "SE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SE"),
           "IT": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "IT", _upper_convert("it_tax_domicile_comune")),
           "CH": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "CH", _ch_convert),
-          "NL": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "NL", _nl_convert)}
+          "NL": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "NL", _nl_convert),
+          "DE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "DE", _upper_convert("de_tax_class"),
+                                                                keys=tuple(DE_FORM_TO_PROFILE), rename=DE_FORM_TO_PROFILE,
+                                                                first_only=True)}
 
 
 def apply_declared_profiles(db, employee, actor_id: Optional[int] = None) -> List[str]:
