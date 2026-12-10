@@ -60,6 +60,14 @@ class Settings(BaseSettings):
     # add-country, Italian employees, Italy payroll runs and the Italy write endpoints refuse. Existing data is kept;
     # set true and restart to resume.
     IT_TENANT_ONBOARDING_ENABLED: bool = False
+    # Mexico pause switch (mexico_dormancy, owner decision 2026-12-10, "pause Mexico like Italy"). False = Mexico is
+    # paused everywhere whatever MX_TENANT_ONBOARDING_ENABLED says: sign-up, add-country, Mexican employees, Mexico
+    # payroll runs and the Mexico API refuse. Existing data is kept; set true and restart to resume.
+    MX_JURISDICTION_ENABLED: bool = False
+    # Brazil pause switch (brazil_dormancy, owner decision 2026-12-10, "pause Brazil like Mexico and Italy"). False =
+    # Brazil is paused everywhere whatever BR_TENANT_ONBOARDING_ENABLED says: sign-up, Super Admin create, add-country,
+    # Brazilian employees, Brazil payroll runs and the Brazil API refuse. Existing data is kept; set true to resume.
+    BR_JURISDICTION_ENABLED: bool = False
     # ZA, JP, NZ, PL, MY and BE have no dormancy switch or canary list (gate
     # removal, owner decision 2026-11-25): like Spain they open on an Active
     # pack. Old *_TENANT_ONBOARDING_ENABLED / *_CANARY_ORG_IDS environment

@@ -469,24 +469,22 @@ def payroll_run_country_gate(db: Session, organization_id: int) -> Optional[Call
     An employee with no country_code of their own falls back to the
     primary country, the same fallback _resolve_employee_country applies.
     """
-    from app.modules.payroll import italy_dormancy
-
     mode = _enforcement_mode()
-    italy_paused = italy_dormancy.paused()
+    # Italy (2026-12-08), Mexico and Brazil (2026-12-10) paused: refused whatever the billing enforcement mode.
+    any_paused = _any_country_paused()
     rows = ensure_ledger(db, organization_id) if mode != "off" and organization_id is not None else []
     if not rows or resolve_country_limit(db, organization_id) is None:
-        if not italy_paused:
+        if not any_paused:
             return None
-        # Italy paused (2026-12-08): refused whatever the billing enforcement mode.
-        return lambda country_code: italy_dormancy.refusal(normalize_country_code(country_code) or country_code)
+        return lambda country_code: _paused_refusal(normalize_country_code(country_code) or country_code)
     entitled = {r.country_code for r in rows if r.status == ACTIVE}
     primary = next((r.country_code for r in rows if r.is_primary), None)
     warned: set = set()
 
     def gate(country_code: Optional[str]) -> Optional[str]:
         code = normalize_country_code(country_code) or primary
-        if italy_paused and italy_dormancy.refusal(code):
-            return italy_dormancy.refusal(code)
+        if any_paused and _paused_refusal(code):
+            return _paused_refusal(code)
         if code in entitled:
             return None
         error = _not_entitled_error(db, organization_id, code, rows)
@@ -732,10 +730,22 @@ def _country_catalog(db: Session, organization_id: int, taken: set) -> list[dict
     return result
 
 
-def _italy_paused(code: str) -> bool:
-    from app.modules.payroll import italy_dormancy
+def _any_country_paused() -> bool:
+    from app.modules.payroll import brazil_dormancy, italy_dormancy, mexico_dormancy
 
-    return italy_dormancy.refusal(code) is not None
+    return italy_dormancy.paused() or mexico_dormancy.jurisdiction_paused() or brazil_dormancy.jurisdiction_paused()
+
+
+def _paused_refusal(code: Optional[str]) -> Optional[str]:
+    """The pause message for a paused country (Italy 2026-12-08, Mexico and Brazil 2026-12-10); None otherwise."""
+    from app.modules.payroll import brazil_dormancy, italy_dormancy, mexico_dormancy
+
+    return italy_dormancy.refusal(code) or mexico_dormancy.pause_refusal(code) or brazil_dormancy.pause_refusal(code)
+
+
+def _italy_paused(code: str) -> bool:
+    """Any paused country (the name predates the Mexico pause)."""
+    return _paused_refusal(code) is not None
 
 
 def entitlement_summary(db: Session, organization_id: int) -> dict:
@@ -753,7 +763,7 @@ def entitlement_summary(db: Session, organization_id: int) -> dict:
             "code": r.country_code,
             "name": country_name(r.country_code),
             "isPrimary": bool(r.is_primary),
-            # Italy paused (2026-12-08): shown as PAUSED, so every country picker that lists ACTIVE countries
+            # Italy (2026-12-08) / Mexico / Brazil (2026-12-10) paused: shown as PAUSED, so every country picker that lists ACTIVE countries
             # (employee form / import, payroll runs, page filters) leaves it out; the ledger row is unchanged.
             "status": "PAUSED" if r.status == ACTIVE and _italy_paused(r.country_code) else r.status,
             "activatedAt": r.activated_at.isoformat() if r.activated_at else None,

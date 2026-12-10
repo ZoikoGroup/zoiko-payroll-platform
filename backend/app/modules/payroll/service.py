@@ -21655,6 +21655,14 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     from app.modules.payroll.italy_dormancy import refusal as _italy_refusal
     if _italy_refusal(country):
         raise BadRequestException(_italy_refusal(country))
+    # Mexico paused (2026-12-10, mexico_dormancy): the same.
+    from app.modules.payroll.mexico_dormancy import pause_refusal as _mexico_refusal
+    if _mexico_refusal(country):
+        raise BadRequestException(_mexico_refusal(country))
+    # Brazil paused (2026-12-10, brazil_dormancy): the same.
+    from app.modules.payroll.brazil_dormancy import pause_refusal as _brazil_refusal
+    if _brazil_refusal(country):
+        raise BadRequestException(_brazil_refusal(country))
     # Pay schedule (venu 2026-12-03): a non-monthly preview pays CTC / periods
     # per year with the frequency passed to the calculator, exactly like a run
     # created with that schedule (see _compute_payslip_values).

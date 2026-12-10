@@ -42,6 +42,11 @@ os.environ.setdefault("MX_TENANT_ONBOARDING_ENABLED", "false")
 # Italy is paused in production (IT_TENANT_ONBOARDING_ENABLED defaults to false, italy_dormancy).
 # The Italy suites keep testing the live code path; tests/test_italy_pause.py covers the pause.
 os.environ.setdefault("IT_TENANT_ONBOARDING_ENABLED", "true")
+# Mexico is paused in production too (MX_JURISDICTION_ENABLED defaults to false, mexico_dormancy, 2026-12-10);
+# tests/test_mexico_pause_2026_12_10.py covers the pause.
+os.environ.setdefault("MX_JURISDICTION_ENABLED", "true")
+# Brazil likewise (BR_JURISDICTION_ENABLED, brazil_dormancy, 2026-12-10); tests/test_brazil_pause_2026_12_10.py.
+os.environ.setdefault("BR_JURISDICTION_ENABLED", "true")
 # DEBUG defaults to false in app/config.py (production-safe). The suite runs
 # as a local/development process, as it always has (a bare CI runner has no
 # ENVIRONMENT and no .env): set it explicitly instead of relying on a default.
