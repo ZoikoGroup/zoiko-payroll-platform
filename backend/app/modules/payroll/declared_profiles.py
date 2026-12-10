@@ -198,8 +198,32 @@ def _nl() -> List[Declared]:
     ]
 
 
+def _sa() -> List[Declared]:
+    """Saudi Arabia (2026-12-10): the statutory profile could only be made one employee at a time in the Saudi panel,
+    so an imported workforce was blocked ("no Saudi statutory profile in force"). Same vocabularies as the engine."""
+    from app.modules.payroll.engine.countries import saudi_arabia as sa_engine, saudi_arabia_content as c
+
+    return [
+        Declared("sa_worker_class", "Worker class (GOSI)", "select", tuple(c.WORKER_CLASSES_SUPPORTED),
+                 note="SAUDI or NON_SAUDI; decides the GOSI branches (GCC and domestic workers are not supported)."),
+        Declared("sa_cohort", "GOSI cohort (Saudi workers)", "select", tuple(sa_engine.COHORTS),
+                 note="Saudi workers only: NEW or LEGACY pension system, from GOSI."),
+        Declared("sa_cohort_evidence_ref", "GOSI cohort evidence reference", "text",
+                 note="Saudi workers only: the GOSI / onboarding reference for the cohort."),
+        # Owner decision 2026-12-10 (Option 2): the spec's GOSI classification stays (only basic + housing count; other
+        # allowances need a signed rule), so the wage registered with GOSI is importable - without it an employee paid a
+        # special allowance is blocked.
+        Declared("sa_contributory_wage", "Registered GOSI contributory wage (SAR per month)", "text",
+                 pattern=r"^\d{1,9}(\.\d{1,2})?$", error="Registered GOSI contributory wage must be an amount in SAR.",
+                 note="The monthly wage registered with GOSI. Needed when the employee is paid any allowance other than "
+                      "basic and housing."),
+        Declared("sa_contributory_wage_gosi_ref", "GOSI registration reference (contributory wage)", "text",
+                 note="Optional: the GOSI reference for the registered wage."),
+    ]
+
+
 _BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch,
-                                                      "NL": _nl}
+                                                      "NL": _nl, "SA": _sa}
 
 
 def declared_fields(country: str) -> List[Declared]:
@@ -394,7 +418,9 @@ _APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
           "SE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SE"),
           "IT": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "IT", _upper_convert("it_tax_domicile_comune")),
           "CH": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "CH", _ch_convert),
-          "NL": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "NL", _nl_convert)}
+          "NL": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "NL", _nl_convert),
+          "SA": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SA",
+                                                                _upper_convert("sa_worker_class", "sa_cohort"))}
 
 
 def apply_declared_profiles(db, employee, actor_id: Optional[int] = None) -> List[str]:

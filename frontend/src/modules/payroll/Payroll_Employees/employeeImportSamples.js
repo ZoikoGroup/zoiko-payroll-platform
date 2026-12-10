@@ -60,6 +60,9 @@ export const COMPLIANCE_SAMPLE_VALUES = {
   // Singapore (2026-12-09): a production organisation imported these blank and every employee blocked. An ordinary
   // Singapore Citizen: no work pass, no SHG fund deducted (record the fund to deduct it).
   cpf_residency_status: "SC", work_pass_type: "NONE", shg_funds: "NONE",
+  // Saudi Arabia (2026-12-10): a non-Saudi worker needs no GOSI cohort; a Saudi worker needs cohort + evidence.
+  // The wage registered with GOSI (basic + housing): needed when any other allowance is paid.
+  sa_worker_class: "NON_SAUDI", sa_contributory_wage: "7000",
 };
 
 // Per-country samples, over COMPLIANCE_SAMPLE_VALUES: each IBAN in that

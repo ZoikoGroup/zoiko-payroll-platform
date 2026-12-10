@@ -1331,6 +1331,57 @@ def _sg_cpf_facts(ctx: Ctx):
     return "; ".join(reasons) or None
 
 
+def _sa_statutory_profile(ctx: Ctx):
+    """2026-12-10: Saudi readiness had no employee check, so a missing profile / worker class / cohort showed only as a
+    blocked row in the run preview. Same checks and words as the engine.
+
+    Option 2 (owner decision 2026-12-10): with an Active pack the engine's own GOSI resolution (resolve_gosi) runs on the
+    employee's monthly pay split exactly as the run makes it, so an allowance classified REVIEW for GOSI with no registered
+    contributory wage, or a wage below a branch minimum, is listed here too - not first found in the run."""
+    from types import SimpleNamespace
+
+    from app.modules.payroll import service
+    from app.modules.payroll.engine.countries.saudi_arabia import (
+        SACalculationBlockedError, _Pack, resolve_cohort, resolve_gosi, resolve_worker_class)
+
+    profile = _profile_for(ctx, "SA")
+    if profile is None:
+        return "no Saudi statutory profile in force for the pay date"
+    state = _engine_state(ctx)
+    try:
+        if state["gate"] or state["pack"] is None:
+            # No usable pack: the pack-level finding names it; still check the employee's own facts.
+            facts, pack = SimpleNamespace(), _Pack({}, ctx.org_id)
+            resolve_cohort(facts, profile, resolve_worker_class(facts, profile, pack), pack)
+            return None
+        ctc = Decimal(str(getattr(ctx.emp, "ctc", 0) or 0))
+        monthly_gross = service._round2(ctc / service.MONTHS_PER_YEAR) if ctc else Decimal("0")
+        allowances = ctx.memo(("allowance_components", ctx.org_id),
+                              lambda: service._resolve_allowance_components(ctx.db, ctx.org_id))
+        basic, hra, special, _items, _total = service._split_period_salary(
+            ctx.db, ctx.org_id, ctx.emp, "SA", monthly_gross, service.MONTHS_PER_YEAR, allowances)
+        calc = SimpleNamespace(gross=monthly_gross, basic=basic, hra=hra, special_allowance=special,
+                               overtime=Decimal("0"), slabs=state["slabs"], period_end=ctx.period_end,
+                               pay_date=ctx.pay_date)
+        resolve_gosi(calc, _Pack({r.component_key: r for r in state["rates"]}, ctx.org_id), profile)
+    except SACalculationBlockedError as exc:
+        return exc.reason
+    return None
+
+
+REQUIREMENTS.append(Requirement(
+    key="sa.employee.statutory_profile", country="SA", level="employee", category="EMP",
+    label="Saudi statutory profile (worker class; cohort and its evidence for Saudi workers; registered GOSI wage)",
+    fix=_employee_profile_fix("sa_worker_class", "Employee form / import / bulk edit: Worker class (SAUDI / NON_SAUDI); "
+                                                 "for Saudi workers the GOSI cohort (NEW / LEGACY) and its evidence "
+                                                 "reference; the registered GOSI contributory wage when the employee is "
+                                                 "paid any allowance other than basic and housing - or the Saudi Arabia "
+                                                 "panel on the employee page"),
+    check=_sa_statutory_profile,
+    description="GOSI branches, rates and the contributory wage come from these facts; the preview and the run block the "
+                "employee while one is missing (SA-001 / SA-005 / SA-006 / SA-011)."))
+
+
 REQUIREMENTS.append(Requirement(
     key="sg.employee.cpf_facts", country="SG", level="employee", category="EMP",
     label="Singapore CPF details (date of birth, residency, work pass, NRIC)",

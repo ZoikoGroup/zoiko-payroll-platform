@@ -64,6 +64,13 @@ export const REGISTRY_FIELD_SPECS = {
     { key: "nz_kiwisaver_state", label: "KiwiSaver membership", type: "select", upper: true, choices: ["NOT_MEMBER", "CONTRIBUTING", "OPTED_OUT", "SAVINGS_SUSPENSION", "NOT_ELIGIBLE"] },
     { key: "nz_kiwisaver_employee_rate", label: "KiwiSaver employee rate (%)", type: "text", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "KiwiSaver employee rate must be a percentage such as 3.5." },
   ],
+  SA: [
+    { key: "sa_worker_class", label: "Worker class (GOSI)", type: "select", upper: true, choices: ["SAUDI", "NON_SAUDI"], note: "SAUDI or NON_SAUDI; decides the GOSI branches (GCC and domestic workers are not supported)." },
+    { key: "sa_cohort", label: "GOSI cohort (Saudi workers)", type: "select", upper: true, choices: ["NEW", "LEGACY"], note: "Saudi workers only: NEW or LEGACY pension system, from GOSI." },
+    { key: "sa_cohort_evidence_ref", label: "GOSI cohort evidence reference", type: "text", note: "Saudi workers only: the GOSI / onboarding reference for the cohort." },
+    { key: "sa_contributory_wage", label: "Registered GOSI contributory wage (SAR per month)", type: "text", pattern: /^\d{1,9}(\.\d{1,2})?$/, error: "Registered GOSI contributory wage must be an amount in SAR.", note: "The monthly wage registered with GOSI. Needed when the employee is paid any allowance other than basic and housing." },
+    { key: "sa_contributory_wage_gosi_ref", label: "GOSI registration reference (contributory wage)", type: "text", note: "Optional: the GOSI reference for the registered wage." },
+  ],
   SE: [
     { key: "se_tax_status", label: "Tax status (Skatteverket)", type: "select", upper: true, choices: ["A_TAX", "OTHER", "SINK", "SPECIAL_DECISION"], note: "A_TAX for an ordinary employee; SINK also needs the SINK status." },
     { key: "se_income_role", label: "Income role", type: "select", upper: true, choices: ["MAIN_INCOME", "ONE_TIME_PAYMENT", "POST_EMPLOYMENT", "SUPPLEMENTARY_INCOME"], note: "MAIN_INCOME for the main employer; SUPPLEMENTARY_INCOME pays the flat side-income rate." },

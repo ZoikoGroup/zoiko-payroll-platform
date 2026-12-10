@@ -440,20 +440,18 @@ def test_run_preflight_no_longer_blocks_on_gosi_branches(db, organization):
 
 
 # ── SA-E3: four-eyes compares the approver with the CREATOR ──────────────────
-def test_creator_cannot_approve_their_own_employer_profile_or_contract(db, organization):
+def test_the_creator_approves_their_own_employer_profile_and_contract(db, organization):
+    """Owner decision 2026-12-10 (like Sweden / New Zealand / Switzerland): one person approves."""
     profile = svc.create_sa_employer_profile(db, organization.id, {
         "effectiveFrom": "2026-01-01", "gosiEmployerCode": "GOSI-1"}, actor_id=7)
-    with pytest.raises(Exception, match="four-eyes"):
-        svc.approve_sa_employer_profile(db, organization.id, profile.id, actor_id=7)
-    assert svc.approve_sa_employer_profile(db, organization.id, profile.id, actor_id=8).status == "APPROVED"
+    assert svc.approve_sa_employer_profile(db, organization.id, profile.id, actor_id=7).status == "APPROVED"
 
     emp = _employee(db, organization)
     contract = svc.create_sa_contract_version(db, organization.id, emp.id, {
         "effectiveFrom": "2026-01-01", "contractType": "LIMITED", "basicWage": "9000"}, actor_id=7)
-    with pytest.raises(Exception, match="four-eyes"):
-        svc.approve_sa_contract_version(db, organization.id, emp.id, contract.id, actor_id=7)
-    with pytest.raises(Exception, match="four-eyes"):
+    with pytest.raises(Exception, match="needs an approver"):
         svc.approve_sa_contract_version(db, organization.id, emp.id, contract.id, actor_id=None)
+    assert svc.approve_sa_contract_version(db, organization.id, emp.id, contract.id, actor_id=7).status == "APPROVED"
 
 
 # ── SA-E2: the approval fingerprint binds payslips AND current master data ───
