@@ -567,7 +567,8 @@ def test_regime_label_normalization_matches_wordier_synced_labels(db):
 
     old_rates, _, _ = resolve_tax_configuration(db, "IN", tax_regime="Old", payroll_date=date(2026, 9, 1))
     assert any(r.component_key == "standard_deduction" for r in old_rates), "'Old Tax Regime' must still match 'Old'"
-    assert not any(r.component_key == "pf" for r in old_rates), "New-tagged row must not leak into Old"
+    # Owner decision 2026-12-10: PF / ESI are social security, not income tax - a regime tag never drops them.
+    assert any(r.component_key == "pf" for r in old_rates), "PF applies under the Old regime too"
 
 
 # ── Row-level effective dating (ZP-TAX-UK-2026-27-001 §3.2 gap-closure ──

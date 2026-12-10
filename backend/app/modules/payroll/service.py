@@ -232,7 +232,7 @@ def get_contribution_rates(
     db: Session, organization_id: int = None, *, country: str, tax_regime: str = None,
     filing_status: str = None, payroll_date=None,
 ) -> List[ContributionRate]:
-    from app.modules.payroll.engine.tax_resolver import _normalize_regime_label
+    from app.modules.payroll.engine.tax_resolver import _normalize_regime_label, rate_applies_to_regime
 
     query = db.query(ContributionRate)
     query = _apply_org_filter(query, ContributionRate, organization_id)
@@ -278,11 +278,9 @@ def get_contribution_rates(
         # wordier label ("New Tax Regime") than the short "New"/"Old" this
         # function is always called with, and an exact-match filter would
         # silently exclude it rather than just fail to prefer it.
-        rows = [
-            r for r in rows
-            if _normalize_regime_label(r.tax_regime) is None
-            or _normalize_regime_label(r.tax_regime) == tax_regime
-        ]
+        # India social-security rows (PF / ESI / PT / LWF / gratuity) apply under both regimes whatever their tag
+        # (owner decision 2026-12-10, tax_resolver.rate_applies_to_regime).
+        rows = [r for r in rows if rate_applies_to_regime(r, tax_regime, country)]
         rows.sort(key=lambda r: _normalize_regime_label(r.tax_regime) is not None)
     if not rows and organization_id:
         if not _seed_org_rates_for_country(db, organization_id, country, payroll_date=payroll_date):
@@ -21747,7 +21745,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     # with what generate_payslips_for_run would actually do for the same
     # employee — _resolve_employee_calc_inputs already gets this right;
     # this mirrors it here.
-    _country_rate_cache: dict = {country: (rate_map, slabs, _canonical_rates, _pack)}
+    # Keyed by (country, tax regime) since 2026-12-10: the run resolves each employee's rates WITH their own
+    # tax_regime (_resolve_employee_calc_inputs), so the preview must too - resolving India without it mixed the Old
+    # and New regime rows and showed an Old-regime employee a tax figure that was neither regime.
+    _country_rate_cache: dict = {(country, None): (rate_map, slabs, _canonical_rates, _pack)}
 
     # Policy switch read once for the batch (India CTC convention).
     _ctc_includes_employer = _ctc_includes_employer_contributions(db, organization_id) if country != "MX" else False
@@ -21766,12 +21767,14 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # priced with THIS employee's own country's rates.
                 _ctc_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
                 if _ctc_country == "IN":
-                    if _ctc_country not in _country_rate_cache:
-                        _country_rate_cache[_ctc_country] = _resolve_effective_rate_inputs(
+                    _ctc_key = (_ctc_country, getattr(emp, "tax_regime", None))
+                    if _ctc_key not in _country_rate_cache:
+                        _country_rate_cache[_ctc_key] = _resolve_effective_rate_inputs(
                             db, organization_id, _ctc_country, period_end or date.today(), org_opted_in,
+                            tax_regime=_ctc_key[1],
                         )
                     monthly_gross = _monthly_gross_for(
-                        db, organization_id, emp, "IN", _country_rate_cache[_ctc_country][0], allowance_components,
+                        db, organization_id, emp, "IN", _country_rate_cache[_ctc_key][0], allowance_components,
                         as_of=period_end or date.today(), calculation_mode=calculation_mode, includes_employer=True)
 
             # Fixed 30-Day: count unpaid leave days from attendance records
@@ -21811,11 +21814,12 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # does for every other entry point), not the caller's top-level
             # argument unconditionally — see _country_rate_cache's comment above.
             _emp_rate_date = (pay_date or period_end or date.today()) if emp_country == "JP" else (period_end or date.today())
-            if emp_country not in _country_rate_cache:
-                _country_rate_cache[emp_country] = _resolve_effective_rate_inputs(
-                    db, organization_id, emp_country, _emp_rate_date, org_opted_in,
+            _rate_key = (emp_country, getattr(emp, "tax_regime", None))
+            if _rate_key not in _country_rate_cache:
+                _country_rate_cache[_rate_key] = _resolve_effective_rate_inputs(
+                    db, organization_id, emp_country, _emp_rate_date, org_opted_in, tax_regime=_rate_key[1],
                 )
-            emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[emp_country]
+            emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[_rate_key]
 
             work_state = getattr(emp, "work_state", None)
             # Phase 7 fix (Germany) + Canada filing-status caching (main) both
