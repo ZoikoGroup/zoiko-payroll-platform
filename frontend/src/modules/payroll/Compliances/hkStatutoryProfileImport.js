@@ -10,7 +10,8 @@ import { parseUnambiguousDate } from "../EmployerStatutory/pasDates.js";
 export const HK_TEMPLATE_HEADERS = [
   "Employee ID", "Employee name (not read)", "Effective from", "Employment relationship", "Pay basis", "Contractual weekly hours",
   "Contractual overtime rate per hour (HK$; 0 = none)", "Residency", "Identity document", "MPF exemption", "MPF exemption evidence reference",
-  "Likely chargeable to Salaries Tax (YES/NO)", "Reason / source", "Date of birth (YYYY-MM-DD; only where none is recorded)",
+  "Entered Hong Kong for employment (YES/NO; EXEMPT_INBOUND)", "Arrival date in Hong Kong (EXEMPT_INBOUND)", "Permission to stay until (EXEMPT_INBOUND)",
+  "Overseas retirement scheme member (YES/NO; EXEMPT_INBOUND)", "Likely chargeable to Salaries Tax (YES/NO)", "Reason / source", "Date of birth (YYYY-MM-DD; only where none is recorded)",
 ];
 
 // Same lists as hong_kong_service._HK_PROFILE_CHOICES.
@@ -21,6 +22,9 @@ export const HK_CHOICES = {
   hkgMpfExemptionCode: ["NONE", "EXEMPT_AGE", "EXEMPT_DOMESTIC", "EXEMPT_STATUTORY_SCHEME", "EXEMPT_ORSO", "EXEMPT_INBOUND", "INDUSTRY_SCHEME_SPECIAL"],
   hkgPayBasis: ["MONTHLY", "DAILY", "HOURLY", "PIECE"],
 };
+// Yes/no facts and calendar dates the profile accepts. The four EXEMPT_INBOUND facts are what the MPF engine reads in mpf._check_inbound.
+const YES_NO_KEYS = ["hkgLikelyChargeable", "hkgEnteredForEmployment", "hkgOverseasSchemeMember"];
+const DATE_KEYS = ["hkgArrivalDate", "hkgPermissionToStayUntil"];
 export const HK_EVIDENCE_REQUIRED = ["EXEMPT_STATUTORY_SCHEME", "EXEMPT_ORSO", "EXEMPT_INBOUND"];
 
 const COLUMNS = [
@@ -32,6 +36,10 @@ const COLUMNS = [
   ["hkgIdentityDocumentType", "Identity document", ["identity document", "identity document type"]],
   ["hkgMpfExemptionCode", "MPF exemption", ["mpf exemption", "mpf exemption code"]],
   ["hkgMpfExemptionEvidenceRef", "MPF exemption evidence reference", ["mpf exemption evidence reference", "evidence reference"]],
+  ["hkgEnteredForEmployment", "Entered Hong Kong for employment", ["entered hong kong for employment (yes/no; exempt_inbound)", "entered hong kong for employment", "entered for employment"]],
+  ["hkgArrivalDate", "Arrival date in Hong Kong", ["arrival date in hong kong (exempt_inbound)", "arrival date in hong kong", "arrival date"]],
+  ["hkgPermissionToStayUntil", "Permission to stay until", ["permission to stay until (exempt_inbound)", "permission to stay until"]],
+  ["hkgOverseasSchemeMember", "Overseas retirement scheme member", ["overseas retirement scheme member (yes/no; exempt_inbound)", "overseas retirement scheme member", "overseas scheme member"]],
   ["hkgLikelyChargeable", "Likely chargeable", ["likely chargeable to salaries tax (yes/no)", "likely chargeable"]],
 ];
 const ALIASES = {
@@ -83,7 +91,11 @@ export function parseHkProfileAoa(aoa, employees) {
     for (const [k, label] of COLUMNS) {
       const raw = text(k);
       if (raw === "") continue;
-      if (HK_CHOICES[k]) {
+      if (DATE_KEYS.includes(k)) {
+        const d = parseUnambiguousDate(rec[k]);               // a spreadsheet date cell is read time-zone safe; text must be unambiguous
+        if (d.error || !d.iso) rowErrors.push(`Row ${rowNumber}, column ${label}: ${d.error || "is not a date."}`);
+        else payload[k] = d.iso;
+      } else if (HK_CHOICES[k]) {
         const v = choiceKey(raw);
         if (!HK_CHOICES[k].includes(v)) rowErrors.push(`Row ${rowNumber}, column ${label}: "${raw}" is not valid; use one of ${HK_CHOICES[k].join(", ")}.`);
         else payload[k] = v;
@@ -93,7 +105,7 @@ export function parseHkProfileAoa(aoa, employees) {
         if (!/^\d+(\.\d{1,2})?$/.test(raw) || !(n >= 0 && n <= max)) {
           rowErrors.push(`Row ${rowNumber}, column ${label}: "${raw}" must be a number between 0 and ${max.toLocaleString("en-US")}${k === "hkgContractualWeeklyHours" ? "" : " (0 = the contract gives no overtime pay)"}.`);
         } else payload[k] = raw;
-      } else if (k === "hkgLikelyChargeable") {
+      } else if (YES_NO_KEYS.includes(k)) {
         const v = raw.toUpperCase();
         if (["YES", "Y", "TRUE"].includes(v)) payload[k] = true;
         else if (["NO", "N", "FALSE"].includes(v)) payload[k] = false;

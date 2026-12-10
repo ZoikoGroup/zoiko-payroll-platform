@@ -974,8 +974,8 @@ def _hk_identity(ctx: Ctx):
                      path="/payroll/employees", field="date_of_birth", who="org admin / payroll admin"),
              description="date_of_birth: the MPF age-coverage check (hong_kong mpf.resolve_coverage) refuses an employee with no date of birth.")
 def _hk_date_of_birth(ctx: Ctx):
-    # The same fact the engine reads: the employee's own column (engine/countries/hong_kong.calculate copies ctx.date_of_birth into the
-    # worker facts) or a worker-facts dateOfBirth. No profile is needed to ask for it.
+    # The same fact the engine reads: the employee's own column (hong_kong_service.worker_facts and engine/countries/hong_kong.calculate both
+    # take it from there). No profile is needed to ask for it.
     if getattr(ctx.emp, "date_of_birth", None):
         return None
     return "date_of_birth: date of birth is required to decide MPF coverage (18-64)."
@@ -1022,6 +1022,35 @@ def _hk_continuous_contract(ctx: Ctx):
     from app.core.exceptions import BadRequestException
     from app.modules.payroll import hong_kong_service as hk
     from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
+
+@requirement(key="hk.employee.mpf_exemption_code", country="HK", level="employee", category="EMP",
+             label="MPF exemption code consistent with the facts (EXEMPT_INBOUND: entered for employment, arrival date, permission to stay)",
+             fix=_HK_PROFILE_FIX,
+             description="mpf_exemption_code: asks the engine's own mpf.resolve_coverage (same facts, same pay period, same pack) and names every "
+                         "mpf_exemption_code block it raises, e.g. EXEMPT_INBOUND without an arrival date / permission-to-stay end date or past the 13th month.")
+def _hk_mpf_exemption_code(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+    from app.modules.payroll.engine.jurisdictions.hong_kong import mpf as hk_mpf
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
+    from app.modules.payroll.engine.tax_resolver import resolve_tax_configuration
+
+    facts = hk.worker_facts(ctx.db, ctx.emp, ctx.pay_date)
+    if not facts or not facts.get("dateOfBirth"):
+        return None                                  # no profile / no date of birth: reported by their own requirements
+    code = facts.get("mpfExemptionCode") or "NONE"
+    if code == "NONE":
+        return None
+    rates, _slabs, pack = resolve_tax_configuration(ctx.db, "HK", payroll_date=ctx.pay_date)
+    if pack is None:
+        return None                                  # reported by the pack requirement
+    try:
+        params = hk_mpf.mpf_parameters({r.component_key: r for r in rates})
+        hk_mpf.resolve_coverage(facts, ctx.period_start, ctx.period_end, params)
+    except HongKongCalculationBlockedError as exc:
+        if exc.key == "mpf_exemption_code":
+            return f"mpf_exemption_code: {exc.reason}"
+    return None
+
 
     try:
         cc = hk.continuous_contract(ctx.db, ctx.org_id, ctx.emp.id, ctx.period_end)
