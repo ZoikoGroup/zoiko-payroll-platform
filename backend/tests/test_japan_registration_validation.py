@@ -114,7 +114,7 @@ def test_a_valid_worker_tax_profile_saves_and_approval_puts_it_in_force(db, orga
     row = jp.record_worker_tax_profile(db, organization.id, emp.id, {
         "effective_from": "2026-04-01", "declaration_class": "PRIMARY", "residency_status": "RESIDENT", "dependants_count": 2}, 1)
     db.commit()
-    assert row.status == "DRAFT" and "no Japan worker tax profile" in _jp_profile(ctx)
+    assert row.status == "DRAFT" and "waits for approval" in _jp_profile(ctx)
     jp.approve_worker_tax_profile(db, organization.id, row.id, 2)                    # a second person approves
     db.commit()
     assert row.status == "ACTIVE" and _jp_profile(ctx) is None
