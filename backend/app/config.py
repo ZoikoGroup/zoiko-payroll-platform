@@ -330,6 +330,14 @@ class Settings(BaseSettings):
     TRIAL_REMINDER_DAYS: str = "7,1"
     TRIAL_REMINDER_INTERVAL_HOURS: int = 6
 
+    # ── Internal pack-expiry alert (modules/payroll/pack_expiry_alert.py) ─
+    # Daily 06:00 UTC digest to Zoiko compliance ops when a statutory pack is within
+    # PACK_EXPIRY_ALERT_DAYS of ending and no Active successor exists. Alert only: payroll
+    # behaviour is unchanged. Recipients are comma-separated; empty = logged, no email.
+    PACK_EXPIRY_ALERT_ENABLED: bool = True
+    PACK_EXPIRY_ALERT_DAYS: int = 60
+    PACK_EXPIRY_ALERT_EMAILS: str = ""
+
     # ── Revoked-token cleanup (modules/auth/scheduler.py) ───────────────
     # Deletes revoked_tokens rows once their own expires_at has passed --
     # same pattern as ASSIST_SWEEP_ENABLED/TRIAL_SWEEP_ENABLED above.
