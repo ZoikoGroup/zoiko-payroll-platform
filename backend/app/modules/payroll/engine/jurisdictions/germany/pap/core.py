@@ -801,8 +801,9 @@ def resolve_pv_child_category(profile) -> str:
         return "CHILDLESS"
     if child_count is None:
         raise GermanyStatutoryProfileMissingError(
-            "EmployeeStatutoryProfile.de_child_count/de_childless are both unset — "
-            "cannot resolve a PV (long-term care insurance) child category."
+            "This employee's Germany statutory profile does not record children (the number of children, or childless), "
+            "which the long-term-care insurance (Pflegeversicherung) rate needs. "
+            "Record it on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
         )
     if child_count <= 0:
         return "CHILDLESS"
@@ -875,8 +876,9 @@ def calculate_gkv(*, annual_gross: Decimal, ceiling_gkv_pv, rate_map: dict, heal
         return Decimal("0"), Decimal("0"), Decimal("0")
     if health_insurance_status != "PUBLIC":
         raise GermanyStatutoryProfileMissingError(
-            "EmployeeStatutoryProfile.de_health_insurance_status must be PUBLIC or "
-            "PRIVATE to compute GKV — it is unset."
+            "This employee's Germany statutory profile does not say whether they are in statutory (PUBLIC) or private (PRIVATE) "
+            "health insurance, which the health-insurance calculation needs. "
+            "Set Health insurance status on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
         )
     if ceiling_gkv_pv is None:
         raise GermanyCeilingNotAvailableError(
@@ -1255,7 +1257,9 @@ def calculate_midijob_gkv(
         return Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")
     if health_insurance_status != "PUBLIC":
         raise GermanyStatutoryProfileMissingError(
-            "EmployeeStatutoryProfile.de_health_insurance_status must be PUBLIC or PRIVATE to compute GKV — it is unset."
+            "This employee's Germany statutory profile does not say whether they are in statutory (PUBLIC) or private (PRIVATE) "
+            "health insurance, which the health-insurance calculation needs. "
+            "Set Health insurance status on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
         )
     if health_fund is None:
         raise GermanyHealthFundNotAvailableError(
@@ -1338,7 +1342,8 @@ def resolve_church_tax_rate(church_tax_land: Optional[str]) -> Decimal:
     not something to guess through."""
     if not church_tax_land or church_tax_land not in CHURCH_TAX_LAND_RATES:
         raise GermanyStatutoryProfileMissingError(
-            f"EmployeeStatutoryProfile.de_church_tax_land is missing or unrecognized "
-            f"({church_tax_land!r}) for an employee flagged de_church_tax_liable=True."
+            f"This employee is marked liable for church tax, but the church-tax state (Land) on their Germany statutory profile "
+            f"is missing or not recognised ({church_tax_land or 'not set'}). "
+            f"Record a valid Land on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
         )
     return CHURCH_TAX_LAND_RATES[church_tax_land]

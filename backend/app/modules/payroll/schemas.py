@@ -1658,6 +1658,8 @@ class PayslipItemResponse(BaseModel):
     # Malaysia (ZP-MY-ENG-001): the frozen my_result (coverage, bases,
     # schedule rows used, trace) without the frozen inputs. MY only.
     myCalculationSnapshot: Optional[dict] = None
+    # Germany: employee social-insurance split (rv / alv / gkv / pv) from the frozen calculation; DE only.
+    deSocialInsurance: Optional[dict] = None
     # Mexico (ZP-MX-ENG-001 Phase 6): mx_calculation_snapshot (mx_result +
     # input / content hashes, or the blocked reasons). Emitted for MX only;
     # declared here so response_model does not strip it.

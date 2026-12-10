@@ -28,6 +28,7 @@ def http(db, published_professional_plan, monkeypatch):
         app.dependency_overrides.pop(database.get_db, None)
 
 
+import re
 import time
 
 FACTS = {"steuer_id": "12345678901", "rv_nummer": "12345678A123", "steuerklasse": "I", "krankenkasse": "Test Kasse",
@@ -68,14 +69,21 @@ def test_germany_from_registration_to_one_payroll_run(http, db):
     first = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == emp_id).one()
     assert (first.country_code, first.de_tax_class, first.effective_from) == ("DE", "I", date(2025, 1, 6))   # created from the form's Steuerklasse
 
-    # 3. Readiness no longer reports a missing statutory profile
-    r = http.get("/api/payroll/readiness", headers=headers, params={"country": "DE", "period_start": PERIOD[0], "period_end": PERIOD[1]})
-    assert r.status_code == 200 and "de.employee.statutory_profile" not in {f["key"] for f in r.json()["employees"]}
+    # 3. Readiness no longer reports a missing statutory profile, but it DOES say what the engine will still block on
+    def cards():
+        r = http.get("/api/payroll/readiness", headers=headers, params={"country": "DE", "period_start": PERIOD[0], "period_end": PERIOD[1]})
+        assert r.status_code == 200, r.text
+        return {f["key"] for f in r.json()["employees"] if f["employeeId"] == emp_id}
+
+    assert cards() == {"de.employee.health_insurance_status", "de.employee.pv_children"}
 
     # 4. Class alone is not enough to calculate: the engine still needs the health-insurance facts (it names the missing one)
     preview = {"employeeIds": [emp_id], "country": "DE", "periodStart": PERIOD[0], "periodEnd": PERIOD[1], "payDate": PERIOD[2]}
     e = http.post("/api/payroll/runs/preview", headers=headers, json=preview).json()["employees"][0]
-    assert e["blocked"] is True and "de_health_insurance_status" in e["blockedReasonMessage"]
+    assert e["blocked"] is True
+    msg = e["blockedReasonMessage"]
+    assert "health insurance" in msg and "Germany statutory profile" in msg           # plain language, says where to fix it
+    assert "EmployeeStatutoryProfile" not in msg and "de_health_insurance_status" not in msg
 
     # 5. Complete the profile (a new dated version, as the Germany profile screen does)
     r = http.post(f"/api/payroll/employees/{emp_id}/statutory-profile", headers=headers, json={
@@ -84,6 +92,7 @@ def test_germany_from_registration_to_one_payroll_run(http, db):
         "deHealthFundCode": "FINAL-FUND", "dePensionInsuranceExempt": False, "deUnemploymentInsuranceExempt": False,
         "deEmploymentClassification": "REGULAR"})
     assert r.status_code == 200, r.text
+    assert cards() == set()
     e = http.post("/api/payroll/runs/preview", headers=headers, json=preview).json()["employees"][0]
     assert e["blocked"] is False and e["calculationStatus"] == "CALCULATED"
 
@@ -100,3 +109,19 @@ def test_germany_from_registration_to_one_payroll_run(http, db):
     assert detail.status_code == 200
     item = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run["id"], PayslipItem.employee_id == emp_id).one()
     assert item.net_pay == D("3177.00") and item.payslip_number
+
+    # 7. The payslip PDF itemises the deductions that add up to the total, and no label runs into the amount column
+    import io
+
+    import pypdf
+
+    from app.modules.payroll import service
+
+    pdf = service.generate_payslip_pdf_bytes(db, item.id, item.organization_id)
+    text = "\n".join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(pdf)).pages)
+    lines = {label: D(amount.replace(",", "")) for label, amount in
+             re.findall(r"^(Lohnsteuer|Pension insurance \(RV\)|Health insurance \(KV\)|Unemployment insurance \(AV\)|Long-term care insurance \(PV\))\n([\d,]+\.\d\d)$", text, re.M)}
+    assert set(lines) == {"Lohnsteuer", "Pension insurance (RV)", "Health insurance (KV)", "Unemployment insurance (AV)",
+                          "Long-term care insurance (PV)"}, text
+    assert sum(lines.values()) == D(run["deductions"])                       # the lines add up to Total Deductions
+    assert "Social Insurance (Health / Unemployment / Care)" not in text      # the old combined (overflowing) line is gone
