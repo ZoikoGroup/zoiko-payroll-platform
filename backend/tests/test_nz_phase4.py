@@ -84,19 +84,17 @@ def test_summary_and_holidays_with_no_pack(db):
     assert nz._nz_pack_holidays(db, 2026) == []
 
 
-# ── versioned records with a second person's approval ──────────────────────
-def test_employer_profile_versions_are_four_eyes_and_supersede(db, organization):
+# ── versioned records: in force when saved (2026-12-09) ──────────────────────
+def test_employer_profile_versions_are_active_when_saved_and_supersede(db, organization):
+    """Owner decision 2026-12-09 (like Sweden): a saved record is in force at once - no DRAFT, no second person."""
     first = nz.record_nz_employer_profile(db, organization.id, _employer_payload(), 1, "initial setup")
     db.commit()
-    assert first.status == "DRAFT"
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        nz.approve_nz_employer_profile(db, organization.id, first.id, 1)
-    nz.approve_nz_employer_profile(db, organization.id, first.id, 2)
+    assert first.status == "ACTIVE" and first.approved_by_id == 1
+    assert nz.approve_nz_employer_profile(db, organization.id, first.id, 1) is first     # approving again: no-op
     second = nz.record_nz_employer_profile(db, organization.id, _employer_payload(effective_from=date(2026, 7, 1)),
                                            1, "change of filing method")
-    nz.approve_nz_employer_profile(db, organization.id, second.id, 2)
     assert first.status == "SUPERSEDED" and first.effective_to == date(2026, 6, 30)
-    assert second.previous_version_id == first.id
+    assert second.status == "ACTIVE" and second.previous_version_id == first.id
 
 
 def test_records_refuse_unknown_fields_missing_reasons_and_bad_values(db, organization, employee):
@@ -128,9 +126,7 @@ def test_verification_needs_the_employer_ird_number_and_a_second_person(db, orga
     nz.set_nz_employer_ird(db, organization.id, draft.id, OTHER_IRD, 1)
     nz.approve_nz_employer_profile(db, organization.id, draft.id, 2)
     db.commit()
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        nz.verify_nz_employer_profile(db, organization.id, draft.id, 1, "VERIFIED", "checked with IR")
-    nz.verify_nz_employer_profile(db, organization.id, draft.id, 2, "VERIFIED", "checked with IR")
+    nz.verify_nz_employer_profile(db, organization.id, draft.id, 1, "VERIFIED", "checked with IR")    # one person approves (owner decision 2026-12-09, no four-eyes)
     assert draft.verification_state == "VERIFIED"
     bare = nz.record_nz_employer_profile(db, organization.id, _employer_payload(effective_from=date(2026, 8, 1)),
                                          1, "setup")
@@ -193,9 +189,7 @@ def test_notices_are_hashed_versioned_and_never_store_the_file(db, organization,
                                            b"NOTICE-B", 1)
     assert (second.version, second.replaces_id) == (2, first.id)
     db.commit()
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        nz.approve_nz_authority_notice(db, organization.id, second.id, 1)
-    nz.approve_nz_authority_notice(db, organization.id, second.id, 2)
+    nz.approve_nz_authority_notice(db, organization.id, second.id, 1)    # one person approves (owner decision 2026-12-09, no four-eyes)
     assert first.status == "SUPERSEDED" and second.status == "APPROVED"
     columns = {c.name for c in PayrollNzAuthorityDeduction.__table__.columns}
     assert not {"body", "file", "content", "narrative"} & columns
@@ -209,10 +203,8 @@ def test_opening_balance_needs_evidence_and_a_second_person(db, organization, em
         "obligation": "ACC_LIABLE_EARNINGS", "amount": "50000", "tax_year": "2026-27",
         "evidence_ref": "incumbent-ytd.pdf", "reason": "migration"}, 1)
     db.commit()
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        nz.approve_nz_opening_balance(db, organization.id, request["requestId"], 1)
-    entry = nz.approve_nz_opening_balance(db, organization.id, request["requestId"], 2)
-    assert (entry.entry_kind, entry.amount, entry.approved_by_id) == ("OPENING_BALANCE", Decimal("50000"), 2)
+    entry = nz.approve_nz_opening_balance(db, organization.id, request["requestId"], 1)    # one person approves (owner decision 2026-12-09, no four-eyes)
+    assert (entry.entry_kind, entry.amount, entry.approved_by_id) == ("OPENING_BALANCE", Decimal("50000"), 1)
     with pytest.raises(BadRequestException, match="already"):
         nz.approve_nz_opening_balance(db, organization.id, request["requestId"], 2)
 

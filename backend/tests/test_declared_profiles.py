@@ -33,7 +33,7 @@ def test_every_declared_field_has_a_validator_spec_and_choices_come_from_the_eng
     assert "VALID" not in states                                                          # IRD number is vault-only
 
 
-def test_nz_declared_facts_create_draft_profiles_and_set_pay_frequency(db, organization):
+def test_nz_declared_facts_create_active_profiles_and_set_pay_frequency(db, organization):
     from app.modules.payroll import declared_profiles as d
     from app.modules.payroll.models import PayrollNzEmployeeTaxProfile as T, PayrollNzKiwiSaverElection as K
 
@@ -41,11 +41,12 @@ def test_nz_declared_facts_create_draft_profiles_and_set_pay_frequency(db, organ
                                         "nz_ird_number_state": "MISSING", "nz_pay_frequency": "FORTNIGHTLY",
                                         "nz_kiwisaver_state": "NOT_MEMBER"})
     done = d.apply_declared_profiles(db, e, actor_id=None)
-    assert "tax profile (draft)" in done and "KiwiSaver election (draft)" in done and "pay frequency" in done
+    # Owner decision 2026-12-09 (like Sweden): in force at once, no second person.
+    assert "tax profile" in done and "KiwiSaver election" in done and "pay frequency" in done
     assert e.pay_frequency == "Fortnightly"
     t = db.query(T).filter(T.employee_id == e.id).one()
-    assert t.status == "DRAFT" and t.tax_code == "M" and t.effective_from == date(2026, 3, 1)
-    assert db.query(K).filter(K.employee_id == e.id).one().status == "DRAFT"
+    assert t.status == "ACTIVE" and t.tax_code == "M" and t.effective_from == date(2026, 3, 1)
+    assert db.query(K).filter(K.employee_id == e.id).one().status == "ACTIVE"
     assert d.apply_declared_profiles(db, e, actor_id=None) == []                          # idempotent: never replaces
 
 

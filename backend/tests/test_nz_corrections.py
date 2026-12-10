@@ -72,9 +72,7 @@ def test_original_never_modified_and_delta_payslip_only_differences(db, paid):
     before = copy.deepcopy(item.nz_calculation_snapshot)
     row = _create(db, organization, item)
     assert row.result_delta["gross"] == "200" and D(row.result_delta["obligations"]["paye"]) > 0
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        life.approve_correction(db, organization.id, row.id, 1)
-    life.approve_correction(db, organization.id, row.id, 2)
+    life.approve_correction(db, organization.id, row.id, 1)    # one person approves (owner decision 2026-12-09, no four-eyes)
     life.apply_correction(db, organization.id, row.id, date(2026, 4, 22), 1)
     db.commit()
     db.refresh(item)

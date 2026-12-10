@@ -237,3 +237,25 @@ def test_a_message_naming_no_rule_still_names_no_field():
     f = {"key": "ie.employee.compliance_fields", "country": "IE", "level": "employee", "reason": "something else entirely",
          "fix": {"kind": "employee_form"}}
     assert readiness_tasks.fields_for_finding(f) == []
+
+
+# ── 2026-12-07: importing Italian employees with their facts (each row runs in a SAVEPOINT) ────
+
+def test_import_with_italian_facts_creates_employee_and_profile(db, organization, monkeypatch):
+    original = db.execute
+
+    def no_lock(statement, *args, **kwargs):
+        if "pg_advisory_xact_lock" in str(statement):
+            return None
+        return original(statement, *args, **kwargs)
+    monkeypatch.setattr(db, "execute", no_lock)
+
+    rows = [{"name": f"Imp {i}", "email": f"imp{i}@example.com", "countryCode": "IT", "ctc": 36000,
+             "dateOfJoining": "2025-01-06", "complianceFields": {"codice_fiscale": cf, **IT_FACTS}}
+            for i, cf in ((1, "RSSMRA85M01H501Q"), (2, "VRDLGU80A01F205T"))]
+    out = service.bulk_create_employees(db, BulkEmployeeRequest(employees=rows), organization.id, actor_id=1)
+
+    assert out["failed"] == [], out["failed"]
+    assert len(out["employees"]) == 2
+    for emp in out["employees"]:
+        assert _profiles(db, emp) == 1

@@ -169,13 +169,13 @@ def record_nz_employment(db: Session, organization_id: int, employee_id: int, pa
 
 
 def approve_nz_employment(db: Session, organization_id: int, row_id: int, actor_id):
-    from app.modules.payroll.service import require_four_eyes
+    from app.modules.payroll.new_zealand_service import nz_require_approver
 
     m = nzs._nz_models()
     row = _employment(db, organization_id, row_id)
     if row.status != "DRAFT":
         raise BadRequestException("Only a DRAFT New Zealand employment can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a New Zealand employment", db=db,
+    nz_require_approver(row.created_by_id, actor_id, "Approving a New Zealand employment", db=db,
                       entity_type="nz_employment", entity_id=row.id, current_status=row.status)
     other = (db.query(m.PayrollNzEmployment.id)
              .filter(m.PayrollNzEmployment.organization_id == organization_id,
@@ -789,7 +789,7 @@ def update_public_holiday_decision(db: Session, organization_id: int, decision_i
 def approve_public_holiday_decision(db: Session, organization_id: int, decision_id: int, actor_id):
     """Four-eyes. UNDETERMINED is refused. An alternative holiday due creates
     exactly one ALTERNATIVE entitlement (one whole day) for this decision."""
-    from app.modules.payroll.service import require_four_eyes
+    from app.modules.payroll.new_zealand_service import nz_require_approver
 
     m = nzs._nz_models()
     ha = _engine()
@@ -799,7 +799,7 @@ def approve_public_holiday_decision(db: Session, organization_id: int, decision_
     if row.otherwise_working_day == ha.OWD_UNDETERMINED:
         raise BadRequestException("The otherwise-working-day test is UNDETERMINED: record an evidenced YES/NO "
                                   "decision first.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a New Zealand public holiday decision", db=db,
+    nz_require_approver(row.created_by_id, actor_id, "Approving a New Zealand public holiday decision", db=db,
                       entity_type="nz_public_holiday_decision", entity_id=row.id, current_status=row.status)
     row.status, row.approved_by_id, row.approved_at = "APPROVED", actor_id, datetime.utcnow()
     db.flush()

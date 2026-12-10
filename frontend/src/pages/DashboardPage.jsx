@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
-  Building2, Users, ShieldCheck, CreditCard, RefreshCcw, LayoutGrid, Info, AlertTriangle, CheckCircle2, ChevronRight,
+  Building2, Users, ShieldCheck, CreditCard, RefreshCcw, LayoutGrid, Info,
 } from "lucide-react";
 import {
   ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
@@ -17,7 +17,6 @@ import {
   getDashboardCharts, getDashboardStats, isSuppressed, numericOrNull,
   SUPPRESSED, SUPPRESSED_EXPLANATION, aggregateRefusalMessage,
 } from "../service/superAdminService";
-import { listAlerts } from "../service/commandCenterService";
 
 // Muted chip for a k-suppressed value (ZP-PRIV B.2).
 function SuppressedChip({ large = false }) {
@@ -60,67 +59,6 @@ const CARDS = [
 const COMPACT = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const compactTick = (value) => (typeof value === "number" ? COMPACT.format(value) : value);
 
-const SEVERITY_STYLE = {
-  high: "bg-error-light text-error",
-  medium: "bg-warning-light text-warning",
-  low: "bg-surface-muted text-foreground-muted",
-};
-
-// What needs a Super Admin's attention right now - the same feed as Alerts &
-// Incidents (and the sidebar badge), each line linking to its source page.
-function NeedsAttention({ alerts, failed }) {
-  if (failed) {
-    return (
-      <p className="mb-6 rounded-xl border border-border bg-surface px-4 py-3 text-sm text-foreground-muted">
-        Open issues could not be loaded. <Link to="/super-admin/alerts" className="font-medium text-primary">Open Alerts &amp; Incidents</Link>
-      </p>
-    );
-  }
-  if (alerts == null) return null;
-  if (alerts.length === 0) {
-    return (
-      <div className="mb-6 flex items-center gap-3 rounded-xl border border-border bg-surface px-4 py-3 shadow-sm">
-        <CheckCircle2 size={18} className="shrink-0 text-success" />
-        <p className="text-sm text-foreground">No open issues across payroll runs, filings, security, platform or billing.</p>
-      </div>
-    );
-  }
-  const high = alerts.filter((a) => a.severity === "high").length;
-  return (
-    <div className="mb-6 overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-light px-4 py-3">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <AlertTriangle size={16} className={high ? "text-error" : "text-warning"} />
-          Needs attention
-          <span className="text-xs font-normal text-foreground-muted">
-            {alerts.length} open{high ? ` · ${high} high severity` : ""}
-          </span>
-        </h2>
-        <Link to="/super-admin/alerts" className="text-sm font-medium text-primary-hover hover:text-primary-active">
-          All alerts →
-        </Link>
-      </div>
-      <ul>
-        {alerts.slice(0, 5).map((alert, i) => (
-          <li key={`${alert.category}-${i}`} className="border-t border-border-light first:border-t-0">
-            <Link to={alert.link} className="flex items-center gap-3 px-4 py-2.5 hover:bg-surface-muted">
-              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize ${SEVERITY_STYLE[alert.severity] || SEVERITY_STYLE.low}`}>
-                {alert.severity}
-              </span>
-              <span className="min-w-0 flex-1 break-words text-sm text-foreground">{alert.message}</span>
-              <ChevronRight size={16} className="shrink-0 text-foreground-disabled" />
-            </Link>
-          </li>
-        ))}
-      </ul>
-      {alerts.length > 5 && (
-        <p className="border-t border-border-light px-4 py-2 text-xs text-foreground-muted">
-          {alerts.length - 5} more on Alerts &amp; Incidents.
-        </p>
-      )}
-    </div>
-  );
-}
 
 const PIE_COLORS = [
   "var(--color-primary)",
@@ -196,8 +134,6 @@ export default function DashboardPage() {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [dateRange, setDateRange] = useState({ preset: "thisYear", ...resolveDateRange("thisYear") });
-  const [alerts, setAlerts] = useState(null);
-  const [alertsFailed, setAlertsFailed] = useState(false);
   const [pickedCurrency, setPickedCurrency] = useState(null);
   const navigate = useNavigate();
 
@@ -205,10 +141,6 @@ export default function DashboardPage() {
     setLoading(true);
     setError("");
     setNotice("");
-    // Open issues load on their own: a failure here never blanks the dashboard.
-    listAlerts()
-      .then((res) => { setAlerts(res?.alerts || []); setAlertsFailed(false); })
-      .catch(() => setAlertsFailed(true));
     Promise.all([
       getDashboardStats(),
       getDashboardCharts({ start_date: dateRange.startDate || undefined, end_date: dateRange.endDate || undefined }),
@@ -314,7 +246,7 @@ export default function DashboardPage() {
         </p>
       )}
 
-      <NeedsAttention alerts={alerts} failed={alertsFailed} />
+      {/* Owner decision 2026-12-09: open alerts are shown only under Alerts & Incidents, not on the Command Center. */}
 
       <p className="mb-2 text-xs text-foreground-muted">All-time totals · the date range applies to the charts below.</p>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">

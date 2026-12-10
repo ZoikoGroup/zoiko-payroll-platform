@@ -114,6 +114,14 @@ check("write actions blocked on small screens", () => op.includes("innerWidth < 
 check("break-glass needs incident, reason and acknowledgement (two-step verification is off)", () =>
   op.includes("incidentReference") && op.includes("acknowledged: ack") && !op.includes("mfaCode"));
 check("deep link ?organization= preselects the tenant", () => op.includes('params.get("organization")'));
+// 2026-12-09 owner decision: open alerts are shown only under Alerts & Incidents, never on the Command Center.
+check("Command Center shows no alert list (alerts live only under Alerts & Incidents)", () => {
+  const dash = read("pages/DashboardPage.jsx");
+  return !dash.includes("listAlerts") && !dash.includes("NeedsAttention") && !dash.includes("Needs attention");
+});
+// 2026-12-09: My Access stayed on "Loading…" forever - the refresh never cleared the loading flag.
+check("My Access leaves the loading screen after the first refresh", () =>
+  op.includes("const [loading, setLoading] = useState(true)") && (op.match(/setLoading\(false\)/g) || []).length >= 1);
 
 // ── SOURCE: Support Access (organization admin) ────────────────────────────
 const org = read("modules/organization-admin/SupportAccessPage.jsx");

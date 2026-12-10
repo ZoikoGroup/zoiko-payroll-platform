@@ -378,6 +378,7 @@ function MyAccess({ config, role, initialCode, narrow, onCounts }) {
     // Ignore stale responses if a newer refresh is already in flight.
     if (id !== refreshId.current) {
       setRefreshing(false);
+      setLoading(false);
       return;
     }
 
@@ -399,10 +400,14 @@ function MyAccess({ config, role, initialCode, narrow, onCounts }) {
       setError(null);
     }
     setRefreshing(false);
+    // The first refresh (success or failure) ends the loading screen; errors show in the banner. Without this the
+    // tab stayed on "Loading…" forever (2026-12-09: the c8cb7add refresh rewrite dropped it).
+    setLoading(false);
   }, [onCounts]);
 
   useEffect(() => {
     // Initial load + polling of server state (an external system).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     refresh();
     const id = setInterval(refresh, 10000);
     return () => clearInterval(id);

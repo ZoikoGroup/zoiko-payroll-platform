@@ -159,6 +159,13 @@ def has_tables(tax_year: int) -> bool:
     return tax_year in SOURCE_DOCUMENTS and tax_year in ONE_TIME_TABLES
 
 
+def latest_year(on_or_before: int) -> Optional[int]:
+    """The most recent year held in code that is not after `on_or_before` (Group A carry-forward: a new year whose
+    tables are not loaded yet keeps using the last published ones, the way a carried-forward pack does)."""
+    years = [y for y in SOURCE_DOCUMENTS if y in ONE_TIME_TABLES and y <= on_or_before]
+    return max(years) if years else None
+
+
 def monthly_band(monthly_income: Decimal, *, tax_year: int, table) -> Optional[MonthlyBand]:
     """The one band covering the income's whole kronor; None below 1 SEK."""
     table = _norm(table, TABLES, "tax table")

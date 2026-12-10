@@ -305,12 +305,12 @@ def _filing(db: Session, organization_id: int, filing_id: int):
 
 
 def approve_filing(db: Session, organization_id: int, filing_id: int, actor_id):
-    from app.modules.payroll.service import require_four_eyes
+    from app.modules.payroll.new_zealand_service import nz_require_approver
 
     row = _filing(db, organization_id, filing_id)
     if row.status != "DRAFT":
         raise BadRequestException("Only a DRAFT filing can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a New Zealand payday filing", db=db,
+    nz_require_approver(row.created_by_id, actor_id, "Approving a New Zealand payday filing", db=db,
                       entity_type="nz_filing", entity_id=row.id, current_status=row.status)
     row.status, row.approved_by_id, row.approved_at = "APPROVED", actor_id, datetime.utcnow()
     db.flush()

@@ -628,9 +628,10 @@ def calculate(ctx) -> dict:
             raise block("nl_wkr", str(exc))
 
     wkr_component = ledger.run("wkr", wkr_part, None)
+    # Owner decision 2026-12-09: no warning messages for the Netherlands. The defaults used and the components
+    # skipped are kept in the payslip's frozen snapshot (audit), but are not shown as warnings on the preview, the
+    # payslip or at approval. Anything that really blocks still blocks.
     warnings = notes + ledger.warnings()
-    for text in warnings:                                   # shown at approval (preflight), never silently dropped
-        exceptions.append(_exception("CALCULATION_WARNING", "WARN", text))
 
     # Frozen inputs: everything the calculation read, JSON-safe, so a
     # correction replays it exactly with no live pack/table lookup (NL-004).
@@ -701,7 +702,7 @@ def calculate(ctx) -> dict:
                    "pensionEmployer": str(pension_er), "employerCost": str(employer_cost)},
         "exceptions": exceptions,
         "skippedComponents": ledger.skipped,
-        "warnings": warnings,
+        "warnings": warnings,                               # audit record only (not displayed, 2026-12-09)
         "trace": trace,
         "inputs": frozen,
         "inputHash": _sha(frozen),
@@ -713,8 +714,8 @@ def calculate(ctx) -> dict:
         "employer_social_security": employer_premiums,
         "nl_employee_total": nl_employee_total,
         "nl_result": nl_result,
-        "skipped_components": ledger.skipped,
-        "calculation_warnings": warnings,
+        "skipped_components": [],                           # not shown (owner decision 2026-12-09); kept in nl_result
+        "calculation_warnings": [],
     }
 
 

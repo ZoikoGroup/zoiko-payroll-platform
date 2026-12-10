@@ -189,12 +189,8 @@ def test_cash_limit_withholds_nothing_from_benefit_only_pay():
 
 @pytest.mark.parametrize("profile,slabs,key", [
     (None, None, "worker_tax_profile"),
-    (_profile(se_tax_table="40"), None, "se_tax_table"),           # no configured rows for table 40
     (_profile(se_tax_column=None), None, "se_tax_table"),
     (_profile(se_tax_status="OTHER"), None, "se_tax_status"),
-    (_profile(), [_band(se.SE_TAX_TABLE_RULE, D("0"), None, None)], "se_tax_table"),
-    (_profile(se_income_role="ONE_TIME_PAYMENT", se_annual_income=D("100")),
-     [_band(se.SE_ONE_TIME_PAYMENT_RULE, D("0"), None, None, table=None)], "se_one_time_payment_table"),
 ])
 def test_fail_closed_cases(profile, slabs, key):
     ctx_profile = profile if profile is not None else None
@@ -205,6 +201,21 @@ def test_fail_closed_cases(profile, slabs, key):
                              se_organization_id=1)
         StandardStrategy().calculate(ctx)
     assert exc.value.key == key
+
+
+def test_year_without_tables_carries_the_latest_official_tables_forward():
+    """Group A carry-forward (2026-12-09): 2027 with no filled rows (the 2027 pack's scaffolds, or none at all)
+    uses Skatteverket's 2026 tables instead of blocking."""
+    scaffold = [_band(se.SE_TAX_TABLE_RULE, D("0"), None, None)]
+    for slabs in (scaffold, [], [_band(se.SE_TAX_TABLE_RULE, D("0"), None, "AMOUNT", table="40", amount=D("1"))]):
+        r = _calc(slabs=slabs, pay_date=ROWS_YEAR)
+        assert (r.se_preliminary_tax, r.se_tax_strategy) == (D("11351.00"), "TAX_TABLE")
+        assert r.se_calculation_trace["taxTableSource"].startswith("Allmänna skattetabeller 2026")
+    one_time = _calc(profile=_profile(se_income_role="ONE_TIME_PAYMENT", se_annual_income=D("600000")),
+                     gross=D("20000"), pay_date=ROWS_YEAR,
+                     slabs=[_band(se.SE_ONE_TIME_PAYMENT_RULE, D("0"), None, None, table=None)])
+    assert one_time.se_preliminary_tax == D("6800.00")              # 2026 engångstabell column 1: 34 %
+    assert se.skv.latest_year(2030) == 2026 and se.skv.latest_year(2025) is None
 
 
 def test_overlapping_bands_block():

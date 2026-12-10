@@ -233,13 +233,13 @@ def record_settlement(db: Session, organization_id: int, remittance_id: int, pay
 
 
 def match_settlement(db: Session, organization_id: int, settlement_id: int, actor_id):
-    from app.modules.payroll.service import require_four_eyes
+    from app.modules.payroll.new_zealand_service import nz_require_approver
 
     m = nzs._nz_models()
     row = _row(db, m.PayrollNzSettlement, organization_id, settlement_id, "settlement")
     if row.status != "RECORDED":
         raise BadRequestException("Only a RECORDED settlement can be matched.")
-    require_four_eyes(row.created_by_id, actor_id, "Matching a New Zealand settlement", db=db,
+    nz_require_approver(row.created_by_id, actor_id, "Matching a New Zealand settlement", db=db,
                       entity_type="nz_settlement", entity_id=row.id, current_status=row.status)
     remittance = db.get(m.PayrollNzRemittance, row.remittance_id)
     row.status, row.matched_by_id, row.matched_at = "MATCHED", actor_id, datetime.utcnow()

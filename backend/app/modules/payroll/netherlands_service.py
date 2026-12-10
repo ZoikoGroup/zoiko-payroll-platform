@@ -1037,14 +1037,11 @@ def nl_run_preflight(db: Session, run: PayrollRun) -> List[dict]:
                                  action="Recalculate the run"))
             continue
         stale_action = ("Create the correction again" if snapshot.get("correction") else "Recalculate the payslip")
+        # Owner decision 2026-12-09: approval lists only what blocks; Dutch warnings (defaults used, components
+        # skipped, BSN not yet verified) are no longer shown.
         for exc in snapshot.get("exceptions") or []:
-            checks.append(_check(item.employee_id, exc.get("code"), exc.get("message"), exc.get("severity", "WARN")))
-        employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == item.employee_id).first()
-        if employee is not None and (employee.compliance_fields or {}).get("bsn"):
-            sp = nl_profile(db, employee, run.organization_id, run.pay_date)
-            if sp is not None and sp.nl_bsn_verified_at is None:
-                checks.append(_check(item.employee_id, "bsn_unverified", "BSN recorded but not verified", "WARN",
-                                     action="Verify the BSN against the identity document"))
+            if (exc.get("severity") or "WARN") == "BLOCK":
+                checks.append(_check(item.employee_id, exc.get("code"), exc.get("message"), "BLOCK"))
         # NL-046: the series must not have moved since this payslip was calculated.
         current = committed_vcr_state(db, run.organization_id, item.employee_id, run.pay_date.year)
         for family, after in ((snapshot.get("vcr") or {}).get("after") or {}).items():
@@ -1446,6 +1443,16 @@ def _pack_value(db: Session, key: str, on: date):
                    or_(JurisdictionPack.effective_from.is_(None), JurisdictionPack.effective_from <= on),
                    or_(JurisdictionPack.effective_to.is_(None), JurisdictionPack.effective_to >= on))
            .order_by(JurisdictionPack.effective_from.desc()).first())
+    if row is None:
+        # No pack in force (a new year's pack not loaded yet): the latest Active NL pack that has ended keeps
+        # applying, as the payroll pack itself does (tax_resolver carry-forward, 2026-12-09).
+        from app.modules.payroll.engine.tax_resolver import find_latest_ended_pack
+
+        pack = find_latest_ended_pack(db, NL, None, on)
+        if pack is not None:
+            row = (db.query(ContributionRate)
+                   .filter(ContributionRate.jurisdiction_pack_id == pack.id, ContributionRate.component_key == key,
+                           ContributionRate.organization_id.is_(None)).first())
     if row is None:
         return None
     return row.flat_amount if row.flat_amount is not None else (row.text_value or row.employee_rate_pct or row.employer_rate_pct)

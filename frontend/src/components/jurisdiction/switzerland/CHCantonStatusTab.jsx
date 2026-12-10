@@ -37,7 +37,8 @@ export default function CHCantonStatusTab() {
         </h3>
         <p className="text-xs text-foreground-muted">
           Each canton is a jurisdiction state with its own tax pack. Ready = an Active pack in force carrying a QST
-          model, an ACTIVE tariff file for that canton, and FAK child/education amounts at or above the federal minimum.
+          model (or the content-document default), a tax-at-source tariff (ESTV&apos;s official tariff built into payroll, or
+          an imported ACTIVE file), and FAK child/education amounts at or above the federal minimum.
         </p>
       </div>
       <div className="overflow-x-auto rounded-xl border border-border">
@@ -71,7 +72,9 @@ export default function CHCantonStatusTab() {
                   {c.annualModel && <span className="ml-1 rounded-full bg-warning-light px-1.5 py-0.5 text-[10px] font-semibold text-warning" title="Jahresmodell — annual tariff model (S9)">annual</span>}
                 </td>
                 <td className="px-3 py-2">
-                  {c.tariffFileId ? (
+                  {c.builtinTariffYear ? (
+                    <span title="ESTV's official tax-at-source tariff, built into payroll">ESTV {c.builtinTariffYear} (built in)</span>
+                  ) : c.tariffFileId ? (
                     <span className="font-mono">#{c.tariffFileId}</span>
                   ) : (
                     <span className="text-foreground-disabled">none</span>

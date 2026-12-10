@@ -148,12 +148,12 @@ def calculate_final_pay(db: Session, organization_id: int, case_id: int, actor_i
 
 
 def approve_final_pay(db: Session, organization_id: int, case_id: int, actor_id):
-    from app.modules.payroll.service import require_four_eyes
+    from app.modules.payroll.new_zealand_service import nz_require_approver
 
     case = _case(db, organization_id, case_id)
     if case.status != "CALCULATED":
         raise BadRequestException("Only a CALCULATED final pay case can be approved.")
-    require_four_eyes(case.created_by_id, actor_id, "Approving a New Zealand final pay", db=db,
+    nz_require_approver(case.created_by_id, actor_id, "Approving a New Zealand final pay", db=db,
                       entity_type="nz_final_pay_case", entity_id=case.id, current_status=case.status)
     case.status, case.approved_by_id, case.approved_at = "APPROVED", actor_id, datetime.utcnow()
     db.flush()
@@ -354,12 +354,12 @@ def create_correction(db: Session, organization_id: int, original_item_id: int, 
 
 
 def approve_correction(db: Session, organization_id: int, correction_id: int, actor_id):
-    from app.modules.payroll.service import require_four_eyes
+    from app.modules.payroll.new_zealand_service import nz_require_approver
 
     row = _correction(db, organization_id, correction_id)
     if row.status != "DRAFT":
         raise BadRequestException("Only a DRAFT correction can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a New Zealand correction", db=db,
+    nz_require_approver(row.created_by_id, actor_id, "Approving a New Zealand correction", db=db,
                       entity_type="nz_correction", entity_id=row.id, current_status=row.status)
     row.status, row.approved_by_id, row.approved_at = "APPROVED", actor_id, datetime.utcnow()
     db.flush()
@@ -510,12 +510,12 @@ def request_run_exception(db: Session, organization_id: int, run_id: int, payloa
 
 
 def approve_run_exception(db: Session, organization_id: int, exception_id: int, actor_id):
-    from app.modules.payroll.service import require_four_eyes
+    from app.modules.payroll.new_zealand_service import nz_require_approver
 
     row = _exception(db, organization_id, exception_id)
     if row.status != "REQUESTED":
         raise BadRequestException("Only a REQUESTED run exception can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a New Zealand run exception", db=db,
+    nz_require_approver(row.created_by_id, actor_id, "Approving a New Zealand run exception", db=db,
                       entity_type="nz_run_exception", entity_id=row.id, current_status=row.status)
     row.status, row.approved_by_id, row.approved_at = "APPROVED", actor_id, datetime.utcnow()
     db.flush()

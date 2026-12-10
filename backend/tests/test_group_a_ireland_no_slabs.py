@@ -50,3 +50,36 @@ def test_ireland_org_copied_from_a_rates_only_pack_resolves(db, organization):
 
     assert slabs == []
     assert "ie_standard_rate_pct" in rate_map
+
+
+def _ie_pack(db):
+    pack = JurisdictionPack(pack_id="IR-PAYROLL-2026", jurisdiction_country="IE", pack_type="tax",
+                            version="1.0", status="Active", effective_from=date(2026, 1, 1),
+                            effective_to=date(2026, 12, 31))
+    db.add(pack)
+    db.commit()
+    db.add(ContributionRate(organization_id=None, jurisdiction_country="IE", jurisdiction_pack_id=pack.id,
+                            component_key="ie_standard_rate_pct", label="PAYE standard rate",
+                            employee_share="20%", employer_share="-", total="20%",
+                            employee_rate_pct=Decimal("20.0000")))
+    db.commit()
+    return pack
+
+
+def test_run_creation_guard_does_not_demand_tax_slabs_from_ireland(db, organization):
+    """2026-12-09 production bug: the Ireland preview calculated every employee, but Confirm & Create failed with
+    "No statutory configuration found for 'tax slabs' (IE)". create_payroll_run's up-front guard
+    (check_jurisdiction_readiness) demanded slabs from every country; it now uses the same no-slab rule as the
+    calculation's own gate, and the run's pay date."""
+    from app.modules.payroll.schemas import PayrollRunCreate
+
+    _ie_pack(db)
+    out = service.check_jurisdiction_readiness(db, organization.id, "IE", payroll_date=date(2026, 12, 31))
+    assert out["missingSlabs"] is False
+    assert out["ready"] is (not out["missingKeys"])
+    # The guard passes the run's pay date (create_payroll_run itself needs Postgres advisory locks, so it is
+    # checked through its source here; the readiness answer above is what the guard acts on).
+    import inspect
+    src = inspect.getsource(service.create_payroll_run)
+    assert 'payroll_date=getattr(data, "pay_date", None) or data.period_end' in src
+

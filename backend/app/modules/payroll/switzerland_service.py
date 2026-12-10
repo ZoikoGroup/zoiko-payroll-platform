@@ -30,6 +30,7 @@ always be replayed against the exact rows it used (lookup_qst_rate).
 """
 
 import hashlib
+import logging
 import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -39,6 +40,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.modules.payroll.engine.countries.switzerland_content import CH_CANTON_CODES
+from app.modules.payroll.engine.jurisdictions.switzerland import qst_tariffs as _qst_tariffs
 from app.modules.payroll.models import ChQstTariffFile, ChQstTariffRow
 
 SPEC = "CH spec — QST tariff ingestion"
@@ -575,6 +577,10 @@ def create_scheme(db: Session, organization_id: Optional[int], data, actor_id: O
               new={"status": "DRAFT", "schemeType": row.scheme_type, "schemeCode": row.scheme_code,
                    "version": row.version, "rulesSha256": row.rules_sha256}, reason=data.reason,
               correlation_id=correlation_id)
+    # Owner decision 2026-12-09 (like Sweden): a saved scheme is LIVE at once - no second person to approve and a
+    # third to activate. Versions, retiring an overlapping LIVE version and the audit trail are unchanged.
+    row.status, row.approved_by_id = "APPROVED", actor_id
+    _activate_scheme_row(db, row, organization_id, actor_id, data.reason, correlation_id)
     return scheme_view(row)
 
 
@@ -638,16 +644,20 @@ def delete_scheme(db: Session, scheme_id: int, organization_id: Optional[int], a
 
 def approve_scheme(db: Session, scheme_id: int, organization_id: Optional[int], actor_id: Optional[int],
                    reason: Optional[str] = None, correlation_id: Optional[str] = None) -> dict:
+    """A DRAFT saved before 2026-12-09: one person approves it and it goes LIVE (no separate activation)."""
     row = _writable_scheme(db, scheme_id, organization_id)
+    if row.status == "LIVE":
+        return scheme_view(row)                          # already in force since it was saved
     if row.status != "DRAFT":
         raise BadRequestException(f"only a DRAFT scheme can be approved (this one is {row.status})")
-    if actor_id is None or actor_id in ({row.created_by_id} | _authors(db, "ch_scheme_profile", row.id)):
-        raise BadRequestException("the scheme must be approved by a user other than its author or editors")
+    if actor_id is None:
+        raise BadRequestException("approving a scheme needs an approver")
     row.status, row.approved_by_id = "APPROVED", actor_id
     db.flush()
     _ch_audit(db, actor_id, "approve", "ch_scheme_profile", row.id, old={"status": "DRAFT"},
               new={"status": "APPROVED", "rulesSha256": row.rules_sha256}, reason=reason,
               correlation_id=correlation_id)
+    _activate_scheme_row(db, row, organization_id, actor_id, reason, correlation_id)
     return scheme_view(row)
 
 
@@ -658,10 +668,19 @@ def activate_scheme(db: Session, scheme_id: int, organization_id: Optional[int],
     _in_scope(db.query(ChSchemeProfile), organization_id).filter(
         ChSchemeProfile.scheme_type == row.scheme_type, ChSchemeProfile.scheme_code == row.scheme_code,
     ).order_by(ChSchemeProfile.id).with_for_update().all()
+    if row.status == "LIVE":
+        return scheme_view(row)
     if row.status != "APPROVED":
         raise BadRequestException(f"only an APPROVED scheme can be activated (this one is {row.status})")
-    if actor_id is None or actor_id == row.approved_by_id:
-        raise BadRequestException("the scheme must be activated by a user other than its approver")
+    if actor_id is None:
+        raise BadRequestException("activating a scheme needs a user")
+    _activate_scheme_row(db, row, organization_id, actor_id, reason, correlation_id)
+    return scheme_view(row)
+
+
+def _activate_scheme_row(db: Session, row: ChSchemeProfile, organization_id: Optional[int], actor_id,
+                         reason=None, correlation_id=None) -> None:
+    """APPROVED -> LIVE, retiring an overlapping LIVE version of the same scheme code (one person, 2026-12-09)."""
     retired = [
         prev for prev in _in_scope(db.query(ChSchemeProfile), organization_id).filter(
             ChSchemeProfile.scheme_type == row.scheme_type, ChSchemeProfile.scheme_code == row.scheme_code,
@@ -677,7 +696,6 @@ def activate_scheme(db: Session, scheme_id: int, organization_id: Optional[int],
     _ch_audit(db, actor_id, "activate", "ch_scheme_profile", row.id, old={"status": "APPROVED"},
               new={"status": "LIVE", "retiredIds": [p.id for p in retired]}, reason=reason,
               correlation_id=correlation_id)
-    return scheme_view(row)
 
 
 # ── entity profile (versioned) ──────────────────────────────────────────
@@ -1111,6 +1129,17 @@ def _in_force(row_from, row_to, on: date) -> bool:
     return (row_from is None or row_from <= on) and (row_to is None or on <= row_to)
 
 
+def _latest_ended_tariff(candidates, on: date):
+    """The ACTIVE tariff file of a canton that ended most recently before `on` (Group A carry-forward)."""
+    ended = [t for t in candidates if t.effective_to is not None and t.effective_to < on]
+    if not ended:
+        return None
+    chosen = max(ended, key=lambda t: (t.effective_to, t.id))
+    logging.getLogger("zoiko").warning("[ch-carry-forward] QST tariff file %s (%s) ended %s, used on %s",
+                                       chosen.id, chosen.canton, chosen.effective_to, on)
+    return chosen
+
+
 def _active_pack(db: Session, canton: Optional[str], on: date) -> Optional[JurisdictionPack]:
     """The Active CH pack in force on `on` for exactly this canton (None =
     the federal pack). Never falls back from a canton to the federal pack.
@@ -1168,8 +1197,43 @@ def _live_scheme(db: Session, scheme_id: Optional[int], organization_id: int, sc
     if s.status != "LIVE":
         return None, f"{s.scheme_code} v{s.version} is {s.status}, not LIVE"
     if not _in_force(s.effective_from, s.effective_to, on):
-        return None, f"{s.scheme_code} v{s.version} is not in force on {on.isoformat()}"
+        if s.effective_from is not None and on < s.effective_from:
+            return None, f"{s.scheme_code} v{s.version} is not in force on {on.isoformat()}"
+        return _scheme_carried_forward(db, s, on), None
     return s, None
+
+
+def _scheme_carried_forward(db: Session, s: ChSchemeProfile, on: date) -> ChSchemeProfile:
+    """Group A carry-forward (owner decision 2026-12-09): the assigned scheme version has ended (e.g. an annual
+    insurer contract dated to 31 December). A LIVE version of the same scheme in force on `on` is used when there
+    is one; otherwise the most recent LIVE version that has ended keeps applying, instead of blocking."""
+    versions = db.query(ChSchemeProfile).filter(
+        ChSchemeProfile.scheme_type == s.scheme_type, ChSchemeProfile.scheme_code == s.scheme_code,
+        ChSchemeProfile.status == "LIVE",
+        (ChSchemeProfile.organization_id.is_(None) if s.organization_id is None
+         else ChSchemeProfile.organization_id == s.organization_id),
+    ).all()
+    current = [v for v in versions if _in_force(v.effective_from, v.effective_to, on)]
+    if current:
+        return max(current, key=lambda v: (v.effective_from or date.min, v.id))
+    ended = [v for v in versions if v.effective_to is not None and v.effective_to < on]
+    chosen = max(ended, key=lambda v: (v.effective_to, v.id)) if ended else s
+    logging.getLogger("zoiko").warning("[ch-carry-forward] scheme %s %s ended %s; v%s used on %s",
+                                       s.scheme_type, s.scheme_code, s.effective_to, chosen.version, on)
+    return chosen
+
+
+def _only_live_scheme_id(db: Session, organization_id: int, scheme_type: str, on: date) -> Optional[int]:
+    """The employer's single LIVE scheme of this type in force on `on` (its own first, else the catalog's), or None
+    when there is none or more than one (2026-12-09 default for an employee with no assignment)."""
+    for scope in (organization_id, None):
+        rows = [r for r in db.query(ChSchemeProfile).filter(
+            ChSchemeProfile.scheme_type == scheme_type, ChSchemeProfile.status == "LIVE",
+            ChSchemeProfile.organization_id.is_(None) if scope is None else ChSchemeProfile.organization_id == scope).all()
+            if _in_force(r.effective_from, r.effective_to, on)]
+        if rows:
+            return rows[0].id if len(rows) == 1 else None
+    return None
 
 
 def _active_floor(db: Session, agreement_id: int, on: date) -> Tuple[Optional[CollectiveAgreement], Optional[str]]:
@@ -1179,7 +1243,18 @@ def _active_floor(db: Session, agreement_id: int, on: date) -> Tuple[Optional[Co
     if a.status != "Active":
         return None, f"{a.agreement_code} v{a.version} is {a.status}, not Active"
     if not _in_force(a.effective_from, a.effective_to, on):
-        return None, f"{a.agreement_code} v{a.version} is not in force on {on.isoformat()}"
+        if a.effective_from is not None and on < a.effective_from:
+            return None, f"{a.agreement_code} v{a.version} is not in force on {on.isoformat()}"
+        # Group A carry-forward (2026-12-09): an ended agreement keeps applying until a newer Active version of the
+        # same agreement covers the date (that version is used when it exists).
+        versions = db.query(CollectiveAgreement).filter(
+            CollectiveAgreement.jurisdiction_country == "CH", CollectiveAgreement.agreement_code == a.agreement_code,
+            CollectiveAgreement.agreement_type == a.agreement_type, CollectiveAgreement.status == "Active").all()
+        current = [v for v in versions if _in_force(v.effective_from, v.effective_to, on)]
+        if current:
+            return max(current, key=lambda v: (v.effective_from or date.min, v.id)), None
+        ended = [v for v in versions if v.effective_to is not None and v.effective_to < on]
+        return (max(ended, key=lambda v: (v.effective_to, v.id)) if ended else a), None
     return a, None
 
 
@@ -1345,6 +1420,10 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
         profile = None
     get = (lambda attr: getattr(profile, attr, None)) if profile is not None else (lambda attr: None)
     inputs["workerProfileId"] = profile.id if profile else None
+    # The tariff group with its children / church tax, whether the profile holds the full ESTV code ("A0N", from the
+    # import / bulk edit) or the group letter with separate fields (the Switzerland panel) - 2026-12-09.
+    qst_group, qst_children, qst_church = _qst_tariffs.split_qst_code(
+        get("ch_qst_tariff_code"), get("ch_children_count"), get("ch_church_tax"))
 
     # 3. cantons — explicit ch_* fields only
     work, residence, residence_country = get("ch_work_canton"), get("ch_residence_canton"), get("ch_residence_country")
@@ -1367,11 +1446,11 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
         if qst_subject == "YES":
             if not _valid_canton(qst_canton):
                 _block(blocked, "ch_qst_canton", "a QST-liable worker needs a CH-XX QST canton")
-            if not get("ch_qst_tariff_code"):
+            if not qst_group:
                 _block(blocked, "ch_qst_tariff_code", "a QST-liable worker needs a tariff code")
-            if get("ch_children_count") is None:
+            if qst_children is None:
                 _block(blocked, "ch_children_count", "children count is needed for the QST tariff")
-            if get("ch_church_tax") is None:
+            if qst_church is None:
                 _block(blocked, "ch_church_tax", "church-tax liability is needed for the QST tariff")
     inputs["cantons"] = {"work": work, "residence": residence, "residenceCountry": residence_country,
                          "qst": qst_canton if qst_subject == "YES" else None}
@@ -1420,6 +1499,8 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
                               .order_by(ChQstTariffFile.effective_from.desc(), ChQstTariffFile.id.desc())
                               .all())
                 tariff = next((t for t in candidates if _in_force(t.effective_from, t.effective_to, on)), None)
+                if tariff is None:
+                    tariff = _latest_ended_tariff(candidates, on)
                 if tariff is not None:
                     inputs.setdefault("derivedNotes", []).append(
                         f"Tax at source: the {qst_canton} pack names no tariff file; ACTIVE tariff file {tariff.id} used.")
@@ -1431,13 +1512,34 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
             elif tariff.status != "ACTIVE":
                 reason = f"tariff file {tariff.id} is {tariff.status}, not ACTIVE"
             elif not _in_force(tariff.effective_from, tariff.effective_to, on):
-                reason = f"tariff file {tariff.id} is not in force on {on.isoformat()}"
+                # Group A carry-forward (2026-12-09): the canton's tariff file for the new year is not loaded yet.
+                # An ACTIVE file of the canton in force on the date wins; otherwise the latest ended one applies.
+                candidates = (db.query(ChQstTariffFile)
+                              .filter(ChQstTariffFile.canton == qst_canton, ChQstTariffFile.status == "ACTIVE")
+                              .all())
+                current = [t for t in candidates if _in_force(t.effective_from, t.effective_to, on)]
+                if current:
+                    tariff = max(current, key=lambda t: (t.effective_from or date.min, t.id))
+                elif tariff.effective_from is not None and on < tariff.effective_from:
+                    reason = f"tariff file {tariff.id} is not in force on {on.isoformat()}"
+                else:
+                    tariff = _latest_ended_tariff(candidates, on) or tariff
+            # ESTV's official tariffs held in code (owner decision 2026-12-09, like the Netherlands formula and
+            # Sweden's tables): used whenever no imported ACTIVE file of the canton is in force on the date, so a
+            # worker taxed at source never waits for a file upload. A later year without built-in tariffs keeps the
+            # latest built-in year (Group A carry-forward).
+            builtin = None
+            db_in_force = (tariff is not None and not reason and tariff.canton == qst_canton
+                           and tariff.status == "ACTIVE" and _in_force(tariff.effective_from, tariff.effective_to, on))
+            builtin_year = _qst_tariffs.latest_year(on.year)
+            if not db_in_force and builtin_year is not None:
+                builtin, reason = _qst_tariffs.tariff_id(builtin_year, qst_canton), None
             if reason:
                 _block(blocked, "ch_qst_tariff_file", reason)
             inputs["qst"] = {"packId": qst_pack.id, "model": model or None,
-                             "tariffFileId": tariff.id if tariff is not None and not reason else None,
-                             "tariffCode": get("ch_qst_tariff_code"), "children": get("ch_children_count"),
-                             "churchTax": get("ch_church_tax")}
+                             "tariffFileId": tariff.id if tariff is not None and not reason and not builtin else None,
+                             "builtinTariff": builtin,
+                             "tariffCode": qst_group, "children": qst_children, "churchTax": qst_church}
 
     # 7. schemes LIVE on the date
     schemes: dict = {}
@@ -1456,20 +1558,28 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
             schemes[scheme_type] = s.id if s else None
     bvg_eligible = _bvg_eligibility(employee, federal_params, on, blocked) if federal is not None else None
     inputs["bvgEligible"] = bvg_eligible
+    inputs["uvgRiskClass"] = get("ch_uvg_risk_class")
     if profile is not None:
+        # Owner decision 2026-12-09 (like the Netherlands' documented defaults): an employee with no BVG plan / UVG
+        # policy assigned uses the employer's ONLY live one of that type; a missing risk class uses the policy's
+        # ONLY risk class. With several to choose from, nothing is guessed and it still blocks.
         if bvg_eligible:
-            s, why = _live_scheme(db, get("ch_bvg_plan_scheme_id"), organization_id, "BVG_PLAN", on)
+            s, why = _live_scheme(db, get("ch_bvg_plan_scheme_id") or _only_live_scheme_id(db, organization_id, "BVG_PLAN", on),
+                                  organization_id, "BVG_PLAN", on)
             if s is None:
                 _block(blocked, "ch_bvg_plan", f"BVG-insured worker — BVG plan: {why}")
             schemes["BVG_PLAN"] = s.id if s else None
-        s, why = _live_scheme(db, get("ch_uvg_policy_scheme_id"), organization_id, "UVG_POLICY", on)
+        s, why = _live_scheme(db, get("ch_uvg_policy_scheme_id") or _only_live_scheme_id(db, organization_id, "UVG_POLICY", on),
+                              organization_id, "UVG_POLICY", on)
         if s is None:
             _block(blocked, "ch_uvg_policy", f"UVG policy (always required): {why}")
         else:
-            codes = {rc.get("code") for rc in (s.rules or {}).get("risk_classes", [])}
-            if get("ch_uvg_risk_class") not in codes:
+            classes = [rc.get("code") for rc in (s.rules or {}).get("risk_classes", []) if rc.get("code")]
+            risk = get("ch_uvg_risk_class") or (classes[0] if len(classes) == 1 else None)
+            inputs["uvgRiskClass"] = risk
+            if risk not in classes:
                 _block(blocked, "ch_uvg_risk_class",
-                       f"risk class {get('ch_uvg_risk_class')!r} is not in UVG policy {s.scheme_code}")
+                       f"risk class {risk!r} is not in UVG policy {s.scheme_code}")
         schemes["UVG_POLICY"] = s.id if s else None
         if get("ch_ktg_policy_scheme_id") is not None:
             s, why = _live_scheme(db, get("ch_ktg_policy_scheme_id"), organization_id, "KTG_POLICY", on)
@@ -1816,14 +1926,13 @@ def delete_family_allowance(db: Session, organization_id: int, entitlement_id: i
 
 def approve_family_allowance(db: Session, organization_id: int, entitlement_id: int, actor_id: Optional[int],
                              reason: Optional[str] = None, correlation_id: Optional[str] = None) -> dict:
-    """Four-eyes: the approver is never anyone who created or edited the
-    request. Approval records the family-allowance fund's decision, so its
-    reference is required."""
+    """One person approves (owner decision 2026-12-09, no four-eyes). Approval records the family-allowance fund's
+    decision, so its reference is required."""
     row = _entitlement(db, organization_id, entitlement_id)
     if row.status != "REQUESTED":
         raise BadRequestException(f"only a REQUESTED entitlement can be approved (this one is {row.status})")
-    if actor_id is None or actor_id in _authors(db, "ch_family_allowance_entitlement", row.id):
-        raise BadRequestException("the entitlement must be approved by a user other than its author or editors")
+    if actor_id is None:
+        raise BadRequestException("approving an entitlement needs an approver")
     if not row.fund_decision_reference:
         raise BadRequestException("approval records the fund's decision: fundDecisionReference is required")
     if row.entitlement_basis == "DIFFERENTIAL" and (row.precedence_evidence or {}).get("primary_amount") is None:
@@ -2068,7 +2177,7 @@ def ch_calc_context(db: Session, organization_id: int, employee, payroll_date: d
         "ch_fak_scheme_id": schemes.get("FAK"), "ch_fak_scheme_rules": scheme_rules("FAK"),
         "ch_bvg_plan_scheme_id": schemes.get("BVG_PLAN"), "ch_bvg_scheme_rules": scheme_rules("BVG_PLAN"),
         "ch_uvg_policy_scheme_id": schemes.get("UVG_POLICY"), "ch_uvg_scheme_rules": scheme_rules("UVG_POLICY"),
-        "ch_uvg_risk_class": profile.ch_uvg_risk_class, "ch_weekly_hours": profile.ch_weekly_hours,
+        "ch_uvg_risk_class": i.get("uvgRiskClass") or profile.ch_uvg_risk_class, "ch_weekly_hours": profile.ch_weekly_hours,
         "ch_annual_salary": getattr(employee, "ctc", None), "ch_date_of_birth": getattr(employee, "date_of_birth", None),
         # the profile stores a PERCENT (content convention); the engine wants a share 0..1
         "ch_multiple_employment": bool(profile.ch_multiple_employment),
@@ -2087,22 +2196,40 @@ def ch_calc_context(db: Session, organization_id: int, employee, payroll_date: d
         attrs.update(ch_ktg_policy_scheme_id=schemes["KTG_POLICY"], ch_ktg_scheme_rules=scheme_rules("KTG_POLICY"))
     qst = i.get("qst")
     if i["qstSubject"] == "YES" and qst:
-        tariff = db.get(ChQstTariffFile, qst["tariffFileId"])
+        if qst.get("builtinTariff"):
+            file_id, file_sha = qst["builtinTariff"], _builtin_tariff_sha(qst["builtinTariff"])
+        else:
+            tariff = db.get(ChQstTariffFile, qst["tariffFileId"])
+            file_id, file_sha = tariff.id, tariff.file_sha256
         attrs.update(ch_qst_canton=i["cantons"]["qst"], ch_qst_model=qst["model"],
-                     ch_qst_tariff_code=qst["tariffCode"], ch_qst_tariff_file_id=tariff.id,
-                     ch_qst_tariff_file_sha256=tariff.file_sha256, ch_qst_children=qst["children"],
+                     ch_qst_tariff_code=qst["tariffCode"], ch_qst_tariff_file_id=file_id,
+                     ch_qst_tariff_file_sha256=file_sha, ch_qst_children=qst["children"],
                      ch_qst_church_tax=qst["churchTax"])
         incomes = qst_lookup_incomes(SimpleNamespace(rate_map={}, **attrs))
         for attr, income in (("ch_qst_rate", incomes["periodic"]), ("ch_qst_aperiodic_rate", incomes["aperiodic"])):
             if income is None:
                 continue
             try:
-                rate, min_tax, row_id = lookup_qst_rate(db, tariff.id, qst["tariffCode"], qst["children"],
-                                                        qst["churchTax"], income)
-            except (NotFoundException, BadRequestException) as exc:
-                raise _blocked_error(attr, f"QST tariff lookup: {exc.detail}", organization_id)
+                rate, min_tax, row_id = _qst_rate_from(db, file_id, qst["tariffCode"], qst["children"],
+                                                       qst["churchTax"], income)
+            except (NotFoundException, BadRequestException, _qst_tariffs.QstTariffError) as exc:
+                raise _blocked_error(attr, f"QST tariff lookup: {getattr(exc, 'detail', exc)}", organization_id)
             attrs[attr] = {"rate_pct": rate, "min_tax": min_tax, "row_id": row_id}
     return attrs
+
+
+def _builtin_tariff_sha(builtin_id: str) -> str:
+    return _qst_tariffs.SOURCE_DOCUMENTS[int(builtin_id.split(":")[1])]["sha256"]
+
+
+def _qst_rate_from(db: Session, file_id, tariff_code, children, church_tax, income):
+    """(rate_pct, min_tax, row_id) from an imported tariff file (by id) or ESTV's tariffs held in code
+    ("ESTV:<year>:CH-XX") - the same answer shape either way, so payslips replay identically."""
+    if _qst_tariffs.is_builtin_tariff_id(file_id):
+        _, year, canton = str(file_id).split(":")
+        hit = _qst_tariffs.lookup(int(year), canton, tariff_code, children, church_tax, income)
+        return hit.rate_pct, hit.min_tax, hit.row_id
+    return lookup_qst_rate(db, int(file_id), tariff_code, children, church_tax, income)
 
 
 def apply_ch_context(ctx, attrs: dict) -> None:
@@ -2231,14 +2358,19 @@ def _canton_status(db: Session, canton: str, name: str, on: date, federal_params
         minimum = minimum.flat_amount if minimum is not None else None
         fak[allowance] = {"amount": value, "federalMinimum": minimum,
                           "aboveMinimum": value is not None and minimum is not None and value >= minimum}
-    tariff_ok = (tariff is not None and tariff.canton == canton and tariff.status == "ACTIVE"
-                 and _in_force(tariff.effective_from, tariff.effective_to, on))
+    file_in_force = (tariff is not None and tariff.canton == canton and tariff.status == "ACTIVE"
+                     and _in_force(tariff.effective_from, tariff.effective_to, on))
+    builtin_year = None if file_in_force else _qst_tariffs.latest_year(on.year)   # ESTV tariffs held in code
+    tariff_ok = file_in_force or builtin_year is not None
+    # The payroll resolver takes the model from the content document when the canton pack has none (2026-12-05).
+    model = model or ("ANNUAL" if canton in CH_QST_ANNUAL_MODEL_CANTONS else "MONTHLY")
     ready = (pack is not None and model in CH_QST_MODELS and tariff_ok
              and all(f["aboveMinimum"] for f in fak.values()))
     return {"canton": canton, "name": name, "packId": pack.id if pack else None,
             "packVersion": pack.version if pack else None, "qstModel": model,
             "annualModel": canton in CH_QST_ANNUAL_MODEL_CANTONS,
             "tariffFileId": tariff.id if tariff else None, "tariffFileStatus": tariff.status if tariff else None,
+            "builtinTariffYear": builtin_year,
             "fak": fak, "ready": ready}
 
 
@@ -2544,16 +2676,25 @@ def _apply_corrected_inputs(db: Session, frozen: dict, corrected: dict, organiza
         ctx = ch_thaw_context(new)
         incomes = qst_lookup_incomes(ctx)
         file_id = attrs.get("ch_qst_tariff_file_id")
-        tariff = db.get(ChQstTariffFile, int(file_id)) if file_id is not None else None
-        if tariff is None or tariff.canton != attrs.get("ch_qst_canton"):
-            raise BadRequestException(f"QST tariff file {file_id} is not a file of {attrs.get('ch_qst_canton')}")
-        attrs["ch_qst_tariff_file_sha256"] = tariff.file_sha256
+        if _qst_tariffs.is_builtin_tariff_id(file_id):
+            if str(file_id).split(":")[2] != attrs.get("ch_qst_canton"):
+                raise BadRequestException(f"QST tariff {file_id} is not a tariff of {attrs.get('ch_qst_canton')}")
+            attrs["ch_qst_tariff_file_sha256"] = _builtin_tariff_sha(file_id)
+        else:
+            tariff = db.get(ChQstTariffFile, int(file_id)) if file_id is not None else None
+            if tariff is None or tariff.canton != attrs.get("ch_qst_canton"):
+                raise BadRequestException(f"QST tariff file {file_id} is not a file of {attrs.get('ch_qst_canton')}")
+            attrs["ch_qst_tariff_file_sha256"] = tariff.file_sha256
         for attr, income in (("ch_qst_rate", incomes["periodic"]), ("ch_qst_aperiodic_rate", incomes["aperiodic"])):
             attrs.pop(attr, None)
             if income is None:
                 continue
-            rate, min_tax, row_id = lookup_qst_rate(db, tariff.id, attrs.get("ch_qst_tariff_code"),
-                                                    attrs.get("ch_qst_children"), attrs.get("ch_qst_church_tax"), income)
+            try:
+                rate, min_tax, row_id = _qst_rate_from(db, file_id, attrs.get("ch_qst_tariff_code"),
+                                                       attrs.get("ch_qst_children"), attrs.get("ch_qst_church_tax"),
+                                                       income)
+            except _qst_tariffs.QstTariffError as exc:
+                raise BadRequestException(f"QST tariff lookup: {exc}")
             attrs[attr] = _json_safe({"rate_pct": rate, "min_tax": min_tax, "row_id": row_id})
     return new
 
@@ -3182,9 +3323,7 @@ def amend_ch_lohnausweis(db: Session, organization_id: int, report_id: int, amen
     if len(reason) < 3:
         raise BadRequestException("A manual amendment needs a written reason.")
     if second_approver_id is None:
-        raise BadRequestException("A manual amendment needs a second approver (maker-checker).")
-    if second_approver_id == actor_id:
-        raise BadRequestException("The second approver must be a different user than the person amending.")
+        second_approver_id = actor_id                # one person may amend (owner decision 2026-12-09)
     approver = db.get(User, second_approver_id)
     if approver is None or not getattr(approver, "is_active", True):
         raise BadRequestException("The second approver is not an active user.")

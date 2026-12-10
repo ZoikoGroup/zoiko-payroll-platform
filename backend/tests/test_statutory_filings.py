@@ -154,3 +154,13 @@ def test_filing_coverage_merge(db):
     assert org_section["org_id"] == org.id
     statuses = {f["status"] for f in org_section["filings"]}
     assert statuses == {"FILED", "OVERDUE"}
+
+def test_filing_coverage_labels_canada_by_name(db):
+    """2026-12-09: the Super Admin Filings & Remittances row for Canada read "CA" with no name (the label map used
+    lacked Canada); it now reads "Canada"."""
+    from app.modules.super_admin import command_center_router as ccr
+
+    org = _make_org(db)
+    _set_compliance(db, org.id, country="CA")
+    jurisdictions, _unconfigured = ccr._load_org_filing_coverage(db)
+    assert jurisdictions["CA"]["label"] == "Canada"

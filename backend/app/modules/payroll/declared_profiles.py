@@ -156,13 +156,17 @@ def _ch() -> List[Declared]:
         Declared("ch_permit_type", "Residence permit", "text", pattern=r"^[A-Za-z]{1,3}$",
                  error="Permit type is its letter code (e.g. B, C, G, L)."),
         Declared("ch_qst_subject", "Taxed at source (QST)", "select", tuple(CH_QST_SUBJECT_VALUES)),
-        Declared("ch_qst_tariff_code", "QST tariff code", "text", pattern=r"^[A-Za-z][0-9]{1,2}[YNyn]$",
-                 error="QST tariff code is like A0N (tariff letter, children, church tax Y/N)."),
+        Declared("ch_qst_tariff_code", "QST tariff code", "text", pattern=r"^[A-Za-z]([0-9]{1,2}[YNyn])?$",
+                 error="QST tariff code is the tariff letter (A) or the full ESTV code like A0N (letter, children, "
+                       "church tax Y/N)."),
         Declared("ch_marital_status", "Marital status", "select", ("SINGLE", "MARRIED", "REGISTERED_PARTNERSHIP", "DIVORCED", "WIDOWED", "SEPARATED")),
         Declared("ch_children_count", "Children", "text", pattern=r"^\d{1,2}$", error="Children must be a whole number."),
         Declared("ch_church_tax", "Church tax", "select", _YES_NO),
         Declared("ch_weekly_hours", "Weekly hours", "text", pattern=r"^\d{1,3}(\.\d{1,2})?$",
                  error="Weekly hours must be a number such as 42."),
+        Declared("ch_uvg_risk_class", "UVG risk class", "text", pattern=r"^[A-Za-z0-9_-]{1,20}$",
+                 error="UVG risk class is the code from the employer's accident policy (e.g. A1).",
+                 note="Optional when the employer's accident policy has only one risk class."),
     ]
 
 
@@ -194,8 +198,32 @@ def _nl() -> List[Declared]:
     ]
 
 
+def _sa() -> List[Declared]:
+    """Saudi Arabia (2026-12-10): the statutory profile could only be made one employee at a time in the Saudi panel,
+    so an imported workforce was blocked ("no Saudi statutory profile in force"). Same vocabularies as the engine."""
+    from app.modules.payroll.engine.countries import saudi_arabia as sa_engine, saudi_arabia_content as c
+
+    return [
+        Declared("sa_worker_class", "Worker class (GOSI)", "select", tuple(c.WORKER_CLASSES_SUPPORTED),
+                 note="SAUDI or NON_SAUDI; decides the GOSI branches (GCC and domestic workers are not supported)."),
+        Declared("sa_cohort", "GOSI cohort (Saudi workers)", "select", tuple(sa_engine.COHORTS),
+                 note="Saudi workers only: NEW or LEGACY pension system, from GOSI."),
+        Declared("sa_cohort_evidence_ref", "GOSI cohort evidence reference", "text",
+                 note="Saudi workers only: the GOSI / onboarding reference for the cohort."),
+        # Owner decision 2026-12-10 (Option 2): the spec's GOSI classification stays (only basic + housing count; other
+        # allowances need a signed rule), so the wage registered with GOSI is importable - without it an employee paid a
+        # special allowance is blocked.
+        Declared("sa_contributory_wage", "Registered GOSI contributory wage (SAR per month)", "text",
+                 pattern=r"^\d{1,9}(\.\d{1,2})?$", error="Registered GOSI contributory wage must be an amount in SAR.",
+                 note="The monthly wage registered with GOSI. Needed when the employee is paid any allowance other than "
+                      "basic and housing."),
+        Declared("sa_contributory_wage_gosi_ref", "GOSI registration reference (contributory wage)", "text",
+                 note="Optional: the GOSI reference for the registered wage."),
+    ]
+
+
 _BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch,
-                                                      "NL": _nl}
+                                                      "NL": _nl, "SA": _sa}
 
 
 def declared_fields(country: str) -> List[Declared]:
@@ -235,7 +263,7 @@ def _apply_nz(db, employee, facts: dict, actor_id) -> List[str]:
         nz.record_nz_tax_profile(db, employee.organization_id, employee.id, {
             "effective_from": _effective_from(employee), "tax_code": code, "tax_code_source": facts["nz_tax_code_source"],
             "ird_number_state": facts["nz_ird_number_state"]}, actor_id, reason="Declared on the employee record (import / form)")
-        done.append("tax profile (draft)")
+        done.append("tax profile")
     state = str(facts.get("nz_kiwisaver_state") or "").upper()
     if state and db.query(K.id).filter(K.employee_id == employee.id).first() is None:
         payload = {"effective_from": _effective_from(employee), "membership_state": state}
@@ -243,7 +271,7 @@ def _apply_nz(db, employee, facts: dict, actor_id) -> List[str]:
             payload["employee_rate_pct"] = facts["nz_kiwisaver_employee_rate"]
         nz.record_nz_kiwisaver_election(db, employee.organization_id, employee.id, payload, actor_id,
                                         reason="Declared on the employee record (import / form)")
-        done.append("KiwiSaver election (draft)")
+        done.append("KiwiSaver election")
     return done
 
 
@@ -390,7 +418,9 @@ _APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
           "SE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SE"),
           "IT": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "IT", _upper_convert("it_tax_domicile_comune")),
           "CH": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "CH", _ch_convert),
-          "NL": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "NL", _nl_convert)}
+          "NL": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "NL", _nl_convert),
+          "SA": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SA",
+                                                                _upper_convert("sa_worker_class", "sa_cohort"))}
 
 
 def apply_declared_profiles(db, employee, actor_id: Optional[int] = None) -> List[str]:
