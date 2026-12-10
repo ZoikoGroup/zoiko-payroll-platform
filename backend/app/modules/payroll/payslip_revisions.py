@@ -89,7 +89,7 @@ def _figures(db: Session, organization_id: int, item: PayslipItem, run: PayrollR
 
     country = item.country_code or _resolve_org_country(db, organization_id)
     data = _serialize_payslip(item, run, country=country)
-    earnings, deductions = payslip_line_items_coded(dict(data), _normalize_country(country or "IN"))
+    earnings, deductions = payslip_line_items_coded(dict(data), _normalize_country(country))
     return {
         "gross": Decimal(str(data.get("salary") or 0)), "net": Decimal(str(data.get("netPay") or 0)),
         "lines": {f"{kind}:{code}": {"kind": kind, "code": code, "label": label, "amount": float(amount or 0)}

@@ -157,7 +157,7 @@ def _line_totals(db, org, rows):
     totals: Dict[tuple, Decimal] = OrderedDict()
     for item, run, _code, country, currency in rows:
         data = _serialize_payslip(item, run, country=country)
-        earnings, deductions = payslip_line_items_coded(dict(data), _normalize_country(country or "IN"))
+        earnings, deductions = payslip_line_items_coded(dict(data), _normalize_country(country))
         for kind, lines in (("Earning", earnings), ("Deduction", deductions)):
             for code, label, amount in lines:
                 key = (country, currency, kind, code, label)
