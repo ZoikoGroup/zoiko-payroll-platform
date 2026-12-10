@@ -240,15 +240,33 @@ def _au_convert_weekly_to_period(weekly_amount: Decimal, pay_frequency: str) -> 
     return weekly_amount * denominator / numerator
 
 
+AU_MISSING_TFN_WARNING = (
+    "No TFN declaration status is recorded for this employee, so PAYG was withheld at the ATO's "
+    "no-TFN rate (Schedule 1 Scale 4; Schedule 15 for working holiday makers), not the ordinary scale. "
+    "To move them onto the ordinary scale: record their TFN status on their Australia statutory "
+    "profile (PROVIDED, or EXEMPTION if they hold a TFN exemption)."
+)
+
+
+def au_tfn_status_missing(ctx) -> bool:
+    """True when no TFN status is on file (None/blank). Such an employee is
+    withheld at the no-TFN rate (owner decision 2026-12-10) — the ATO rule
+    when no TFN declaration has been given."""
+    return not (getattr(ctx, "au_tfn_status", None) or "").strip()
+
+
+def _au_no_tfn_rate_applies(ctx) -> bool:
+    return ctx.au_tfn_status == "NOT_PROVIDED" or au_tfn_status_missing(ctx)
+
+
 def _resolve_au_payg_scale(ctx: PayrollContext) -> str:
     """§9's "No TFN -> Scale 4" is checked first since it overrides every
-    other declaration. An UNSET au_tfn_status resolves through the
-    ORDINARY scale path below (as if a TFN were on file) — same "unset
-    means the standard path, not the most punitive edge case" convention
-    UK's unset tax_code already uses; Scale 4 applies only when this is
-    EXPLICITLY "NOT_PROVIDED", a real recorded fact, never inferred from
-    absence. See models.PayrollEmployee.au_tfn_status's own docstring."""
-    if ctx.au_tfn_status == "NOT_PROVIDED" and ctx.au_residency_status != "WORKING_HOLIDAY_MAKER":
+    other declaration. An UNSET au_tfn_status is treated as no TFN on file
+    and withheld at the no-TFN rate (Scale 4 — Schedule 15's no-TFN rate for
+    working holiday makers), with a visible run warning; only an explicit
+    "PROVIDED"/"EXEMPTION" uses the ordinary scale path below. (Changed
+    2026-12-10; previously an unset status silently took the ordinary scale.)"""
+    if _au_no_tfn_rate_applies(ctx) and ctx.au_residency_status != "WORKING_HOLIDAY_MAKER":
         return "SCALE_4"
     if ctx.au_residency_status == "WORKING_HOLIDAY_MAKER":
         return "SCALE_WHM"
@@ -438,13 +456,13 @@ def _calculate_au_payg_schedule1(ctx: PayrollContext, period_gross: Decimal) -> 
         # "FLAT_RATE_NO_YTD_CAP", exactly as it always has.
         rate = resolve_jurisdiction_parameter(
             ctx.rate_map,
-            "whm_no_tfn_rate" if ctx.au_tfn_status == "NOT_PROVIDED" else "whm_rate",
-            _AU_WHM_NO_TFN_RATE if ctx.au_tfn_status == "NOT_PROVIDED" else _AU_WHM_RATE,
+            "whm_no_tfn_rate" if _au_no_tfn_rate_applies(ctx) else "whm_rate",
+            _AU_WHM_NO_TFN_RATE if _au_no_tfn_rate_applies(ctx) else _AU_WHM_RATE,
             side="employee", country="AU",
         )
         earnings = _au_floor_dollars(period_gross)
         can_compute_real_above_cap = (
-            ctx.au_tfn_status != "NOT_PROVIDED" and rate == _AU_WHM_RATE
+            not _au_no_tfn_rate_applies(ctx) and rate == _AU_WHM_RATE
             and ctx.ytd_whm_earnings_before is not None
         )
         if can_compute_real_above_cap:
@@ -811,6 +829,7 @@ def calculate(ctx: PayrollContext) -> dict:
         # every WHM employee whose YTD tracking isn't wired yet.
         ytd_whm_earnings_after=payg_trace.get("ytd_whm_earnings_after"),
         au_whm_cap_exceeded=payg_trace.get("whm_cap_exceeded", False),
+        calculation_warnings=[AU_MISSING_TFN_WARNING] if au_tfn_status_missing(ctx) else None,
     )
 
 
