@@ -32,7 +32,7 @@ import re
 import time
 
 FACTS = {"steuer_id": "12345678901", "rv_nummer": "12345678A123", "steuerklasse": "I", "krankenkasse": "Test Kasse",
-         "iban": "DE89370400440532013000"}
+         "iban": "DE00000000000000000001"}
 
 
 def _register(http, db):

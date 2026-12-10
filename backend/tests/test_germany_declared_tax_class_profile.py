@@ -9,7 +9,7 @@ import pytest
 
 PERIOD = (date(2026, 11, 1), date(2026, 11, 30))
 FACTS = {"steuer_id": "12345678901", "rv_nummer": "12345678A123", "steuerklasse": "iii",
-         "krankenkasse": "Test Kasse", "iban": "DE89370400440532013000"}
+         "krankenkasse": "Test Kasse", "iban": "DE00000000000000000001"}
 KEY = "de.employee.statutory_profile"
 
 
@@ -99,7 +99,7 @@ def test_bulk_import_creates_the_profile(db, organization):
     out = service.bulk_create_employees(
         db, BulkEmployeeRequest(countryCode="DE", employees=[BulkEmployeeItem(
             name="Bert Test", email="bert.test@example.com", dateOfJoining="2025-02-03", dateOfBirth="1988-05-05", ctc="52000",
-            complianceFields={**FACTS, "steuer_id": "98765432109", "iban": "DE02120300000000202051", "steuerklasse": "I"})]),
+            complianceFields={**FACTS, "steuer_id": "98765432109", "iban": "DE00000000000000000002", "steuerklasse": "I"})]),
         organization.id, actor_id=1)
 
     assert not out["failed"], out["failed"]
