@@ -422,6 +422,13 @@ def _fr_emp_facts(ctx: Ctx):
     return ("France employee facts missing - enter them on the employee record, they are never assumed: " + ", ".join(missing)) if missing else None
 
 
+def _fr_pack_has_neutral_grid(ctx: Ctx) -> bool:
+    from app.modules.payroll.models import TaxSlab
+
+    pack = _active_tax_pack(ctx)
+    return pack is not None and any(r.rule_type == "FR_PAS_NEUTRAL" for r in _pack_rows(ctx, TaxSlab, pack))
+
+
 @requirement(key="fr.employee.pas_rate", country="FR", level="employee", category="EMP",
              label="PAS (prélèvement à la source) rate record covering the pay date",
              fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > PAS rates (enter or import the DGFiP rate return; an Org Admin approves it)",
@@ -430,8 +437,26 @@ def _fr_emp_facts(ctx: Ctx):
 def _fr_emp_pas(ctx: Ctx):
     from app.modules.payroll import service
 
-    return None if service.get_active_france_pas_rate(ctx.db, ctx.org_id, ctx.emp.id, as_of=ctx.pay_date) else \
-        f"France PAS rate not available: no PAS record covers {ctx.pay_date.isoformat()} (PAS_NOT_RESOLVED)."
+    if service.get_active_france_pas_rate(ctx.db, ctx.org_id, ctx.emp.id, as_of=ctx.pay_date):
+        return None
+    if _fr_pack_has_neutral_grid(ctx):
+        return None                          # the engine calculates on the pack's neutral grid and warns: see fr.employee.pas_neutral_default
+    return f"France PAS rate not available: no PAS record covers {ctx.pay_date.isoformat()} (PAS_NOT_RESOLVED)."
+
+
+@requirement(key="fr.employee.pas_neutral_default", country="FR", level="employee", category="EMP", severity="warning",
+             label="PAS: no personalised rate recorded, so the statutory neutral grid will be applied",
+             fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > PAS rates (enter or import the DGFiP rate return; an Org Admin approves it)",
+                     path="/payroll/employer-statutory?tab=fr", available=True, who="org admin / payroll admin + a different approver"),
+             description="No PERSONALIZED or NEUTRAL PAS record covers the pay date, but the Active pack carries the FR_PAS_NEUTRAL grid, so the engine "
+                         "calculates the employee on it (the law's rate when no rate was notified) and warns on the run. Payroll is not blocked.")
+def _fr_emp_pas_neutral_default(ctx: Ctx):
+    from app.modules.payroll import service
+
+    if service.get_active_france_pas_rate(ctx.db, ctx.org_id, ctx.emp.id, as_of=ctx.pay_date) or not _fr_pack_has_neutral_grid(ctx):
+        return None
+    return (f"No PAS record covers {ctx.pay_date.isoformat()}: this employee will be calculated on the statutory neutral PAS grid. "
+            "Record the rate the DGFiP notified to move them onto their personalised rate.")
 
 
 # ── Ireland (ZP-IE-ENG-001), 2026-12-04 ──────────────────────────────────

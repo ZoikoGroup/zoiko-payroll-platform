@@ -524,6 +524,11 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
           <p className="mt-1 text-[12px] text-warning">
             Values were derived because the employee record had none (hover over each row&apos;s amber badge to see them). They are included in the totals.
           </p>
+          <ul data-testid="warnings-banner-list" className="mt-1 list-disc pl-5 text-[12px] text-warning">
+            {enrichedEmployees.filter((e) => !e.blocked && e.warnings?.length).slice(0, 10).map((e) => (
+              <li key={e.id}>{e.name || e.employeeName || `Employee ${e.id}`}: {e.warnings[0]}</li>
+            ))}
+          </ul>
         </div>
       )}
 
