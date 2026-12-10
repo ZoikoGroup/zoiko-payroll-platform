@@ -102,6 +102,7 @@ async def lifespan(app: FastAPI):
     from app.modules.assisted_access.models import ensure_tables
     from app.modules.assist.scheduler import start_assist_scheduler, stop_assist_scheduler
     from app.modules.auth.scheduler import start_token_cleanup_scheduler, stop_token_cleanup_scheduler
+    from app.modules.payroll.pack_expiry_alert import start_pack_expiry_alert_scheduler, stop_pack_expiry_alert_scheduler
     from app.modules.billing.scheduler import (
         start_trial_scheduler, stop_trial_scheduler,
         start_dunning_scheduler, stop_dunning_scheduler,
@@ -118,6 +119,7 @@ async def lifespan(app: FastAPI):
     start_bwm_aggregation_scheduler(run_now=True)
     start_trial_reminder_scheduler(run_now=True)
     start_token_cleanup_scheduler(run_now=True)
+    start_pack_expiry_alert_scheduler()
     ensure_tables()
     # ZP-PRIV Part D supersedes Assisted Access: close any legacy session
     # still open (its tokens are refused regardless), then run the JIT
@@ -145,6 +147,7 @@ async def lifespan(app: FastAPI):
 
     logger.info("Zoiko Payroll Platform backend is ready.")
     yield
+    stop_pack_expiry_alert_scheduler()
     stop_token_cleanup_scheduler()
     stop_assist_scheduler()
     stop_trial_scheduler()

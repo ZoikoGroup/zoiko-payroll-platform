@@ -89,5 +89,23 @@ check("test-data panel previews via the plan before writing", /data-testid="hk-t
 check("test-data panel is mounted on the HK Compliance Centre", /<HKTestDataPanel \/>/.test(read(resolve(SRC, `${dir}HKComplianceCentreTab.jsx`))));
 check("HK test-data calls use the plan and profiles routes", /\$\{HK\}\/test-data\/plan/.test(svcJs) && /\$\{HK\}\/test-data\/profiles/.test(svcJs));
 
+// EXEMPT_INBOUND facts (what mpf._check_inbound reads): the importer must be able to carry every one, so a bulk upload can clear the engine's mpf_exemption_code block.
+const schemas = read(resolve(BACKEND, "schemas.py"));
+check("the four inbound columns exist and the server's profile schema accepts exactly those field names", ["hkgEnteredForEmployment", "hkgArrivalDate", "hkgPermissionToStayUntil", "hkgOverseasSchemeMember"]
+  .every((k) => schemas.includes(`validation_alias="${k}"`) || schemas.includes(`serialization_alias="${k}"`)) && H.filter((h) => /EXEMPT_INBOUND/.test(h)).length === 4);
+const inboundBase = { "Employee ID": "HK001", "Effective from": "2026-01-16", "MPF exemption": "EXEMPT_INBOUND", "MPF exemption evidence reference": "PERMIT-1" };
+const inboundCols = { "Entered Hong Kong for employment (YES/NO; EXEMPT_INBOUND)": "yes", "Arrival date in Hong Kong (EXEMPT_INBOUND)": "2026-02-01",
+  "Permission to stay until (EXEMPT_INBOUND)": "2027-01-31", "Overseas retirement scheme member (YES/NO; EXEMPT_INBOUND)": "no" };
+const inbound = hk.parseHkProfileAoa([H, row({ ...inboundBase, ...inboundCols })], emps);
+const ip = inbound.rows[0]?.payload || {};
+check("an EXEMPT_INBOUND row carries entered-for-employment, arrival date, permission to stay and overseas-scheme as typed values", inbound.errors.length === 0
+  && ip.hkgEnteredForEmployment === true && ip.hkgArrivalDate === "2026-02-01" && ip.hkgPermissionToStayUntil === "2027-01-31" && ip.hkgOverseasSchemeMember === false);
+const inboundCell = hk.parseHkProfileAoa([H, row({ ...inboundBase, ...inboundCols, "Arrival date in Hong Kong (EXEMPT_INBOUND)": new Date(2026, 1, 1), "Permission to stay until (EXEMPT_INBOUND)": new Date(2027, 0, 31) })], emps);
+check("inbound date cells at local midnight keep their calendar day (time-zone safe)", inboundCell.rows[0]?.payload.hkgArrivalDate === "2026-02-01" && inboundCell.rows[0]?.payload.hkgPermissionToStayUntil === "2027-01-31");
+check("an ambiguous or impossible inbound date is refused, naming row and column", /Arrival date in Hong Kong/.test(hk.parseHkProfileAoa([H, row({ ...inboundBase, ...inboundCols, "Arrival date in Hong Kong (EXEMPT_INBOUND)": "02/01/2026" })], emps).errors.join())
+  && /Permission to stay until/.test(hk.parseHkProfileAoa([H, row({ ...inboundBase, ...inboundCols, "Permission to stay until (EXEMPT_INBOUND)": "2027-02-31" })], emps).errors.join()));
+check("a yes/no inbound fact that is neither is refused, and an empty one is not sent (nothing defaulted)", /must be YES or NO/.test(hk.parseHkProfileAoa([H, row({ ...inboundBase, ...inboundCols, "Entered Hong Kong for employment (YES/NO; EXEMPT_INBOUND)": "maybe" })], emps).errors.join())
+  && !("hkgOverseasSchemeMember" in (hk.parseHkProfileAoa([H, row(inboundBase)], emps).rows[0]?.payload || {})));
+
 if (failures.length) { console.error("hk-profile-import validation FAILED:\n - " + failures.join("\n - ")); process.exit(1); }
 console.log("hk-profile-import validation passed");

@@ -222,6 +222,12 @@ def _compute_pas(ctx: PayrollContext, net_imposable: Decimal, net_social: Decima
     pas = ctx.france_pas or {}
     rate_type = pas.get("rate_type")
     rate_pct = pas.get("rate_pct")
+    defaulted_to_neutral = False
+    if not rate_type and any(getattr(s, "rule_type", None) == FR_PAS_NEUTRAL_RULE_TYPE for s in (ctx.slabs or [])):
+        # No personalised rate has been notified, but the ACTIVE pack itself carries the statutory non-personalised (neutral) grid
+        # (FR_PAS_NEUTRAL rows, FR-009): that is the law's rate for an employee with no DGFiP-notified rate, so the employee is calculated on
+        # it and the row says so (calculation_warnings). With NO grid in the pack this does not apply and the block below stays.
+        rate_type, defaulted_to_neutral = "NEUTRAL", True
     if not rate_type:
         raise FranceCalculationBlockedError(
             "PAS_NOT_RESOLVED",
@@ -293,6 +299,7 @@ def _compute_pas(ctx: PayrollContext, net_imposable: Decimal, net_social: Decima
         "pas_base_gross": _round2(net_imposable),
         "short_contract_abatement": _round2(abatement),
         "withheld": withheld,
+        "defaulted_to_neutral": defaulted_to_neutral,
     }
 
 
@@ -723,6 +730,12 @@ def calculate(ctx: PayrollContext) -> dict:
         "fr_pas_rate_type": pas_result["rate_type"],
         "fr_pas_rate_pct": pas_result["rate_pct"],
         "fr_pas_rate_id": pas_result["rate_id"],
+        # Visible on the run row, the run banner and the payslip audit record (never dismissible): the employee is on the statutory default.
+        "calculation_warnings": ([
+            f"PAS: no personalised rate from the DGFiP is recorded for this employee, so the statutory neutral (non-personalised) grid rate "
+            f"{pas_result['rate_pct']}% ({pas_result['grid_version']}) was applied. To move this employee onto their personalised rate: "
+            "record the rate the DGFiP notified (Payroll > Employer Statutory > France PAS rates); it applies from its effective date."
+        ] if pas_result.get("defaulted_to_neutral") else None),
         "fr_ytd_after": ytd_after,
         "fr_calculation_snapshot": {
             "pay_date": pay_date.isoformat(),

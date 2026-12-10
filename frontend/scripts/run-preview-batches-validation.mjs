@@ -160,6 +160,8 @@ check("Compliance form pre-fills the primary field only from a matching legacy t
   check("preview rows carry the server's warnings", detail.includes("warnings: Array.isArray(e.warnings) ? e.warnings : []"));
   check("a banner names employees calculated with fallbacks",
     detail.includes('data-testid="warnings-banner"') && detail.includes("calculated with fallbacks"));
+check("the warnings banner names each employee on a fallback with the reason and what to do (France neutral PAS default), and has no dismiss control",
+  detail.includes('data-testid="warnings-banner-list"') && /e\.warnings\[0\]/.test(detail) && !/warnings-banner[\s\S]{0,1500}(onClick|dismiss)/i.test(detail.slice(detail.indexOf('data-testid="warnings-banner"'), detail.indexOf('data-testid="warnings-banner"') + 1500)));
   const table = read("modules/payroll/PayRollRuns/RunsTable.jsx");
   check("a calculated row with warnings shows 'Calculated, check' and the first warning",
     table.includes('data-testid="warning-status"') && table.includes("Calculated, check") && table.includes('data-testid="warning-reason"'));

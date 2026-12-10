@@ -422,6 +422,13 @@ def _fr_emp_facts(ctx: Ctx):
     return ("France employee facts missing - enter them on the employee record, they are never assumed: " + ", ".join(missing)) if missing else None
 
 
+def _fr_pack_has_neutral_grid(ctx: Ctx) -> bool:
+    from app.modules.payroll.models import TaxSlab
+
+    pack = _active_tax_pack(ctx)
+    return pack is not None and any(r.rule_type == "FR_PAS_NEUTRAL" for r in _pack_rows(ctx, TaxSlab, pack))
+
+
 @requirement(key="fr.employee.pas_rate", country="FR", level="employee", category="EMP",
              label="PAS (prélèvement à la source) rate record covering the pay date",
              fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > PAS rates (enter or import the DGFiP rate return; an Org Admin approves it)",
@@ -430,8 +437,26 @@ def _fr_emp_facts(ctx: Ctx):
 def _fr_emp_pas(ctx: Ctx):
     from app.modules.payroll import service
 
-    return None if service.get_active_france_pas_rate(ctx.db, ctx.org_id, ctx.emp.id, as_of=ctx.pay_date) else \
-        f"France PAS rate not available: no PAS record covers {ctx.pay_date.isoformat()} (PAS_NOT_RESOLVED)."
+    if service.get_active_france_pas_rate(ctx.db, ctx.org_id, ctx.emp.id, as_of=ctx.pay_date):
+        return None
+    if _fr_pack_has_neutral_grid(ctx):
+        return None                          # the engine calculates on the pack's neutral grid and warns: see fr.employee.pas_neutral_default
+    return f"France PAS rate not available: no PAS record covers {ctx.pay_date.isoformat()} (PAS_NOT_RESOLVED)."
+
+
+@requirement(key="fr.employee.pas_neutral_default", country="FR", level="employee", category="EMP", severity="warning",
+             label="PAS: no personalised rate recorded, so the statutory neutral grid will be applied",
+             fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > PAS rates (enter or import the DGFiP rate return; an Org Admin approves it)",
+                     path="/payroll/employer-statutory?tab=fr", available=True, who="org admin / payroll admin + a different approver"),
+             description="No PERSONALIZED or NEUTRAL PAS record covers the pay date, but the Active pack carries the FR_PAS_NEUTRAL grid, so the engine "
+                         "calculates the employee on it (the law's rate when no rate was notified) and warns on the run. Payroll is not blocked.")
+def _fr_emp_pas_neutral_default(ctx: Ctx):
+    from app.modules.payroll import service
+
+    if service.get_active_france_pas_rate(ctx.db, ctx.org_id, ctx.emp.id, as_of=ctx.pay_date) or not _fr_pack_has_neutral_grid(ctx):
+        return None
+    return (f"No PAS record covers {ctx.pay_date.isoformat()}: this employee will be calculated on the statutory neutral PAS grid. "
+            "Record the rate the DGFiP notified to move them onto their personalised rate.")
 
 
 # ── Ireland (ZP-IE-ENG-001), 2026-12-04 ──────────────────────────────────
@@ -932,8 +957,8 @@ def _hk_identity(ctx: Ctx):
                      path="/payroll/employees", field="date_of_birth", who="org admin / payroll admin"),
              description="date_of_birth: the MPF age-coverage check (hong_kong mpf.resolve_coverage) refuses an employee with no date of birth.")
 def _hk_date_of_birth(ctx: Ctx):
-    # The same fact the engine reads: the employee's own column (engine/countries/hong_kong.calculate copies ctx.date_of_birth into the
-    # worker facts) or a worker-facts dateOfBirth. No profile is needed to ask for it.
+    # The same fact the engine reads: the employee's own column (hong_kong_service.worker_facts and engine/countries/hong_kong.calculate both
+    # take it from there). No profile is needed to ask for it.
     if getattr(ctx.emp, "date_of_birth", None):
         return None
     return "date_of_birth: date of birth is required to decide MPF coverage (18-64)."
@@ -953,6 +978,35 @@ def _hk_mpf_evidence(ctx: Ctx):
     code = facts.get("mpfExemptionCode")
     if code in hk_mpf._EVIDENCE_REQUIRED and not facts.get("mpfExemptionEvidenceRef"):
         return f"MPF_EXEMPT_WITHOUT_EVIDENCE: exemption {code} is recorded with no evidence reference."
+    return None
+
+
+@requirement(key="hk.employee.mpf_exemption_code", country="HK", level="employee", category="EMP",
+             label="MPF exemption code consistent with the facts (EXEMPT_INBOUND: entered for employment, arrival date, permission to stay)",
+             fix=_HK_PROFILE_FIX,
+             description="mpf_exemption_code: asks the engine's own mpf.resolve_coverage (same facts, same pay period, same pack) and names every "
+                         "mpf_exemption_code block it raises, e.g. EXEMPT_INBOUND without an arrival date / permission-to-stay end date or past the 13th month.")
+def _hk_mpf_exemption_code(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+    from app.modules.payroll.engine.jurisdictions.hong_kong import mpf as hk_mpf
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
+    from app.modules.payroll.engine.tax_resolver import resolve_tax_configuration
+
+    facts = hk.worker_facts(ctx.db, ctx.emp, ctx.pay_date)
+    if not facts or not facts.get("dateOfBirth"):
+        return None                                  # no profile / no date of birth: reported by their own requirements
+    code = facts.get("mpfExemptionCode") or "NONE"
+    if code == "NONE":
+        return None
+    rates, _slabs, pack = resolve_tax_configuration(ctx.db, "HK", payroll_date=ctx.pay_date)
+    if pack is None:
+        return None                                  # reported by the pack requirement
+    try:
+        params = hk_mpf.mpf_parameters({r.component_key: r for r in rates})
+        hk_mpf.resolve_coverage(facts, ctx.period_start, ctx.period_end, params)
+    except HongKongCalculationBlockedError as exc:
+        if exc.key == "mpf_exemption_code":
+            return f"mpf_exemption_code: {exc.reason}"
     return None
 
 

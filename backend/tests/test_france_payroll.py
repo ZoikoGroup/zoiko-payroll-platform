@@ -1112,7 +1112,7 @@ def test_fr_service_blocked_employee_becomes_france_blocked_exception(db):
     _configure_france(db, 1, emp)
     other = _mk_employee(db, 1, "E009")                          # no PAS rate
     inputs = s._resolve_france_calc_inputs(db, 1, other, date(2026, 6, 30))
-    assert inputs["france_pas"] == {}
+    assert not inputs["france_pas"].get("rate_type")          # no PAS record: nothing resolved (only the employee facts ride along)
     ctx = PayrollContext(country="FR", gross=Decimal("3000"), basic=Decimal("3000"), rate_map=FR_RATES,
                          pay_date=date(2026, 6, 30), **inputs)
     with pytest.raises(FranceCalculationBlockedError) as exc:
