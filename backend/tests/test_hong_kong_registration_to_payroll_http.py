@@ -91,3 +91,10 @@ def test_hong_kong_from_registration_to_one_payroll_run(http, db):
     # Hong Kong has no salaries-tax withholding and none of the other countries' deduction labels
     for foreign in ("Income Tax", "TDS", "PAYE", "Provident Fund", "ESI", "Social Security", "National Insurance", "Lohnsteuer"):
         assert foreign not in text, foreign
+    # basic == CTC must not push the balancing "Other Allowances" line negative: the default housing allowance is capped
+    from app.modules.payroll.models import PayrollEmployee
+
+    assert db.query(PayrollEmployee).filter(PayrollEmployee.id == emp_id).one().hra == 0
+    import re
+
+    assert not re.search(r"^-[\d,]+\.\d\d$", text, re.M)

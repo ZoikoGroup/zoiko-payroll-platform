@@ -33066,7 +33066,11 @@ def _fill_missing_basic_hra(fields: dict, db: Session = None, organization_id: O
         if fields.get("basic") is None:
             fields["basic"] = default_basic
         if fields.get("hra") is None:
-            fields["hra"] = default_hra
+            # A caller-supplied basic that already uses (nearly) the whole CTC leaves no room for the default
+            # housing allowance; without this cap the balancing "Other Allowances" went negative on the payslip.
+            ctc_val = Decimal(str(fields.get("ctc") or 0))
+            room = ctc_val - Decimal(str(fields["basic"] or 0))
+            fields["hra"] = min(default_hra, max(Decimal("0"), _round2(room))) if ctc_val > 0 else default_hra
 
 
 def _assert_employee_country_entitled(db: Session, organization_id: int, country_code: str) -> None:
@@ -37805,6 +37809,7 @@ def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False
 
 def _render_fr_payslip_pdf_or_none(db, data, item, run, company_name, company_address):
     """France payslip PDF from the frozen engine snapshot and the employer profile / establishment; None -> generic layout."""
+    from app.core.authz.scopes import organization_scoped
     from app.modules.payroll import france_payslip_pdf as _fr
     snap = getattr(item, "fr_calculation_snapshot", None)
     if not snap:
@@ -38947,7 +38952,7 @@ def _render_blocked_payslip_pdf_bytes(data: dict, item: PayslipItem, run: Payrol
         text_line(margin_l + 4 * mm, y_text, chunk, F, 10, gray_900)
         y_text -= 4.6 * mm
     text_line(margin_l + 4 * mm, y - 40 * mm,
-              "Resolve the blocker (e.g. in Germany Compliance / Statutory Configuration) and recalculate once cleared.",
+              "Resolve the blocker named above (see the payroll readiness checklist) and recalculate once cleared.",
               F, 10, gray_500)
 
     # ── 6. Footer + outer frame ──
