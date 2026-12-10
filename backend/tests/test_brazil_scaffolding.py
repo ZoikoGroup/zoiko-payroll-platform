@@ -174,9 +174,8 @@ def test_br_calculation_fails_closed_without_full_inputs():
         with pytest.raises(BrazilCalculationBlockedError) as exc:
             calculate_payroll(_ctx(brazil_inputs={"rat_pct": "2"}), mode)
         assert exc.value.key == "BR_MISSING_INPUT"
-    with pytest.raises(BrazilCalculationBlockedError) as exc:
-        calculate_payroll(_ctx(), "simple")
-    assert exc.value.key == "BR_SIMPLE_MODE_UNSUPPORTED"
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    assert calculate_payroll(_ctx(), "simple").tds == 0
 
 
 def test_br_calculation_runs_with_complete_payload():

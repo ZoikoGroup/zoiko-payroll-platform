@@ -115,8 +115,7 @@ def test_swiss_canton_values_never_resolve_as_belgium(canton, monkeypatch):
 # ── fail-closed calculation dispatch ───────────────────────────────────────
 # Block A3: standard / enterprise now run the Belgian engine, which still
 # blocks (here: no pay date / no records) - never the generic calculator.
-@pytest.mark.parametrize("mode, code", [("simple", "BE_SIMPLE_MODE_UNSUPPORTED"),
-                                        ("standard", "BE_"), ("enterprise", "BE_")])
+@pytest.mark.parametrize("mode, code", [("standard", "BE_"), ("enterprise", "BE_")])
 def test_every_calculation_mode_is_blocked_and_never_generic(mode, code, monkeypatch):
     from app.modules.payroll.engine import standard
     from app.modules.payroll.engine.base import PayrollContext

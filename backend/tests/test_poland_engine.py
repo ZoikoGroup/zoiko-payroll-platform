@@ -354,12 +354,11 @@ def test_result_never_carries_identifiers():
         assert forbidden not in text.lower()
 
 
-def test_simple_mode_is_blocked():
+def test_simple_mode_runs_without_statutory():
     from app.modules.payroll.engine.resolver import calculate_payroll
 
-    with pytest.raises(PLCalculationBlockedError) as raised:
-        calculate_payroll(ctx(), "simple")
-    assert raised.value.key == "PL_SIMPLE_MODE_UNSUPPORTED"
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    assert calculate_payroll(ctx(), "simple").tds == 0
 
 
 def test_engine_modules_are_pure():

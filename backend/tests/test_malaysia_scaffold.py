@@ -170,7 +170,7 @@ def test_malaysia_never_falls_through_to_the_generic_calculator():
     assert standard._COUNTRY_CALC["MY"] is not standard._calc_generic
 
 
-@pytest.mark.parametrize("mode", ["simple", "standard", "enterprise"])
+@pytest.mark.parametrize("mode", ["standard", "enterprise"])  # simple runs everywhere (2026-12-10)
 def test_every_calculation_mode_is_blocked(mode):
     from app.modules.payroll.engine.base import PayrollContext
     from app.modules.payroll.engine.countries.malaysia import MYCalculationBlockedError
@@ -180,7 +180,7 @@ def test_every_calculation_mode_is_blocked(mode):
     with pytest.raises(MYCalculationBlockedError) as raised:
         calculate_payroll(PayrollContext(gross=Decimal("5000"), basic=Decimal("5000"), country="MY"), mode)
     assert isinstance(raised.value, MissingComplianceConfigurationError)
-    expected = "MY_SIMPLE_MODE_UNSUPPORTED" if mode == "simple" else "MY_PAY_DATE_MISSING"
+    expected = "MY_PAY_DATE_MISSING"
     assert raised.value.key == expected
 
 

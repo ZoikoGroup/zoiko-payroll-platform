@@ -306,9 +306,10 @@ def test_japan_dispatch_is_fail_closed():
     assert standard._COUNTRY_CALC["JP"] is not standard._calc_generic
     ctx = PayrollContext(country="JP", pay_frequency="Monthly", pay_date=date(2026, 1, 31),
                          basic=Decimal("300000"), gross=Decimal("300000"))
-    for mode in ("simple", "standard"):
-        with pytest.raises(japan.JPCalculationBlockedError):
-            calculate_payroll(ctx, calculation_mode=mode)
+    with pytest.raises(japan.JPCalculationBlockedError):
+        calculate_payroll(ctx, calculation_mode="standard")
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    assert calculate_payroll(ctx, calculation_mode="simple").net_pay == Decimal("300000")
 
 
 def test_japan_is_a_hooked_statutory_module():

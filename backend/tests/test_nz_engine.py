@@ -58,11 +58,9 @@ def test_standard_pipeline_net_equals_nz_result():
     assert result.employer_pension == D("105.00")
 
 
-@pytest.mark.parametrize("mode", ["simple"])
-def test_simple_mode_still_refused(mode):
-    with pytest.raises(NZCalculationBlockedError) as raised:
-        calculate_payroll(_worked_example(), mode)
-    assert raised.value.key == "NZ_SIMPLE_MODE_UNSUPPORTED"
+def test_simple_mode_runs_without_statutory():
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    assert calculate_payroll(_worked_example(), "simple").tds == 0
 
 
 # ── guards ──────────────────────────────────────────────────────────────────

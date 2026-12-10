@@ -355,15 +355,15 @@ def test_fr_missing_parameter_row_blocks():
     assert "fr_pmss" in exc.value.message
 
 
-def test_fr_simple_mode_blocked():
+def test_fr_simple_mode_runs_without_statutory():
     ctx = PayrollContext(
         country="FR", gross=Decimal("3000"), basic=Decimal("3000"), rate_map=FR_RATES,
         pay_date=date(2026, 6, 30), france_payroll_date=date(2026, 6, 30),
         france_establishment=FR_ESTABLISHMENT, france_pas=dict(FR_PAS), france_ytd=dict(FR_YTD),
     )
-    with pytest.raises(FranceCalculationBlockedError) as exc:
-        calculate_payroll(ctx, "simple")
-    assert exc.value.code == "FRANCE_SIMPLE_MODE_UNSUPPORTED"
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    result = calculate_payroll(ctx, "simple")
+    assert result.net_pay == Decimal("3000") and result.tds == 0
 
 
 def test_fr_content_catalog_covers_every_engine_parameter():
