@@ -65,3 +65,58 @@ def test_hk_fully_recorded_employee_has_no_hk_findings(db, hk):
     _hours(db, hk.org, hk.emp, date(2026, 1, 16), date(2026, 4, 30))
     ready = readiness.payroll_readiness(db, hk.org.id, "HK", (date(2026, 4, 1), date(2026, 4, 30)))
     assert [f for f in ready["employees"] if f["employeeId"] == hk.emp.id] == []
+
+
+def test_hk_inbound_exemption_gaps_are_named_by_readiness_exactly_when_the_engine_blocks(db, hk):
+    """EXEMPT_INBOUND needs entered-for-employment (or an overseas scheme), an arrival date and a permission-to-stay end date inside the
+    statutory months. The engine raises mpf_exemption_code for each gap; readiness must name the same employees, no more and no fewer."""
+    from app.modules.payroll import readiness
+    from app.modules.payroll.engine.jurisdictions.hong_kong import mpf as hk_mpf
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
+    from app.modules.payroll.engine.tax_resolver import resolve_tax_configuration
+
+    inbound = dict(hkgMpfExemptionCode="EXEMPT_INBOUND", hkgMpfExemptionEvidenceRef="PERMIT-1")
+    missing = _employee(db, hk.org.id, "IB1")                                   # exemption + evidence, but none of the inbound facts
+    _profile(db, missing, hk.org.id, "2026-01-16", **inbound)
+    complete = _employee(db, hk.org.id, "IB2")
+    _profile(db, complete, hk.org.id, "2026-01-16", **inbound, hkgEnteredForEmployment=True, hkgArrivalDate="2026-02-01",
+             hkgPermissionToStayUntil="2027-01-31")
+    too_long = _employee(db, hk.org.id, "IB3")                                  # permission runs past the 13th month
+    _profile(db, too_long, hk.org.id, "2026-01-16", **inbound, hkgEnteredForEmployment=True, hkgArrivalDate="2026-02-01",
+             hkgPermissionToStayUntil="2027-06-30")
+    overseas = _employee(db, hk.org.id, "IB4")                                  # overseas-scheme membership alone satisfies the rule
+    _profile(db, overseas, hk.org.id, "2026-01-16", **inbound, hkgOverseasSchemeMember=True)
+    plain = _employee(db, hk.org.id, "IB5")                                     # no exemption at all
+    _profile(db, plain, hk.org.id, "2026-01-16")
+
+    period = (date(2026, 4, 1), date(2026, 4, 30))
+    rates, _slabs, pack = resolve_tax_configuration(db, "HK", payroll_date=period[1])
+    params = hk_mpf.mpf_parameters({r.component_key: r for r in rates})
+
+    def engine_blocks(emp):
+        from app.modules.payroll import hong_kong_service as hk_service
+        try:
+            hk_mpf.resolve_coverage(hk_service.worker_facts(db, emp, period[1]), period[0], period[1], params)
+        except HongKongCalculationBlockedError as exc:
+            return exc.key == "mpf_exemption_code"
+        return False
+
+    ready = readiness.payroll_readiness(db, hk.org.id, "HK", period, pay_date=period[1])
+    named = {f["employeeId"] for f in ready["employees"] if f["key"] == "hk.employee.mpf_exemption_code"}
+    for emp, blocked in ((missing, True), (complete, False), (too_long, True), (overseas, False), (plain, False)):
+        assert engine_blocks(emp) is blocked, (emp.employee_code, "engine")
+        assert (emp.id in named) is blocked, (emp.employee_code, "readiness disagrees with the engine")
+
+
+def test_hk_inbound_card_clears_when_the_missing_facts_are_saved_in_a_new_profile_version(db, hk):
+    from app.modules.payroll import readiness
+
+    emp = _employee(db, hk.org.id, "IB6")
+    _profile(db, emp, hk.org.id, "2026-01-16", hkgMpfExemptionCode="EXEMPT_INBOUND", hkgMpfExemptionEvidenceRef="PERMIT-6")
+    period = (date(2026, 4, 1), date(2026, 4, 30))
+    keys = lambda: {f["key"] for f in readiness.payroll_readiness(db, hk.org.id, "HK", period, pay_date=period[1])["employees"]
+                    if f["employeeId"] == emp.id}
+    assert "hk.employee.mpf_exemption_code" in keys()
+    _profile(db, emp, hk.org.id, "2026-03-01", hkgMpfExemptionCode="EXEMPT_INBOUND", hkgMpfExemptionEvidenceRef="PERMIT-6",
+             hkgEnteredForEmployment=True, hkgArrivalDate="2026-02-01", hkgPermissionToStayUntil="2027-01-31")
+    assert "hk.employee.mpf_exemption_code" not in keys()

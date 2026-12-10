@@ -7510,6 +7510,10 @@ def _resolve_france_calc_inputs(db: Session, organization_id: int, employee, pay
             "short_contract": bool(short_contract),
             "apprentice": bool(apprentice),
         }
+    else:
+        # No PAS record: carry only the employee facts. The engine applies the pack's neutral grid when the ACTIVE pack holds one (and says so
+        # on the row); with no grid it still blocks PAS_NOT_RESOLVED. rate_type stays unset, so nothing is invented here.
+        pas = {"short_contract": bool(short_contract), "apprentice": bool(apprentice)}
 
     idcc_minimum = compliance.get("idcc_minimum")
     return {

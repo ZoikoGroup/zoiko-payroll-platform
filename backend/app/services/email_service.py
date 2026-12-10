@@ -2130,6 +2130,19 @@ def send_security_alert_email(email: str, rule_key: str, severity: str, summary:
     }, db=db, accent=PALETTE["error"])
 
 
+def send_pack_expiry_alert_email(email: str, alerts: list, db=None) -> bool:
+    """Internal compliance-ops digest: statutory packs inside their warning window with no Active successor. Pack and country
+    names and dates only; no tenant or worker data."""
+    return _payroll_send(email, "security_alert.html", {
+        "subject": f"Statutory pack needs a successor: {len(alerts)} country(ies) | Zoiko Payroll",
+        "preheader": "A statutory pack ends soon and no Active successor exists.",
+        "heading": "Statutory pack successor needed",
+        "cta_url": f"{_frontend_base()}/super-admin/compliance",
+        "cta_label": "Open Compliance",
+        "details_panel": _details_rows([(f"{a['countryName']} ({a['country']})", a["message"]) for a in alerts]),
+    }, db=db, accent=PALETTE["error"])
+
+
 # ── Billing emails (BIL-001..004) ───────────────────────────────────────────
 # Subscription money is shown in the currency Stripe actually charged —
 # never the organization's payroll currency.
