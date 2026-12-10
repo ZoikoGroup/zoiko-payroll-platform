@@ -405,6 +405,9 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "rv_nummer", label: "RV-Nummer", type: "text", placeholder: "12 characters", upper: true, strip: " ", pattern: /^\d{8}[A-Z]\d{3}$/, error: "RV-Nummer must be 12 characters (8 digits, 1 letter, 3 digits)." },
     { key: "steuerklasse", label: "Steuerklasse", type: "select", required: true, upper: true, choices: ["I", "II", "III", "IV", "V", "VI"] },
     { key: "krankenkasse", label: "Krankenkasse", type: "text", required: true },
+    // Payroll blocks without these two (statutory vs private health insurance; children for the long-term-care rate).
+    { key: "health_insurance_status", label: "Health insurance (PUBLIC or PRIVATE)", type: "select", upper: true, choices: ["PUBLIC", "PRIVATE"] },
+    { key: "children_count", label: "Children (0 if none)", type: "text", placeholder: "0", pattern: /^\d{1,2}$/, error: "Children must be a whole number (0 if none)." },
     { key: "iban", label: "IBAN", type: "text", placeholder: "DE + 20 digits", required: true, upper: true, strip: " ", pattern: /^DE\d{20}$/, error: "German IBAN must be DE followed by 20 digits." },
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
   ],

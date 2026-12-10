@@ -724,6 +724,9 @@ class DEEmployeeValidation(EmployeeValidationStrategy):
         },
         "steuerklasse": {"required": True, "upper": True, "choices": ["I", "II", "III", "IV", "V", "VI"]},
         "krankenkasse": {"required": True},
+        # Payroll readiness needs both; optional here so existing employees are not suddenly invalid.
+        "health_insurance_status": {"upper": True, "choices": ["PUBLIC", "PRIVATE"]},
+        "children_count": {"pattern": re.compile(r"^\d{1,2}$"), "error": "Children must be a whole number (0 if none)."},
         "iban": {
             "required": True, "upper": True, "strip_chars": " ",
             "pattern": re.compile(r"^DE\d{20}$"),

@@ -427,7 +427,8 @@ def _upper_convert(*keys):
 # First declaration only (like NZ / JP / MX): a German profile carries effective-dated ELStAM history (Class I, then III from 1 Jul),
 # so a stale form value must never rewrite it; later class changes are recorded in the Germany statutory profile panel.
 # Not in _BUILDERS on purpose: the form already has its own (required) Steuerklasse spec, which must not be loosened.
-DE_FORM_TO_PROFILE = {"steuerklasse": "de_tax_class"}
+DE_FORM_TO_PROFILE = {"steuerklasse": "de_tax_class", "health_insurance_status": "de_health_insurance_status",
+                       "children_count": "de_child_count"}
 
 
 _APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
@@ -435,7 +436,7 @@ _APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
           "IT": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "IT", _upper_convert("it_tax_domicile_comune")),
           "CH": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "CH", _ch_convert),
           "NL": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "NL", _nl_convert),
-          "DE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "DE", _upper_convert("de_tax_class"),
+          "DE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "DE", _upper_convert("de_tax_class", "de_health_insurance_status"),
                                                                 keys=tuple(DE_FORM_TO_PROFILE), rename=DE_FORM_TO_PROFILE,
                                                                 first_only=True),
           "SA": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SA",

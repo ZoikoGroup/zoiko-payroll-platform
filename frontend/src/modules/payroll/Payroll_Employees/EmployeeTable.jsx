@@ -210,7 +210,9 @@ export default function EmployeeTable({ employees, loading, onRowClick, selected
                           title={missingById[emp.id].map((m) => `${m.label}: ${m.reason}`).join(String.fromCharCode(10))}
                           className="mt-0.5 inline-flex items-center rounded-full bg-warning/10 px-2 py-0.5 text-[10px] font-bold text-warning"
                         >
-                          Missing payroll data ({missingById[emp.id].length})
+                          {missingById[emp.id].every((m) => /waits for approval/i.test(m.reason || ""))
+                            ? `Awaiting approval (${missingById[emp.id].length})`
+                            : `Missing payroll data (${missingById[emp.id].length})`}
                         </span>
                       )}
                     </div>
