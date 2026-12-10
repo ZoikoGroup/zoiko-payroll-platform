@@ -65,13 +65,11 @@ def test_calculate_vests_first_and_resolves_every_entitlement(db, world):
     assert statuses.count("CALCULATED") == 2 and statuses.count("VOID") == 2
 
 
-def test_approve_four_eyes(db, world):
+def test_approve_by_one_person(db, world):
     organization, employee, _employment = world
     case = life.calculate_final_pay(db, organization.id, _case(db, organization, employee).id, 1)
     db.commit()
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        life.approve_final_pay(db, organization.id, case.id, 1)
-    assert life.approve_final_pay(db, organization.id, case.id, 2).status == "APPROVED"
+    assert life.approve_final_pay(db, organization.id, case.id, 1).status == "APPROVED"    # one person approves (owner decision 2026-12-09, no four-eyes)
 
 
 def _final_run(db, organization, employee, case):

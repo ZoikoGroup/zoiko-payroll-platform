@@ -422,19 +422,25 @@ def calculate(ctx) -> dict:
             exceptions.append(_exception("ANONYMOUS_RATE", "WARN",
                                          "anonymous-person rate applied — obtain and verify the BSN (NL-008)"))
         else:
-            if not wage_tax_table.get("rows"):
-                raise block("nl_wage_tax_table", "no ACTIVE official wage-tax table for this employee's table key "
-                                                 "(import and activate the Belastingdienst file — gate G1)")
-            regular = calculate_wage_tax(ctx, table_wage, rows=wage_tax_table["rows"],
-                                         voluntary_extra_amount=extra or None)
+            # Owner decision 2026-12-08: the official Rekenvoorschriften formula. Table rows are present only when
+            # a correction replays a payslip that was calculated from an imported table (NL-004).
+            if wage_tax_table.get("rows"):
+                regular = calculate_wage_tax(ctx, table_wage, rows=wage_tax_table["rows"],
+                                             voluntary_extra_amount=extra or None)
+            else:
+                regular = calculate_wage_tax(ctx, table_wage, formula=True, voluntary_extra_amount=extra or None)
             wage_tax_lines.append(regular)
             if cash_special:
+                if not special_table.get("rows"):
+                    raise block("nl_special_remuneration",
+                                "bonus / 13th-month / other special payments (bijzondere beloningen) are not supported "
+                                "yet: their wage-tax percentage comes from the Belastingdienst special-remuneration "
+                                "table, which is not part of the Rekenvoorschriften formula. Pay them as regular wage "
+                                "or leave them out of this run")
                 reference = getattr(ctx, "nl_reference_annual_wage", None)
                 if reference is None:
                     raise block("nl_reference_annual_wage",
                                 "special remuneration needs the reference annual wage (NL-010)")
-                if not special_table.get("rows"):
-                    raise block("nl_special_tax_table", "no ACTIVE special-remuneration table (gate G1)")
                 wage_tax_lines.append(calculate_wage_tax(ctx, _q(cash_special), special_remuneration=True,
                                                          rows=special_table["rows"],
                                                          reference_annual_wage=_d(reference)))
@@ -622,9 +628,10 @@ def calculate(ctx) -> dict:
             raise block("nl_wkr", str(exc))
 
     wkr_component = ledger.run("wkr", wkr_part, None)
+    # Owner decision 2026-12-09: no warning messages for the Netherlands. The defaults used and the components
+    # skipped are kept in the payslip's frozen snapshot (audit), but are not shown as warnings on the preview, the
+    # payslip or at approval. Anything that really blocks still blocks.
     warnings = notes + ledger.warnings()
-    for text in warnings:                                   # shown at approval (preflight), never silently dropped
-        exceptions.append(_exception("CALCULATION_WARNING", "WARN", text))
 
     # Frozen inputs: everything the calculation read, JSON-safe, so a
     # correction replays it exactly with no live pack/table lookup (NL-004).
@@ -642,7 +649,9 @@ def calculate(ctx) -> dict:
         "withTaxCredit": instruction,
         "taxCreditInstructionId": getattr(ctx, "nl_tax_credit_instruction_id", None),
         "anonymous": anonymous,
-        "wageTaxTable": {k: wage_tax_table.get(k) for k in ("fileId", "fileSha256", "tableKey")},
+        "wageTaxTable": ({k: wage_tax_table.get(k) for k in ("fileId", "fileSha256", "tableKey")}
+                         if wage_tax_table.get("rows") else None),
+        "wageTaxMethod": wage_tax_lines[0].method if wage_tax_lines else None,
         "specialTaxTable": {k: special_table.get(k) for k in ("fileId", "fileSha256", "tableKey")} if special_table else None,
         "referenceAnnualWage": getattr(ctx, "nl_reference_annual_wage", None),
         "contract": contract, "premiumDecision": decision, "vcrBefore": vcr_before,
@@ -693,7 +702,7 @@ def calculate(ctx) -> dict:
                    "pensionEmployer": str(pension_er), "employerCost": str(employer_cost)},
         "exceptions": exceptions,
         "skippedComponents": ledger.skipped,
-        "warnings": warnings,
+        "warnings": warnings,                               # audit record only (not displayed, 2026-12-09)
         "trace": trace,
         "inputs": frozen,
         "inputHash": _sha(frozen),
@@ -705,8 +714,8 @@ def calculate(ctx) -> dict:
         "employer_social_security": employer_premiums,
         "nl_employee_total": nl_employee_total,
         "nl_result": nl_result,
-        "skipped_components": ledger.skipped,
-        "calculation_warnings": warnings,
+        "skipped_components": [],                           # not shown (owner decision 2026-12-09); kept in nl_result
+        "calculation_warnings": [],
     }
 
 

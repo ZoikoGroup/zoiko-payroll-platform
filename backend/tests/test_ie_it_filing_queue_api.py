@@ -337,3 +337,21 @@ def test_failed_may_be_resent_and_counts_the_attempt(db, organization):
     assert item.status == "SENT"
     assert item.attempts == 1
     assert item.sent_at is not None
+
+
+def test_new_tax_year_without_rpn_carries_the_latest_earlier_rpn(db, organization):
+    """Group A carry-forward (2026-12-09): a 2027 pay date with only a 2026 RPN on file uses that RPN's credits,
+    band and basis instead of dropping to Emergency tax; the old year's year-to-date figures restart at zero."""
+    from datetime import date
+
+    ie = _employee(db, organization, "IE9", "IE")
+    service.record_ie_rpn_snapshot(db, organization.id, _rpn(
+        employeeId=ie.id, previousTaxablePayYtd=D("30000"), previousPayYtd=D("6000"), periodsElapsed=11))
+    carried = service._load_ie_rpn(db, ie.id, date(2027, 1, 31))
+    assert carried["carried_from_tax_year"] == "2026"
+    assert (carried["basis"], carried["tax_credit"], carried["standard_rate_band"]) == ("CUMULATIVE", D("3300"), D("34000"))
+    assert carried["previous_taxable_pay_ytd"] is None and carried["previous_pay_ytd"] is None
+    assert carried["periods_elapsed"] is None
+    current = service._load_ie_rpn(db, ie.id, date(2026, 12, 31))
+    assert "carried_from_tax_year" not in current and current["periods_elapsed"] == 11
+    assert service._load_ie_rpn(db, ie.id, date(2025, 12, 31)) == {}       # never a LATER year's RPN

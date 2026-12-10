@@ -168,8 +168,32 @@ def test_generation_writes_the_snapshot_and_keeps_employer_cost_out_of_net(db, n
                                          "awfClass": "LOW"}
     assert snap["zvw"]["employerLevy"] == "305.00"
     assert D(str(item.net_pay)) == D("3674.92")           # employer premiums never reduce net (NL-035)
-    assert snap["inputs"]["wageTaxTable"]["fileId"] == nlx.table.id
+    # 2026-12-08 (Plan B): the official Rekenvoorschriften formula, not the imported table (F1: €1,325.08).
+    assert snap["inputs"]["wageTaxTable"] is None
+    assert snap["inputs"]["wageTaxMethod"] == "FORMULA_REKENVOORSCHRIFTEN"
+    assert snap["wageTax"]["lines"][0]["row"]["annual_wage"] == "59994"
     assert snap["vcr"]["after"]["EI"]["revision"] == 1
+
+
+def test_january_2027_keeps_running_on_the_2026_pack_and_formula(db, nlx):
+    """Owner decision 2026-12-09: no Dutch payroll blocks at the year change. With no 2027 pack and no 2027
+    Rekenvoorschriften figures yet, the 2026 pack carries forward and wage tax uses the 2026 formula figures."""
+    from app.modules.payroll import readiness
+    from app.modules.payroll.engine.jurisdictions.netherlands import wage_tax_formula
+
+    run = PayrollRun(organization_id=nlx.org.id, period_label="2027-01", period_start=date(2027, 1, 1),
+                     period_end=date(2027, 1, 31), pay_date=date(2027, 1, 31), created_by=PREPARER,
+                     attendance_override_reason="TEST synthetic run - no attendance records")
+    db.add(run)
+    db.commit()
+    service.generate_payslips_for_run(db, run, nlx.org.id)
+    snap = _item(db, run, nlx.emp).nl_calculation_snapshot
+    assert snap["wageTax"]["total"] == "1325.08"                    # the 2026 figures (F1)
+    assert snap["inputs"]["wageTaxMethod"] == "FORMULA_REKENVOORSCHRIFTEN"
+    assert wage_tax_formula.latest_year(2027) == 2026 and wage_tax_formula.latest_year(2025) is None
+    rep = readiness.payroll_readiness(db, nlx.org.id, "NL", (date(2027, 1, 1), date(2027, 1, 31)),
+                                      pay_date=date(2027, 1, 31))
+    assert not [f for f in rep["pack"] if f["severity"] != "warning"], rep["pack"]
 
 
 def test_preview_and_generation_never_commit_ledgers(db, nlx):
@@ -238,14 +262,15 @@ def test_stale_vcr_blocks_approval(db, nlx):
     assert exc.value.status_code == 409 and "vcr_stale" in exc.value.detail
 
 
-def test_cao_unknown_warns_at_approval_but_does_not_block(db, nlx):
-    # Owner decision 2026-12-08: the employer registration warns at approval; the filing still needs it.
+def test_cao_unknown_is_not_listed_at_approval_and_does_not_block(db, nlx):
+    # Owner decision 2026-12-08: company details change no payslip amount, so approval does not list them; the
+    # loonaangifte filing still needs a verified registration.
     db.query(PayrollNlEmployerProfile).update({"cao_status": "UNKNOWN"})
     db.commit()
     run = _run(db, nlx.org, 3)
     service.generate_payslips_for_run(db, run, nlx.org.id)
     checks = nl.nl_run_preflight(db, run)
-    assert [c["severity"] for c in checks if c["key"] == "cao_status"] == ["WARN"]
+    assert not [c for c in checks if c["key"] in ("employer_profile", "loonheffingennummer", "cao_status")]
     service.advance_payroll_run_status(db, run.id, PREPARER, nlx.org.id)
     service.advance_payroll_run_status(db, run.id, APPROVER, nlx.org.id)
 
@@ -262,8 +287,10 @@ def test_missing_premium_decision_skips_the_employer_premiums(db, nlx):
     assert item.status != PayslipStatus.FAILED
     assert item.net_pay
     snap = item.nl_calculation_snapshot
-    assert [s["key"] for s in snap["skippedComponents"]] == ["nl_premium_decision"]
-    assert (item.calculation_warnings or {}).get("skipped")
+    assert [s["key"] for s in snap["skippedComponents"]] == ["nl_premium_decision"]   # audit record
+    # Owner decision 2026-12-09: no warning is shown on the payslip, the preview or at approval.
+    assert item.calculation_warnings is None
+    assert not [e for e in snap["exceptions"] if e.get("code") == "CALCULATION_WARNING"]
 
 
 def test_missing_bsn_uses_the_anonymous_rate(db, nlx):

@@ -293,14 +293,14 @@ def approve_cash_up(db: Session, organization_id: int, request_id: int, actor_id
     """Four-eyes; the cash-up is paid at the annual-holiday rate (greater of
     OWP and AWE) within the signed limit and the remaining balance."""
     from app.modules.payroll.models import PayrollEmployee
-    from app.modules.payroll.service import require_four_eyes
+    from app.modules.payroll.new_zealand_service import nz_require_approver
 
     m = nzs._nz_models()
     lp, ha = _engine(), lv._engine()
     row = _cash_up(db, organization_id, request_id)
     if row.status != "REQUESTED":
         raise BadRequestException("Only a REQUESTED cash-up can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a New Zealand cash-up", db=db,
+    nz_require_approver(row.created_by_id, actor_id, "Approving a New Zealand cash-up", db=db,
                       entity_type="nz_cash_up", entity_id=row.id, current_status=row.status)
     ent = db.get(m.PayrollNzLeaveEntitlement, row.entitlement_id)
     employment = db.get(m.PayrollNzEmployment, row.employment_id)

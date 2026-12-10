@@ -89,47 +89,23 @@ def test_the_fields_reach_the_dutch_employee_form_specs():
 
 # ── readiness ───────────────────────────────────────────────────────────────
 
-def test_readiness_warns_about_a_missing_profile_naming_only_the_facts_not_recorded(db, organization):
-    # 2026-12-08: payroll runs on the ordinary-employee defaults, so this is a WARNING naming what is assumed.
-    emp = _employee(db, organization, {"nl_table_color": "WHITE", "nl_ei_insured": "YES"})
-
-    out = payroll_readiness(db, organization.id, "NL", PERIOD, employee_ids=[emp.id])
-    finding = next(f for f in out["employees"] if f["key"] == "nl.employee.statutory_profile")
-
-    assert finding["severity"] == "warning"
-    assert finding["reason"].endswith("each fact not recorded: nl_zvw_path, nl_cross_border_status")
-    card = next(t for t in out["tasks"] if t["key"] == "nl.employee.statutory_profile")
-    assert card["short"] == "Missing: nl zvw path, nl cross border status"           # not every Dutch field
-    assert "nl.employee.profile_facts" not in {f["key"] for f in out["employees"]}
-
-
-def test_recorded_facts_without_a_profile_ask_only_for_a_save(db, organization):
-    emp = _employee(db, organization, NL_FACTS)                 # facts recorded, profile never created
-
-    reason = _findings(db, organization, emp)["nl.employee.statutory_profile"]
-
-    assert reason.startswith("Netherlands statutory profile not created yet")
-
-
-def test_missing_dutch_facts_are_warnings_not_blocks(db, organization):
-    emp = _employee(db, organization, {}, date_of_birth=None)
+@pytest.mark.parametrize("facts,dob", [
+    ({}, None),                                                            # nothing recorded at all
+    ({"nl_table_color": "WHITE", "nl_ei_insured": "YES"}, date(1990, 1, 1)),   # some facts, no profile
+    (NL_FACTS, None),                                                      # facts, no date of birth / contract
+    ({**NL_FACTS, "nl_ei_insured": "NO"}, date(1990, 1, 1)),               # not insured, no exception code
+])
+def test_missing_dutch_facts_show_no_message(db, organization, facts, dob):
+    """Owner decision 2026-12-09: payroll runs on the ordinary-employee defaults with no warning; the readiness page
+    lists nothing for a missing profile, date of birth or contract (only cross-border / GREEN still block)."""
+    emp = _employee(db, organization, facts, date_of_birth=dob)
 
     out = payroll_readiness(db, organization.id, "NL", PERIOD, employee_ids=[emp.id])
 
-    severity = {f["key"]: f["severity"] for f in out["employees"]}
-    assert severity["nl.employee.statutory_profile"] == severity["nl.employee.date_of_birth"] == "warning"
-    assert severity["nl.employee.contract"] == "warning"                 # employer premiums skipped, employee paid
-    org = {f["key"]: f["severity"] for f in out["org"]}
-    assert org["nl.org.employer_profile"] == org["nl.org.premium_decision"] == "warning"
-    warning_cards = [t for t in out["tasks"] if t["severity"] == "warning"]
-    assert out["progress"]["tasksLeft"] == len(out["tasks"]) - len(warning_cards) - out["progress"]["waitingOnZoiko"]
-
-
-def test_readiness_reports_a_missing_date_of_birth(db, organization):
-    emp = _employee(db, organization, NL_FACTS, date_of_birth=None)
-
-    assert "date of birth not recorded" in _findings(db, organization, emp)["nl.employee.date_of_birth"]
-
+    # (nl.employee.compliance_fields is the employee-form validator, e.g. a missing BSN - a blocker, not a warning.)
+    assert not [f for f in out["employees"] if f["severity"] == "warning"], out["employees"]
+    assert not [f for f in out["employees"] if f["key"].startswith("nl.") and f["key"] != "nl.employee.compliance_fields"]
+    assert not [f for f in out["org"] if f["key"].startswith("nl.org.")]
 
 @pytest.mark.parametrize("facts,words", [
     ({"nl_table_color": "GREEN"}, "GREEN-table"),
@@ -142,31 +118,6 @@ def test_readiness_names_the_first_profile_fact_the_engine_blocks_on(db, organiz
     assert words in _findings(db, organization, emp)["nl.employee.profile_facts"]
 
 
-def test_readiness_names_a_missing_zvw_path(db, organization):
-    emp = _employee(db, organization, {k: v for k, v in NL_FACTS.items() if k != "nl_zvw_path"})
-    declared_profiles.apply_declared_profiles(db, emp, None)
-
-    reason = _findings(db, organization, emp)["nl.employee.statutory_profile"]
-    assert reason.startswith("the Netherlands statutory profile is incomplete") and reason.endswith(": nl_zvw_path")
-
-
-def test_not_insured_without_an_exception_code_is_named(db, organization):
-    emp = _employee(db, organization, {**NL_FACTS, "nl_ei_insured": "NO"})
-    declared_profiles.apply_declared_profiles(db, emp, None)
-
-    assert _findings(db, organization, emp)["nl.employee.statutory_profile"].endswith(": nl_insurance_exception_code")
-
-
-def test_an_insured_employee_needs_a_contract_version(db, organization):
-    emp = _employee(db, organization, NL_FACTS)
-    declared_profiles.apply_declared_profiles(db, emp, None)
-
-    found = _findings(db, organization, emp)
-
-    assert "nl.employee.statutory_profile" not in found and "nl.employee.profile_facts" not in found
-    assert "no contract version in force" in found["nl.employee.contract"]
-
-
 def test_a_not_insured_employee_needs_no_contract(db, organization):
     emp = _employee(db, organization, {**NL_FACTS, "nl_ei_insured": "NO", "nl_insurance_exception_code": "DGA"})
     declared_profiles.apply_declared_profiles(db, emp, None)
@@ -176,11 +127,3 @@ def test_a_not_insured_employee_needs_no_contract(db, organization):
     assert not {"nl.employee.statutory_profile", "nl.employee.profile_facts", "nl.employee.contract"} & set(found)
 
 
-def test_the_profile_card_offers_bulk_edit_of_the_dutch_facts(db, organization):
-    emp = _employee(db, organization, {})
-
-    tasks = payroll_readiness(db, organization.id, "NL", PERIOD, employee_ids=[emp.id])["tasks"]
-
-    card = next(t for t in tasks if t.get("key") == "nl.employee.statutory_profile")
-    bulk = next(a for a in card["actions"] if a["kind"] == "bulk_edit")
-    assert {"nl_table_color", "nl_zvw_path", "nl_ei_insured"} <= set(bulk["fields"])

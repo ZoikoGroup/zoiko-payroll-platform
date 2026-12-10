@@ -279,13 +279,12 @@ def test_lohnausweis_manual_amendment_is_a_second_approver_reissue(db, ch):  # n
     note_box = next(b for b in noted["boxes"] if b["boxCode"] == "BOX_1")
     assert note_box["valueExact"] == "16123.50" and note_box["note"] == "paper copy archived"
 
-    # maker-checker refusals
-    with pytest.raises(BadRequestException, match="second approver"):
-        svc.amend_ch_lohnausweis(db, ch.org.id, noted["reportId"], amendments,
-                                 "TEST no second approver", actor_id=creator.id, second_approver_id=None)
-    with pytest.raises(BadRequestException, match="different user"):
-        svc.amend_ch_lohnausweis(db, ch.org.id, noted["reportId"], amendments,
-                                 "TEST self-approval", actor_id=creator.id, second_approver_id=creator.id)
+    # Owner decision 2026-12-09: one person may amend (no second approver needed; recorded as the amender).
+    solo = svc.amend_ch_lohnausweis(db, ch.org.id, noted["reportId"], amendments,
+                                    "TEST one person", actor_id=creator.id, second_approver_id=None)
+    db.commit()
+    assert solo["amendments"][-1]["secondApproverId"] == creator.id
+    noted = solo
     with pytest.raises(BadRequestException, match="not a declared Lohnausweis box"):
         svc.amend_ch_lohnausweis(db, ch.org.id, noted["reportId"], [ChLohnausweisBoxAmend(boxCode="BOX_99", value="1")],
                                  "TEST unknown box", actor_id=creator.id, second_approver_id=second.id)

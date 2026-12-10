@@ -1670,9 +1670,13 @@ def check_jurisdiction_readiness(
         "packId": pack.pack_id if pack else None,
         "packVersion": pack.version if pack else None,
         "source": "canonical" if pack else ("org-cached" if rate_map else "none"),
-        "ready": not missing_keys and bool(slabs),
+        # Same rule as _assert_jurisdiction_ready (the calculation's own gate): countries whose tax does not come
+        # from TaxSlab rows (_NO_TAX_SLAB_COUNTRIES: CH, NL, IE) are ready without slabs. Until 2026-12-09 this
+        # demanded slabs from every country, so creating an Ireland run failed with "No statutory configuration
+        # found for 'tax slabs' (IE)" although the preview calculated every employee.
+        "ready": not missing_keys and (bool(slabs) or country in _NO_TAX_SLAB_COUNTRIES),
         "missingKeys": missing_keys,
-        "missingSlabs": not bool(slabs),
+        "missingSlabs": not bool(slabs) and country not in _NO_TAX_SLAB_COUNTRIES,
     }
 
 
@@ -9162,12 +9166,25 @@ def get_compliance_pack_health(db: Session) -> dict:
     }
 
 
+def se_tables_held_in_code(pack):
+    """The pack's income year when Skatteverket's tables for it are built into the engine, else None."""
+    from app.modules.payroll.engine.jurisdictions.sweden import tax_tables as skv
+    year = str(getattr(pack, "tax_year", None) or "").strip()[:4]
+    if not year.isdigit() and getattr(pack, "effective_from", None) is not None:
+        year = str(pack.effective_from.year)
+    return int(year) if year.isdigit() and skv.has_tables(int(year)) else None
+
+
 def se_activation_blockers(db: Session, pack) -> list:
     """ZP-SE-ENG-001 §37/§16 — why a Sweden tax pack may NOT go Active yet
     (empty list = complete). Checks the pack's OWN canonical rows, not an
     org's cache: every parameter the engine requires (fallback_registry) is
     configured, and every SE_TAX_TABLE / SE_ONE_TIME_PAYMENT row declares an
-    AMOUNT/PERCENT basis (an unfilled Draft scaffold never activates)."""
+    AMOUNT/PERCENT basis (an unfilled Draft scaffold never activates).
+
+    Option A (2026-12-08): for an income year whose Skatteverket tables are
+    held in code (engine/jurisdictions/sweden/tax_tables.py) the engine never
+    reads the pack's table rows, so their scaffolds are not a blocker."""
     from app.modules.payroll.engine.countries.sweden import SE_ONE_TIME_PAYMENT_RULE, SE_TAX_TABLE_RULE
     from app.modules.payroll.engine.fallback_registry import get_required_parameter_keys
 
@@ -9183,6 +9200,8 @@ def se_activation_blockers(db: Session, pack) -> list:
             getattr(row, f"{req['side']}_rate_pct", None) is not None if req["side"] else row.flat_amount is not None)
         if not configured:
             blockers.append(f"missing {req['key']} ({req['label']})")
+    if se_tables_held_in_code(pack):
+        return blockers
     slabs = db.query(TaxSlab).filter(TaxSlab.jurisdiction_pack_id == pack.id, TaxSlab.organization_id.is_(None)).all()
     tables = [s for s in slabs if s.rule_type == SE_TAX_TABLE_RULE]
     if not tables:
@@ -19225,15 +19244,12 @@ def _ch_refuse_locked_run(run: PayrollRun, country: Optional[str]) -> None:
 
 def _ch_before_run_transition(db: Session, run: PayrollRun, next_status, actor_id) -> None:
     """CH-gated hook of advance_payroll_run_status (a run without CH payslips
-    is untouched). APPROVED: the approver is not the preparer and every
-    resolver check passes again now. AUTHORIZED / PAID: the approval was a
-    four-eyes one and nothing it was bound to has changed (fingerprint)."""
+    is untouched). APPROVED: every resolver check passes again now. AUTHORIZED / PAID: nothing the approval was
+    bound to has changed (fingerprint). Owner decision 2026-12-09: the preparer may approve their own Swiss run
+    (no preparer / approver separation, like Sweden)."""
     if not _run_has_country_payslips(db, run, "CH"):
         return
     if next_status == PayrollStatus.APPROVED:
-        if run.created_by is None or actor_id is None or actor_id == run.created_by:
-            raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-                "Swiss payroll approval needs a user other than the run's preparer."))
         blocks = _switzerland_service.ch_run_preflight(db, run)
         if blocks:
             raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
@@ -19241,9 +19257,9 @@ def _ch_before_run_transition(db: Session, run: PayrollRun, next_status, actor_i
                     f"{b['key']} (employee {b['employeeId']})" for b in blocks[:10])))
         return
     if next_status in (PayrollStatus.AUTHORIZED, PayrollStatus.PAID):
-        if run.approved_by is None or run.approved_by == run.created_by:
+        if run.approved_by is None:
             raise HTTPException(http_status.HTTP_409_CONFLICT, detail=(
-                "Swiss payroll cannot be authorized or paid: its approver must differ from its preparer."))
+                "Swiss payroll cannot be authorized or paid before it is approved."))
         _ch_verify_run_approval(db, run, actor_id)
 
 
@@ -23927,8 +23943,45 @@ def _load_ie_rpn(db: Session, employee_id: int, pay_date) -> dict:
         .order_by(IrelandRpnSnapshot.issued_at.desc(), IrelandRpnSnapshot.id.desc())
         .first()
     )
+    carried = False
+    if row is None:
+        # Group A carry-forward (owner decision 2026-12-09): a new tax year whose RPN has not been retrieved yet keeps
+        # using the employee's most recent earlier RPN (credits, band, basis) instead of dropping to EMERGENCY tax.
+        # Its year-to-date figures belong to the old year, so they restart at zero.
+        row = (
+            db.query(IrelandRpnSnapshot)
+            .filter(
+                IrelandRpnSnapshot.employee_id == employee_id,
+                IrelandRpnSnapshot.tax_year < tax_year,
+            )
+            .order_by(IrelandRpnSnapshot.tax_year.desc(), IrelandRpnSnapshot.issued_at.desc(),
+                      IrelandRpnSnapshot.id.desc())
+            .first()
+        )
+        carried = row is not None
     if row is None:
         return {}
+    if carried:
+        return {
+            "snapshot_id": row.id,
+            "rpn_number": row.rpn_number,
+            "issued_at": row.issued_at,
+            "basis": row.calculation_basis,
+            "ppsn_supplied": row.ppsn_supplied,
+            "standard_rate_band": row.standard_rate_band,
+            "tax_credit": row.tax_credit,
+            "standard_rate_band_period": row.standard_rate_band_period,
+            "tax_credit_period": row.tax_credit_period,
+            "previous_taxable_pay_ytd": None,
+            "previous_pay_ytd": None,
+            "periods_elapsed": None,
+            "lpt_instructed": row.lpt_instructed,
+            "lpt_rate_pct": row.lpt_rate_pct,
+            "emergency_tax_credit_weekly": row.emergency_tax_credit_weekly,
+            "raw_hash": row.raw_hash,
+            "is_stale": row.is_stale,
+            "carried_from_tax_year": row.tax_year,
+        }
     return {
         "snapshot_id": row.id,
         "rpn_number": row.rpn_number,
@@ -33206,7 +33259,7 @@ def create_employee(db: Session, data: EmployeeCreate, organization_id: int) -> 
     employee = PayrollEmployee(organization_id=organization_id, **employee_data)
     db.add(employee)
     db.flush()
-    _declared_profiles_module().apply_declared_profiles(db, employee, None)      # NZ / JP / MX: DRAFT profiles, never ACTIVE
+    _declared_profiles_module().apply_declared_profiles(db, employee, None)      # NZ in force at once (2026-12-09); JP / MX: DRAFT profiles
     db.commit()
     db.refresh(employee)
 
@@ -33764,7 +33817,7 @@ def bulk_create_employees(db: Session, data: BulkEmployeeRequest, organization_i
                 employee = PayrollEmployee(**mapped)
                 db.add(employee)
                 db.flush()
-                # NZ / JP / MX facts declared in the import become DRAFT profile versions (a second person still approves);
+                # NZ facts declared in the import are in force at once (2026-12-09); JP / MX become DRAFT versions;
                 # a refused record fails THIS row with its exact reason.
                 _declared_profiles_module().apply_declared_profiles(db, employee, actor_id)
             created_employees.append(employee)
@@ -33902,7 +33955,7 @@ def bulk_update_employees(db: Session, data: BulkEmployeeRequest, organization_i
         db.refresh(emp)
 
     # Like create / update / import: facts declared on the employee (bulk edit, fill-in sheet) create the
-    # country's first statutory profile (SE / IT / CH in force; NZ / JP DRAFT for a second approver; MX).
+    # country's first statutory profile (SE / IT / CH / NZ in force; JP DRAFT for a second approver; MX).
     # Until 2026-12-06 bulk update skipped this, so payroll kept saying "no statutory profile" after a bulk fill.
     for emp in updated_employees:
         try:
@@ -34415,7 +34468,9 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     )
     org_country = _resolve_org_country(db, organization_id)
     if org_country and org_country in _VALIDATION_ENABLED_COUNTRIES:
-        readiness = check_jurisdiction_readiness(db, organization_id, org_country)
+        # the run's own pay date (not today), so the guard resolves the same pack the payslips will use
+        readiness = check_jurisdiction_readiness(db, organization_id, org_country,
+                                                 payroll_date=getattr(data, "pay_date", None) or data.period_end)
         if not readiness["ready"]:
             bad_key = readiness["missingKeys"][0]["key"] if readiness["missingKeys"] else "tax slabs"
             raise MissingComplianceConfigurationError(bad_key, org_country, organization_id)
@@ -37435,6 +37490,23 @@ def _allowance_code(key) -> str:
     return f"allowance_{slug or 'other'}"
 
 
+# Income-tax withholding label per jurisdiction for countries the two backend label maps below did not list
+# (2026-12-09: a Netherlands payslip PDF read "TDS", India's term). Same words as the on-screen payslip
+# (frontend/src/utils/jurisdictionLabels.js INCOME_TAX_LABELS), so the PDF and the screen never disagree.
+_MORE_INCOME_TAX_LABELS = {
+    "SE": "Preliminary Tax", "CH": "Source Tax (QST)", "NL": "Loonheffing (wage tax)",
+    "BR": "IRRF (Imposto de Renda)", "ZA": "PAYE", "JP": "Withholding Income Tax",
+    "NZ": "PAYE (incl. ACC earner levy)", "MX": "ISR (Impuesto sobre la Renta)", "PL": "PIT Advance (zaliczka)",
+    "MY": "PCB / MTD", "ES": "IRPF (retención)",
+    "BE": "Professional withholding (précompte professionnel / bedrijfsvoorheffing)",
+}
+
+
+def _income_tax_label(labels: dict, country: str) -> str:
+    """The jurisdiction's own term (the historic "TDS" default is unchanged for countries listed nowhere)."""
+    return labels.get(country) or _MORE_INCOME_TAX_LABELS.get(country) or "TDS"
+
+
 def payslip_line_items_coded(data: dict, country: str):
     """payslip_line_items with a stable code on every line:
     ([(code, label, amount)], [(code, label, amount)]). The code names the
@@ -37543,7 +37615,7 @@ def payslip_line_items_coded(data: dict, country: str):
             ("Solidaritätszuschlag (Soli)", "soli"),
         ]
     else:
-        income_tax_line_items = [(income_tax_labels.get(country, "TDS"), "tds")]
+        income_tax_line_items = [(_income_tax_label(income_tax_labels, country), "tds")]
     pf_esi_labels = {
         "DE": {"pf": "Pension Insurance (RV)", "esi": "Health / Unemployment / Care (KV/AV/PV)"},
         "CA": {"esi": "Employment Insurance (EI)"},
@@ -42646,7 +42718,7 @@ def get_dashboard_breakdowns(db: Session, organization_id: int = None, year: int
             ("Local Tax", "local_tax"),
         ]
     else:
-        income_tax_fields = [(income_tax_labels.get(country, "TDS"), "tds")]
+        income_tax_fields = [(_income_tax_label(income_tax_labels, country), "tds")]
     deduction_fields = [
         *income_tax_fields,
         (pf_esi_labels.get("pf", "Provident Fund (PF)"), "pf"),
@@ -46310,8 +46382,13 @@ def get_se_readiness(db: Session, pack_id: Optional[int] = None) -> dict:
     table_blockers = [b for b in content_blockers if not b.startswith("missing ")]
     add("parameters", "Employer-contribution, SINK, SLP and cohort parameters configured", not param_blockers,
         "; ".join(param_blockers) or "All required parameters configured.")
-    add("tax_tables", "Tax tables 29–42 and one-time-payment tables entered from Skatteverket", not table_blockers,
-        "; ".join(table_blockers) or "All tax-table rows declare an AMOUNT/PERCENT basis.")
+    code_year = se_tables_held_in_code(pack)
+    if code_year:
+        add("tax_tables", "Tax tables 29–42 and one-time-payment tables from Skatteverket", True,
+            f"Skatteverket's {code_year} tables are built into the payroll engine; nothing to enter.")
+    else:
+        add("tax_tables", "Tax tables 29–42 and one-time-payment tables entered from Skatteverket", not table_blockers,
+            "; ".join(table_blockers) or "All tax-table rows declare an AMOUNT/PERCENT basis.")
     latest_run = (db.query(TestCertificationRun).filter(TestCertificationRun.jurisdiction_country == "SE")
                   .order_by(TestCertificationRun.run_at.desc(), TestCertificationRun.id.desc()).first())
     add("certification", "Golden-vector certification PASS", latest_run is not None and latest_run.status == "PASS",

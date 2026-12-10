@@ -1306,10 +1306,10 @@ def approve_sa_employer_profile(db: Session, organization_id: int, profile_id: i
             raise NotFoundException("SaEmployerProfile", profile_id)
         if row.status != "DRAFT":
             raise BadRequestException(f"Employer profile {row.id} is {row.status}; only a DRAFT can be approved.")
-        # Four-eyes (SA-E3): the approver must differ from the CREATOR. The old
-        # check compared approved_by_id, which is still empty on a DRAFT.
-        if actor_id is None or row.created_by_id == actor_id:
-            raise BadRequestException("The same operator cannot approve their own draft (four-eyes).")
+        # Owner decision 2026-12-10 (like Sweden / New Zealand / Switzerland): one person approves - the creator
+        # may approve their own draft (no four-eyes).
+        if actor_id is None:
+            raise BadRequestException("Approving this record needs an approver.")
         row.status = "APPROVED"
         row.approved_by_id = actor_id
         db.flush()
@@ -1393,10 +1393,10 @@ def approve_sa_contract_version(db: Session, organization_id: int, employee_id: 
             raise NotFoundException("SaContractVersion", contract_id)
         if row.status != "DRAFT":
             raise BadRequestException(f"Contract {row.id} is {row.status}; only a DRAFT can be approved.")
-        # Four-eyes (SA-E3): the approver must differ from the CREATOR. The old
-        # check compared approved_by_id, which is still empty on a DRAFT.
-        if actor_id is None or row.created_by_id == actor_id:
-            raise BadRequestException("The same operator cannot approve their own draft (four-eyes).")
+        # Owner decision 2026-12-10 (like Sweden / New Zealand / Switzerland): one person approves - the creator
+        # may approve their own draft (no four-eyes).
+        if actor_id is None:
+            raise BadRequestException("Approving this record needs an approver.")
         row.status = "APPROVED"
         row.approved_by_id = actor_id
         db.flush()
@@ -1816,8 +1816,8 @@ def approve_sa_final_settlement(db: Session, organization_id: int, settlement_id
             raise NotFoundException("SaFinalSettlement", settlement_id)
         if row.status != "DRAFT":
             raise BadRequestException(f"Final settlement {row.id} is {row.status}; only a DRAFT can be approved.")
-        if actor_id is None or row.created_by_id == actor_id:      # four-eyes against the creator (SA-E3)
-            raise BadRequestException("A final settlement must be approved by a different user (four-eyes).")
+        if actor_id is None:                                       # one person approves (owner decision 2026-12-10)
+            raise BadRequestException("Approving a final settlement needs an approver.")
         row.status = "APPROVED"
         row.approved_by_id = actor_id
         db.flush()

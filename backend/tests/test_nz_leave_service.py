@@ -99,12 +99,10 @@ def _ents(db, employee_id, leave_type=None):
 
 
 # ── employments ─────────────────────────────────────────────────────────────
-def test_employment_is_four_eyes_and_one_active(db, organization, employee):
+def test_employment_one_approver_and_one_active(db, organization, employee):
     row = lv.record_nz_employment(db, organization.id, employee.id, {"start_date": date(2025, 5, 12)}, 1, "hired")
     db.commit()
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        lv.approve_nz_employment(db, organization.id, row.id, 1)
-    lv.approve_nz_employment(db, organization.id, row.id, 2)
+    lv.approve_nz_employment(db, organization.id, row.id, 1)    # one person approves (owner decision 2026-12-09, no four-eyes)
     second = lv.record_nz_employment(db, organization.id, employee.id, {"start_date": date(2026, 1, 1)}, 1, "x")
     with pytest.raises(BadRequestException, match="already has an ACTIVE"):
         lv.approve_nz_employment(db, organization.id, second.id, 2)
@@ -316,9 +314,7 @@ def test_alternative_created_once(db, organization, employee, signed):
         "worked": True, "shift_start": "2026-12-24T22:00:00", "shift_end": "2026-12-25T06:00:00"}, 1, "worked")
     assert (christmas.hours_on_holiday, christmas.alternative_holiday_due) == (D("6.00"), True)
     db.commit()
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        lv.approve_public_holiday_decision(db, organization.id, christmas.id, 1)
-    lv.approve_public_holiday_decision(db, organization.id, christmas.id, 2)
+    lv.approve_public_holiday_decision(db, organization.id, christmas.id, 1)    # one person approves (owner decision 2026-12-09, no four-eyes)
     with pytest.raises(BadRequestException, match="DRAFT"):
         lv.approve_public_holiday_decision(db, organization.id, christmas.id, 3)
     alt = _ents(db, employee.id, "ALTERNATIVE")

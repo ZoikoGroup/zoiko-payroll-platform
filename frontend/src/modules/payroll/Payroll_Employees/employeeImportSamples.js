@@ -49,6 +49,20 @@ export const COMPLIANCE_SAMPLE_VALUES = {
   jp_dependants_count: "0", jp_health_eligible: "YES", jp_pension_eligible: "YES",
   mx_daily_salary: "500.00", mx_seniority_date: "2026-01-15", mx_work_state: "CDMX",
   employment_class: "STANDARD",
+  // 2026-12-09: a new Swedish organisation imported with these columns blank and every employee blocked
+  // ("no withholding profile"). The example is an ordinary main-job employee; table and column come from each
+  // employee's own Skatteverket tax decision.
+  se_tax_status: "A_TAX", se_income_role: "MAIN_INCOME", se_tax_table: "32", se_tax_column: "1",
+  se_social_insurance_status: "SWEDISH",
+  // Switzerland: same reason - an ordinary resident not taxed at source.
+  ch_work_canton: "CH-ZH", ch_residence_country: "CH", ch_residence_canton: "CH-ZH", ch_qst_subject: "NO",
+  ch_weekly_hours: "42",
+  // Singapore (2026-12-09): a production organisation imported these blank and every employee blocked. An ordinary
+  // Singapore Citizen: no work pass, no SHG fund deducted (record the fund to deduct it).
+  cpf_residency_status: "SC", work_pass_type: "NONE", shg_funds: "NONE",
+  // Saudi Arabia (2026-12-10): a non-Saudi worker needs no GOSI cohort; a Saudi worker needs cohort + evidence.
+  // The wage registered with GOSI (basic + housing): needed when any other allowance is paid.
+  sa_worker_class: "NON_SAUDI", sa_contributory_wage: "7000",
 };
 
 // Per-country samples, over COMPLIANCE_SAMPLE_VALUES: each IBAN in that
@@ -60,6 +74,7 @@ export const COMPLIANCE_SAMPLE_VALUES = {
 // scripts/employee-import-headers-validation.mjs.
 export const COUNTRY_COMPLIANCE_SAMPLES = {
   DE: { iban: "DE89370400440532013000" }, // privacy-scan: allow (published example ID for the import template, not personal data)
+  SG: { nric_fin: "S1234567D" }, // privacy-scan: allow (published example ID shape for the import template, not personal data)
   FR: { nir: "185057800608491", iban: "FR1420041010050500013M02606" }, // privacy-scan: allow (published example ID for the import template, not personal data)
   IE: { ppsn: "1234567T", employer_reference: "8123456A", contracted_weekly_hours: "39", iban: "IE29AIBK93115212345678" }, // privacy-scan: allow (published example ID for the import template, not personal data)
   CH: { ahv_number: "7569217076985", iban: "CH9300762011623852957" }, // privacy-scan: allow (published example ID for the import template, not personal data)

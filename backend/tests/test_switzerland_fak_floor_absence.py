@@ -368,20 +368,18 @@ def _h():
     return {"Idempotency-Key": uuid.uuid4().hex}
 
 
-def test_entitlement_four_eyes_and_fund_decision(db, people):
+def test_entitlement_one_person_and_fund_decision(db, people):
     body = {"employeeId": people.employee.id, "allowanceType": "CHILD", "periodFrom": "2026-01-01", "canton": "CH-ZH"}
     with _http(db, people.a) as c:
         ent = c.post(f"{ORG}/family-allowances", json=body, headers=_h()).json()
         assert ent["status"] == "REQUESTED"
-        assert c.post(f"{ORG}/family-allowances/{ent['id']}/approve", headers=_h()).status_code == 400   # author
-    with _http(db, people.b) as c:
         res = c.post(f"{ORG}/family-allowances/{ent['id']}/approve", headers=_h())
-        assert res.status_code == 400 and "fundDecisionReference" in res.text
+        assert res.status_code == 400 and "fundDecisionReference" in res.text        # the fund's decision is needed
         assert c.put(f"{ORG}/family-allowances/{ent['id']}", json={"fundDecisionReference": "FAK-ZH-1"},
                      headers=_h()).status_code == 200
-        assert c.post(f"{ORG}/family-allowances/{ent['id']}/approve", headers=_h()).status_code == 400  # now an editor
-    with _http(db, people.c) as c:
+        # Owner decision 2026-12-09: no four-eyes - the author approves their own request.
         assert c.post(f"{ORG}/family-allowances/{ent['id']}/approve", headers=_h()).json()["status"] == "APPROVED"
+    with _http(db, people.c) as c:
         assert c.put(f"{ORG}/family-allowances/{ent['id']}", json={"periodTo": "2026-12-31"},
                      headers=_h()).status_code == 400                                            # approved = frozen
         assert c.delete(f"{ORG}/family-allowances/{ent['id']}", headers=_h()).status_code == 400

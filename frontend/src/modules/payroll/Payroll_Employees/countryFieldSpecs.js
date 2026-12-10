@@ -560,6 +560,8 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "identity_type", label: "Identity type", type: "select", required: true, choices: ["NATIONAL_ID", "IQAMA"] },
     { key: "national_id_iqama", label: "National ID / Iqama", type: "text", placeholder: "10 digits", required: true, strip: " -", pattern: /^[12]\d{9}$/, check: saIdPassesCheck, error: "National ID (starts with 1) or Iqama (starts with 2) must be 10 digits, match the identity type and pass the check digit." },
     { key: "iban", label: "IBAN", type: "text", placeholder: "SA + 22 characters", upper: true, strip: " ", pattern: /^SA\d{4}[A-Z0-9]{18}$/, check: ibanPassesMod97, error: "Saudi IBAN must be SA, 2 check digits, a 2-digit bank code and 18 characters, with valid check digits." },
+    // Payroll facts (generated from the backend): the first declaration creates the SA statutory profile (2026-12-10).
+    ...REGISTRY_FIELD_SPECS.SA,
   ],
   // Netherlands — the server also runs the BSN eleven-test (elfproef); the
   // same check runs here so a typo is caught at entry.

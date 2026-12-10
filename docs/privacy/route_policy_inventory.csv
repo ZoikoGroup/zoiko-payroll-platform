@@ -851,7 +851,7 @@ POST,/api/payroll/netherlands/premium-decisions,tenant_config,create,premium-dec
 PUT,/api/payroll/netherlands/premium-decisions/{decision_id}/activate,tenant_config,update,activate,org_admin|payroll_admin,tenant,,,,no,
 GET,/api/payroll/netherlands/readiness,tenant_config,read,readiness,org_admin|payroll_admin,tenant,,,,no,
 GET,/api/payroll/netherlands/runs/{run_id}/fingerprint,worker,read,fingerprint,org_admin|payroll_admin,tenant,,,payslip_items,no,
-GET,/api/payroll/netherlands/runs/{run_id}/preflight,worker,read,preflight,org_admin|payroll_admin,tenant,,,payroll_employee_statutory_profiles|payroll_employees|payroll_nl_vcr_snapshots|payslip_items,no,
+GET,/api/payroll/netherlands/runs/{run_id}/preflight,worker,read,preflight,org_admin|payroll_admin,tenant,,,payroll_nl_vcr_snapshots|payslip_items,no,
 POST,/api/payroll/netherlands/runs/{run_id}/salary-batch,worker,create,salary-batch,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_nl_payment_items|payroll_nl_vcr_snapshots|payslip_items,no,
 GET,/api/payroll/netherlands/runs/{run_id}/salary-batch/preview,worker,read,preview,org_admin|payroll_admin,tenant,,,payroll_employees|payslip_items,no,
 PUT,/api/payroll/netherlands/sickness-events/{event_id}/close,worker,update,close,org_admin|payroll_admin,tenant,,,payroll_nl_sickness_events,no,
@@ -1629,9 +1629,6 @@ GET,/api/super-admin/compliance/netherlands/premium-decisions,worker,read,premiu
 POST,/api/super-admin/compliance/netherlands/premium-decisions,worker,create,premium-decisions,,tenant,,statutory action is tenant-run (ZP-PRIV decision 3),,yes,employer premium decisions are tenant config; tenant route exists
 PUT,/api/super-admin/compliance/netherlands/premium-decisions/{decision_id}/activate,worker,update,activate,,tenant,,statutory action is tenant-run (ZP-PRIV decision 3),,yes,activation moves to the tenant
 GET,/api/super-admin/compliance/netherlands/readiness,platform,read,readiness,super_admin,platform,,,,no,
-GET,/api/super-admin/compliance/netherlands/tax-tables,platform,read,tax-tables,super_admin,platform,,,,no,
-POST,/api/super-admin/compliance/netherlands/tax-tables/import,platform,create,import,super_admin,platform,,,,no,
-PUT,/api/super-admin/compliance/netherlands/tax-tables/{file_id}/{action},platform,update,tax-tables,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/netherlands/vcr,worker,read,vcr,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),,yes,per-employee cumulative wage snapshots (takes employee_id)
 GET,/api/super-admin/compliance/netherlands/wkr-bands,platform,read,wkr-bands,super_admin,platform,,,,no,
 PUT,/api/super-admin/compliance/new-zealand/configuration/rows/{kind}/{row_id},platform,update,rows,super_admin,platform,,,,no,

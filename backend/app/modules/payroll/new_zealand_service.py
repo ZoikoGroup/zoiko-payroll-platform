@@ -502,7 +502,16 @@ def _nz_clean(payload: dict, fields, *, required=()) -> dict:
     return data
 
 
-# ── versioned records (NZ-020) with a second person's approval (NZ-024) ─────
+def nz_require_approver(preparer, approver, what: str, **_audit) -> None:
+    """New Zealand approvals need ONE identified person (owner decision 2026-12-09: "like Sweden", no second-person
+    / four-eyes step). The preparer may approve their own record. Revealing a stored IRD number keeps its
+    second-person rule (approve_nz_ird_reveal) - that is a privacy control, not a payroll step - and so do the
+    parallel-run acceptances (nz_parallel), whose two-person rule is a database constraint."""
+    if approver is None:
+        raise BadRequestException(f"{what} needs an approver.")
+
+
+# ── versioned records (NZ-020): ACTIVE as soon as they are saved (owner decision 2026-12-09) ─────
 def _nz_scope(query, model, employee_id, legal_entity_id, entity_scoped: bool):
     if employee_id is not None:
         query = query.filter(model.employee_id == employee_id)
@@ -525,20 +534,28 @@ def _nz_create_version(db: Session, model, organization_id: int, employee_id: Op
     db.flush()
     _nz_audit(db, actor_id, "created", label, row.id,
               new={"effective_from": data["effective_from"].isoformat()}, reason=reason)
+    # Owner decision 2026-12-09 (like Sweden): a saved record is in force at once - no DRAFT waiting for a second
+    # person. The version history, superseding and the audit trail are unchanged.
+    _nz_activate_version(db, model, organization_id, row, actor_id, label, entity_scoped=entity_scoped)
     return row
 
 
 def _nz_approve_version(db: Session, model, organization_id: int, row_id: int, actor_id, label: str,
                         *, entity_scoped: bool = False):
-    from app.modules.payroll.service import require_four_eyes
-
+    """Approves a DRAFT saved before 2026-12-09 (records saved since are ACTIVE at once). One person may do it."""
     row = db.query(model).filter(model.id == row_id, model.organization_id == organization_id).first()
     if row is None:
         raise NotFoundException(f"New Zealand {label.replace('nz_', '').replace('_', ' ')}")
+    if row.status == STATUS_ACTIVE:
+        return row                                  # already in force since it was saved (2026-12-09): nothing to do
     if row.status != STATUS_DRAFT:
         raise BadRequestException(f"Only a DRAFT {label.replace('_', ' ')} can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, f"Approving a New Zealand {label.replace('_', ' ')}",
-                      db=db, entity_type=label, entity_id=row.id, current_status=row.status)
+    nz_require_approver(row.created_by_id, actor_id, f"Approving a New Zealand {label.replace('_', ' ')}")
+    return _nz_activate_version(db, model, organization_id, row, actor_id, label, entity_scoped=entity_scoped)
+
+
+def _nz_activate_version(db: Session, model, organization_id: int, row, actor_id, label: str,
+                         *, entity_scoped: bool = False):
     start = row.effective_from
     query = _nz_scope(db.query(model).filter(model.organization_id == organization_id,
                                              model.status == STATUS_ACTIVE, model.id != row.id),
@@ -590,7 +607,6 @@ def approve_nz_employer_profile(db: Session, organization_id: int, row_id: int, 
 
 
 def verify_nz_employer_profile(db: Session, organization_id: int, row_id: int, actor_id, outcome: str, reason):
-    from app.modules.payroll.service import require_four_eyes
 
     m = _nz_models()
     reason = _nz_reason(reason)
@@ -606,7 +622,7 @@ def verify_nz_employer_profile(db: Session, organization_id: int, row_id: int, a
         raise BadRequestException("Only an ACTIVE employer profile can be verified.")
     if outcome == "VERIFIED" and row.employer_ird_vault_id is None:
         raise BadRequestException("The employer IRD number must be on file before verification.")
-    require_four_eyes(row.created_by_id, actor_id, "Verifying a New Zealand employer profile", db=db,
+    nz_require_approver(row.created_by_id, actor_id, "Verifying a New Zealand employer profile", db=db,
                       entity_type="nz_employer_profile", entity_id=row.id, current_status=row.verification_state)
     old = row.verification_state
     row.verification_state = outcome
@@ -764,12 +780,11 @@ def _nz_notice(db: Session, organization_id: int, row_id: int):
 
 
 def approve_nz_authority_notice(db: Session, organization_id: int, row_id: int, actor_id):
-    from app.modules.payroll.service import require_four_eyes
 
     row = _nz_notice(db, organization_id, row_id)
     if row.status != "IMPORTED":
         raise BadRequestException("Only an IMPORTED notice can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a New Zealand authority notice", db=db,
+    nz_require_approver(row.created_by_id, actor_id, "Approving a New Zealand authority notice", db=db,
                       entity_type="nz_authority_notice", entity_id=row.id, current_status=row.status)
     if row.replaces_id is not None:
         replaced = _nz_notice(db, organization_id, row.replaces_id)
@@ -785,13 +800,12 @@ def approve_nz_authority_notice(db: Session, organization_id: int, row_id: int, 
 
 
 def revoke_nz_authority_notice(db: Session, organization_id: int, row_id: int, actor_id, reason):
-    from app.modules.payroll.service import require_four_eyes
 
     reason = _nz_reason(reason)
     row = _nz_notice(db, organization_id, row_id)
     if row.status != "APPROVED":
         raise BadRequestException("Only an APPROVED notice can be revoked.")
-    require_four_eyes(row.created_by_id, actor_id, "Revoking a New Zealand authority notice", db=db,
+    nz_require_approver(row.created_by_id, actor_id, "Revoking a New Zealand authority notice", db=db,
                       entity_type="nz_authority_notice", entity_id=row.id, current_status=row.status)
     row.status = "REVOKED"
     db.flush()
@@ -845,7 +859,6 @@ def list_nz_opening_balance_requests(db: Session, organization_id: int, employee
 
 def approve_nz_opening_balance(db: Session, organization_id: int, request_id: int, actor_id):
     from app.modules.payroll.models import TaxConfigurationAudit
-    from app.modules.payroll.service import require_four_eyes
 
     m = _nz_models()
     request = db.get(TaxConfigurationAudit, request_id)
@@ -855,7 +868,7 @@ def approve_nz_opening_balance(db: Session, organization_id: int, request_id: in
     if db.query(TaxConfigurationAudit).filter(TaxConfigurationAudit.entity_type == OPENING_DECIDED,
                                               TaxConfigurationAudit.entity_id == request_id).first():
         raise BadRequestException("This opening balance has already been decided.")
-    require_four_eyes(payload.get("requestedBy"), actor_id, "Approving a New Zealand opening balance", db=db,
+    nz_require_approver(payload.get("requestedBy"), actor_id, "Approving a New Zealand opening balance", db=db,
                       entity_type=OPENING_REQUEST, entity_id=request_id, current_status="REQUESTED")
     _rate_map, _slabs, pack = _nz_pack_for_tax_year(db, payload["taxYear"])
     entry = m.PayrollNzAccumulatorEntry(
@@ -1096,20 +1109,24 @@ def delete_nz_ird_number(db: Session, organization_id: int, vault_id: int, actor
 
 
 def set_nz_employer_ird(db: Session, organization_id: int, profile_id: int, raw, actor_id):
-    """Put the employer IRD number on file and link it to a DRAFT employer
-    profile version (an ACTIVE version is never edited: record a new one)."""
+    """Put the employer IRD number on file and link it to the employer profile version. Since 2026-12-09 a saved
+    profile is ACTIVE at once, so the link is allowed on a DRAFT or the ACTIVE version (only the vault link is set;
+    every other field stays as saved, and the change is audited)."""
     m = _nz_models()
     profile = (db.query(m.PayrollNzEmployerProfile)
                .filter(m.PayrollNzEmployerProfile.id == profile_id,
                        m.PayrollNzEmployerProfile.organization_id == organization_id).first())
     if profile is None:
         raise NotFoundException("New Zealand employer profile")
-    if profile.status != STATUS_DRAFT:
-        raise BadRequestException("Link the IRD number to a DRAFT profile version (NZ-020).")
+    if profile.status not in (STATUS_DRAFT, STATUS_ACTIVE):
+        raise BadRequestException("Link the IRD number to the current (DRAFT or ACTIVE) profile version (NZ-020).")
     row = create_nz_ird_number(db, organization_id, "EMPLOYER", raw, actor_id,
                                legal_entity_id=profile.legal_entity_id)
+    old_vault = profile.employer_ird_vault_id
     profile.employer_ird_vault_id = row.id
     db.flush()
+    _nz_audit(db, actor_id, "ird_linked", "nz_employer_profile", profile.id,
+              old={"employer_ird_vault_id": old_vault}, new={"employer_ird_vault_id": row.id})
     return row
 
 

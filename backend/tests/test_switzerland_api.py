@@ -90,15 +90,28 @@ def _audit_actions(db, entity_type, entity_id):
 
 
 def _live_org_scheme(db, orgs, scheme_type, code=None, **extra):
-    """Create (admin) -> approve (payroll) -> activate (admin) over HTTP."""
+    """Owner decision 2026-12-09 (like Sweden): a scheme saved by one admin is LIVE at once."""
     with _http(db, orgs.admin) as c:
-        sid = c.post(f"{ORG}/schemes", json=_scheme_body(scheme_type, code or f"{scheme_type}-1", **extra),
-                     headers=_h()).json()["id"]
-    with _http(db, orgs.payroll) as c:
-        assert c.post(f"{ORG}/schemes/{sid}/approve", headers=_h()).json()["status"] == "APPROVED"
-    with _http(db, orgs.admin) as c:
-        assert c.post(f"{ORG}/schemes/{sid}/activate", headers=_h()).json()["status"] == "LIVE"
-    return sid
+        res = c.post(f"{ORG}/schemes", json=_scheme_body(scheme_type, code or f"{scheme_type}-1", **extra),
+                     headers=_h()).json()
+    assert res["status"] == "LIVE"
+    return res["id"]
+
+
+def _legacy_draft(db, organization_id, code="FAK-OLD", author_id=None, scheme_type="FAK"):
+    """A DRAFT saved before 2026-12-09 (inserted directly: the API no longer creates drafts)."""
+    from datetime import date as _d
+
+    from app.modules.payroll.models import ChSchemeProfile
+    from app.modules.payroll.switzerland_service import _rules_sha256
+
+    rules = RULES[scheme_type]
+    row = ChSchemeProfile(organization_id=organization_id, scheme_type=scheme_type, scheme_code=code, name=f"TEST {code}",
+                          rules=rules, rules_sha256=_rules_sha256(rules), version="1.0", status="DRAFT",
+                          effective_from=_d(2026, 1, 1), created_by_id=author_id)
+    db.add(row)
+    db.commit()
+    return row.id
 
 
 # ── scheme rules validation ─────────────────────────────────────────────
@@ -112,7 +125,7 @@ def test_each_scheme_type_accepts_its_rules_and_hashes_them_server_side(db, orgs
         res = c.post(f"{ORG}/schemes", json=_scheme_body(scheme_type, canton="CH-ZH"), headers=_h())
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["status"] == "DRAFT" and body["organizationId"] == orgs.a.id and body["catalog"] is False
+    assert body["status"] == "LIVE" and body["organizationId"] == orgs.a.id and body["catalog"] is False
     canonical = json.dumps(body["rules"], sort_keys=True, separators=(",", ":"))
     assert body["rulesSha256"] == hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -171,21 +184,22 @@ def test_new_version_is_a_new_row_chained_to_the_previous_one(db, orgs):
     assert dup.status_code == 400 and "already exists" in dup.text
 
 
-def test_only_a_draft_is_editable_and_an_edit_rehashes_the_rules(db, orgs):
+def test_a_saved_scheme_is_live_and_a_legacy_draft_is_edited_then_approved_by_one_person(db, orgs):
     with _http(db, orgs.admin) as c:
         s = c.post(f"{ORG}/schemes", json=_scheme_body(), headers=_h()).json()
-        res = c.put(f"{ORG}/schemes/{s['id']}", json={"rules": {"employer_pct": "2.5"}}, headers=_h())
-        assert res.status_code == 200 and res.json()["rulesSha256"] != s["rulesSha256"]
-        assert res.json()["rules"] == {"employer_pct": "2.5"}
-        bad = c.put(f"{ORG}/schemes/{s['id']}", json={"rules": {"employer_pct": "200"}}, headers=_h())
-        assert bad.status_code == 400
-        assert c.put(f"{ORG}/schemes/{s['id']}", json={"schemeCode": "X"}, headers=_h()).status_code == 422
-    with _http(db, orgs.payroll) as c:
-        c.post(f"{ORG}/schemes/{s['id']}/approve", headers=_h())
-    with _http(db, orgs.admin) as c:
+        assert s["status"] == "LIVE"
         res = c.put(f"{ORG}/schemes/{s['id']}", json={"name": "renamed"}, headers=_h())
-        assert res.status_code == 400 and "only a DRAFT can be edited" in res.text
+        assert res.status_code == 400 and "only a DRAFT can be edited" in res.text       # a new version instead
         assert c.delete(f"{ORG}/schemes/{s['id']}", headers=_h()).status_code == 400
+    draft = _legacy_draft(db, orgs.a.id, author_id=orgs.admin.id)
+    with _http(db, orgs.admin) as c:
+        res = c.put(f"{ORG}/schemes/{draft}", json={"rules": {"employer_pct": "2.5"}}, headers=_h())
+        assert res.status_code == 200 and res.json()["rules"] == {"employer_pct": "2.5"}
+        bad = c.put(f"{ORG}/schemes/{draft}", json={"rules": {"employer_pct": "200"}}, headers=_h())
+        assert bad.status_code == 400
+        assert c.put(f"{ORG}/schemes/{draft}", json={"schemeCode": "X"}, headers=_h()).status_code == 422
+        # the author approves their own draft and it goes LIVE in one step
+        assert c.post(f"{ORG}/schemes/{draft}/approve", headers=_h()).json()["status"] == "LIVE"
 
 
 def test_live_scheme_is_immutable_at_the_orm_layer(db, orgs):
@@ -211,23 +225,15 @@ def test_live_scheme_is_immutable_at_the_orm_layer(db, orgs):
     db.rollback()
 
 
-def test_four_eyes_author_and_editors_cannot_approve_approver_cannot_activate(db, orgs):
+def test_one_person_approves_and_activates_a_legacy_draft(db, orgs):
+    """Owner decision 2026-12-09: no four-eyes - the author approves, approving makes it LIVE, approving or
+    activating a LIVE scheme again changes nothing."""
+    sid = _legacy_draft(db, orgs.a.id, author_id=orgs.admin.id)
     with _http(db, orgs.admin) as c:
-        sid = c.post(f"{ORG}/schemes", json=_scheme_body(), headers=_h()).json()["id"]
-        res = c.post(f"{ORG}/schemes/{sid}/approve", headers=_h())
-        assert res.status_code == 400 and "other than its author or editors" in res.text
-    with _http(db, orgs.payroll) as c:                        # payroll edits -> becomes an editor
-        assert c.put(f"{ORG}/schemes/{sid}", json={"name": "edited"}, headers=_h()).status_code == 200
-        assert c.post(f"{ORG}/schemes/{sid}/approve", headers=_h()).status_code == 400
-        assert c.post(f"{ORG}/schemes/{sid}/activate", headers=_h()).status_code == 400   # not approved yet
-    with _http(db, orgs.third) as c:
-        assert c.post(f"{ORG}/schemes/{sid}/approve", json={"reason": "checked"}, headers=_h()).status_code == 200
-        res = c.post(f"{ORG}/schemes/{sid}/activate", headers=_h())
-        assert res.status_code == 400 and "other than its approver" in res.text
-    with _http(db, orgs.admin) as c:
+        assert c.post(f"{ORG}/schemes/{sid}/approve", headers=_h()).json()["status"] == "LIVE"
+        assert c.post(f"{ORG}/schemes/{sid}/approve", headers=_h()).json()["status"] == "LIVE"
         assert c.post(f"{ORG}/schemes/{sid}/activate", headers=_h()).json()["status"] == "LIVE"
-    assert [a for a, _ in _audit_actions(db, "ch_scheme_profile", sid)] == [
-        "create", "update", "approve", "activate"]
+    assert [a for a, _ in _audit_actions(db, "ch_scheme_profile", sid)] == ["approve", "activate"]
 
 
 def test_activation_retires_the_overlapping_live_version_only(db, orgs):
@@ -244,16 +250,16 @@ def test_activation_retires_the_overlapping_live_version_only(db, orgs):
 def test_delete_only_an_unreferenced_draft(db, orgs):
     from app.modules.payroll.models import ChSchemeProfile
 
+    a = _legacy_draft(db, orgs.a.id, code="FAK-DEL", author_id=orgs.admin.id)
+    b = _legacy_draft(db, orgs.a.id, code="FAK-REF", author_id=orgs.admin.id)
     with _http(db, orgs.admin) as c:
-        a = c.post(f"{ORG}/schemes", json=_scheme_body(code="FAK-DEL"), headers=_h()).json()["id"]
-        b = c.post(f"{ORG}/schemes", json=_scheme_body(code="FAK-REF"), headers=_h()).json()["id"]
         assert c.put(f"{ORG}/entity-profile", json={"effectiveFrom": "2026-01-01", "fakSchemeId": b},
                      headers=_h()).status_code == 200
         assert c.delete(f"{ORG}/schemes/{a}", headers=_h()).json()["deleted"] is True
         res = c.delete(f"{ORG}/schemes/{b}", headers=_h())
         assert res.status_code == 400 and "referenced" in res.text
     assert db.get(ChSchemeProfile, a) is None
-    assert [x for x, _ in _audit_actions(db, "ch_scheme_profile", a)] == ["create", "delete"]
+    assert [x for x, _ in _audit_actions(db, "ch_scheme_profile", a)] == ["delete"]
 
 
 def test_org_isolation_and_catalog_visibility(db, orgs):
@@ -275,15 +281,11 @@ def test_org_isolation_and_catalog_visibility(db, orgs):
         assert c.post(f"{SA}/schemes/{mine['id']}/approve", headers=_h()).status_code == 404
 
 
-def test_catalog_four_eyes_between_super_admins(db):
+def test_one_super_admin_saves_a_live_catalog_scheme(db):
     with _http(db, SA_A) as c:
-        sid = c.post(f"{SA}/schemes", json=_scheme_body("KTG_POLICY", "KTG-CAT"), headers=_h()).json()["id"]
-        assert c.post(f"{SA}/schemes/{sid}/approve", headers=_h()).status_code == 400
-    with _http(db, SA_B) as c:
-        assert c.post(f"{SA}/schemes/{sid}/approve", headers=_h()).json()["status"] == "APPROVED"
-        assert c.post(f"{SA}/schemes/{sid}/activate", headers=_h()).status_code == 400
-    with _http(db, SA_A) as c:
-        assert c.post(f"{SA}/schemes/{sid}/activate", headers=_h()).json()["status"] == "LIVE"
+        res = c.post(f"{SA}/schemes", json=_scheme_body("KTG_POLICY", "KTG-CAT"), headers=_h()).json()
+        assert res["status"] == "LIVE" and res["catalog"] is True
+        assert c.post(f"{SA}/schemes/{res['id']}/approve", headers=_h()).json()["status"] == "LIVE"
 
 
 def test_routes_are_role_gated(db, orgs):
@@ -316,7 +318,9 @@ def test_readiness_is_derived_server_side_and_never_accepted_from_the_client(db,
 def test_profile_becomes_ready_only_with_live_schemes_in_force(db, orgs):
     comp = _live_org_scheme(db, orgs, "COMPENSATION_OFFICE")
     with _http(db, orgs.admin) as c:
-        draft_fak = c.post(f"{ORG}/schemes", json=_scheme_body(code="FAK-DRAFT"), headers=_h()).json()["id"]
+        pass
+    draft_fak = _legacy_draft(db, orgs.a.id, code="FAK-DRAFT", author_id=orgs.admin.id)
+    with _http(db, orgs.admin) as c:
         res = c.put(f"{ORG}/entity-profile", json=_profile(compensationOfficeSchemeId=comp, fakSchemeId=draft_fak),
                     headers=_h()).json()
     assert res["readinessStatus"] == "NOT_READY"
@@ -587,8 +591,9 @@ def test_correlation_id_reaches_the_audit_trail_and_is_generated_when_absent(db,
     with _http(db, orgs.admin) as c:
         res = c.post(f"{ORG}/schemes", json=_scheme_body(), headers=_h(cid="trace-abc"))
         gen = c.post(f"{ORG}/schemes", json=_scheme_body(code="FAK-2"), headers=_h())
-    audit = db.query(TaxConfigurationAudit).filter(TaxConfigurationAudit.entity_type == "ch_scheme_profile",
-                                                   TaxConfigurationAudit.entity_id == res.json()["id"]).one()
+    audit = (db.query(TaxConfigurationAudit).filter(TaxConfigurationAudit.entity_type == "ch_scheme_profile",
+                                                    TaxConfigurationAudit.entity_id == res.json()["id"],
+                                                    TaxConfigurationAudit.action == "create").one())
     assert audit.new_value["correlationId"] == "trace-abc" and audit.actor_id == orgs.admin.id
     assert len(gen.headers["X-Correlation-ID"]) == 32
 

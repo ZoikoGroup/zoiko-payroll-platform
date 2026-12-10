@@ -165,6 +165,35 @@ def test_run_generation_writes_the_snapshot_and_a_consistent_net_pay(db, ch):
     assert snap["trace"]["resolved_versions"]["federal_pack_id"] == ch.federal.id
 
 
+def test_without_an_imported_tariff_file_the_estv_tariff_in_code_is_used(db, ch):
+    """Owner decision 2026-12-09: no upload needed - with no imported file in force (here the file is superseded),
+    the run takes tax at source from ESTV's official 2026 tariff held in code (ZH A0N, 7,951-8,000.99: 8.66 %)."""
+    ch.tariff.status = "SUPERSEDED"
+    db.commit()
+    run = _run(db, ch.org, 3)
+    service.generate_payslips_for_run(db, run, ch.org.id)
+    snap = _item(db, run, ch.emp).ch_calculation_snapshot
+    qst = snap["trace"]["qst"]
+    assert qst["tariff_file_id"] == "ESTV:2026:CH-ZH" and D(qst["rate_pct"]) == D("8.66")
+    assert qst["file_sha256"] == "619b53e364545ffcd32e01669983326f79e5dea82c520de5e158c4e9e10943d6"
+    assert D(snap["totals"]["ch_qst_total"]) == D("692.80")             # 8000 x 8.66 %
+    # A correction replay of such a payslip reads the same built-in tariff.
+    assert switzerland_service._qst_rate_from(db, "ESTV:2026:CH-ZH", "A", 0, False, D("8000"))[0] == D("8.66")
+
+
+def test_an_imported_full_tariff_code_calculates(db, ch):
+    """2026-12-09: a worker imported with the full ESTV code "A0N" (and no separate children / church fields) is taxed
+    at source like one recorded as "A" + 0 children + no church tax (ESTV ZH A0N at 8,000: 8.66 %)."""
+    ch.tariff.status = "SUPERSEDED"
+    profile = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == ch.emp.id).one()
+    profile.ch_qst_tariff_code, profile.ch_children_count, profile.ch_church_tax = "A0N", None, None
+    db.commit()
+    run = _run(db, ch.org, 3)
+    service.generate_payslips_for_run(db, run, ch.org.id)
+    snap = _item(db, run, ch.emp).ch_calculation_snapshot
+    assert D(snap["totals"]["ch_qst_total"]) == D("692.80")
+
+
 def test_ytd_is_posted_once_and_the_next_month_reads_it(db, ch):
     march = _run(db, ch.org, 3)
     service.generate_payslips_for_run(db, march, ch.org.id)
@@ -277,11 +306,8 @@ def _to_review(db, ch, month=3):
     return run
 
 
-def test_preparer_cannot_approve_and_preflight_reruns_every_check(db, ch):
+def test_preflight_reruns_every_check_at_approval(db, ch):
     run = _to_review(db, ch)
-    with pytest.raises(HTTPException) as exc:
-        service.advance_payroll_run_status(db, run.id, PREPARER, ch.org.id)
-    assert exc.value.status_code == 409 and "preparer" in exc.value.detail
     ch.uvg.status = "RETIRED"                                            # a fact breaks after generation
     db.commit()
     with pytest.raises(HTTPException) as exc:
@@ -405,3 +431,26 @@ def test_the_snapshot_reaches_the_api_for_the_trace_drawer(db, ch):
     for rows in (items, payslips):
         snap = rows[0]["chCalculationSnapshot"]
         assert snap["trace"]["lines"] and snap["totalsAll"]["ch_qst_total"] and "frozenContext" in snap
+
+
+def test_readiness_lists_each_swiss_employee_blocker_in_the_run_s_own_words(db, ch):
+    """2026-12-09: the readiness page names exactly what the Swiss run would block on (resolve_ch_calc_inputs)."""
+    from app.modules.payroll import readiness
+
+    start, pay = date(2026, 3, 1), date(2026, 3, 31)
+    keys = lambda rep: [f for f in rep["employees"] if f["key"] == "ch.employee.payroll_inputs"]
+    assert keys(readiness.payroll_readiness(db, ch.org.id, "CH", (start, pay), pay_date=pay)) == []
+    profile = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == ch.emp.id).one()
+    profile.ch_uvg_risk_class = "Z9"                         # not a class of the employer's accident policy
+    db.commit()
+    found = keys(readiness.payroll_readiness(db, ch.org.id, "CH", (start, pay), pay_date=pay))
+    assert len(found) == 1 and "risk class 'Z9' is not in UVG policy" in found[0]["reason"]
+    assert found[0]["severity"] == "blocking" and found[0]["fix"]["path"] == "/payroll/compliances?tab=ch"
+
+
+def test_the_preparer_approves_authorizes_and_pays_their_own_swiss_run(db, ch):
+    """Owner decision 2026-12-09 (like Sweden): no preparer / approver separation for Swiss payroll."""
+    run = _to_review(db, ch)
+    service.advance_payroll_run_status(db, run.id, PREPARER, ch.org.id)
+    db.refresh(run)
+    assert run.status == "Approved" and run.approved_by == PREPARER == run.created_by

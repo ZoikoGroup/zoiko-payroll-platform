@@ -120,9 +120,7 @@ def test_cash_up_requires_written_request_and_second_person(db, world):
                               {"entitlement_id": ent.id, "weeks": 1, "written_request_ref": "email-2026-06-01.pdf",
                                "requested_on": date(2026, 6, 1)}, 1, "employee asked in writing")
     db.commit()
-    with pytest.raises(BadRequestException, match="four-eyes"):
-        lps.approve_cash_up(db, organization.id, row.id, 1)
-    lps.approve_cash_up(db, organization.id, row.id, 2)
+    lps.approve_cash_up(db, organization.id, row.id, 1)    # one person approves (owner decision 2026-12-09, no four-eyes)
     calc = db.get(PayrollNzLeavePayCalculation, row.leave_pay_calculation_id)
     assert (row.status, calc.purpose, calc.amount, calc.displaced_amount) == ("APPROVED", "CASH_UP", D("1300.00"), 0)
 
