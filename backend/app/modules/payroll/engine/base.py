@@ -939,6 +939,9 @@ class PayrollContext:
     # fallback. Each is optional at the type level so every non-SA caller is
     # unaffected.
     sa_statutory_profile: object = None      # EmployeeStatutoryProfile | None
+    # The Saudi facts on the employee record (identity type, recorded worker class / cohort / wage, joining date), used
+    # when no profile is in force (skip-and-continue, owner decisions 2026-12-10).
+    sa_recorded_facts: dict = None
     sa_organization_id: int = None
     sa_employee_id: int = None
     # The GOSI branch selector + the pension-system cohort the worker is on.

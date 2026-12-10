@@ -201,8 +201,12 @@ def resolve_sa_calc_inputs(db: Session, organization_id: int, employee, as_of: O
     profile = service.resolve_employee_statutory_profile(db, employee.id, organization_id, as_of)
     if profile is None or (profile.country_code or "").upper() != SA:
         profile = None
+    from app.modules.payroll.engine.countries.saudi_arabia import recorded_facts
+
     return {
         "sa_statutory_profile": profile,
+        "sa_recorded_facts": recorded_facts(getattr(employee, "compliance_fields", None),
+                                            getattr(employee, "date_of_joining", None)),
         "sa_organization_id": organization_id,
         "sa_employee_id": employee.id,
         "sa_deduction_orders": _sa_deduction_orders(db, employee),

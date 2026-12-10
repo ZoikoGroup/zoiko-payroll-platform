@@ -54,19 +54,34 @@ def test_declared_facts_create_the_saudi_profile(db, organization):
     assert _sa_findings(db, organization, emp) == []
 
 
-def test_an_employee_without_a_profile_is_listed_before_the_run(db, organization):
+# Skip-and-continue (owner decisions 2026-12-10): a missing profile / cohort / classification uses the documented
+# fallbacks and is not listed; only an employee the run would still block is.
+
+def test_an_employee_without_a_profile_or_identity_is_listed_before_the_run(db, organization):
     emp = _emp(db, organization, "SA-2", {})
     [finding] = _sa_findings(db, organization, emp)
     assert finding["severity"] == "blocking"
-    assert "no Saudi statutory profile" in finding["reason"]
+    assert "no worker class and no National ID / Iqama" in finding["reason"]
 
 
-def test_a_saudi_worker_without_a_cohort_is_listed(db, organization):
+def test_an_employee_without_a_profile_but_with_an_iqama_is_not_listed(db, organization):
+    emp = _emp(db, organization, "SA-2B", {"identity_type": "IQAMA"})
+    assert _sa_findings(db, organization, emp) == []
+
+
+def test_a_saudi_worker_without_a_cohort_is_not_listed(db, organization):
     emp = _emp(db, organization, "SA-3", {"sa_worker_class": "SAUDI"})
     apply_declared_profiles(db, emp, actor_id=1)
     db.commit()
+    assert _sa_findings(db, organization, emp) == []
+
+
+def test_a_gcc_worker_is_still_listed(db, organization):
+    emp = _emp(db, organization, "SA-3G", {"sa_worker_class": "GCC"})
+    apply_declared_profiles(db, emp, actor_id=1)
+    db.commit()
     [finding] = _sa_findings(db, organization, emp)
-    assert "cohort" in finding["reason"].lower()
+    assert "GCC" in finding["reason"]
 
 
 def test_import_with_saudi_facts_creates_employee_and_profile(db, organization, monkeypatch):
@@ -106,12 +121,11 @@ def _with_profile(db, org, code, facts):
     return emp
 
 
-def test_policy_split_allowance_without_registered_wage_is_listed(db, organization):
+def test_policy_split_allowance_without_registered_wage_is_not_listed(db, organization):
+    # The REVIEW allowance is excluded from the GOSI wage (basic + housing) instead of blocking (2026-12-10).
     _active_pack(db)
     emp = _with_profile(db, organization, "SA-W1", {"sa_worker_class": "NON_SAUDI"})   # 10,000/month: 30% special allowance
-    [finding] = _sa_findings(db, organization, emp)
-    assert "ALLOWANCE_REGULAR" in finding["reason"] and "REVIEW" in finding["reason"]
-    assert "registered contributory wage" in finding["reason"]
+    assert _sa_findings(db, organization, emp) == []
 
 
 def test_registered_gosi_wage_clears_the_finding(db, organization):
@@ -132,9 +146,9 @@ def test_basic_and_housing_only_needs_no_registered_wage(db, organization):
     assert _sa_findings(db, organization, emp) == []
 
 
-def test_saudi_worker_wage_below_the_gosi_minimum_is_listed(db, organization):
+def test_saudi_worker_wage_below_the_gosi_minimum_is_not_listed(db, organization):
+    # Below a branch minimum is charged on the minimum (FLOOR), also where an older pack says BLOCK (2026-12-10).
     _active_pack(db)
     emp = _with_profile(db, organization, "SA-W4", {"sa_worker_class": "SAUDI", "sa_cohort": "NEW",
                                                      "sa_cohort_evidence_ref": "GOSI-REF-1", "sa_contributory_wage": "1000"})
-    [finding] = _sa_findings(db, organization, emp)
-    assert "below the" in finding["reason"] and "minimum" in finding["reason"]
+    assert _sa_findings(db, organization, emp) == []

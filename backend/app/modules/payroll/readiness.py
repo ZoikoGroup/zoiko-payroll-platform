@@ -1396,16 +1396,19 @@ def _sa_statutory_profile(ctx: Ctx):
 
     from app.modules.payroll import service
     from app.modules.payroll.engine.countries.saudi_arabia import (
-        SACalculationBlockedError, _Pack, resolve_cohort, resolve_gosi, resolve_worker_class)
+        SACalculationBlockedError, _Pack, recorded_facts, resolve_cohort, resolve_gosi, resolve_worker_class)
 
+    # Skip-and-continue (owner decisions 2026-12-10): a missing profile, worker class, cohort, evidence or GOSI
+    # classification uses the documented fallbacks and is not listed (no warnings, as for NL). Only what still blocks
+    # the run is listed: a GCC / domestic / special-category worker, no worker class and no identity document, or a
+    # missing pension / SANED row.
     profile = _profile_for(ctx, "SA")
-    if profile is None:
-        return "no Saudi statutory profile in force for the pay date"
+    recorded = recorded_facts(getattr(ctx.emp, "compliance_fields", None), getattr(ctx.emp, "date_of_joining", None))
     state = _engine_state(ctx)
     try:
         if state["gate"] or state["pack"] is None:
             # No usable pack: the pack-level finding names it; still check the employee's own facts.
-            facts, pack = SimpleNamespace(), _Pack({}, ctx.org_id)
+            facts, pack = SimpleNamespace(sa_recorded_facts=recorded), _Pack({}, ctx.org_id)
             resolve_cohort(facts, profile, resolve_worker_class(facts, profile, pack), pack)
             return None
         ctc = Decimal(str(getattr(ctx.emp, "ctc", 0) or 0))
@@ -1416,7 +1419,7 @@ def _sa_statutory_profile(ctx: Ctx):
             ctx.db, ctx.org_id, ctx.emp, "SA", monthly_gross, service.MONTHS_PER_YEAR, allowances)
         calc = SimpleNamespace(gross=monthly_gross, basic=basic, hra=hra, special_allowance=special,
                                overtime=Decimal("0"), slabs=state["slabs"], period_end=ctx.period_end,
-                               pay_date=ctx.pay_date)
+                               pay_date=ctx.pay_date, sa_recorded_facts=recorded)
         resolve_gosi(calc, _Pack({r.component_key: r for r in state["rates"]}, ctx.org_id), profile)
     except SACalculationBlockedError as exc:
         return exc.reason
@@ -1425,15 +1428,14 @@ def _sa_statutory_profile(ctx: Ctx):
 
 REQUIREMENTS.append(Requirement(
     key="sa.employee.statutory_profile", country="SA", level="employee", category="EMP",
-    label="Saudi statutory profile (worker class; cohort and its evidence for Saudi workers; registered GOSI wage)",
-    fix=_employee_profile_fix("sa_worker_class", "Employee form / import / bulk edit: Worker class (SAUDI / NON_SAUDI); "
-                                                 "for Saudi workers the GOSI cohort (NEW / LEGACY) and its evidence "
-                                                 "reference; the registered GOSI contributory wage when the employee is "
-                                                 "paid any allowance other than basic and housing - or the Saudi Arabia "
-                                                 "panel on the employee page"),
+    label="Saudi GOSI facts (worker class or National ID / Iqama; supported worker category)",
+    fix=_employee_profile_fix("sa_worker_class", "Employee form / import / bulk edit: National ID / Iqama and its type "
+                                                 "(or the worker class SAUDI / NON_SAUDI) - or the Saudi Arabia panel on "
+                                                 "the employee page"),
     check=_sa_statutory_profile,
-    description="GOSI branches, rates and the contributory wage come from these facts; the preview and the run block the "
-                "employee while one is missing (SA-001 / SA-005 / SA-006 / SA-011)."))
+    description="GOSI branches come from the worker class (else the identity document); a missing cohort uses the joining "
+                "date and unclassified pay is excluded from the GOSI wage. Only an unsupported worker (GCC, domestic, "
+                "special category) or no identity at all blocks the employee (skip-and-continue, 2026-12-10)."))
 
 
 REQUIREMENTS.append(Requirement(

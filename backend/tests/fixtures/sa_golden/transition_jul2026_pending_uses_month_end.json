@@ -1,11 +1,11 @@
 {
-  "description": "No registered wage and an allowance classified REVIEW: BLOCKED until a signed inclusion rule exists.",
-  "source": "ZP-SA-ENG-001 v1.0 (22 Sep 2026) section 5: other allowances need an independent GOSI inclusion flag and source evidence.",
+  "description": "SA-007: July 2026 contains the 3 Jul new-system step and the selection rule is still PENDING_G1: the month-END rate (10%) is used, never pro-rated. Pension 10% x 20,000 = 2,000.00 each side; SANED 0.75% = 150.00 each side; OH 2% = 400.00.",
+  "source": "ZP-SA-ENG-001 section 4 SA-007; ZP-SA-ENG-001 v1.0 + owner decisions 2026-12-10 (skip-and-continue, like NL / IE / SE).",
   "context": {
     "country": "SA",
     "pay_frequency": "Monthly",
-    "gross": "19000",
-    "pay_date": "2026-09-30",
+    "gross": "20000",
+    "pay_date": "2026-07-31",
     "sa_worker_class": "SAUDI",
     "rate_map": {
       "sa_rate_selection_basis": {
@@ -131,12 +131,15 @@
         "assessment_basis": "REVIEW"
       }
     ],
-    "sa_cohort": "LEGACY",
+    "sa_cohort": "NEW",
     "sa_cohort_evidence_ref": "gosi-contributor-statement-0001",
-    "basic": "14000",
-    "hra": "3500",
-    "special_allowance": "1500"
+    "sa_contributory_wage": "20000"
   },
-  "expected_blocked_key": "sa_earning_class:ALLOWANCE_REGULAR",
-  "expected": {}
+  "expected": {
+    "employee_pension": "2000.00",
+    "employer_pension": "2000.00",
+    "social_security": "150.00",
+    "sa_employee_total": "2150.00",
+    "sa_employer_total": "2550.00"
+  }
 }

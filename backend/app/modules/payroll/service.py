@@ -1596,7 +1596,10 @@ def _check_missing_required_keys(rate_map: dict, slabs: list, country: str) -> L
         if req["side"] is not None:
             configured = row is not None and getattr(row, f"{req['side']}_rate_pct", None) is not None
         else:
-            configured = row is not None and row.flat_amount is not None
+            # A setting stored as a word (text_value, e.g. sa_rounding_mode = HALF_UP) is configured too;
+            # counting only flat_amount made every text setting look missing (Saudi runs, 2026-12-10).
+            configured = row is not None and (
+                row.flat_amount is not None or str(getattr(row, "text_value", None) or "").strip() != "")
         if not configured:
             missing.append({"key": req["key"], "side": req["side"], "label": req["label"]})
     return missing
