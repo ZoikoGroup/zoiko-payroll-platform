@@ -37,10 +37,11 @@ def test_germany_template_columns_leave_nothing_missing(db, organization):
                           status="Active", date_of_joining=date(2025, 1, 6),
                           compliance_fields={"steuer_id": "12345678901", "rv_nummer": "12345678A123", "steuerklasse": "I", "krankenkasse": "AOK",
                                              "health_insurance_status": "PUBLIC", "children_count": "0",
-                                             "iban": "DE00000000000000000000"})
+                                             "health_fund_code": "AOK-TEST", "iban": "DE00000000000000000000"})
     db.add(emp)
     db.commit()
     declared_profiles.apply_declared_profiles(db, emp, None)
+    _publish_fund(db, "AOK-TEST")
     assert _findings(db, organization, "DE", emp) == []
 
 
@@ -104,3 +105,47 @@ def test_a_date_of_birth_already_on_file_is_not_overwritten_by_the_template(db, 
     db.commit()
     declared_profiles.apply_declared_profiles(db, emp, None)
     assert emp.date_of_birth == d(1975, 5, 5)
+
+
+def _publish_fund(db, code):
+    from decimal import Decimal
+
+    from app.modules.payroll.models import GermanyHealthFund
+
+    db.add(GermanyHealthFund(health_fund_id=code, fund_name=f"Fund {code}", supplementary_rate_pct=Decimal("2.5"),
+                             effective_from=date(2026, 1, 1), status="PUBLISHED"))
+    db.commit()
+
+
+def _de_employee(db, organization, health_fund_code=None):
+    from decimal import Decimal
+
+    from app.modules.payroll import declared_profiles
+    from app.modules.payroll.models import EmployeeStatutoryProfile, PayrollEmployee
+
+    emp = PayrollEmployee(organization_id=organization.id, employee_code="DE-HF", name="Fund Worker", country_code="DE", ctc=Decimal("600000"),
+                          status="Active", date_of_joining=date(2025, 1, 6),
+                          compliance_fields={"steuer_id": "12345678901", "rv_nummer": "12345678A123", "steuerklasse": "I", "krankenkasse": "AOK",
+                                             "health_insurance_status": "PUBLIC", "children_count": "0", "iban": "DE00000000000000000000"})
+    db.add(emp)
+    db.commit()
+    declared_profiles.apply_declared_profiles(db, emp, None)
+    if health_fund_code:
+        prof = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == emp.id).one()
+        prof.de_health_fund_code = health_fund_code
+        db.commit()
+    return emp
+
+
+def test_germany_public_employee_without_a_health_fund_is_reported(db, organization):
+    emp = _de_employee(db, organization)
+    keys = {f["key"] for f in _findings(db, organization, "DE", emp)}
+    assert "de.employee.health_fund_code" in keys
+
+
+def test_germany_health_fund_code_without_a_published_rate_is_reported_then_clears(db, organization):
+    emp = _de_employee(db, organization, "AOK-TEST")
+    (finding,) = [f for f in _findings(db, organization, "DE", emp) if f["key"] == "de.employee.health_fund_code"]
+    assert "no PUBLISHED supplementary-rate record" in finding["reason"]
+    _publish_fund(db, "AOK-TEST")
+    assert not [f for f in _findings(db, organization, "DE", emp) if f["key"] == "de.employee.health_fund_code"]

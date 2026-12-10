@@ -1180,6 +1180,27 @@ def _de_health_status(ctx: Ctx):
     return "the Germany statutory profile does not say whether the employee is in statutory (PUBLIC) or private (PRIVATE) health insurance"
 
 
+@requirement(key="de.employee.health_fund_code", country="DE", level="employee", category="EMP",
+             label="Germany health fund (Krankenkasse) with a published rate",
+             fix=_employee_profile_fix("de_health_fund_code", _DE_PROFILE_WHERE + ": Health fund code"),
+             description="A statutory (PUBLIC) health-insurance employee needs a health fund code that has a PUBLISHED supplementary rate on the pay date; "
+                         "the engine never falls back to the 2.9% average.")
+def _de_health_fund(ctx: Ctx):
+    from app.modules.payroll import service
+
+    profile = _de_profile_needing_si(ctx)
+    if profile is None or getattr(profile, "de_health_insurance_status", None) != "PUBLIC":
+        return None
+    code = (getattr(profile, "de_health_fund_code", None) or "").strip()
+    if not code:
+        return ("the Germany statutory profile has no health fund code: a statutory-insured employee needs the Krankenkasse code "
+                "(registered under Compliance > Germany > Health funds) to get the fund's own supplementary rate")
+    if service.resolve_germany_health_fund(ctx.db, code, as_of=ctx.pay_date) is None:
+        return (f"health fund {code!r} has no PUBLISHED supplementary-rate record on {ctx.pay_date.isoformat()} "
+                "(add or publish it under Compliance > Germany > Health funds)")
+    return None
+
+
 @requirement(key="de.employee.pv_children", country="DE", level="employee", category="EMP",
              label="Germany children (long-term-care insurance rate)",
              fix=_employee_profile_fix("de_child_count", _DE_PROFILE_WHERE + ": Children / Childless"),
