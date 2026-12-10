@@ -1023,31 +1023,6 @@ def _hk_mpf_evidence(ctx: Ctx):
     return None
 
 
-@requirement(key="hk.employee.overtime_rate", country="HK", level="employee", category="EMP",
-             label="Contractual overtime rate (when overtime hours are recorded)",
-             fix=_HK_PROFILE_FIX,
-             description="HK_OVERTIME_RATE_NOT_RECORDED: verified overtime hours exist in the period but the profile has no contractual "
-                         "overtime hourly rate (0 if the contract gives none); the preflight blocks approval.")
-def _hk_overtime_rate(ctx: Ctx):
-    from app.modules.payroll import hong_kong_service as hk
-
-    _amount, facts = hk.overtime_pay(ctx.db, ctx.emp, ctx.period_start, ctx.period_end)
-    if facts.get("status") == "RATE_NOT_RECORDED":
-        return (f"HK_OVERTIME_RATE_NOT_RECORDED: {facts.get('hours')} verified overtime hours in the period but no "
-                "contractual overtime hourly rate is on the statutory profile.")
-    return None
-
-
-@requirement(key="hk.employee.continuous_contract", country="HK", level="employee", category="EMP",
-             label="Contractual weekly hours or daily work hours (continuous-contract status)",
-             fix=_HK_PROFILE_FIX,
-             description="EO_CC_UNDETERMINED: a week with neither recorded hours nor a contractual hours figure; continuity is never "
-                         "assumed, so the preflight blocks approval.")
-def _hk_continuous_contract(ctx: Ctx):
-    from app.core.exceptions import BadRequestException
-    from app.modules.payroll import hong_kong_service as hk
-    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
-
 @requirement(key="hk.employee.mpf_exemption_code", country="HK", level="employee", category="EMP",
              label="MPF exemption code consistent with the facts (EXEMPT_INBOUND: entered for employment, arrival date, permission to stay)",
              fix=_HK_PROFILE_FIX,
@@ -1076,6 +1051,31 @@ def _hk_mpf_exemption_code(ctx: Ctx):
             return f"mpf_exemption_code: {exc.reason}"
     return None
 
+
+@requirement(key="hk.employee.overtime_rate", country="HK", level="employee", category="EMP",
+             label="Contractual overtime rate (when overtime hours are recorded)",
+             fix=_HK_PROFILE_FIX,
+             description="HK_OVERTIME_RATE_NOT_RECORDED: verified overtime hours exist in the period but the profile has no contractual "
+                         "overtime hourly rate (0 if the contract gives none); the preflight blocks approval.")
+def _hk_overtime_rate(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+
+    _amount, facts = hk.overtime_pay(ctx.db, ctx.emp, ctx.period_start, ctx.period_end)
+    if facts.get("status") == "RATE_NOT_RECORDED":
+        return (f"HK_OVERTIME_RATE_NOT_RECORDED: {facts.get('hours')} verified overtime hours in the period but no "
+                "contractual overtime hourly rate is on the statutory profile.")
+    return None
+
+
+@requirement(key="hk.employee.continuous_contract", country="HK", level="employee", category="EMP",
+             label="Contractual weekly hours or daily work hours (continuous-contract status)",
+             fix=_HK_PROFILE_FIX,
+             description="EO_CC_UNDETERMINED: a week with neither recorded hours nor a contractual hours figure; continuity is never "
+                         "assumed, so the preflight blocks approval.")
+def _hk_continuous_contract(ctx: Ctx):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import hong_kong_service as hk
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
 
     try:
         cc = hk.continuous_contract(ctx.db, ctx.org_id, ctx.emp.id, ctx.period_end)
