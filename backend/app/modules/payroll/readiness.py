@@ -1195,7 +1195,7 @@ def _de_church_land(ctx: Ctx):
 # ── advance warnings (severity "warning": information only, never blocks) ──────────────────────────────────────────────────────
 
 # Statuses of pack_windows (the one implementation behind the Super Admin report) that mean "the next pack is not in place".
-_SUCCESSOR_TROUBLE = ("SUCCESSOR_NEEDED", "GAP", "ACTIVATE_SUCCESSOR", "CHECK_SUCCESSOR_DATES", "CARRIED_FORWARD")
+_SUCCESSOR_TROUBLE = ("SUCCESSOR_NEEDED", "GAP", "ACTIVATE_SUCCESSOR", "CHECK_SUCCESSOR_DATES")
 PACK_WINDOW_WARN_DAYS = 60
 
 
@@ -1212,15 +1212,9 @@ def _pack_window_warning(ctx: Ctx):
         return None
     rows = pw.pack_windows(ctx.db, ctx.pay_date, PACK_WINDOW_WARN_DAYS, countries=[ctx.country])
     for w in rows:
-        if w["status"] == "CARRIED_FORWARD":
-            return w["message"]                     # already past the end: payroll is running on the carried-forward pack, not blocked
         if w["status"] in _SUCCESSOR_TROUBLE:
-            from app.modules.payroll.engine.tax_resolver import CARRY_FORWARD_COUNTRIES
-
-            after = (f"payroll after {w['neededBy']} keeps running on the expired pack (carried forward) until a successor pack is active."
-                     if ctx.country in CARRY_FORWARD_COUNTRIES else f"payroll after {w['neededBy']} blocks until a successor pack is active.")
             return (f"{w['message']} This pay date ({ctx.pay_date.isoformat()}) is within {PACK_WINDOW_WARN_DAYS} days of the end of "
-                    f"the pack window; {after}")
+                    f"the pack window; payroll after {w['neededBy']} blocks until a successor pack is active.")
     return None
 
 

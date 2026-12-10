@@ -37617,7 +37617,7 @@ def payslip_line_items_coded(data: dict, country: str):
     else:
         income_tax_line_items = [(_income_tax_label(income_tax_labels, country), "tds")]
     pf_esi_labels = {
-        "DE": {"pf": "Pension Insurance (RV)", "esi": "Health / Unemployment / Care (KV/AV/PV)"},
+        "DE": {"pf": "Pension Insurance", "esi": "Social Insurance (Health / Unemployment / Care)"},
         "CA": {"esi": "Employment Insurance (EI)"},
     }.get(country, {})
     # Trinidad reuses the `professional_tax` field for its Health Surcharge
@@ -37899,6 +37899,18 @@ def _stamps_jp_test_banner(fn):
         return _stamp_banner_on_pdf(pdf, banner) if banner else pdf
 
     return stamped
+
+
+def _fit_label_font_size(font: str, label: str, amount_text: str, column_width, size: float = 10.0, smallest: float = 6.5) -> float:
+    """Largest font size (<= `size`) at which `label` fits in a payslip table row beside its right-aligned amount, so a long label
+    never runs into the figure. `column_width` is in points (reportlab mm units already applied by the caller)."""
+    from reportlab.lib.units import mm
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    room = column_width - 6 * mm - stringWidth(amount_text, font, size) - 2 * mm
+    while size > smallest and stringWidth(label, font, size) > room:
+        size -= 0.25
+    return size
 
 
 @_stamps_jp_test_banner
@@ -38227,8 +38239,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         c.setLineWidth(0.3)
         c.rect(table_l, ey - cell_h, half_w, cell_h, fill=False, stroke=True)
         c.setFillColor(gray_900)
-        c.setFont(F, 10)
+        c.setFont(F, _fit_label_font_size(F, lbl, fmt_plain(val), half_w))
         c.drawString(table_l + 3 * mm, ey - cell_h + 3.1 * mm, lbl)
+        c.setFont(F, 10)
         c.drawRightString(table_l + half_w - 3 * mm, ey - cell_h + 3.1 * mm, fmt_plain(val))
         ey -= cell_h
 
@@ -38256,8 +38269,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         c.setLineWidth(0.3)
         c.rect(table_r, dy - cell_h, half_w, cell_h, fill=False, stroke=True)
         c.setFillColor(gray_900)
-        c.setFont(F, 10)
+        c.setFont(F, _fit_label_font_size(F, lbl, fmt_plain(val), half_w))
         c.drawString(table_r + 3 * mm, dy - cell_h + 3.1 * mm, lbl)
+        c.setFont(F, 10)
         c.drawRightString(table_r + half_w - 3 * mm, dy - cell_h + 3.1 * mm, fmt_plain(val))
         dy -= cell_h
 

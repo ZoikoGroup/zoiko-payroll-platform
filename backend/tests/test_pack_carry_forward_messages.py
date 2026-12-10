@@ -67,15 +67,24 @@ def test_a_country_that_does_not_carry_forward_still_blocks_and_still_says_so(db
 
 
 @pytest.mark.parametrize("cc", ["NZ", "CH"])
-def test_the_tenant_readiness_warning_uses_the_accurate_wording_before_and_after_the_end(db, organization, cc):
+def test_the_tenant_readiness_shows_no_pack_notice_for_a_carry_forward_country(db, organization, cc):
+    """Owner decision 2026-12-09 (on main): these countries keep calculating on the ended pack, so the tenant sees no "payroll
+    blocks" notice at all. The accurate wording lives on the Super Admin report and the compliance-ops alert (tests above/below)."""
     from app.modules.payroll import readiness
 
     _pack(db, cc)
     for pay_date in (WITHIN, AFTER):
         out = readiness.payroll_readiness(db, organization.id, cc, (date(2026, 12, 1), date(2026, 12, 31)), pay_date=pay_date)
-        w = [x for x in out["warnings"] if x["key"] == f"{cc.lower()}.pack.successor_needed"]
-        assert w and "carried forward" in w[0]["reason"] and "blocks" not in w[0]["reason"] and "BLOCKED NOW" not in w[0]["reason"], (pay_date, w)
-        assert out["ready"] is not False or not any(f["key"].endswith("successor_needed") for f in out["pack"])      # a warning, never a block
+        assert not [x for x in out["warnings"] if x["key"] == f"{cc.lower()}.pack.successor_needed"], pay_date
+
+
+def test_a_blocking_country_still_gets_the_tenant_notice_and_says_blocks(db, organization):
+    from app.modules.payroll import readiness
+
+    _pack(db, "JP")
+    out = readiness.payroll_readiness(db, organization.id, "JP", (date(2026, 12, 1), date(2026, 12, 31)), pay_date=WITHIN)
+    w = [x for x in out["warnings"] if x["key"] == "jp.pack.successor_needed"]
+    assert w and "blocks" in w[0]["reason"] and "carried forward" not in w[0]["reason"]
 
 
 def test_the_compliance_ops_alert_covers_the_carried_forward_state(db):
