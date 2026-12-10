@@ -118,7 +118,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
   const [showBrStatutory, setShowBrStatutory] = useState(false);
   const [showSaStatutory, setShowSaStatutory] = useState(false);
   const [showZaStatutory, setShowZaStatutory] = useState(false);
-  const [showJpStatutory, setShowJpStatutory] = useState(false);
+  const [showJpStatutory, setShowJpStatutory] = useState(Boolean(openPanel && /^jp/i.test(openPanel)));
   const [showNzStatutory, setShowNzStatutory] = useState(false);
   const [showPlStatutory, setShowPlStatutory] = useState(false);
   const [showMyStatutory, setShowMyStatutory] = useState(false);
@@ -523,8 +523,8 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                     </button>
                   </div>
                   <p className="mt-2 text-[12px] text-foreground-muted">
-                    Tax profile, social and employment insurance, resident-tax notices, attendance approvals and My
-                    Number — each approved by a second user before Japan payroll uses it.
+                    Tax profile, social and employment insurance, resident-tax notices and My Number — approved
+                    by the Org Admin before Japan payroll uses them (your own entries too, after you confirm). Attendance approvals need a second user.
                   </p>
                 </div>
               )}

@@ -58,3 +58,14 @@ def test_every_employee_level_requirement_links_to_the_employees_own_record(req)
     for action in task["actions"]:
         if action["kind"] == "link" and task["fix"]["kind"] != "employee_form" and req.key not in _BULK_IMPORT_CARDS:
             assert parse_qs(urlparse(action["path"]).query).get("employee") == ["777"]
+
+
+def test_japan_profile_card_rows_link_to_each_employee_with_the_japan_records_focus():
+    from app.modules.payroll.readiness import REQUIREMENTS
+
+    req = next(r for r in REQUIREMENTS if r.key == "jp.employee.worker_tax_profile")
+    (task,) = _build([_finding(req, 31, "A"), _finding(req, 32, "B")])
+    for emp in task["employees"]:
+        url = urlparse(emp["fillInPath"])
+        assert url.path == "/payroll/employees"
+        assert parse_qs(url.query) == {"employee": [str(emp["employeeId"])], "focus": ["jp_worker_tax_profile"]}

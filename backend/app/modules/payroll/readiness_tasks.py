@@ -164,6 +164,8 @@ def employee_fill_in_path(finding: dict, employee_id, fields: Optional[List[str]
     focus = _FOCUS_FIELD.get(key) or ((fields or [None])[0] if key.startswith("hk.") else None) or fix.get("field") or ""
     if key.startswith("hk.") and not focus:
         focus = "hk_profile"
+    if key.startswith("jp.") and not focus:
+        focus = "jp_worker_tax_profile"
     path = f"/payroll/employees?employee={employee_id}"
     return path + (f"&focus={focus}" if focus else "")
 

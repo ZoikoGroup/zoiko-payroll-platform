@@ -29,7 +29,10 @@ export const japanEmployees = (list) =>
   (Array.isArray(list) ? list : list?.items || []).filter((e) => (e.countryCode || e.country_code || e.country) === "JP");
 
 export function jpTemplateAoa(employees) {
-  return [JP_TEMPLATE_HEADERS, ...(employees || []).map((e) => [e.employeeCode || "", e.name || "", "", "", "", "", "", ""])];
+  return [JP_TEMPLATE_HEADERS, ...(employees || []).map((e) => [e.employeeCode || "", e.name || "", "", "", "",
+    // Pre-filled with the date of joining so the version is in force on any pay date after it (a later date, e.g. today's, leaves the
+    // employee "missing" for an earlier pay date). Overwrite it when the declaration really starts later.
+    String(e.dateOfJoining || e.date_of_joining || "").slice(0, 10), "", ""])];
 }
 
 // Rows of cells -> { rows: [{ rowNumber, code, name, employeeId, payload }], errors: ["Row 3, column Dependants: ..."] }. `payload` is the body of
@@ -50,7 +53,7 @@ export function parseJpTaxProfileAoa(aoa, employees) {
     const rec = {};
     head.forEach((k, c) => { if (k) rec[k] = cells[c]; });
     const text = (k) => String(rec[k] ?? "").trim();
-    if (!["declarationClass", "residency", "dependants", "effectiveFrom", "receivedOn", "prefecture"].some((k) => text(k) !== "")) return;
+    if (!["declarationClass", "residency", "dependants", "receivedOn", "prefecture"].some((k) => text(k) !== "")) return;
     const code = text("employeeCode");
     const emp = byCode.get(norm(code));
     if (!emp) { errors.push(`Row ${rowNumber}, column Employee ID: no Japan employee "${code}".`); return; }

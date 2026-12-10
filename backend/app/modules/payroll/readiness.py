@@ -898,6 +898,13 @@ def _jp_profile(ctx: Ctx):
            .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
     if row:
         return None
+    later = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status == "ACTIVE", P.effective_from > ctx.pay_date)
+             .order_by(P.effective_from).first())
+    if later is not None:
+        # Approved, but it starts AFTER this pay date: payroll reads the version in force on the pay date, so it cannot be used yet.
+        return (f"jp_worker_tax_profile: the approved Japan worker tax profile starts on {later.effective_from.isoformat()}, after the pay date "
+                f"{ctx.pay_date.isoformat()}. Add a profile version effective on or before {ctx.pay_date.isoformat()} "
+                "(Effective from column of the worker tax profile import).")
     draft = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status != "ACTIVE")
              .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
     if draft is not None:

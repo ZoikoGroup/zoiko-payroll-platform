@@ -42,3 +42,24 @@ def test_japan_without_any_facts_is_still_plainly_missing(db, organization):
     emp = _import(db, organization, "JP", {})
     (finding,) = _findings(db, organization, "JP", emp)
     assert "no Japan worker tax profile is in force" in finding["reason"]
+
+
+def _jp_profile_effective(db, organization, emp, effective_from, status="ACTIVE"):
+    from app.modules.payroll.models import PayrollJpWorkerTaxProfile as P
+
+    db.add(P(organization_id=organization.id, employee_id=emp.id, effective_from=effective_from, status=status, declaration_class="PRIMARY",
+             residency_status="RESIDENT", dependants_count=0))
+    db.commit()
+
+
+def test_japan_profile_effective_after_the_pay_date_says_so_instead_of_missing(db, organization):
+    emp = _import(db, organization, "JP", {})
+    _jp_profile_effective(db, organization, emp, date(2026, 12, 10))
+    (finding,) = _findings(db, organization, "JP", emp)
+    assert "starts on 2026-12-10, after the pay date 2026-11-30" in finding["reason"]
+
+
+def test_japan_profile_in_force_on_the_pay_date_leaves_nothing_missing(db, organization):
+    emp = _import(db, organization, "JP", {})
+    _jp_profile_effective(db, organization, emp, date(2026, 11, 1))
+    assert _findings(db, organization, "JP", emp) == []
