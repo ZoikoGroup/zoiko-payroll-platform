@@ -149,3 +149,15 @@ def test_germany_health_fund_code_without_a_published_rate_is_reported_then_clea
     assert "no PUBLISHED supplementary-rate record" in finding["reason"]
     _publish_fund(db, "AOK-TEST")
     assert not [f for f in _findings(db, organization, "DE", emp) if f["key"] == "de.employee.health_fund_code"]
+
+
+def test_france_template_facts_leave_no_employee_level_facts_missing(db, organization):
+    """An FR employee imported with the template's fact columns is never reported for missing cadre / contract facts."""
+    emp = _import(db, organization, "FR", {"nir": "123456789012345", "cadre": "YES", "short_contract": "NO", "apprentice": "NO"})
+    assert not [f for f in _findings(db, organization, "FR", emp) if "facts missing" in f.get("reason", "")]
+
+
+def test_france_without_facts_names_the_missing_facts(db, organization):
+    emp = _import(db, organization, "FR", {"nir": "123456789012345"})
+    reasons = " ".join(f.get("reason", "") for f in _findings(db, organization, "FR", emp))
+    assert "France employee facts missing" in reasons and "cadre" in reasons
