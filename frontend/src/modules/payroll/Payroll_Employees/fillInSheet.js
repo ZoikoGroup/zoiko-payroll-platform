@@ -102,12 +102,14 @@ export function parseFillInAoa(country, aoa, existingEmployees) {
   const header = aoa[headerIdx];
   const idCol = header.findIndex((c) => norm(c) === norm(FILLIN_ID_HEADING));
   const colField = {};
+  const unrecognised = [];
   for (let i = 0; i < header.length; i += 1) {
     const h = norm(header[i]);
-    if (!h || i === idCol) continue;
+    if (!h || i === idCol || h === norm(FILLIN_NAME_HEADING)) continue;
     const spec = [...(COUNTRY_FIELD_SPECS[country] || []), ...Object.values(TOP_LEVEL_FACT_SPECS)]
       .find((s) => norm(complianceColumnHeader({ ...s, country })) === h || norm(s.label) === h || s.key === h);
     if (spec) colField[i] = spec;
+    else unrecognised.push(String(header[i]).trim());
   }
   const byCode = new Map((existingEmployees || []).map((e) => [norm(e.employeeCode), e]));
   const rows = [];
@@ -126,11 +128,33 @@ export function parseFillInAoa(country, aoa, existingEmployees) {
     out.empty = Object.keys(out.complianceFields).length === 0 && out.errors.length === 0;
     rows.push(out);
   }
-  return { fields: Object.values(colField).map((s) => s.key), rows };
+  return { fields: Object.values(colField).map((s) => s.key), unrecognised, rows };
 }
 
 // What the upload would change, for the confirmation line.
 export function summarizeFillIn(parsed) {
   const ok = parsed.rows.filter((r) => r.errors.length === 0 && !r.empty);
   return { updates: ok.length, errors: parsed.rows.filter((r) => r.errors.length > 0).length, unchanged: parsed.rows.filter((r) => r.empty).length };
+}
+
+// Why a fill-in sheet would update nobody, in words the admin can act on (null when it would update someone, or when row-level
+// problems are already listed). The import dialog applies fill-in sheets itself, so this never sends the admin elsewhere: it names the
+// real cause, which is one of two things: the columns do not match the selected import country, or every cell is blank.
+export function diagnoseFillIn(parsed, country) {
+  const s = summarizeFillIn(parsed);
+  if (s.updates > 0 || s.errors > 0 || parsed.rows.length === 0) return null;
+  if (parsed.fields.length === 0) {
+    const cols = (parsed.unrecognised || []).join(", ");
+    return {
+      code: "NO_COLUMNS_RECOGNISED",
+      message: `This is a fill-in sheet, but none of its columns${cols ? ` (${cols})` : ""} are fields for the import country (${country || "not selected"}), so nothing can be updated. `
+        + "Choose the country the sheet was generated for in the import dialog, or download a fresh fill-in sheet from the Payroll Runs readiness card, then upload again.",
+    };
+  }
+  const labels = parsed.fields.map((k) => specFor(country, k)?.label || k.replace(/_/g, " ")).join(", ");
+  return {
+    code: "ALL_BLANK",
+    message: `This fill-in sheet's columns (${labels}) are recognised, but every cell in them is empty, so there is nothing to update. `
+      + "Fill in the values for the employees that need them, save the file, and upload it again.",
+  };
 }

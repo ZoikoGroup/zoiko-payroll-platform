@@ -54,5 +54,20 @@ const wrap = read("modules/payroll/PayRollRuns/ReadinessPanelWithTools.jsx");
 check("the run review uses the panel with tools", read("modules/payroll/PayRollRuns/RunDetailPage.jsx").includes("<ReadinessPanelWithTools"));
 check("download builds a workbook with the fill-in sheet and an Instructions sheet", wrap.includes("FILLIN_SHEET_NAME") && wrap.includes('"Instructions"'));
 
+// A fill-in sheet that would update nobody says WHY (the dialog applies fill-in sheets itself, so it never points elsewhere).
+const deAoa = fi.buildFillInAoa("DE", [{ code: "E1", name: "Alice" }], ["steuerklasse"]);
+const deBlank = fi.parseFillInAoa("DE", deAoa, existing);
+const blankWhy = fi.diagnoseFillIn(deBlank, "DE");
+check("all-blank sheet: recognised columns, reason ALL_BLANK, names the column, says fill in + upload again", blankWhy?.code === "ALL_BLANK" && /Steuerklasse/i.test(blankWhy.message) && blankWhy.message.includes("every cell") && blankWhy.message.includes("upload it again"));
+const deWrongCountry = fi.parseFillInAoa("FR", [deAoa[0], ["E1", "Alice", "III"]], existing);
+const wrongWhy = fi.diagnoseFillIn(deWrongCountry, "FR");
+check("columns of another country: reason NO_COLUMNS_RECOGNISED, names the unmatched column and the selected country", wrongWhy?.code === "NO_COLUMNS_RECOGNISED" && wrongWhy.message.includes("Steuerklasse") && wrongWhy.message.includes("(FR)"));
+check("the zero-update message never claims another upload button is required", !/instead/i.test(`${blankWhy.message} ${wrongWhy.message}`));
+const deFilled = fi.parseFillInAoa("DE", [deAoa[0], ["E1", "Alice", "iii"]], existing);
+check("a sheet that updates someone gets no diagnosis", fi.diagnoseFillIn(deFilled, "DE") === null);
+check("a sheet with only row problems gets no diagnosis (the row errors are shown)", fi.diagnoseFillIn(fi.parseFillInAoa("DE", [deAoa[0], ["E9", "Ghost", "iii"]], existing), "DE") === null);
+const panelSrc = read(`${dir}FillInSheetPanel.jsx`);
+check("the panel shows the diagnosis, and the dialog passes it the import country", panelSrc.includes("diagnoseFillIn(parsed, country)") && panelSrc.includes('data-testid="fillin-nothing"') && read(`${dir}EmployeeBulkImportModal.jsx`).includes("country={importCountry}"));
+
 if (failures.length) { console.error(`fill-in-sheet validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("fill-in-sheet validation passed");
