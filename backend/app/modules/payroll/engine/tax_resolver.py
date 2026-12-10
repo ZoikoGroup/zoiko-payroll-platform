@@ -180,7 +180,7 @@ CARRY_FORWARD_COUNTRIES = frozenset({"IE", "SE", "IT", "CH", "NZ"})
 
 def find_latest_ended_pack(
     db: Session, country: str, state: Optional[str], as_of: date_cls, *,
-    tax_regime: Optional[str] = None, locality_must_be_null: bool = False,
+    tax_regime: Optional[str] = None, locality_must_be_null: bool = False, log: bool = True,
 ) -> Optional[JurisdictionPack]:
     """The most recent Active tax pack for (country, state) that ENDED before
     `as_of`. Never a pack that starts after `as_of`, never a Draft/Approved pack."""
@@ -199,7 +199,7 @@ def find_latest_ended_pack(
     if tax_regime:
         q = q.filter(or_(JurisdictionPack.tax_regime.is_(None), JurisdictionPack.tax_regime == tax_regime))
     pack = q.order_by(JurisdictionPack.effective_to.desc(), JurisdictionPack.id.desc()).first()
-    if pack is not None:
+    if pack is not None and log:                      # log=False: a read-only report asking "what would be carried?" must not log a use
         _logger.warning(
             "[pack-carry-forward] country=%s state=%s date=%s: no Active pack in force; "
             "using %s (ended %s)", country, state, as_of, pack.pack_id, pack.effective_to,
