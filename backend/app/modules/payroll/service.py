@@ -36821,6 +36821,9 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "myCalculationSnapshot": (
             {k: v for k, v in (item.my_calculation_snapshot or {}).items() if k != "frozenContext"}
             if (item.country_code or country) == "MY" and item.my_calculation_snapshot else None),
+        # Germany: the employee social-insurance split (RV / KV / AV / PV) read from the frozen calculation, so the payslip PDF
+        # can itemise the one combined `esi` figure. None when the split is absent or does not reconcile.
+        "deSocialInsurance": _de_social_insurance_split(item) if (item.country_code or country) == "DE" else None,
         # Belgium (ZP-BE-ENG-001 Block A3): the frozen be_result; the frozen
         # inputs (frozenContext) stay server-side.
         # Block J2: be_payslip_view also expands version-2 compact usedRows, so
@@ -37624,15 +37627,24 @@ def payslip_line_items_coded(data: dict, country: str):
     # Singapore reuses professional_tax for its Self-Help Group deduction
     # (CDAC/ECF/MBMF/SINDA) — see engine/countries/singapore.py.
     professional_tax_label = {"TT": "Health Surcharge", "SG": "SHG Contribution"}.get(country, "Professional Tax")
+    de_split = data.get("deSocialInsurance") if country == "DE" else None
     for lbl, key in [
         *income_tax_line_items,
         (pf_esi_labels.get("pf", "Provident Fund (PF)"), "pf"),
         (pf_esi_labels.get("esi", "Employee State Insurance (ESI)"), "esi"),
         (professional_tax_label, "professionalTax"),
     ]:
+        if de_split and key in ("pf", "esi"):
+            continue                    # itemised below from the frozen calculation
         v = float(data.get(key, 0) or 0)
         if v > 0:
             deduction_items.append((_LINE_CODES[key], lbl, v))
+    if de_split:
+        for code, lbl, key in (("pf", "Pension insurance (RV)", "rv"), ("snapshot_de_gkv", "Health insurance (KV)", "gkv"),
+                               ("snapshot_de_alv", "Unemployment insurance (AV)", "alv"),
+                               ("snapshot_de_pv", "Long-term care insurance (PV)", "pv")):
+            if de_split.get(key, 0) > 0:
+                deduction_items.append((code, lbl, de_split[key]))
     # Germany: Kirchensteuer (church tax) is a statutory deduction from the
     # employee's pay when de_church_tax_liable is set — persisted in
     # PayslipItem.church_tax and populated by the engine. Only shown when
@@ -37731,6 +37743,31 @@ _LINE_CODES = {
 
 _PL_ZUS_EMPLOYEE_LABELS = {"EMERYTALNE": "ZUS Pension (emerytalne)", "RENTOWE": "ZUS Disability (rentowe)",
                            "CHOROBOWE": "ZUS Sickness (chorobowe)"}
+
+
+def _de_social_insurance_split(item) -> Optional[dict]:
+    """{"rv","alv","gkv","pv"} employee amounts (floats) from the frozen Germany calculation, read as stored, never recomputed.
+    None (the payslip keeps its combined line) unless RV is present AND the parts add up to the stored pf + esi to the cent."""
+    resolved = ((getattr(item, "germany_calculation_snapshot", None) or {}).get("resolved")) or {}
+
+    def employee(*branches):
+        for branch in branches:
+            value = (resolved.get(branch) or {}).get("employee")
+            if value is not None:
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    return None
+        return 0.0                       # branch skipped (e.g. private health insurance: no GKV / PV)
+
+    if not any(b in resolved for b in ("rv", "midijob_rv")):
+        return None
+    parts = {"rv": employee("rv", "midijob_rv"), "alv": employee("alv", "midijob_alv"),
+             "gkv": employee("gkv", "midijob_gkv"), "pv": employee("pv", "midijob_pv")}
+    if any(v is None for v in parts.values()):
+        return None
+    stored = float(getattr(item, "pf", 0) or 0) + float(getattr(item, "esi", 0) or 0)
+    return parts if abs(sum(parts.values()) - stored) < 0.015 else None
 
 
 def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False) -> list:
@@ -37862,6 +37899,18 @@ def _stamps_jp_test_banner(fn):
         return _stamp_banner_on_pdf(pdf, banner) if banner else pdf
 
     return stamped
+
+
+def _fit_label_font_size(font: str, label: str, amount_text: str, column_width, size: float = 10.0, smallest: float = 6.5) -> float:
+    """Largest font size (<= `size`) at which `label` fits in a payslip table row beside its right-aligned amount, so a long label
+    never runs into the figure. `column_width` is in points (reportlab mm units already applied by the caller)."""
+    from reportlab.lib.units import mm
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    room = column_width - 6 * mm - stringWidth(amount_text, font, size) - 2 * mm
+    while size > smallest and stringWidth(label, font, size) > room:
+        size -= 0.25
+    return size
 
 
 @_stamps_jp_test_banner
@@ -38190,8 +38239,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         c.setLineWidth(0.3)
         c.rect(table_l, ey - cell_h, half_w, cell_h, fill=False, stroke=True)
         c.setFillColor(gray_900)
-        c.setFont(F, 10)
+        c.setFont(F, _fit_label_font_size(F, lbl, fmt_plain(val), half_w))
         c.drawString(table_l + 3 * mm, ey - cell_h + 3.1 * mm, lbl)
+        c.setFont(F, 10)
         c.drawRightString(table_l + half_w - 3 * mm, ey - cell_h + 3.1 * mm, fmt_plain(val))
         ey -= cell_h
 
@@ -38219,8 +38269,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         c.setLineWidth(0.3)
         c.rect(table_r, dy - cell_h, half_w, cell_h, fill=False, stroke=True)
         c.setFillColor(gray_900)
-        c.setFont(F, 10)
+        c.setFont(F, _fit_label_font_size(F, lbl, fmt_plain(val), half_w))
         c.drawString(table_r + 3 * mm, dy - cell_h + 3.1 * mm, lbl)
+        c.setFont(F, 10)
         c.drawRightString(table_r + half_w - 3 * mm, dy - cell_h + 3.1 * mm, fmt_plain(val))
         dy -= cell_h
 

@@ -1142,6 +1142,56 @@ def _de_statutory_profile(ctx: Ctx):
     return None if _profile_for(ctx, "DE") is not None else "no effective Germany statutory profile exists for this employee on the payroll date"
 
 
+# Facts the Germany engine blocks on once the profile exists (the same checks, so the card appears BEFORE the run does). The Minijob
+# path never computes health / care insurance, so those two are asked only of a REGULAR / MIDIJOB (or not yet classified) employee.
+_DE_PROFILE_WHERE = "Employees > open the employee > Germany statutory profile"
+
+
+def _de_profile_needing_si(ctx: Ctx):
+    profile = _profile_for(ctx, "DE")
+    if profile is None or (getattr(profile, "de_employment_classification", None) or "").upper() == "MINIJOB":
+        return None
+    return profile
+
+
+@requirement(key="de.employee.health_insurance_status", country="DE", level="employee", category="EMP",
+             label="Germany health insurance status (statutory or private)",
+             fix=_employee_profile_fix("de_health_insurance_status", _DE_PROFILE_WHERE + ": Health insurance status"),
+             description="The health-insurance (GKV) calculation blocks until the profile says PUBLIC or PRIVATE; never assumed.")
+def _de_health_status(ctx: Ctx):
+    profile = _de_profile_needing_si(ctx)
+    if profile is None or getattr(profile, "de_health_insurance_status", None) in ("PUBLIC", "PRIVATE"):
+        return None
+    return "the Germany statutory profile does not say whether the employee is in statutory (PUBLIC) or private (PRIVATE) health insurance"
+
+
+@requirement(key="de.employee.pv_children", country="DE", level="employee", category="EMP",
+             label="Germany children (long-term-care insurance rate)",
+             fix=_employee_profile_fix("de_child_count", _DE_PROFILE_WHERE + ": Children / Childless"),
+             description="The long-term-care insurance (PV) rate blocks until the profile records the number of children or childless.")
+def _de_pv_children(ctx: Ctx):
+    profile = _de_profile_needing_si(ctx)
+    if profile is None or getattr(profile, "de_health_insurance_status", None) == "PRIVATE":
+        return None
+    if getattr(profile, "de_childless", None) is True or getattr(profile, "de_child_count", None) is not None:
+        return None
+    return "the Germany statutory profile records neither the number of children nor childless"
+
+
+@requirement(key="de.employee.church_tax_land", country="DE", level="employee", category="EMP",
+             label="Germany church-tax state (Land) for a church-tax-liable employee",
+             fix=_employee_profile_fix("de_church_tax_land", _DE_PROFILE_WHERE + ": Church tax state (Land)"),
+             description="An employee marked liable for church tax needs a recognised Land; the rate is never guessed.")
+def _de_church_land(ctx: Ctx):
+    from app.modules.payroll.engine.jurisdictions.germany.pap.core import CHURCH_TAX_LAND_RATES
+
+    profile = _profile_for(ctx, "DE")
+    if profile is None or getattr(profile, "de_church_tax_liable", None) is not True:
+        return None
+    land = getattr(profile, "de_church_tax_land", None)
+    return None if land and land in CHURCH_TAX_LAND_RATES else "the employee is marked liable for church tax but the church-tax state (Land) is missing or not recognised"
+
+
 # ── advance warnings (severity "warning": information only, never blocks) ──────────────────────────────────────────────────────
 
 # Statuses of pack_windows (the one implementation behind the Super Admin report) that mean "the next pack is not in place".

@@ -26,7 +26,7 @@ pytestmark = _pytest_au.mark.usefixtures("au_zero_payg_bands")  # QA Bug 1: AU b
 def _make_au_employee(db, org_id, code="AU-CS-1"):
     emp = PayrollEmployee(
         organization_id=org_id, employee_code=code, name=f"Employee {code}",
-        country_code="AU", ctc=Decimal("120000"),
+        country_code="AU", ctc=Decimal("120000"), au_tfn_status="PROVIDED",
     )
     db.add(emp)
     db.commit()
