@@ -335,9 +335,17 @@ def db():
     engine = create_engine("sqlite:///:memory:", creator=lambda: raw, poolclass=StaticPool)
     SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     session = SessionLocal()
+    # Service code that logs through a dedicated session does `from app.database import SessionLocal` lazily. That is the app's REAL
+    # engine (the .env PostgreSQL), so tests such as bulk employee import connected to it from the test run: they hung when it was
+    # unreachable and could write test rows to a real database when it was not. Point it at this test's own database for the duration.
+    import app.database as _app_database
+
+    _original_session_local = _app_database.SessionLocal
+    _app_database.SessionLocal = SessionLocal
     try:
         yield session
     finally:
+        _app_database.SessionLocal = _original_session_local
         session.close()
         engine.dispose()
         raw.close()
