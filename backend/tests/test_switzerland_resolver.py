@@ -207,25 +207,12 @@ def test_employer_only_and_optional_schemes_are_listed_not_blocking(db, world, n
 
 
 @pytest.mark.parametrize("expected, mutate", [
-    ("ch_entity_profile", _no_entity),
-    ("ch_worker_profile", _no_profile),
-    ("ch_work_canton", _set("ch_work_canton", None)),
-    ("ch_residence_country", _set("ch_residence_country", None)),
-    ("ch_residence_canton", _set("ch_residence_canton", "BE")),
-    ("ch_qst_subject", _set("ch_qst_subject", None)),
     ("ch_qst_subject_review", _set("ch_qst_subject", "REVIEW_REQUIRED")),
-    ("ch_qst_canton", _set("ch_qst_canton", None)),
-    ("ch_qst_tariff_code", _set("ch_qst_tariff_code", None)),
-    ("ch_children_count", _set("ch_children_count", None)),
-    ("ch_church_tax", _set("ch_church_tax", None)),
     ("ch_federal_pack", _status("federal", "Draft")),
     ("ch_work_canton_pack", _status("zh", "Draft")),
     ("ch_qst_canton_pack", _status("ge", "Draft")),
-    ("ch_compensation_office", _status("comp", "RETIRED")),
     ("ch_bvg_entry_threshold", _no_threshold),
-    ("ch_date_of_birth", lambda db, w: setattr(w.employee, "date_of_birth", None)),
     ("ch_annual_salary", lambda db, w: setattr(w.employee, "ctc", Decimal("0"))),
-    ("ch_uvg_risk_class", _set("ch_uvg_risk_class", "Z9")),
     ("ch_wage_floor", _wrong_floor),
     *[(f"ch_taxability:{c}", _no_rule(c)) for c in COMPONENTS],
     ("ch_pay_frequency", lambda db, w: setattr(w.employee, "pay_frequency", "Weekly")),
@@ -237,19 +224,55 @@ def test_each_gap_blocks_with_exactly_its_own_key(db, world, expected, mutate):
     assert out["ready"] is False
     keys = _keys(out)
     assert expected in keys, out["blocked"]
-    # a gap never cascades into unrelated blocks (a missing worker profile
-    # necessarily hides the worker-level facts that depend on it)
-    if expected != "ch_worker_profile":
-        assert keys == [expected], out["blocked"]
+    assert keys == [expected], out["blocked"]           # a gap never cascades into unrelated blocks
     assert all(b["reason"] for b in out["blocked"])
 
 
-def test_missing_worker_profile_blocks_without_inventing_worker_facts(db, world):
-    _no_profile(db, world)
+# ── skip-and-continue (owner decisions 2026-12-10) ─────────────────────────
+@pytest.mark.parametrize("note, mutate", [
+    ("No Swiss employer profile in force", _no_entity),
+    ("No Swiss statutory profile in force", _no_profile),
+    ("the employer's seat canton CH-ZH used", _set("ch_work_canton", None)),
+    ("Residence country not recorded", _set("ch_residence_country", None)),
+    ("Residence canton not recorded", _set("ch_residence_canton", "BE")),
+    ("Tax at source not recorded", _set("ch_qst_subject", None)),
+    ("Tax-at-source canton not recorded", _set("ch_qst_canton", None)),
+    ("A0N used", _set("ch_qst_tariff_code", None)),
+    ("Children not recorded", _set("ch_children_count", None)),
+    ("Church tax not recorded", _set("ch_church_tax", None)),
+    ("Compensation-office admin cost not calculated", _status("comp", "RETIRED")),
+    ("BVG not calculated: date of birth not recorded", lambda db, w: setattr(w.employee, "date_of_birth", None)),
+    ("UVG not calculated", _set("ch_uvg_risk_class", "Z9")),
+])
+def test_each_former_gap_falls_back_or_is_skipped_with_a_note(db, world, note, mutate):
+    mutate(db, world)
     db.commit()
-    keys = _keys(_resolve(db, world))
-    assert keys[0] == "ch_worker_profile"
-    assert not {"ch_work_canton", "ch_qst_subject", "ch_uvg_policy"} & set(keys)   # never re-reported as defaults
+    out = _resolve(db, world)
+    assert out["ready"] is True, out["blocked"]
+    assert any(note in n for n in out["inputs"]["derivedNotes"]), out["inputs"]["derivedNotes"]
+
+
+def test_no_profile_uses_the_facts_on_the_employee_record(db, world):
+    _no_profile(db, world)
+    world.employee.compliance_fields = {"ch_work_canton": "ch-zh", "ch_nationality": "FR", "ch_permit_type": "B",
+                                        "ch_residence_country": "CH", "ch_residence_canton": "CH-GE"}
+    db.commit()
+    out = _resolve(db, world)
+    assert out["ready"] is True, out["blocked"]
+    facts = out["inputs"]["effectiveFacts"]
+    assert (facts["ch_work_canton"], facts["ch_residence_canton"]) == ("CH-ZH", "CH-GE")
+    # a foreign B-permit holder is taxed at source in the residence canton on A0N
+    assert out["inputs"]["qstSubject"] == "YES" and out["inputs"]["cantons"]["qst"] == "CH-GE"
+    assert out["inputs"]["qst"]["tariffCode"] == "A" and out["inputs"]["qst"]["children"] == 0
+
+
+@pytest.mark.parametrize("nationality, permit, expected", [
+    ("CH", None, "NO"), ("FR", "C", "NO"), (None, None, "NO"), ("FR", "B", "YES"), ("DE", "G", "YES"), ("IT", None, "YES"),
+])
+def test_tax_at_source_rule_from_nationality_and_permit(nationality, permit, expected):
+    from app.modules.payroll.switzerland_service import ch_qst_subject_by_rule
+
+    assert ch_qst_subject_by_rule(nationality, permit) == expected
 
 
 def test_imported_file_in_force_wins_and_otherwise_the_estv_tariff_in_code_is_used(db, world):
@@ -333,12 +356,13 @@ def test_a_newer_live_scheme_version_in_force_wins_over_the_ended_one(db, world)
     db.commit()
     out = _resolve(db, world, on=date(2027, 1, 31))
     assert out["ready"] is True and out["inputs"]["schemes"]["UVG_POLICY"] == newer.id
-    # A scheme that has not started yet on the date still blocks.
+    # A scheme that has not started yet on the date is not used: UVG is skipped and listed (2026-12-10).
     later = _dated_scheme(db, world.org.id, "UVG_POLICY", "UVG-LATER", {"insurer": "T", "risk_classes": [{"code": "A1"}]},
                           date(2026, 6, 1))
     world.profile.ch_uvg_policy_scheme_id = later.id
     db.commit()
-    assert "ch_uvg_policy" in _keys(_resolve(db, world))
+    out = _resolve(db, world)
+    assert out["ready"] is True and out["inputs"]["uvgSkipReason"]
 
 
 def test_bvg_and_ktg_are_only_required_when_they_apply(db, world):
@@ -378,13 +402,39 @@ def test_work_residence_and_qst_cantons_resolve_independently(db, world):
     assert _keys(_resolve(db, world)) == ["ch_qst_canton_pack"]
 
 
-def test_a_canton_is_never_inferred_from_work_state_or_the_seat_canton(db, world):
+def test_a_missing_work_canton_takes_the_seat_canton_then_the_work_location_then_the_default(db, world):
+    """Owner decision 2026-12-10: nothing blocks on the employer profile. Work canton: the employee's, else the
+    employer's seat canton, else the employee's work location, else Zurich / the first canton with an Active pack."""
+    from app.modules.payroll.models import ChEntityProfile, JurisdictionPack
+
     world.profile.ch_work_canton = None
-    world.employee.work_state = "CH-ZH"                     # present, but never used
+    world.profile.ch_residence_canton = None
+    world.employee.work_state = "Geneva"                    # the seat canton still comes first
     db.commit()
     out = _resolve(db, world)
-    assert _keys(out) == ["ch_work_canton"] and "never used" in out["blocked"][0]["reason"]
-    assert out["inputs"]["workCantonPack"] is None and out["inputs"]["cantons"]["work"] is None
+    assert out["ready"] is True and out["inputs"]["cantons"]["work"] == "CH-ZH"      # the employer's seat canton
+    db.query(ChEntityProfile).filter(ChEntityProfile.organization_id == world.org.id).update({"seat_canton": None})
+    db.commit()
+    out = _resolve(db, world)
+    assert out["inputs"]["cantons"]["work"] == "CH-GE"      # the employee's work location, by canton name
+    assert any("work location CH-GE" in n for n in out["inputs"]["derivedNotes"])
+    world.employee.work_state = None
+    db.commit()
+    out = _resolve(db, world)
+    assert out["inputs"]["cantons"]["work"] == "CH-ZH"      # the default canton with an Active pack
+    assert any("default canton" in n for n in out["inputs"]["derivedNotes"])
+    db.query(JurisdictionPack).filter(JurisdictionPack.jurisdiction_country == "CH",
+                                      JurisdictionPack.jurisdiction_state.isnot(None)).update({"status": "Draft"})
+    db.commit()
+    assert "ch_work_canton" in _keys(_resolve(db, world))   # no canton pack is Active at all
+
+
+def test_canton_from_text_and_the_default_canton(db, world):
+    from app.modules.payroll import switzerland_service as svc
+
+    assert [svc.ch_canton_from_text(v) for v in ("CH-BE", "be", "Bern", "zurich", "", None, "Texas")] == [
+        "CH-BE", "CH-BE", "CH-BE", "CH-ZH", None, None, None]
+    assert svc.ch_default_work_canton(db) == "CH-ZH"
 
 
 def test_a_canton_pack_never_falls_back_to_the_federal_pack(db, world):
@@ -525,4 +575,5 @@ def test_with_two_live_policies_nothing_is_guessed(db, world):
     _scheme(db, world.org.id, "UVG_POLICY", "UVG-SECOND", {"insurer": "T", "risk_classes": [{"code": "A1"}]})
     world.profile.ch_uvg_policy_scheme_id = None
     db.commit()
-    assert "ch_uvg_policy" in _keys(_resolve(db, world))
+    out = _resolve(db, world)                               # nothing guessed: UVG skipped and listed (2026-12-10)
+    assert out["ready"] is True and out["inputs"]["schemes"]["UVG_POLICY"] is None and out["inputs"]["uvgSkipReason"]

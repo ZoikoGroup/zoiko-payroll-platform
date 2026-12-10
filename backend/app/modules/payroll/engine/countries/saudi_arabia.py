@@ -38,6 +38,7 @@ existing MISSING_COMPLIANCE_CONFIGURATION 400 handler applies unchanged).
 
 import calendar
 from datetime import date
+from types import SimpleNamespace
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP
 
 from app.modules.payroll.engine.base import PayrollContext
@@ -362,19 +363,43 @@ def _in_force(row, on: date) -> bool:
     return _overlaps(row, on, on)
 
 
-def select_gosi_band(slabs, worker_class: str, branch: str, month, basis: str, pack: _Pack):
+def builtin_gosi_rows() -> list:
+    """The official GOSI branch rows built into saudi_arabia_content (the same values the pack is seeded from), used
+    when the pack has no row for a branch (owner decision 2026-12-10: built-in official values, never a block)."""
+    return [SimpleNamespace(rule_type=SA_GOSI_BRANCH_RULE, filing_status=wc, tax_regime=br,
+                            rate_pct=Decimal(ee), employer_rate_pct=Decimal(er),
+                            min_amount=Decimal(mn), max_amount=Decimal(mx),
+                            effective_from=eff_from, effective_to=eff_to, rate_label=f"{label} (built-in)")
+            for (wc, br, ee, er, mn, mx, eff_from, eff_to, label, _src, _pending) in _content.SA_GOSI_BRANCHES]
+
+
+def _builtin_gosi_classes() -> dict:
+    return {_upper(component): _upper(treatment)
+            for (obligation, treatment, component, _label, _src) in _content.SA_EARNING_CLASSES
+            if _upper(obligation) == "GOSI"}
+
+
+def _matching_gosi_rows(slabs, worker_class: str, branch: str, month_start: date, month_end: date) -> list:
+    return [r for r in (slabs or [])
+            if (getattr(r, "rule_type", None) or "") == SA_GOSI_BRANCH_RULE
+            and _upper(getattr(r, "filing_status", None)) == worker_class
+            and _upper(getattr(r, "tax_regime", None)) == branch
+            and _overlaps(r, month_start, month_end)]
+
+
+def select_gosi_band(slabs, worker_class: str, branch: str, month, basis: str, pack: _Pack, fallbacks: list = None):
     """The single GOSI branch row for (worker_class, branch) in the
     contribution month. Zero rows BLOCKS (never another class/branch's rate).
     Two rows in force on the same date is ambiguous content and BLOCKS. A
     month in which the branch's rate changes is resolved ONLY by a signed
     sa_rate_selection_basis — engineering never pro-rates a rate (SA-007)."""
     month_start, month_end = month
-    rows = [r for r in (slabs or [])
-            if (getattr(r, "rule_type", None) or "") == SA_GOSI_BRANCH_RULE
-            and _upper(getattr(r, "filing_status", None)) == worker_class
-            and _upper(getattr(r, "tax_regime", None)) == branch
-            and _overlaps(r, month_start, month_end)]
+    rows = _matching_gosi_rows(slabs, worker_class, branch, month_start, month_end)
     label = f"{worker_class}/{branch} in {month_start:%Y-%m}"
+    if not rows:
+        rows = _matching_gosi_rows(builtin_gosi_rows(), worker_class, branch, month_start, month_end)
+        if rows and fallbacks is not None:
+            _note(fallbacks, f"The pack has no GOSI row for {label}: the built-in official rate used.")
     if not rows:
         pack.block("sa_gosi_branch",
                    f"no GOSI row for {label} — a branch never falls back to another rate")
@@ -416,6 +441,10 @@ def contributory_wage(ctx: PayrollContext, profile, pack: _Pack, fallbacks: list
         return {"wage": _dec(registered), "source": "REGISTERED", "components": []}
 
     classes = _gosi_classes(getattr(ctx, "slabs", None))
+    if not classes:
+        classes = _builtin_gosi_classes()
+        _note(fallbacks, "The pack has no GOSI earning classification: the built-in classification used "
+                         "(basic + housing included).")
     basic, housing = _dec(ctx.basic), _dec(ctx.hra)
     special, overtime = _dec(ctx.special_allowance), _dec(ctx.overtime)
     in_kind = _dec(getattr(profile, "sa_in_kind_housing_value", None) if profile is not None else None)
@@ -492,7 +521,7 @@ def resolve_gosi(ctx: PayrollContext, pack: _Pack, profile, fallbacks: list = No
                        BRANCH_OCCUPATIONAL_HAZARDS: "occupational_hazards"}
 
     def _branch(branch, regime):
-        row, transition = select_gosi_band(slabs, worker_class, regime, month, basis, pack)
+        row, transition = select_gosi_band(slabs, worker_class, regime, month, basis, pack, fallbacks)
         base, floored, capped, floor, ceiling = _branch_base(row, wage, below_min, regime, pack)
         ee_pct, er_pct = _dec(getattr(row, "rate_pct", None)), _dec(getattr(row, "employer_rate_pct", None))
         if branch == BRANCH_OCCUPATIONAL_HAZARDS and ee_pct != ZERO:

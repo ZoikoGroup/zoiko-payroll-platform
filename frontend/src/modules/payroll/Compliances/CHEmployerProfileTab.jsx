@@ -166,7 +166,7 @@ export default function CHEmployerProfileTab() {
           </div>
           {form.registrations.length === 0 ? (
             <p className="rounded-xl border border-dashed border-border-light bg-surface px-3 py-4 text-[12px] text-foreground-disabled">
-              No canton QST registrations recorded yet — the seat canton must be registered before the employer is READY.
+              No canton QST registrations recorded yet — optional: payroll runs without them; add the seat canton to record your QST registration.
             </p>
           ) : (
             <div className="divide-y divide-border-light rounded-xl border border-border">

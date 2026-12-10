@@ -121,6 +121,7 @@ COMPONENT_POLICY = {
     "uvg": ("MANDATORY", "accident insurance (NBU employee share)", ("ch_uvg", "ch_nbu")),
     "qst": ("CONDITIONAL_MANDATORY", "tax at source, for employees taxed at source", ("ch_qst",)),
     "ktg": ("OPTIONAL", "daily sickness allowance insurance (not federally mandatory)", ("ch_ktg",)),
+    "admin_cost": ("EMPLOYER_ONLY", "compensation-office administration cost (employer)", ("ch_scheme_admin_cost",)),
     "fak_contribution": ("EMPLOYER_ONLY", "family-allowance fund contribution (employer; Valais employee share)", ("ch_fak_employee",)),
     "wage_floor": ("CHECK", "collective-agreement / canton wage floor check; a shortfall still blocks", ("ch_wage_floor",)),
 }

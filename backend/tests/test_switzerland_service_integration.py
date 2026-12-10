@@ -251,7 +251,9 @@ def test_preview_shows_a_blocked_swiss_worker_with_every_reason(db, ch):
     for row in rows.values():
         assert row["blocked"] is True and row["blockedReasonCode"].upper().startswith("CH_")
     assert "no Approved CH earning classification for ch_ahv" in rows[ch.emp.id]["blockedReasonMessage"]
-    assert "no CH statutory profile is in force" in rows[other.id]["blockedReasonMessage"]
+    # A worker with no profile is no longer blocked for that (2026-12-10 fallbacks); the real gap is still named.
+    assert "no Approved CH earning classification for ch_ahv" in rows[other.id]["blockedReasonMessage"]
+    assert "no CH statutory profile" not in rows[other.id]["blockedReasonMessage"]
     assert out["totals"]["count"] == 0
 
 
@@ -308,11 +310,12 @@ def _to_review(db, ch, month=3):
 
 def test_preflight_reruns_every_check_at_approval(db, ch):
     run = _to_review(db, ch)
-    ch.uvg.status = "RETIRED"                                            # a fact breaks after generation
+    profile = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == ch.emp.id).one()
+    profile.ch_qst_subject = "REVIEW_REQUIRED"                           # a fact breaks after generation
     db.commit()
     with pytest.raises(HTTPException) as exc:
         service.advance_payroll_run_status(db, run.id, APPROVER, ch.org.id)
-    assert "ch_uvg_policy" in exc.value.detail
+    assert "ch_qst_subject_review" in exc.value.detail
     db.refresh(run)
     assert run.status == "Review"
 
@@ -441,10 +444,13 @@ def test_readiness_lists_each_swiss_employee_blocker_in_the_run_s_own_words(db, 
     keys = lambda rep: [f for f in rep["employees"] if f["key"] == "ch.employee.payroll_inputs"]
     assert keys(readiness.payroll_readiness(db, ch.org.id, "CH", (start, pay), pay_date=pay)) == []
     profile = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == ch.emp.id).one()
-    profile.ch_uvg_risk_class = "Z9"                         # not a class of the employer's accident policy
+    profile.ch_uvg_risk_class = "Z9"                         # not in the policy: UVG skipped, not listed (2026-12-10)
+    db.commit()
+    assert keys(readiness.payroll_readiness(db, ch.org.id, "CH", (start, pay), pay_date=pay)) == []
+    profile.ch_qst_subject = "REVIEW_REQUIRED"               # still blocks: QST liability under review
     db.commit()
     found = keys(readiness.payroll_readiness(db, ch.org.id, "CH", (start, pay), pay_date=pay))
-    assert len(found) == 1 and "risk class 'Z9' is not in UVG policy" in found[0]["reason"]
+    assert len(found) == 1 and "QST liability is under review" in found[0]["reason"]
     assert found[0]["severity"] == "blocking" and found[0]["fix"]["path"] == "/payroll/compliances?tab=ch"
 
 
@@ -454,3 +460,43 @@ def test_the_preparer_approves_authorizes_and_pays_their_own_swiss_run(db, ch):
     service.advance_payroll_run_status(db, run.id, PREPARER, ch.org.id)
     db.refresh(run)
     assert run.status == "Approved" and run.approved_by == PREPARER == run.created_by
+
+
+# ── skip-and-continue (owner decisions 2026-12-10) ─────────────────────────
+
+def test_a_worker_with_no_profile_and_no_employer_profile_gets_a_payslip(db, ch):
+    """End to end through the real run: no CH profile in force and no employer profile. The worker is calculated on
+    the facts on the employee record (Swiss national in Zurich: not taxed at source), the employer-only admin cost and
+    FAK contribution are skipped, and every fallback is kept in the payslip snapshot (no warning, no block)."""
+    from app.modules.payroll.models import ChEntityProfile
+
+    profile = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == ch.emp.id).one()
+    profile.effective_from = date(2026, 6, 1)                              # nothing in force in March
+    db.query(ChEntityProfile).filter(ChEntityProfile.organization_id == ch.org.id).delete()
+    ch.emp.compliance_fields = {**(ch.emp.compliance_fields or {}), "ch_work_canton": "CH-ZH", "ch_nationality": "CH"}
+    db.commit()
+    run = _run(db, ch.org, 3)
+    service.generate_payslips_for_run(db, run, ch.org.id)
+    item = _item(db, run, ch.emp)
+    snap = item.ch_calculation_snapshot
+    assert snap["totals"]["ch_qst_total"] in ("0", "0.00", 0, None)
+    attrs = snap["frozenContext"]["attrs"]
+    assert attrs["ch_qst_subject"] == "NO" and attrs["ch_work_canton"] == "CH-ZH"
+    notes = " | ".join(attrs["ch_derived_notes"])
+    assert "No Swiss statutory profile in force" in notes and "No Swiss employer profile in force" in notes
+    assert D(str(item.net_pay)) > 0
+
+
+def test_no_bvg_plan_and_no_uvg_policy_are_skipped_and_the_payslip_is_calculated(db, ch):
+    ch.bvg.status, ch.uvg.status = "RETIRED", "RETIRED"
+    db.commit()
+    run = _run(db, ch.org, 3)
+    service.generate_payslips_for_run(db, run, ch.org.id)
+    item = _item(db, run, ch.emp)
+    snap = item.ch_calculation_snapshot
+    assert snap is not None and D(str(item.net_pay)) > 0
+    assert D(str(snap["totals"]["ch_bvg_employee"])) == 0
+    attrs = snap["frozenContext"]["attrs"]
+    assert attrs["ch_bvg_skip_reason"] and attrs["ch_uvg_skip_reason"]
+    notes = " | ".join(attrs["ch_derived_notes"])
+    assert "BVG not calculated" in notes and "UVG not calculated" in notes

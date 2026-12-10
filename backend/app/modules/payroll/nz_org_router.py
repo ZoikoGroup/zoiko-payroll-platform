@@ -785,6 +785,24 @@ def nz_reject_run_exception(exception_id: int, body: Dict[str, Any] = Body(...),
     return life.run_exception_view(row)
 
 
+@router.get("/runs/{run_id}/filing-status", summary="Whether a paid run still waits for the employer profile")
+def nz_run_filing_status(run_id: int, current_user=Depends(get_current_payroll_operator), db: Session = Depends(get_db)):
+    from app.modules.payroll.models import PayrollRun
+
+    run = db.query(PayrollRun).filter(PayrollRun.id == run_id,
+                                      PayrollRun.organization_id == _org_id(current_user)).first()
+    if run is None:
+        raise NotFoundException("Payroll run")
+    return {"runId": run.id, "missingEmployerProfile": bool(_remit().missing_profile_entities(db, run))}
+
+
+@router.post("/runs/{run_id}/rebuild-filing", summary="Build the IRD remittances and payday filing of a paid run")
+def nz_rebuild_run_filing(run_id: int, current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
+    out = _remit().rebuild_run(db, _org_id(current_user), run_id, _actor(current_user))
+    db.commit()
+    return out
+
+
 @router.get("/runs/{run_id}/journal", summary="The balanced accounting journal of a PAID run (or why it is blocked)")
 def nz_run_journal(run_id: int, current_user=Depends(get_current_payroll_operator), db: Session = Depends(get_db)):
     from app.modules.payroll import nz_journal

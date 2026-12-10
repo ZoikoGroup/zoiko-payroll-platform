@@ -2,8 +2,8 @@
 
 A missing fact or setting no longer stops the employee: the documented fallback is used and kept in the payslip's frozen
 snapshot (sa_result["fallbacks"] / ["skipped"]), never shown as a warning. What still blocks: an unsupported worker (GCC,
-domestic, special category), no worker class and no identity document, a missing pension / SANED row, non-monthly pay
-and a real labour breach. Every expected figure is hand-computed. Synthetic data only."""
+domestic, special category), no worker class and no identity document, non-monthly pay and a real labour breach. A GOSI
+row or earning classification missing from the pack takes the built-in official value. Every expected figure is hand-computed. Synthetic data only."""
 import json
 from datetime import date
 from decimal import Decimal
@@ -110,18 +110,28 @@ def test_july_2026_with_pending_selection_uses_the_month_end_rate():
 
 # ── components: OH skipped, pension / SANED still mandatory ─────────────────
 
-def test_missing_occupational_hazards_row_is_skipped_not_blocked():
+def test_missing_occupational_hazards_row_uses_the_built_in_rate():
+    # 2026-12-10: a GOSI row missing from the pack takes the built-in official row (2% employer on 9,000 = 180.00).
     out = _calc(drop_branches={("NON_SAUDI", "OCCUPATIONAL_HAZARDS")}, sa_recorded_facts={"identity_type": "IQAMA"})
-    assert out["employer_occupational_hazard"] == Decimal("0")
-    [skip] = out["sa_result"]["skipped"]
-    assert (skip["component"], skip["kind"]) == ("occupational_hazards", "EMPLOYER_ONLY")
+    assert out["employer_occupational_hazard"] == Decimal("180.00")
+    assert out["sa_result"]["skipped"] == []
+    assert any("built-in official rate" in f for f in out["sa_result"]["fallbacks"])
 
 
-def test_missing_pension_row_still_blocks():
-    with pytest.raises(SACalculationBlockedError) as exc:
-        _calc(drop_branches={("SAUDI", "PENSION_LEGACY")}, sa_cohort="LEGACY",
-              sa_recorded_facts={"identity_type": "NATIONAL_ID"})
-    assert exc.value.key == "sa_gosi_branch"
+def test_missing_pension_row_uses_the_built_in_rate():
+    # Legacy 9% x 9,000 = 810.00 each side, from the built-in row.
+    out = _calc(drop_branches={("SAUDI", "PENSION_LEGACY")}, sa_cohort="LEGACY",
+                sa_recorded_facts={"identity_type": "NATIONAL_ID"})
+    assert out["employee_pension"] == Decimal("810.00")
+    assert any("SAUDI/PENSION_LEGACY" in f and "built-in" in f for f in out["sa_result"]["fallbacks"])
+
+
+def test_a_pack_with_no_gosi_rows_and_no_earning_classes_calculates_on_the_built_in_values():
+    out = _calc(sa_cohort="LEGACY", sa_recorded_facts={"identity_type": "NATIONAL_ID"},
+                slabs=[], rate_map={})
+    assert out["employee_pension"] == Decimal("810.00")          # basic 7,000 + housing 2,000 = 9,000 x 9%
+    assert out["social_security"] == Decimal("67.50")            # SANED 0.75%
+    assert any("built-in classification" in f for f in out["sa_result"]["fallbacks"])
 
 
 # ── what still blocks ───────────────────────────────────────────────────────

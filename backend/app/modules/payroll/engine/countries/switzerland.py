@@ -220,7 +220,7 @@ def _compute_obligation_bases(ctx: PayrollContext, pack: _Pack, obligations) -> 
 def _read_scheme_admin_cost(ctx: PayrollContext, pack: _Pack) -> Decimal:
     """Compensation office admin cost from the scheme rules (employer-only).
     ctx.ch_scheme_rules is the rules dict from the LIVE COMPENSATION_OFFICE scheme."""
-    scheme_rules = getattr(ctx, "ch_scheme_rules", {})
+    scheme_rules = getattr(ctx, "ch_scheme_rules", None) or {}
     admin_cost_pct = scheme_rules.get("admin_cost_pct")
     if admin_cost_pct is None:
         pack.block("ch_scheme_admin_cost_pct", "compensation office scheme has no admin_cost_pct")
@@ -453,7 +453,12 @@ def _calculate_uvg(ctx: PayrollContext, pack: _Pack, uvg_base: Decimal) -> dict:
     min_hours = pack.require_amount("ch_nbu_min_weekly_hours")
     weekly_hours = getattr(ctx, "ch_weekly_hours", None)
     if weekly_hours is None:
-        pack.block("ch_weekly_hours", "weekly working time is required to decide NBU applicability")
+        # Owner decision 2026-12-10 (skip-and-continue): weekly hours not recorded -> treated as full-time, so
+        # non-occupational accident insurance (NBU) applies, as it does for most employees. Kept in the snapshot.
+        weekly_hours = min_hours
+        note = "Weekly hours not recorded: treated as full-time (non-occupational accident insurance applies)."
+        if note not in pack.warnings:
+            pack.warnings.append(note)
     nbu_employee = nbu_employer = ZERO
     nbu_ee_pct = nbu_er_pct = ZERO
     if _dec(weekly_hours) >= _dec(min_hours):
@@ -918,6 +923,12 @@ def _check_wage_floor(ctx: PayrollContext, pack: _Pack) -> dict:
     return {"rule": "CHECKED", "basis": None, "skipped": skipped, "checks": checks}
 
 
+def _record_skip(ledger: ComponentLedger, name: str, key: str, reason: str) -> None:
+    """A component the resolver could not supply (no plan / policy on file): 0 and listed (2026-12-10)."""
+    ledger.skipped.append({"component": name, "kind": COMPONENT_POLICY[name][0], "key": key, "reason": str(reason),
+                           "why": COMPONENT_POLICY[name][1]})
+
+
 def calculate(ctx: PayrollContext) -> dict:
     """Swiss federal payroll calculation — pure function, no DB, no network,
     no date.today(). Returns a dict with deductions, snapshots, and CH fields
@@ -1006,7 +1017,15 @@ def calculate(ctx: PayrollContext) -> dict:
     # BVG (occupational pension) — from BVG_PLAN scheme. Skipped entirely when
     # the worker is not BVG-insured (salary below entry threshold, under 17, or
     # exempt); an eligible worker without a live plan BLOCKS (fail-closed).
-    bvg_result = _calculate_bvg(ctx, pack)
+    # Owner decision 2026-12-10 (skip-and-continue): when no BVG plan is on file, or the date of birth that decides
+    # BVG insurance is not recorded, the resolver passes ch_bvg_skip_reason: BVG is 0 and listed (no invented
+    # insurer rates); everything else is calculated.
+    bvg_skip = getattr(ctx, "ch_bvg_skip_reason", None)
+    if bvg_skip:
+        _record_skip(ledger, "bvg", "ch_bvg_plan", bvg_skip)
+        bvg_result = None
+    else:
+        bvg_result = _calculate_bvg(ctx, pack)
     bvg_mand_ee = bvg_result["mandatory"]["ee"] if bvg_result else ZERO
     bvg_mand_er = bvg_result["mandatory"]["er"] if bvg_result else ZERO
     bvg_extra_ee = bvg_result["extra"]["ee"] if bvg_result else ZERO
@@ -1020,7 +1039,15 @@ def calculate(ctx: PayrollContext) -> dict:
 
     # 7. UVG (accident) — BU employer-only + NBU split, capped by the CH_UVG
     #    accumulator's statutory ceiling. Mandatory for every employee.
-    uvg = _calculate_uvg(ctx, pack, uvg_base)
+    # Owner decision 2026-12-10: no UVG policy on file (or the worker's risk class is not in it) -> UVG is 0 and
+    # listed; the accident-insurance rates come only from the employer's own policy.
+    uvg_skip = getattr(ctx, "ch_uvg_skip_reason", None)
+    if uvg_skip:
+        _record_skip(ledger, "uvg", "ch_uvg_policy", uvg_skip)
+        uvg = {"bu_employer": ZERO, "nbu_employee": ZERO, "nbu_employer": ZERO, "insurable": ZERO, "ceiling": None,
+               "min_weekly_hours": ZERO, "bu_pct": ZERO, "nbu_ee_pct": ZERO, "nbu_er_pct": ZERO}
+    else:
+        uvg = _calculate_uvg(ctx, pack, uvg_base)
     uvg_nbu_applies = (uvg["nbu_employee"] + uvg["nbu_employer"]) > ZERO
     uvg_employee = uvg["nbu_employee"]  # BU has no employee share
     uvg_employer = uvg["bu_employer"] + uvg["nbu_employer"]
@@ -1040,7 +1067,8 @@ def calculate(ctx: PayrollContext) -> dict:
     qst_total = qst_periodic + qst_aperiodic
 
     # 10. Compensation office admin cost (employer-only)
-    admin_cost_pct = _read_scheme_admin_cost(ctx, pack)
+    # Employer-only: skipped and listed when no compensation-office scheme is on file (2026-12-10).
+    admin_cost_pct = ledger.run("admin_cost", lambda: _read_scheme_admin_cost(ctx, pack), ZERO)
     admin_cost_base = bases.get(CH_AHV, ZERO)  # Admin cost on AHV base per convention
     admin_cost = _round_chf(admin_cost_base * admin_cost_pct / HUNDRED)
 
@@ -1111,8 +1139,9 @@ def calculate(ctx: PayrollContext) -> dict:
                      bvg_scope, "1.0", "BVG_PLAN scheme", "1.0")
     # UVG — policy-scoped lines (BU employer-only; NBU split when it applies)
     uvg_scope = f"scheme:uvg_policy:{getattr(ctx, 'ch_uvg_policy_scheme_id', None)}"
-    add_line("ch_uvg_bu", "employer", uvg["insurable"], uvg["bu_pct"] / HUNDRED, uvg["ceiling"],
-             uvg_scope, "1.0", "UVG_POLICY scheme", "1.0")
+    if not uvg_skip:
+        add_line("ch_uvg_bu", "employer", uvg["insurable"], uvg["bu_pct"] / HUNDRED, uvg["ceiling"],
+                 uvg_scope, "1.0", "UVG_POLICY scheme", "1.0")
     if uvg_nbu_applies:
         add_line("ch_uvg_nbu", "employee", uvg["insurable"], uvg["nbu_ee_pct"] / HUNDRED, uvg["ceiling"],
                  uvg_scope, "1.0", "UVG_POLICY scheme", "1.0")
