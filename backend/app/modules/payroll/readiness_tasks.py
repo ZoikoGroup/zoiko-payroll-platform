@@ -116,7 +116,8 @@ def _base_fields_for_finding(f: dict) -> List[str]:
     from app.modules.payroll.declared_profiles import declared_fields
 
     declared = [d.key for d in declared_fields(f.get("country") or "")]
-    return declared if fix["field"] in declared else [fix["field"]]
+    # date_of_birth is declared by HK / ZA only so the import template can carry it; its card asks for the date alone.
+    return declared if (fix["field"] in declared and fix["field"] != "date_of_birth") else [fix["field"]]
 
 
 def _words(field: str) -> str:

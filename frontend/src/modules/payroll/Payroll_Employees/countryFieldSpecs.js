@@ -619,6 +619,7 @@ export const COUNTRY_FIELD_SPECS = {
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.ZA).
     { key: "branch_code", label: "Branch code", type: "text", placeholder: "6 digits", strip: " -", pattern: /^\d{6}$/, error: "Branch code must be 6 digits." },
     { key: "account_number", label: "Account number", type: "text", placeholder: "7–11 digits", strip: " -", pattern: /^\d{7,11}$/, error: "Account number must be 7-11 digits." },
+    ...REGISTRY_FIELD_SPECS.ZA,
   ],
   // Poland — mirrors backend PLEmployeeValidation. PESEL and NIP are held ONLY
   // in the encrypted identifier vault (Poland statutory profile, spec §13) and
@@ -748,6 +749,7 @@ export const COUNTRY_FIELD_SPECS = {
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.HK): HKICL clearing + branch codes.
     { key: "bank_code", label: "Bank (clearing) code", type: "text", placeholder: "004", pattern: /^\d{3}$/, error: "Hong Kong bank code must be 3 digits." },
     { key: "branch_code", label: "Branch code", type: "text", placeholder: "123", pattern: /^\d{3}$/, error: "Hong Kong branch code must be 3 digits." },
+    ...REGISTRY_FIELD_SPECS.HK,
   ],
   // Japan / New Zealand — vault-only identifiers (My Number / IRD number). Their declared payroll facts are GENERATED from the
   // backend (registryFields.generated.js) and become DRAFT statutory profiles that a different user approves.

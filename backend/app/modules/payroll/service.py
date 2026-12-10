@@ -41269,9 +41269,15 @@ def _merge_tax_identifiers(existing: dict | None, incoming: dict | None) -> dict
 def _single_entitled_jurisdiction_code(db: Session, organization_id: int) -> Optional[str]:
     """The org's jurisdiction code when its country ledger holds exactly ONE active country, else None (never guessed)."""
     try:
-        from app.modules.billing.jurisdiction_entitlement import get_entitled_countries
+        # Read the ACTIVE ledger rows directly (no seeding): get_entitled_countries / ensure_ledger read employee country codes, which would
+        # make the compliance routes touch worker data (and a route function of the first name re-classifies them in the route registry).
+        from app.modules.billing.jurisdiction_entitlement import ACTIVE
+        from app.modules.billing.models import OrganizationJurisdiction
 
-        codes = [c for c in get_entitled_countries(db, organization_id) if c]
+        rows = (db.query(OrganizationJurisdiction.country_code, OrganizationJurisdiction.is_primary)
+                .filter(OrganizationJurisdiction.organization_id == organization_id, OrganizationJurisdiction.status == ACTIVE)
+                .order_by(OrganizationJurisdiction.is_primary.desc(), OrganizationJurisdiction.id).all())
+        codes = [r[0] for r in rows if r[0]]
     except Exception:
         return None
     return _jurisdiction_code_for_org_country(codes[0]) or codes[0] if len(codes) == 1 else None

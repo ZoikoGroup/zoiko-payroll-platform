@@ -85,13 +85,13 @@ def test_za_a_blank_date_of_birth_leaves_the_recorded_one_alone(db, organization
     assert e.date_of_birth == date(1970, 5, 5)
 
 
-def test_za_a_date_of_birth_wrongly_sent_inside_compliance_fields_is_still_not_a_save(db, organization):
-    """The old frontend shape. It is dropped by the validator (not a declared compliance field); the readiness task correctly stays open,
-    which is why the frontend now sends it at the top level."""
+def test_za_a_date_of_birth_sent_inside_compliance_fields_is_saved_to_the_column(db, organization):
+    """South Africa declares date_of_birth as an import-template column (2026-12-10), so the same value inside complianceFields now
+    reaches the real column (a date already on file is never overwritten); the fill-in sheet still sends it at the top level."""
     e = _emp(db, organization, "ZA", "ZA6", {"national_id": ZA_ID})
     _bulk(db, organization, {"id": e.id, "name": e.name, "complianceFields": {"date_of_birth": "1990-01-31"}})
     db.refresh(e)
-    assert e.date_of_birth is None and "za.employee.date_of_birth" in _keys(db, organization, "ZA", e)
+    assert e.date_of_birth == date(1990, 1, 31) and "za.employee.date_of_birth" not in _keys(db, organization, "ZA", e)
 
 
 def test_za_tax_number_already_saves_through_compliance_fields(db, organization):

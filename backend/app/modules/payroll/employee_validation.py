@@ -2652,7 +2652,7 @@ def _register_declared_fields() -> None:
 
     for strategy in (NZEmployeeValidation, JPEmployeeValidation, MXEmployeeValidation,
                      SEEmployeeValidation, ITEmployeeValidation, CHEmployeeValidation, NLEmployeeValidation,
-                     SAEmployeeValidation):
+                     SAEmployeeValidation, HKEmployeeValidation, ZAEmployeeValidation):
         strategy.FIELD_SPECS = {**strategy.FIELD_SPECS, **declared_profiles.field_specs(strategy.country_code)}
 
 

@@ -20,10 +20,12 @@ export const TOP_LEVEL_FACT_SPECS = {
 };
 
 export function specFor(country, key) {
-  return (COUNTRY_FIELD_SPECS[country] || []).find((s) => s.key === key) || TOP_LEVEL_FACT_SPECS[key] || null;
+  return TOP_LEVEL_FACT_SPECS[key] || (COUNTRY_FIELD_SPECS[country] || []).find((s) => s.key === key) || null;
 }
 
-const isTopLevelFact = (country, key) => Boolean(TOP_LEVEL_FACT_SPECS[key]) && !(COUNTRY_FIELD_SPECS[country] || []).some((s) => s.key === key);
+// Date of birth is a real column everywhere. HK / ZA also declare it as an import-template column (so the template can carry it); the fill-in
+// sheet and bulk edit still send it as the real column.
+const isTopLevelFact = (country, key) => Boolean(TOP_LEVEL_FACT_SPECS[key]);
 
 // One bulk-update row for an employee from the facts collected for them: real columns go at the top level, compliance facts under
 // `complianceFields` (omitted when there are none: an empty object would make the server re-validate the employee's whole compliance set).

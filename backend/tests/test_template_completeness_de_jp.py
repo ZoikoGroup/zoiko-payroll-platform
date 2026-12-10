@@ -26,8 +26,21 @@ def _findings(db, organization, country, emp):
 
 
 def test_germany_template_columns_leave_nothing_missing(db, organization):
-    emp = _import(db, organization, "DE", {"steuer_id": "12345678901", "rv_nummer": "12345678A123", "steuerklasse": "I", "krankenkasse": "AOK",
-                                           "health_insurance_status": "PUBLIC", "children_count": "0", "iban": "DE89370400440532013000"})
+    """The employee is stored directly (bank fields are not what readiness reads); the declared profile facts go through the same
+    apply step the import and the form use."""
+    from decimal import Decimal
+
+    from app.modules.payroll import declared_profiles
+    from app.modules.payroll.models import PayrollEmployee
+
+    emp = PayrollEmployee(organization_id=organization.id, employee_code="DE-T1", name="Template Worker", country_code="DE", ctc=Decimal("600000"),
+                          status="Active", date_of_joining=date(2025, 1, 6),
+                          compliance_fields={"steuer_id": "12345678901", "rv_nummer": "12345678A123", "steuerklasse": "I", "krankenkasse": "AOK",
+                                             "health_insurance_status": "PUBLIC", "children_count": "0",
+                                             "iban": "DE00000000000000000000"})
+    db.add(emp)
+    db.commit()
+    declared_profiles.apply_declared_profiles(db, emp, None)
     assert _findings(db, organization, "DE", emp) == []
 
 
@@ -63,3 +76,31 @@ def test_japan_profile_in_force_on_the_pay_date_leaves_nothing_missing(db, organ
     emp = _import(db, organization, "JP", {})
     _jp_profile_effective(db, organization, emp, date(2026, 11, 1))
     assert _findings(db, organization, "JP", emp) == []
+
+
+def test_hong_kong_template_columns_leave_nothing_missing(db, organization):
+    emp = _import(db, organization, "HK", {"hkid": "A123456(3)", "mpf_member_account": "MB-1", "date_of_birth": "1990-03-03",
+                                           "hk_employment_relationship": "EMPLOYEE", "hk_pay_basis": "MONTHLY", "hk_mpf_exemption_code": "NONE",
+                                           "hk_contractual_weekly_hours": "44"})
+    assert emp.date_of_birth is not None
+    assert _findings(db, organization, "HK", emp) == []
+
+
+def test_south_africa_template_columns_leave_nothing_missing(db, organization):
+    emp = _import(db, organization, "ZA", {"national_id": "8001015009087", "tax_number": "1234567890", "date_of_birth": "1980-01-01",
+                                           "za_tax_residency": "RESIDENT", "za_employment_type": "STANDARD", "za_is_director": "NO",
+                                           "za_medical_scheme_member": "NO", "za_medical_dependants": "0"})
+    assert emp.date_of_birth is not None
+    assert _findings(db, organization, "ZA", emp) == []
+
+
+def test_a_date_of_birth_already_on_file_is_not_overwritten_by_the_template(db, organization):
+    from datetime import date as d
+    from app.modules.payroll import declared_profiles
+
+    emp = _import(db, organization, "ZA", {"national_id": "8001015009087", "tax_number": "1234567890"})
+    emp.date_of_birth = d(1975, 5, 5)
+    emp.compliance_fields = {**emp.compliance_fields, "date_of_birth": "1999-09-09"}
+    db.commit()
+    declared_profiles.apply_declared_profiles(db, emp, None)
+    assert emp.date_of_birth == d(1975, 5, 5)
