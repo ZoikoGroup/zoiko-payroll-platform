@@ -37619,6 +37619,9 @@ def payslip_line_items_coded(data: dict, country: str):
     pf_esi_labels = {
         "DE": {"pf": "Pension Insurance", "esi": "Social Insurance (Health / Unemployment / Care)"},
         "CA": {"esi": "Employment Insurance (EI)"},
+        # South Africa: the employee UIF contribution travels in the `esi` field (engine/countries/south_africa.py)
+        # — never label it with India's "Employee State Insurance (ESI)".
+        "ZA": {"esi": "UIF (Employee)"},
     }.get(country, {})
     # Trinidad reuses the `professional_tax` field for its Health Surcharge
     # (see trinidad_and_tobago.py's own comment on that field) — it was
@@ -42709,6 +42712,9 @@ def get_dashboard_breakdowns(db: Session, organization_id: int = None, year: int
     pf_esi_labels = {
         "DE": {"pf": "Pension Insurance", "esi": "Social Insurance (Health / Unemployment / Care)"},
         "CA": {"esi": "Employment Insurance (EI)"},
+        # South Africa: the employee UIF contribution travels in the `esi` field (engine/countries/south_africa.py)
+        # — never label it with India's "Employee State Insurance (ESI)".
+        "ZA": {"esi": "UIF (Employee)"},
     }.get(country, {})
     other_labels = {
         "CA": "Canada Pension Plan (CPP)",
