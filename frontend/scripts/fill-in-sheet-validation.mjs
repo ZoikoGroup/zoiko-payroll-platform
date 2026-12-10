@@ -37,6 +37,19 @@ check("a fill-in upload never goes through bulk CREATE", /applyFillIn[\s\S]{0,40
 const dlg = read(`${dir}ReadinessBulkEditDialog.jsx`);
 check("bulk edit sends only checked employees and only fields with a value", dlg.includes("selected.has(e.employeeId)") && dlg.includes('raw === ""'));
 check("suggestions only fill the form; Save is separate", dlg.includes("Not saved until you press Save") && dlg.includes("function useSuggestions"));
+// Date of birth is a REAL employee column (FIELD_MAP dateOfBirth), not a compliance fact: it must round-trip and travel at the top level.
+const zaAoa = fi.buildFillInAoa("ZA", [{ code: "Z1", name: "Zed" }, { code: "Z2", name: "Zoe" }, { code: "Z3", name: "Zan" }], ["date_of_birth", "tax_number"]);
+check("ZA fill-in sheet has a Date of birth column", zaAoa[0][2] === "Date of birth (ZA)" && zaAoa[0][3] === "SARS income-tax number (ZA)");
+const zaExisting = [{ id: 1, employeeCode: "Z1", name: "Zed" }, { id: 2, employeeCode: "Z2", name: "Zoe" }, { id: 3, employeeCode: "Z3", name: "Zan" }];
+const zaParsed = fi.parseFillInAoa("ZA", [zaAoa[0], ["Z1", "Zed", "1990-01-31", "1234567890"], ["Z2", "Zoe", new Date(Date.UTC(1985, 5, 15)), ""], ["Z3", "Zan", "03/04/1990", ""]], zaExisting);
+check("the Date of birth column is recognised on upload (it used to be ignored)", zaParsed.fields.includes("date_of_birth"));
+check("a text date and a spreadsheet date cell are both read", zaParsed.rows[0].complianceFields.date_of_birth === "1990-01-31" && zaParsed.rows[1].complianceFields.date_of_birth === "1985-06-15");
+check("an ambiguous day/month-first date is refused, never guessed", zaParsed.rows[2].errors.length > 0 && !("date_of_birth" in zaParsed.rows[2].complianceFields));
+check("a real column goes at the top level, compliance facts under complianceFields", JSON.stringify(fi.bulkRowFor("ZA", 1, "Zed", { date_of_birth: "1990-01-31", tax_number: "1234567890" })) === JSON.stringify({ id: 1, name: "Zed", dateOfBirth: "1990-01-31", complianceFields: { tax_number: "1234567890" } }));
+check("a date-of-birth-only row has NO complianceFields (an empty object would re-validate the employee's compliance set)", !("complianceFields" in fi.bulkRowFor("ZA", 1, "Zed", { date_of_birth: "1990-01-31" })));
+check("compliance facts of other countries are unchanged", JSON.stringify(fi.bulkRowFor("AE", 2, "A", { nationality_category: "EXPATRIATE" })) === JSON.stringify({ id: 2, name: "A", complianceFields: { nationality_category: "EXPATRIATE" } }));
+check("a calendar-impossible date is refused", fi.validateOneField(fi.specFor("ZA", "date_of_birth"), "1990-02-31").errors.length === 1);
+check("the dialog and the sheet upload build their rows with bulkRowFor", dlg.includes("bulkRowFor(country, r.id, r.name, r.complianceFields)") && imp.includes("bulkRowFor(importCountry, r.id, r.name, r.complianceFields)"));
 const wrap = read("modules/payroll/PayRollRuns/ReadinessPanelWithTools.jsx");
 check("the run review uses the panel with tools", read("modules/payroll/PayRollRuns/RunDetailPage.jsx").includes("<ReadinessPanelWithTools"));
 check("download builds a workbook with the fill-in sheet and an Instructions sheet", wrap.includes("FILLIN_SHEET_NAME") && wrap.includes('"Instructions"'));

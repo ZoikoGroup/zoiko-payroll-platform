@@ -1,4 +1,6 @@
 // South Africa statutory profile bulk import: template pre-fill, row checks (same rules as the server), tri-state handling, choice-list parity, wiring.
+// The regression block below needs a zone east of UTC; pin it before any Date is created.
+process.env.TZ = "Asia/Kolkata";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -74,6 +76,18 @@ check("self-approval: confirmation dialog, SELF-APPROVED status, confirmed flag 
   /data-testid="za-approval-dialog"/.test(tab) && /You entered this record\. Approve it yourself\?/.test(tab) && /SELF-APPROVED/.test(tab)
   && /approveZaEmployerRegistration\(row\.id, confirmed\)/.test(tab) && /approveZaDirective\(row\.id, confirmed\)/.test(tab)
   && /\{ confirmed \}/.test(read(resolve(SRC, "service/payrollService.js"))));
+
+// Regression: a spreadsheet date cell is a Date at LOCAL midnight. East of UTC, toISOString() returns the PREVIOUS day (15 May read as 14 May).
+const localMidnight = new Date(1990, 4, 15);
+check("test setup: in this zone local midnight's UTC day is the previous day (the old off-by-one is reproducible)", localMidnight.toISOString().slice(0, 10) === "1990-05-14");
+const dobRow = parse({ "Date of birth (YYYY-MM-DD; only where none is recorded)": localMidnight });
+const dobHeader = H.find((h) => /^Date of birth/i.test(h));
+const tzRow = parse({ [dobHeader]: localMidnight });
+check("ZA: a Date-of-birth spreadsheet cell at local midnight is read as the same calendar day, not the day before", tzRow.errors.length === 0 && tzRow.rows[0]?.dateOfBirth === "1990-05-15");
+const effRow = parse({ "Employment type": "standard", "Tax residency": "resident", "Director (YES/NO)": "no", "Medical scheme member (YES/NO)": "no", "Effective from": new Date(2026, 2, 1) });
+check("ZA: an Effective-from Date cell keeps its calendar day too", effRow.rows[0]?.payload.effectiveFrom === "2026-03-01");
+check("ZA: a text YYYY-MM-DD date of birth is unchanged", parse({ [dobHeader]: "1990-05-15" }).rows[0]?.dateOfBirth === "1990-05-15");
+check("ZA: an ambiguous day/month text date of birth is still refused", /ambiguous/.test(parse({ [dobHeader]: "05/06/1990" }).errors.join(" ")));
 
 if (failures.length) { console.error("za-profile-import validation FAILED:\n - " + failures.join("\n - ")); process.exit(1); }
 console.log("za-profile-import validation passed");

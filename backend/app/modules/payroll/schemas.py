@@ -1122,6 +1122,8 @@ class BulkEmployeeItem(BaseModel):
     employmentType:    Optional[str] = None
     status:            Optional[str] = None
     dateOfJoining:     CoercedStr = None
+    # A real employee column (not a compliance fact): the readiness 'Date of birth' task saves it here, as an ISO date (YYYY-MM-DD).
+    dateOfBirth:       CoercedStr = None
     ctc:               Optional[Decimal] = None
     basic:             CoercedDecimal = None
     hra:               CoercedDecimal = None

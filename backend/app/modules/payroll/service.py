@@ -33582,6 +33582,7 @@ FIELD_MAP = {
     "employmentType": "employment_type",
     "status": "status",
     "dateOfJoining": "date_of_joining",
+    "dateOfBirth": "date_of_birth",
     "ctc": "ctc",
     "basic": "basic",
     "hra": "hra",
@@ -33640,9 +33641,31 @@ def _map_employee_row(row: BulkEmployeeItem) -> dict:
                     mapped[snake_field] = date.fromisoformat(str(value))
                 except (ValueError, TypeError):
                     mapped[snake_field] = None
+            elif camel_field == "dateOfBirth":
+                # A blank or unreadable value is never written (it would erase a recorded date of birth): _bulk_dob_error
+                # turns an unreadable one into a named row failure before the write.
+                parsed = _parse_iso_date(value)
+                if parsed is not None:
+                    mapped[snake_field] = parsed
             else:
                 mapped[snake_field] = value
     return mapped
+
+
+def _parse_iso_date(value):
+    from datetime import date
+    try:
+        return date.fromisoformat(str(value).strip())
+    except (ValueError, TypeError):
+        return None
+
+
+def _bulk_dob_error(row) -> Optional[str]:
+    """A named reason when a bulk row carries a non-blank date of birth that is not a YYYY-MM-DD date, else None."""
+    value = getattr(row, "dateOfBirth", None)
+    if value is None or str(value).strip() == "" or _parse_iso_date(value) is not None:
+        return None
+    return f"Date of birth '{value}' is not a valid date; use YYYY-MM-DD (e.g. 1990-01-31). Nothing was changed for this employee."
 
 
 def bulk_create_employees(db: Session, data: BulkEmployeeRequest, organization_id: int,
@@ -33713,6 +33736,10 @@ def bulk_create_employees(db: Session, data: BulkEmployeeRequest, organization_i
                 failed.append({"row": {"email": row.email, "name": row.name}, "reason": problem})
                 continue
 
+        dob_error = _bulk_dob_error(row)
+        if dob_error:
+            failed.append({"row": {"email": row.email, "name": row.name}, "reason": dob_error})
+            continue
         mapped = _map_employee_row(row)
 
         # A per-country import: the whole file belongs to one country.
@@ -33863,6 +33890,10 @@ def bulk_update_employees(db: Session, data: BulkEmployeeRequest, organization_i
             failed.append({"row": {"id": row.id, "name": row.name}, "reason": f"No employee found with ID {row.id} in this organization."})
             continue
 
+        dob_error = _bulk_dob_error(row)
+        if dob_error:
+            failed.append({"row": {"id": row.id, "name": row.name}, "reason": dob_error})
+            continue
         mapped = restore_masked_employee_columns(_map_employee_row(row), employee)
 
         # Same jurisdiction resolution/validation/duplicate-check

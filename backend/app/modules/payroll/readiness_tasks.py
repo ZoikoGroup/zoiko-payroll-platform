@@ -63,7 +63,41 @@ def _validator_fields(f: dict) -> List[str]:
     return out
 
 
+# Requirements whose reason names no field and whose fix.field is not a single key: the employee-form fields that satisfy them (all of them are
+# compliance_fields keys declared in that country's validator, so Bulk edit and the fill-in sheet can save them).
+_FIELDS_BY_REQUIREMENT = {
+    "hk.employee.identity": ["hkid", "passport_number"],        # HKID or passport (HK_IDENTITY_MISSING: either one satisfies the IRD identifier)
+}
+
+
+# Facts the country's validator requires TOGETHER with a field a card names (its combination rules), so one bulk save can succeed instead of
+# being refused for the next missing fact. Only added to the columns offered: an empty cell is left unchanged, and the validator still decides
+# which of them apply to each employee (nothing is defaulted or inferred here).
+_COUPLED_FIELDS = {
+    "AE": {   # employee_validation.AEEmployeeValidation._validate_combination
+        "nationality_category": ["eos_regime", "pension_scheme", "pension_contribution_salary", "gcc_country"],   # expatriate / UAE / GCC national
+        "pension_scheme": ["pension_contribution_salary"],
+        "eos_regime": ["savings_enrollment_date", "savings_enrollment_basic_wage"],                               # the savings scheme
+    },
+}
+
+
 def fields_for_finding(f: dict) -> List[str]:
+    fields = _base_fields_for_finding(f)
+    coupled = _COUPLED_FIELDS.get(str(f.get("country") or "").upper(), {})
+    out = list(fields)
+    for key in fields:
+        for extra in coupled.get(key, []):
+            if extra not in out:
+                out.append(extra)
+    for key in list(out):                               # one more pass: the coupled field may itself be coupled (eos_regime -> savings dates)
+        for extra in coupled.get(key, []):
+            if extra not in out:
+                out.append(extra)
+    return out
+
+
+def _base_fields_for_finding(f: dict) -> List[str]:
     """The fields a finding asks for: those its reason names; otherwise (2026-12-06) the fields the employee form collects
     for that requirement: every declared profile fact of the country (SE / IT / CH tax profile, ...) when the requirement's
     own field is one of them, else the requirement's own field. Without this, a reason in the engine's words named no field
@@ -74,6 +108,8 @@ def fields_for_finding(f: dict) -> List[str]:
     found = _validator_fields(f)
     if found:
         return found
+    if f.get("key") in _FIELDS_BY_REQUIREMENT:
+        return list(_FIELDS_BY_REQUIREMENT[f["key"]])
     fix = f.get("fix") or {}
     if f.get("level") != "employee" or fix.get("kind") != "employee_form" or not fix.get("field"):
         return []

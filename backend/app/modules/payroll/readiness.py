@@ -874,8 +874,9 @@ def _jp_profile(ctx: Ctx):
     return None if row else "jp_worker_tax_profile: no Japan worker tax profile is in force."
 
 
-_HK_PROFILE_FIX = Fix(ORG_SCREEN, "Employees > open the employee > Hong Kong statutory profile (record a version)",
-                      path="/payroll/employees", field="hk_profile", who="org admin / payroll admin")
+_HK_PROFILE_FIX = Fix(ORG_SCREEN, "Payroll > Compliances > Hong Kong Compliance Centre > Statutory profiles: import them for every employee at once "
+                      "(or Employees > open the employee > Hong Kong statutory profile)",
+                      path="/payroll/compliances?tab=hk", field="hk_profile", who="org admin / payroll admin")
 
 
 @requirement(key="hk.employee.statutory_profile", country="HK", level="employee", category="EMP",
@@ -902,6 +903,19 @@ def _hk_identity(ctx: Ctx):
 
     found = pf.identity_checks(hk._hk_preflight_employee_facts(ctx.emp))
     return ("HK_IDENTITY_MISSING: no HKID or passport number is recorded.") if found else None
+
+
+@requirement(key="hk.employee.date_of_birth", country="HK", level="employee", category="EMP",
+             label="Date of birth (MPF coverage, ages 18-64)",
+             fix=Fix(EMPLOYEE_FORM, "Employee form / import, the Hong Kong statutory profile import (Date of birth column), or Bulk edit",
+                     path="/payroll/employees", field="date_of_birth", who="org admin / payroll admin"),
+             description="date_of_birth: the MPF age-coverage check (hong_kong mpf.resolve_coverage) refuses an employee with no date of birth.")
+def _hk_date_of_birth(ctx: Ctx):
+    # The same fact the engine reads: the employee's own column (engine/countries/hong_kong.calculate copies ctx.date_of_birth into the
+    # worker facts) or a worker-facts dateOfBirth. No profile is needed to ask for it.
+    if getattr(ctx.emp, "date_of_birth", None):
+        return None
+    return "date_of_birth: date of birth is required to decide MPF coverage (18-64)."
 
 
 @requirement(key="hk.employee.mpf_exemption_evidence", country="HK", level="employee", category="EMP",
@@ -962,8 +976,9 @@ def _hk_continuous_contract(ctx: Ctx):
 
 # ── South Africa: every blocking fact the ZA engine reads, resolved the way the engine resolves it (south_africa_service.resolve_za_calc_inputs) ──
 
-_ZA_PROFILE_FIX = Fix(ORG_SCREEN, "Employees > open the employee > South Africa statutory profile (record a version effective on or before the pay date)",
-                      path="/payroll/employees", field="za_profile", who="org admin / payroll admin")
+_ZA_PROFILE_FIX = Fix(ORG_SCREEN, "Payroll > Compliances > South Africa Compliance Centre > Statutory profiles: import them for every employee at once "
+                      "(or Employees > open the employee > South Africa statutory profile; effective on or before the pay date)",
+                      path="/payroll/compliances?tab=za", field="za_profile", who="org admin / payroll admin")
 
 
 @requirement(key="za.org.employer_registration", country="ZA", level="org", category="ORG",
