@@ -13851,9 +13851,8 @@ def _pl_versioned_checks(prefix: str) -> tuple:
     return (
         sa.CheckConstraint("status IN ('DRAFT', 'ACTIVE', 'SUPERSEDED')", name=f"ck_pl_{prefix}_status"),
         sa.CheckConstraint("effective_to IS NULL OR effective_to >= effective_from", name=f"ck_pl_{prefix}_dates"),
-        sa.CheckConstraint("status <> 'ACTIVE' OR (approved_by_id IS NOT NULL AND "
-                           "(created_by_id IS NULL OR approved_by_id <> created_by_id))",
-                           name=f"ck_pl_{prefix}_four_eyes"),
+        # Owner decision 2026-12-10 (migration f3a8c6e1d4b7): one identified approver, who may be the creator.
+        sa.CheckConstraint("status <> 'ACTIVE' OR approved_by_id IS NOT NULL", name=f"ck_pl_{prefix}_approver"),
     )
 
 
@@ -14088,9 +14087,8 @@ class PayrollPlDeclaration(_PlCommon, Base):
                            name="ck_pl_declaration_status"),
         sa.CheckConstraint("evidence_ref IS NOT NULL", name="ck_pl_declaration_evidence"),
         sa.CheckConstraint("effective_to IS NULL OR effective_to >= effective_from", name="ck_pl_declaration_dates"),
-        sa.CheckConstraint("status <> 'APPROVED' OR (approved_by_id IS NOT NULL AND "
-                           "(created_by_id IS NULL OR approved_by_id <> created_by_id))",
-                           name="ck_pl_declaration_four_eyes"),
+        sa.CheckConstraint("status <> 'APPROVED' OR approved_by_id IS NOT NULL",       # one person (f3a8c6e1d4b7)
+                           name="ck_pl_declaration_approver"),
         sa.CheckConstraint("status <> 'WITHDRAWN' OR withdrawn_at IS NOT NULL", name="ck_pl_declaration_withdrawn"),
         sa.CheckConstraint("status <> 'SUPERSEDED' OR superseded_by_id IS NOT NULL", name="ck_pl_declaration_superseded"),
         Index("ix_pl_declaration_lookup", "employee_id", "declaration_type", "effective_from"),
@@ -14226,9 +14224,8 @@ class PayrollPlIncapacityEpisode(Base):
                            name="ck_pl_incapacity_base_evidence"),
         sa.CheckConstraint("base_reference_to IS NULL OR base_reference_from IS NULL OR "
                            "base_reference_to >= base_reference_from", name="ck_pl_incapacity_base_dates"),
-        sa.CheckConstraint("status <> 'APPROVED' OR (approved_by_id IS NOT NULL AND "
-                           "(created_by_id IS NULL OR approved_by_id <> created_by_id))",
-                           name="ck_pl_incapacity_four_eyes"),
+        sa.CheckConstraint("status <> 'APPROVED' OR approved_by_id IS NOT NULL",       # one person (f3a8c6e1d4b7)
+                           name="ck_pl_incapacity_approver"),
         Index("ix_pl_incapacity_employee_dates", "employee_id", "date_from"),
     )
 

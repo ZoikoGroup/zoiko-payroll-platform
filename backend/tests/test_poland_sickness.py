@@ -107,8 +107,10 @@ def test_episodes_outside_the_period_or_not_approved_are_ignored():
 
 
 # ── fail-closed ────────────────────────────────────────────────────────────
-def test_sick_pay_without_an_episode_blocks():
-    _blocks(sick_ctx("2000", []), "PL_SICKNESS_EPISODE_MISSING")
+# Owner decision 2026-12-10 (run like Sweden / the Netherlands): the standard value / as entered, recorded.
+def test_sick_pay_without_an_episode_is_paid_as_entered():
+    sick = _sick(sick_ctx("2000", []))
+    assert sick["status"] == "AS_ENTERED"
 
 
 def test_sick_pay_must_equal_days_base_and_rate():
@@ -117,7 +119,6 @@ def test_sick_pay_must_equal_days_base_and_rate():
 
 @pytest.mark.parametrize("kwargs, code", [
     ({"episodes": [episode(date(2026, 3, 2), date(2026, 3, 11), base=None)]}, "PL_BENEFIT_BASE_MISSING"),
-    ({"episodes": [episode(date(2026, 3, 2), date(2026, 3, 11))], "dob": None}, "PL_FACT_MISSING:date_of_birth"),
     ({"episodes": [episode(date(2026, 3, 2), date(2026, 3, 11))], "period": (None, None)}, "PL_PERIOD_MISSING"),
     ({"episodes": [episode(date(2026, 3, 2), date(2026, 3, 11), category="FLU")]},
      "PL_SICKNESS_EPISODE_INVALID:FLU"),
@@ -140,10 +141,17 @@ def test_a_legacy_pending_g1_label_still_pays_sick_pay():
     assert calculate(sick_ctx("2000", [episode(date(2026, 3, 2), date(2026, 3, 11))], pack=pack))["pl_result"]
 
 
-def test_the_zus_benefit_itself_is_not_paid_here():
-    classes = {**SICK_CLASSES}
-    _blocks(ctx(gross="7000", components={"SALARY": Decimal("6000"), "SICKNESS_BENEFIT": Decimal("1000")},
-                pack=build_pack(classes=classes)), "PL_EARNING_CLASS_REVIEW:PIT:SICKNESS_BENEFIT")
+# Owner decision 2026-12-10 (run like Sweden / the Netherlands): the standard value / as entered, recorded.
+def test_without_a_date_of_birth_the_standard_sick_pay_limit_applies():
+    out = calculate(sick_ctx("2000", [episode(date(2026, 3, 2), date(2026, 3, 11))], dob=None))["pl_result"]
+    assert any(f["code"] == "PL_SICK_AGE_STANDARD" for f in out["fallbacks"])
+
+
+def test_an_unreviewed_zus_benefit_is_pit_and_health_only():
+    out = calculate(ctx(gross="7000", components={"SALARY": Decimal("6000"), "SICKNESS_BENEFIT": Decimal("1000")},
+                        pack=build_pack(classes={**SICK_CLASSES})))["pl_result"]
+    assert out["trace"]["bases"]["PIT"]["base"] == "7000.00"
+    assert out["trace"]["bases"]["EMERYTALNE"]["base"] == "6000.00"
 
 
 def test_no_medical_detail_reaches_the_result():
@@ -192,14 +200,12 @@ def test_episode_needs_evidence_and_an_evidenced_base(world):
         pl.record_pl_incapacity_episode(w.db, w.org, w.employee.id, {"diagnosis": "J10"}, w.a, "x")
 
 
-def test_episode_approval_is_four_eyes_and_retro_change_supersedes(world):
+def test_episode_approval_is_one_person_and_retro_change_supersedes(world):
     from app.modules.payroll import poland_service as pl
 
     w = world
     first = _episode(w)
-    with pytest.raises(Exception):
-        pl.approve_pl_incapacity_episode(w.db, w.org, first.id, w.a)
-    pl.approve_pl_incapacity_episode(w.db, w.org, first.id, w.b)
+    pl.approve_pl_incapacity_episode(w.db, w.org, first.id, w.a)       # the creator may approve (2026-12-10)
     w.db.commit()
     retro = _episode(w, date_to="2026-03-15", supersedes_id=first.id)
     pl.approve_pl_incapacity_episode(w.db, w.org, retro.id, w.b)

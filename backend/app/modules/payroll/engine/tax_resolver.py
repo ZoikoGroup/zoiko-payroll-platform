@@ -201,9 +201,9 @@ def _find_active_tax_pack(
 # that has already ended, the way Group C countries keep using their last copied
 # rates, instead of refusing every employee. Each use is logged as
 # [pack-carry-forward] and pinned on the payslip's tax snapshot as that pack.
-# The Netherlands joined on 2026-12-09 and Saudi Arabia on 2026-12-10 (owner decisions: no payroll blocked at the
-# year change; the 2026 pack applies until a 2027 pack is Active).
-CARRY_FORWARD_COUNTRIES = frozenset({"IE", "SE", "IT", "CH", "NZ", "NL", "SA"})
+# The Netherlands joined on 2026-12-09, Saudi Arabia and Poland on 2026-12-10 (owner decisions: no payroll blocked at
+# the year change; the 2026 pack applies until a 2027 pack is Active).
+CARRY_FORWARD_COUNTRIES = frozenset({"IE", "SE", "IT", "CH", "NZ", "NL", "SA", "PL"})
 
 
 def find_latest_ended_pack(

@@ -85,7 +85,7 @@ export const COUNTRY_COMPLIANCE_SAMPLES = {
   NL: { bsn: "111222333", iban: "NL91ABNA0417164300" }, // privacy-scan: allow (published example ID for the import template, not personal data)
   MX: { rfc: "GODE561231GR8", curp: "GODE561231HDFRRN09", nss: "12345678901", clabe: "002010077777777771" },
   BR: { cpf: "52998224725", pis_nis: "12056518939" },
-  PL: { iban: "PL61109010140000071219812874" }, // privacy-scan: allow (published example ID for the import template, not personal data)
+  PL: { iban: "PL61109010140000071219812874", pl_ppk_state: "ENROLLED", pl_ppk_enrolment_date: "2026-01-01" }, // privacy-scan: allow (published example ID for the import template, not personal data)
   BE: { iban: "BE68539007547034" }, // privacy-scan: allow (published example ID for the import template, not personal data)
   // An expatriate (the first nationality choice) also needs an end-of-service regime.
   AE: { iban: "AE070331234567890123456", eos_regime: "TRADITIONAL" }, // privacy-scan: allow (published example ID for the import template, not personal data)

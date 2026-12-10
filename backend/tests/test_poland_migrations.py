@@ -351,8 +351,8 @@ def test_employer_registration_rules(model_engine):
                                              accident_rate_to=date(2027, 3, 31), accident_rate_evidence_ref="notice"))
     # ACTIVE needs a different approver; one ACTIVE open row per legal employer.
     _rejects(engine, metadata, t, **_employer(status="ACTIVE"))
-    _rejects(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=7))
-    _insert(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=8))
+    # Owner decision 2026-12-10 (f3a8c6e1d4b7): one identified approver, who may be the creator.
+    _insert(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=7))
     _rejects(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=8))
     _insert(engine, metadata, t, **_employer(status="SUPERSEDED"))
 
@@ -395,8 +395,8 @@ def test_declaration_rules(model_engine):
     _rejects(engine, metadata, t, **_declaration(evidence_ref=None))             # PL-005
     _rejects(engine, metadata, t, **_declaration(declaration_type="PIT3"))
     _rejects(engine, metadata, t, **_declaration(source_channel="EMAIL"))
-    _rejects(engine, metadata, t, **_declaration(status="APPROVED", created_by_id=3, approved_by_id=3))
-    _insert(engine, metadata, t, **_declaration(status="APPROVED", created_by_id=3, approved_by_id=4))
+    # Owner decision 2026-12-10 (f3a8c6e1d4b7): one identified approver, who may be the creator.
+    _insert(engine, metadata, t, **_declaration(status="APPROVED", created_by_id=3, approved_by_id=3))
     _rejects(engine, metadata, t, **_declaration(status="WITHDRAWN"))
     _rejects(engine, metadata, t, **_declaration(status="SUPERSEDED"))
     _rejects(engine, metadata, t, **_declaration(effective_to=date(2025, 12, 31)))

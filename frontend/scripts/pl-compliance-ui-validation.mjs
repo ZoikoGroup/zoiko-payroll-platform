@@ -54,7 +54,7 @@ check("NIP check digit matches the backend", () => {
 });
 check("Poland employee field specs mirror PLEmployeeValidation", () => {
   const keys = COUNTRY_FIELD_SPECS.PL.map((s) => s.key);
-  assert(JSON.stringify(keys) === JSON.stringify(["passport_number", "iban"]), keys.join(","));
+  assert(JSON.stringify(keys) === JSON.stringify(["pl_ppk_state", "pl_ppk_enrolment_date", "passport_number", "iban"]), keys.join(","));
   assert(!keys.includes("national_id") && !keys.includes("tax_number"), "PESEL / NIP are vault-only (spec §13)");
   const iban = COUNTRY_FIELD_SPECS.PL.find((s) => s.key === "iban");
   assert(iban.pattern.test("PL61109010140000071219812874") && iban.check("PL61109010140000071219812874"), "valid IBAN refused");

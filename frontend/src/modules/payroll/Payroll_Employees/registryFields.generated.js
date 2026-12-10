@@ -64,6 +64,10 @@ export const REGISTRY_FIELD_SPECS = {
     { key: "nz_kiwisaver_state", label: "KiwiSaver membership", type: "select", upper: true, choices: ["NOT_MEMBER", "CONTRIBUTING", "OPTED_OUT", "SAVINGS_SUSPENSION", "NOT_ELIGIBLE"] },
     { key: "nz_kiwisaver_employee_rate", label: "KiwiSaver employee rate (%)", type: "text", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "KiwiSaver employee rate must be a percentage such as 3.5." },
   ],
+  PL: [
+    { key: "pl_ppk_state", label: "PPK participation", type: "select", upper: true, choices: ["ENROLLED", "ELIGIBLE_NOT_ENROLLED", "NOT_ELIGIBLE"], note: "Optional. Blank = no PPK contributions. ENROLLED needs the enrolment date; record an opt-out with the employee's statement in the Poland panel." },
+    { key: "pl_ppk_enrolment_date", label: "PPK enrolment date", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "pl_ppk_enrolment_date must be YYYY-MM-DD.", note: "Needed when PPK participation is ENROLLED." },
+  ],
   SA: [
     { key: "sa_worker_class", label: "Worker class (GOSI)", type: "select", upper: true, choices: ["SAUDI", "NON_SAUDI"], note: "SAUDI or NON_SAUDI; decides the GOSI branches (GCC and domestic workers are not supported)." },
     { key: "sa_cohort", label: "GOSI cohort (Saudi workers)", type: "select", upper: true, choices: ["NEW", "LEGACY"], note: "Saudi workers only: NEW or LEGACY pension system, from GOSI." },

@@ -89,7 +89,9 @@ def overtime(pack: PlPack, pay: dict, events) -> dict:
     claimed = {c: pay.get(c, ZERO) for c in _OVERTIME_COMPONENTS}
     if not events:
         if any(v != ZERO for v in claimed.values()):
-            pack.block(E.OVERTIME_EVENTS_MISSING, "overtime pay needs the events that created it (PL-016)")
+            # Owner decision 2026-12-10: overtime entered without its events is paid as entered (not re-derived).
+            pack.fallback("PL_OVERTIME_AS_ENTERED", "overtime paid as entered: no overtime events recorded")
+            return {"events": [], "status": "AS_ENTERED", "claimed": {k: money(v) for k, v in claimed.items()}}
         return {"events": [], "status": "NONE"}
     premiums = _premium_map(pack)
     standard = pack.pct("pl_overtime_premium_standard", "employee")

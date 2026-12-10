@@ -619,9 +619,10 @@ export const COUNTRY_FIELD_SPECS = {
   ],
   // Poland — mirrors backend PLEmployeeValidation. PESEL and NIP are held ONLY
   // in the encrypted identifier vault (Poland statutory profile, spec §13) and
-  // are refused as employee fields; the run preflight needs a vault PESEL or a
-  // passport. plPeselIsValid / plNipIsValid above serve the vault form.
+  // are refused as employee fields; ZUS filings need a vault PESEL or a
+  // passport (payroll runs without one). plPeselIsValid / plNipIsValid serve the vault form.
   PL: [
+    ...REGISTRY_FIELD_SPECS.PL,
     { key: "passport_number", label: "Passport number (if no PESEL)", type: "text", placeholder: "6–20 letters/digits", upper: true, strip: " -", pattern: /^[A-Z0-9]{6,20}$/, error: "Passport number must be 6–20 letters/digits." },
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.PL).
     { key: "iban", label: "IBAN", type: "text", placeholder: "PL + 26 digits", upper: true, strip: " ", pattern: /^PL\d{26}$/, check: ibanPassesMod97, error: "Polish IBAN must be PL followed by 26 digits with a valid check digit." },
