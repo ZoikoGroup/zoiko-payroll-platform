@@ -7543,6 +7543,14 @@ def _jsonable_decimal(value):
     return value
 
 
+def _fr_snapshot_employer_total(item) -> Decimal:
+    """France's employer contributions from the frozen snapshot (0 for every other country / a blocked row)."""
+    try:
+        return Decimal(str(((getattr(item, "fr_calculation_snapshot", None) or {}).get("employer_total")) or 0))
+    except Exception:
+        return Decimal("0")
+
+
 def _fr_payslip_snapshot(result) -> Optional[dict]:
     """PayslipItem.fr_calculation_snapshot for a France result (None for
     every other country) — the three nets, PAS provenance, trace, RGDU and
@@ -28835,7 +28843,9 @@ def _aggregate_payslip_totals(items) -> dict:
          # added here. employer_eps/employer_pf_residual are deliberately
          # NOT added — they're an informational breakdown of employer_pf
          # above, already counted once; summing them too would double-count.
-         + i.employer_edli + (i.employer_nps or Decimal("0")) + i.employer_lwf + i.employer_apprenticeship_levy for i in items),
+         + i.employer_edli + (i.employer_nps or Decimal("0")) + i.employer_lwf + i.employer_apprenticeship_levy
+         # France keeps the employer's contributions (after RGDU relief) only in its frozen snapshot, no scalar column.
+         + _fr_snapshot_employer_total(i) for i in items),
         Decimal("0"),
         ),
         "total_net": sum((i.net_pay or z for i in net_pay_known_items), z),
@@ -33066,7 +33076,11 @@ def _fill_missing_basic_hra(fields: dict, db: Session = None, organization_id: O
         if fields.get("basic") is None:
             fields["basic"] = default_basic
         if fields.get("hra") is None:
-            fields["hra"] = default_hra
+            # A caller-supplied basic that already uses (nearly) the whole CTC leaves no room for the default
+            # housing allowance; without this cap the balancing "Other Allowances" went negative on the payslip.
+            ctc_val = Decimal(str(fields.get("ctc") or 0))
+            room = ctc_val - Decimal(str(fields["basic"] or 0))
+            fields["hra"] = min(default_hra, max(Decimal("0"), _round2(room))) if ctc_val > 0 else default_hra
 
 
 def _assert_employee_country_entitled(db: Session, organization_id: int, country_code: str) -> None:
@@ -34295,9 +34309,10 @@ def _run_candidates(db: Session, organization_id: int, target_ids, period_start)
 
 # Countries whose run already has an established "blocked employee" contract: the run is CREATED with that employee's FAILED row
 # (reason in the notes, visible in the run, approval blocked until fixed) and the wizard keeps "Next" disabled while a ticked
-# employee is blocked. Germany, France and Mexico have always worked this way (their tests and screens rely on it), so the
-# create-time refusal below does not apply to them; every other country is refused with the list.
-_FAILED_ROW_RUN_COUNTRIES = frozenset({"DE", "FR", "MX"})
+# employee is blocked. Germany and Mexico have always worked this way (their tests and screens rely on it), so the create-time
+# refusal below does not apply to them. France used to be here too; it is refused with the list like every other country
+# (owner decision 2026-12-10), so a blocked France employee never produces a run with 0 employees.
+_FAILED_ROW_RUN_COUNTRIES = frozenset({"DE", "MX"})
 
 
 def _refuse_if_selected_employees_blocked(db: Session, organization_id: int, employees: list, data) -> None:
@@ -37619,6 +37634,9 @@ def payslip_line_items_coded(data: dict, country: str):
     pf_esi_labels = {
         "DE": {"pf": "Pension Insurance", "esi": "Social Insurance (Health / Unemployment / Care)"},
         "CA": {"esi": "Employment Insurance (EI)"},
+        # South Africa: the employee UIF contribution travels in the `esi` field (engine/countries/south_africa.py)
+        # — never label it with India's "Employee State Insurance (ESI)".
+        "ZA": {"esi": "UIF (Employee)"},
     }.get(country, {})
     # Trinidad reuses the `professional_tax` field for its Health Surcharge
     # (see trinidad_and_tobago.py's own comment on that field) — it was
@@ -37802,6 +37820,7 @@ def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False
 
 def _render_fr_payslip_pdf_or_none(db, data, item, run, company_name, company_address):
     """France payslip PDF from the frozen engine snapshot and the employer profile / establishment; None -> generic layout."""
+    from app.core.authz.scopes import organization_scoped
     from app.modules.payroll import france_payslip_pdf as _fr
     snap = getattr(item, "fr_calculation_snapshot", None)
     if not snap:
@@ -38841,6 +38860,11 @@ def _render_blocked_payslip_pdf_bytes(data: dict, item: PayslipItem, run: Payrol
     snapshot = dict(item.germany_calculation_snapshot or {})
     blocked_reason_code = snapshot.get("blockedReasonCode")
     blocked_reason_message = snapshot.get("blockedReasonMessage")
+    if not blocked_reason_code:
+        # Every non-Germany blocked row (France, Mexico, ...) records "[CODE] reason" in notes: show that, never "UNKNOWN".
+        _m = re.match(r"^\[([A-Za-z0-9_.:-]+)\]\s*(.*)$", (item.notes or "").strip(), re.S)
+        if _m:
+            blocked_reason_code, blocked_reason_message = _m.group(1), blocked_reason_message or _m.group(2)
     salary_month = run.period_start.strftime("%B %Y") if run.period_start else (run.period_label or "")
 
     def text_line(x, yy, val, font, size, color):
@@ -38944,7 +38968,7 @@ def _render_blocked_payslip_pdf_bytes(data: dict, item: PayslipItem, run: Payrol
         text_line(margin_l + 4 * mm, y_text, chunk, F, 10, gray_900)
         y_text -= 4.6 * mm
     text_line(margin_l + 4 * mm, y - 40 * mm,
-              "Resolve the blocker (e.g. in Germany Compliance / Statutory Configuration) and recalculate once cleared.",
+              "Resolve the blocker named above (see the payroll readiness checklist) and recalculate once cleared.",
               F, 10, gray_500)
 
     # ── 6. Footer + outer frame ──
@@ -42709,6 +42733,9 @@ def get_dashboard_breakdowns(db: Session, organization_id: int = None, year: int
     pf_esi_labels = {
         "DE": {"pf": "Pension Insurance", "esi": "Social Insurance (Health / Unemployment / Care)"},
         "CA": {"esi": "Employment Insurance (EI)"},
+        # South Africa: the employee UIF contribution travels in the `esi` field (engine/countries/south_africa.py)
+        # — never label it with India's "Employee State Insurance (ESI)".
+        "ZA": {"esi": "UIF (Employee)"},
     }.get(country, {})
     other_labels = {
         "CA": "Canada Pension Plan (CPP)",
