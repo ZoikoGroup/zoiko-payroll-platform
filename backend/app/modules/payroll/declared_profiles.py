@@ -80,6 +80,39 @@ def _jp() -> List[Declared]:
     ]
 
 
+# Hong Kong and South Africa (2026-12-10): the import template had no way to carry the statutory profile or the date of birth, so an employee
+# imported from the template still showed "missing payroll data". The facts below become the FIRST profile version (in force from the date
+# of joining, like SE / IT / CH); later changes go through the country's own profile panel. date_of_birth is a real employee column: it is
+# declared here so it appears in the template, and apply_* copies it to the column (it never overwrites a date already on file).
+def _dob() -> "Declared":
+    return Declared("date_of_birth", "Date of birth", "date", note="Needed for MPF coverage (HK) / age rebates (ZA).")
+
+
+def _hk() -> List[Declared]:
+    return [
+        _dob(),
+        Declared("hk_employment_relationship", "Employment relationship", "select", ("EMPLOYEE", "CASUAL_INDUSTRY", "DOMESTIC", "CONTRACTOR_REVIEW")),
+        Declared("hk_pay_basis", "Pay basis", "select", ("MONTHLY", "DAILY", "HOURLY", "PIECE")),
+        Declared("hk_mpf_exemption_code", "MPF exemption", "select", ("NONE", "EXEMPT_AGE", "EXEMPT_DOMESTIC", "EXEMPT_STATUTORY_SCHEME",
+                                                                      "EXEMPT_ORSO", "EXEMPT_INBOUND", "INDUSTRY_SCHEME_SPECIAL"),
+                 note="NONE for an ordinary MPF member; an exemption that needs evidence is recorded in the Hong Kong profile panel."),
+        Declared("hk_contractual_weekly_hours", "Contractual weekly hours", "text", pattern=r"^\d{1,3}(\.\d{1,2})?$",
+                 error="Weekly hours must be a number such as 44."),
+    ]
+
+
+def _za() -> List[Declared]:
+    return [
+        _dob(),
+        Declared("za_tax_residency", "Tax residency", "select", ("RESIDENT", "NON_RESIDENT")),
+        Declared("za_employment_type", "Employment type", "select", ("STANDARD", "NON_STANDARD")),
+        Declared("za_is_director", "Company director", "select", _YES_NO),
+        Declared("za_medical_scheme_member", "Medical scheme member", "select", _YES_NO),
+        Declared("za_medical_dependants", "Medical scheme dependants (0 if none)", "text", pattern=r"^\d{1,2}$",
+                 error="Dependants must be a whole number (0 if none)."),
+    ]
+
+
 def _mx() -> List[Declared]:
     from app.modules.payroll.engine.countries import mexico_content as c
 
@@ -223,7 +256,7 @@ def _sa() -> List[Declared]:
 
 
 _BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch,
-                                                      "NL": _nl, "SA": _sa}
+                                                      "NL": _nl, "SA": _sa, "HK": _hk, "ZA": _za}
 
 
 def declared_fields(country: str) -> List[Declared]:
@@ -427,7 +460,46 @@ def _upper_convert(*keys):
 # First declaration only (like NZ / JP / MX): a German profile carries effective-dated ELStAM history (Class I, then III from 1 Jul),
 # so a stale form value must never rewrite it; later class changes are recorded in the Germany statutory profile panel.
 # Not in _BUILDERS on purpose: the form already has its own (required) Steuerklasse spec, which must not be loosened.
-DE_FORM_TO_PROFILE = {"steuerklasse": "de_tax_class"}
+DE_FORM_TO_PROFILE = {"steuerklasse": "de_tax_class", "health_insurance_status": "de_health_insurance_status",
+                       "children_count": "de_child_count", "health_fund_code": "de_health_fund_code"}
+
+
+_HK_ALIAS = {"hk_employment_relationship": "hkgEmploymentRelationship", "hk_pay_basis": "hkgPayBasis",
+             "hk_mpf_exemption_code": "hkgMpfExemptionCode", "hk_contractual_weekly_hours": "hkgContractualWeeklyHours"}
+
+
+def _hk_convert(values: dict) -> dict:
+    return {_HK_ALIAS.get(k, k): (str(v).upper() if k != "hk_contractual_weekly_hours" else v) for k, v in values.items()}
+
+
+def _za_convert(values: dict) -> dict:
+    for key in ("za_is_director", "za_medical_scheme_member"):
+        if key in values:
+            values[key] = str(values[key]).upper() == "YES"
+    for key in ("za_tax_residency", "za_employment_type"):
+        if key in values:
+            values[key] = str(values[key]).upper()
+    if "za_medical_dependants" in values:
+        values["za_medical_dependants"] = int(values["za_medical_dependants"])
+    return values
+
+
+def _set_date_of_birth(db, employee, facts: dict) -> List[str]:
+    from datetime import date as date_cls
+
+    raw = str(facts.get("date_of_birth") or "").strip()
+    if not raw or getattr(employee, "date_of_birth", None):
+        return []                                    # never overwrite a date already on file
+    employee.date_of_birth = date_cls.fromisoformat(raw)
+    db.flush()
+    return ["date of birth"]
+
+
+def _apply_hk_za(country: str, convert, keys):
+    def apply(db, employee, facts, actor):
+        done = _set_date_of_birth(db, employee, facts)
+        return done + _declared_profile(db, employee, facts, actor, country, convert, keys=keys, first_only=True)
+    return apply
 
 
 _APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
@@ -435,9 +507,12 @@ _APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
           "IT": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "IT", _upper_convert("it_tax_domicile_comune")),
           "CH": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "CH", _ch_convert),
           "NL": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "NL", _nl_convert),
-          "DE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "DE", _upper_convert("de_tax_class"),
+          "DE": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "DE", _upper_convert("de_tax_class", "de_health_insurance_status", "de_health_fund_code"),
                                                                 keys=tuple(DE_FORM_TO_PROFILE), rename=DE_FORM_TO_PROFILE,
                                                                 first_only=True),
+          "HK": _apply_hk_za("HK", _hk_convert, tuple(_HK_ALIAS)),
+          "ZA": _apply_hk_za("ZA", _za_convert, ("za_tax_residency", "za_employment_type", "za_is_director", "za_medical_scheme_member",
+                                                 "za_medical_dependants")),
           "SA": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SA",
                                                                 _upper_convert("sa_worker_class", "sa_cohort"))}
 

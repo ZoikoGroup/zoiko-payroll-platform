@@ -48,6 +48,7 @@ export default function EmployeeListPage() {
   // Deep link from a run's preflight / readiness "Fill in": /payroll/employees?employee=<id> opens that employee's detail panel.
   const [searchParams] = useSearchParams();
   const deepLinkedId = searchParams.get("employee");
+  const focusField = searchParams.get("focus");        // which section/field the readiness "Fill in" wants opened
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [deleting, setDeleting] = useState(false);
   const [pendingSubmissionCount, setPendingSubmissionCount] = useState(0);
@@ -457,6 +458,7 @@ export default function EmployeeListPage() {
                 onDeleted={handleEmployeeDeleted}
                 currencyInfo={currencyInfo}
                 orgCountryCode={orgCountryCode}
+                openPanel={deepLinkedId && String(selectedEmployee.id) === String(deepLinkedId) ? focusField : null}
               />
             )}
           </>

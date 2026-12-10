@@ -16,6 +16,13 @@ export const REGISTRY_FIELD_SPECS = {
     { key: "ch_weekly_hours", label: "Weekly hours", type: "text", pattern: /^\d{1,3}(\.\d{1,2})?$/, error: "Weekly hours must be a number such as 42." },
     { key: "ch_uvg_risk_class", label: "UVG risk class", type: "text", pattern: /^[A-Za-z0-9_-]{1,20}$/, error: "UVG risk class is the code from the employer's accident policy (e.g. A1).", note: "Optional when the employer's accident policy has only one risk class." },
   ],
+  HK: [
+    { key: "date_of_birth", label: "Date of birth", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "date_of_birth must be YYYY-MM-DD.", note: "Needed for MPF coverage (HK) / age rebates (ZA)." },
+    { key: "hk_employment_relationship", label: "Employment relationship", type: "select", upper: true, choices: ["EMPLOYEE", "CASUAL_INDUSTRY", "DOMESTIC", "CONTRACTOR_REVIEW"] },
+    { key: "hk_pay_basis", label: "Pay basis", type: "select", upper: true, choices: ["MONTHLY", "DAILY", "HOURLY", "PIECE"] },
+    { key: "hk_mpf_exemption_code", label: "MPF exemption", type: "select", upper: true, choices: ["NONE", "EXEMPT_AGE", "EXEMPT_DOMESTIC", "EXEMPT_STATUTORY_SCHEME", "EXEMPT_ORSO", "EXEMPT_INBOUND", "INDUSTRY_SCHEME_SPECIAL"], note: "NONE for an ordinary MPF member; an exemption that needs evidence is recorded in the Hong Kong profile panel." },
+    { key: "hk_contractual_weekly_hours", label: "Contractual weekly hours", type: "text", pattern: /^\d{1,3}(\.\d{1,2})?$/, error: "Weekly hours must be a number such as 44." },
+  ],
   IT: [
     { key: "it_worker_class", label: "Worker class (INPS qualifica)", type: "select", upper: true, choices: ["OPERAIO", "IMPIEGATO", "QUADRO", "DIRIGENTE"], note: "Must match a class the INPS rate table in the Italy pack has." },
     { key: "it_contract_type", label: "Contract type", type: "select", upper: true, choices: ["INDETERMINATO", "APPRENDISTATO", "DETERMINATO"] },
@@ -78,5 +85,13 @@ export const REGISTRY_FIELD_SPECS = {
     { key: "se_tax_column", label: "Tax column", type: "select", upper: true, choices: ["1", "2", "3", "4", "5", "6"], note: "From the Skatteverket tax decision (column 1 to 6)." },
     { key: "se_sink_status", label: "SINK status", type: "select", upper: true, choices: ["EXPIRED", "NOT_APPLICABLE", "PENDING", "VALID"], note: "Only for SINK (non-resident) employees." },
     { key: "se_social_insurance_status", label: "Social insurance", type: "select", upper: true, choices: ["A1", "FOREIGN_COVERAGE", "SOCIAL_SECURITY_AGREEMENT", "SWEDISH"] },
+  ],
+  ZA: [
+    { key: "date_of_birth", label: "Date of birth", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "date_of_birth must be YYYY-MM-DD.", note: "Needed for MPF coverage (HK) / age rebates (ZA)." },
+    { key: "za_tax_residency", label: "Tax residency", type: "select", upper: true, choices: ["RESIDENT", "NON_RESIDENT"] },
+    { key: "za_employment_type", label: "Employment type", type: "select", upper: true, choices: ["STANDARD", "NON_STANDARD"] },
+    { key: "za_is_director", label: "Company director", type: "select", upper: true, choices: ["YES", "NO"] },
+    { key: "za_medical_scheme_member", label: "Medical scheme member", type: "select", upper: true, choices: ["YES", "NO"] },
+    { key: "za_medical_dependants", label: "Medical scheme dependants (0 if none)", type: "text", pattern: /^\d{1,2}$/, error: "Dependants must be a whole number (0 if none)." },
   ],
 };

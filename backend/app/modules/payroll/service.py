@@ -142,9 +142,13 @@ _COUNTRY_NAME_TO_CODE = {
 
 def _normalize_country(country: str) -> str:
     """Normalize a jurisdiction country to a 2-letter code (IN/US/UK).
-    Accepts full names, 2-letter codes, or mixed case."""
-    if not country:
-        return "IN"
+    Accepts full names, 2-letter codes, or mixed case.
+
+    A blank/missing country returns "" (unknown) — it is NEVER defaulted to India. Every caller either
+    has an explicit country, or must treat "" as "no jurisdiction": no pack, no rates, a blocked
+    calculation, or a neutral display."""
+    if not country or not str(country).strip():
+        return ""
     key = country.strip().lower()
     if key in _COUNTRY_NAME_TO_CODE:
         return _COUNTRY_NAME_TO_CODE[key]
@@ -21277,7 +21281,7 @@ def generate_report_certificate_pdf_bytes(db: Session, organization_id: int, gen
         raise NotFoundException("Employee entry in generated report", employee_id)
 
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
-    company_name = getattr(company, "name", None) or "Company Name"
+    company_name, _unused_address = _payslip_company_identity(db, organization_id, company)
     sym = _get_currency_symbol(_normalize_country(report.jurisdiction_country))
     period = report.rendered_data.get("period", {})
     field_defs = {
@@ -21761,6 +21765,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
         # as HTTP 500 "Something went wrong" for every employee). Intentional refusals (an org-level statutory
         # block, a 4xx) still propagate with their own status and message.
         try:
+            if not (getattr(emp, "country_code", None) or "").strip():
+                from app.modules.payroll.engine.countries.shared import EmployeeCountryMissingError
+                raise EmployeeCountryMissingError(organization_id, getattr(emp, "id", None))
             ctc = Decimal(str(getattr(emp, "ctc", 0) or 0))
             monthly_gross = _round2(ctc / period_divisor) if ctc else Decimal("0")
             if pay_frequency:
@@ -22696,6 +22703,8 @@ def ensure_holidays_seeded(db: Session, organization_id: int, year: int, countri
             countries = [getattr(company, "jurisdiction_country", None)]
     for raw in countries:
         country = _normalize_country(raw)
+        if not country:
+            continue                                        # no jurisdiction configured: never seed another country's holidays
         existing_for_year = db.query(PayrollHoliday).filter(
             PayrollHoliday.organization_id == organization_id,
             PayrollHoliday.country == country,
@@ -29010,7 +29019,12 @@ def _resolve_employee_calc_inputs(
     own work_locality (see get_locality_rate) — also resolved fresh per
     employee for the same reason, None unless the employee has
     work_locality set AND a matching rate exists."""
-    country = _resolve_employee_country(db, organization_id, getattr(employee, "country_code", None))
+    _own_country = (getattr(employee, "country_code", None) or "").strip()
+    if not _own_country:
+        # Fail closed: never borrow the organization's / company record's country for a calculation.
+        from app.modules.payroll.engine.countries.shared import EmployeeCountryMissingError
+        raise EmployeeCountryMissingError(organization_id, getattr(employee, "id", None))
+    country = _normalize_country(_own_country)
     if run is not None and country == "SG":
         # SG-011: a December wage month paid in January uses the December
         # (prior-year) pack — resolve on the CPF wage date, not the pay date.
@@ -30593,9 +30607,14 @@ def create_employee_statutory_profile_version(
     if closing_previous:
         previous_open.effective_to = data.effective_from - timedelta(days=1)
 
+    # Same-day correction: the open record already starts on this very date, so this is an edit of that current version, not a
+    # new overlapping one. It is applied to that record in place (below), with an audit entry holding the old values.
+    same_day_open = previous_open if (auto_close_previous and previous_open is not None
+                                      and previous_open.effective_from == data.effective_from) else None
+
     _validate_statutory_profile_no_overlap(
         db, employee_id, data.effective_from, data.effective_to,
-        exclude_id=previous_open.id if closing_previous else None,
+        exclude_id=(previous_open.id if (closing_previous or same_day_open is not None) else None),
     )
 
     row = EmployeeStatutoryProfile(
@@ -30701,6 +30720,8 @@ def create_employee_statutory_profile_version(
             .order_by(EmployeeStatutoryProfile.effective_from.desc()).first())
         for col, value in _switzerland_service.ch_statutory_profile_values(db, employee, data, latest_ch).items():
             setattr(row, col, value)
+    if same_day_open is not None:
+        return _apply_same_day_statutory_correction(db, same_day_open, row, data, actor_id)
     db.add(row)
     # 2026-12-07: the employee import creates profiles inside a per-row SAVEPOINT (begin_nested); a commit there closed it
     # ("Can't operate on closed transaction inside context manager") and failed every row with declared facts. Inside a
@@ -30723,6 +30744,46 @@ def create_employee_statutory_profile_version(
         reason=data.reason, auto_commit=not nested,
     )
     return _attach_main_secondary_consistency_warning(row)
+
+
+_STATUTORY_CORRECTION_SKIP = {"id", "employee_id", "organization_id", "country_code", "effective_from", "created_by_id", "created_at",
+                              "updated_at"}
+
+
+def _apply_same_day_statutory_correction(db: Session, current: EmployeeStatutoryProfile, built: EmployeeStatutoryProfile,
+                                         data: EmployeeStatutoryProfileCreate, actor_id: Optional[int]) -> EmployeeStatutoryProfile:
+    """Edit the current version in place when the effective date has not changed. `built` is the fully resolved candidate
+    (the country's carry-forward already applied); only the values it actually carries replace the record's, so a field that was
+    not sent keeps its value. The old values go to the audit trail."""
+    from sqlalchemy import inspect as sa_inspect
+
+    old_values, changed = {}, {}
+    for col in sa_inspect(EmployeeStatutoryProfile).columns:
+        if col.key in _STATUTORY_CORRECTION_SKIP:
+            continue
+        new = getattr(built, col.key)
+        if col.key == "effective_to":
+            new = data.effective_to                      # an explicit period end (or open-ended) is part of the correction
+        elif new is None:
+            continue
+        old = getattr(current, col.key)
+        if new != old:
+            old_values[col.key], changed[col.key] = str(old), str(new)
+            setattr(current, col.key, new)
+    if data.reason:
+        current.reason = data.reason
+    nested = db.in_nested_transaction()
+    if nested:
+        db.flush()
+    else:
+        db.commit()
+    db.refresh(current)
+    record_tax_audit(
+        db, actor_id=actor_id, action="update", entity_type="employee_statutory_profile", entity_id=current.id,
+        old_value=old_values, new_value={**changed, "same_day_correction": True, "effective_from": str(current.effective_from)},
+        reason=data.reason, auto_commit=not nested,
+    )
+    return _attach_main_secondary_consistency_warning(current)
 
 
 def list_employee_statutory_profile_history(db: Session, employee_id: int, organization_id: int) -> List[EmployeeStatutoryProfile]:
@@ -34320,12 +34381,18 @@ def _refuse_if_selected_employees_blocked(db: Session, organization_id: int, emp
     every blocked employee is listed with the reason (the same wording the preview and the readiness panel show). The admin fixes
     the data, or unticks the employee, which records the exclusion on the run."""
     by_country: Dict[str, list] = {}
+    blocked = []
     for e in employees:
-        c = _normalize_country(e.country_code or _resolve_org_country(db, organization_id))
+        if not (e.country_code or "").strip():
+            # Never group a country-less employee under the org's (or India's) rules: they cannot be paid yet.
+            from app.modules.payroll.engine.countries.shared import EmployeeCountryMissingError
+            blocked.append({"employeeId": e.id, "employeeName": e.name,
+                            "blockedReasonMessage": EmployeeCountryMissingError.REASON})
+            continue
+        c = _normalize_country(e.country_code)
         if c in _FAILED_ROW_RUN_COUNTRIES:
             continue
         by_country.setdefault(c, []).append(e.id)
-    blocked = []
     for country, ids in by_country.items():
         try:
             out = preview_payroll_run(db, organization_id, ids, country, data.period_start, data.period_end, pay_date=data.pay_date)
@@ -35245,7 +35312,7 @@ def payslip_comparison(db: Session, payslip_id: int, organization_id: int) -> di
                 .order_by(PayrollRun.pay_date.desc(), PayslipItem.id.desc()).first())
 
     def figures(d: dict) -> dict:
-        country = _normalize_country(d.get("country") or "IN")
+        country = _normalize_country(d.get("country"))
         earnings, deductions = payslip_line_items_coded(dict(d), country)
         return {
             "payslipId": d["id"], "period": d.get("period"), "payDate": d.get("payDate"),
@@ -37932,6 +37999,21 @@ def _fit_label_font_size(font: str, label: str, amount_text: str, column_width, 
     return size
 
 
+def _payslip_company_identity(db: Session, organization_id, company) -> tuple:
+    """(name, address) for the payslip header: the company-compliance record when it has them, else the organization's own
+    registered name / address (a freshly registered org has no compliance row until someone opens Company Details).
+    The last resort is the old placeholder, only when the organization itself has no name."""
+    name = (getattr(company, "name", None) or "").strip()
+    address = (getattr(company, "address", None) or "").strip()
+    if (not name or not address) and organization_id:
+        from app.modules.organizations.models import Organization
+
+        org = db.query(Organization).filter(Organization.id == organization_id).first()
+        name = name or (getattr(org, "organization_name", None) or "").strip()
+        address = address or (getattr(org, "address", None) or "").strip()
+    return name or "Company Name", address
+
+
 @_stamps_jp_test_banner
 def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: int = None) -> bytes:
     """Renders a professional PDF payslip document styled after the Nova Tech
@@ -37959,9 +38041,8 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         data, item, run = get_payslip_by_id(db, payslip_id, organization_id)
         company = db.query(CompanyComplianceDetails).filter(
             CompanyComplianceDetails.organization_id == organization_id).first() if organization_id else None
-        return _be_payslip_pdf.be_payslip_pdf_bytes(
-            data, item, run, getattr(company, "name", None) or "Company Name", getattr(company, "address", None) or "",
-            item.organization_id)
+        _be_name, _be_address = _payslip_company_identity(db, organization_id, company)
+        return _be_payslip_pdf.be_payslip_pdf_bytes(data, item, run, _be_name, _be_address, item.organization_id)
 
     from app.modules.payroll import payslip_template_service as _payslip_templates
     templated = _payslip_templates.template_pdf_or_none(db, payslip_id, organization_id)
@@ -37974,8 +38055,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     company = db.query(CompanyComplianceDetails).filter(
         CompanyComplianceDetails.organization_id == organization_id
     ).first() if organization_id else None
-    company_name = getattr(company, "name", None) or "Company Name"
-    company_address = getattr(company, "address", None) or ""
+    company_name, company_address = _payslip_company_identity(db, organization_id, company)
 
     # Payslips carry no evaluation watermark, free trial or not (removed
     # 2026-12-02 at the product owner's request); trial limits are enforced
@@ -38008,7 +38088,7 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # from the org's CompanyComplianceDetails (as this used to do) meant a
     # non-default-jurisdiction employee's PDF showed the wrong currency,
     # income-tax label, and statutory terminology.
-    country = _normalize_country(data.get("country") or "IN")
+    country = _normalize_country(data.get("country"))
     if country == "UK":
         return _render_uk_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
     # Mexico (Recibo de nómina v2.0): its own document — the default layout
@@ -38916,7 +38996,7 @@ def _render_blocked_payslip_pdf_bytes(data: dict, item: PayslipItem, run: Payrol
     col_x = [margin_l, margin_l + label_w, margin_l + label_w + value_w,
              margin_l + 2 * label_w + value_w, margin_r]
 
-    id_row1, id_row2, id_row3 = _payslip_identity_rows(_normalize_country(data.get("country") or "IN"), data)
+    id_row1, id_row2, id_row3 = _payslip_identity_rows(_normalize_country(data.get("country")), data)
     emp_rows = [
         [("Employee Name", data["employee"] if data.get("employee") else f"Employee #{item.employee_id}"),
          ("Employee ID", data.get("employeeCode") or "-")],
@@ -41186,6 +41266,23 @@ def _merge_tax_identifiers(existing: dict | None, incoming: dict | None) -> dict
     return merged or None
 
 
+def _single_entitled_jurisdiction_code(db: Session, organization_id: int) -> Optional[str]:
+    """The org's jurisdiction code when its country ledger holds exactly ONE active country, else None (never guessed)."""
+    try:
+        # Read the ACTIVE ledger rows directly (no seeding): get_entitled_countries / ensure_ledger read employee country codes, which would
+        # make the compliance routes touch worker data (and a route function of the first name re-classifies them in the route registry).
+        from app.modules.billing.jurisdiction_entitlement import ACTIVE
+        from app.modules.billing.models import OrganizationJurisdiction
+
+        rows = (db.query(OrganizationJurisdiction.country_code, OrganizationJurisdiction.is_primary)
+                .filter(OrganizationJurisdiction.organization_id == organization_id, OrganizationJurisdiction.status == ACTIVE)
+                .order_by(OrganizationJurisdiction.is_primary.desc(), OrganizationJurisdiction.id).all())
+        codes = [r[0] for r in rows if r[0]]
+    except Exception:
+        return None
+    return _jurisdiction_code_for_org_country(codes[0]) or codes[0] if len(codes) == 1 else None
+
+
 def get_company_details(db: Session, organization_id: int) -> CompanyComplianceDetails:
     row = db.query(CompanyComplianceDetails).filter(
         CompanyComplianceDetails.organization_id == organization_id
@@ -41248,6 +41345,11 @@ def get_company_details(db: Session, organization_id: int) -> CompanyComplianceD
                 changed = True
         if org and needs_jurisdiction_backfill:
             code = _jurisdiction_code_for_org_country(org.country)
+            if not code:
+                # Organization.country is blank (an org created by Super Admin / a seed / an older path) but the org's
+                # country ledger names exactly one entitled country: that IS its jurisdiction. Without this the row stayed
+                # blank (or the legacy "India" placeholder) and the Compliance page showed India for, say, a South-Africa-only org.
+                code = _single_entitled_jurisdiction_code(db, organization_id)
             # Mexico (Phase 4a): never back-fill an org INTO Mexico while
             # onboarding is disabled — Organization.country alone must not
             # make an organisation Mexican.
@@ -41263,7 +41365,9 @@ def get_company_details(db: Session, organization_id: int) -> CompanyComplianceD
             if code and entering_italy_refusal(row.jurisdiction_country, code):
                 code = None
             # JP, NZ, PL, MY, BE have no dormancy switch (gate removal 2026-11-25).
-            if code and row.jurisdiction_country != code:
+            # Only a country that is still UNSET (blank, or the legacy "India" placeholder) is filled. A blank STATE also
+            # triggers this block (to back-fill the state), and it used to overwrite a country the admin had chosen.
+            if code and (row.jurisdiction_country in ("", "India", None)) and row.jurisdiction_country != code:
                 row.jurisdiction_country = code
                 changed = True
             if org.state and not row.jurisdiction_state:
@@ -42712,7 +42816,9 @@ def get_dashboard_breakdowns(db: Session, organization_id: int = None, year: int
     company = db.query(CompanyComplianceDetails).filter(
         CompanyComplianceDetails.organization_id == organization_id
     ).first() if organization_id else None
-    country = _normalize_country(getattr(company, "jurisdiction_country", None) or "IN")
+    # Blank company jurisdiction -> the org's registered country (never a silent India).
+    country = _normalize_country(getattr(company, "jurisdiction_country", None)
+                                 or _resolve_org_country(db, organization_id))
     income_tax_labels = {
         "IN": "TDS", "US": "Federal Withholding", "UK": "PAYE",
         "AU": "PAYG", "DE": "Lohnsteuer", "CA": "Federal Tax",

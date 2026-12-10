@@ -116,7 +116,8 @@ def _base_fields_for_finding(f: dict) -> List[str]:
     from app.modules.payroll.declared_profiles import declared_fields
 
     declared = [d.key for d in declared_fields(f.get("country") or "")]
-    return declared if fix["field"] in declared else [fix["field"]]
+    # date_of_birth is declared by HK / ZA only so the import template can carry it; its card asks for the date alone.
+    return declared if (fix["field"] in declared and fix["field"] != "date_of_birth") else [fix["field"]]
 
 
 def _words(field: str) -> str:
@@ -140,6 +141,34 @@ def _suggest_fr_facts(emp) -> Dict[str, str]:
     if str(getattr(emp, "employment_type", "") or "").strip().lower() == "permanent":      # a permanent contract is not a short contract
         out["short_contract"] = "NO"
     return out
+
+
+# Where an employee-level "Fill in" must land: that employee's own record (never a generic listing / overview page), with the
+# relevant section opened and, where the requirement names one, the field focused (?focus=<field>, read by the employee screen).
+_FOCUS_FIELD = {
+    "hk.employee.mpf_exemption_code": "hkgMpfExemptionCode",
+    "hk.employee.mpf_exemption_evidence": "hkgMpfExemptionEvidenceRef",
+}
+
+
+# Cards about a profile that does not exist yet keep the organisation-wide importer as their card-level link (it fills every employee
+# at once); every card about ONE fact of an existing record goes to that employee (see build()). Each row still has its own link.
+_BULK_IMPORT_CARDS = {"hk.employee.statutory_profile", "za.employee.statutory_profile", "za.employee.profile_scope",
+                      "za.employee.uif_status", "za.employee.medical_dependants"}
+
+
+def employee_fill_in_path(finding: dict, employee_id, fields: Optional[List[str]] = None) -> Optional[str]:
+    if not employee_id:
+        return None
+    key = finding.get("key") or ""
+    fix = finding.get("fix") or {}
+    focus = _FOCUS_FIELD.get(key) or ((fields or [None])[0] if key.startswith("hk.") else None) or fix.get("field") or ""
+    if key.startswith("hk.") and not focus:
+        focus = "hk_profile"
+    if key.startswith("jp.") and not focus:
+        focus = "jp_worker_tax_profile"
+    path = f"/payroll/employees?employee={employee_id}"
+    return path + (f"&focus={focus}" if focus else "")
 
 
 SUGGESTERS: Dict[str, Callable] = {"fr.employee.facts": _suggest_fr_facts}
@@ -225,10 +254,20 @@ def build(out: dict, country_name: str, suggestions: Optional[Dict[tuple, dict]]
         t["employees"].append({
             "employeeId": f.get("employeeId"), "name": f.get("employeeName"), "code": f.get("employeeCode"),
             "short": short_reason(f["key"], f["label"], f["reason"], pay_date), "fields": emp_fields,
+            "fillInPath": employee_fill_in_path(f, f.get("employeeId"), emp_fields),
             "suggested": suggestions.get((f["key"], f.get("employeeId")), {})})
     for t in by_key.values():                                          # the card's short line names every field any employee lacks
         t["short"] = short_reason(t["key"], t["label"], ("; ".join(f"{x} is required for XX employees" for x in t["fields"]) or t["reason"]), pay_date)
         t["actions"] = actions_for({"key": t["key"], "level": "employee", "fix": t["fix"]}, t["fields"])
+        # A card whose fix is an organisation screen (e.g. the Hong Kong Compliance Centre) still has to take the admin to the
+        # blocked employee: with one employee the card's own "Fill in" goes straight to that record; with several, every
+        # listed employee carries its own link and the organisation-wide screen stays as an explicitly named bulk option.
+        if (t["fix"] or {}).get("kind") != "employee_form" and t["key"] not in _BULK_IMPORT_CARDS:
+            links = [e for e in t["employees"] if e.get("fillInPath")]
+            if len(links) == 1:
+                t["actions"] = [{"kind": "link", "label": "Fill in", "path": links[0]["fillInPath"]}]
+            elif links:
+                t["actions"] = [dict(a, label="Open all employees' import") if a.get("kind") == "link" else a for a in t["actions"]]
     order = {"company": 0, "employees": 1, "zoiko": 2, "notice": 3}
     tasks.sort(key=lambda t: (t["severity"] == "warning", order.get(t["kind"], 1)))
     mine = [t for t in tasks if t["kind"] not in ("zoiko", "notice") and t["severity"] != "warning"]

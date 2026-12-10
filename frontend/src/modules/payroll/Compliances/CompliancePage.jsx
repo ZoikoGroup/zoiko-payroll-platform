@@ -28,7 +28,6 @@ import {
   fetchComplianceData,
   updateCompanyDetails,
   getCountryMeta,
-  DEFAULT_COUNTRY,
   getActivePolicy,
   getPayslips,
 } from "../../../service/payrollService";
@@ -51,7 +50,7 @@ const defaultCompany = {
   employerId: "",
   address: "",
   industry: "",
-  jurisdictionCountry: DEFAULT_COUNTRY,
+  jurisdictionCountry: "",             // never India by default: shown as "Not set" until the server answers
   jurisdictionState: "",
   compliancePack: "",
   settlementBank: "",
@@ -101,12 +100,15 @@ export default function CompliancePage() {
   // their rates and filings still apply to payroll already run).
   const orgCountries = (entitledCountries || []).map((c) => ({ ...c, code: toEmployeeCountryCode(c.code) }));
   const isMultiCountry = orgCountries.length > 1;
-  const defaultCountry = toEmployeeCountryCode(normalizeCountryCode(companyDetails.jurisdictionCountry) || companyDetails.jurisdictionCountry);
+  // The organisation's default country: its recorded jurisdiction, else the single country it is entitled to (a
+  // South-Africa-only organisation is South African even before a jurisdiction is saved). Never India by default.
+  const defaultCountry = toEmployeeCountryCode(normalizeCountryCode(companyDetails.jurisdictionCountry) || companyDetails.jurisdictionCountry)
+    || (orgCountries.length === 1 ? orgCountries[0].code : "");
   const [viewCountry, setViewCountry] = useState(null);
   const viewedCountry = (isMultiCountry && viewCountry) || defaultCountry;
   const viewingDefault = viewedCountry === defaultCountry;
   const viewedMeta = getCountryMeta(viewedCountry);
-  const countryMeta = getCountryMeta(companyDetails.jurisdictionCountry);
+  const countryMeta = getCountryMeta(companyDetails.jurisdictionCountry || defaultCountry);
   const taxIdsDisplay = getJurisdictionTaxFields(companyDetails.jurisdictionCountry)
     .map((f) => (companyDetails.taxIdentifiers?.[f.key] ? `${f.label}: ${companyDetails.taxIdentifiers[f.key]}` : null))
     .filter(Boolean)
@@ -119,6 +121,8 @@ export default function CompliancePage() {
     fetchComplianceData().then((data) => {
       if (data && data.company) {
         setCompanyDetails(data.company);
+      } else {
+        addToast?.("Company details could not be loaded, so the jurisdiction is not shown. Reload the page.", "error");
       }
     }).catch(() => {});
     // Which region/locality actually resolved for this org's most recent
@@ -137,6 +141,7 @@ export default function CompliancePage() {
       });
       setResolvedRegionsByCountry(byCountry);
     }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once on mount; addToast is stable enough for one toast
   }, []);
 
   // Singapore-only tab (Compliance Centre, with IR21 inside), appended after every positional tab above.
@@ -281,7 +286,7 @@ export default function CompliancePage() {
           </div>
         </div>
         <span className="rounded-full bg-primary/10 border border-primary/20 px-3.5 py-1.5 text-[11px] font-bold text-primary">
-          {isMultiCountry ? `${orgCountries.length} countries · ${countryMeta.name} default` : `${countryMeta.name} compliance pack`}
+          {isMultiCountry ? `${orgCountries.length} countries · ${countryMeta.name} default` : (defaultCountry ? `${countryMeta.name} compliance pack` : "Jurisdiction not set")}
         </span>
       </div>
 

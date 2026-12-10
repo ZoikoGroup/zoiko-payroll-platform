@@ -3171,7 +3171,7 @@ def get_filings(
     summary="Get statutory contribution rates",
 )
 def get_contribution_rates(
-    country: str = Query("IN", description="Jurisdiction country code (IN, US, UK, …)"),
+    country: str = Query(..., min_length=2, description="Jurisdiction country code (required — never defaulted to India)"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -3183,7 +3183,7 @@ def get_contribution_rates(
     summary="Get income tax slabs",
 )
 def get_tax_slabs(
-    country: str = Query("IN", description="Jurisdiction country code (IN, US, UK, …)"),
+    country: str = Query(..., min_length=2, description="Jurisdiction country code (required — never defaulted to India)"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -3195,7 +3195,7 @@ def get_tax_slabs(
     summary="Get a state/province's own income tax slabs (e.g. US state tax, CA provincial tax)",
 )
 def get_state_tax_slabs(
-    country: str = Query("IN", description="Jurisdiction country code (IN, US, UK, …)"),
+    country: str = Query(..., min_length=2, description="Jurisdiction country code (required — never defaulted to India)"),
     state: Optional[str] = Query(None, description="State/province/region code, e.g. CA, ON"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),

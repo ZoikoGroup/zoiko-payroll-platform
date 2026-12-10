@@ -1269,7 +1269,7 @@ class PayrollRunUpdate(BaseModel):
 
 class PayrollRunPreviewRequest(BaseModel):
     employee_ids: List[int] = Field(..., alias="employeeIds", description="Employee IDs to include in preview")
-    country: str = Field(default="IN", description="Jurisdiction country code (IN/US/UK)")
+    country: str = Field(default="", description="Jurisdiction country code; blank = each employee's own country is used (never defaulted to India)")
     period_start: Optional[date] = Field(None, alias="periodStart",
         description="Optional — if provided, real attendance-recorded rewards/bonus/other compensation for this window are included in the preview.")
     period_end: Optional[date] = Field(None, alias="periodEnd")

@@ -888,15 +888,30 @@ def _nz_tax_profile(ctx: Ctx):
 
 @requirement(key="jp.employee.worker_tax_profile", country="JP", level="employee", category="EMP",
              label="Worker tax profile (declaration class, dependants, residency) - Active",
-             fix=Fix(ORG_SCREEN, "Payroll > Compliances > Japan Compliance Centre > Worker tax profiles: import, or Employee records (org admin + second approver)",
-                     path="/payroll/compliances?tab=jp", field="jp_worker_tax_profile", who="org admin + second approver"),
+             fix=Fix(ORG_SCREEN, "Payroll > Compliances > Japan Compliance Centre > Worker tax profiles: import, or Employee records (org admin; a second approver is not required)",
+                     path="/payroll/compliances?tab=jp", field="jp_worker_tax_profile", who="org admin (approving your own entry asks you to confirm)"),
              description="jp_worker_tax_profile: no Japan worker tax profile is in force.")
 def _jp_profile(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpWorkerTaxProfile as P
 
     row = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status == "ACTIVE", P.effective_from <= ctx.pay_date)
            .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
-    return None if row else "jp_worker_tax_profile: no Japan worker tax profile is in force."
+    if row:
+        return None
+    later = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status == "ACTIVE", P.effective_from > ctx.pay_date)
+             .order_by(P.effective_from).first())
+    if later is not None:
+        # Approved, but it starts AFTER this pay date: payroll reads the version in force on the pay date, so it cannot be used yet.
+        return (f"jp_worker_tax_profile: the approved Japan worker tax profile starts on {later.effective_from.isoformat()}, after the pay date "
+                f"{ctx.pay_date.isoformat()}. Add a profile version effective on or before {ctx.pay_date.isoformat()} "
+                "(Effective from column of the worker tax profile import).")
+    draft = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status != "ACTIVE")
+             .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
+    if draft is not None:
+        # The facts are on file (import / form) but a Japan profile is only in force after a second person approves it.
+        return ("jp_worker_tax_profile: the Japan worker tax profile is saved but waits for approval. The Org Admin can approve it "
+                "(also their own entry, after confirming) under Payroll > Compliances > Japan Compliance Centre > Worker tax profiles.")
+    return "jp_worker_tax_profile: no Japan worker tax profile is in force."
 
 
 _HK_PROFILE_FIX = Fix(ORG_SCREEN, "Payroll > Compliances > Hong Kong Compliance Centre > Statutory profiles: import them for every employee at once "
@@ -1163,6 +1178,27 @@ def _de_health_status(ctx: Ctx):
     if profile is None or getattr(profile, "de_health_insurance_status", None) in ("PUBLIC", "PRIVATE"):
         return None
     return "the Germany statutory profile does not say whether the employee is in statutory (PUBLIC) or private (PRIVATE) health insurance"
+
+
+@requirement(key="de.employee.health_fund_code", country="DE", level="employee", category="EMP",
+             label="Germany health fund (Krankenkasse) with a published rate",
+             fix=_employee_profile_fix("de_health_fund_code", _DE_PROFILE_WHERE + ": Health fund code"),
+             description="A statutory (PUBLIC) health-insurance employee needs a health fund code that has a PUBLISHED supplementary rate on the pay date; "
+                         "the engine never falls back to the 2.9% average.")
+def _de_health_fund(ctx: Ctx):
+    from app.modules.payroll import service
+
+    profile = _de_profile_needing_si(ctx)
+    if profile is None or getattr(profile, "de_health_insurance_status", None) != "PUBLIC":
+        return None
+    code = (getattr(profile, "de_health_fund_code", None) or "").strip()
+    if not code:
+        return ("the Germany statutory profile has no health fund code: a statutory-insured employee needs the Krankenkasse code "
+                "(registered under Compliance > Germany > Health funds) to get the fund's own supplementary rate")
+    if service.resolve_germany_health_fund(ctx.db, code, as_of=ctx.pay_date) is None:
+        return (f"health fund {code!r} has no PUBLISHED supplementary-rate record on {ctx.pay_date.isoformat()} "
+                "(add or publish it under Compliance > Germany > Health funds)")
+    return None
 
 
 @requirement(key="de.employee.pv_children", country="DE", level="employee", category="EMP",

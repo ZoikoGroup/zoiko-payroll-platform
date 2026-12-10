@@ -65,6 +65,10 @@ function TaskCard({ task, onAction, navigate }) {
                 <li key={e.employeeId}>
                   <span className="font-semibold">{e.name}</span>{e.code ? <span className="text-foreground-muted"> ({e.code})</span> : null}
                   <span className="text-foreground-muted">: {e.short}</span>
+                  {e.fillInPath && (
+                    <button type="button" onClick={() => navigate(e.fillInPath)} data-testid={`fill-in-${e.employeeId}`}
+                      className="ml-2 font-semibold text-primary underline">Fill in</button>
+                  )}
                 </li>
               ))}
             </ul>

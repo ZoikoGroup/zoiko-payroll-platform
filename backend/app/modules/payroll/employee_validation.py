@@ -724,6 +724,10 @@ class DEEmployeeValidation(EmployeeValidationStrategy):
         },
         "steuerklasse": {"required": True, "upper": True, "choices": ["I", "II", "III", "IV", "V", "VI"]},
         "krankenkasse": {"required": True},
+        # Payroll readiness needs both; optional here so existing employees are not suddenly invalid.
+        "health_insurance_status": {"upper": True, "choices": ["PUBLIC", "PRIVATE"]},
+        "health_fund_code": {"upper": True, "pattern": re.compile(r"^[A-Z0-9_.-]{2,40}$"), "error": "Health fund code is the code registered under Compliance > Germany > Health funds."},
+        "children_count": {"pattern": re.compile(r"^\d{1,2}$"), "error": "Children must be a whole number (0 if none)."},
         "iban": {
             "required": True, "upper": True, "strip_chars": " ",
             "pattern": re.compile(r"^DE\d{20}$"),
@@ -2649,7 +2653,7 @@ def _register_declared_fields() -> None:
 
     for strategy in (NZEmployeeValidation, JPEmployeeValidation, MXEmployeeValidation,
                      SEEmployeeValidation, ITEmployeeValidation, CHEmployeeValidation, NLEmployeeValidation,
-                     SAEmployeeValidation):
+                     SAEmployeeValidation, HKEmployeeValidation, ZAEmployeeValidation):
         strategy.FIELD_SPECS = {**strategy.FIELD_SPECS, **declared_profiles.field_specs(strategy.country_code)}
 
 

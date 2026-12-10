@@ -39,6 +39,22 @@ class MissingComplianceConfigurationError(Exception):
         )
 
 
+class EmployeeCountryMissingError(MissingComplianceConfigurationError):
+    """The employee record carries no country of its own. Which country's statutory rules apply is then
+    unknowable, so the calculation blocks — it never falls back to the organization's or the company
+    record's country (that silently produced another country's numbers)."""
+    REASON = ("Employee has no country assigned — cannot determine which country's rules apply. "
+              "Set the employee's country, then recalculate.")
+
+    def __init__(self, organization_id: int = None, employee_id: int = None):
+        Exception.__init__(self, self.REASON)
+        self.key = "EMPLOYEE_COUNTRY_MISSING"
+        self.country = None
+        self.organization_id = organization_id
+        self.employee_id = employee_id
+        self.reason = self.REASON
+
+
 # ── Component-level skip-and-continue (owner decisions 2026-12-06) ──────────
 # A country's calculation is a chain of components. A missing value used to stop
 # the whole employee. Now each component carries a classification (the country's

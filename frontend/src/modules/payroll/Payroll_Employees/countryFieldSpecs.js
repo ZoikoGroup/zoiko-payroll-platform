@@ -405,6 +405,10 @@ export const COUNTRY_FIELD_SPECS = {
     { key: "rv_nummer", label: "RV-Nummer", type: "text", placeholder: "12 characters", upper: true, strip: " ", pattern: /^\d{8}[A-Z]\d{3}$/, error: "RV-Nummer must be 12 characters (8 digits, 1 letter, 3 digits)." },
     { key: "steuerklasse", label: "Steuerklasse", type: "select", required: true, upper: true, choices: ["I", "II", "III", "IV", "V", "VI"] },
     { key: "krankenkasse", label: "Krankenkasse", type: "text", required: true },
+    // Payroll blocks without these two (statutory vs private health insurance; children for the long-term-care rate).
+    { key: "health_insurance_status", label: "Health insurance (PUBLIC or PRIVATE)", type: "select", upper: true, choices: ["PUBLIC", "PRIVATE"] },
+    { key: "health_fund_code", label: "Health fund code (as registered in Compliance)", type: "text", upper: true, pattern: /^[A-Za-z0-9_.-]{2,40}$/, error: "Health fund code is the code registered under Compliance > Germany > Health funds." },
+    { key: "children_count", label: "Children (0 if none)", type: "text", placeholder: "0", pattern: /^\d{1,2}$/, error: "Children must be a whole number (0 if none)." },
     { key: "iban", label: "IBAN", type: "text", placeholder: "DE + 20 digits", required: true, upper: true, strip: " ", pattern: /^DE\d{20}$/, error: "German IBAN must be DE followed by 20 digits." },
     { key: "bic", label: "BIC", type: "text", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "BIC must be 8 or 11 characters." },
   ],
@@ -616,6 +620,7 @@ export const COUNTRY_FIELD_SPECS = {
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.ZA).
     { key: "branch_code", label: "Branch code", type: "text", placeholder: "6 digits", strip: " -", pattern: /^\d{6}$/, error: "Branch code must be 6 digits." },
     { key: "account_number", label: "Account number", type: "text", placeholder: "7–11 digits", strip: " -", pattern: /^\d{7,11}$/, error: "Account number must be 7-11 digits." },
+    ...REGISTRY_FIELD_SPECS.ZA,
   ],
   // Poland — mirrors backend PLEmployeeValidation. PESEL and NIP are held ONLY
   // in the encrypted identifier vault (Poland statutory profile, spec §13) and
@@ -745,6 +750,7 @@ export const COUNTRY_FIELD_SPECS = {
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.HK): HKICL clearing + branch codes.
     { key: "bank_code", label: "Bank (clearing) code", type: "text", placeholder: "004", pattern: /^\d{3}$/, error: "Hong Kong bank code must be 3 digits." },
     { key: "branch_code", label: "Branch code", type: "text", placeholder: "123", pattern: /^\d{3}$/, error: "Hong Kong branch code must be 3 digits." },
+    ...REGISTRY_FIELD_SPECS.HK,
   ],
   // Japan / New Zealand — vault-only identifiers (My Number / IRD number). Their declared payroll facts are GENERATED from the
   // backend (registryFields.generated.js) and become DRAFT statutory profiles that a different user approves.

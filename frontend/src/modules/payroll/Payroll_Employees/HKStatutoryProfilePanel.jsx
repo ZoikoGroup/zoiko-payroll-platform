@@ -48,7 +48,7 @@ const SECTIONS = [
 const input = "w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-foreground";
 const labelCls = "mb-1 block text-[12px] font-semibold text-foreground-secondary";
 
-export default function HKStatutoryProfilePanel({ employee, onClose }) {
+export default function HKStatutoryProfilePanel({ employee, onClose, focusField = null }) {
   const [history, setHistory] = useState([]);
   const [changes, setChanges] = useState({});
   const [effectiveFrom, setEffectiveFrom] = useState(new Date().toISOString().slice(0, 10));
@@ -66,6 +66,13 @@ export default function HKStatutoryProfilePanel({ employee, onClose }) {
       .catch((err) => { if (alive) setError(err?.message || "Could not load the statutory profile history."); });
     return () => { alive = false; };
   }, [employee.id, version]);
+
+  // Deep link from a readiness card: scroll to and focus the named field once the form is on screen.
+  useEffect(() => {
+    if (!focusField || !/^hkg/.test(focusField)) return;
+    const el = document.getElementById(`hkp-${focusField}`);
+    if (el) { el.scrollIntoView({ block: "center" }); el.focus(); }
+  }, [focusField, history]);
 
   const value = (k) => (k in changes ? changes[k] : current[k] ?? "");
   const set = (k) => (e) => {
