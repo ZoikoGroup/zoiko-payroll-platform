@@ -96,7 +96,7 @@ function DetailRow({ label, value }) {
   );
 }
 
-export default function EmployeeDetailPanel({ employee, onClose, onUpdated, onDeleted, currencyInfo, orgCountryCode }) {
+export default function EmployeeDetailPanel({ employee, onClose, onUpdated, onDeleted, currencyInfo, orgCountryCode, openPanel = null }) {
   const [mode, setMode] = useState("view");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -110,7 +110,8 @@ export default function EmployeeDetailPanel({ employee, onClose, onUpdated, onDe
   const [showUsStatutoryForms, setShowUsStatutoryForms] = useState(false);
   const [showGermanyStatutory, setShowGermanyStatutory] = useState(false);
 const [showItalyStatutory, setShowItalyStatutory] = useState(false);
-  const [showHkStatutory, setShowHkStatutory] = useState(false);
+  // A readiness "Fill in" arrives with ?focus=hk_profile / hkg<Field>: open the Hong Kong statutory profile straight away.
+  const [showHkStatutory, setShowHkStatutory] = useState(Boolean(openPanel && /^hk/i.test(openPanel)));
   const [showSwissStatutory, setShowSwissStatutory] = useState(false);
   const [showNlStatutory, setShowNlStatutory] = useState(false);
   const [showMxStatutory, setShowMxStatutory] = useState(false);
@@ -793,7 +794,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
         <GermanyStatutoryProfilePanel employee={employee} onClose={() => setShowGermanyStatutory(false)} />
       )}
       {showHkStatutory && (
-        <HKStatutoryProfilePanel employee={employee} onClose={() => setShowHkStatutory(false)} />
+        <HKStatutoryProfilePanel employee={employee} focusField={openPanel} onClose={() => setShowHkStatutory(false)} />
       )}
       {showHkForms && (
         <HKStatutoryFormsModal employee={employee} onClose={() => setShowHkForms(false)} />
