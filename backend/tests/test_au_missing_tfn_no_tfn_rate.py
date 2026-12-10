@@ -62,3 +62,22 @@ def test_missing_tfn_working_holiday_maker_uses_whm_no_tfn_rate():
     ctx2 = _ctx("PROVIDED")
     ctx2.au_residency_status = "WORKING_HOLIDAY_MAKER"
     assert Decimal(australia.calculate(ctx2)["au_calculation_trace"]["payg"]["rate_pct"]) == Decimal("15")
+
+
+def test_schedule4_return_to_work_agrees_with_main_engine_on_blank_tfn():
+    """The standalone Schedule 4 calculator and the payroll engine must treat
+    a blank TFN status identically: both = no TFN on file -> Scale 4 rates."""
+    from app.modules.payroll.engine.countries import australia
+    amount = Decimal("1000")
+    for residency, expected_rate in (("RESIDENT", Decimal("47")), ("FOREIGN_RESIDENT", Decimal("45"))):
+        for blank in (None, "", "  "):
+            ctx = _ctx(blank)
+            ctx.au_residency_status = residency
+            engine_payg = australia.calculate(ctx)["au_calculation_trace"]["payg"]
+            assert Decimal(engine_payg["rate_pct"]) == expected_rate
+            sched4 = australia.calculate_au_schedule4_return_to_work_withholding(amount, blank, residency)
+            assert sched4 == amount * expected_rate / Decimal("100")
+            # and it equals the explicit NOT_PROVIDED answer
+            assert sched4 == australia.calculate_au_schedule4_return_to_work_withholding(amount, "NOT_PROVIDED", residency)
+    # a TFN on file still gets the 32% return-to-work rate
+    assert australia.calculate_au_schedule4_return_to_work_withholding(amount, "PROVIDED", "RESIDENT") == Decimal("320")

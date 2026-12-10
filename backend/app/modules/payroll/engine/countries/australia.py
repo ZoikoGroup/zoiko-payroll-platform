@@ -1080,7 +1080,9 @@ def calculate_au_schedule4_return_to_work_withholding(payment_amount: Decimal, t
     (47%/45% resident/foreign-resident) when it isn't. Rounded to the
     nearest dollar, 50 cents rounding up (_au_round_to_dollar, NAT 1004's
     own rounding convention, confirmed to apply here too)."""
-    if tfn_status == "NOT_PROVIDED":
+    # Same rule as the main engine (_au_no_tfn_rate_applies): explicit
+    # NOT_PROVIDED OR a blank/unset status means no TFN on file.
+    if tfn_status == "NOT_PROVIDED" or not (tfn_status or "").strip():
         is_resident = residency_status != "FOREIGN_RESIDENT"
         rate = _AU_PAYG_SCALE4_RESIDENT_RATE if is_resident else _AU_PAYG_SCALE4_NONRESIDENT_RATE
     else:
