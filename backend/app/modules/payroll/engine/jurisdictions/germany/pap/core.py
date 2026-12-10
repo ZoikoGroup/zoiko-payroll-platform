@@ -504,7 +504,7 @@ class PapInputContract:
         docstring), but available for the authenticated QA/diagnostic
         preview endpoint."""
         return {
-            "stkl": "EmployeeStatutoryProfile.de_tax_class",
+            "stkl": "EmployeeStatutoryProfile.de_tax_class (Class VI when none is recorded, EStG 39c)",
             "af": "EmployeeStatutoryProfile.de_factor is not null",
             "f": "EmployeeStatutoryProfile.de_factor",
             "zkf": "EmployeeStatutoryProfile.de_zkf_override if set, else de_child_count",
@@ -534,6 +534,19 @@ class PapInputContract:
         }
 
 
+# A profile with NO tax class is taxed on Class VI (EStG 39c: no usable ELStAM / tax class means Class VI), never silently on Class I. Owner decision
+# 2026-12-10. The run row carries MISSING_TAX_CLASS_WARNING so the employer sees it and records the class.
+MISSING_TAX_CLASS_DEFAULT = "VI"
+MISSING_TAX_CLASS_WARNING = (
+    "No tax class is recorded for this employee, so wage tax was calculated on Class VI (the statutory default when no tax class is available). "
+    "To move them onto their real class: record the tax class on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
+)
+
+
+def tax_class_defaulted(profile) -> bool:
+    return not (getattr(profile, "de_tax_class", None) or "").strip()
+
+
 def build_pap_input(
     *, profile, gross_monthly: Decimal, kvz_rate: Decimal, pay_frequency: str = "Monthly",
     sonstb: Optional[Decimal] = None,
@@ -558,7 +571,7 @@ def build_pap_input(
     Do not "deduplicate" the two — they serve different consumers and one
     is deliberately narrower (it does not map the Phase 8N JFREIB/
     LZZFREIB/JHINZU/LZZHINZU/PKPV/PKPVAGZ fields this one does)."""
-    tax_class = (getattr(profile, "de_tax_class", None) or "").upper()
+    tax_class = (getattr(profile, "de_tax_class", None) or "").strip().upper() or MISSING_TAX_CLASS_DEFAULT
     factor = getattr(profile, "de_factor", None)
     # Phase 8K note: de_child_count is also the source resolve_pv_child_category()
     # uses for the PV (long-term care) child category. ZKF (income-tax child
