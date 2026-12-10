@@ -21,6 +21,9 @@ def http(db, published_professional_plan, monkeypatch):
     monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=db.get_bind(), autoflush=False, autocommit=False))
     db.connection().connection.dbapi_connection.create_function("pg_advisory_xact_lock", 1, lambda key: 1)
     _stub_business_code_generation(monkeypatch)
+    from app.core.rate_limiter import limiter
+
+    monkeypatch.setattr(limiter, "enabled", False)       # register-trial is limited to 5/minute; several tests register
     app.dependency_overrides[database.get_db] = lambda: db
     try:
         yield TestClient(app, raise_server_exceptions=False)

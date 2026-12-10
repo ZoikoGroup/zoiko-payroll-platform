@@ -7543,6 +7543,14 @@ def _jsonable_decimal(value):
     return value
 
 
+def _fr_snapshot_employer_total(item) -> Decimal:
+    """France's employer contributions from the frozen snapshot (0 for every other country / a blocked row)."""
+    try:
+        return Decimal(str(((getattr(item, "fr_calculation_snapshot", None) or {}).get("employer_total")) or 0))
+    except Exception:
+        return Decimal("0")
+
+
 def _fr_payslip_snapshot(result) -> Optional[dict]:
     """PayslipItem.fr_calculation_snapshot for a France result (None for
     every other country) — the three nets, PAS provenance, trace, RGDU and
@@ -28835,7 +28843,9 @@ def _aggregate_payslip_totals(items) -> dict:
          # added here. employer_eps/employer_pf_residual are deliberately
          # NOT added — they're an informational breakdown of employer_pf
          # above, already counted once; summing them too would double-count.
-         + i.employer_edli + (i.employer_nps or Decimal("0")) + i.employer_lwf + i.employer_apprenticeship_levy for i in items),
+         + i.employer_edli + (i.employer_nps or Decimal("0")) + i.employer_lwf + i.employer_apprenticeship_levy
+         # France keeps the employer's contributions (after RGDU relief) only in its frozen snapshot, no scalar column.
+         + _fr_snapshot_employer_total(i) for i in items),
         Decimal("0"),
         ),
         "total_net": sum((i.net_pay or z for i in net_pay_known_items), z),
@@ -34299,9 +34309,10 @@ def _run_candidates(db: Session, organization_id: int, target_ids, period_start)
 
 # Countries whose run already has an established "blocked employee" contract: the run is CREATED with that employee's FAILED row
 # (reason in the notes, visible in the run, approval blocked until fixed) and the wizard keeps "Next" disabled while a ticked
-# employee is blocked. Germany, France and Mexico have always worked this way (their tests and screens rely on it), so the
-# create-time refusal below does not apply to them; every other country is refused with the list.
-_FAILED_ROW_RUN_COUNTRIES = frozenset({"DE", "FR", "MX"})
+# employee is blocked. Germany and Mexico have always worked this way (their tests and screens rely on it), so the create-time
+# refusal below does not apply to them. France used to be here too; it is refused with the list like every other country
+# (owner decision 2026-12-10), so a blocked France employee never produces a run with 0 employees.
+_FAILED_ROW_RUN_COUNTRIES = frozenset({"DE", "MX"})
 
 
 def _refuse_if_selected_employees_blocked(db: Session, organization_id: int, employees: list, data) -> None:
@@ -38849,6 +38860,11 @@ def _render_blocked_payslip_pdf_bytes(data: dict, item: PayslipItem, run: Payrol
     snapshot = dict(item.germany_calculation_snapshot or {})
     blocked_reason_code = snapshot.get("blockedReasonCode")
     blocked_reason_message = snapshot.get("blockedReasonMessage")
+    if not blocked_reason_code:
+        # Every non-Germany blocked row (France, Mexico, ...) records "[CODE] reason" in notes: show that, never "UNKNOWN".
+        _m = re.match(r"^\[([A-Za-z0-9_.:-]+)\]\s*(.*)$", (item.notes or "").strip(), re.S)
+        if _m:
+            blocked_reason_code, blocked_reason_message = _m.group(1), blocked_reason_message or _m.group(2)
     salary_month = run.period_start.strftime("%B %Y") if run.period_start else (run.period_label or "")
 
     def text_line(x, yy, val, font, size, color):
