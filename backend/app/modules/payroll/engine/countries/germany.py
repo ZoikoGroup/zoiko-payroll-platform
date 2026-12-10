@@ -704,9 +704,11 @@ def calculate(ctx: PayrollContext) -> dict:
     if profile is None:
         _block(
             GermanyStatutoryProfileMissingError(
-                "No effective EmployeeStatutoryProfile exists for this employee as of "
-                "the payroll date. Record one via POST /payroll/employees/{id}/statutory-profile "
-                "before running Germany payroll for this employee."
+                "This employee has no Germany statutory profile in force on the payroll date "
+                "(tax class, tax ID, social-insurance details), so Germany payroll cannot be calculated "
+                "for them. Add it with Bulk Edit or the Download fill-in sheet on this card, or open "
+                "Employees > the employee > Germany statutory profile and record a version effective "
+                "on or before the pay date."
             ),
             "No EmployeeStatutoryProfile resolved.",
         )
