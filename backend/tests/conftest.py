@@ -236,6 +236,14 @@ def _smtp_tripwire(monkeypatch):
 
     monkeypatch.setattr(smtplib, "SMTP", _SmtpTripwire)
     monkeypatch.setattr(smtplib, "SMTP_SSL", _SmtpTripwire)
+    before = len(REAL_DELIVERY_ATTEMPTS)
+    yield
+    # Fail the test itself too, not only the session: under pytest-xdist (CI runs the suite in
+    # parallel workers) a worker's pytest_sessionfinish exit status does not reach the run's result,
+    # so a test that caught RealDeliveryAttempted must still fail here.
+    made = REAL_DELIVERY_ATTEMPTS[before:]
+    if made:
+        pytest.fail(f"F-10: this test attempted {len(made)} real outbound delivery(ies): {made[:5]}", pytrace=False)
 
 
 @pytest.fixture()
