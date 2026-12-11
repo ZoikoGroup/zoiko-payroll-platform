@@ -2159,7 +2159,9 @@ class BEEmployeeValidation(EmployeeValidationStrategy):
     held ONLY in the encrypted identifier vault (Phase 4, D14, BE-040); a
     compliance field carrying it is refused, never stored, and the refusal
     never echoes the value. Worker category, Joint Committee and every other
-    statutory fact live in the effective-dated payroll_be_* records (Phase 4).
+    statutory fact live in the effective-dated payroll_be_* records (Phase 4);
+    since 2026-12-11 the optional be_* facts on the employee record
+    (declared_profiles._be) are used when the employee has no such record.
     """
 
     country_code = "BE"
@@ -2654,7 +2656,7 @@ def _register_declared_fields() -> None:
     for strategy in (NZEmployeeValidation, JPEmployeeValidation, MXEmployeeValidation,
                      SEEmployeeValidation, ITEmployeeValidation, CHEmployeeValidation, NLEmployeeValidation,
                      SAEmployeeValidation, HKEmployeeValidation, ZAEmployeeValidation, PLEmployeeValidation,
-                     MYEmployeeValidation):
+                     MYEmployeeValidation, BEEmployeeValidation):
         strategy.FIELD_SPECS = {**strategy.FIELD_SPECS, **declared_profiles.field_specs(strategy.country_code)}
 
 

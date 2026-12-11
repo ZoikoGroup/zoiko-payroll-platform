@@ -131,7 +131,7 @@ def test_holiday_pay_and_arrears_use_their_own_rules():
 
 
 def test_exceptional_pay_needs_its_reference_and_arrears_their_period():
-    assert _blocked(context(gross="1500", components={"SALARY": "1000", "BONUS": "500"})) == \
+    assert _blocked(context(gross="1500", components={"SALARY": "1000", "BONUS": "500"}, be_standard_values=False)) == \
         "BE_FACT_MISSING:exceptional_reference"
     assert _blocked(context(gross="1100", components={"SALARY": "1000", "ARREARS": "100"})) == \
         "BE_SOURCE_PERIOD_MISSING:ARREARS"
@@ -156,7 +156,7 @@ def test_a_component_in_both_withholding_bases_blocks():
     ({"SALARY": "1000", "ECOCHEQUE": "0.01"}, "1000.01", "BE_EARNING_CLASS_MISSING:ONSS_EMPLOYEE:ECOCHEQUE"),
 ])
 def test_free_text_unknown_or_unclassified_pay_blocks(components, gross, code):
-    assert _blocked(context(gross=gross, components=components)) == code
+    assert _blocked(context(gross=gross, components=components, be_standard_values=False)) == code
 
 
 def test_a_review_treatment_blocks():
@@ -167,18 +167,18 @@ def test_a_review_treatment_blocks():
         if s["rule_type"] == c.EARNING_CLASS_RULE and s["filing_status"] == "SALARY" \
                 and s["tax_regime"] == "ONSS_EMPLOYEE":
             s["assessment_basis"] = "REVIEW"
-    assert _blocked(context(pack=(rate_map, slabs))) == "BE_EARNING_CLASS_REVIEW:ONSS_EMPLOYEE:SALARY"
+    assert _blocked(context(pack=(rate_map, slabs), be_standard_values=False)) == "BE_EARNING_CLASS_REVIEW:ONSS_EMPLOYEE:SALARY"
 
 
 def test_platform_pay_maps_through_the_active_mappings_and_unmapped_pay_blocks():
     """G-28: every non-zero platform amount needs an ACTIVE mapping (BE-008)."""
-    assert _blocked(context(overtime=Decimal("50"))) == "BE_COMPONENT_UNMAPPED:PLATFORM_FIELD:overtime"
-    assert _blocked(context(be_allowance_items=[{"key": "transport", "amount": "50"}])) == \
+    assert _blocked(context(overtime=Decimal("50"), be_standard_values=False)) == "BE_COMPONENT_UNMAPPED:PLATFORM_FIELD:overtime"
+    assert _blocked(context(be_allowance_items=[{"key": "transport", "amount": "50"}], be_standard_values=False)) == \
         "BE_COMPONENT_UNMAPPED:POLICY_ALLOWANCE:transport"
     mapped = {"PLATFORM_FIELD:basic": "SALARY", "PLATFORM_FIELD:overtime": "SUNDAY_HOLIDAY_PREMIUM"}
     from tests._be_engine_helpers import CLASSES
     assert "SUNDAY_HOLIDAY_PREMIUM" not in CLASSES              # no signed earning class -> it blocks next
-    ctx = context(gross="1050", overtime=Decimal("50"), be_component_mappings=mapped)
+    ctx = context(gross="1050", overtime=Decimal("50"), be_component_mappings=mapped, be_standard_values=False)
     ctx.basic = Decimal("1000")                                      # basic 1000 + overtime 50 = gross 1050
     assert _blocked(ctx) == "BE_EARNING_CLASS_MISSING:ONSS_EMPLOYEE:SUNDAY_HOLIDAY_PREMIUM"
     ok = _calc(context(gross="1000", be_component_mappings={"PLATFORM_FIELD:basic": "SALARY"})).be_result
@@ -194,7 +194,7 @@ def test_benefits_in_kind_and_applicable_reductions_block():
     assert _blocked(context(pack=applies)) == "BE_REDUCTION_UNSUPPORTED:be_red_structural"
     pending = build_pack(rates_over={"be_red_target_group": rate("be_red_target_group", text=None,
                                                                  label="x [PENDING G1]")})   # no value
-    assert _blocked(context(pack=pending)) == "BE_CONTENT_PENDING:be_red_target_group"
+    assert _blocked(context(pack=pending, be_standard_values=False)) == "BE_CONTENT_PENDING:be_red_target_group"
     assert _calc(context()).be_result["trace"]["onss"]["reductions"] == {
         "be_red_structural": "NOT_APPLIED", "be_red_target_group": "NOT_APPLIED"}
 
@@ -204,7 +204,7 @@ def test_benefits_in_kind_and_applicable_reductions_block():
 def test_pending_or_not_supported_content_blocks(key):
     pending = build_pack(rates_over={key: dict(build_pack()[0][key], label="x [PENDING G1]", text_value=None,
                                                employee_rate_pct=None, employer_rate_pct=None, flat_amount=None)})
-    assert _blocked(context(pack=pending)) == f"BE_CONTENT_PENDING:{key}"
+    assert _blocked(context(pack=pending, be_standard_values=False)) == f"BE_CONTENT_PENDING:{key}"
     refused = build_pack(rates_over={key: rate(key, text="NOT_SUPPORTED")})
     assert _blocked(context(pack=refused)) == f"BE_FEATURE_BLOCKED:{key}"
 
@@ -232,7 +232,9 @@ def test_an_invalid_signed_formula_blocks():
 
 
 def test_the_resolver_blocks_before_any_money_rule():
-    assert _blocked(context(be_registration=None)) == "BE_REGISTRATION_MISSING"
+    # Pack-and-records-only mode; with the code standard a missing registration is the ordinary employer
+    # (tests/test_belgium_standard_values.py).
+    assert _blocked(context(be_registration=None, be_standard_values=False)) == "BE_REGISTRATION_MISSING"
 
 
 @pytest.mark.parametrize("over, code", [
@@ -249,7 +251,11 @@ def test_the_resolver_blocks_before_any_money_rule():
     ({"be_profile": dict(records()["be_profile"], residency="NON_RESIDENT")}, "BE_NON_RESIDENT_UNSUPPORTED"),  # G-27
 ])
 def test_each_block_b_decision_blocks_the_calculation(over, code):
-    assert _blocked(context(**over)) == code
+    # Recorded-facts-only mode: with the code standard (2026-12-11) a MISSING pay basis / contract type /
+    # 1.60 % status takes the standard value; a recorded unsupported value still blocks either way.
+    assert _blocked(context(**over, be_standard_values=False)) == code
+    if code.startswith(("BE_PAY_BASIS_UNSUPPORTED", "BE_CONTRACT_UNSUPPORTED", "BE_NON_RESIDENT")):
+        assert _blocked(context(**over)) == code
 
 
 def test_several_employment_lines_block():

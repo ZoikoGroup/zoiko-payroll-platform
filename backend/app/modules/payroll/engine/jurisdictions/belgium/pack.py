@@ -7,9 +7,13 @@ Same semantics as the Poland PlPack, plus explicit multi-row access:
     or plain dicts). A row is selected by the PAY DATE using its OWN
     effective_from / effective_to, so a mid-year change (e.g. a row ending
     30 Jun and its successor starting 1 Jul) is two rows of one key.
-  * A row whose value is empty (or the legacy placeholder "PENDING_G1")
-    raises BECalculationBlockedError(BE_CONTENT_PENDING:<key>): the value is
-    not yet provided and nothing is ever defaulted (ZP-BE-ENG-001 §3, BE-010).
+  * A row whose value is empty (or the legacy placeholder "PENDING_G1"), a
+    missing row, a slab rule type with no rows and a REVIEW earning class
+    fall back to the standard values configured in code (standard_values.py,
+    owner decision 2026-12-11); each use is recorded in fallbacks()
+    (BE_STANDARD_VALUE). With no standard value — or with standard=False (the
+    pack only; snapshots from before 2026-12-11 replay that way) — it raises
+    BECalculationBlockedError(BE_CONTENT_PENDING:<key>) as before.
     The legacy "[PENDING G1]" label marker (still present on rows seeded
     before the 2026-11-25 gate removal) is display text only and no longer
     blocks: a row with a value resolves.
@@ -95,13 +99,60 @@ def in_window(start, end, on: date) -> bool:
 class BePack:
     """Read-only, pay-date-scoped view of the resolved Belgium pack."""
 
-    def __init__(self, rate_map, slabs, organization_id, as_of: date):
+    def __init__(self, rate_map, slabs, organization_id, as_of: date, standard: bool = True, fallbacks=None):
         self.rate_map = rate_map or {}
         self.slabs = list(slabs or [])
         self.organization_id = organization_id
         self.as_of = as_of
         self.rounding_events: list = []
         self._used: dict = {}
+        # Standard values configured in code (standard_values.py): used when the
+        # pack has no value; every use is recorded (BE_STANDARD_VALUE).
+        self.standard = standard
+        self._fallbacks = {} if fallbacks is None else fallbacks
+
+    # ── code standard values ──────────────────────────────────────────────
+    def _fallback(self, key: str, detail: str) -> None:
+        from app.modules.payroll.engine.jurisdictions.belgium import standard_values as S
+
+        self._fallbacks.setdefault(key, {"code": S.STANDARD_VALUE, "key": key, "detail": detail})
+
+    def fallbacks(self) -> list:
+        return [self._fallbacks[k] for k in sorted(self._fallbacks)]
+
+    def _standard_row(self, key: str):
+        if not self.standard:
+            return None
+        from app.modules.payroll.engine.jurisdictions.belgium import standard_values as S
+
+        rows = [r for r in S.scalar_rows(key)
+                if in_window(field(r, "effective_from"), field(r, "effective_to"), self.as_of)]
+        return rows[0] if len(rows) == 1 else None
+
+    def _standard_slabs(self, rule_type: str) -> list:
+        if not self.standard:
+            return []
+        from app.modules.payroll.engine.jurisdictions.belgium import standard_values as S
+
+        return S.slab_rows(rule_type)
+
+    @staticmethod
+    def _has_value(row) -> bool:
+        for name in ("employee_rate_pct", "employer_rate_pct", "flat_amount"):
+            if field(row, name) not in (None, ""):
+                return True
+        text = upper(field(row, "text_value"))
+        return bool(text) and text != PENDING
+
+    def _standard_field(self, key: str, name: str):
+        """The code standard's `name` of `key` (recorded as a fallback), or None."""
+        std = self._standard_row(key)
+        value = field(std, name)
+        if value in (None, "") or (name == "text_value" and upper(value) == PENDING):
+            return None
+        self._fallback(key, "the pack has no value: the code standard value is used")
+        self._note("rate", key, std)
+        return value
 
     # ── blocking ──────────────────────────────────────────────────────────
     def block(self, code: str, key: str, reason: str):
@@ -132,11 +183,16 @@ class BePack:
         """The ONE row of `key` in force on the pay date."""
         rows = [r for r in self._candidates(key)
                 if in_window(field(r, "effective_from"), field(r, "effective_to"), self.as_of)]
-        if not rows:
-            self.block(E.ROW_MISSING, key, "no row of this key is in force on the pay date")
         if len(rows) > 1:
             self._pending(key, "more than one row of this key is in force on the pay date (overlapping windows)")
-        row = rows[0]
+        row = rows[0] if rows else None
+        if row is None or not self._has_value(row):
+            std = self._standard_row(key)
+            if std is not None:
+                row = std
+                self._fallback(key, "the pack has no value: the code standard value is used")
+        if row is None:
+            self.block(E.ROW_MISSING, key, "no row of this key is in force on the pay date")
         if upper(field(row, "text_value")) == content.NOT_SUPPORTED:
             self.block(E.FEATURE_BLOCKED, key, "recorded NOT_SUPPORTED: this feature stays blocked")
         self._note("rate", key, row)
@@ -145,6 +201,8 @@ class BePack:
     def amount(self, key: str) -> Decimal:
         value = field(self.row(key), "flat_amount")
         if value is None or value == "":
+            value = self._standard_field(key, "flat_amount")
+        if value is None or value == "":
             self._pending(key, "row has no amount")
         return dec(value)
 
@@ -152,11 +210,15 @@ class BePack:
         name = "employee_rate_pct" if side == "employee" else "employer_rate_pct"
         value = field(self.row(key), name)
         if value is None or value == "":
+            value = self._standard_field(key, name)
+        if value is None or value == "":
             self._pending(key, f"row has no {side} rate")
         return dec(value)
 
     def text(self, key: str, allowed=None) -> str:
         value = upper(field(self.row(key), "text_value"))
+        if not value or value == PENDING:
+            value = upper(self._standard_field(key, "text_value"))
         if not value or value == PENDING:
             self._pending(key, "policy value not yet provided")
         if allowed is not None and value not in tuple(upper(a) for a in allowed):
@@ -191,9 +253,16 @@ class BePack:
         if upper(field(marker, "text_value")) != content.SLAB_ROWS:
             self._pending(key, "the key's rows are not yet provided (marker is not SLAB_ROWS)")
         rule_type = content.RULE_TYPES[key]
-        rows = [r for r in self.slabs
-                if upper(field(r, "rule_type")) == rule_type
-                and in_window(field(r, "effective_from"), field(r, "effective_to"), self.as_of)]
+
+        def in_force(source):
+            return [r for r in source if upper(field(r, "rule_type")) == rule_type
+                    and in_window(field(r, "effective_from"), field(r, "effective_to"), self.as_of)]
+
+        rows = in_force(self.slabs)
+        if not rows:
+            rows = in_force(self._standard_slabs(rule_type))
+            if rows:
+                self._fallback(key, "the pack has no rows: the code standard rows are used")
         if not rows:
             self.block(E.TABLE_EMPTY, key, f"{rule_type} has no rows in force on the pay date")
         for index, r in enumerate(rows):
@@ -233,13 +302,23 @@ class BePack:
         marker = self.row(key)
         if upper(field(marker, "text_value")) != content.SLAB_ROWS:
             self._pending(key, "the key's rows are not yet provided (marker is not SLAB_ROWS)")
+        def of_year(source):
+            out = []
+            for r in source:
+                day = as_date(field(r, "effective_from"))
+                if upper(field(r, "rule_type")) == content.PUBLIC_HOLIDAY_RULE and day is not None \
+                        and day.year == year:
+                    out.append((day, r))
+            return out
+
+        found = of_year(self.slabs)
+        if not found:
+            found = of_year(self._standard_slabs(content.PUBLIC_HOLIDAY_RULE))
+            if found:
+                self._fallback(key, f"the pack has no public holidays for {year}: the code standard dates are used")
         rows = []
-        for r in self.slabs:
-            day = as_date(field(r, "effective_from"))
-            if upper(field(r, "rule_type")) != content.PUBLIC_HOLIDAY_RULE or day is None or day.year != year:
-                continue
-            ident = f"{content.PUBLIC_HOLIDAY_RULE}:{day.isoformat()}"
-            self._note("slab", ident, r)
+        for day, r in found:
+            self._note("slab", f"{content.PUBLIC_HOLIDAY_RULE}:{day.isoformat()}", r)
             rows.append((day, str(field(r, "tax_formula") or field(r, "rate_label") or "").strip()))
         if not rows:
             self.block(E.TABLE_EMPTY, key, f"no public holiday row for {year}")
@@ -250,7 +329,12 @@ class BePack:
         rows = [r for r in self.slabs
                 if upper(field(r, "rule_type")) == content.EARNING_CLASS_RULE
                 and in_window(field(r, "effective_from"), field(r, "effective_to"), self.as_of)]
-        if not rows:
+        standard = {}
+        if self.standard:
+            from app.modules.payroll.engine.jurisdictions.belgium import standard_values as S
+
+            standard = S.EARNING_CLASSES
+        if not rows and not standard:
             self.block(E.TABLE_EMPTY, content.EARNING_CLASS_RULE, "no earning classification in force")
         out = {}
         for r in rows:
@@ -261,7 +345,19 @@ class BePack:
                 self._pending(ident, f"unknown treatment {treatment!r}")
             self._note("slab", ident, r)
             out[key] = treatment
+        # A pack REVIEW (or missing) treatment falls back to the code standard;
+        # the fallback is recorded per component when bases.build uses it.
+        self.standard_classes = set()
+        for key, treatment in standard.items():
+            if out.get(key, "REVIEW") == "REVIEW":
+                out[key] = treatment
+                self.standard_classes.add(key)
         return out
+
+    def note_standard_class(self, obligation: str, component: str) -> None:
+        if (obligation, component) in getattr(self, "standard_classes", ()):
+            self._fallback(f"{content.EARNING_CLASS_RULE}:{component}",
+                           "the pack classification is REVIEW / missing: the code standard treatment is used")
 
     # ── Block A3: formulas and band values (restricted grammar only) ────────
     def be_evaluate(self, ident: str, text, variables: dict) -> Decimal:

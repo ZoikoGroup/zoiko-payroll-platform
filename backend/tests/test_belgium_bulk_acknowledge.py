@@ -54,7 +54,7 @@ def _exceptions(db, run):
     from app.modules.payroll import belgium_service as be
 
     return [(p["employeeId"], p["code"]) for p in be.be_run_preflight(db, run)
-            if p.get("exception") and p["severity"] == "BLOCK"]
+            if p.get("exception") and p["severity"] in ("BLOCK", "NOTE")]      # notes can be acknowledged too (2026-12-11)
 
 
 def _audit_rows(db, run_id):

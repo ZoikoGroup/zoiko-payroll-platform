@@ -22275,6 +22275,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 })
                 continue
 
+            # Sweden keeps its preliminary tax in se_preliminary_tax (inside se_employee_total), never in tds:
+            # show it as the income tax, not as part of "Other deductions".
+            income_tax = calc.tds
+            if emp_country == "SE":
+                income_tax += getattr(calc, "se_preliminary_tax", None) or Decimal("0")
             results.append({
                 "employeeId": emp.id,
                 "country": emp_country,
@@ -22288,7 +22293,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "perDaySalary": float(calc.per_day_salary),
                 "monthlyGross": float(calc.gross),
                 "allowanceItems": [{"key": i["key"], "label": i["label"], "amount": float(i["amount"])} for i in allowance_items],
-                "monthlyTax": float(calc.tds),
+                "monthlyTax": float(income_tax),
                 # Canada: the parts of monthlyTax, so the run can show Federal and
                 # Provincial separately (they add up to monthlyTax, less TD1X extra).
                 "federalIncomeTax": float(calc.federal_income_tax),
@@ -22330,7 +22335,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # and "Taxes" are non-overlapping components that add up to the
                 # actual total deduction, matching how the UI displays them side
                 # by side (see get_bank_transfer_summary for the same tds overlap).
-                "monthlyContributions": float(calc.total_deductions - calc.tds),
+                "monthlyContributions": float(calc.total_deductions - income_tax),
                 "monthlyNet": float(calc.net_pay),
                 "employerPf": float(calc.employer_pf),
                 "employerEps": float(calc.employer_eps),
@@ -33061,7 +33066,7 @@ def _split_period_salary(
     use the org's Basic/HRA policy percentages.
     """
     allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
-    if (country or "").upper() in ("PL", "MY"):
+    if (country or "").upper() in ("PL", "MY", "BE"):   # BE: owner decision 2026-12-11 (all salary)
         # Owner decisions 2026-12-10 (Poland, then Malaysia): pay is the monthly salary (SALARY component); the org's
         # basic/HRA/special split is an India structure with no Polish or Malaysian pay component. Named allowances stay
         # separate lines; the engine maps them to ALLOWANCE (ordinary remuneration).
@@ -36987,6 +36992,9 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "nzCalculationSnapshot": (
             {k: v for k, v in (item.nz_calculation_snapshot or {}).items() if k != "frozenContext"}
             if (item.country_code or country) == "NZ" and item.nz_calculation_snapshot else None),
+        # Sweden: the employee deductions kept only in the frozen se_calculation_snapshot (preliminary tax,
+        # occupational pension) so the payslip can itemise them; SE only.
+        "seDeductions": _se_payslip_deductions(item) if (item.country_code or country) == "SE" else None,
         # Poland (ZP-PL-ENG-001): the frozen pl_result; the frozen inputs
         # (frozenContext) stay server-side.
         "plCalculationSnapshot": (
@@ -37963,6 +37971,22 @@ def _de_social_insurance_split(item) -> Optional[dict]:
     return parts if abs(sum(parts.values()) - stored) < 0.015 else None
 
 
+def _se_payslip_deductions(item) -> Optional[dict]:
+    """{"preliminaryTax", "pensionEmployee"} (floats) read from the frozen Sweden calculation, never recomputed. None without one."""
+    snap = getattr(item, "se_calculation_snapshot", None) or {}
+    if not snap:
+        return None
+
+    def amount(value) -> float:
+        try:
+            return float(value or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    return {"preliminaryTax": amount((snap.get("withholding") or {}).get("amount")),
+            "pensionEmployee": amount((snap.get("pension") or {}).get("employee"))}
+
+
 def _jp_deduction_lines(data: dict) -> list:
     """[(code, label, amount)] for the Japan employee deductions kept in the frozen calculation (health, long-term care, employees' pension,
     child support, employment insurance, resident tax; zero lines omitted). Read as stored, never recomputed. Withholding income tax is the
@@ -37982,8 +38006,8 @@ def _jp_deduction_lines(data: dict) -> list:
 
 
 def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False) -> list:
-    """[(label, amount)] of the employee contributions a Poland / Malaysia
-    payslip keeps in its frozen snapshot (zero lines omitted). Read as stored —
+    """[(label, amount)] of the employee contributions a Poland / Malaysia /
+    Sweden payslip keeps in its frozen snapshot (zero lines omitted). Read as stored —
     never recomputed. Empty for every other country or without a snapshot.
     with_codes=True: [(code, label, amount)] (code = snapshot_<key>)."""
     def amount(value) -> float:
@@ -38006,6 +38030,11 @@ def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False
         lines.append(("snapshot_pl_health", "Health contribution (zdrowotna)", amount(snap.get("pl_health"))))
         lines.append(("snapshot_pl_ppk_employee", "PPK (Employee)",
                       sum(amount(v) for v in (snap.get("pl_ppk_employee") or {}).values())))
+    elif country == "SE":
+        # Sweden's preliminary tax is never the `tds` line (tds stays 0), so it is listed here.
+        se = data.get("seDeductions") or {}
+        lines.append(("snapshot_se_preliminary_tax", "Preliminary Tax (Skatteavdrag)", amount(se.get("preliminaryTax"))))
+        lines.append(("snapshot_se_pension_employee", "Occupational Pension (Employee)", amount(se.get("pensionEmployee"))))
     if with_codes:
         return [(code, label, value) for code, label, value in lines if value > 0]
     return [(label, value) for _code, label, value in lines if value > 0]

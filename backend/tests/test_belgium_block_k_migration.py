@@ -106,7 +106,8 @@ def test_literal_names_manifest_single_child_and_single_head():
     assert sorted(children) == sorted([FILENAME, "d6b2e8f4a1c9_merge_mexico_and_malaysia_heads.py"])
     script = ScriptDirectory.from_config(Config(str(BACKEND / "alembic.ini")))
     # Poland f3a8c6e1d4b7 and Malaysia b4d7e2a9c6f1 (one-person approval) sit on that merge; b4d7e2a9c6f1 is the head.
-    assert script.get_heads() == ["b4d7e2a9c6f1"]
+    assert script.get_heads() == ["c2e7a4b9d1f3"]
+    assert script.get_revision("c2e7a4b9d1f3").down_revision == "b4d7e2a9c6f1"   # Belgium one-person approval
     assert script.get_revision("b4d7e2a9c6f1").down_revision == "f3a8c6e1d4b7"
     assert script.get_revision("f3a8c6e1d4b7").down_revision == "e6b2d8f4a1c3"
     assert script.get_revision("ad01fc67ce44").down_revision == "c3e8a1d5f7b2"

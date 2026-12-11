@@ -2,6 +2,13 @@
 // Regenerate: python backend/scripts/export_declared_fields_js.py
 // Facts declared here become DRAFT statutory profiles (a different user approves) - see declared_profiles.py.
 export const REGISTRY_FIELD_SPECS = {
+  BE: [
+    { key: "be_worker_category", label: "Worker category", type: "select", upper: true, choices: ["EMPLOYEE", "MANUAL"], note: "Optional. Blank = EMPLOYEE (white-collar). MANUAL = blue-collar (ONSS on 108 % of pay)." },
+    { key: "be_worker_code", label: "ONSS worker code", type: "select", upper: true, choices: ["495", "015"], note: "Optional. Blank = 495 for a white-collar worker, 015 for a manual worker." },
+    { key: "be_joint_committee", label: "Joint committee (PC/CP)", type: "text", pattern: /^\d{3}(\.\d{1,2})?$/, error: "Joint committee must be the committee number, such as 200 or 124.01.", note: "Optional. Blank = 200 (auxiliary joint committee for white-collar workers)." },
+    { key: "be_contract_type", label: "Contract type", type: "select", upper: true, choices: ["INDEFINITE", "FIXED_TERM", "SPECIFIC_WORK", "REPLACEMENT"], note: "Optional. Blank = INDEFINITE." },
+    { key: "be_weekly_hours", label: "Weekly hours", type: "text", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "Weekly hours must be a number such as 38 or 19.", note: "Optional. Blank = 38 (full time)." },
+  ],
   CH: [
     { key: "ch_work_canton", label: "Work canton", type: "select", upper: true, choices: ["CH-AG", "CH-AI", "CH-AR", "CH-BE", "CH-BL", "CH-BS", "CH-FR", "CH-GE", "CH-GL", "CH-GR", "CH-JU", "CH-LU", "CH-NE", "CH-NW", "CH-OW", "CH-SG", "CH-SH", "CH-SO", "CH-SZ", "CH-TG", "CH-TI", "CH-UR", "CH-VD", "CH-VS", "CH-ZG", "CH-ZH"] },
     { key: "ch_residence_country", label: "Residence country (ISO code)", type: "text", pattern: /^[A-Za-z]{2}$/, error: "Residence country is a two-letter code (CH, FR, DE, IT, AT ...)." },

@@ -30,6 +30,14 @@ SOURCE_PERIOD_COMPONENTS = ("ARREARS",)
 # The platform's own pay fields (PayrollContext attributes) a PLATFORM_FIELD
 # mapping names; named policy allowances arrive as be_allowance_items (G-28).
 PLATFORM_PAY_FIELDS = ("basic", "hra", "special_allowance", "overtime", "additional_compensation")
+# Code standard mappings used when the organisation has no ACTIVE mapping
+# (owner decision 2026-12-11): fixed monthly pay is SALARY, overtime pay is the
+# overtime premium, one-off additional pay is a bonus (exceptional
+# withholding), a recurring policy allowance is SALARY (taxed in full).
+STANDARD_MAPPINGS = {"PLATFORM_FIELD:basic": "SALARY", "PLATFORM_FIELD:hra": "SALARY",
+                     "PLATFORM_FIELD:special_allowance": "SALARY", "PLATFORM_FIELD:overtime": "OVERTIME_PREMIUM",
+                     "PLATFORM_FIELD:additional_compensation": "BONUS"}
+STANDARD_ALLOWANCE_COMPONENT = "SALARY"
 
 
 def _mapped_pay(ctx, pack: BePack) -> dict:
@@ -46,6 +54,12 @@ def _mapped_pay(ctx, pack: BePack) -> dict:
         if value == ZERO:
             continue
         code = mappings.get(f"{source}:{key}")
+        if code is None and pack.standard:
+            code = STANDARD_MAPPINGS.get(f"{source}:{key}") or (
+                STANDARD_ALLOWANCE_COMPONENT if source == "POLICY_ALLOWANCE" else None)
+            if code is not None:
+                pack._fallback(f"MAPPING:{source}:{key}", f"no organisation mapping: mapped to {code} "
+                                                           "(code standard)")
         if code is None:
             pack.block(E.COMPONENT_UNMAPPED, f"{source}:{key}",
                        "this platform pay component has no ACTIVE Belgian component mapping (G-28, BE-008)")
@@ -96,6 +110,7 @@ def build(pay: dict, classes: dict, pack: BePack, manual: bool) -> dict:
             if treatment is None:
                 pack.block(E.EARNING_CLASS_MISSING, f"{obligation}:{code}",
                            "no earning classification for this component and obligation (BE-006)")
+            pack.note_standard_class(obligation, code)
             if treatment == "REVIEW":
                 pack.block(E.EARNING_CLASS_REVIEW, f"{obligation}:{code}",
                            "the earning classification is REVIEW: a specialist must decide it (BE-006)")

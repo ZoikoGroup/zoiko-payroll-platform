@@ -277,7 +277,7 @@ _STRUCTURAL_NUMBERS = {
 }
 # Strings that look numeric but are not statutory values.
 _STRUCTURAL_STRINGS = {
-    ("belgium_observability.py", r"^BE_[A-Z0-9_]{2,60}(:[a-z0-9_.\-]{1,60})?$"):
+    ("belgium_observability.py", r"^BE_[A-Z0-9_]{2,60}(:[A-Za-z0-9_.\-]{1,60})?$"):
         "log event code shape (code + optional content key), not a value",
     ("belgium_observability.py", "^[A-Z0-9_]{2,20}$"): "log event form-code shape, not a value",
     ("belgium_observability.py", "^[A-Z_]{2,30}$"): "log event state shape, not a value",
@@ -305,6 +305,11 @@ _STRUCTURAL_STRINGS = {
 _NUMERIC_TEXT = re.compile(r"\d+(?:[.,]\d+)?\s*%|EUR\s*\d|\b\d+[.,]\d{2}\b")
 
 
+# Owner decision 2026-12-11: the statutory standard values live in code in ONE
+# module (the pack overrides them; every use is recorded as BE_STANDARD_VALUE).
+_STANDARD_VALUE_FILES = {"engine/jurisdictions/belgium/standard_values.py"}
+
+
 def _belgian_files():
     files = set(PAYROLL.glob("**/belgium*.py")) | set(PAYROLL.glob("be_*.py")) \
         | set((PAYROLL / "engine" / "jurisdictions" / "belgium").glob("*.py"))
@@ -320,6 +325,8 @@ def test_no_statutory_numeric_literal_in_belgian_code():
     problems = []
     for path in _belgian_files():
         rel = path.relative_to(PAYROLL).as_posix()
+        if rel in _STANDARD_VALUE_FILES:
+            continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         # SPEC_PROPOSED is the spec's display text; VALUES are the owner-approved
         # spec figures (decision 2026-11-25) written only as seeded pack rows
