@@ -89,7 +89,7 @@ export const REGISTRY_FIELD_SPECS = {
   ZA: [
     { key: "date_of_birth", label: "Date of birth", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "date_of_birth must be YYYY-MM-DD.", note: "Needed for MPF coverage (HK) / age rebates (ZA)." },
     { key: "za_tax_residency", label: "Tax residency", type: "select", upper: true, choices: ["RESIDENT", "NON_RESIDENT"] },
-    { key: "za_employment_type", label: "Employment type", type: "select", upper: true, choices: ["STANDARD", "NON_STANDARD"] },
+    { key: "za_employment_type", label: "SARS employment category", type: "select", upper: true, choices: ["STANDARD", "NON_STANDARD"] },
     { key: "za_is_director", label: "Company director", type: "select", upper: true, choices: ["YES", "NO"] },
     { key: "za_medical_scheme_member", label: "Medical scheme member", type: "select", upper: true, choices: ["YES", "NO"] },
     { key: "za_medical_dependants", label: "Medical scheme dependants (0 if none)", type: "text", pattern: /^\d{1,2}$/, error: "Dependants must be a whole number (0 if none)." },
