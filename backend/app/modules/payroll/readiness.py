@@ -1181,6 +1181,27 @@ def _za_uif_status(ctx: Ctx):
     return None
 
 
+@requirement(key="za.employee.basic_covers_salary", country="ZA", level="employee", category="EMP",
+             label="Basic salary covers the whole monthly salary (no unclassified remainder)",
+             fix=_employee_profile_fix("basic", "Employee form: set Basic to the full annual salary (South Africa has no HRA / special-allowance split), "
+                                       "or record the extra amount as a named earning (bonus, commission, leave payout, travel, fringe benefit) in the run"),
+             description="za_other_earnings: any part of the monthly salary that is not Basic, overtime or a named earning becomes OTHER_EARNINGS, whose PAYE / UIF / SDL "
+                         "treatment is REVIEW in the statutory pack, so the calculation blocks the employee. Readiness reports it before the run.")
+def _za_basic_covers_salary(ctx: Ctx):
+    from decimal import Decimal
+
+    emp = ctx.emp
+    basic, ctc = getattr(emp, "basic", None), getattr(emp, "ctc", None)
+    if basic is None or not ctc or Decimal(str(ctc)) <= 0:
+        return None                                   # no stored split: the whole salary is Basic
+    gap = (Decimal(str(ctc)) - Decimal(str(basic))) / Decimal(12)
+    if gap > Decimal("0.01"):
+        return (f"ZA_OTHER_EARNINGS: R{gap.quantize(Decimal('0.01'))} a month of the salary is not Basic, so it would be an unclassified OTHER_EARNINGS amount "
+                "whose PAYE treatment is under review, and the calculation blocks this employee. Set Basic to the full annual salary "
+                "(South Africa has no HRA / special-allowance split), or record the amount as a named earning (bonus, commission, leave payout, travel, fringe benefit).")
+    return None
+
+
 @requirement(key="za.employee.medical_dependants", country="ZA", level="employee", category="EMP",
              label="Medical scheme dependants",
              fix=_ZA_PROFILE_FIX,

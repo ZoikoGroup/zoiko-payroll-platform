@@ -33057,8 +33057,8 @@ def _split_period_salary(
             hra = _round2(max(Decimal("0"), headroom))
         special = _round2(monthly_gross - basic - hra - allowance_total)
         return basic, hra, special, allowance_items, allowance_total
-    if (country or "").upper() in ("JP", "DE"):
-        # Germany too (2026-12-11): it has no HRA / "special allowance" structure and its engine reads only the gross, so a CTC-only
+    if (country or "").upper() in ("JP", "DE", "ZA"):
+        # Germany and South Africa too (2026-12-11): it has no HRA / "special allowance" structure and its engine reads only the gross, so a CTC-only
         # employee is paid and printed as one Basic salary line instead of an invented 50/20/30 split.
         basic = _round2(monthly_gross - allowance_total)
         return basic, Decimal("0"), Decimal("0"), allowance_items, allowance_total
@@ -33142,10 +33142,10 @@ def _fill_missing_basic_hra(fields: dict, db: Session = None, organization_id: O
     """Mutates `fields` in place, filling only whichever of basic/hra is
     actually missing — a value the caller did provide is never overwritten.
 
-    Germany and Japan are left blank (2026-12-11): neither has an HRA structure (the Japan engine reads the whole monthly salary as
-    Basic), so a CTC-only employee must not be stored with an invented 50/20 Basic/Housing split (it then printed "Housing Allowance" and
+    Germany, Japan and South Africa are left blank (2026-12-11): none has an HRA structure (the Japan engine reads the whole monthly salary
+    as Basic; the ZA engine refuses an invented "OTHER_EARNINGS" component as REVIEW, which blocked every template-imported employee), so a CTC-only employee must not be stored with an invented 50/20 Basic/Housing split (it then printed "Housing Allowance" and
     "Other Allowances" on the payslip)."""
-    if (fields.get("country_code") or "").upper() in ("DE", "JP"):
+    if (fields.get("country_code") or "").upper() in ("DE", "JP", "ZA"):
         return
     if fields.get("basic") is None or fields.get("hra") is None:
         default_basic, default_hra = _default_basic_hra_from_ctc(fields.get("ctc"), db, organization_id)

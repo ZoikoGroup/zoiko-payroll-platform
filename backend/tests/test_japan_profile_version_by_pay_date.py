@@ -216,9 +216,10 @@ def test_a_ctc_only_japan_employee_is_not_given_an_invented_basic_housing_split(
 
     from app.modules.payroll import service
 
-    jp = {"country_code": "JP", "ctc": Decimal("9000000")}
-    service._fill_missing_basic_hra(jp)
-    assert jp.get("basic") is None and jp.get("hra") is None          # whole salary stays in Basic on the payslip
+    for code in ("JP", "ZA"):                                           # ZA: the invented split made its engine block "OTHER_EARNINGS"
+        row = {"country_code": code, "ctc": Decimal("9000000")}
+        service._fill_missing_basic_hra(row)
+        assert row.get("basic") is None and row.get("hra") is None      # whole salary stays in Basic on the payslip
     other = {"country_code": "IN", "ctc": Decimal("9000000")}
     service._fill_missing_basic_hra(other)
     assert other["basic"] is not None and other["hra"] is not None      # countries with a housing structure keep the default

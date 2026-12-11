@@ -1190,3 +1190,32 @@ JURISDICTION_HOOKS = {
     "payment_treatment": "payment_treatment",
     "payslip_hold_view": "_za_payslip_hold_view",
 }
+
+
+# ── whole salary as Basic (remap of the old invented split) ─────────────────
+
+def normalise_za_basic(db: Session, organization_id: int, actor_id: Optional[int], *, apply: bool = False) -> dict:
+    """South Africa has no HRA / special-allowance split. Employees saved before that was enforced carry an invented Basic below their salary, so the rest becomes
+    OTHER_EARNINGS, whose PAYE treatment is REVIEW in the pack and blocks the run. This lists them (dry run) and, with apply=True, sets Basic to the whole
+    annual salary and clears HRA, with one audit entry per employee. It never touches the pack classification and never changes the salary itself."""
+    from app.modules.payroll.models import PayrollEmployee as E
+    from app.modules.payroll.service import record_tax_audit
+
+    rows = db.query(E).filter(E.organization_id == organization_id, E.country_code == "ZA", E.status == "Active").all()
+    affected = []
+    for e in rows:
+        ctc, basic = getattr(e, "ctc", None), getattr(e, "basic", None)
+        if basic is None or not ctc or Decimal(str(ctc)) <= 0 or Decimal(str(ctc)) - Decimal(str(basic)) <= Decimal("0.12"):
+            continue
+        item = {"employee_id": e.id, "employee_code": getattr(e, "employee_code", None), "annual_salary": str(ctc),
+                "old_basic": str(basic), "old_hra": None if getattr(e, "hra", None) is None else str(e.hra),
+                "monthly_other_earnings_removed": str(((Decimal(str(ctc)) - Decimal(str(basic))) / Decimal(12)).quantize(Decimal("0.01")))}
+        if apply:
+            old = {"basic": item["old_basic"], "hra": item["old_hra"]}
+            e.basic = ctc
+            e.hra = None
+            record_tax_audit(db, actor_id=actor_id, action="za_basic_normalised", entity_type="payroll_employee", entity_id=e.id,
+                             old_value=old, new_value={"basic": str(ctc), "hra": None},
+                             reason="South Africa has no HRA/special-allowance split: whole salary recorded as Basic", auto_commit=False)
+        affected.append(item)
+    return {"applied": bool(apply), "count": len(affected), "employees": affected}

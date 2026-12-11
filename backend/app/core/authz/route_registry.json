@@ -22381,6 +22381,23 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/payroll/south-africa/employees/normalise-basic",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "normalise-basic",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/payroll/south-africa/employees/{employee_id}/deduction-orders",
    "data_class": "worker",
