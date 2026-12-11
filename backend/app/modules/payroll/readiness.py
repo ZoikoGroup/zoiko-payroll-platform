@@ -828,6 +828,25 @@ def _ae_eos(ctx: Ctx):
     return None
 
 
+@requirement(key="ae.employee.basic_wage_plausible", country="AE", level="employee", category="EMP",
+             label="Basic salary is a plausible share of annual pay",
+             fix=_employee_profile_fix("basic", "Employee form: Annual basic salary (and annual housing allowance). Both are ANNUAL amounts, not monthly"),
+             description="AE_BASIC_WAGE_IMPLAUSIBLE: basic salary is stored as an ANNUAL amount. A basic below 20% of annual pay looks like a monthly figure typed as annual, "
+                         "which would silently shrink the end-of-service accrual, so the calculation refuses it.")
+def _ae_basic_plausible(ctx: Ctx):
+    from decimal import Decimal
+
+    emp = ctx.emp
+    basic, ctc = getattr(emp, "basic", None), getattr(emp, "ctc", None)
+    if not basic or not ctc or Decimal(str(ctc)) <= 0:
+        return None
+    share = Decimal(str(basic)) / Decimal(str(ctc))
+    if share < Decimal("0.20"):
+        return (f"AE_BASIC_WAGE_IMPLAUSIBLE: the annual basic salary ({basic}) is only {round(share * 100, 2)}% of the annual pay ({ctc}). "
+                "Basic and housing allowance are ANNUAL amounts; this looks like a monthly figure entered as annual. Correct the annual basic salary.")
+    return None
+
+
 @requirement(key="ae.employee.part_time_eos", country="AE", level="employee", category="SPEC",
              label="Part-time expatriate end-of-service (no rule in the spec)",
              fix=Fix(SPEC_GAP, "ZP-AE-ENG-001 has no part-time gratuity formula; nothing can be entered to fix this", who="spec owner"),
