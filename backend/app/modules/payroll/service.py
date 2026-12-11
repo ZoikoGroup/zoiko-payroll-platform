@@ -30604,6 +30604,20 @@ def create_employee_statutory_profile_version(
         )
         .first()
     )
+    if country_code == "HK" and auto_close_previous and data.effective_to is None:
+        # Hong Kong: a profile first recorded with a later date than the employee's earlier pay periods (the form used to default to today) left those
+        # periods blocked with no way to fix them. A version that starts BEFORE every existing one now runs up to the day before the earliest of them.
+        earliest_after = (
+            db.query(EmployeeStatutoryProfile)
+            .filter(EmployeeStatutoryProfile.employee_id == employee_id, EmployeeStatutoryProfile.effective_from > data.effective_from)
+            .order_by(EmployeeStatutoryProfile.effective_from.asc()).first()
+        )
+        starts_before_all = earliest_after is not None and not (
+            db.query(EmployeeStatutoryProfile.id)
+            .filter(EmployeeStatutoryProfile.employee_id == employee_id, EmployeeStatutoryProfile.effective_from <= data.effective_from).first()
+        )
+        if starts_before_all:
+            data.effective_to = earliest_after.effective_from - timedelta(days=1)
     closing_previous = bool(auto_close_previous and previous_open and previous_open.effective_from < data.effective_from)
     if closing_previous:
         previous_open.effective_to = data.effective_from - timedelta(days=1)
