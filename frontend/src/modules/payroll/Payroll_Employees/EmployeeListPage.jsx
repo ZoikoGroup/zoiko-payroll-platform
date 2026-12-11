@@ -132,6 +132,8 @@ export default function EmployeeListPage() {
       if (cancelled) return;
       const map = {};
       results.forEach((r) => (r?.employees || []).forEach((f) => {
+        // A warning (e.g. France: no personal PAS rate, so the statutory grid applies) never blocks payroll, so it is not "missing data".
+        if (f.severity === "warning") return;
         (map[f.employeeId] = map[f.employeeId] || []).push({ label: f.label, reason: f.reason, fix: f.fix });
       }));
       setMissingById(map);

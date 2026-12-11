@@ -367,7 +367,7 @@ function EmployeeRow({ item, leave, fmtCurrency: orgFmtCurrency, currencyByCount
             {item.employee}
           </span>
         </td>
-        <td className="px-3 py-3 text-xs text-foreground-muted whitespace-nowrap">{item.employeeId}</td>
+        <td className="px-3 py-3 text-xs text-foreground-muted whitespace-nowrap">{item.employeeCode || item.employeeId}</td>
         <td className="px-3 py-3 text-xs text-foreground-muted whitespace-nowrap">{item.department || "—"}</td>
         <td className="px-3 py-3 text-xs text-foreground-muted whitespace-nowrap">{item.designation || "—"}</td>
         <td className="px-3 py-3 text-xs text-foreground-muted whitespace-nowrap">

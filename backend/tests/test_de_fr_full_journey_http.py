@@ -106,6 +106,15 @@ def test_germany_import_to_closed_run(http, db):
     run = r.json()
     assert run["employees"] == 2 and D(run["gross"]) == D("11000.00") and D(run["gross"]) - D(run["deductions"]) == D(run["net"])
     _run_to_closed_and_check(http, db, headers, run, 2)
+    # The payslip is a German one: a CTC-only employee is not given an invented HRA / "Other allowances" split, and amounts read 6.000,00.
+    import pypdf
+
+    first = http.get(f"/api/payroll/runs/{run['id']}/items", headers=headers).json()[0]
+    pdf = http.get(f"/api/payroll/payslips/{first['id']}/download", headers=headers).content
+    text = "\n".join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(pdf)).pages)
+    assert "Housing Allowance" not in text and "Other Allowances" not in text and "Basic Salary" in text, text
+    assert "6.000,00" in text or "5.000,00" in text, text
+    assert "6,000.00" not in text and "5,000.00" not in text
 
 
 def test_france_import_to_closed_run(http, db):

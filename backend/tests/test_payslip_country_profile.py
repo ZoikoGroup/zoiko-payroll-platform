@@ -160,7 +160,7 @@ def test_generic_payslip_pdf_uses_the_countrys_own_currency(db, organization, co
     code = service._get_currency_code(country)
     symbol = service._get_currency_symbol(country)
     assert f"Amount ({symbol})" in text, f"{country}: amount header should use {symbol!r}"
-    assert f"{symbol} 1,500.00" in text or "1,500.00" in text
+    assert f"{symbol} 1,500.00" in text or "1,500.00" in text or (country == "DE" and "1.500,00" in text)
     spec = payslip_profile.CURRENCIES[code]
     assert f"One Thousand Five Hundred {spec[1]} Only" in text, f"{country}: amount in words should name {spec[1]!r}"
     assert "NEFT" not in text and "Rupee" not in text

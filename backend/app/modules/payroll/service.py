@@ -33073,7 +33073,9 @@ def _split_period_salary(
         hra = _round2(Decimal(str(stored_hra)) / period_divisor)
         special = _round2(monthly_gross - basic - hra - allowance_total)
         return basic, hra, special, allowance_items, allowance_total
-    if (country or "").upper() == "JP":
+    if (country or "").upper() in ("JP", "DE"):
+        # Germany too (2026-12-11): it has no HRA / "special allowance" structure and its engine reads only the gross, so a CTC-only
+        # employee is paid and printed as one Basic salary line instead of an invented 50/20/30 split.
         basic = _round2(monthly_gross - allowance_total)
         return basic, Decimal("0"), Decimal("0"), allowance_items, allowance_total
     basic_pct, hra_pct = _resolve_salary_split_pct(db, organization_id)
@@ -33154,7 +33156,12 @@ def _default_basic_hra_from_ctc(ctc, db: Session = None, organization_id: Option
 
 def _fill_missing_basic_hra(fields: dict, db: Session = None, organization_id: Optional[int] = None) -> None:
     """Mutates `fields` in place, filling only whichever of basic/hra is
-    actually missing — a value the caller did provide is never overwritten."""
+    actually missing — a value the caller did provide is never overwritten.
+
+    Germany is left blank (2026-12-11): it has no HRA structure and its engine reads only the gross, so a CTC-only German
+    employee must not be stored with an invented 50/20 Basic/Housing split (it then printed "Housing Allowance" on the payslip)."""
+    if (fields.get("country_code") or "").upper() == "DE":
+        return
     if fields.get("basic") is None or fields.get("hra") is None:
         default_basic, default_hra = _default_basic_hra_from_ctc(fields.get("ctc"), db, organization_id)
         if fields.get("basic") is None:
@@ -38197,15 +38204,22 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         if _ae_pdf is not None:
             return _ae_pdf
     sym = _get_currency_symbol(country)
+    _de = (country or "").upper() == "DE"
+
+    def _num(v):
+        s = f"{v:,.2f}"
+        return s.replace(",", "\x00").replace(".", ",").replace("\x00", ".") if _de else s        # Germany: 6.000,00
 
     def fmt(val):
         v = float(val or 0)
+        if _de:
+            return f"{_num(v)} {sym}"
         if v == 0:
             return f"{sym} 0.00"
         return f"{sym} {v:,.2f}"
 
     def fmt_plain(val):
-        return f"{float(val or 0):,.2f}"
+        return _num(float(val or 0))
 
     def fmt_date(v):
         if not v:
@@ -38390,8 +38404,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
             c.setFillColor(gray_900)
             # A long label ("Institution number") used to run into its value: shrink it to fit its column.
             from reportlab.pdfbase.pdfmetrics import stringWidth as _sw
-            lbl_size = 10.0
-            while lbl_size > 7 and _sw(str(lbl), FB, lbl_size) > (vx - lx) - 5 * mm:
+            lbl_size = 10                      # int, so a label that fits writes exactly what it did before
+            # label starts at lx + 3mm, value at vx + 3mm: shrink only a label that would reach its value
+            while lbl_size > 7 and _sw(str(lbl), FB, lbl_size) > (vx - lx) - 0.5 * mm:
                 lbl_size -= 0.5
             c.setFont(FB, lbl_size)
             c.drawString(lx + 3 * mm, baseline, lbl)
