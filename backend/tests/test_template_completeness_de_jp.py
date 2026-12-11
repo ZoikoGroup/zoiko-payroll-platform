@@ -48,14 +48,17 @@ def test_germany_template_columns_leave_nothing_missing(db, organization):
 def test_japan_template_facts_show_waiting_for_approval_not_missing_data(db, organization):
     emp = _import(db, organization, "JP", {"jp_residency_status": "RESIDENT", "jp_declaration_class": "PRIMARY", "jp_dependants_count": "0",
                                            "jp_health_eligible": "YES", "jp_pension_eligible": "YES"})
-    (finding,) = _findings(db, organization, "JP", emp)
-    assert "waits for approval" in finding["reason"] and "Org Admin can approve it" in finding["reason"]
+    profile, enrolment = _findings(db, organization, "JP", emp)           # the tax profile and the social-insurance enrolment both wait
+    for finding in (profile, enrolment):
+        assert "waits for approval" in finding["reason"] and "Org Admin can approve it" in finding["reason"]
+    assert "tax profile" in profile["reason"] and "enrolment" in enrolment["reason"]
 
 
 def test_japan_without_any_facts_is_still_plainly_missing(db, organization):
     emp = _import(db, organization, "JP", {})
-    (finding,) = _findings(db, organization, "JP", emp)
-    assert "no Japan worker tax profile is in force" in finding["reason"]
+    profile, enrolment = _findings(db, organization, "JP", emp)
+    assert "no Japan worker tax profile is in force" in profile["reason"]
+    assert "no Japan social-insurance enrolment is in force" in enrolment["reason"]
 
 
 def _jp_profile_effective(db, organization, emp, effective_from, status="ACTIVE"):
@@ -69,13 +72,18 @@ def _jp_profile_effective(db, organization, emp, effective_from, status="ACTIVE"
 def test_japan_profile_effective_after_the_pay_date_says_so_instead_of_missing(db, organization):
     emp = _import(db, organization, "JP", {})
     _jp_profile_effective(db, organization, emp, date(2026, 12, 10))
-    (finding,) = _findings(db, organization, "JP", emp)
-    assert "starts on 2026-12-10, after the pay date 2026-11-30" in finding["reason"]
+    profile, _enrolment = _findings(db, organization, "JP", emp)
+    assert "starts on 2026-12-10, after the pay date 2026-11-30" in profile["reason"]
 
 
 def test_japan_profile_in_force_on_the_pay_date_leaves_nothing_missing(db, organization):
     emp = _import(db, organization, "JP", {})
     _jp_profile_effective(db, organization, emp, date(2026, 11, 1))
+    from app.modules.payroll.models import PayrollJpSocialInsuranceEnrollment as E
+
+    db.add(E(organization_id=organization.id, employee_id=emp.id, effective_from=date(2026, 11, 1), status="ACTIVE", health_eligible=True,
+             pension_eligible=True, smr_health_grade=20, smr_pension_grade=20))
+    db.commit()
     assert _findings(db, organization, "JP", emp) == []
 
 
@@ -161,3 +169,45 @@ def test_france_without_facts_names_the_missing_facts(db, organization):
     emp = _import(db, organization, "FR", {"nir": "123456789012345"})
     reasons = " ".join(f.get("reason", "") for f in _findings(db, organization, "FR", emp))
     assert "France employee facts missing" in reasons and "cadre" in reasons
+
+
+def _ae_keys(db, organization, emp):
+    from app.modules.payroll import readiness
+
+    out = readiness.payroll_readiness(db, organization.id, "AE", PERIOD, pay_date=PERIOD[1])
+    return [f for f in out["employees"] if f.get("employeeId") == emp.id and f["key"] == "ae.employee.end_of_service"]
+
+
+def test_uae_expatriate_with_the_templates_eos_columns_has_no_end_of_service_finding(db, organization):
+    emp = _import(db, organization, "AE", {"nationality_category": "EXPATRIATE", "eos_regime": "TRADITIONAL", "work_pattern": "FULL_TIME"})
+    assert _ae_keys(db, organization, emp) == []
+
+
+def test_uae_import_refuses_an_expatriate_without_eos_and_names_the_column(db, organization):
+    """UAE item 8: an expatriate row with no end-of-service regime is not imported silently incomplete; the import result says which
+    column to fill (eos_regime is a template column), so the "flagged but cannot be filled in" state never arises from an import."""
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import BulkEmployeeRequest
+
+    db.connection().connection.dbapi_connection.create_function("pg_advisory_xact_lock", 1, lambda k: 1)
+    row = {"name": "Template Worker", "email": "tw-ae2@example.com", "countryCode": "AE", "ctc": "600000", "dateOfJoining": "2025-01-06",
+           "designation": "Analyst", "complianceFields": {"nationality_category": "EXPATRIATE", "work_pattern": "FULL_TIME"}}
+    res = service.bulk_create_employees(db, BulkEmployeeRequest(employees=[row]), organization.id)
+    assert res["created"] == 0 and "eos_regime" in res["failed"][0]["reason"]
+
+
+def test_uae_expatriate_without_eos_on_the_record_is_flagged_and_fixable_on_the_employee_form(db, organization):
+    """An employee that exists without the regime (created before the rule, or by another path) is flagged, and the finding's fix is the
+    employee form field that exists (countryFieldSpecs AE eos_regime)."""
+    from decimal import Decimal
+
+    from app.modules.payroll.models import PayrollEmployee
+
+    emp = PayrollEmployee(organization_id=organization.id, employee_code="AE-T1", name="Old Record", country_code="AE", ctc=Decimal("600000"),
+                          status="Active", date_of_joining=date(2025, 1, 6),
+                          compliance_fields={"nationality_category": "EXPATRIATE", "work_pattern": "FULL_TIME"})
+    db.add(emp)
+    db.commit()
+    (finding,) = _ae_keys(db, organization, emp)
+    assert "eos_regime" in finding["reason"]
+    assert finding["fix"]["kind"] == "employee_form" and finding["fix"]["available"] is True

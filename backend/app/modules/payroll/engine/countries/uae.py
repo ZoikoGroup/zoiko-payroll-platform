@@ -30,6 +30,7 @@ __all__ = ["AECalculationBlockedError", "calculate"]
 
 _ZERO = Decimal("0")
 _BLOCKED_ZONES = ("DIFC", "ADGM")
+_MIN_BASIC_SHARE_OF_WAGE = Decimal("0.20")      # below this share of the monthly Wage the stored basic is not plausible
 
 
 def _json(value):
@@ -173,6 +174,14 @@ def calculate(ctx: PayrollContext) -> dict:
     overtime_pay = _decimal(ctx.overtime or _ZERO, "overtime", ctx)
     total_wage = _round2(basic + hra + allowance + other_allowance)   # overtime is not part of Wage (F1)
     gross = _round2(total_wage + overtime_pay)
+    # Plausibility guard (2026-12-11). Stored basic / hra are ANNUAL amounts, divided by 12 here. A MONTHLY figure typed as annual
+    # (basic 5,000 against a 60,000 annual CTC) arrives as a Basic Wage of 416.67 against a 5,000 Wage: the end-of-service accrual
+    # (which reads Basic Wage) would silently shrink by ~92%. A real basic is never a tiny share of the Wage, so refuse loudly.
+    if total_wage > _ZERO and basic < _round2(total_wage * _MIN_BASIC_SHARE_OF_WAGE):
+        _block(E.BASIC_WAGE_IMPLAUSIBLE,
+               f"the Basic Wage ({basic}) is only {_round2(basic / total_wage * Decimal('100'))}% of the monthly Wage ({total_wage}). "
+               "Basic salary and housing allowance are stored as ANNUAL amounts (divided by 12 for each month); this looks like a "
+               "monthly figure entered as annual. Correct the employee's annual basic salary, then recalculate.", ctx)
     minimum = _emirati_minimum(facts, pay_date, total_wage, rate_map, ctx)
 
     pension_result = PN.calculate(facts, rate_map)

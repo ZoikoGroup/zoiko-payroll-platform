@@ -372,7 +372,7 @@ def _fr_establishment(ctx: Ctx):
 def _jp_registration(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpEmployerRegistration as R
 
-    row = (ctx.db.query(R).filter(R.organization_id == ctx.org_id, R.status == "ACTIVE", R.effective_from <= ctx.pay_date)
+    row = (ctx.db.query(R).filter(R.organization_id == ctx.org_id, R.status.in_(("ACTIVE", "SUPERSEDED")), R.effective_from <= ctx.pay_date)
            .filter((R.effective_to.is_(None)) | (R.effective_to >= ctx.pay_date)).first())
     return None if row else "There is no ACTIVE Japan employer registration in force on the pay date."
 
@@ -816,6 +816,25 @@ def _ae_eos(ctx: Ctx):
     return None
 
 
+@requirement(key="ae.employee.basic_wage_plausible", country="AE", level="employee", category="EMP",
+             label="Basic salary is a plausible share of annual pay",
+             fix=_employee_profile_fix("basic", "Employee form: Annual basic salary (and annual housing allowance). Both are ANNUAL amounts, not monthly"),
+             description="AE_BASIC_WAGE_IMPLAUSIBLE: basic salary is stored as an ANNUAL amount. A basic below 20% of annual pay looks like a monthly figure typed as annual, "
+                         "which would silently shrink the end-of-service accrual, so the calculation refuses it.")
+def _ae_basic_plausible(ctx: Ctx):
+    from decimal import Decimal
+
+    emp = ctx.emp
+    basic, ctc = getattr(emp, "basic", None), getattr(emp, "ctc", None)
+    if not basic or not ctc or Decimal(str(ctc)) <= 0:
+        return None
+    share = Decimal(str(basic)) / Decimal(str(ctc))
+    if share < Decimal("0.20"):
+        return (f"AE_BASIC_WAGE_IMPLAUSIBLE: the annual basic salary ({basic}) is only {round(share * 100, 2)}% of the annual pay ({ctc}). "
+                "Basic and housing allowance are ANNUAL amounts; this looks like a monthly figure entered as annual. Correct the annual basic salary.")
+    return None
+
+
 @requirement(key="ae.employee.part_time_eos", country="AE", level="employee", category="SPEC",
              label="Part-time expatriate end-of-service (no rule in the spec)",
              fix=Fix(SPEC_GAP, "ZP-AE-ENG-001 has no part-time gratuity formula; nothing can be entered to fix this", who="spec owner"),
@@ -869,7 +888,8 @@ def _mx_opening(ctx: Ctx):
 def _jp_profile(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpWorkerTaxProfile as P
 
-    row = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status == "ACTIVE", P.effective_from <= ctx.pay_date)
+    # The version whose range contains the pay date governs it, even when a later version has superseded it going forward.
+    row = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status.in_(("ACTIVE", "SUPERSEDED")), P.effective_from <= ctx.pay_date)
            .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
     if row:
         return None
@@ -887,6 +907,32 @@ def _jp_profile(ctx: Ctx):
         return ("jp_worker_tax_profile: the Japan worker tax profile is saved but waits for approval. The Org Admin can approve it "
                 "(also their own entry, after confirming) under Payroll > Compliances > Japan Compliance Centre > Worker tax profiles.")
     return "jp_worker_tax_profile: no Japan worker tax profile is in force."
+
+
+@requirement(key="jp.employee.social_insurance_smr", country="JP", level="employee", category="EMP",
+             label="Social-insurance enrolment with a standard monthly remuneration (SMR) for each scheme the employee is eligible for",
+             fix=Fix(ORG_SCREEN, "Payroll > Compliances > Japan Compliance Centre > Employee records: social-insurance enrolment (add the SMR health / pension grade, then approve)",
+                     path="/payroll/compliances?tab=jp", field="jp_social_insurance_enrollment", who="org admin (approving your own entry asks you to confirm)"),
+             description="jp_smr: an eligible employee needs an SMR (grade or amount) for health and for pension; the calculation refuses to guess one.")
+def _jp_social_insurance(ctx: Ctx):
+    from app.modules.payroll.models import PayrollJpSocialInsuranceEnrollment as E
+
+    row = (ctx.db.query(E).filter(E.employee_id == ctx.emp.id, E.status.in_(("ACTIVE", "SUPERSEDED")), E.effective_from <= ctx.pay_date)
+           .filter((E.effective_to.is_(None)) | (E.effective_to >= ctx.pay_date)).first())
+    if row is None:
+        draft = ctx.db.query(E.id).filter(E.employee_id == ctx.emp.id, E.status == "DRAFT").first()
+        if draft is not None:
+            return ("jp_social_insurance_enrollment: the social-insurance enrolment is saved but waits for approval. The Org Admin can approve it "
+                    "(also their own entry, after confirming) under Payroll > Compliances > Japan Compliance Centre > Employee records.")
+        return "jp_social_insurance_enrollment: no Japan social-insurance enrolment is in force on the pay date."
+    missing = []
+    for kind, eligible in (("health", row.health_eligible), ("pension", row.pension_eligible)):
+        if eligible and getattr(row, f"smr_{kind}_amount", None) is None and getattr(row, f"smr_{kind}_grade", None) is None:
+            missing.append(kind)
+    if missing:
+        return (f"jp_smr: the employee is eligible for {' and '.join(missing)} insurance but no standard monthly remuneration (SMR) is recorded "
+                f"for {' / '.join(missing)}. Add the SMR grade (or amount) to the social-insurance enrolment.")
+    return None
 
 
 _HK_PROFILE_FIX = Fix(ORG_SCREEN, "Payroll > Compliances > Hong Kong Compliance Centre > Statutory profiles: import them for every employee at once "

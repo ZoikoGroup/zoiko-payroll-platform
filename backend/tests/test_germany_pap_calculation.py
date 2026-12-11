@@ -1234,3 +1234,12 @@ def test_manual_payslip_germany_path_still_blocks_on_genuine_block(db, organizat
     assert excinfo.value.error_code == "GERMANY_CEILING_NOT_AVAILABLE"
     # The one thing this rule guarantees: no wageslip row was fabricated.
     assert db.query(PayslipItem).count() == 0
+
+
+@pytest.fixture(autouse=True)
+def _legacy_failed_row_runs(monkeypatch):
+    """These tests cover how an already-created run with failed rows is retried, shown and reported. New runs now refuse blocked
+    employees with a 400 (see test_blocked_employees_refuse_run_de_mx.py), so this file opts into the legacy mode explicitly."""
+    from app.modules.payroll import service as _svc
+
+    monkeypatch.setattr(_svc, "_FAILED_ROW_RUN_COUNTRIES", frozenset({"DE", "MX"}))

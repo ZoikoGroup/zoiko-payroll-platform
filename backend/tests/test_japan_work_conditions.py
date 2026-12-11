@@ -133,8 +133,15 @@ def test_a_backdated_version_cannot_supersede_a_later_one(db, organization):
         db, organization.id, _body(effective_from=date(2026, 6, 1)), 1)
     jp.approve_work_conditions(db, organization.id, first.id, 2)
     db.commit()
-    later = jp.record_work_conditions(
-        db, organization.id, _body(effective_from=date(2026, 1, 1)), 1)
+    # Refused at capture now (it used to be stored as a DRAFT that could never be approved).
+    with pytest.raises(BadRequestException, match="on or after"):
+        jp.record_work_conditions(db, organization.id, _body(effective_from=date(2026, 1, 1)), 1)
+    # The approval-time check stays as a backstop for any row that already exists.
+    from app.modules.payroll.models import PayrollJpWorkConditions as W
+
+    later = W(organization_id=organization.id, status="DRAFT", created_by_id=1, **{**_body(effective_from=date(2026, 1, 1))})
+    db.add(later)
+    db.flush()
     with pytest.raises(BadRequestException, match="on or after"):
         jp.approve_work_conditions(db, organization.id, later.id, 2)
     assert later.status == "DRAFT"

@@ -445,3 +445,12 @@ def test_no_false_successful_payroll_records_across_all_failed_items(db, organiz
         assert item.pf == Decimal("0.00")
         assert item.esi == Decimal("0.00")
         assert item.tds == Decimal("0.00")
+
+
+@pytest.fixture(autouse=True)
+def _legacy_failed_row_runs(monkeypatch):
+    """These tests cover how an already-created run with failed rows is retried, shown and reported. New runs now refuse blocked
+    employees with a 400 (see test_blocked_employees_refuse_run_de_mx.py), so this file opts into the legacy mode explicitly."""
+    from app.modules.payroll import service as _svc
+
+    monkeypatch.setattr(_svc, "_FAILED_ROW_RUN_COUNTRIES", frozenset({"DE", "MX"}))

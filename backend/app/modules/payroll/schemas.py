@@ -66,9 +66,9 @@ class EmployeeCreate(BaseModel):
     # age 18/70 mandatory contribution window (ZP-TAX-CA-2026-001 §10 —
     # see engine/countries/canada.py's _is_age_gated_cpp_stopped).
     date_of_birth:    Optional[date] = Field(None, validation_alias="dateOfBirth")
-    ctc:              Optional[Decimal] = Decimal("0")
-    basic:            CoercedDecimal = Field(None, validation_alias="basic")
-    hra:              CoercedDecimal = Field(None, validation_alias="hra")
+    ctc:              Optional[Decimal] = Field(Decimal("0"), description="ANNUAL cost to company in the organization's currency (not monthly).")
+    basic:            CoercedDecimal = Field(None, validation_alias="basic", description="ANNUAL basic salary (not monthly): it is divided by 12 when a payslip is built. Leave empty to use the organization's Basic/HRA policy split of the CTC.")
+    hra:              CoercedDecimal = Field(None, validation_alias="hra", description="ANNUAL housing allowance (not monthly). Calculation caps it so Basic + Housing never exceeds the period gross.")
     bank_name:        Optional[str] = Field(None, validation_alias="bankName")
     bank_account:     Optional[str] = Field(None, validation_alias="bankAccountNumber")
     bank_account_holder_name: Optional[str] = Field(None, max_length=150, validation_alias="accountHolderName")
@@ -107,9 +107,9 @@ class EmployeeUpdate(BaseModel):
     status:           Optional[str] = None
     date_of_joining:  Optional[date] = Field(None, validation_alias="dateOfJoining")
     date_of_birth:    Optional[date] = Field(None, validation_alias="dateOfBirth")
-    ctc:              Optional[Decimal] = None
-    basic:            CoercedDecimal = Field(None, validation_alias="basic")
-    hra:              CoercedDecimal = Field(None, validation_alias="hra")
+    ctc:              Optional[Decimal] = Field(None, description="ANNUAL cost to company in the organization's currency (not monthly).")
+    basic:            CoercedDecimal = Field(None, validation_alias="basic", description="ANNUAL basic salary (not monthly): it is divided by 12 when a payslip is built. Leave empty to use the organization's Basic/HRA policy split of the CTC.")
+    hra:              CoercedDecimal = Field(None, validation_alias="hra", description="ANNUAL housing allowance (not monthly). Calculation caps it so Basic + Housing never exceeds the period gross.")
     bank_name:        Optional[str] = Field(None, validation_alias="bankName")
     bank_account:     Optional[str] = Field(None, validation_alias="bankAccountNumber")
     bank_account_holder_name: Optional[str] = Field(None, max_length=150, validation_alias="accountHolderName")
