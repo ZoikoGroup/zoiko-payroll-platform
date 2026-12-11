@@ -109,6 +109,13 @@ def _pack_has_income_tax_slabs(db: Session, pack_id: int) -> bool:
     )
 
 
+# Countries whose province/territory pack ADDS to the federal pack instead of replacing it (2026-12-11). Canada: an
+# employee's provincial tax comes from the province's rows via get_state_scoped_config (service.py), while CPP, EI and
+# federal tax live only in the federal pack. Letting an Active Ontario pack (CA-ON-2026-V1, which holds Ontario tax bands)
+# win here replaced the federal pack, so Ontario payslips came out with CPP 0, EI 0 and the wrong federal tax.
+ADDITIVE_PROVINCE_PACK_COUNTRIES = frozenset({"CA"})
+
+
 def _find_active_tax_pack(
     db: Session, country: str, state: Optional[str], tax_regime: Optional[str], as_of: date_cls,
     include_test_pack: bool = False,
@@ -186,7 +193,7 @@ def _find_active_tax_pack(
         test_pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state.is_(None)), test_pack=True)
         if test_pack is not None:
             return test_pack
-    if state:
+    if state and country not in ADDITIVE_PROVINCE_PACK_COUNTRIES:
         pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state == state))
         if pack and _pack_has_income_tax_slabs(db, pack.id):
             return pack

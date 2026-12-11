@@ -29337,7 +29337,7 @@ def generate_payslip_for_employee(
         employee_name = getattr(employee, "name", None) or f"Employee #{employee.id}"
         db.add(PayslipItem(
             payroll_run_id=run.id, employee_id=employee.id, organization_id=run.organization_id,
-            employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+            employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED, department=getattr(employee, "department", None),
             germany_calculation_snapshot=exc.trace,
             notes=f"[{exc.error_code}] {exc.message}",
         ))
@@ -29364,7 +29364,7 @@ def _record_country_not_entitled_item(db: Session, run: PayrollRun, emp: Payroll
     employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
     db.add(PayslipItem(
         payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-        employee_name=employee_name, country_code=emp.country_code, status=PayslipStatus.FAILED,
+        employee_name=employee_name, country_code=emp.country_code, status=PayslipStatus.FAILED, department=getattr(emp, "department", None),
         notes=f"[COUNTRY_NOT_ENTITLED] {reason}"[:2000],
     ))
     db.flush()
@@ -29489,7 +29489,7 @@ def _record_blocked_payslip(db: Session, run: PayrollRun, emp, country: str, exc
     reason = getattr(exc, "reason", None) or str(exc)
     db.add(PayslipItem(
         payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-        employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+        employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED, department=getattr(emp, "department", None),
         notes=f"[{key}] {reason}"[:2000],
     ))
     db.flush()
@@ -29740,7 +29740,7 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
             employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
             blocked_item = PayslipItem(
                 payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-                employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+                employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED, department=getattr(emp, "department", None),
                 mx_calculation_snapshot=_mx_run.blocked_snapshot(exc), notes=f"[{exc.key}] {exc.reason}"[:2000],
             )
             db.add(blocked_item)
@@ -29756,7 +29756,7 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
             employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
             db.add(PayslipItem(
                 payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-                employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+                employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED, department=getattr(emp, "department", None),
                 germany_calculation_snapshot=exc.trace,
                 # Phase 8BS: `notes` was left NULL on every blocked Germany
                 # payslip — the ONLY place the block reason ever reached
@@ -34518,9 +34518,12 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     existing_run = duplicate_query.first()
 
     if existing_run is not None:
+        # A FAILED row is not "covered": running payroll again for the period retries that employee (the generator
+        # replaces the old FAILED row), the same rule generate_payslips_for_run already applies. It used to count as
+        # covered, so a fixed employee stayed Failed for good while the preview said Ready.
         covered_ids = {
             row.employee_id for row in db.query(PayslipItem.employee_id).filter(
-                PayslipItem.payroll_run_id == existing_run.id,
+                PayslipItem.payroll_run_id == existing_run.id, PayslipItem.status != PayslipStatus.FAILED,
             ).all()
         }
         new_employee_ids = target_employee_ids - covered_ids
@@ -35214,9 +35217,10 @@ def advance_payroll_run_status(
 
     next_status = PAYROLL_STATUS_ORDER[current_idx + 1]
     # A run with no payslips has nothing to approve, authorize or pay (it used to pass every step: an Approved
-    # Cayman run with 0 employees / $0 was seen in production). Failed rows don't count: they carry no pay.
+    # Cayman run with 0 employees / $0 was seen in production). A run whose rows are all FAILED does have employees: the
+    # FAILED-row check below (and each country's own preflight) stops its approval with the reasons instead.
     has_payslips = db.query(PayslipItem.id).filter(
-        PayslipItem.payroll_run_id == run.id, PayslipItem.status != PayslipStatus.FAILED,
+        PayslipItem.payroll_run_id == run.id,
     ).first() is not None
     if not has_payslips:
         raise HTTPException(
@@ -35252,6 +35256,19 @@ def advance_payroll_run_status(
     for country in jurisdiction_hooks.countries():
         if _run_has_country_payslips(db, run, country):
             jurisdiction_hooks.call(country, "before_run_transition", db, run, next_status, approver_id)
+    # A FAILED payslip (the employee could not be calculated) stops APPROVAL, not just Paid: approving used to work and the
+    # run then stuck at Paid. Every name and reason is listed; Recalculate that employee (or untick them and run again).
+    if next_status == PayrollStatus.APPROVED:
+        failed = db.query(PayslipItem.employee_name, PayslipItem.notes).filter(
+            PayslipItem.payroll_run_id == run.id, PayslipItem.status == PayslipStatus.FAILED,
+        ).all()
+        if failed:
+            listed = "; ".join(f"{name}: {(notes or 'could not be calculated')[:200]}" for name, notes in failed[:10])
+            raise HTTPException(
+                http_status.HTTP_409_CONFLICT,
+                detail=f"{len(failed)} payslip(s) in this run failed and must be fixed before approval - {listed}. "
+                       "Fix the cause, then Recalculate those employees in the run.",
+            )
     # Approval history (Payslips › Review & Approval): written in the same
     # transaction as the change, so a status and its event never diverge.
     db.add(PayrollRunStatusEvent(
@@ -37525,6 +37542,12 @@ def _ssn_last_four(value) -> Optional[str]:
     return f"XXX-XX-{digits[-4:]}" if len(digits) >= 4 else None
 
 
+def _sin_masked(value) -> Optional[str]:
+    """Canadian SIN as printed on a payslip: XXX-XXX-123 (never the full number)."""
+    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+    return f"XXX-XXX-{digits[-3:]}" if len(digits) >= 3 else None
+
+
 def _payslip_identity_rows(country: str, data: dict) -> list:
     """Country-appropriate identity/bank-routing fields for the payslip's
     three PAN/UAN/IFSC row slots. India uses its own dedicated pan/uan/ifsc
@@ -37545,7 +37568,10 @@ def _payslip_identity_rows(country: str, data: dict) -> list:
         "US": [("SSN", _ssn_last_four(cf.get("ssn"))), ("Filing Status", cf.get("w4_filing_status")), ("ABA Routing No.", cf.get("aba_routing_number"))],
         "UK": [("NINO", cf.get("nino")), ("Tax Code", cf.get("paye_tax_code")), ("Sort Code", cf.get("sort_code"))],
         "AU": [("TFN", cf.get("tfn")), ("Super Fund USI", cf.get("super_fund_usi")), ("BSB Code", cf.get("bsb_code"))],
-        "CA": [("SIN", cf.get("sin")), ("Province", cf.get("province")), ("Transit No.", cf.get("transit_number"))],
+        # Canada: the SIN is masked to its last three digits (it was printed in full), and the third slot is the TD1
+        # claim amount - Transit / Institution are already printed by the bank-details block below (was shown twice).
+        "CA": [("SIN", _sin_masked(cf.get("sin"))), ("Province", cf.get("province")),
+               ("TD1 Claim Amount", cf.get("td1_claim_amount"))],
         "DE": [("Steuer-ID", cf.get("steuer_id")), ("Steuerklasse", cf.get("steuerklasse")), ("IBAN", cf.get("iban"))],
         # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
         # mirrors frontend/src/utils/jurisdictionLabels.js's IDENTITY_FIELD.
@@ -38362,7 +38388,12 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
             lx = col_x[i * 2]
             vx = col_x[i * 2 + 1]
             c.setFillColor(gray_900)
-            c.setFont(FB, 10)
+            # A long label ("Institution number") used to run into its value: shrink it to fit its column.
+            from reportlab.pdfbase.pdfmetrics import stringWidth as _sw
+            lbl_size = 10.0
+            while lbl_size > 7 and _sw(str(lbl), FB, lbl_size) > (vx - lx) - 5 * mm:
+                lbl_size -= 0.5
+            c.setFont(FB, lbl_size)
             c.drawString(lx + 3 * mm, baseline, lbl)
             c.setFillColor(gray_900)
             c.setFont(F, 10)

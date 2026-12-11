@@ -23,6 +23,7 @@ for (const c of ["KY", "BS"]) {
 }
 check("KY pension is the mandatory pension", getPayrollLabels("KY").employeePension === "Mandatory Pension (Employee)"
   && getPayrollLabels("KY").employerPension === "Mandatory Pension (Employer)");
+check("CA tax column is not titled just Federal Tax (it is federal + provincial)", getPayrollLabels("CA").incomeTax === "Income Tax (federal + provincial)");
 check("KYD shows the ISO code, not a US-looking $", formatCurrency(5000, "KYD").startsWith("KYD"));
 check("IN keeps its own wording", getPayrollLabels("IN").incomeTax === "TDS" && getPayrollLabels("IN").pf === "Provident Fund (PF)");
 check("UK keeps its own wording", getPayrollLabels("UK").niEmployee === "National Insurance");

@@ -13,7 +13,8 @@ const INCOME_TAX_LABELS = {
   UK: "PAYE",
   AU: "PAYG",
   DE: "Lohnsteuer",
-  CA: "Federal Tax",
+  // Canada: `tds` is federal + provincial/territorial together (canada.py), so the combined figure is never titled "Federal Tax".
+  CA: "Income Tax (federal + provincial)",
   // Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
   // real terms verified from each country's own engine module docstring
   // (backend/app/modules/payroll/engine/countries/*.py), not guessed.

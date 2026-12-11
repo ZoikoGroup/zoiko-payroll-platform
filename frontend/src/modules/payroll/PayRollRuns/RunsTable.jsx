@@ -250,7 +250,7 @@ export default function RunsTable({
                           {showIncomeTax && (
                             <td className="px-3 py-2.5 text-right whitespace-nowrap">
                               <span className="text-xs font-semibold text-error">{fmtCurrencyLocal(emp.monthlyTax, empFmt)}</span>
-                              {String(emp.country || jurisdictionCountry).toUpperCase() === "CA" && Number(emp.stateIncomeTax) > 0 && (
+                              {String(emp.country || jurisdictionCountry).toUpperCase() === "CA" && Number(emp.monthlyTax) > 0 && (emp.federalIncomeTax != null || emp.stateIncomeTax != null) && (
                                 <span className="block text-[9px] text-foreground-muted">
                                   Fed {fmtCurrencyLocal(emp.federalIncomeTax, empFmt)} · Prov {fmtCurrencyLocal(emp.stateIncomeTax, empFmt)}
                                 </span>
