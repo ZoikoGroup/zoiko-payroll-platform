@@ -11223,6 +11223,7 @@ _PAYSLIP_FIELD_LABEL_OVERRIDES = {
         "employee_pension": "MPF Mandatory Contribution (Employee)",
         "employer_pension": "MPF Mandatory Contribution (Employer)",
     },
+    "ZA": {"employee_pension": "Retirement Fund Contribution (Employee)"},
     # Saudi Arabia — the generic pension/social-security slots carry GOSI
     # branch figures; show them under their real branch names (the catalog
     # originals belong to India/UK/US). Labels only, never which column is read.
@@ -33048,6 +33049,12 @@ def _split_period_salary(
     if stored_basic is not None and stored_hra is not None:
         basic = _round2(Decimal(str(stored_basic)) / period_divisor)
         hra = _round2(Decimal(str(stored_hra)) / period_divisor)
+        # Calculation-time cap (2026-12-11): the housing allowance can never push Basic + Housing + named allowances above the
+        # period gross, so a stale or oversized stored Housing figure no longer drives "Other Allowances" negative. Only the
+        # split moves; the gross is untouched. Existing employees self-correct with no backfill.
+        headroom = monthly_gross - basic - allowance_total
+        if hra > headroom:
+            hra = _round2(max(Decimal("0"), headroom))
         special = _round2(monthly_gross - basic - hra - allowance_total)
         return basic, hra, special, allowance_items, allowance_total
     if (country or "").upper() in ("JP", "DE"):
@@ -33135,9 +33142,10 @@ def _fill_missing_basic_hra(fields: dict, db: Session = None, organization_id: O
     """Mutates `fields` in place, filling only whichever of basic/hra is
     actually missing — a value the caller did provide is never overwritten.
 
-    Germany is left blank (2026-12-11): it has no HRA structure and its engine reads only the gross, so a CTC-only German
-    employee must not be stored with an invented 50/20 Basic/Housing split (it then printed "Housing Allowance" on the payslip)."""
-    if (fields.get("country_code") or "").upper() == "DE":
+    Germany and Japan are left blank (2026-12-11): neither has an HRA structure (the Japan engine reads the whole monthly salary as
+    Basic), so a CTC-only employee must not be stored with an invented 50/20 Basic/Housing split (it then printed "Housing Allowance" and
+    "Other Allowances" on the payslip)."""
+    if (fields.get("country_code") or "").upper() in ("DE", "JP"):
         return
     if fields.get("basic") is None or fields.get("hra") is None:
         default_basic, default_hra = _default_basic_hra_from_ctc(fields.get("ctc"), db, organization_id)
@@ -34375,12 +34383,11 @@ def _run_candidates(db: Session, organization_id: int, target_ids, period_start)
     return keep, left_out
 
 
-# Countries whose run already has an established "blocked employee" contract: the run is CREATED with that employee's FAILED row
-# (reason in the notes, visible in the run, approval blocked until fixed) and the wizard keeps "Next" disabled while a ticked
-# employee is blocked. Germany and Mexico have always worked this way (their tests and screens rely on it), so the create-time
-# refusal below does not apply to them. France used to be here too; it is refused with the list like every other country
-# (owner decision 2026-12-10), so a blocked France employee never produces a run with 0 employees.
-_FAILED_ROW_RUN_COUNTRIES = frozenset({"DE", "MX"})
+# Countries whose run is CREATED with a blocked employee's FAILED row instead of being refused. EMPTY since 2026-12-11 (owner
+# decision): Germany and Mexico used to be exempt (their screens and tests relied on it); they are now refused with the list of
+# blocked employees and reasons like every other country (France moved out of here on 2026-12-10), so no run is ever created with
+# an employee who cannot be paid. The admin fixes the data or unticks the employee, which records the exclusion on the run.
+_FAILED_ROW_RUN_COUNTRIES = frozenset()
 
 
 def _refuse_if_selected_employees_blocked(db: Session, organization_id: int, employees: list, data) -> None:
@@ -37770,6 +37777,9 @@ def payslip_line_items_coded(data: dict, country: str):
         # Hong Kong: MPF employee mandatory contribution — never an income
         # tax line (no `tds` is ever set for HK).
         "HK": {"employeePension": "MPF Mandatory Contribution (Employee)"},
+        # South Africa: the employee retirement-fund contribution travels in `employee_pension` (south_africa.py); never the UK's
+        # "Workplace Pension". (UIF is `esi`, labelled above; South Africa has no "Social Security" line.)
+        "ZA": {"employeePension": "Retirement Fund Contribution (Employee)"},
     }.get(country, {})
     for lbl, key in [
         (other_labels.get("socialSecurity", "Social Security"), "socialSecurity"),
@@ -37809,6 +37819,8 @@ def payslip_line_items_coded(data: dict, country: str):
     # in the generic pf / esi / pension fields — itemise them from it, so the
     # lines add up to the stored total deductions (PCB / PIT is the tds line).
     deduction_items.extend(_snapshot_deduction_lines(data, country, with_codes=True))
+    if country == "JP":
+        deduction_items.extend(_jp_deduction_lines(data))
     # Employer-side contributions (Employer PF/ESI/Social Security/Medicare/
     # Pension/NI) are deliberately NOT shown here — this is the employee's
     # own payslip, and none of these are amounts deducted from the
@@ -37860,6 +37872,24 @@ def _de_social_insurance_split(item) -> Optional[dict]:
         return None
     stored = float(getattr(item, "pf", 0) or 0) + float(getattr(item, "esi", 0) or 0)
     return parts if abs(sum(parts.values()) - stored) < 0.015 else None
+
+
+def _jp_deduction_lines(data: dict) -> list:
+    """[(code, label, amount)] for the Japan employee deductions kept in the frozen calculation (health, long-term care, employees' pension,
+    child support, employment insurance, resident tax; zero lines omitted). Read as stored, never recomputed. Withholding income tax is the
+    `tds` line. Without these a Japanese payslip listed only the withholding and its lines did not add up to the total deductions."""
+    snap = data.get("jpCalculationSnapshot") or {}
+    lines = []
+    for key, label in (("jp_health_employee", "Health Insurance"), ("jp_care_employee", "Long-Term Care Insurance"),
+                       ("jp_epi_employee", "Employees' Pension Insurance"), ("jp_child_support_employee", "Child-Support Contribution"),
+                       ("jp_ei_employee", "Employment Insurance"), ("jp_resident_tax", "Resident Tax (special collection)")):
+        try:
+            amount = float(snap.get(key) or 0)
+        except (TypeError, ValueError):
+            amount = 0.0
+        if amount > 0:
+            lines.append((f"snapshot_{key}", label, amount))
+    return lines
 
 
 def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False) -> list:

@@ -126,7 +126,7 @@ def ae_org(db, organization):
 
 
 def _ae(db, org_id, code, facts, **kw):
-    return _emp(db, org_id, "AE", code, facts, work_state=None, basic=Decimal("9000"), hra=Decimal("3000"),
+    return _emp(db, org_id, "AE", code, facts, work_state=None, basic=Decimal("180000"), hra=Decimal("72000"),
                 date_of_joining=kw.pop("joined", date(2022, 1, 1)), date_of_birth=date(1985, 1, 1), **kw)
 
 
@@ -284,3 +284,17 @@ def test_new_routes_are_registered_with_the_right_class():
     assert ready["data_class"] == "worker" and set(ready["principals"]) == {"org_admin", "payroll_admin"}
     for path in ("/api/super-admin/compliance/pack-completeness", "/api/super-admin/compliance/pack-windows"):
         assert by[("GET", path)]["data_class"] == "platform" and by[("GET", path)]["principals"] == ["super_admin"]
+
+
+def test_uae_a_monthly_basic_typed_as_annual_is_flagged_and_the_engine_agrees(db, ae_org):
+    from app.modules.payroll import service
+
+    bad = _emp(db, ae_org.id, "AE", "MONTHLY", {"nationality_category": "EXPATRIATE", "eos_regime": "TRADITIONAL"}, work_state=None,
+               basic=Decimal("9000"), hra=Decimal("3000"), date_of_joining=date(2022, 1, 1), date_of_birth=date(1985, 1, 1))
+    row = {r["employeeId"]: r for r in service.preview_payroll_run(db, ae_ready_org_id(ae_org), [bad.id], "AE", START, PAY, pay_date=PAY)["employees"]}[bad.id]
+    found = [f for f in _ready(db, ae_org.id, "AE")["employees"] if f["employeeId"] == bad.id]
+    assert row.get("blocked") and found and "annual" in found[0]["reason"].lower()
+
+
+def ae_ready_org_id(org):
+    return org.id

@@ -90,14 +90,17 @@ def test_generator_makes_a_failed_row_for_a_blocked_employee_of_any_country_and_
     assert not str(items[ok.id].status).upper().endswith("FAILED")
 
 
-def test_germany_mexico_keep_their_failed_row_contract_at_create_france_is_refused(db, organization):
-    """DE / MX runs are created WITH the blocked employee's FAILED row (approval stays blocked); the create-time refusal is for
-    the other countries. Pinned so the two contracts cannot drift into each other."""
+@pytest.mark.parametrize("country", ["DE", "MX"])
+def test_germany_mexico_refuse_a_run_with_a_blocked_employee_like_every_other_country(db, organization, country):
+    """DE and MX used to create the run WITH a FAILED row for the blocked employee. They now refuse with a 400 listing the
+    employee, exactly like France and the rest, and no run is created."""
     from app.modules.payroll import service
-    from app.modules.payroll.models import PayslipItem
+    from app.modules.payroll.models import PayrollRun
 
-    assert {"DE", "MX"} <= set(service._FAILED_ROW_RUN_COUNTRIES) and "FR" not in service._FAILED_ROW_RUN_COUNTRIES
-    de = _emp(db, organization.id, "DE1", "DE")
-    run = service.create_payroll_run(db, None, _create(employeeIds=[de.id]), organization.id)
-    item = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id, PayslipItem.employee_id == de.id).one()
-    assert str(item.status).upper().endswith("FAILED") and item.notes
+    assert not service._FAILED_ROW_RUN_COUNTRIES
+    emp = _emp(db, organization.id, f"{country}1", country)
+    with pytest.raises(Exception) as exc:
+        service.create_payroll_run(db, None, _create(employeeIds=[emp.id]), organization.id)
+    assert getattr(exc.value, "status_code", None) == 400
+    assert f"{country}1" in str(exc.value) or emp.name in str(exc.value)
+    assert db.query(PayrollRun).filter(PayrollRun.organization_id == organization.id).count() == 0

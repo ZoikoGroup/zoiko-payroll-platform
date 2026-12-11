@@ -18,9 +18,10 @@ Mexico / Netherlands organisation routers:
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import _role_value, get_current_org_admin, get_current_payroll_operator
@@ -220,6 +221,23 @@ def jp_approve_worker_tax_profile(profile_id: int,
                                         _actor(current_user), actor_role=_role_value(current_user),
                                         confirmed=confirmed)
     return _commit(db, row)
+
+
+@router.get("/worker-tax-profiles/diagnosis",
+            summary="Why each Japan employee's worker tax profile does or does not resolve on a pay date (read-only)")
+def jp_diagnose_worker_tax_profiles(pay_date: date = Query(..., alias="payDate"),
+                                    current_user=Depends(get_current_payroll_operator),
+                                    db: Session = Depends(get_db)):
+    return jp.diagnose_worker_tax_profiles(db, _org_id(current_user), pay_date)
+
+
+@router.delete("/drafts/{kind}/{row_id}",
+               summary="Discard a DRAFT Japan version that was never approved (org admin; approved history is kept)")
+def jp_discard_draft_version(kind: str, row_id: int, current_user=Depends(get_current_org_admin),
+                             db: Session = Depends(get_db)):
+    result = jp.discard_draft_version(db, _org_id(current_user), kind, row_id, _actor(current_user))
+    db.commit()
+    return result
 
 
 # ── social insurance enrolment / events ─────────────────────────────────────

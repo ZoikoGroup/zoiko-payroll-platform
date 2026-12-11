@@ -105,7 +105,7 @@ def _za() -> List[Declared]:
     return [
         _dob(),
         Declared("za_tax_residency", "Tax residency", "select", ("RESIDENT", "NON_RESIDENT")),
-        Declared("za_employment_type", "Employment type", "select", ("STANDARD", "NON_STANDARD")),
+        Declared("za_employment_type", "SARS employment category", "select", ("STANDARD", "NON_STANDARD")),
         Declared("za_is_director", "Company director", "select", _YES_NO),
         Declared("za_medical_scheme_member", "Medical scheme member", "select", _YES_NO),
         Declared("za_medical_dependants", "Medical scheme dependants (0 if none)", "text", pattern=r"^\d{1,2}$",

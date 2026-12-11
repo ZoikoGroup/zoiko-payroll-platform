@@ -166,10 +166,15 @@ JPPack = _Pack
 
 def _status_active(obj, key, pack, pay_date):
     status = _upper(_field(obj, "status"))
-    if status and status != ACTIVE:
+    # A version a LATER one has superseded still governs the dates it covered (the resolver only hands over a version whose range
+    # contains the pay date; the end-date check below enforces it). DRAFT and anything else is never usable.
+    if status and status not in (ACTIVE, "SUPERSEDED"):
         pack.block(key, f"row is {status}, not ACTIVE")
     start = _as_date(_field(obj, "effective_from"))
     end = _as_date(_field(obj, "effective_to"))
+    if status == "SUPERSEDED" and end is None:
+        # A supersession always closes the range the day before the newer version starts; an open-ended one is inconsistent data.
+        pack.block(key, "row is SUPERSEDED but has no closed effective range")
     if start is not None and start > pay_date:
         pack.block(key, "row is not yet effective on the pay date")
     if end is not None and end < pay_date:

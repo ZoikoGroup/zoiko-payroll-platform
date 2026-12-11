@@ -1,3 +1,4 @@
+import pytest
 """
 tests/test_germany_payroll_summary_report.py
 ------------------------------------------------
@@ -263,3 +264,12 @@ def test_report_is_tenant_isolated(db, organization, monkeypatch):
     assert report["blockedEmployees"] == []
     assert all(e["employeeId"] != emp_other_org.id for e in report.get("blockedEmployees", []))
     assert report["grossPay"]["amount"] == "520.00"  # not 1040.00 — the other org's payslip must never leak in
+
+
+@pytest.fixture(autouse=True)
+def _legacy_failed_row_runs(monkeypatch):
+    """These tests cover how an already-created run with failed rows is retried, shown and reported. New runs now refuse blocked
+    employees with a 400 (see test_blocked_employees_refuse_run_de_mx.py), so this file opts into the legacy mode explicitly."""
+    from app.modules.payroll import service as _svc
+
+    monkeypatch.setattr(_svc, "_FAILED_ROW_RUN_COUNTRIES", frozenset({"DE", "MX"}))
