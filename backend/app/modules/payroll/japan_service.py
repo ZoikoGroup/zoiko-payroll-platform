@@ -180,9 +180,12 @@ def _jp_models():
 
 def _jp_one_active(db: Session, model, organization_id: int, employee_id: Optional[int],
                    as_of: date, label: str):
+    # The version whose effective range contains ``as_of`` governs it. A version that a LATER one has superseded (SUPERSEDED, its
+    # range closed the day before the newer one starts) still governs the period it covered; the newer version only takes over from its
+    # own effective date. A DRAFT / REJECTED row is never used, and nothing is invented when no version covers the date.
     q = (db.query(model)
          .filter(model.organization_id == organization_id,
-                 model.status == "ACTIVE",
+                 model.status.in_(("ACTIVE", "SUPERSEDED")),
                  model.effective_from <= as_of,
                  (model.effective_to.is_(None)) | (model.effective_to >= as_of)))
     if employee_id is not None:
@@ -1179,6 +1182,18 @@ def _jp_create_version(db: Session, model, organization_id: int, employee_id: Op
     query = db.query(model).filter(model.organization_id == organization_id)
     if employee_id is not None:
         query = query.filter(model.employee_id == employee_id)
+    start = data.get("effective_from")
+    if start is not None:
+        # One live version per effective date. A second capture at the same date used to create a DRAFT beside the ACTIVE one that could
+        # never be approved ("A version on or after this effective date already exists") and could not be removed either.
+        clash = query.filter(model.effective_from >= start, model.status.in_(("ACTIVE", "DRAFT"))).order_by(model.effective_from, model.id).first()
+        if clash is not None:
+            if clash.status == "DRAFT":
+                raise BadRequestException(
+                    f"A draft version effective {clash.effective_from.isoformat()} already waits for approval. Approve it, or choose a later effective date.")
+            raise BadRequestException(
+                f"An approved version effective {clash.effective_from.isoformat()} already exists on or after this effective date. "
+                "Choose an effective date after it.")
     prior = query.order_by(model.effective_from.desc(), model.id.desc()).first()
     row = model(organization_id=organization_id, status="DRAFT",
                 created_by_id=actor_id, previous_version_id=getattr(prior, "id", None),
@@ -1425,7 +1440,7 @@ def employee_summary(db: Session, organization_id: int, employee_id: int,
 
     def in_force(model, employee_scoped=True):
         q = db.query(model).filter(model.organization_id == organization_id,
-                                   model.status == "ACTIVE",
+                                   model.status.in_(("ACTIVE", "SUPERSEDED")),
                                    model.effective_from <= as_of,
                                    (model.effective_to.is_(None)) | (model.effective_to >= as_of))
         if employee_scoped:

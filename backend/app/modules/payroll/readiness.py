@@ -379,7 +379,7 @@ def _nz_employer(ctx: Ctx):
 def _jp_registration(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpEmployerRegistration as R
 
-    row = (ctx.db.query(R).filter(R.organization_id == ctx.org_id, R.status == "ACTIVE", R.effective_from <= ctx.pay_date)
+    row = (ctx.db.query(R).filter(R.organization_id == ctx.org_id, R.status.in_(("ACTIVE", "SUPERSEDED")), R.effective_from <= ctx.pay_date)
            .filter((R.effective_to.is_(None)) | (R.effective_to >= ctx.pay_date)).first())
     return None if row else "There is no ACTIVE Japan employer registration in force on the pay date."
 
@@ -894,7 +894,8 @@ def _nz_tax_profile(ctx: Ctx):
 def _jp_profile(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpWorkerTaxProfile as P
 
-    row = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status == "ACTIVE", P.effective_from <= ctx.pay_date)
+    # The version whose range contains the pay date governs it, even when a later version has superseded it going forward.
+    row = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status.in_(("ACTIVE", "SUPERSEDED")), P.effective_from <= ctx.pay_date)
            .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
     if row:
         return None

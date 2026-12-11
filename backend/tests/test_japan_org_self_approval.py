@@ -85,13 +85,15 @@ def test_a_creator_who_is_not_an_org_admin_cannot_self_approve(db, organization,
     from app.modules.payroll import japan_service as jp
 
     for role in ("payroll_admin", "employee", None):
-        for label, fn, row, _active in _records(db, organization, emp)[:1]:
+        records = _records(db, organization, emp)
+        for label, fn, row, _active in records[:1]:
             with pytest.raises(BadRequestException, match="four-eyes"):
                 getattr(jp, fn)(db, organization.id, row.id, ME, actor_role=role, confirmed=True)
             db.refresh(row)
             assert row.status == "DRAFT" and row.approval_mode is None
+        for _label, _fn, row, _active in records:       # one waiting draft per effective date: clear them before the next role
             db.delete(row)
-            db.commit()
+        db.commit()
 
 
 def test_a_different_person_approves_as_second_user_without_any_confirmation(db, organization, emp):
