@@ -33142,9 +33142,10 @@ def _fill_missing_basic_hra(fields: dict, db: Session = None, organization_id: O
     """Mutates `fields` in place, filling only whichever of basic/hra is
     actually missing — a value the caller did provide is never overwritten.
 
-    Germany is left blank (2026-12-11): it has no HRA structure and its engine reads only the gross, so a CTC-only German
-    employee must not be stored with an invented 50/20 Basic/Housing split (it then printed "Housing Allowance" on the payslip)."""
-    if (fields.get("country_code") or "").upper() == "DE":
+    Germany and Japan are left blank (2026-12-11): neither has an HRA structure (the Japan engine reads the whole monthly salary as
+    Basic), so a CTC-only employee must not be stored with an invented 50/20 Basic/Housing split (it then printed "Housing Allowance" and
+    "Other Allowances" on the payslip)."""
+    if (fields.get("country_code") or "").upper() in ("DE", "JP"):
         return
     if fields.get("basic") is None or fields.get("hra") is None:
         default_basic, default_hra = _default_basic_hra_from_ctc(fields.get("ctc"), db, organization_id)

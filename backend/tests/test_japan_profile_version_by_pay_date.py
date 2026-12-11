@@ -209,3 +209,16 @@ def test_readiness_flags_an_eligible_employee_with_no_smr_and_stays_quiet_once_i
     row.smr_health_grade, row.smr_pension_grade = 20, 20
     db.commit()
     assert readiness._jp_social_insurance(ctx()) is None
+
+
+def test_a_ctc_only_japan_employee_is_not_given_an_invented_basic_housing_split():
+    from decimal import Decimal
+
+    from app.modules.payroll import service
+
+    jp = {"country_code": "JP", "ctc": Decimal("9000000")}
+    service._fill_missing_basic_hra(jp)
+    assert jp.get("basic") is None and jp.get("hra") is None          # whole salary stays in Basic on the payslip
+    other = {"country_code": "IN", "ctc": Decimal("9000000")}
+    service._fill_missing_basic_hra(other)
+    assert other["basic"] is not None and other["hra"] is not None      # countries with a housing structure keep the default
