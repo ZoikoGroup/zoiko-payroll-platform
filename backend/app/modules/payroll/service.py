@@ -34453,6 +34453,23 @@ def _record_run_exclusions(db: Session, run: PayrollRun, organization_id: int, r
     db.commit()
 
 
+def _discard_run_if_empty(db: Session, run_id: int) -> bool:
+    """Delete a just-created run that ended up with no payslips at all, so a failed or empty generation never leaves a
+    0-employee run in the list. Returns True when the run was removed. Never raises: a failure here is logged and the
+    caller's own error (if any) is what the user sees."""
+    try:
+        db.rollback()
+        if db.query(PayslipItem.id).filter(PayslipItem.payroll_run_id == run_id).first() is not None:
+            return False
+        db.query(PayrollRun).filter(PayrollRun.id == run_id).delete(synchronize_session=False)
+        db.commit()
+        return True
+    except Exception:                                    # noqa: BLE001 - cleanup must not hide the original error
+        db.rollback()
+        logging.getLogger("zoiko").exception("[payroll-run] could not remove empty run %s after payslip generation", run_id)
+        return False
+
+
 def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, organization_id: int = None) -> PayrollRun:
     # Resolve and store the calculation mode on the run for auditing
     calculation_mode = _resolve_calculation_mode(db, organization_id, data.calculation_mode)
@@ -34552,6 +34569,12 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     _left_out: list = []
     if data.auto_generate_payslips:
         _keep, _left_out = _run_candidates(db, organization_id, target_employee_ids, data.period_start)
+        if not _keep:
+            # Nobody in this request can be paid for the period: refuse instead of saving a run with 0 employees.
+            reasons = "; ".join(f"{x['name']}: {x['reason']}" for x in _left_out[:5])
+            raise BadRequestException(
+                "No payroll run was created: none of the selected employees can be paid for this period"
+                + (f" ({reasons})." if reasons else " (no active employees selected)."))
         _refuse_if_selected_employees_blocked(db, organization_id, _keep, data)
         override = enforce_attendance_readiness(
             db, organization_id, data.period_start, data.period_end,
@@ -34594,7 +34617,13 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
         _record_attendance_override(db, run, override, created_by)
 
     if data.auto_generate_payslips:
-        run = generate_payslips_for_run(db, run, organization_id, employee_ids=data.employeeIds)
+        try:
+            run = generate_payslips_for_run(db, run, organization_id, employee_ids=data.employeeIds)
+        except Exception:
+            # The run row is already saved; a generation failure used to leave it behind as an empty Draft
+            # (listed with 0 employees / $0, and approvable). Remove it when it holds no payslips, then re-raise.
+            _discard_run_if_empty(db, run.id)
+            raise
         _record_run_exclusions(db, run, organization_id, data.employeeIds, _left_out)
 
     log_activity(db, organization_id, f"Payroll run '{run.period_label}' created.",
@@ -35184,6 +35213,17 @@ def advance_payroll_run_status(
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail="This run has already reached its final status.")
 
     next_status = PAYROLL_STATUS_ORDER[current_idx + 1]
+    # A run with no payslips has nothing to approve, authorize or pay (it used to pass every step: an Approved
+    # Cayman run with 0 employees / $0 was seen in production). Failed rows don't count: they carry no pay.
+    has_payslips = db.query(PayslipItem.id).filter(
+        PayslipItem.payroll_run_id == run.id, PayslipItem.status != PayslipStatus.FAILED,
+    ).first() is not None
+    if not has_payslips:
+        raise HTTPException(
+            http_status.HTTP_409_CONFLICT,
+            detail="This run has no employees, so it cannot be approved, authorized or paid. "
+                   "Delete it and create the run again with the employees to pay.",
+        )
     if next_status == PayrollStatus.PAID:
         unresolved_statuses = {
             item_status for (item_status,) in db.query(PayslipItem.status).filter(
@@ -37780,7 +37820,7 @@ def payslip_line_items_coded(data: dict, country: str):
         "JM": {"socialSecurity": "NIS", "employeePension": "National Housing Trust (NHT)", "niEmployee": "Education Tax"},
         "TT": {"socialSecurity": "NIS"},
         "BS": {"socialSecurity": "NIB"},
-        "KY": {"socialSecurity": "NIB Pension"},
+        "KY": {"socialSecurity": "NIB Pension", "employeePension": "Mandatory Pension (Employee)"},
         # Singapore reuses employee_pension for employee CPF.
         "SG": {"employeePension": "CPF (Employee)"},
         # Hong Kong: MPF employee mandatory contribution — never an income

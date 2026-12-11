@@ -72,7 +72,16 @@ const INCOME_TAX_LABELS = {
 // (ZP-SA-ENG-001 — the engine NEVER returns a `tds` key and tds stays 0.00).
 // United Arab Emirates (docs/uae): no income tax on employment income; the
 // statutory payroll lines are pension contributions and gratuity accrual.
-const NO_PAYROLL_INCOME_TAX = new Set(["HK", "SA", "AE"]);
+// Cayman Islands and Bahamas: no personal income tax at all (their engines always return tds 0), so they
+// must never fall back to India's "TDS" heading on the review screen or the payslip.
+const NO_PAYROLL_INCOME_TAX = new Set(["HK", "SA", "AE", "KY", "BS"]);
+const NO_INCOME_TAX_LABELS = {
+  SA: "No income tax withheld (GOSI only)",
+  AE: "No personal income tax (UAE)",
+  KY: "No income tax (Cayman Islands)",
+  BS: "No income tax (Bahamas)",
+  HK: "Salaries Tax (not withheld)",
+};
 // Countries whose engine does not use India's PF / ESI / Professional Tax or the UK's Workplace Pension / National Insurance fields as
 // such: they show neutral wording instead of another country's statutory names (never a guessed statute). Their real lines are in
 // the country's own breakdown.
@@ -115,7 +124,7 @@ const SOCIAL_SECURITY_LABELS = {
 const EMPLOYER_SOCIAL_SECURITY_LABELS = { CA: "Employer CPP Contribution", BR: "CPP (Employer INSS)", SA: "GOSI SANED / Unemployment (Employer)" };
 const MEDICARE_LABELS = { AU: "Medicare Levy Surcharge (MLS)" };
 const EMPLOYER_PENSION_LABELS = { AU: "Superannuation (Employer)", HK: "MPF Mandatory Contribution (Employer)", SA: "GOSI Pension (Employer)",
-  PL: "PPK (Employer)", MY: "EPF (Employer)" };
+  PL: "PPK (Employer)", MY: "EPF (Employer)", KY: "Mandatory Pension (Employer)" };
 const CHURCH_TAX_LABELS = { DE: "Kirchensteuer" };
 const SOLIDARITY_SURCHARGE_LABELS = { DE: "Solidaritätszuschlag" };
 // Trinidad reuses the `professionalTax` field for its Health Surcharge (see
@@ -138,6 +147,9 @@ const EMPLOYEE_PENSION_LABELS = {
   SA: "GOSI Pension (Employee)",
   // South Africa — the employee's retirement fund contribution (employee_pension)
   ZA: "Retirement Fund Contribution",
+  // Cayman Islands — mandatory pension under the National Pensions Act (employee share), never the UK's
+  // "Workplace Pension". Same wording as the backend report-field label.
+  KY: "Mandatory Pension (Employee)",
 };
 const NI_EMPLOYEE_LABELS = { JM: "Education Tax" };
 
@@ -195,7 +207,7 @@ export function getPayrollLabels(country) {
   const c = (country || "IN").toUpperCase();
   return {
     incomeTax: NO_PAYROLL_INCOME_TAX.has(c)
-      ? (c === "SA" ? "No income tax withheld (GOSI only)" : c === "AE" ? "No personal income tax (UAE)" : "Salaries Tax (not withheld)")
+      ? NO_INCOME_TAX_LABELS[c]
       : (INCOME_TAX_LABELS[c] || "TDS"),
     noPayrollIncomeTax: NO_PAYROLL_INCOME_TAX.has(c),
     pf: PF_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Employee statutory contributions" : "Provident Fund (PF)"),

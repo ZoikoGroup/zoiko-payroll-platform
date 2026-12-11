@@ -378,7 +378,14 @@ def test_approved_ch_runs_refuse_add_and_recalculate(db, ch):
 
 
 def test_runs_without_ch_payslips_skip_every_ch_hook(db, ch):
-    run = _run(db, ch.org, 3)                                             # no payslips at all
+    run = _run(db, ch.org, 3)                                             # no CH payslips: one non-CH payslip only
+    other = PayrollEmployee(organization_id=ch.org.id, employee_code="SYN-IN", name="Synthetic IN", country_code="IN",
+                            status="Active")
+    db.add(other)
+    db.flush()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=other.id, organization_id=ch.org.id, employee_name=other.name,
+                       country_code="IN"))
+    db.commit()
     service.advance_payroll_run_status(db, run.id, PREPARER, ch.org.id)
     service.advance_payroll_run_status(db, run.id, PREPARER, ch.org.id)   # self-approval allowed: no CH payslip
     db.refresh(run)

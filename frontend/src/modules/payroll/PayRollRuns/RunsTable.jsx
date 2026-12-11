@@ -143,7 +143,12 @@ export default function RunsTable({
       <div className="space-y-5">
         {[...employeesByCountry.entries()].map(([country, countryEmployees]) => {
           const contributionColumns = countryEmployees[0]?.contribComponents || [];
-          const incomeTaxLabel = getPayrollLabels(country).incomeTax;
+          const countryLabels = getPayrollLabels(country);
+          const incomeTaxLabel = countryLabels.incomeTax;
+          // A country with no payroll income tax (Cayman, Bahamas, HK, SA, UAE) gets no tax column - never a
+          // column of $0.00 under another country's name. Kept if any row somehow carries a tax figure.
+          const showIncomeTax = !isSimple && !(countryLabels.noPayrollIncomeTax
+            && countryEmployees.every((emp) => !(Number(emp.monthlyTax) > 0)));
           const selectedIds = countryEmployees.map((emp) => emp.id);
           const allCountrySelected = selectedIds.every((id) => selectedEmployees.includes(id));
           const currency = countryEmployees.find((emp) => emp.currency)?.currency
@@ -184,7 +189,7 @@ export default function RunsTable({
                       {!isSimple && contributionColumns.map((col) => (
                         <th key={col.id} className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{col.label}</th>
                       ))}
-                      {!isSimple && <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{incomeTaxLabel}</th>}
+                      {showIncomeTax && <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{incomeTaxLabel}</th>}
                       <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{isSimple ? "LOP Deduction" : "Extra / Benefits"}</th>
                       <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Net Pay</th>
                       <th className="px-3 py-2.5 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Status</th>
@@ -242,7 +247,7 @@ export default function RunsTable({
                               {fmtCurrencyLocal(emp.blocked || emp.notCalculated ? null : (empContribs[col.id] ?? 0), empFmt)}
                             </td>
                           ))}
-                          {!isSimple && (
+                          {showIncomeTax && (
                             <td className="px-3 py-2.5 text-right whitespace-nowrap">
                               <span className="text-xs font-semibold text-error">{fmtCurrencyLocal(emp.monthlyTax, empFmt)}</span>
                               {String(emp.country || jurisdictionCountry).toUpperCase() === "CA" && Number(emp.stateIncomeTax) > 0 && (
@@ -316,7 +321,7 @@ export default function RunsTable({
     );
   }
 
-  const listColumns = ["Period", "Employees", "Gross", "Deductions", "Net", "Status", "Submitted", "Actions"];
+  const listColumns = ["Period", "Employees", "Gross", "Deductions", "Net", "Status", "Pay Date", "Actions"];
 
   return (
     <>
@@ -325,7 +330,7 @@ export default function RunsTable({
           <thead>
             <tr className="bg-surface-muted border-b border-border">
               {listColumns.map((col) => (
-                <th key={col} className={`px-3 py-3.5 text-[10px] font-bold uppercase tracking-widest text-foreground-muted ${col === "Gross" || col === "Deductions" || col === "Net" || col === "Submitted" ? "text-right" : col === "Actions" ? "text-center" : "text-left"}`}>
+                <th key={col} className={`px-3 py-3.5 text-[10px] font-bold uppercase tracking-widest text-foreground-muted ${col === "Gross" || col === "Deductions" || col === "Net" || col === "Pay Date" ? "text-right" : col === "Actions" ? "text-center" : "text-left"}`}>
                   {col}
                 </th>
               ))}

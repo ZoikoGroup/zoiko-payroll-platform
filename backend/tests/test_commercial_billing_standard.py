@@ -136,6 +136,19 @@ _authorized_run = PayrollRun(
 )
 _db.add(_authorized_run)
 _db.flush()
+
+def _give_run_one_payslip(run):
+    """Approval now refuses a run with no payslips (2026-12-11), so the in-flight run carries one synthetic pending payslip."""
+    from app.modules.payroll.models import PayrollEmployee, PayslipItem
+    emp = PayrollEmployee(organization_id=run.organization_id, employee_code=f"SYN{run.id}", name="Synthetic Employee",
+                          country_code="IN", status="Active")
+    _db.add(emp)
+    _db.flush()
+    _db.add(PayslipItem(payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
+                        employee_name=emp.name))
+    _db.flush()
+
+_give_run_one_payslip(_authorized_run)
 _dunning_state = BillingDunningState(
     organization_id=_dunning_org.id,
     stage=DunningStage.RESTRICT_NEW_RUN.value,

@@ -1,0 +1,127 @@
+"""Cayman Islands real payroll run, end to end (2026-12-11).
+
+Production showed Cayman runs listed with 0 employees / $0 (one of them Approved): the preview said "Ready" for 5 employees,
+then "Approve & Continue" left an empty run behind. These tests drive the same path the button does (create_payroll_run with
+payslips) for an org whose home country is Cayman, and pin that an empty run can never be approved, authorized or paid.
+Synthetic data only. Lazy app.* imports (tests/conftest.py)."""
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+START, END, PAY = date(2026, 11, 1), date(2026, 11, 30), date(2026, 11, 30)
+# Monthly gross 5,000 / 7,000 / 3,750 / 4,000 / 3,166.67 (the screenshot's run).
+CTCS = [Decimal("60000"), Decimal("84000"), Decimal("45000"), Decimal("48000"), Decimal("38000")]
+
+
+@pytest.fixture(autouse=True)
+def _sqlite_and_no_attendance_gate(db, organization):
+    from app.modules.payroll import service
+
+    raw = db.connection().connection.dbapi_connection
+    if hasattr(raw, "create_function"):                       # SQLite: the business-code generator's Postgres advisory lock
+        raw.create_function("pg_advisory_xact_lock", 1, lambda key: 1)
+    orig = service.enforce_attendance_readiness
+    service.enforce_attendance_readiness = lambda *a, **k: None
+    yield
+    service.enforce_attendance_readiness = orig
+
+
+@pytest.fixture()
+def ky_org(db, organization):
+    organization.country = "KY"
+    db.commit()
+    return organization
+
+
+def _employees(db, org_id):
+    from app.modules.payroll.models import PayrollEmployee
+
+    out = []
+    for i, ctc in enumerate(CTCS, 1):
+        e = PayrollEmployee(organization_id=org_id, employee_code=f"KY{i}", name=f"Synthetic KY {i}", country_code="KY",
+                            ctc=ctc, status="Active", compliance_fields={})
+        db.add(e)
+        out.append(e)
+    db.commit()
+    return out
+
+
+def _create(employee_ids, **kw):
+    from app.modules.payroll.schemas import PayrollRunCreate
+
+    base = dict(periodStart=START, periodEnd=END, payDate=PAY, periodLabel="Nov 1-30, 2026", employeeIds=employee_ids)
+    base.update(kw)
+    return PayrollRunCreate(**base)
+
+
+def test_cayman_run_creates_one_payslip_per_employee_with_pension_and_no_tax(db, ky_org):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayslipItem
+
+    emps = _employees(db, ky_org.id)
+    run = service.create_payroll_run(db, None, _create([e.id for e in emps]), ky_org.id)
+    items = {i.employee_id: i for i in db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id)}
+    assert len(items) == 5
+    assert run.employee_count == 5
+    first = items[emps[0].id]
+    assert not str(first.status).upper().endswith("FAILED"), first.notes
+    assert first.gross_pay == Decimal("5000.00")
+    assert first.employee_pension == Decimal("250.00") and first.employer_pension == Decimal("250.00")
+    assert (first.tds or 0) == 0
+    assert first.net_pay == Decimal("4750.00")
+    assert run.total_gross == Decimal("22916.67")
+
+
+def test_a_run_with_no_payslips_cannot_be_approved_authorized_or_paid(db, ky_org):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollRun
+
+    run = PayrollRun(organization_id=ky_org.id, period_label="Aug 1-31, 2026", period_start=date(2026, 8, 1),
+                     period_end=date(2026, 8, 31), pay_date=date(2026, 8, 31), status="Draft")
+    db.add(run)
+    db.commit()
+    with pytest.raises(Exception) as exc:
+        for _ in range(4):
+            service.advance_payroll_run_status(db, run.id, None, ky_org.id)
+    assert "no employees" in str(getattr(exc.value, "detail", exc.value)).lower()
+    db.refresh(run)
+    assert str(getattr(run.status, "value", run.status)) in ("Draft", "Review")
+
+
+def test_nobody_payable_refuses_the_run_instead_of_saving_an_empty_one(db, ky_org):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollRun
+
+    emps = _employees(db, ky_org.id)
+    for e in emps:
+        e.date_of_joining = date(2026, 12, 1)                     # all join after the November period starts
+    db.commit()
+    with pytest.raises(Exception) as exc:
+        service.create_payroll_run(db, None, _create([e.id for e in emps]), ky_org.id)
+    assert "no payroll run was created" in str(getattr(exc.value, "detail", exc.value)).lower()
+    assert db.query(PayrollRun).count() == 0
+
+
+def test_generation_failure_removes_the_new_empty_run(db, ky_org, monkeypatch):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollRun
+
+    emps = _employees(db, ky_org.id)
+
+    def boom(*a, **k):
+        raise RuntimeError("synthetic generation failure")
+
+    monkeypatch.setattr(service, "generate_payslips_for_run", boom)
+    with pytest.raises(RuntimeError):
+        service.create_payroll_run(db, None, _create([e.id for e in emps]), ky_org.id)
+    assert db.query(PayrollRun).count() == 0                        # no orphan 0-employee Draft run
+
+
+def test_a_run_with_payslips_still_advances(db, ky_org):
+    from app.modules.payroll import service
+
+    emps = _employees(db, ky_org.id)
+    run = service.create_payroll_run(db, None, _create([e.id for e in emps]), ky_org.id)
+    run = service.advance_payroll_run_status(db, run.id, None, ky_org.id)
+    assert str(getattr(run.status, "value", run.status)) != "Draft"

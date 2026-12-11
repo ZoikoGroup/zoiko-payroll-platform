@@ -129,7 +129,7 @@ function groupedNumber(value, code, precision) {
 
 // Currencies shown with their ISO code instead of a symbol: right-to-left Arabic symbols (AED, SAR ...) scramble next to Latin
 // digits in a table or PDF, and one symbol is shared by several currencies (¥: JPY / CNY, kr: DKK / NOK / SEK, ₨: LKR / NPR / PKR).
-export const ISO_CODE_CURRENCIES = new Set(['AED', 'SAR', 'QAR', 'KWD', 'BHD', 'OMR', 'JPY', 'CNY', 'DKK', 'NOK', 'SEK', 'LKR', 'NPR', 'PKR']);
+export const ISO_CODE_CURRENCIES = new Set(['AED', 'SAR', 'QAR', 'KWD', 'BHD', 'OMR', 'JPY', 'CNY', 'DKK', 'NOK', 'SEK', 'LKR', 'NPR', 'PKR', 'KYD']);
 export const displaySymbol = (code) => (ISO_CODE_CURRENCIES.has(code) ? code : (CURRENCY_MASTER[code]?.symbol ?? (code || '')));
 
 export function formatCurrency(amount, code, position = 'before') {
