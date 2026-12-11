@@ -205,10 +205,24 @@ def test_ci_gate_blocks_deploy_on_the_privacy_suite():
         jobs = wf["jobs"]
         needs = jobs["deploy"]["needs"]
         assert "test" in ([needs] if isinstance(needs, str) else needs), name
-        suite = [s for s in jobs["test"]["steps"] if "pytest" in s.get("run", "")]
-        assert suite and all(s.get("working-directory") == "backend" for s in suite), name
-        # the whole suite: no path filter narrows it below tests/privacy
-        assert all(s["run"].split("pytest", 1)[1].split()[:1] in ([], ["-q"]) for s in suite), name
+        if "test-shard" in jobs:
+            # Sharded: `test` passes only when every shard passed, and the shards together run every
+            # tests/**/test_*.py file (round-robin over the whole tree, no path filter).
+            gate_needs = jobs["test"]["needs"]
+            assert "test-shard" in ([gate_needs] if isinstance(gate_needs, str) else gate_needs), name
+            gate = " ".join(s.get("run", "") for s in jobs["test"]["steps"])
+            assert '"${{ needs.test-shard.result }}" = "success"' in gate, name
+            shards = jobs["test-shard"]["strategy"]["matrix"]["shard"]
+            suite = [s for s in jobs["test-shard"]["steps"] if "python -m pytest" in s.get("run", "")]
+            assert suite and all(s.get("working-directory") == "backend" for s in suite), name
+            for s in suite:
+                assert "find tests -name 'test_*.py'" in s["run"] and "$(cat shard_files.txt)" in s["run"], name
+                assert f"-v t={len(shards)} " in s["run"] and shards == list(range(1, len(shards) + 1)), name
+        else:
+            suite = [s for s in jobs["test"]["steps"] if "pytest" in s.get("run", "")]
+            assert suite and all(s.get("working-directory") == "backend" for s in suite), name
+            # the whole suite: no path filter narrows it below tests/privacy
+            assert all(s["run"].split("pytest", 1)[1].split()[:1] in ([], ["-q"]) for s in suite), name
         if "privacy-isolation" in jobs:                     # a dedicated gate, when present, must still gate
             assert "privacy-isolation" in needs, name
         steps = [s.get("name", "") for s in jobs["deploy"]["steps"]]

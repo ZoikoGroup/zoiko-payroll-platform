@@ -176,6 +176,45 @@ def _isolated_redis_cache():
     cache_module.reset_redis_client()
 
 
+_TENANT_CONTEXT_MODULE = "app.core.authz.tenant_context"
+_TENANT_CONTEXT_SESSION_EVENTS = ("do_orm_execute", "after_begin")
+
+
+@pytest.fixture(autouse=True)
+def _one_live_tenant_data_layer():
+    """Every test runs with exactly ONE tenant data layer: the module copy now in sys.modules.
+
+    Several test files (billing, checkout, assist, ...) drop the app modules from
+    sys.modules and import fresh copies for their own run. Each copy of
+    app.core.authz.tenant_context registers its Session-class listeners
+    (do_orm_execute, after_begin) and nothing ever removes them, so afterwards
+    two data layers run on every query: the stale one raises its own
+    WorkerDataAccessDenied class and filters on classes that no longer exist.
+    Its lru_cached worker-table map (keyed by mapped classes) can likewise be
+    built during such a file. Serially tests/privacy happened to run before any
+    of them; in parallel shards it does not. Production never re-imports, so this
+    is test isolation only: drop stale copies' listeners, make sure the live
+    copy's are registered, and rebuild its map."""
+    import sys
+
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    live = sys.modules.get(_TENANT_CONTEXT_MODULE)
+    for name in _TENANT_CONTEXT_SESSION_EVENTS:
+        registered = list(getattr(Session.dispatch, name)._clslevel.get(Session, ()))
+        for fn in registered:
+            if getattr(fn, "__module__", None) == _TENANT_CONTEXT_MODULE and (
+                    live is None or fn.__globals__ is not vars(live)):
+                event.remove(Session, name, fn)
+                current = getattr(live, fn.__name__, None) if live is not None else None
+                if current is not None and not event.contains(Session, name, current):
+                    event.listen(Session, name, current)
+    if live is not None:
+        live._worker_mappers.cache_clear()
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _no_real_smtp(monkeypatch):
     """Guarantee no test ever opens a real SMTP connection.
