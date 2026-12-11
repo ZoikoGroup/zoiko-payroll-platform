@@ -270,6 +270,9 @@ def build_filings(db: Session, run, actor_id) -> list:
             original = _latest(db, run.organization_id, getattr(employee, "legal_entity_id", None),
                                original_run.pay_date, EI, "ORIGINAL")
             if original is None:
+                if rem.profile_or_none(db, run.organization_id, getattr(employee, "legal_entity_id", None),
+                                       original_run.pay_date) is None:
+                    continue               # the original payday was paid without an employer profile (2026-12-10)
                 _conflict("NZ_FILING_MISSING", "the corrected payday has no filing to amend.")
             payload = {"schedule": EI, "amendment": True, "amends": original.id,
                        "correctionId": snapshot.get("correctionId"), "employeeId": item.employee_id,
@@ -282,7 +285,9 @@ def build_filings(db: Session, run, actor_id) -> list:
                       key=lambda x: (x is not None, x or 0))
     out = []
     for entity in entities:
-        profile = rem._profile(db, run.organization_id, entity, run.pay_date)
+        profile = rem.profile_or_none(db, run.organization_id, entity, run.pay_date)
+        if profile is None:
+            continue                       # no employer profile yet: nz_remittance.rebuild_run builds it later
         rate_map, _slabs, _pack = nzs._nz_pack_in_force(db, run.pay_date)
         version = rem.signed_amount(rate_map, "nz_filing_payload_version")
         run_ids, payday_items, chosen = _payday_items(db, run, entity)

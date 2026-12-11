@@ -63,8 +63,15 @@ def test_an_empty_amount_blocks(key):
     _blocks(ctx(pack=build_pack({key: None})), f"PL_ROW_MISSING:{key}")
 
 
-def test_a_pay_date_outside_the_pack_blocks():
-    _blocks(ctx(pay_date=date(2027, 1, 31), registration_overrides={"accident_rate_to": None}), "PL_ROW_MISSING")
+def test_a_pay_date_after_the_pack_carries_the_last_values():
+    # Owner decision 2026-12-10: January 2027 calculates with the 2026 values (recorded) until a 2027 pack is Active.
+    pl = _pl(ctx(pay_date=date(2027, 1, 31), registration_overrides={"accident_rate_to": None}))
+    assert pl["pl_zus_employee"]["EMERYTALNE"] == "780.80"
+    assert any(f["code"] == "PL_PACK_CARRIED_FORWARD" for f in pl["fallbacks"])
+
+
+def test_a_pay_date_before_the_pack_still_blocks():
+    _blocks(ctx(pay_date=date(2025, 12, 31)), "PL_ROW_MISSING")
 
 
 def test_no_pay_date_blocks():
@@ -72,16 +79,21 @@ def test_no_pay_date_blocks():
 
 
 # ── applicability (PL-002, PL-006, spec §3 high-risk control) ──────────────
+# Owner decision 2026-12-10 (run like Sweden / the Netherlands): the legal standard value, recorded, no block.
 @pytest.mark.parametrize("fact", ["other_titles_declared", "a1_certificate", "is_student", "is_pensioner"])
-def test_a_missing_high_risk_fact_blocks(fact):
-    _blocks(ctx(profile_overrides={fact: None}), f"PL_FACT_MISSING:{fact}")
+def test_a_blank_high_risk_fact_uses_the_standard_value(fact):
+    pl = _pl(ctx(profile_overrides={fact: None}))
+    assert pl["pl_net"] == "5608.91"
+    assert any(f["code"] == "PL_PROFILE_STANDARD_FIELDS" and fact in f["detail"] for f in pl["fallbacks"])
 
 
 @pytest.mark.parametrize("flag, obligation", [("cov_pension", "EMERYTALNE"), ("cov_disability", "RENTOWE"),
                                               ("cov_sickness", "CHOROBOWE"), ("cov_accident", "WYPADKOWE"),
                                               ("cov_health", "ZDROWOTNE")])
-def test_unknown_coverage_blocks_rather_than_guessing(flag, obligation):
-    _blocks(ctx(profile_overrides={flag: None}), f"PL_COVERAGE_UNKNOWN:{obligation}")
+def test_blank_coverage_is_mandatory_under_an_employment_contract(flag, obligation):
+    pl = _pl(ctx(profile_overrides={flag: None}))
+    assert pl["obligations"][obligation]["applies"] is True
+    assert pl["pl_net"] == "5608.91"
 
 
 @pytest.mark.parametrize("overrides, code", [
@@ -91,33 +103,50 @@ def test_unknown_coverage_blocks_rather_than_guessing(flag, obligation):
     ({"tax_residency": "NON_RESIDENT"}, "PL_NON_RESIDENT_UNSUPPORTED"),
     ({"other_titles_declared": True}, "PL_MULTI_TITLE_UNSUPPORTED"),
     ({"a1_certificate": True}, "PL_A1_UNSUPPORTED"),
-    ({"status": "DRAFT"}, "PL_PROFILE_NOT_ACTIVE"),
-    ({"effective_from": date(2026, 4, 1)}, "PL_PROFILE_NOT_ACTIVE"),
     ({"fund_exemption_code": "AGE_60_64"}, "PL_FUND_EXEMPTION_UNSIGNED"),
 ])
-def test_unsupported_or_unapproved_profiles_block(overrides, code):
+def test_unsupported_profiles_still_block(overrides, code):
     _blocks(ctx(profile_overrides=overrides), code)
 
 
-@pytest.mark.parametrize("overrides, code", [
-    ({"status": "DRAFT"}, "PL_REGISTRATION_NOT_ACTIVE"),
-    ({"fp_fs_applicable": None}, "PL_FUND_APPLICABILITY_UNKNOWN:FP_FS"),
-    ({"fgsp_applicable": None}, "PL_FUND_APPLICABILITY_UNKNOWN:FGSP"),
-    ({"accident_rate_pct": None}, "PL_ACCIDENT_RATE_MISSING"),
-])
-def test_registration_gaps_block(overrides, code):
-    _blocks(ctx(registration_overrides=overrides), code)
+# Owner decision 2026-12-10 (run like Sweden / the Netherlands): the legal standard value, recorded, no block.
+@pytest.mark.parametrize("overrides", [{"status": "DRAFT"}, {"effective_from": date(2026, 4, 1)}])
+def test_a_profile_not_in_force_uses_the_standard_profile(overrides):
+    pl = _pl(ctx(profile_overrides=overrides))
+    assert pl["pl_net"] == "5608.91"
+    assert any(f["code"] == "PL_PROFILE_STANDARD" for f in pl["fallbacks"])
 
 
-def test_missing_profile_registration_and_ppk_state_block():
-    _blocks(ctx(pl_profile=None), "PL_PROFILE_MISSING")
-    _blocks(ctx(pl_registration=None), "PL_REGISTRATION_MISSING")
-    _blocks(ctx(ppk_state=None), "PL_PPK_STATE_MISSING")
+@pytest.mark.parametrize("overrides", [{"status": "DRAFT"}, {"fp_fs_applicable": None}, {"fgsp_applicable": None},
+                                       {"accident_rate_pct": None}])
+def test_registration_gaps_use_the_standard_values(overrides):
+    pl = _pl(ctx(registration_overrides=overrides))
+    assert pl["obligations"]["FP_FS"]["applies"] is True and pl["obligations"]["FGSP"]["applies"] is True
+    assert pl["trace"]["applicability"]["WYPADKOWE"]["applies"] is True
+    assert pl["pl_zus_employer"]["WYPADKOWE"] == "133.60"                      # 8000 x 1.67%
+    assert pl["fallbacks"]
+
+
+def test_no_records_at_all_calculates_with_the_standard_values():
+    pl = _pl(ctx(pl_profile=None, pl_registration=None, ppk_state=None))
+    codes = {f["code"] for f in pl["fallbacks"]}
+    assert {"PL_PROFILE_STANDARD", "PL_REGISTRATION_STANDARD", "PL_PPK_SKIPPED"} <= codes
+    assert pl["obligations"]["PPK"]["applies"] is False
+    assert pl["pl_ppk_employee"]["BASIC"] == "0.00"
+    assert pl["pl_zus_employee"]["EMERYTALNE"] == "780.80"                     # 8000 x 9.76%
+    assert pl["pl_zus_employer"]["WYPADKOWE"] == "133.60"                      # statutory 1.67%
+
+
+def test_an_unknown_ppk_state_still_blocks():
+    _blocks(ctx(ppk_state="MAYBE"), "PL_PPK_STATE_MISSING")
 
 
 def test_accident_rate_follows_the_contribution_year():
-    # The 2025/26 rate ends 31 March 2026; April needs the next contribution year's rate.
-    _blocks(ctx(pay_date=date(2026, 4, 30)), "PL_ACCIDENT_RATE_MISSING")
+    # The 2025/26 rate ended 31 March 2026: it is carried (and marked) until the new year's rate is recorded.
+    carried = _pl(ctx(pay_date=date(2026, 4, 30)))
+    assert carried["pl_zus_employer"]["WYPADKOWE"] == "133.60"
+    assert carried["trace"]["applicability"]["WYPADKOWE"]["applies"] is True
+    assert any(f["code"] == "PL_ACCIDENT_RATE_CARRIED" for f in carried["fallbacks"])
     pl = _pl(ctx(pay_date=date(2026, 4, 30), registration_overrides={
         "accident_rate_pct": Decimal("0.93"), "accident_rate_from": date(2026, 4, 1),
         "accident_rate_to": date(2027, 3, 31)}))
@@ -143,18 +172,31 @@ def test_components_must_add_up_to_gross():
     _blocks(ctx(components={"SALARY": Decimal("7000")}), "PL_COMPONENTS_MISMATCH")
 
 
-def test_unmapped_gross_blocks():
-    _blocks(ctx(components=None, pl_components=None, basic=Decimal("7000")), "PL_COMPONENTS_UNMAPPED")
+# Owner decision 2026-12-10 (run like Sweden / the Netherlands): the legal standard value, recorded, no block.
+def test_pay_beyond_the_salary_is_mapped_as_an_allowance():
+    pl = _pl(ctx(components=None, pl_components=None, basic=Decimal("7000")))
+    assert pl["trace"]["bases"]["PIT"]["base"] == "8000.00"
+    assert any(f["code"] == "PL_COMPONENTS_MAPPED" for f in pl["fallbacks"])
 
 
 def test_unknown_component_blocks():
     _blocks(ctx(components={"COMMISSION": Decimal("8000")}), "PL_COMPONENT_UNKNOWN:COMMISSION")
 
 
-@pytest.mark.parametrize("component", ["OVERTIME_50", "BONUS", "BENEFIT_IN_KIND", "SICK_PAY_EMPLOYER"])
-def test_unsigned_treatment_blocks_when_non_zero(component):
-    _blocks(ctx(components={"SALARY": Decimal("7000"), component: Decimal("1000")}),
-            f"PL_EARNING_CLASS_REVIEW:PIT:{component}")
+# Owner decision 2026-12-10 (run like Sweden / the Netherlands): the legal standard value, recorded, no block.
+@pytest.mark.parametrize("component", ["OVERTIME_50", "BONUS", "BENEFIT_IN_KIND"])
+def test_unreviewed_pay_is_ordinary_remuneration(component):
+    pl = _pl(ctx(components={"SALARY": Decimal("7000"), component: Decimal("1000")}))
+    assert pl["trace"]["bases"]["PIT"]["base"] == "8000.00"
+    assert pl["trace"]["bases"]["EMERYTALNE"]["base"] == "8000.00"
+    assert any(f["code"] == f"PL_EARNING_CLASS_STANDARD:{component}" for f in pl["fallbacks"])
+
+
+def test_unreviewed_sick_pay_is_pit_and_health_only():
+    pl = _pl(ctx(components={"SALARY": Decimal("7000"), "SICK_PAY_EMPLOYER": Decimal("1000")}))
+    bases = pl["trace"]["bases"]
+    assert bases["PIT"]["base"] == "8000.00" and bases["ZDROWOTNE"]["base"] == "8000.00"
+    assert bases["EMERYTALNE"]["base"] == "7000.00"
 
 
 def test_a_zero_review_component_is_harmless():
@@ -354,12 +396,11 @@ def test_result_never_carries_identifiers():
         assert forbidden not in text.lower()
 
 
-def test_simple_mode_is_blocked():
+def test_simple_mode_runs_without_statutory():
     from app.modules.payroll.engine.resolver import calculate_payroll
 
-    with pytest.raises(PLCalculationBlockedError) as raised:
-        calculate_payroll(ctx(), "simple")
-    assert raised.value.key == "PL_SIMPLE_MODE_UNSUPPORTED"
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    assert calculate_payroll(ctx(), "simple").tds == 0
 
 
 def test_engine_modules_are_pure():

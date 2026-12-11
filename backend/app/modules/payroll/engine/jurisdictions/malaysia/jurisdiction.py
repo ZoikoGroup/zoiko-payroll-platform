@@ -41,7 +41,10 @@ def _territory(pack: MyPack, assignment) -> tuple:
 def resolve(pack: MyPack, assignment, assignments, start: date, end: date) -> dict:
     """{"territory", "holidayState", "assignmentId", "rule"} for the period."""
     if assignment is None:
-        pack.block(E.TERRITORY_UNRESOLVED, "no approved work assignment covers the period end (MY-003)")
+        # Owner decision 2026-12-10: no assignment -> Peninsular Malaysia + Labuan (recorded).
+        territory, state = content.DEFAULT_TERRITORY
+        pack.fallback("MY_TERRITORY_STANDARD", "no work assignment: Peninsular Malaysia + Labuan is used")
+        assignment = {"labour_territory": territory, "holiday_state": state, "status": "ACTIVE", "id": None}
     territory, state = _territory(pack, assignment)
     def overlaps(a) -> bool:
         a_from, a_to = as_date(field(a, "effective_from")), as_date(field(a, "effective_to"))

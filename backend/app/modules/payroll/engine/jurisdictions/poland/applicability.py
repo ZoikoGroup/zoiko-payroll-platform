@@ -21,21 +21,33 @@ _COVERAGE_FLAGS = {"EMERYTALNE": "cov_pension", "RENTOWE": "cov_disability", "CH
 _REQUIRED_FACTS = ("other_titles_declared", "a1_certificate", "is_student", "is_pensioner")
 
 
-def _require_active(pack: PlPack, record, missing: str, inactive: str, name: str, on: date) -> None:
-    if record is None:
-        pack.block(missing, f"no {name} is on record")
-    if upper(field(record, "status")) != "ACTIVE":
-        pack.block(inactive, f"the {name} is not ACTIVE (four-eyes approval required)")
-    if not in_window(field(record, "effective_from"), field(record, "effective_to"), on):
-        pack.block(inactive, f"the {name} is not in force on the pay date")
+def _usable(record, on: date) -> bool:
+    return (record is not None and upper(field(record, "status")) == "ACTIVE"
+            and in_window(field(record, "effective_from"), field(record, "effective_to"), on))
+
+
+def _with_defaults(pack: PlPack, record, defaults: dict, on: date, code: str, name: str) -> dict:
+    """Owner decision 2026-12-10: the recorded values when an ACTIVE record is in force, every blank field (or the
+    whole record when there is none) from the legal standard values, each use recorded on the payslip."""
+    if not _usable(record, on):
+        pack.fallback(code, f"no {name} in force on the pay date: the standard values are used")
+        return {**defaults, "status": "ACTIVE"}
+    out = dict(record) if isinstance(record, dict) else {k: v for k, v in vars(record).items()
+                                                          if not k.startswith("_")}
+    blanks = [k for k, v in defaults.items() if v is not None and out.get(k) in (None, "")]
+    for key in blanks:
+        out[key] = defaults[key]
+    if blanks:
+        pack.fallback(f"{code}_FIELDS", f"blank {name} field(s) {', '.join(sorted(blanks))}: standard values used")
+    return out
 
 
 def determine(ctx, pack: PlPack, pay_date: date) -> dict:
-    profile = getattr(ctx, "pl_profile", None)
-    registration = getattr(ctx, "pl_registration", None)
-    _require_active(pack, profile, E.PROFILE_MISSING, E.PROFILE_NOT_ACTIVE, "worker statutory profile", pay_date)
-    _require_active(pack, registration, E.REGISTRATION_MISSING, E.REGISTRATION_NOT_ACTIVE,
-                    "employer registration", pay_date)
+    profile = _with_defaults(pack, getattr(ctx, "pl_profile", None), content.DEFAULT_WORKER_PROFILE, pay_date,
+                             "PL_PROFILE_STANDARD", "worker profile")
+    registration = _with_defaults(pack, getattr(ctx, "pl_registration", None), content.DEFAULT_EMPLOYER_REGISTRATION,
+                                  pay_date,
+                                  "PL_REGISTRATION_STANDARD", "employer registration")
 
     # Scope (spec §1, D2): signed scope rows, never assumed.
     contract = upper(field(profile, "contract_type"))
@@ -67,12 +79,25 @@ def determine(ctx, pack: PlPack, pay_date: date) -> dict:
     accident = None
     if obligations["WYPADKOWE"]["applies"]:
         rate = field(registration, "accident_rate_pct")
-        if rate in (None, "") or not in_window(field(registration, "accident_rate_from"),
-                                               field(registration, "accident_rate_to"), pay_date):
-            pack.block(E.ACCIDENT_RATE_MISSING, "no evidenced accident rate covers the pay date (contribution year)")
-        accident = {"ratePct": str(rate), "source": upper(field(registration, "accident_rate_source")),
-                    "from": str(as_date(field(registration, "accident_rate_from"))),
-                    "to": str(as_date(field(registration, "accident_rate_to")) or "")}
+        rate_from = as_date(field(registration, "accident_rate_from"))
+        rate_to = as_date(field(registration, "accident_rate_to"))
+        source = upper(field(registration, "accident_rate_source"))
+        carried = False
+        if rate not in (None, "") and rate_from is not None and pay_date >= rate_from:
+            # Owner decision 2026-12-10: past its contribution year (1 April - 31 March) the last recorded rate stays
+            # in use until the company records the new one.
+            carried = rate_to is not None and pay_date > rate_to
+            if carried:
+                pack.fallback("PL_ACCIDENT_RATE_CARRIED", f"the accident rate recorded for {rate_from} - {rate_to} "
+                                                          "is carried past its contribution year")
+        elif rate in (None, "") or rate_from is not None:
+            # No usable recorded rate: the statutory rate for payers with up to 9 insured persons.
+            rate, source = content.DEFAULT_ACCIDENT_RATE_PCT, "STATUTORY_DEFAULT_UP_TO_9_INSURED"
+            pack.fallback("PL_ACCIDENT_RATE_STANDARD", "no accident rate covers the pay date: the statutory 1.67% "
+                                                       "rate for payers with up to 9 insured persons is used")
+        registration["accident_rate_pct"] = rate
+        accident = {"ratePct": str(rate), "source": source, "from": str(rate_from or ""), "to": str(rate_to or ""),
+                    "carried": carried}
 
     exemption = field(profile, "fund_exemption_code")
     for obligation, flag in (("FP_FS", "fp_fs_applicable"), ("FGSP", "fgsp_applicable")):
@@ -94,8 +119,13 @@ def determine(ctx, pack: PlPack, pay_date: date) -> dict:
 
     ppk = getattr(ctx, "pl_ppk", None)
     state = upper(field(ppk, "state"))
-    if not state or state not in content.PPK_STATES:
-        pack.block(E.PPK_STATE_MISSING, "the PPK participation state is not recorded (spec §7)")
+    if not state:
+        # Owner decision 2026-12-10: PPK depends on the employee's own choice, so it is never assumed; with no
+        # participation recorded it is skipped (0) and listed, not blocked.
+        state = "NOT_RECORDED"
+        pack.fallback("PL_PPK_SKIPPED", "no PPK participation recorded: PPK skipped")
+    elif state not in content.PPK_STATES:
+        pack.block(E.PPK_STATE_MISSING, "the PPK participation state is not a known state (spec §7)")
     obligations["PPK"] = {"applies": state == "ENROLLED",
                           "reason": E.R_PPK_ENROLLED if state == "ENROLLED" else E.R_PPK_NOT_ENROLLED + state}
 

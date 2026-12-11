@@ -92,9 +92,10 @@ function EmployerProfiles() {
       <JPRecordSection
         key={version}
         title="Employer profile (per legal employer)" testId="nz-employer-profiles"
-        description="Filing method, remittance class, ACC classification unit and references (never secrets). Set the employer IRD number on the DRAFT, approve it (second user), then verify it (second user)."
+        description="Filing method, remittance class, ACC classification unit and references (never secrets). Set the employer IRD number on the DRAFT, then approve and verify it (you can do both yourself). Payroll runs without it; it is used for the IRD payday filing and remittances."
+        createdNotice="Captured as DRAFT — approve it to use it for the IRD filing and remittances."
         load={listNzEmployerProfiles} create={createNzEmployerProfile}
-        empty="No employer profile — New Zealand payroll is blocked until one is approved and verified."
+        empty="No employer profile yet — payroll still runs; save one to build the IRD payday filing and remittances."
         columns={[{ label: "In force", render: period }, { label: "Legal name", key: "legal_name" },
           { label: "Filing / remittance", render: (r) => `${r.filing_method} · ${r.remittance_class}` },
           { label: "Employer IRD", render: (r) => (r.employer_ird_vault_id ? "On file (masked)" : "Missing") },

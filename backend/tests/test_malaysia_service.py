@@ -95,18 +95,17 @@ def _setup(w):
 
 
 # ── versioned records and four-eyes ────────────────────────────────────────
-def test_registration_needs_a_second_approver_and_hrd_evidence(world):
+def test_registration_is_live_on_save_by_one_person_and_needs_hrd_evidence(world):
     from app.modules.payroll import malaysia_service as my
 
     w = world
     row = my.record_my_employer_registration(w.db, w.org, {
         "effective_from": "2026-01-01", "legal_name": "X", "hasil_employer_no": "e-123 4567",
         "hrd_category": "NOT_REGISTERED"}, w.a, "setup")
-    assert row.status == "DRAFT" and row.hasil_employer_no == "E1234567"
+    # Owner decision 2026-12-10: one identified person; the record is ACTIVE on save.
+    assert row.status == "ACTIVE" and row.hasil_employer_no == "E1234567" and row.approved_by_id == w.a
     w.db.commit()
-    with pytest.raises(Exception, match="(?i)four|approv|same"):
-        my.approve_my_employer_registration(w.db, w.org, row.id, w.a)
-    assert my.approve_my_employer_registration(w.db, w.org, row.id, w.b).status == "ACTIVE"
+    assert my.approve_my_employer_registration(w.db, w.org, row.id, w.a).status == "ACTIVE"   # no-op
     base = {"effective_from": "2026-02-01", "legal_name": "X", "hasil_employer_no": "E1234567"}
     for bad, message in (({"hrd_category": "COMPULSORY"}, "HRD category needs"),
                          ({"hrd_category": "HEADCOUNT_10"}, "hrd_category"),
@@ -182,8 +181,23 @@ def test_declarations_need_evidence_valid_values_and_one_tax_year(world):
     row = my.record_my_declaration(w.db, w.org, w.employee.id, base, w.a)
     assert (row.status, row.tax_year) == ("RECEIVED", 2026)
     w.db.commit()
+    assert my.approve_my_declaration(w.db, w.org, row.id, w.a).status == "APPROVED"  # one person (2026-12-10)
+
+
+def test_a_tp3_keeps_its_second_person(world):
+    """TP3 posts prior-employer amounts to the year-to-date ledger: that stays four-eyes."""
+    from app.modules.payroll import malaysia_service as my
+
+    w = world
+    row = my.record_my_declaration(w.db, w.org, w.employee.id, {
+        "declaration_type": "TP3", "value": {"priorEmployer": "Old Co", "accumulators": {"PCB_PAID": "300"}},
+        "received_at": "2026-02-01", "effective_from": "2026-02-01", "source_channel": "PAPER",
+        "evidence_ref": "scan"}, w.a)
+    w.db.commit()
     with pytest.raises(Exception):
-        my.approve_my_declaration(w.db, w.org, row.id, w.a)                         # four-eyes
+        my.approve_my_declaration(w.db, w.org, row.id, w.a)
+    w.db.rollback()
+    assert my.approve_my_declaration(w.db, w.org, row.id, w.b).status == "APPROVED"
 
 
 def test_a_new_declaration_supersedes_and_history_is_kept(world):
@@ -298,22 +312,23 @@ def test_inputs_from_the_records_drive_the_engine(world, with_pcb):
     assert result.net_pay == Decimal("4315.35") and result.my_result["my_epf"]["employee"] == "550.00"
 
 
-def test_inputs_need_a_pay_date_and_missing_records_block(world):
+def test_inputs_need_a_pay_date_and_missing_records_use_standard_values(world):
     from app.modules.payroll import malaysia_service as my
-    from app.modules.payroll.engine.countries.malaysia import MYCalculationBlockedError, calculate
+    from app.modules.payroll.engine.countries.malaysia import calculate
 
     w = world
     with pytest.raises(BadRequestException, match="pay date"):
         my.calc_inputs(w.db, None, w.employee, None)
     inputs = my.calc_inputs(w.db, None, w.employee, None, as_of=PAY_DATE, period=PERIOD)
     assert inputs["my_profile"] is None and inputs["my_registration"] is None and inputs["my_assignment"] is None
-    with pytest.raises(MYCalculationBlockedError, match="MY_PROFILE_MISSING"):
-        calculate(_context(inputs))
+    codes = {f["code"] for f in calculate(_context(inputs))["my_result"]["fallbacks"]}
+    assert {"MY_PROFILE_STANDARD", "MY_REGISTRATION_STANDARD", "MY_TERRITORY_STANDARD"} <= codes
     _setup(w)
     without_period = my.calc_inputs(w.db, None, w.employee, None, as_of=PAY_DATE)    # the preview has none
     assert without_period["my_period_start"] is None
-    with pytest.raises(MYCalculationBlockedError, match="MY_PERIOD_MISSING"):
-        calculate(_context(without_period))
+    out = calculate(_context(without_period))["my_result"]                        # the pay date's month
+    assert out["trace"]["period"] == ["2026-03-01", "2026-03-31"]
+    assert "MY_PERIOD_STANDARD" in [f["code"] for f in out["fallbacks"]]
 
 
 def test_freeze_and_replay_reproduce_the_same_hashes(world, with_pcb):
@@ -364,7 +379,7 @@ def test_run_calc_inputs_take_the_period_from_the_run(world):
     assert (inputs["my_pay_date"], inputs["my_period_start"], inputs["my_period_end"]) == (PAY_DATE, *PERIOD)
 
 
-def test_approval_is_refused_while_preflight_finds_problems(world, with_pcb):
+def test_approval_stops_only_on_a_missing_pack_snapshot_negative_net_or_hold(world, with_pcb):
     from fastapi import HTTPException
 
     from app.modules.payroll import malaysia_service as my
@@ -374,14 +389,13 @@ def test_approval_is_refused_while_preflight_finds_problems(world, with_pcb):
     _setup(w)
     run, _item = _run_with_payslip(w)
     codes = {p["code"] for p in my.my_run_preflight(w.db, run)}
-    assert {"CONTENT_PACK_OUT_OF_DATE", "MISSING_IDENTIFIER"} <= codes             # no Active pack, no NRIC
-    assert "MY_TAX_RESIDENCE_REVIEW" not in codes and "MY_ASSIGNMENT_MISSING" not in codes
+    assert codes == {"CONTENT_PACK_OUT_OF_DATE"}             # no Active pack; a missing NRIC is a filing input only
     with pytest.raises(HTTPException) as raised:
         my.before_run_transition(w.db, run, PayrollStatus.APPROVED, w.b)
-    assert raised.value.status_code == 409 and "MISSING_IDENTIFIER" in raised.value.detail
+    assert raised.value.status_code == 409 and "CONTENT_PACK_OUT_OF_DATE" in raised.value.detail
 
 
-def test_preflight_flags_review_residence_expired_pass_and_no_assignment(world, with_pcb):
+def test_preflight_leaves_residence_work_pass_and_assignment_on_the_record(world, with_pcb):
     from app.modules.payroll import malaysia_service as my
 
     w = world
@@ -400,7 +414,8 @@ def test_preflight_flags_review_residence_expired_pass_and_no_assignment(world, 
                          employee_name=w.employee.name, country_code="MY", gross_pay=Decimal("5000")))
     w.db.commit()
     codes = {p["code"] for p in my.my_run_preflight(w.db, run)}
-    assert {"MY_SNAPSHOT_MISSING", "MY_ASSIGNMENT_MISSING", "MY_TAX_RESIDENCE_REVIEW", "MY_WORK_PASS_EXPIRED"} <= codes
+    assert "MY_SNAPSHOT_MISSING" in codes
+    assert not codes & {"MY_ASSIGNMENT_MISSING", "MY_TAX_RESIDENCE_REVIEW", "MY_WORK_PASS_EXPIRED"}
 
 
 def test_paid_posts_the_ledger_once_and_needs_the_approved_fingerprint(world, with_pcb):
@@ -588,7 +603,7 @@ def test_submission_is_recorded_by_a_second_person_and_cancel_needs_a_reason(wor
     assert my.cancel_my_employer_event(w.db, w.org, other.id, w.a, "entered twice").status == "CANCELLED"
 
 
-def test_overdue_events_and_missing_holds_stop_approval(world, signed_pack, with_pcb):
+def test_a_missing_clearance_hold_stops_approval_an_overdue_event_does_not(world, signed_pack, with_pcb):
     from fastapi import HTTPException
 
     from app.modules.payroll import malaysia_service as my
@@ -600,8 +615,8 @@ def test_overdue_events_and_missing_holds_stop_approval(world, signed_pack, with
     _event(w, "CP21", "2026-06-30")                                                  # needs a hold
     run, _item = _run_with_payslip(w)
     codes = {p["code"] for p in my.my_run_preflight(w.db, run)}
-    assert {"MY_EVENT_OVERDUE", "MY_CLEARANCE_HOLD_REQUIRED"} <= codes
-    with pytest.raises(HTTPException, match="MY_EVENT_OVERDUE"):
+    assert "MY_CLEARANCE_HOLD_REQUIRED" in codes and "MY_EVENT_OVERDUE" not in codes
+    with pytest.raises(HTTPException, match="MY_CLEARANCE_HOLD_REQUIRED"):
         my.before_run_transition(w.db, run, PayrollStatus.APPROVED, w.b)
 
 

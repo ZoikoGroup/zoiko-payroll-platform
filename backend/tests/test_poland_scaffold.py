@@ -183,7 +183,7 @@ def test_poland_never_falls_through_to_the_generic_calculator():
     assert standard._COUNTRY_CALC["PL"] is not standard._calc_generic
 
 
-@pytest.mark.parametrize("mode", ["simple", "standard", "enterprise"])
+@pytest.mark.parametrize("mode", ["standard", "enterprise"])  # simple runs everywhere (2026-12-10)
 def test_every_calculation_mode_is_blocked(mode):
     from app.modules.payroll.engine.base import PayrollContext
     from app.modules.payroll.engine.countries.poland import PLCalculationBlockedError
@@ -195,7 +195,7 @@ def test_every_calculation_mode_is_blocked(mode):
     assert isinstance(raised.value, MissingComplianceConfigurationError)
     # Phase 3: the engine exists, but a bare context (no pay date, profile or
     # pack) is refused with a named reason - never a generic result.
-    expected = "PL_SIMPLE_MODE_UNSUPPORTED" if mode == "simple" else "PL_PAY_DATE_MISSING"
+    expected = "PL_PAY_DATE_MISSING"
     assert raised.value.key == expected
 
 

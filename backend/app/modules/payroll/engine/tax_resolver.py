@@ -70,6 +70,32 @@ def _normalize_regime_label(value: Optional[str]) -> Optional[str]:
     return value
 
 
+# Owner decision 2026-12-10: India's tax regime (Old / New) is an INCOME-TAX choice. Social security and the other
+# statutory deductions - PF / EPS / EDLI, ESI, Professional Tax, Labour Welfare Fund, gratuity - apply identically
+# under both regimes, so a regime tag on one of those rows is never used to drop it. Production pack
+# IN-PAYROLL-FY2026-27 tags pf / esi / esi_wage_ceiling "New Tax Regime", which made every Old-regime employee's PF
+# and ESI silently 0.
+_IN_REGIME_INDEPENDENT_PREFIXES = ("pf", "eps_", "edli_", "esi", "pt_", "lwf_", "gratuity_")
+
+
+def is_regime_independent_key(component_key: Optional[str], country: Optional[str] = "IN") -> bool:
+    """True for an India rate the tax regime never filters out (social security / PT / LWF / gratuity)."""
+    if (country or "").upper() != "IN" or not component_key:
+        return False
+    key = component_key.strip().lower()
+    return key == "pt" or key.startswith(_IN_REGIME_INDEPENDENT_PREFIXES)
+
+
+def rate_applies_to_regime(row, regime: Optional[str], country: Optional[str] = None) -> bool:
+    """Whether a ContributionRate row applies to an employee on `regime`: an untagged row, a row tagged for that
+    regime, or (India) a social-security row whatever its tag."""
+    label = _normalize_regime_label(getattr(row, "tax_regime", None))
+    if label is None or label == regime:
+        return True
+    row_country = country or getattr(row, "jurisdiction_country", None)
+    return is_regime_independent_key(getattr(row, "component_key", None), row_country)
+
+
 def _pack_has_income_tax_slabs(db: Session, pack_id: int) -> bool:
     return (
         db.query(TaxSlab.id)
@@ -81,6 +107,13 @@ def _pack_has_income_tax_slabs(db: Session, pack_id: int) -> bool:
         .first()
         is not None
     )
+
+
+# Countries whose province/territory pack ADDS to the federal pack instead of replacing it (2026-12-11). Canada: an
+# employee's provincial tax comes from the province's rows via get_state_scoped_config (service.py), while CPP, EI and
+# federal tax live only in the federal pack. Letting an Active Ontario pack (CA-ON-2026-V1, which holds Ontario tax bands)
+# win here replaced the federal pack, so Ontario payslips came out with CPP 0, EI 0 and the wrong federal tax.
+ADDITIVE_PROVINCE_PACK_COUNTRIES = frozenset({"CA"})
 
 
 def _find_active_tax_pack(
@@ -160,7 +193,7 @@ def _find_active_tax_pack(
         test_pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state.is_(None)), test_pack=True)
         if test_pack is not None:
             return test_pack
-    if state:
+    if state and country not in ADDITIVE_PROVINCE_PACK_COUNTRIES:
         pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state == state))
         if pack and _pack_has_income_tax_slabs(db, pack.id):
             return pack
@@ -175,9 +208,9 @@ def _find_active_tax_pack(
 # that has already ended, the way Group C countries keep using their last copied
 # rates, instead of refusing every employee. Each use is logged as
 # [pack-carry-forward] and pinned on the payslip's tax snapshot as that pack.
-# The Netherlands joined on 2026-12-09 and Saudi Arabia on 2026-12-10 (owner decisions: no payroll blocked at the
-# year change; the 2026 pack applies until a 2027 pack is Active).
-CARRY_FORWARD_COUNTRIES = frozenset({"IE", "SE", "IT", "CH", "NZ", "NL", "SA"})
+# The Netherlands joined on 2026-12-09, Saudi Arabia, Poland and Malaysia on 2026-12-10 (owner decisions: no payroll
+# blocked at the year change; the 2026 pack applies until a 2027 pack is Active).
+CARRY_FORWARD_COUNTRIES = frozenset({"IE", "SE", "IT", "CH", "NZ", "NL", "SA", "PL", "MY"})
 
 
 def find_latest_ended_pack(
@@ -353,11 +386,9 @@ def _resolve_uncached(
         # matching employee, a row tagged for the OTHER regime is
         # excluded) — no MARGINAL_RATE-style "replaces the whole table"
         # case exists for ContributionRate, so this is the complete fix.
-        rates = [
-            r for r in rates
-            if _normalize_regime_label(r.tax_regime) is None
-            or _normalize_regime_label(r.tax_regime) == effective_regime
-        ]
+        # India social-security rows (PF / ESI / PT / LWF / gratuity) apply under both regimes whatever their tag
+        # (owner decision 2026-12-10, rate_applies_to_regime).
+        rates = [r for r in rates if rate_applies_to_regime(r, effective_regime, country)]
     return rates, slabs, pack
 
 

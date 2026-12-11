@@ -45,7 +45,7 @@ def require_brazil_tenant(current_user=Depends(get_current_payroll_operator), db
     from app.modules.payroll import brazil_dormancy, service
 
     if not brazil_dormancy.onboarding_enabled():
-        raise ForbiddenException(brazil_dormancy.DORMANT_MESSAGE)
+        raise ForbiddenException(brazil_dormancy.closed_message())
     org_id = getattr(current_user, "organization_id", None)
     if org_id is None:
         return                                   # each route's _org_id answers Super Admin with its own 403

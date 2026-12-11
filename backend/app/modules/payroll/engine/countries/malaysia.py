@@ -50,6 +50,12 @@ from app.modules.payroll.engine.jurisdictions.malaysia.errors import MYCalculati
 from app.modules.payroll.engine.jurisdictions.malaysia.pack import ZERO, MyPack, as_date, field, money
 from app.modules.payroll.engine.jurisdictions.malaysia.periods import legal_periods
 
+
+def calendar_month(on) -> tuple:
+    import calendar
+
+    return on.replace(day=1), on.replace(day=calendar.monthrange(on.year, on.month)[1])
+
 ENGINE_BUILD = "MY-ENGINE-P3-2026.11"
 _PROFILE_FIELDS = ("contract_type", "pay_frequency", "citizenship", "date_of_birth", "tax_residence",
                    "work_pass_type", "work_pass_valid_to", "epf_member_class", "socso_category", "eis_state",
@@ -74,14 +80,18 @@ def _record(record, names) -> dict:
 def calculate(ctx: PayrollContext) -> dict:
     org = getattr(ctx, "my_organization_id", None)
     pay_date = as_date(getattr(ctx, "my_pay_date", None) or getattr(ctx, "pay_date", None))
-    if pay_date is None:
-        raise MYCalculationBlockedError(E.PAY_DATE_MISSING, "the pay date decides every Malaysian rule", org)
     start = as_date(getattr(ctx, "my_period_start", None) or getattr(ctx, "period_start", None))
     end = as_date(getattr(ctx, "my_period_end", None) or getattr(ctx, "period_end", None))
-    if start is None or end is None or end < start:
-        raise MYCalculationBlockedError(E.PERIOD_MISSING, "the pay period decides the wage / contribution month "
-                                        "(MY-006)", org)
+    if pay_date is None:
+        pay_date = end
+    if pay_date is None:
+        raise MYCalculationBlockedError(E.PAY_DATE_MISSING, "the pay date decides every Malaysian rule", org)
     pack = MyPack(ctx.rate_map, ctx.slabs, org, pay_date)
+    if start is None or end is None or end < start:
+        # Owner decision 2026-12-11 (nobody blocked; the run preview passes no period): the calendar month of the
+        # pay date is the wage / contribution month (MY-006), recorded.
+        start, end = calendar_month(pay_date)
+        pack.fallback("MY_PERIOD_STANDARD", "no pay period: the calendar month of the pay date is used")
     applicability = _applicability.determine(ctx, pack, pay_date, start, end)
     coverage, blocked = applicability["coverage"], dict(applicability["blocked"])
     profile = applicability["profile"]
@@ -112,9 +122,23 @@ def calculate(ctx: PayrollContext) -> dict:
     if "HRD" in coverage:
         attempt("HRD", lambda: _hrd.compute(pack, base_of("HRD"), coverage["HRD"])
                 if coverage["HRD"]["applies"] else None)
-    attempt("PCB", lambda: _pcb.compute(pack, normal=base_of("PCB_NORMAL"), additional=base_of("PCB_ADDITIONAL"),
-                                        epf=results.get("EPF"), declarations=declarations, profile=profile,
-                                        residence=_applicability.residence(profile)))
+    def pcb_step():
+        # K1 is the EPF on normal remuneration; Kt the rest (LHDN specification, part E rule 13).
+        normal, additional = base_of("PCB_NORMAL"), base_of("PCB_ADDITIONAL")
+        epf = results.get("EPF")
+        epf_total = epf["employee"] if epf else ZERO
+        epf_normal = epf_total
+        if additional > ZERO and epf and coverage.get("EPF", {}).get("applies"):
+            normal_pay = {c: a for c, a in pay.items() if c not in content.PCB_ADDITIONAL_COMPONENTS}
+            epf_base = _bases.base(normal_pay, classes, "EPF", pack)["base"]
+            epf_normal = _epf.compute(pack, epf_base, coverage["EPF"], declarations, end)["employee"]
+        return _pcb.compute(pack, normal=normal, additional=additional, epf_normal=epf_normal, epf_total=epf_total,
+                            declarations=declarations, residence=_applicability.residence(profile),
+                            ytd=getattr(ctx, "my_ytd", None) or {}, period_start=start, period_end=end,
+                            tax_facts=getattr(ctx, "my_tax_facts", None),
+                            tp1_earlier=getattr(ctx, "my_tp1_earlier", None) or ZERO)
+
+    attempt("PCB", pcb_step)
     # LABOUR (Phase 6, MY-001 / MY-017): the territory from the approved work
     # assignment, then overtime verified against its approved events. Its own
     # obligation: a labour block never hides the national computations.
@@ -129,14 +153,20 @@ def calculate(ctx: PayrollContext) -> dict:
                                               getattr(ctx, "my_overtime_events", None))
         return {"trace": labour}
 
-    attempt("LABOUR", labour_step)
-    minimum_wage = None
     try:
-        minimum_wage = _minimum_wage.check(pack, base_of("MIN_WAGE_BASIC"), pay, profile,
-                                           (labour.get("territory") or {}).get("territory"), start, end,
+        results["LABOUR"] = labour_step()
+    except MYCalculationBlockedError as exc:
+        # Owner decision 2026-12-11 (nobody blocked): a labour-law check that cannot be made (territory conflict,
+        # overtime that does not match its events, a missing labour value) leaves the pay as entered, recorded.
+        pack.fallback(f"MY_LABOUR_AS_ENTERED:{exc.key}", f"{exc.reason}: pay is used as entered")
+        labour["notChecked"] = {"code": exc.key, "reason": exc.reason}
+    territory = (labour.get("territory") or {}).get("territory") or content.DEFAULT_TERRITORY[0]
+    minimum_wage, min_wage_problem = None, None
+    try:
+        minimum_wage = _minimum_wage.check(pack, base_of("MIN_WAGE_BASIC"), pay, profile, territory, start, end,
                                            getattr(ctx, "unpaid_leave_days", 0))
     except MYCalculationBlockedError as exc:
-        blocked["MIN_WAGE"] = {"code": exc.key, "reason": exc.reason}
+        min_wage_problem = {"code": E.EXC_MIN_WAGE_NOT_EVALUATED, "detail": exc.reason}
 
     def side(name, key):
         result = results.get(name)
@@ -151,7 +181,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "obligations": {name: (r or {}).get("trace") for name, r in results.items()},
         "minimumWage": minimum_wage and {k: v for k, v in minimum_wage.items() if k != "exception"},
         "labour": labour,
-        "rounding": pack.rounding_events, "contentUsed": pack.used(),
+        "rounding": pack.rounding_events, "contentUsed": pack.used(), "fallbacks": pack.fallbacks,
     }
     if blocked:
         detail = "; ".join(f"{name}: {b['code']}" for name, b in sorted(blocked.items()))
@@ -163,12 +193,14 @@ def calculate(ctx: PayrollContext) -> dict:
     pcb = results["PCB"]["pcb"]
     net = gross - pcb - employee_total
     exceptions = [minimum_wage["exception"]] if minimum_wage and minimum_wage["exception"] else []
+    if min_wage_problem:
+        exceptions.append(min_wage_problem)
     if net < ZERO:
         exceptions.append({"code": E.EXC_NEGATIVE_NET, "detail": "statutory deductions exceed gross pay"})
     deltas = {"EPF_EE": side("EPF", "employee"), "EPF_ER": side("EPF", "employer"),
               "SOCSO_EE": side("SOCSO", "employee"), "SOCSO_ER": side("SOCSO", "employer"),
               "EIS_EE": side("EIS", "employee"), "EIS_ER": side("EIS", "employer"),
-              "HRD_LEVY": side("HRD", "employer"), "PCB_PAID": pcb}
+              "HRD_LEVY": side("HRD", "employer"), **(results["PCB"].get("accumulate") or {"PCB_PAID": pcb})}
     inputs = {"payDate": pay_date.isoformat(), "period": trace["period"], "gross": str(gross),
               "components": trace["components"], "profile": _record(profile, _PROFILE_FIELDS),
               "registration": _record(applicability["registration"], _REGISTRATION_FIELDS),
@@ -191,7 +223,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "my_net": money(net),
         "coverage": coverage,
         "accumulatorDeltas": {k: money(v) for k, v in sorted(deltas.items())},
-        "exceptions": exceptions, "hashes": hashes, "trace": trace,
+        "exceptions": exceptions, "hashes": hashes, "trace": trace, "fallbacks": list(pack.fallbacks),
     }
     return {
         "tds": pcb,

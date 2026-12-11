@@ -36,11 +36,14 @@ def overtime(pack: MyPack, territory: str, holiday_state: str, rate_base, pay: d
     events = list(events or [])
     if not events:
         if claimed != ZERO:
-            pack.block(E.OVERTIME_EVENTS_MISSING, "overtime pay needs the approved events that created it (MY-017)")
+            # Owner decision 2026-12-10: overtime without its events is paid as entered (recorded).
+            pack.fallback("MY_OVERTIME_AS_ENTERED", "overtime without time-and-attendance events is paid as entered")
+            return {"status": "AS_ENTERED", "events": [], "amount": money(claimed)}
         return {"status": "NONE", "events": []}
     manual = field(profile, "manual_worker")
     if manual is None:
-        pack.block(E.keyed(E.FACT_MISSING, "manual_worker"), "overtime eligibility needs the manual-worker fact")
+        manual = False
+        pack.fallback("MY_MANUAL_WORKER_STANDARD", "manual-worker fact not recorded: non-manual is used")
     exclusion = pack.amount("my_ot_exclusion_wage", territory)
     rate_base = dec(rate_base)
     if not manual and rate_base > exclusion:

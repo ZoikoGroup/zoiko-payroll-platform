@@ -124,9 +124,9 @@ class TestF1F2:
         assert result.net_pay == Decimal("3674.92")
         assert result.nl_result["zvw"]["employerLevy"] == "305.00"
 
-    def test_simple_mode_refused(self):
-        with pytest.raises(Exception, match="NL_SIMPLE_MODE_UNSUPPORTED"):
-            calculate_payroll(_ctx(), "simple")
+    def test_simple_mode_runs_without_statutory(self):
+        # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+        assert calculate_payroll(_ctx(), "simple").tds == 0
 
 
 class TestF3Vcr:

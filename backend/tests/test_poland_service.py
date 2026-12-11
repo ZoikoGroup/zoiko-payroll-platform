@@ -86,18 +86,16 @@ def _setup(w):
 
 
 # ── versioned records and four-eyes ────────────────────────────────────────
-def test_registration_needs_a_second_approver_and_valid_identifiers(world):
+def test_registration_is_live_on_save_and_needs_valid_identifiers(world):
     from app.modules.payroll import poland_service as pl
 
     w = world
     row = pl.record_pl_employer_registration(w.db, w.org, {
         "effective_from": "2026-01-01", "legal_name": "X", "nip": "5261040828", "zus_deadline_class": "DAY_15"},
         w.a, "setup")
-    assert row.status == "DRAFT" and row.zus_deadline_class == "DAY_15"
-    w.db.commit()                       # the API commits each step; a refused approval rolls back + audits
-    with pytest.raises(Exception, match="(?i)four|approv|same"):
-        pl.approve_pl_employer_registration(w.db, w.org, row.id, w.a)
-    assert pl.approve_pl_employer_registration(w.db, w.org, row.id, w.b).status == "ACTIVE"
+    # Owner decision 2026-12-10: one person; a saved version is live at once and approving it is a no-op.
+    assert row.status == "ACTIVE" and row.zus_deadline_class == "DAY_15" and row.approved_by_id == w.a
+    assert pl.approve_pl_employer_registration(w.db, w.org, row.id, w.a).status == "ACTIVE"
     for bad, message in (({"nip": "5261040827"}, "NIP"), ({"regon": "123456786"}, "REGON"),
                          ({"zus_deadline_class": "DAY_10"}, "zus_deadline_class"),
                          ({"accident_rate_pct": "1.67"}, "accident rate")):
@@ -158,8 +156,7 @@ def test_statements_need_evidence_and_valid_values(world):
                                  {**base, "declaration_type": "PPK_REDUCED_RATE", "value": {"ratePct": "0.5"}}, w.a)
     row = pl.record_pl_declaration(w.db, w.org, w.employee.id, base, w.a)
     assert row.status == "RECEIVED" and row.received_at.year == 2025
-    with pytest.raises(Exception):
-        pl.approve_pl_declaration(w.db, w.org, row.id, w.a)                          # four-eyes
+    assert pl.approve_pl_declaration(w.db, w.org, row.id, w.a).status == "APPROVED"   # one person (2026-12-10)
 
 
 def test_a_new_statement_supersedes_and_history_is_kept(world):
@@ -249,18 +246,15 @@ def test_reveal_is_requested_approved_by_another_person_and_single_use(world):
     assert deleted.ciphertext is None and pl.identifier_view(deleted)["masked"] is None
 
 
-def test_employer_nrs_links_only_to_a_draft_registration(world):
+def test_employer_nrs_links_once_to_a_registration(world):
     from app.modules.payroll import poland_service as pl
 
     w = world
     active = _registration(w)
-    with pytest.raises(BadRequestException, match="DRAFT"):
+    vault = pl.set_pl_employer_nrs(w.db, w.org, active.id, NRS, w.a)       # blank NRS on a live version: allowed
+    assert active.nrs_vault_id == vault.id and vault.identifier_type == "NRS" and vault.employee_id is None
+    with pytest.raises(BadRequestException, match="new registration version"):
         pl.set_pl_employer_nrs(w.db, w.org, active.id, NRS, w.a)
-    draft = pl.record_pl_employer_registration(w.db, w.org, {
-        "effective_from": "2026-07-01", "legal_name": "X", "nip": "5261040828", "zus_deadline_class": "DAY_15"},
-        w.a, "new version")
-    vault = pl.set_pl_employer_nrs(w.db, w.org, draft.id, NRS, w.a)
-    assert draft.nrs_vault_id == vault.id and vault.identifier_type == "NRS" and vault.employee_id is None
 
 
 def test_vault_refuses_without_keys(world, monkeypatch):
@@ -301,15 +295,17 @@ def test_inputs_need_a_pay_date(world):
         pl.calc_inputs(world.db, None, world.employee, None)
 
 
-def test_missing_records_stay_missing_and_the_engine_blocks(world):
+# Owner decision 2026-12-10 (run like Sweden / the Netherlands): the standard value / as entered, recorded.
+def test_missing_records_stay_missing_and_the_engine_uses_the_standard_values(world):
     from app.modules.payroll import poland_service as pl
-    from app.modules.payroll.engine.countries.poland import PLCalculationBlockedError, calculate
+    from app.modules.payroll.engine.countries.poland import calculate
 
     w = world
     inputs = pl.calc_inputs(w.db, None, w.employee, None, as_of=PAY_DATE)
     assert inputs["pl_profile"] is None and inputs["pl_registration"] is None and inputs["pl_ppk"] is None
-    with pytest.raises(PLCalculationBlockedError, match="PL_PROFILE_MISSING"):
-        calculate(_context(w, inputs))
+    result = calculate(_context(w, inputs))["pl_result"]
+    codes = {f["code"] for f in result["fallbacks"]}
+    assert {"PL_PROFILE_STANDARD", "PL_REGISTRATION_STANDARD", "PL_PPK_SKIPPED"} <= codes
 
 
 def test_freeze_and_replay_reproduce_the_same_hashes(world):
@@ -360,10 +356,11 @@ def test_approval_is_refused_while_preflight_finds_problems(world):
     _setup(w)
     run, _item = _run_with_payslip(w)
     codes = {p["code"] for p in pl.pl_run_preflight(w.db, run)}
-    assert {"CONTENT_PACK_OUT_OF_DATE", "MISSING_IDENTIFIER"} <= codes             # no Active pack, no PESEL
+    assert "CONTENT_PACK_OUT_OF_DATE" in codes                                      # no Active pack
+    assert "MISSING_IDENTIFIER" not in codes                                        # skip and continue
     with pytest.raises(HTTPException) as raised:
         pl.before_run_transition(w.db, run, PayrollStatus.APPROVED, w.b)
-    assert raised.value.status_code == 409 and "MISSING_IDENTIFIER" in raised.value.detail
+    assert raised.value.status_code == 409 and "CONTENT_PACK_OUT_OF_DATE" in raised.value.detail
 
 
 def test_paid_posts_the_ledger_once_and_needs_the_approved_fingerprint(world):

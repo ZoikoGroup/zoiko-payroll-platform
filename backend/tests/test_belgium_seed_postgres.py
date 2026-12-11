@@ -67,7 +67,10 @@ def test_the_widening_revision_is_the_single_head_on_the_report_field_revision()
     # UAE ad01fc67ce44 and the report-template content editor d7a3f1c9e5b2 both grow from this
     # revision; merge b5f3e8a1c6d9 joins them; Spain 86f1ec062709 and e4b7c2a9d1f3 (certification runs
     # tied to a pack) grow from it, joined by merge c8d2f6a4e1b9, the single head.
-    assert script.get_heads() == ["e6b2d8f4a1c3"]
+    # Poland f3a8c6e1d4b7 and Malaysia b4d7e2a9c6f1 (one-person approval) sit on that merge; b4d7e2a9c6f1 is the head.
+    assert script.get_heads() == ["b4d7e2a9c6f1"]
+    assert script.get_revision("b4d7e2a9c6f1").down_revision == "f3a8c6e1d4b7"
+    assert script.get_revision("f3a8c6e1d4b7").down_revision == "e6b2d8f4a1c3"
     assert script.get_revision("ad01fc67ce44").down_revision == REVISION
     assert script.get_revision("d7a3f1c9e5b2").down_revision == REVISION
     assert script.get_revision(REVISION).down_revision == "a4c7e1f9b3d8"

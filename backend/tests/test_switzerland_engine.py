@@ -291,16 +291,18 @@ def test_missing_classification_blocks():
     assert CH_AHV in str(exc.value.key)
 
 
-def test_missing_scheme_admin_cost_blocks():
+def test_missing_scheme_admin_cost_is_skipped_not_blocked():
+    # Skip-and-continue (2026-12-10): the compensation-office admin cost is employer-only; without its rate it is 0
+    # and listed, and the rest of the payslip is calculated.
     ctx = _full_ctx(earnings={"base_salary": Decimal("10000")},
                     classification={CH_AHV: {"base_salary": True},
                                     CH_IV: {"base_salary": True},
                                     CH_EO: {"base_salary": True},
                                     CH_ALV: {"base_salary": True}},
                     scheme_rules={})  # missing admin_cost_pct
-    with pytest.raises(SwitzerlandCalculationBlockedError) as exc:
-        calculate(ctx)
-    assert "ch_scheme_admin_cost_pct" in str(exc.value.key)
+    out = calculate(ctx)
+    assert out["ch_admin_cost_employer"] == Decimal("0")
+    assert [s["component"] for s in out["skipped_components"]] == ["admin_cost"]
 
 
 def test_missing_alv_proration_rule_blocks():
@@ -751,12 +753,15 @@ def test_uvg_unknown_risk_class_blocks():
     assert "ch_uvg_risk_class:not_found" in str(exc.value.key)
 
 
-def test_uvg_missing_weekly_hours_blocks():
+def test_uvg_missing_weekly_hours_is_treated_as_full_time():
+    # Skip-and-continue (2026-12-10): weekly hours not recorded -> full-time, so NBU applies like a recorded 42 h week.
+    ctx = _full_ctx()
+    recorded = calculate(ctx)
     ctx = _full_ctx()
     ctx.ch_weekly_hours = None
-    with pytest.raises(SwitzerlandCalculationBlockedError) as exc:
-        calculate(ctx)
-    assert "ch_weekly_hours" in str(exc.value.key)
+    out = calculate(ctx)
+    assert out["ch_uvg_employee"] == recorded["ch_uvg_employee"]
+    assert any("Weekly hours not recorded" in w for w in out["ch_warnings"])
 
 
 # ── CH Step 9: KTG (sickness) — elected policy on its own classified base ────

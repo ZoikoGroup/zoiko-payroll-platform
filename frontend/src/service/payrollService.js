@@ -3296,6 +3296,8 @@ export const requestNzRunException = (runId, body) => api.post(`${NZ}/runs/${run
 export const approveNzRunException = (id) => api.post(`${NZ}/run-exceptions/${id}/approve`, {});
 export const rejectNzRunException = (id, reason) => api.post(`${NZ}/run-exceptions/${id}/reject`, { reason });
 export const getNzRunJournal = async (runId) => nzOne(await api.get(`${NZ}/runs/${runId}/journal`));
+export const getNzRunFilingStatus = async (runId) => nzOne(await api.get(`${NZ}/runs/${runId}/filing-status`));
+export const rebuildNzRunFiling = async (runId) => nzOne(await api.post(`${NZ}/runs/${runId}/rebuild-filing`));
 export const setNzJournalAccounts = (profileId, accounts, reason) =>
   api.put(`${NZ}/employer-profiles/${profileId}/journal-accounts`, { accounts, reason });
 // Release gates and parallel cycles (P9). Parallel files carry no identifier:

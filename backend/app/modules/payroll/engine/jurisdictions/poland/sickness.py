@@ -40,7 +40,9 @@ def _age_on(born: date, on: date) -> int:
 
 def _older(pack: PlPack, rule: str, born, episode_start: date, pay_year: int) -> bool:
     if born is None:
-        pack.block(E.keyed(E.FACT_MISSING, "date_of_birth"), "the sick-pay age test needs the date of birth")
+        # Owner decision 2026-12-10: without a date of birth the standard (not older-worker) limit applies.
+        pack.fallback("PL_SICK_AGE_STANDARD", "no date of birth: the standard employer sick-pay limit is used")
+        return False
     threshold = int(pack.amount("pl_sick_older_age_threshold"))
     if rule == "AGE_AT_EPISODE_START":
         return _age_on(born, episode_start) > threshold
@@ -63,7 +65,10 @@ def compute(pack: PlPack, pay: dict, episodes, period_start, period_end, date_of
         relevant.append((max(e_from, start), min(e_to, end), episode))
     if not relevant:
         if claimed != ZERO:
-            pack.block(E.SICKNESS_EPISODE_MISSING, "employer sick pay needs an approved incapacity episode (spec §9)")
+            # Owner decision 2026-12-10: sick pay entered without an approved episode is paid as entered (no
+            # days / rate re-derivation, no sick-day count posted).
+            pack.fallback("PL_SICK_PAY_AS_ENTERED", "sick pay paid as entered: no approved incapacity episode")
+            return {"episodes": [], "employerDays": 0, "zusDays": 0, "amount": claimed, "status": "AS_ENTERED"}
         return {"episodes": [], "employerDays": 0, "zusDays": 0, "amount": ZERO, "status": "NONE"}
 
     rule = pack.text("pl_sick_age_rule", content.SICK_AGE_RULES)

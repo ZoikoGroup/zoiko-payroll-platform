@@ -111,10 +111,12 @@ def test_the_belgian_calculation_is_blocked_in_every_mode(db, dormant, monkeypat
     from app.modules.payroll.models import PayrollEmployee
 
     t = _fill_belgium(db, monkeypatch, dormant)
-    for mode in ("standard", "simple"):
-        with pytest.raises(MissingComplianceConfigurationError):
-            calculate_payroll(PayrollContext(country="BE", gross=Decimal("3800"), basic=Decimal("3800"),
-                                             pay_date=date(2026, 9, 30)), mode)
+    with pytest.raises(MissingComplianceConfigurationError):
+        calculate_payroll(PayrollContext(country="BE", gross=Decimal("3800"), basic=Decimal("3800"),
+                                         pay_date=date(2026, 9, 30)), "standard")
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    assert calculate_payroll(PayrollContext(country="BE", gross=Decimal("3800"), basic=Decimal("3800"),
+                                            pay_date=date(2026, 9, 30)), "simple").net_pay == Decimal("3800")
     employee = db.query(PayrollEmployee).filter_by(organization_id=t.org.id).first()
     from fastapi import HTTPException
 

@@ -15,9 +15,10 @@ import {
 import PLIdentifierField from "./PLIdentifierField";
 
 // Every Poland record for one employee (ZP-PL-ENG-001 §3-§9). Versioned facts
-// are captured as DRAFT with a reason and count only after a SECOND user
-// approves them; statements are captured as RECEIVED with their evidence
-// (PL-005). The engine selects by the pay date and BLOCKS while a fact it needs
+// are saved with a reason and are live at once (one person, owner decision
+// 2026-12-10); statements are captured as RECEIVED with their evidence
+// (PL-005). The engine selects by the pay date; when a record is missing it uses
+// the standard value for an ordinary employment contract and notes it.
 // is missing — coverage is never inferred from the contract label (PL-002).
 
 const periodCol = { label: "In force", render: period };
@@ -80,9 +81,9 @@ export function PolandEmployeeRecords({ employeeId }) {
     <div className="space-y-4" data-testid="pl-employee-records">
       <JPRecordSection
         title="Worker statutory profile" testId="pl-worker-profile"
-        description="Contract, ZUS insurance title and each coverage flag (unknown blocks — never the lowest-cost guess), FTE, service credit, residency, other titles / A1 / FEP with evidence."
-        load={() => listPlWorkerProfiles(id)} create={(p) => createPlWorkerProfile(id, p)}
-        empty="No worker profile — Polish payslips are blocked until one is approved."
+        description="Contract, ZUS insurance title and each coverage flag, FTE, service credit, residency, other titles / A1 / FEP with evidence. Blank facts use the standard employment-contract values."
+        load={() => listPlWorkerProfiles(id)} create={(p) => createPlWorkerProfile(id, p)} createLabel="Save" createdNotice="Saved — live from its effective date."
+        empty="No worker profile — payslips use the standard employment-contract profile."
         columns={[periodCol, { label: "Contract", key: "contract_type" }, { label: "ZUS title", key: "insurance_title_code" },
           { label: "FTE", render: (r) => (r.fte_numerator ? `${r.fte_numerator}/${r.fte_denominator}` : "—") }, statusCol]}
         actions={[{ label: "Approve", show: isDraft, run: (r) => approvePlWorkerProfile(r.id), ok: "Worker profile approved." }]}
@@ -114,9 +115,9 @@ export function PolandEmployeeRecords({ employeeId }) {
 
       <JPRecordSection
         title="Statements (PIT-2, costs, reliefs, PPK, prior-employer cap)" testId="pl-statements"
-        description="Each statement keeps its received date, evidence and channel (PL-005), and stays effective until withdrawn or replaced (PL-007). A second user approves it; a prior-employer cap statement then posts its evidenced bases (PL-010)."
+        description="Each statement keeps its received date, evidence and channel (PL-005), and stays effective until withdrawn or replaced (PL-007). Approve it to apply it (you may approve your own); a prior-employer cap statement then posts its evidenced bases (PL-010)."
         load={() => listPlStatements(id)} create={(p) => createPlStatement(id, p)} transform={statementPayload}
-        createLabel="Record as RECEIVED" createdNotice="Recorded — a second user must approve it."
+        createLabel="Record as RECEIVED" createdNotice="Recorded — approve it to apply it."
         empty="No statements."
         columns={[periodCol, { label: "Type", key: "declaration_type" },
           { label: "Value", render: (r) => (r.value && Object.keys(r.value).length ? JSON.stringify(r.value) : "—") },
@@ -148,8 +149,8 @@ export function PolandEmployeeRecords({ employeeId }) {
       <JPRecordSection
         title="PPK participation" testId="pl-ppk"
         description="Eligibility and enrolment state (spec §7). Opting out needs the employee's approved PPK_OPT_OUT statement; rates come from statements and the employer registration."
-        load={() => listPlPpk(id)} create={(p) => createPlPpk(id, p)}
-        empty="No PPK participation — Polish payslips are blocked until a state is approved."
+        load={() => listPlPpk(id)} create={(p) => createPlPpk(id, p)} createLabel="Save" createdNotice="Saved — live from its effective date."
+        empty="No PPK participation — no PPK contributions are taken."
         columns={[periodCol, { label: "State", key: "state" }, { label: "Enrolled", key: "enrolment_date" },
           { label: "Re-enrolment", key: "next_reenrolment_date" }, statusCol]}
         actions={[{ label: "Approve", show: isDraft, run: (r) => approvePlPpk(r.id), ok: "PPK participation approved." }]}
@@ -167,7 +168,7 @@ export function PolandEmployeeRecords({ employeeId }) {
       <JPRecordSection
         title="Incapacity episodes" testId="pl-episodes"
         description="Dates and statutory category only (PL-017): the certificate reference is held on the restricted record and no medical detail is ever stored. A correction is a new episode that supersedes the old one (PL-018)."
-        load={() => listPlEpisodes(id)} create={(p) => createPlEpisode(id, p)}
+        load={() => listPlEpisodes(id)} create={(p) => createPlEpisode(id, p)} createdNotice="Captured as DRAFT — approve it to apply it (you may approve your own)."
         empty="No incapacity episodes."
         columns={[{ label: "From – to", render: (r) => `${r.date_from} → ${r.date_to}` }, { label: "Category", key: "category" },
           { label: "Daily base", render: (r) => r.daily_base_amount ?? "—" }, statusCol]}

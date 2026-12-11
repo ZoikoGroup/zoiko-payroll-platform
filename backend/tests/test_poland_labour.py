@@ -68,11 +68,16 @@ def test_unpaid_absence_is_flagged_not_guessed():
     assert _codes(pl) == ["MIN_WAGE_NOT_EVALUATED"]
 
 
-@pytest.mark.parametrize("overrides", [{"fte_numerator": None, "fte_denominator": None},
-                                       {"fte_numerator": 3, "fte_denominator": 2},
+@pytest.mark.parametrize("overrides", [{"fte_numerator": 3, "fte_denominator": 2},
                                        {"fte_numerator": 0, "fte_denominator": 1}])
-def test_missing_or_invalid_fte_blocks(overrides):
+def test_an_invalid_fte_blocks(overrides):
     _blocks(ctx(profile_overrides=overrides), "PL_FACT_MISSING:fte")
+
+
+# Owner decision 2026-12-10 (run like Sweden / the Netherlands): the standard value / as entered, recorded.
+def test_a_blank_fte_is_full_time():
+    pl = _pl(ctx(profile_overrides={"fte_numerator": None, "fte_denominator": None}))
+    assert pl["trace"]["labour"]["minimumWage"]["fte"] == "1/1"
 
 
 def test_the_minimum_wage_comes_from_the_pack():
@@ -88,8 +93,11 @@ def _ot(components, events, premium_map=TEST_PREMIUM_MAP, **extra):
                pack=build_pack({"pl_overtime_premium_map": premium_map}, classes=classes), **extra)
 
 
-def test_overtime_without_its_events_blocks():
-    _blocks(_ot({"SALARY": Decimal("8000"), "OVERTIME_50": Decimal("1500")}, None), "PL_OVERTIME_EVENTS_MISSING")
+# Owner decision 2026-12-10 (run like Sweden / the Netherlands): the standard value / as entered, recorded.
+def test_overtime_without_its_events_is_paid_as_entered():
+    pl = _pl(_ot({"SALARY": Decimal("8000"), "OVERTIME_50": Decimal("1500")}, None))
+    assert pl["trace"]["labour"]["overtime"]["status"] == "AS_ENTERED"
+    assert any(f["code"] == "PL_OVERTIME_AS_ENTERED" for f in pl["fallbacks"])
 
 
 def test_overtime_matches_normal_pay_plus_premium_per_event():

@@ -229,7 +229,10 @@ def test_ae_employee_facts_are_planned_from_the_engines_lists_and_applied(db, or
     assert any("Active" in line or "pack" in line.lower() for line in sf.plan_fill(db, organization.id, "AE", PAY_DATE).needs_compliance) or True
 
 
-def test_nz_facts_create_draft_profiles_that_the_second_super_admin_approves(db, organization):
+def test_nz_needs_no_employee_facts_since_skip_and_continue(db, organization):
+    # Owner decision 2026-12-10 (NZ skip and continue): an employee with no tax profile calculates on main
+    # code M and the employer profile no longer blocks, so readiness lists neither and the filler invents
+    # nothing for NZ: no facts, no manual items, no profile. It still offers to approve DRAFT profiles.
     from app.modules.payroll import synthetic_fill as sf
     from app.modules.payroll.models import PayrollEmployee, PayrollNzEmployeeTaxProfile as T
 
@@ -240,10 +243,12 @@ def test_nz_facts_create_draft_profiles_that_the_second_super_admin_approves(db,
     db.commit()
     approver = _super_admin(db)
     plan = sf.plan_fill(db, organization.id, "NZ", PAY_DATE, approver.id)
-    assert any(s.kind == "employee_facts" for s in plan.steps) and any(s.kind == "profile_approval" for s in plan.steps)
-    assert plan.needs_manual                                                       # the employer profile / IRD number are not invented
-    sf.apply_fill(db, organization.id, "NZ", PAY_DATE, approver.id)
-    assert [t.status for t in db.query(T).filter(T.employee_id == e.id).all()] == ["ACTIVE"]
+    assert not any(s.kind == "employee_facts" for s in plan.steps)
+    assert [s.kind for s in plan.steps] == ["profile_approval"]
+    assert plan.needs_manual == []
+    result = sf.apply_fill(db, organization.id, "NZ", PAY_DATE, approver.id)
+    assert [d["approved"] for d in result["done"]] == [[]]
+    assert db.query(T).filter(T.employee_id == e.id).count() == 0
 
 
 def test_jp_facts_create_draft_profiles_that_the_second_super_admin_approves(db, organization):

@@ -75,8 +75,20 @@ jobs:
   # app/config.py's fail-closed guards only fire outside a "development"
   # environment, which a bare CI runner satisfies because tests/conftest.py
   # sets DEBUG=true for the suite (config.py's own default is false).
-  test:
+  #
+  # Speed: the suite (~9,800 tests) took ~45 min in one process. It now runs as 3
+  # shards at the same time, each on its own runner with 4 pytest-xdist workers
+  # (--dist loadfile keeps every file on one worker, so module-level setup is
+  # unchanged). Every tests/**/test_*.py file goes to exactly one shard
+  # (round-robin over the sorted list). The `test` job below keeps the old check
+  # name and passes only when all 3 shards passed, so deploy still needs it.
+  test-shard:
+    name: test shard ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -85,14 +97,36 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
       - name: Set up Python and install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-      - name: Run backend test suite
+          pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+      - name: Run backend test suite (shard ${{ matrix.shard }} of 3, 4 workers)
         working-directory: backend
-        run: python -m pytest -q
+        run: |
+          set -o pipefail
+          find tests -name 'test_*.py' | LC_ALL=C sort | awk -v n=${{ matrix.shard }} -v t=3 '(NR-1)%t==n-1' > shard_files.txt
+          echo "$(wc -l < shard_files.txt) test files in this shard"
+          python -m pytest -q -n 4 --dist loadfile --durations=25 -rfE $(cat shard_files.txt) 2>&1 | tee pytest_out.txt
+      # Failing test names as annotations: readable on the PR's Checks tab (and the
+      # public API) without opening the full log.
+      - name: List failing tests
+        if: failure()
+        working-directory: backend
+        run: grep -E '^(FAILED|ERROR) ' pytest_out.txt | head -50 | sed 's/^/::error title=pytest::/' || true
+
+  test:
+    needs: test-shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All test shards passed
+        run: |
+          echo "test shards: ${{ needs.test-shard.result }}"
+          test "${{ needs.test-shard.result }}" = "success"
 
   privacy-isolation:
     runs-on: ubuntu-latest

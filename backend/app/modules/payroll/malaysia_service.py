@@ -583,6 +583,16 @@ def _scope(query, model, employee_id, legal_entity_id, entity_scoped: bool):
     return query
 
 
+# ── versioned records: one person, ACTIVE on save (owner decision 2026-12-10) ─
+def my_require_approver(approver, what: str, **audit) -> None:
+    """Owner decision 2026-12-10 (Malaysia runs like Poland / New Zealand): Malaysian payroll records need ONE
+    identified person; the preparer may approve their own record. The identifier reveal, TP3 prior-employer
+    ledger postings, filings, parallel-run acceptance and clearance-hold release keep their second person."""
+    from app.modules.payroll.service import require_four_eyes
+
+    require_four_eyes(None, approver, what, **audit)
+
+
 def _create_version(db: Session, model, organization_id: int, employee_id: Optional[int], data: dict, actor_id,
                     label: str, reason: str, *, entity_scoped: bool = False):
     query = _scope(db.query(model).filter(model.organization_id == organization_id), model, employee_id,
@@ -596,20 +606,27 @@ def _create_version(db: Session, model, organization_id: int, employee_id: Optio
     db.flush()
     _audit(db, actor_id, "created", label, row.id, new={"effective_from": data["effective_from"].isoformat()},
            reason=reason)
-    return row
+    # Owner decision 2026-12-10: the record is live on save (one person), like Poland / New Zealand.
+    my_require_approver(actor_id, f"Saving a Malaysia {label.replace('_', ' ')}", db=db, entity_type=label,
+                        entity_id=row.id, current_status=row.status)
+    return _activate(db, model, organization_id, row, actor_id, label, entity_scoped=entity_scoped)
 
 
 def _approve_version(db: Session, model, organization_id: int, row_id: int, actor_id, label: str,
                      *, entity_scoped: bool = False):
-    from app.modules.payroll.service import require_four_eyes
-
     row = db.query(model).filter(model.id == row_id, model.organization_id == organization_id).first()
     if row is None:
         raise NotFoundException(f"Malaysia {label.replace('my_', '').replace('_', ' ')}")
+    if row.status == STATUS_ACTIVE:
+        return row                       # already live (saved ACTIVE): approving again changes nothing
     if row.status != STATUS_DRAFT:
         raise BadRequestException(f"Only a DRAFT {label.replace('_', ' ')} can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, f"Approving a Malaysia {label.replace('_', ' ')}",
-                      db=db, entity_type=label, entity_id=row.id, current_status=row.status)
+    my_require_approver(actor_id, f"Approving a Malaysia {label.replace('_', ' ')}",
+                        db=db, entity_type=label, entity_id=row.id, current_status=row.status)
+    return _activate(db, model, organization_id, row, actor_id, label, entity_scoped=entity_scoped)
+
+
+def _activate(db: Session, model, organization_id: int, row, actor_id, label: str, *, entity_scoped: bool = False):
     start = row.effective_from
     query = _scope(db.query(model).filter(model.organization_id == organization_id,
                                           model.status == STATUS_ACTIVE, model.id != row.id),
@@ -692,8 +709,6 @@ def approve_my_employer_registration(db: Session, organization_id: int, row_id: 
 
 
 def verify_my_employer_registration(db: Session, organization_id: int, row_id: int, actor_id, outcome, reason):
-    from app.modules.payroll.service import require_four_eyes
-
     reason = _reason(reason)
     R = _models().PayrollMyEmployerRegistration
     row = db.query(R).filter(R.id == row_id, R.organization_id == organization_id).first()
@@ -704,8 +719,8 @@ def verify_my_employer_registration(db: Session, organization_id: int, row_id: i
         raise BadRequestException("outcome must be VERIFIED or REJECTED.")
     if row.status != STATUS_ACTIVE:
         raise BadRequestException("Only an ACTIVE employer registration is verified.")
-    require_four_eyes(row.created_by_id, actor_id, "Verifying a Malaysia employer registration", db=db,
-                      entity_type="my_employer_registration", entity_id=row.id, current_status=row.status)
+    my_require_approver(actor_id, "Verifying a Malaysia employer registration", db=db,
+                        entity_type="my_employer_registration", entity_id=row.id, current_status=row.status)
     old = row.verification_state
     row.verification_state = outcome
     db.flush()
@@ -853,7 +868,8 @@ def _declaration(db: Session, organization_id: int, row_id: int):
 
 
 def approve_my_declaration(db: Session, organization_id: int, row_id: int, actor_id):
-    """Four-eyes approval. An earlier APPROVED declaration of the same type and
+    """One-person approval (owner decision 2026-12-10); a TP3 keeps its second person because it posts
+    prior-employer amounts to the year-to-date ledger. An earlier APPROVED declaration of the same type and
     tax year that is still open is superseded from this one's start (never
     edited away); a later one refuses. TP3 (one per prior employer) posts its
     evidenced accumulators to the ledger as PRIOR_EMPLOYER entries."""
@@ -863,8 +879,12 @@ def approve_my_declaration(db: Session, organization_id: int, row_id: int, actor
     row = _declaration(db, organization_id, row_id)
     if row.status != "RECEIVED":
         raise BadRequestException("Only a RECEIVED declaration can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a Malaysia tax declaration", db=db,
-                      entity_type="my_declaration", entity_id=row.id, current_status=row.status)
+    if row.declaration_type == "TP3":
+        require_four_eyes(row.created_by_id, actor_id, "Approving a Malaysia TP3 (prior-employer amounts)", db=db,
+                          entity_type="my_declaration", entity_id=row.id, current_status=row.status)
+    else:
+        my_require_approver(actor_id, "Approving a Malaysia tax declaration", db=db,
+                            entity_type="my_declaration", entity_id=row.id, current_status=row.status)
     start = row.effective_from
     if row.declaration_type != "TP3":
         for old in (db.query(D).filter(D.organization_id == organization_id, D.employee_id == row.employee_id,
@@ -1132,9 +1152,44 @@ def my_ytd_snapshot(db: Session, organization_id: int, employee_id: int, legal_e
 
 
 # ── calculation inputs (selected by the PAY DATE; the period by MY-006) ─────
+def _yes(value) -> bool:
+    return str(value or "").strip().upper() in ("YES", "Y", "TRUE", "1")
+
+
+def my_employee_facts(employee) -> tuple:
+    """Owner decision 2026-12-10: the optional my_* facts on the employee record (form / import) and the date of
+    birth. Returns ({citizenship, date_of_birth, tax_residence}, {category, child_units, disabled, spouse_disabled}),
+    blanks left out - the engine applies (and records) the standard value for each blank."""
+    cf = dict(getattr(employee, "compliance_fields", None) or {})
+
+    def text(key):
+        value = str(cf.get(key) or "").strip().upper()
+        return value or None
+
+    facts = {"citizenship": text("my_citizenship"), "tax_residence": text("my_tax_residence"),
+             "date_of_birth": getattr(employee, "date_of_birth", None)}
+    tax = {"category": int(text("my_tax_category")) if text("my_tax_category") in ("1", "2", "3") else None,
+           "child_units": text("my_child_units"), "disabled": _yes(cf.get("my_disabled")),
+           "spouse_disabled": _yes(cf.get("my_spouse_disabled"))}
+    return ({k: v for k, v in facts.items() if v is not None},
+            {k: v for k, v in tax.items() if v not in (None, False)})
+
+
+def my_tp1_earlier(db: Session, organization_id: int, employee_id: int, year: int, before: date) -> Decimal:
+    """LP in the LHDN formula: TP1 reliefs approved for this tax year whose month started before this period."""
+    D = _models().PayrollMyTaxDeclaration
+    total = Decimal("0")
+    for row in (db.query(D).filter(D.organization_id == organization_id, D.employee_id == employee_id,
+                                   D.declaration_type == "TP1", D.tax_year == year,
+                                   D.status.in_(("APPROVED", "SUPERSEDED")), D.effective_from < before)):
+        for amount in ((row.value or {}).get("claims") or {}).values():
+            total += Decimal(str(amount or 0))
+    return total
+
+
 def resolve_my_calc_inputs(db: Session, organization_id: int, employee, pay_date: date, period=None) -> dict:
-    """Every Malaysian input in force ON THE PAY DATE. Nothing is inferred: a
-    missing record stays None and the engine refuses with its own reason."""
+    """Every Malaysian input in force ON THE PAY DATE. A missing record stays None: the engine uses the standard
+    values (owner decision 2026-12-10) and records each on the payslip."""
     m = _models()
     entity = getattr(employee, "legal_entity_id", None)
     registration = _one_active(db, m.PayrollMyEmployerRegistration, organization_id, None, pay_date,
@@ -1160,30 +1215,36 @@ def resolve_my_calc_inputs(db: Session, organization_id: int, employee, pay_date
                                        D.status == "APPROVED", D.effective_from <= pay_date,
                                        (D.effective_to.is_(None)) | (D.effective_to >= pay_date))
                     .order_by(D.declaration_type, D.effective_from, D.id).all())
+    facts, tax_facts = my_employee_facts(employee)
     return {
         "my_pay_date": pay_date, "my_period_start": start, "my_period_end": end,
         "my_profile": _facts(profile), "my_registration": _facts(registration), "my_assignment": _facts(assignment),
         "my_assignments": [{**_facts(a), "status": STATUS_ACTIVE} for a in overlapping],
         "my_declarations": [_facts(d) for d in declarations],
         "my_ytd": my_ytd_snapshot(db, organization_id, employee.id, entity, pay_date),
+        "my_employee_facts": facts, "my_tax_facts": tax_facts,
+        "my_tp1_earlier": my_tp1_earlier(db, organization_id, employee.id, (end or pay_date).year,
+                                         start or date((end or pay_date).year, (end or pay_date).month, 1)),
         "my_organization_id": organization_id, "my_legal_entity_id": entity, "my_employee_id": employee.id,
     }
 
 
 def calc_inputs(db: Session, run=None, employee=None, resolved_pack=None, as_of: Optional[date] = None,
                 period=None) -> dict:
-    pay_date = getattr(run, "pay_date", None) or as_of
-    if pay_date is None:
-        raise BadRequestException("Malaysian payroll needs the run's pay date: every rule is selected by it.")
     if period is None and getattr(run, "period_start", None) and getattr(run, "period_end", None):
         period = (run.period_start, run.period_end)
+    # A run without a pay date yet is selected by its period end (2026-12-11, nobody blocked).
+    pay_date = getattr(run, "pay_date", None) or as_of or (period[1] if period else None)
+    if pay_date is None:
+        raise BadRequestException("Malaysian payroll needs the run's pay date: every rule is selected by it.")
     return resolve_my_calc_inputs(db, employee.organization_id, employee, pay_date, period=period)
 
 
 # ── frozen snapshot, replay and approval fingerprint (spec §13 replay) ─────
 _CTX_DECIMALS = ("gross", "basic", "hra", "special_allowance", "overtime", "additional_compensation")
 _CTX_PLAIN = ("pay_frequency", "my_components", "my_overtime_events", "unpaid_leave_days", "my_organization_id",
-              "my_legal_entity_id", "my_employee_id", "trace_id")
+              "my_legal_entity_id", "my_employee_id", "trace_id", "my_employee_facts", "my_tax_facts",
+              "my_tp1_earlier")
 _CTX_DATES = ("pay_date", "my_pay_date", "period_start", "period_end", "my_period_start", "my_period_end")
 _RECORD_KEYS = ("my_profile", "my_registration", "my_assignment")
 _RATE_FIELDS = ("id", "component_key", "label", "jurisdiction_state", "employee_rate_pct", "employer_rate_pct",
@@ -1292,9 +1353,16 @@ def _pack_in_force(db: Session, on: date):
     return pack
 
 
-def my_run_preflight(db: Session, run) -> list:
-    from app.modules.payroll.models import PayrollEmployee
+APPROVAL_BLOCKING_EXCEPTIONS = ("NEGATIVE_NET",)
+APPROVAL_BLOCKING_EVENT_PROBLEMS = ("MY_CLEARANCE_HOLD_REQUIRED",)
 
+
+def my_run_preflight(db: Session, run) -> list:
+    """Owner decision 2026-12-10 (skip and continue, like Poland): approval stops only on a missing pack, a
+    missing frozen calculation, a negative net pay or a tax-clearance hold that the law requires before final pay
+    (MY-020: the money must not leave). Everything else - minimum-wage findings, employer registration and its
+    verification, work assignment, identifiers, tax-residence review, work pass, employer-event due dates - stays on
+    the payslip's calculation record and the filing screens; it is not a payroll approval condition."""
     problems = []
 
     def problem(code, employee_id, message):
@@ -1302,46 +1370,18 @@ def my_run_preflight(db: Session, run) -> list:
 
     if _pack_in_force(db, run.pay_date) is None:
         problem("CONTENT_PACK_OUT_OF_DATE", None, "No active Malaysia rule pack is in force on the pay date.")
-    m = _models()
     for item in _run_items(db, run):
-        employee = db.get(PayrollEmployee, item.employee_id)
-        entity = getattr(employee, "legal_entity_id", None)
         snapshot = item.my_calculation_snapshot
         if snapshot is None:
             problem("MY_SNAPSHOT_MISSING", item.employee_id, "No frozen Malaysia calculation; recalculate the run.")
         else:
             for exception in snapshot.get("exceptions") or []:
-                problem(exception.get("code"), item.employee_id,
-                        exception.get("detail") or "A statutory exception needs resolving.")
-        registration = _one_active(db, m.PayrollMyEmployerRegistration, run.organization_id, None, run.pay_date,
-                                   "employer registration", legal_entity_id=entity, entity_scoped=True)
-        if registration is None:
-            problem("MY_REGISTRATION_MISSING", item.employee_id,
-                    "No ACTIVE Malaysia employer registration covers the pay date.")
-        elif registration.verification_state != "VERIFIED":
-            problem("MY_REGISTRATION_NOT_VERIFIED", item.employee_id,
-                    "The Malaysia employer registration is not verified.")
+                if exception.get("code") in APPROVAL_BLOCKING_EXCEPTIONS:
+                    problem(exception.get("code"), item.employee_id,
+                            exception.get("detail") or "A statutory exception needs resolving.")
         for code, message in my_event_problems(db, run.organization_id, item.employee_id, run.pay_date):
-            problem(code, item.employee_id, message)
-        if _one_active(db, m.PayrollMyWorkAssignment, run.organization_id, item.employee_id,
-                       run.period_end or run.pay_date, "work assignment") is None:
-            problem("MY_ASSIGNMENT_MISSING", item.employee_id,
-                    "No ACTIVE work assignment (labour territory) covers the period (MY-003).")
-        profile = _one_active(db, m.PayrollMyWorkerProfile, run.organization_id, item.employee_id, run.pay_date,
-                              "worker profile")
-        if profile is None:
-            problem("MY_PROFILE_MISSING", item.employee_id, "No ACTIVE worker statutory profile covers the pay date.")
-            continue
-        passport = (getattr(employee, "compliance_fields", None) or {}).get("passport_number")
-        if profile.nric_vault_id is None and not passport:
-            problem("MISSING_IDENTIFIER", item.employee_id,
-                    "An NRIC in the vault (or a passport number) is required for statutory reporting.")
-        if profile.tax_residence == "REVIEW_REQUIRED":
-            problem("MY_TAX_RESIDENCE_REVIEW", item.employee_id,
-                    "Tax residence is not reviewed; it is never inferred from citizenship (MY-007).")
-        if profile.citizenship == "NON_CITIZEN" and (profile.work_pass_valid_to is None
-                                                     or profile.work_pass_valid_to < run.pay_date):
-            problem("MY_WORK_PASS_EXPIRED", item.employee_id, "No work pass validity covers the pay date.")
+            if code in APPROVAL_BLOCKING_EVENT_PROBLEMS:
+                problem(code, item.employee_id, message)
     return problems
 
 
@@ -1371,11 +1411,10 @@ def post_accumulators(db: Session, run, actor_id) -> int:
 
 
 def before_run_transition(db: Session, run, next_status, actor_id) -> None:
-    """Approval needs every MY payslip frozen, a verified employer registration,
-    a work assignment, the identifiers statutory reporting needs and no open
-    statutory exception; later steps re-verify the approval fingerprint; PAID
-    posts the year-to-date ledger exactly once and (Phase 9) builds the month's
-    authority payloads and liabilities (idempotent)."""
+    """Approval needs every MY payslip frozen, an in-force pack, no negative net pay and every required
+    tax-clearance hold open (owner decision 2026-12-10; other findings stay on the payslip record); later steps
+    re-verify the approval fingerprint; PAID posts the year-to-date ledger exactly once and (Phase 9) builds the
+    month's authority payloads and liabilities (idempotent)."""
     from fastapi import HTTPException, status as http_status
 
     from app.modules.payroll.models import PayrollStatus

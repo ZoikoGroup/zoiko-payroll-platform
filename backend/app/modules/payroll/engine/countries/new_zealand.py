@@ -72,7 +72,8 @@ def resolve_applicability(ctx: PayrollContext, pack: NzPack) -> dict:
     currency = upper(getattr(ctx, "currency", None))
     if currency and currency != content.CURRENCY:
         pack.block(E.CURRENCY_UNSUPPORTED, f"{currency} is not an NZD payroll")
-    _require_active(pack, ctx.nz_employer_profile, E.EMPLOYER_PROFILE_MISSING, "employer profile", on)
+    # Skip-and-continue (owner decision 2026-12-10): the employer profile is not a calculation input (no figure reads
+    # it; it is part of the approval fingerprint and the IRD remittance / filing step). A missing one no longer blocks.
     _require_active(pack, ctx.nz_tax_profile, E.TAX_PROFILE_MISSING, "tax profile", on)
     if upper(field(ctx.nz_tax_profile, "residency_status")) != "RESIDENT":
         pack.block(E.NON_RESIDENT_UNSUPPORTED, "non-resident payroll is outside the first release")

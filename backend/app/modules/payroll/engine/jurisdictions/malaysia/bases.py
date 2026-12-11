@@ -10,7 +10,6 @@ amount, blocks THAT obligation only (MY-008).
 from __future__ import annotations
 
 from app.modules.payroll.engine.countries import malaysia_content as content
-from app.modules.payroll.engine.jurisdictions.malaysia import errors as E
 from app.modules.payroll.engine.jurisdictions.malaysia.pack import ZERO, MyPack, dec, money, upper
 
 
@@ -44,23 +43,26 @@ def components(ctx, pack: MyPack) -> dict:
     without them the platform's salary structure is mapped (platform_components)."""
     raw = getattr(ctx, "my_components", None)
     gross = dec(ctx.gross)
-    if raw is None:
-        mapped = platform_components(ctx)
-        if mapped is None:
-            pack.block(E.COMPONENTS_UNMAPPED, "gross does not reconcile to the platform salary structure")
-        return mapped
-    out = {}
-    for name, amount in raw.items():
-        component = upper(name)
-        if component not in content.COMPONENTS:
-            pack.block(E.keyed(E.COMPONENT_UNKNOWN, component or "NONE"), "unknown Malaysian pay component")
-        value = dec(amount)
-        if value < ZERO:
-            pack.block(E.keyed(E.COMPONENTS_MISMATCH, component), "a pay component cannot be negative")
-        out[component] = out.get(component, ZERO) + value
-    if sum(out.values(), ZERO) != gross:
-        pack.block(E.COMPONENTS_MISMATCH, "pay components do not add up to gross pay")
-    return out
+    if raw is not None:
+        out = {}
+        for name, amount in raw.items():
+            component = upper(name)
+            if component not in content.COMPONENTS:
+                # Owner decision 2026-12-11 (nobody blocked): an unknown pay line is a fixed allowance (ordinary pay).
+                pack.fallback(f"MY_COMPONENT_STANDARD:{component or 'NONE'}",
+                              "an unknown pay component is treated as a fixed allowance (ordinary pay)")
+                component = "FIXED_ALLOWANCE"
+            out[component] = out.get(component, ZERO) + dec(amount)
+        if sum(out.values(), ZERO) == gross and min(out.values(), default=ZERO) >= ZERO:
+            return out
+        pack.fallback("MY_COMPONENTS_FROM_SALARY_STRUCTURE", "the pay components do not add up to gross pay: the "
+                                                             "salary structure is used")
+    mapped = platform_components(ctx)
+    if mapped is None:
+        pack.fallback("MY_COMPONENTS_ALL_BASIC", "gross does not reconcile to the salary structure: gross pay is "
+                                                 "treated as basic salary")
+        mapped = {"BASIC_SALARY": gross}
+    return mapped
 
 
 def base(pay: dict, classes: dict, obligation: str, pack: MyPack) -> dict:
@@ -69,12 +71,13 @@ def base(pay: dict, classes: dict, obligation: str, pack: MyPack) -> dict:
     total, lines = ZERO, []
     for component, amount in sorted(pay.items()):
         treatment = classes.get((obligation, component))
-        if treatment is None:
-            pack.block(E.keyed(E.EARNING_CLASS_MISSING, f"{obligation}:{component}"),
-                       "the component is not classified for this obligation")
-        if treatment == "REVIEW" and amount != ZERO:
-            pack.block(E.keyed(E.EARNING_CLASS_REVIEW, f"{obligation}:{component}"),
-                       "the treatment is not signed; a non-zero amount cannot be calculated")
+        if treatment in (None, "REVIEW") and amount != ZERO:
+            # Owner decision 2026-12-10: unclassified pay is ordinary pay (content.review_fallback), recorded.
+            treatment = content.review_fallback(obligation, component)
+            pack.fallback(f"MY_EARNING_CLASS_STANDARD:{component}",
+                          f"{component} has no signed treatment: treated as ordinary pay where the law allows")
+        elif treatment is None:
+            treatment = "EXCLUDED"
         if treatment == "INCLUDED":
             total += amount
         lines.append({"component": component, "amount": money(amount), "treatment": treatment})

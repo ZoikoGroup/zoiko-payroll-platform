@@ -359,16 +359,9 @@ def _fr_establishment(ctx: Ctx):
     return ("SIRET-scoped employer facts missing/invalid for this period (FR-013): " + "; ".join(problems)) if problems else None
 
 
-@requirement(key="nz.org.employer_profile", country="NZ", level="org", category="ORG", label="Employer profile (IRD, remittance class) - Active",
-             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > New Zealand (in force as soon as it is saved)", path="/payroll/compliances?tab=nz",
-                     who="org admin + second approver"),
-             description="NZ_EMPLOYER_PROFILE_MISSING: an Active employer profile is required.")
-def _nz_employer(ctx: Ctx):
-    from app.modules.payroll.models import PayrollNzEmployerProfile as P
-
-    row = (ctx.db.query(P).filter(P.organization_id == ctx.org_id, P.status == "ACTIVE", P.effective_from <= ctx.pay_date)
-           .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
-    return None if row else "NZ_EMPLOYER_PROFILE_MISSING: there is no ACTIVE New Zealand employer profile in force on the pay date."
+# nz.org.employer_profile and nz.employee.tax_profile were removed 2026-12-10 (skip-and-continue, owner decisions): the
+# calculation never reads the employer profile (it is needed when the run is marked PAID, which says so), and an
+# employee with no tax profile is calculated on the main tax code M (new_zealand_service.nz_fallback_tax_profile).
 
 
 @requirement(key="jp.org.employer_registration", country="JP", level="org", category="ORG",
@@ -671,29 +664,24 @@ def _it_inps_worker_class(ctx: Ctx):
     return f"no INPS rows for worker class {worker_class} within {scope} (configured: {', '.join(configured) or 'none'})"
 
 
-@requirement(key="ch.employee.statutory_profile", country="CH", level="employee", category="EMP",
-             label="Swiss statutory profile (work canton, residence, tax at source)",
-             fix=_employee_profile_fix("ch_work_canton", "Employee form / import / fill-in sheet, or the Switzerland panel on the employee page"),
-             description="Cantons, tax-at-source tariff and family allowances come only from this profile; never inferred.")
-def _ch_statutory_profile(ctx: Ctx):
-    return (None if _profile_for(ctx, "CH") is not None
-            else f"no CH statutory profile is in force on {ctx.pay_date.isoformat()}")
+# ch.employee.statutory_profile was removed 2026-12-10 (skip-and-continue, owner decisions): an employee with no CH
+# profile is calculated on the facts on the employee record and the documented fallbacks
+# (switzerland_service.ch_effective_facts); ch.employee.payroll_inputs lists only what still blocks.
 
 
 @requirement(key="ch.employee.payroll_inputs", country="CH", level="employee", category="EMP",
-             label="Swiss payroll inputs (employer profile, AHV fund, UVG / BVG schemes, cantons, tax at source)",
-             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > Swiss Employer Profile (schemes), and the Switzerland "
-                                 "panel on the employee page", path="/payroll/compliances?tab=ch", who="org admin"),
+             label="Swiss payroll inputs (work canton, tax at source, packs, earning classification)",
+             fix=Fix(ORG_SCREEN, "The Switzerland panel on the employee page (or the employee form / import), and "
+                                 "Payroll > Compliance Centre > Swiss Employer Profile", path="/payroll/compliances?tab=ch",
+                     who="org admin"),
              description="Exactly what the Swiss payroll run checks before calculating (switzerland_service."
-                         "resolve_ch_calc_inputs): every reason this employee would be blocked, in its own words.")
+                         "resolve_ch_calc_inputs): only what still blocks this employee, in its own words. Missing facts "
+                         "use the documented fallbacks and missing schemes are skipped (2026-12-10).")
 def _ch_payroll_inputs(ctx: Ctx):
     from app.modules.payroll.switzerland_service import resolve_ch_calc_inputs
 
-    if _profile_for(ctx, "CH") is None:
-        return None                                     # ch.employee.statutory_profile already reports it
     resolved = resolve_ch_calc_inputs(ctx.db, ctx.org_id, ctx.emp, ctx.pay_date, ctx.period_start, ctx.period_end)
-    blocks = [b for b in resolved["blocked"] if b["key"] != "ch_worker_profile"]
-    return "; ".join(b["reason"] for b in blocks) or None
+    return "; ".join(b["reason"] for b in resolved["blocked"]) or None
 
 
 # ── Netherlands, 2026-12-07 / 2026-12-08 ─────────────────────────────────
@@ -890,19 +878,6 @@ def _mx_opening(ctx: Ctx):
         return None
     has = ctx.db.query(A.id).filter(A.employee_id == ctx.emp.id).first() is not None
     return None if has else "MX_VARIABLE_OPENING_BALANCE_MISSING: a variable-salary employee has no opening balance recorded."
-
-
-@requirement(key="nz.employee.tax_profile", country="NZ", level="employee", category="EMP",
-             label="IRD tax code / tax profile (Active, in force)",
-             fix=Fix(ORG_SCREEN, "Employee detail > New Zealand statutory profile, or the employee form / import (in force as soon as it is saved)",
-                     path="/payroll/employees", field="nz_tax_code", who="org admin / payroll admin"),
-             description="NZ_TAX_PROFILE_MISSING: PAYE cannot be computed without an approved tax code.")
-def _nz_tax_profile(ctx: Ctx):
-    from app.modules.payroll.models import PayrollNzEmployeeTaxProfile as P
-
-    row = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status == "ACTIVE", P.effective_from <= ctx.pay_date)
-           .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
-    return None if row else "NZ_TAX_PROFILE_MISSING: the employee has no approved New Zealand tax profile in force on the pay date."
 
 
 @requirement(key="jp.employee.worker_tax_profile", country="JP", level="employee", category="EMP",
@@ -1528,16 +1503,19 @@ def _sa_statutory_profile(ctx: Ctx):
 
     from app.modules.payroll import service
     from app.modules.payroll.engine.countries.saudi_arabia import (
-        SACalculationBlockedError, _Pack, resolve_cohort, resolve_gosi, resolve_worker_class)
+        SACalculationBlockedError, _Pack, recorded_facts, resolve_cohort, resolve_gosi, resolve_worker_class)
 
+    # Skip-and-continue (owner decisions 2026-12-10): a missing profile, worker class, cohort, evidence or GOSI
+    # classification uses the documented fallbacks and is not listed (no warnings, as for NL). Only what still blocks
+    # the run is listed: a GCC / domestic / special-category worker, no worker class and no identity document, or a
+    # missing pension / SANED row.
     profile = _profile_for(ctx, "SA")
-    if profile is None:
-        return "no Saudi statutory profile in force for the pay date"
+    recorded = recorded_facts(getattr(ctx.emp, "compliance_fields", None), getattr(ctx.emp, "date_of_joining", None))
     state = _engine_state(ctx)
     try:
         if state["gate"] or state["pack"] is None:
             # No usable pack: the pack-level finding names it; still check the employee's own facts.
-            facts, pack = SimpleNamespace(), _Pack({}, ctx.org_id)
+            facts, pack = SimpleNamespace(sa_recorded_facts=recorded), _Pack({}, ctx.org_id)
             resolve_cohort(facts, profile, resolve_worker_class(facts, profile, pack), pack)
             return None
         ctc = Decimal(str(getattr(ctx.emp, "ctc", 0) or 0))
@@ -1548,7 +1526,7 @@ def _sa_statutory_profile(ctx: Ctx):
             ctx.db, ctx.org_id, ctx.emp, "SA", monthly_gross, service.MONTHS_PER_YEAR, allowances)
         calc = SimpleNamespace(gross=monthly_gross, basic=basic, hra=hra, special_allowance=special,
                                overtime=Decimal("0"), slabs=state["slabs"], period_end=ctx.period_end,
-                               pay_date=ctx.pay_date)
+                               pay_date=ctx.pay_date, sa_recorded_facts=recorded)
         resolve_gosi(calc, _Pack({r.component_key: r for r in state["rates"]}, ctx.org_id), profile)
     except SACalculationBlockedError as exc:
         return exc.reason
@@ -1557,15 +1535,14 @@ def _sa_statutory_profile(ctx: Ctx):
 
 REQUIREMENTS.append(Requirement(
     key="sa.employee.statutory_profile", country="SA", level="employee", category="EMP",
-    label="Saudi statutory profile (worker class; cohort and its evidence for Saudi workers; registered GOSI wage)",
-    fix=_employee_profile_fix("sa_worker_class", "Employee form / import / bulk edit: Worker class (SAUDI / NON_SAUDI); "
-                                                 "for Saudi workers the GOSI cohort (NEW / LEGACY) and its evidence "
-                                                 "reference; the registered GOSI contributory wage when the employee is "
-                                                 "paid any allowance other than basic and housing - or the Saudi Arabia "
-                                                 "panel on the employee page"),
+    label="Saudi GOSI facts (worker class or National ID / Iqama; supported worker category)",
+    fix=_employee_profile_fix("sa_worker_class", "Employee form / import / bulk edit: National ID / Iqama and its type "
+                                                 "(or the worker class SAUDI / NON_SAUDI) - or the Saudi Arabia panel on "
+                                                 "the employee page"),
     check=_sa_statutory_profile,
-    description="GOSI branches, rates and the contributory wage come from these facts; the preview and the run block the "
-                "employee while one is missing (SA-001 / SA-005 / SA-006 / SA-011)."))
+    description="GOSI branches come from the worker class (else the identity document); a missing cohort uses the joining "
+                "date and unclassified pay is excluded from the GOSI wage. Only an unsupported worker (GCC, domestic, "
+                "special category) or no identity at all blocks the employee (skip-and-continue, 2026-12-10)."))
 
 
 REQUIREMENTS.append(Requirement(

@@ -1,10 +1,10 @@
 {
-  "description": "Saudi worker with no recorded cohort: BLOCKED, never inferred (SA-006).",
-  "source": "ZP-SA-ENG-001 v1.0 (22 Sep 2026) section 3 SA-006.",
+  "description": "Saudi registered wage SAR 1,200 below the SAR 1,500 pension/SANED minimum, pack still says BLOCK: charged on the minimum (FLOOR). Legacy 9% x 1,500 = 135.00 each side; SANED 0.75% x 1,500 = 11.25 each side; Occupational Hazards 2% x 1,200 = 24.00 (OH minimum 400).",
+  "source": "ZP-SA-ENG-001 section 4 SA-010; ZP-SA-ENG-001 v1.0 + owner decisions 2026-12-10 (skip-and-continue, like NL / IE / SE).",
   "context": {
     "country": "SA",
     "pay_frequency": "Monthly",
-    "gross": "10000",
+    "gross": "1200",
     "pay_date": "2026-09-30",
     "sa_worker_class": "SAUDI",
     "rate_map": {
@@ -131,8 +131,17 @@
         "assessment_basis": "REVIEW"
       }
     ],
-    "sa_contributory_wage": "10000"
+    "sa_cohort": "LEGACY",
+    "sa_cohort_evidence_ref": "gosi-contributor-statement-0001",
+    "sa_contributory_wage": "1200"
   },
-  "expected_blocked_key": "sa_cohort",
-  "expected": {}
+  "expected": {
+    "employee_pension": "135.00",
+    "employer_pension": "135.00",
+    "social_security": "11.25",
+    "employer_social_security": "11.25",
+    "employer_occupational_hazard": "24.00",
+    "sa_employee_total": "146.25",
+    "sa_employer_total": "170.25"
+  }
 }

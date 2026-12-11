@@ -102,7 +102,7 @@ def test_only_dated_malaysia_tax_packs_roll_over(db, source):
     assert "Only a Malaysia tax pack" in mys.my_rollover_plan(db, other)["refusal"]
 
 
-def test_payroll_dates_bind_to_the_right_year_and_2027_fails_closed_until_active(db, source):
+def test_payroll_dates_bind_to_the_right_year_and_2027_carries_2026_until_active(db, source):
     from app.modules.payroll.engine.tax_resolver import _find_active_tax_pack
 
     pack, *_ = source
@@ -110,7 +110,8 @@ def test_payroll_dates_bind_to_the_right_year_and_2027_fails_closed_until_active
     pack.status = "Active"
     db.commit()
     assert _find_active_tax_pack(db, "MY", None, None, date(2026, 12, 15)).id == pack.id
-    assert _find_active_tax_pack(db, "MY", None, None, date(2027, 1, 15)) is None      # Draft 2027: no fallback
+    # Draft 2027: the 2026 pack carries forward (CARRY_FORWARD_COUNTRIES, owner decision 2026-12-10).
+    assert _find_active_tax_pack(db, "MY", None, None, date(2027, 1, 15)).id == pack.id
     new.status = "Active"
     db.commit()
     assert _find_active_tax_pack(db, "MY", None, None, date(2027, 1, 15)).id == new.id

@@ -1292,8 +1292,11 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
     # country surfaces this clear message, not a confusing tax-ID error.
     from app.modules.payroll.engine.tax_resolver import get_jurisdiction_onboarding_block_reason
     from app.modules.payroll.italy_dormancy import refusal as italy_refusal
+    from app.modules.payroll.mexico_dormancy import pause_refusal as mexico_refusal
+    from app.modules.payroll.brazil_dormancy import pause_refusal as brazil_refusal
 
-    block_reason = italy_refusal(data.country) or get_jurisdiction_onboarding_block_reason(db, data.country)
+    block_reason = (italy_refusal(data.country) or mexico_refusal(data.country) or brazil_refusal(data.country)
+                    or get_jurisdiction_onboarding_block_reason(db, data.country))
     if block_reason:
         raise BadRequestException(block_reason)
 
@@ -1515,6 +1518,12 @@ def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Op
     from app.modules.payroll.italy_dormancy import refusal as italy_refusal
     if italy_refusal(data.country):                     # Italy paused (2026-12-08)
         raise BadRequestException(italy_refusal(data.country))
+    from app.modules.payroll.mexico_dormancy import pause_refusal as mexico_refusal
+    if mexico_refusal(data.country):                    # Mexico paused (2026-12-10)
+        raise BadRequestException(mexico_refusal(data.country))
+    from app.modules.payroll.brazil_dormancy import pause_refusal as brazil_refusal
+    if brazil_refusal(data.country):                    # Brazil paused (2026-12-10)
+        raise BadRequestException(brazil_refusal(data.country))
     if get_jurisdiction_code(data.country) == "BR":
         from app.modules.payroll.engine.tax_resolver import get_jurisdiction_onboarding_block_reason
 

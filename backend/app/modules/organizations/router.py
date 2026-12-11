@@ -558,8 +558,11 @@ def create_organization(
     # reason: an unsupported country should surface this message, not a
     # confusing tax-ID schema error.
     from app.modules.payroll.italy_dormancy import refusal as italy_refusal
+    from app.modules.payroll.mexico_dormancy import pause_refusal as mexico_refusal
+    from app.modules.payroll.brazil_dormancy import pause_refusal as brazil_refusal
 
-    block_reason = italy_refusal(data.country) or get_jurisdiction_onboarding_block_reason(db, data.country)
+    block_reason = (italy_refusal(data.country) or mexico_refusal(data.country) or brazil_refusal(data.country)
+                    or get_jurisdiction_onboarding_block_reason(db, data.country))
     if block_reason:
         raise BadRequestException(block_reason)
 

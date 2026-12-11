@@ -34,8 +34,9 @@ function SetupStatus() {
       <p className="font-semibold text-foreground">Malaysian payroll is not yet certified.</p>
       <p className="mt-1">
         Rule pack {pack ? `${pack.packId} ${pack.version} (${pack.status})` : "not seeded"}: {summary.pendingRows ?? 0} row(s)
-        awaiting signature. Until they are signed every Malaysian payslip is blocked with its reason — never estimated.
-        PCB stays blocked until the HASiL 2026 specification is archived.
+        awaiting signature. No employee is blocked: until the official EPF / PERKESO / EIS schedules are uploaded, each
+        contribution is worked out from the statutory rate with the schedule&apos;s band rule, and every standard value
+        used is listed on the payslip. PCB is calculated from the LHDN 2026 computerised specification.
       </p>
       <p className="mt-1">
         Approved here: {summary.activeEmployerRegistrations ?? 0} employer registration(s)
@@ -50,9 +51,9 @@ function EmployerRegistrations() {
   return (
     <JPRecordSection
       title="Employer registration (per legal employer)" testId="my-employer-registrations"
-      description="HASiL employer number, EPF and PERKESO employer references, the HRD Corp category with its registration number, start date and evidence (MY-016). Approve (second user), then verify (second user)."
+      description="HASiL employer number, EPF and PERKESO employer references, the HRD Corp category with its registration number, start date and evidence (MY-016). Live on save; verify it when the authority confirms it."
       load={listMyRegistrations} create={createMyRegistration}
-      empty="No employer registration — Malaysian payroll is blocked until one is approved and verified."
+      empty="No employer registration — payroll uses the standard values (no HRD levy) and records them on the payslip."
       columns={[{ label: "In force", render: period }, { label: "Legal name", key: "legal_name" },
         { label: "HASiL employer no.", key: "hasil_employer_no" }, { label: "HRD", key: "hrd_category" },
         { label: "Verification", key: "verification_state" }, statusCol]}

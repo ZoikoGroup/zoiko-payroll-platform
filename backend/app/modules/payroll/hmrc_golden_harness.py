@@ -449,7 +449,12 @@ def _saudi_context(case_context: dict) -> dict:
         if profile.get(key) is not None:
             profile[key] = _to_decimal(profile[key])
     evidence_ref = case_context.get("sa_cohort_evidence_ref") or profile.get("sa_cohort_evidence_ref")
+    # The facts on the employee record (skip-and-continue, 2026-12-10): identity type / prefix and joining date.
+    recorded = dict(case_context.get("sa_recorded_facts") or {})
+    if recorded.get("date_of_joining"):
+        recorded["date_of_joining"] = _to_date(recorded["date_of_joining"])
     return {
+        "sa_recorded_facts": recorded or None,
         "sa_statutory_profile": SimpleNamespace(**profile) if profile else None,
         "sa_organization_id": case_context.get("sa_organization_id"),
         "sa_employee_id": case_context.get("sa_employee_id"),

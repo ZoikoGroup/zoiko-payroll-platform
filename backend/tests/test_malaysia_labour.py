@@ -49,26 +49,33 @@ def with_pcb(monkeypatch):
 
 
 # ── territory (MY-001 / MY-003) ────────────────────────────────────────────
-def test_no_assignment_blocks_labour_only(with_pcb):
-    error = _blocked(ctx(my_assignment=None))
-    assert set(error.blocked) == {"LABOUR"} and error.blocked["LABOUR"]["code"] == "MY_TERRITORY_UNRESOLVED"
-    assert error.partial["obligations"]["EPF"]["employee"] == "550.00"            # national work is still done
-    assert error.partial["minimumWage"]["reasons"] == ["labour territory not resolved"]
+def test_no_assignment_uses_peninsular_malaysia(with_pcb):
+    """Owner decision 2026-12-10 (skip and continue): no territory -> Peninsular / Labuan, recorded."""
+    r = malaysia.calculate(ctx(my_assignment=None))["my_result"]
+    assert r["trace"]["labour"]["territory"]["territory"] == "PENINSULAR_LABUAN"
+    assert "MY_TERRITORY_STANDARD" in [f["code"] for f in r["fallbacks"]]
+    assert r["my_epf"]["employee"] == "550.00"
 
 
-def test_a_holiday_state_outside_the_territory_is_a_conflict(with_pcb):
-    error = _blocked(ctx(assignment_=assignment("SARAWAK", "SGR")))
-    assert error.blocked["LABOUR"]["code"] == "MY_TERRITORY_CONFLICT"
+def _codes(result):
+    return [f["code"] for f in result["my_result"]["fallbacks"]]
 
 
-def test_a_transfer_inside_the_period_needs_the_split_rule(with_pcb):
+def test_a_holiday_state_outside_the_territory_is_recorded_not_blocked(with_pcb):
+    out = malaysia.calculate(ctx(assignment_=assignment("SARAWAK", "SGR")))
+    assert "MY_LABOUR_AS_ENTERED:MY_TERRITORY_CONFLICT" in _codes(out)
+    assert out["my_result"]["trace"]["labour"]["notChecked"]["code"] == "MY_TERRITORY_CONFLICT"
+
+
+def test_a_transfer_inside_the_period_uses_the_split_rule(with_pcb):
     moved = [SimpleNamespace(labour_territory="PENINSULAR_LABUAN", holiday_state="SGR", status="ACTIVE",
                              effective_from=date(2026, 1, 1), effective_to=date(2026, 3, 15), id=1),
              SimpleNamespace(labour_territory="SABAH", holiday_state="SBH", status="ACTIVE",
                              effective_from=date(2026, 3, 16), effective_to=None, id=2)]
     pending = build_pack(overrides={"my_transfer_split_rule": {"text_value": "PENDING_G1"}})
-    error = _blocked(ctx(pack=pending, assignment_=moved[1], my_assignments=moved))
-    assert error.blocked["LABOUR"]["code"] == "MY_TERRITORY_TRANSFER"
+    out = malaysia.calculate(ctx(pack=pending, assignment_=moved[1], my_assignments=moved))   # standard rule
+    assert out["my_result"]["trace"]["labour"]["territory"]["rule"] == "TERRITORY_AT_PERIOD_END"
+    assert "MY_STANDARD_VALUE:my_transfer_split_rule" in _codes(out)
     # the owner-approved content value (2026-11-25) is TERRITORY_AT_PERIOD_END
     r = malaysia.calculate(ctx(assignment_=moved[1], my_assignments=moved))["my_result"]
     place = r["trace"]["labour"]["territory"]
@@ -92,15 +99,20 @@ def test_overtime_matches_its_events_with_the_signed_rate_and_multipliers(with_p
 def test_a_public_holiday_event_must_be_a_signed_holiday_of_the_state(with_pcb):
     ok = malaysia.calculate(_ot_ctx("37.50", [_event("H-1", "PUBLIC_HOLIDAY", date(2026, 5, 1), "1")]))
     assert ok["my_result"]["trace"]["labour"]["overtime"]["events"][0]["multiplier"] == "3"
-    sabah_only = _blocked(_ot_ctx("37.50", [_event("H-2", "PUBLIC_HOLIDAY", date(2026, 5, 30), "1")]))
-    assert sabah_only.blocked["LABOUR"]["code"] == "MY_OVERTIME_EVENT_INVALID:H-2"
+    sabah_only = malaysia.calculate(_ot_ctx("37.50", [_event("H-2", "PUBLIC_HOLIDAY", date(2026, 5, 30), "1")]))
+    assert "MY_LABOUR_AS_ENTERED:MY_OVERTIME_EVENT_INVALID:H-2" in _codes(sabah_only)
     sabah = malaysia.calculate(_ot_ctx("37.50", [_event("H-3", "PUBLIC_HOLIDAY", date(2026, 5, 30), "1")],
                                        assignment_=assignment("SABAH", "SBH")))
     assert sabah["my_result"]["trace"]["labour"]["territory"]["territory"] == "SABAH"
 
 
+def test_overtime_without_events_is_paid_as_entered(with_pcb):
+    r = malaysia.calculate(_ot_ctx("125.00", []))["my_result"]
+    assert r["trace"]["labour"]["overtime"]["status"] == "AS_ENTERED"
+    assert "MY_OVERTIME_AS_ENTERED" in [f["code"] for f in r["fallbacks"]]
+
+
 @pytest.mark.parametrize("overtime, events, code", [
-    ("125.00", [], "MY_OVERTIME_EVENTS_MISSING"),
     ("120.00", [_event("T-1", "WORKDAY", date(2026, 3, 10), "4"), _event("T-2", "REST_DAY", date(2026, 3, 29), "2")],
      "MY_OVERTIME_MISMATCH"),
     ("150.00", [_event("T-1", "WORKDAY", date(2026, 3, 10), "4"), _event("T-1", "WORKDAY", date(2026, 3, 11), "4")],
@@ -110,9 +122,10 @@ def test_a_public_holiday_event_must_be_a_signed_holiday_of_the_state(with_pcb):
     ("75.00", [_event("T-5", "NIGHT", date(2026, 3, 10), "4")], "MY_OVERTIME_EVENT_INVALID:T-5"),
     ("75.00", [_event("T-6", "WORKDAY", date(2026, 3, 10), "4", daily="0")], "MY_OVERTIME_EVENT_INVALID:T-6"),
 ])
-def test_overtime_without_valid_events_blocks_labour(overtime, events, code):
-    error = _blocked(_ot_ctx(overtime, events))
-    assert error.blocked["LABOUR"]["code"] == code and "EPF" in error.partial["obligations"]
+def test_overtime_that_does_not_match_its_events_is_paid_as_entered(with_pcb, overtime, events, code):
+    out = malaysia.calculate(_ot_ctx(overtime, events))
+    assert f"MY_LABOUR_AS_ENTERED:{code}" in _codes(out)
+    assert out["my_result"]["trace"]["components"]["OVERTIME"] == overtime    # paid as entered
 
 
 def test_eligibility_by_wage_and_manual_work(with_pcb):
@@ -121,19 +134,21 @@ def test_eligibility_by_wage_and_manual_work(with_pcb):
     assert above["trace"]["labour"]["overtime"]["status"] == "CONTRACTUAL"           # traced, not verified
     manual = _ot_ctx("150.00", events, basic=Decimal("5200"), profile_=profile(manual_worker=True))   # 25.00/h
     assert malaysia.calculate(manual)["my_result"]["trace"]["labour"]["overtime"]["status"] == "MATCHED"
-    error = _blocked(_ot_ctx("75.00", events, profile_=profile(manual_worker=None)))
-    assert error.blocked["LABOUR"]["code"] == "MY_FACT_MISSING:manual_worker"
+    blank = malaysia.calculate(_ot_ctx("75.00", events, profile_=profile(manual_worker=None)))["my_result"]
+    assert blank["trace"]["labour"]["overtime"]["status"] == "MATCHED"            # blank -> not a manual worker
+    assert "MY_PROFILE_STANDARD_FIELDS" in [f["code"] for f in blank["fallbacks"]]
 
 
-def test_pending_divisor_or_empty_multiplier_blocks_and_territories_differ(with_pcb):
+def test_pending_divisor_or_empty_multiplier_use_the_standard_values(with_pcb):
     events = [_event("T-1", "WORKDAY", date(2026, 3, 10), "4")]
     pending = build_pack(treatments=OT_TREATMENTS,
                          overrides={"my_ot_rate_divisor_rule__PEN": {"text_value": "PENDING_G1"}})
-    assert _blocked(_ot_ctx("75.00", events, pack=pending)).blocked["LABOUR"]["code"] == \
-        "MY_POLICY_PENDING:my_ot_rate_divisor_rule__PEN"
+    out = malaysia.calculate(_ot_ctx("75.00", events, pack=pending))
+    assert out["my_result"]["trace"]["labour"]["overtime"]["status"] == "MATCHED"
+    assert "MY_STANDARD_VALUE:my_ot_rate_divisor_rule__PEN" in _codes(out)
     empty = build_pack(treatments=OT_TREATMENTS, overrides={"my_ot_multiplier_workday__PEN": {"flat_amount": None}})
-    assert _blocked(_ot_ctx("75.00", events, pack=empty)).blocked["LABOUR"]["code"] == \
-        "MY_ROW_MISSING:my_ot_multiplier_workday__PEN"
+    out = malaysia.calculate(_ot_ctx("75.00", events, pack=empty))
+    assert out["my_result"]["trace"]["labour"]["overtime"]["events"][0]["multiplier"] == "1.5"
     # Gate removal (2026-11-25): a legacy "[PENDING G1]" marker alone no longer blocks.
     marked = build_pack(treatments=OT_TREATMENTS, unsigned=("my_ot_multiplier_workday__PEN",))
     out = malaysia.calculate(_ot_ctx("75.00", events, pack=marked))
@@ -183,9 +198,8 @@ def test_leave_entitlements_by_territory_and_service():
     assert leave.entitlements(_pack(), "SARAWAK", worker, date(2028, 1, 15))["annualDays"] == "16"
     with pytest.raises(MYCalculationBlockedError, match="MY_FACT_MISSING:service_start"):
         leave.entitlements(_pack(), "SABAH", profile(service_start=None), date(2026, 3, 31))
-    pending = _pack(overrides={"my_sick_leave_tiers__SBH": {"text_value": "PENDING_G1"}})
-    with pytest.raises(MYCalculationBlockedError, match="MY_POLICY_PENDING:my_sick_leave_tiers__SBH"):
-        leave.entitlements(pending, "SABAH", worker, date(2026, 3, 31))
+    pending = _pack(overrides={"my_sick_leave_tiers__SBH": {"text_value": "PENDING_G1"}})   # standard tiers
+    assert leave.entitlements(pending, "SABAH", worker, date(2026, 3, 31))["sickDays"] == "18"
 
 
 @pytest.mark.parametrize("text, ok", [("0:8,2:12,5:16", True), ("0:8.5", True), ("2:12", False),

@@ -1,10 +1,10 @@
 {
-  "description": "Saudi registered wage SAR 1,200 is below the SAR 1,500 pension minimum: BLOCK by default.",
-  "source": "ZP-SA-ENG-001 v1.0 (22 Sep 2026) section 4 SA-010 (minimum preserved); sa_gosi_below_min_behaviour = BLOCK.",
+  "description": "Saudi worker with no recorded cohort who joined on 2020-01-15 (before 3 Jul 2024): LEGACY. Pension 9% x 10,000 = 900.00 each side; SANED 0.75% = 75.00 each side; OH 2% = 200.00.",
+  "source": "ZP-SA-ENG-001 section 3 SA-006; ZP-SA-ENG-001 v1.0 + owner decisions 2026-12-10 (skip-and-continue, like NL / IE / SE).",
   "context": {
     "country": "SA",
     "pay_frequency": "Monthly",
-    "gross": "1200",
+    "gross": "10000",
     "pay_date": "2026-09-30",
     "sa_worker_class": "SAUDI",
     "rate_map": {
@@ -131,10 +131,18 @@
         "assessment_basis": "REVIEW"
       }
     ],
-    "sa_cohort": "LEGACY",
-    "sa_cohort_evidence_ref": "gosi-contributor-statement-0001",
-    "sa_contributory_wage": "1200"
+    "sa_contributory_wage": "10000",
+    "sa_recorded_facts": {
+      "date_of_joining": "2020-01-15"
+    }
   },
-  "expected_blocked_key": "sa_gosi_below_minimum",
-  "expected": {}
+  "expected": {
+    "employee_pension": "900.00",
+    "employer_pension": "900.00",
+    "social_security": "75.00",
+    "employer_social_security": "75.00",
+    "employer_occupational_hazard": "200.00",
+    "sa_employee_total": "975.00",
+    "sa_employer_total": "1175.00"
+  }
 }

@@ -367,7 +367,15 @@ def _clean(payload: dict, fields, *, required=()) -> dict:
     return data
 
 
-# ── versioned records with a second person's approval (spec §13 four-eyes) ─
+# ── versioned records: one person, ACTIVE on save (owner decision 2026-12-10) ─
+def pl_require_approver(approver, what: str, **audit) -> None:
+    """Owner decision 2026-12-10 ("like Sweden / New Zealand"): Polish payroll records need ONE identified person;
+    the preparer may approve their own record. The identifier reveal keeps its second person (a privacy control)."""
+    from app.modules.payroll.service import require_four_eyes
+
+    require_four_eyes(None, approver, what, **audit)
+
+
 def _scope(query, model, employee_id, legal_entity_id, entity_scoped: bool):
     if employee_id is not None:
         query = query.filter(model.employee_id == employee_id)
@@ -390,20 +398,27 @@ def _create_version(db: Session, model, organization_id: int, employee_id: Optio
     db.flush()
     _audit(db, actor_id, "created", label, row.id, new={"effective_from": data["effective_from"].isoformat()},
            reason=reason)
-    return row
+    # Owner decision 2026-12-10: the record is live on save (one person), like New Zealand's versioned records.
+    pl_require_approver(actor_id, f"Saving a Poland {label.replace('_', ' ')}", db=db, entity_type=label,
+                        entity_id=row.id, current_status=row.status)
+    return _activate(db, model, organization_id, row, actor_id, label, entity_scoped=entity_scoped)
 
 
 def _approve_version(db: Session, model, organization_id: int, row_id: int, actor_id, label: str,
                      *, entity_scoped: bool = False):
-    from app.modules.payroll.service import require_four_eyes
-
     row = db.query(model).filter(model.id == row_id, model.organization_id == organization_id).first()
     if row is None:
         raise NotFoundException(f"Poland {label.replace('pl_', '').replace('_', ' ')}")
+    if row.status == STATUS_ACTIVE:
+        return row                       # already live (saved ACTIVE): approving again changes nothing
     if row.status != STATUS_DRAFT:
         raise BadRequestException(f"Only a DRAFT {label.replace('_', ' ')} can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, f"Approving a Poland {label.replace('_', ' ')}",
-                      db=db, entity_type=label, entity_id=row.id, current_status=row.status)
+    pl_require_approver(actor_id, f"Approving a Poland {label.replace('_', ' ')}",
+                        db=db, entity_type=label, entity_id=row.id, current_status=row.status)
+    return _activate(db, model, organization_id, row, actor_id, label, entity_scoped=entity_scoped)
+
+
+def _activate(db: Session, model, organization_id: int, row, actor_id, label: str, *, entity_scoped: bool = False):
     start = row.effective_from
     query = _scope(db.query(model).filter(model.organization_id == organization_id,
                                           model.status == STATUS_ACTIVE, model.id != row.id),
@@ -493,8 +508,8 @@ def verify_pl_employer_registration(db: Session, organization_id: int, row_id: i
         raise BadRequestException("outcome must be VERIFIED or REJECTED.")
     if row.status != STATUS_ACTIVE:
         raise BadRequestException("Only an ACTIVE employer registration is verified.")
-    require_four_eyes(row.created_by_id, actor_id, "Verifying a Poland employer registration", db=db,
-                      entity_type="pl_employer_registration", entity_id=row.id, current_status=row.status)
+    pl_require_approver(actor_id, "Verifying a Poland employer registration", db=db,
+                        entity_type="pl_employer_registration", entity_id=row.id, current_status=row.status)
     old = row.verification_state
     row.verification_state = outcome
     db.flush()
@@ -635,7 +650,7 @@ def _declaration(db: Session, organization_id: int, row_id: int):
 
 
 def approve_pl_declaration(db: Session, organization_id: int, row_id: int, actor_id):
-    """Four-eyes approval. An earlier APPROVED statement of the same type that
+    """One-person approval (owner decision 2026-12-10). An earlier APPROVED statement of the same type that
     is still open is superseded from this statement's start (never edited
     away); a later one refuses. An approved PRIOR_EMPLOYER_CAP posts its
     evidenced cap bases to the ledger (PL-010)."""
@@ -645,8 +660,8 @@ def approve_pl_declaration(db: Session, organization_id: int, row_id: int, actor
     row = _declaration(db, organization_id, row_id)
     if row.status != "RECEIVED":
         raise BadRequestException("Only a RECEIVED statement can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a Poland statement", db=db,
-                      entity_type="pl_declaration", entity_id=row.id, current_status=row.status)
+    pl_require_approver(actor_id, "Approving a Poland statement", db=db,
+                        entity_type="pl_declaration", entity_id=row.id, current_status=row.status)
     start = row.effective_from
     for old in (db.query(D).filter(D.organization_id == organization_id, D.employee_id == row.employee_id,
                                    D.declaration_type == row.declaration_type, D.status == "APPROVED",
@@ -778,8 +793,8 @@ def approve_pl_incapacity_episode(db: Session, organization_id: int, row_id: int
     row = _episode(db, organization_id, row_id)
     if row.status != "DRAFT":
         raise BadRequestException("Only a DRAFT incapacity episode can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a Poland incapacity episode", db=db,
-                      entity_type="pl_incapacity_episode", entity_id=row.id, current_status=row.status)
+    pl_require_approver(actor_id, "Approving a Poland incapacity episode", db=db,
+                        entity_type="pl_incapacity_episode", entity_id=row.id, current_status=row.status)
     if row.previous_version_id is not None:
         previous = _episode(db, organization_id, row.previous_version_id)
         if previous.status != "APPROVED":
@@ -1058,14 +1073,17 @@ def pl_vault_stale_rows(db: Session) -> Optional[int]:
 
 
 def set_pl_employer_nrs(db: Session, organization_id: int, registration_id: int, raw, actor_id):
-    """Put the employer's ZUS contribution account (NRS) on file and link it to
-    a DRAFT registration version (an ACTIVE version is never edited)."""
+    """Put the employer's ZUS contribution account (NRS) on file and link it to a DRAFT registration version, or
+    (owner decision 2026-12-10: registrations are ACTIVE on save) to an ACTIVE one that has no NRS yet - filling a
+    blank identifier reference, never changing one: a different NRS needs a new registration version."""
     R = _models().PayrollPlEmployerRegistration
     registration = db.query(R).filter(R.id == registration_id, R.organization_id == organization_id).first()
     if registration is None:
         raise NotFoundException("Poland employer registration")
-    if registration.status != STATUS_DRAFT:
-        raise BadRequestException("Link the NRS to a DRAFT registration version (never edit an ACTIVE one).")
+    if registration.status not in (STATUS_DRAFT, STATUS_ACTIVE) or (
+            registration.status == STATUS_ACTIVE and registration.nrs_vault_id is not None):
+        raise BadRequestException("This registration already has an NRS (or is superseded): save a new registration "
+                                  "version to change it.")
     row = create_pl_identifier(db, organization_id, "NRS", raw, actor_id,
                                legal_entity_id=registration.legal_entity_id)
     registration.nrs_vault_id = row.id
@@ -1279,42 +1297,29 @@ def _pack_in_force(db: Session, on: date):
     return pack
 
 
-def pl_run_preflight(db: Session, run) -> list:
-    from app.modules.payroll.models import PayrollEmployee
+APPROVAL_BLOCKING_EXCEPTIONS = ("NEGATIVE_NET",)
 
+
+def pl_run_preflight(db: Session, run) -> list:
     problems = []
     if _pack_in_force(db, run.pay_date) is None:
         problems.append({"code": "CONTENT_PACK_OUT_OF_DATE", "employeeId": None,
                          "message": "No active Poland rule pack is in force on the pay date."})
-    m = _models()
     for item in _run_items(db, run):
-        employee = db.get(PayrollEmployee, item.employee_id)
         snapshot = item.pl_calculation_snapshot
         if snapshot is None:
             problems.append({"code": "PL_SNAPSHOT_MISSING", "employeeId": item.employee_id,
                              "message": "No frozen Poland calculation; recalculate the run."})
         else:
+            # Owner decision 2026-12-10 (run like Sweden / the Netherlands): only a negative net pay stops approval -
+            # a salary below zero cannot be paid. Minimum wage, pay timing, PPK and cap exceptions stay on the
+            # payslip's calculation record. The employer registration (standard values when missing), its
+            # verification, the PESEL / passport and the ZUS title (standard 01 10 00) are filing inputs, not
+            # payroll approval conditions.
             for exception in snapshot.get("exceptions") or []:
-                problems.append({"code": exception.get("code"), "employeeId": item.employee_id,
-                                 "message": exception.get("detail") or "A statutory exception needs resolving."})
-        registration = _one_active(db, m.PayrollPlEmployerRegistration, run.organization_id, None, run.pay_date,
-                                   "employer registration",
-                                   legal_entity_id=getattr(employee, "legal_entity_id", None), entity_scoped=True)
-        if registration is None:
-            problems.append({"code": "PL_REGISTRATION_MISSING", "employeeId": item.employee_id,
-                             "message": "No ACTIVE Poland employer registration covers the pay date."})
-        elif registration.verification_state != "VERIFIED":
-            problems.append({"code": "PL_REGISTRATION_NOT_VERIFIED", "employeeId": item.employee_id,
-                             "message": "The Poland employer registration is not verified (PL-001)."})
-        profile = _one_active(db, m.PayrollPlWorkerProfile, run.organization_id, item.employee_id, run.pay_date,
-                              "worker profile")
-        passport = (getattr(employee, "compliance_fields", None) or {}).get("passport_number")
-        if profile is None or (profile.pesel_vault_id is None and not passport):
-            problems.append({"code": "MISSING_IDENTIFIER", "employeeId": item.employee_id,
-                             "message": "A PESEL in the vault (or a passport number) is required for ZUS reporting."})
-        if profile is not None and profile.insurance_title_code is None:
-            problems.append({"code": "ZUS_TITLE_MISSING", "employeeId": item.employee_id,
-                             "message": "The ZUS insurance title code is not recorded."})
+                if exception.get("code") in APPROVAL_BLOCKING_EXCEPTIONS:
+                    problems.append({"code": exception.get("code"), "employeeId": item.employee_id,
+                                     "message": exception.get("detail") or "A statutory exception needs resolving."})
     return problems
 
 
@@ -1344,8 +1349,8 @@ def post_accumulators(db: Session, run, actor_id) -> int:
 
 
 def before_run_transition(db: Session, run, next_status, actor_id) -> None:
-    """Approval needs every PL payslip frozen, a verified employer registration,
-    the identifiers ZUS reporting needs and no open statutory exception; later
+    """Approval needs every PL payslip frozen, an in-force pack and no negative net pay (owner decision
+    2026-12-10; the other statutory exceptions stay on the payslip record); later
     steps re-verify the approval fingerprint; PAID posts the year-to-date
     ledger exactly once and (Phase 8) builds the month's ZUS filing payloads
     and the ZUS / PIT / PPK liabilities (idempotent)."""

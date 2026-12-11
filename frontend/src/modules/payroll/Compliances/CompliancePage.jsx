@@ -95,7 +95,12 @@ export default function CompliancePage() {
   const [resolvedRegionsByCountry, setResolvedRegionsByCountry] = useState({});
   const { countries: entitledCountries } = useEntitledCountries();
   // Italy paused (italy_dormancy, 2026-12-08): no Italy Employer Profile tab while the server says so.
-  const italyPaused = usePausedCountries().includes("Italy");
+  const pausedCountries = usePausedCountries();
+  const italyPaused = pausedCountries.includes("Italy");
+  // Mexico paused (mexico_dormancy, 2026-12-10): no Mexico tabs while the server says so.
+  const mexicoPaused = pausedCountries.includes("Mexico");
+  // Brazil paused (brazil_dormancy, 2026-12-10): no Brazil tab either.
+  const brazilPaused = pausedCountries.includes("Brazil");
   // Every non-removed country the org pays in (paused ones included —
   // their rates and filings still apply to payroll already run).
   const orgCountries = (entitledCountries || []).map((c) => ({ ...c, code: toEmployeeCountryCode(c.code) }));
@@ -219,8 +224,8 @@ export default function CompliancePage() {
     ...(companyDetails.jurisdictionCountry === "SA" ? [SA_TAB] : []),
     ...(isSwitzerland ? [CH_EMPLOYER_TAB] : []),
     ...(isNetherlands ? [NL_TAB] : []),
-    ...(isMexico ? [MX_TAB, MX_SS_TAB] : []),
-    ...(isBrazil ? [BR_TAB] : []),
+    ...(isMexico && !mexicoPaused ? [MX_TAB, MX_SS_TAB] : []),
+    ...(isBrazil && !brazilPaused ? [BR_TAB] : []),
     ...(isSouthAfrica ? [ZA_TAB] : []),
     ...(isJapan ? [JP_TAB] : []),
     ...(isNewZealand ? [NZ_TAB] : []),

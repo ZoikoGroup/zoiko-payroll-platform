@@ -52,7 +52,7 @@ def require_mexico_tenant(current_user=Depends(get_current_payroll_operator), db
     # Phase 10e: open only with the kill switch on AND general availability or
     # this organisation's active pilot grant.
     if not mexico_dormancy.onboarding_enabled(db, org_id):
-        raise ForbiddenException(mexico_dormancy.DORMANT_MESSAGE)
+        raise ForbiddenException(mexico_dormancy.closed_message())
     if org_id is None:
         return                                   # each route's _org_id answers Super Admin with its own 403
     if not mexico_run_service._org_runs_mexico(db, org_id):

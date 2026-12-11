@@ -255,8 +255,52 @@ def _sa() -> List[Declared]:
     ]
 
 
+# Poland (owner decision 2026-12-10, skip and continue): every worker fact has a standard value in the engine (an
+# ordinary full-time employment contract). The one choice it cannot assume is PPK enrolment: blank = no PPK. Opt-outs
+# keep their signed statement in the employee's Poland panel.
+_PL_PPK_IMPORT_STATES = ("ENROLLED", "ELIGIBLE_NOT_ENROLLED", "NOT_ELIGIBLE")
+
+
+def _pl() -> List[Declared]:
+    return [
+        Declared("pl_ppk_state", "PPK participation", "select", _PL_PPK_IMPORT_STATES,
+                 note="Optional. Blank = no PPK contributions. ENROLLED needs the enrolment date; record an opt-out "
+                      "with the employee's statement in the Poland panel."),
+        Declared("pl_ppk_enrolment_date", "PPK enrolment date", "date", note="Needed when PPK participation is ENROLLED."),
+    ]
+
+
+# Malaysia (owner decision 2026-12-10, skip and continue): every fact is optional. The calculation reads them straight
+# from the employee record (no profile record is created): blank citizenship = Malaysian citizen, blank tax residence =
+# resident, blank tax category = 1 (single). EPF / PERKESO / EIS classes follow from citizenship and date of birth.
+MY_TAX_CATEGORIES = ("1", "2", "3")
+
+
+def _my() -> List[Declared]:
+    from app.modules.payroll.engine.countries import malaysia_content as c
+
+    return [
+        Declared("my_citizenship", "Citizenship", "select", tuple(c.CITIZENSHIP),
+                 note="Optional. Blank = Malaysian citizen. Decides the EPF, PERKESO and EIS classes with the date of "
+                      "birth."),
+        Declared("my_tax_residence", "Tax residence (PCB)", "select",
+                 tuple(t for t in c.TAX_RESIDENCE if t != "REVIEW_REQUIRED"),
+                 note="Optional. Blank = resident. NON_RESIDENT uses the flat non-resident PCB rate."),
+        Declared("my_tax_category", "PCB category", "select", MY_TAX_CATEGORIES,
+                 note="Optional. 1 = single; 2 = married, spouse not working; 3 = married, spouse working (or single "
+                      "parent). Blank = 1."),
+        Declared("my_child_units", "Child relief units", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",
+                 error="Child relief units must be a number such as 2 or 2.5.",
+                 note="Optional. Number of child relief units claimed (categories 2 and 3)."),
+        Declared("my_disabled", "Employee is disabled", "select", _YES_NO, note="Optional. Blank = NO."),
+        Declared("my_spouse_disabled", "Spouse is disabled", "select", _YES_NO,
+                 note="Optional (category 2). Blank = NO."),
+    ]
+
+
 _BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch,
-                                                      "NL": _nl, "SA": _sa, "HK": _hk, "ZA": _za}
+                                                      "NL": _nl, "SA": _sa, "HK": _hk, "ZA": _za, "PL": _pl,
+                                                      "MY": _my}
 
 
 def declared_fields(country: str) -> List[Declared]:
@@ -515,6 +559,28 @@ _APPLY = {"NZ": _apply_nz, "JP": _apply_jp, "MX": _apply_mx,
                                                  "za_medical_dependants")),
           "SA": lambda db, emp, facts, actor: _declared_profile(db, emp, facts, actor, "SA",
                                                                 _upper_convert("sa_worker_class", "sa_cohort"))}
+
+
+def _apply_pl(db, employee, facts: dict, actor_id) -> List[str]:
+    """First PPK participation only (live on save, one person): an employee who already has one is changed in the
+    Poland panel. The worker profile is not created here: the engine uses the standard employment-contract values."""
+    from app.modules.payroll import poland_service as pl
+
+    state = str(facts.get("pl_ppk_state") or "").strip().upper()
+    if not state:
+        return []
+    P = pl._models().PayrollPlPpkParticipation
+    if db.query(P.id).filter(P.organization_id == employee.organization_id, P.employee_id == employee.id).first():
+        return []
+    payload = {"effective_from": _effective_from(employee), "state": state}
+    if facts.get("pl_ppk_enrolment_date"):
+        payload["enrolment_date"] = str(facts["pl_ppk_enrolment_date"])[:10]
+    pl.record_pl_ppk_participation(db, employee.organization_id, employee.id, payload, actor_id,
+                                   reason="Declared on the employee record (import / form)")
+    return ["PL PPK participation"]
+
+
+_APPLY["PL"] = _apply_pl
 
 
 def apply_declared_profiles(db, employee, actor_id: Optional[int] = None) -> List[str]:
