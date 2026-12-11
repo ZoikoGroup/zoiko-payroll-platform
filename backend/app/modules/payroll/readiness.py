@@ -934,6 +934,32 @@ def _jp_profile(ctx: Ctx):
     return "jp_worker_tax_profile: no Japan worker tax profile is in force."
 
 
+@requirement(key="jp.employee.social_insurance_smr", country="JP", level="employee", category="EMP",
+             label="Social-insurance enrolment with a standard monthly remuneration (SMR) for each scheme the employee is eligible for",
+             fix=Fix(ORG_SCREEN, "Payroll > Compliances > Japan Compliance Centre > Employee records: social-insurance enrolment (add the SMR health / pension grade, then approve)",
+                     path="/payroll/compliances?tab=jp", field="jp_social_insurance_enrollment", who="org admin (approving your own entry asks you to confirm)"),
+             description="jp_smr: an eligible employee needs an SMR (grade or amount) for health and for pension; the calculation refuses to guess one.")
+def _jp_social_insurance(ctx: Ctx):
+    from app.modules.payroll.models import PayrollJpSocialInsuranceEnrollment as E
+
+    row = (ctx.db.query(E).filter(E.employee_id == ctx.emp.id, E.status.in_(("ACTIVE", "SUPERSEDED")), E.effective_from <= ctx.pay_date)
+           .filter((E.effective_to.is_(None)) | (E.effective_to >= ctx.pay_date)).first())
+    if row is None:
+        draft = ctx.db.query(E.id).filter(E.employee_id == ctx.emp.id, E.status == "DRAFT").first()
+        if draft is not None:
+            return ("jp_social_insurance_enrollment: the social-insurance enrolment is saved but waits for approval. The Org Admin can approve it "
+                    "(also their own entry, after confirming) under Payroll > Compliances > Japan Compliance Centre > Employee records.")
+        return "jp_social_insurance_enrollment: no Japan social-insurance enrolment is in force on the pay date."
+    missing = []
+    for kind, eligible in (("health", row.health_eligible), ("pension", row.pension_eligible)):
+        if eligible and getattr(row, f"smr_{kind}_amount", None) is None and getattr(row, f"smr_{kind}_grade", None) is None:
+            missing.append(kind)
+    if missing:
+        return (f"jp_smr: the employee is eligible for {' and '.join(missing)} insurance but no standard monthly remuneration (SMR) is recorded "
+                f"for {' / '.join(missing)}. Add the SMR grade (or amount) to the social-insurance enrolment.")
+    return None
+
+
 _HK_PROFILE_FIX = Fix(ORG_SCREEN, "Payroll > Compliances > Hong Kong Compliance Centre > Statutory profiles: import them for every employee at once "
                       "(or Employees > open the employee > Hong Kong statutory profile)",
                       path="/payroll/compliances?tab=hk", field="hk_profile", who="org admin / payroll admin")

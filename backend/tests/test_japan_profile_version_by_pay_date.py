@@ -166,3 +166,46 @@ def test_a_discard_cannot_reach_another_organisations_draft(db, organization, em
     draft = _version(db, organization, emp, date(2026, 5, 1), approve=False)
     with pytest.raises(NotFoundException):
         r.jp_discard_draft_version("worker-tax-profile", draft.id, current_user=_User(organization.id + 999), db=db)
+
+
+class _Pack:
+    def __init__(self):
+        self.blocks = []
+
+    def block(self, key, msg):
+        self.blocks.append((key, msg))
+
+
+def _engine_check(status, start, end, pay):
+    from types import SimpleNamespace
+    from app.modules.payroll.engine.countries import japan
+
+    pack = _Pack()
+    japan._status_active(SimpleNamespace(status=status, effective_from=start, effective_to=end), "jp_worker_tax_profile", pack, pay)
+    return pack.blocks
+
+
+def test_the_engine_accepts_a_superseded_version_only_inside_its_own_range():
+    assert _engine_check("SUPERSEDED", date(2026, 9, 9), date(2026, 12, 9), date(2026, 12, 1)) == []
+    assert _engine_check("ACTIVE", date(2026, 12, 10), None, date(2026, 12, 11)) == []
+    assert _engine_check("SUPERSEDED", date(2026, 9, 9), date(2026, 12, 9), date(2026, 12, 20))          # after its range: blocked
+    assert _engine_check("SUPERSEDED", date(2026, 9, 9), date(2026, 12, 9), date(2026, 9, 1))            # before its range: blocked
+    assert _engine_check("DRAFT", date(2026, 9, 9), None, date(2026, 12, 1))                             # a draft is never usable
+
+
+def test_readiness_flags_an_eligible_employee_with_no_smr_and_stays_quiet_once_it_is_recorded(db, organization, emp):
+    from app.modules.payroll import japan_service as jp, readiness
+
+    def ctx():
+        return readiness.Ctx(db=db, org_id=organization.id, country="JP", period_start=date(2026, 12, 1), period_end=date(2026, 12, 31),
+                             pay_date=date(2026, 12, 31), emp=emp)
+
+    assert "no Japan social-insurance enrolment" in readiness._jp_social_insurance(ctx())
+    row = jp.record_social_insurance_enrollment(db, organization.id, emp.id, {"effective_from": date(2026, 1, 1), "health_eligible": True,
+                                                                              "pension_eligible": True}, ME)
+    jp.approve_social_insurance_enrollment(db, organization.id, row.id, ME, actor_role="org_admin", confirmed=True)
+    db.commit()
+    assert "health and pension" in readiness._jp_social_insurance(ctx())
+    row.smr_health_grade, row.smr_pension_grade = 20, 20
+    db.commit()
+    assert readiness._jp_social_insurance(ctx()) is None
