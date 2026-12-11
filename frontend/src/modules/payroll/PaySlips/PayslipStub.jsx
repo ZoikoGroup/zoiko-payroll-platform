@@ -209,6 +209,11 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     // Australia: child support / garnishee orders are part of total deductions.
     ...((payslip.country || payslip.countryCode) === "AU"
       ? [{ label: "Child Support / Garnishee Orders", amount: payslip.auStatutoryDeductionsTotal || 0 }] : []),
+    // Sweden: preliminary tax and employee pension live only in the frozen calculation (tds stays 0).
+    ...((payslip.country || payslip.countryCode) === "SE" && payslip.seDeductions ? [
+      { label: "Preliminary Tax (Skatteavdrag)", amount: payslip.seDeductions.preliminaryTax || 0 },
+      { label: "Occupational Pension (Employee)", amount: payslip.seDeductions.pensionEmployee || 0 },
+    ] : []),
     { label: "State Disability Insurance", amount: payslip.stateDisabilityInsurance || 0 },
     { label: "State Payroll Programs (e.g. Paid Leave/TDI)", amount: payslip.stateProgramDeductions || 0 },
   ].filter((r) => Number(r.amount) > 0);

@@ -363,6 +363,17 @@ def test_payslip_snapshot_is_none_for_other_countries():
     assert service._se_payslip_snapshot(SimpleNamespace(se_employee_total=None)) is None
 
 
+def test_payslip_lists_preliminary_tax_and_employee_pension_from_the_snapshot():
+    """tds stays 0 for Sweden, so the payslip lines come from the frozen snapshot and add up to total deductions."""
+    item = SimpleNamespace(se_calculation_snapshot={"withholding": {"amount": "14643.00"}, "pension": {"employee": "500.00"}})
+    se = service._se_payslip_deductions(item)
+    assert se == {"preliminaryTax": 14643.0, "pensionEmployee": 500.0}
+    lines = service._snapshot_deduction_lines({"seDeductions": se}, "SE", with_codes=True)
+    assert [(code, amount) for code, _label, amount in lines] == [
+        ("snapshot_se_preliminary_tax", 14643.0), ("snapshot_se_pension_employee", 500.0)]
+    assert service._se_payslip_deductions(SimpleNamespace(se_calculation_snapshot=None)) is None
+
+
 def test_migration_is_idempotent_by_construction():
     text = (Path(__file__).resolve().parents[1] / "alembic" / "versions"
             / "e8f1a2b3c4d5_add_sweden_jurisdiction_support.py").read_text(encoding="utf-8")
