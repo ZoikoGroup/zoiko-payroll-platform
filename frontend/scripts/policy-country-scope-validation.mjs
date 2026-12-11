@@ -41,6 +41,7 @@ eq("switch ZA->IN", policyScope(["IN"], true).showIndiaCtc, true);
 // The page must route the India blocks through the scope.
 const page = readFileSync(new URL("../src/modules/payroll/PayrollPolicy/PayrollPolicyPage.jsx", import.meta.url), "utf8");
 eq("page gates India CTC", /scope\.showIndiaCtc && \(\s*<>[\s\S]*CTC includes employer contributions \(India\)/.test(page), true);
+eq("page hides PF/ESI text outside India", /scope\.hasIndia \? "Net = Gross/.test(page), true);
 eq("page gates salary split", /scope\.showSalaryStructure && \(\s*<>[\s\S]*Salary Structure/.test(page), true);
 
 if (failed) process.exit(1);

@@ -3005,6 +3005,7 @@ export async function uploadBrCertificate(credentialId, file) {
 // server-side; these calls only fetch or submit operator input. Rows come back
 // with snake_case keys, exactly as the router serialises them.
 const ZA = "/api/payroll/south-africa";
+export const normaliseZaBasic = (apply = false) => api.post(`${ZA}/employees/normalise-basic`, { apply });
 const zaList = (res) => (Array.isArray(res) ? res : res?.data || []);
 export const listZaEmployerRegistrations = async () => zaList(await api.get(`${ZA}/employer-registrations`));
 export const createZaEmployerRegistration = (payload) => api.post(`${ZA}/employer-registrations`, payload);

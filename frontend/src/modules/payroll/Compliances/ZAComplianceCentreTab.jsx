@@ -9,6 +9,7 @@ import { card, useLoad } from "../../../components/jurisdiction/southAfrica/zaFo
 import { Table } from "../../../components/jurisdiction/southAfrica/zaShared";
 import ZAProfileImportPanel from "./ZAProfileImportPanel";
 import ZATestDataPanel from "./ZATestDataPanel";
+import ZABasicRemapPanel from "./ZABasicRemapPanel";
 
 // South Africa Compliance Centre (ZP-ZA-ENG-001 Phase 7; "ZA" — "SA" is Saudi
 // Arabia) — Payroll → Compliances, where every country's organisation set-up
@@ -315,6 +316,7 @@ export default function ZAComplianceCentreTab() {
       <Directives employees={employees || []} />
       <EtiLedger />
       <ZAProfileImportPanel employees={employees} employeesError={employeesError} employeesLoading={employeesLoading} />
+      <ZABasicRemapPanel />
       <ZATestDataPanel />
     </div>
   );
