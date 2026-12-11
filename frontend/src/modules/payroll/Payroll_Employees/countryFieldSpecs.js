@@ -892,7 +892,7 @@ export function validateComplianceCombinations(countryCode, complianceFields) {
   if (scheme && scheme !== "NONE" && !v.pension_contribution_salary) {
     errors.push("pension_contribution_salary is required when a pension scheme applies.");
   }
-  if (v.government_support_eligible && !gpssaSchemes.includes(scheme)) {
+  if (["YES", "Y", "TRUE", "1"].includes(String(v.government_support_eligible || "").trim().toUpperCase()) && !gpssaSchemes.includes(scheme)) {
     errors.push("government_support_eligible applies only to GPSSA schemes.");
   }
   if (nationality === "EXPATRIATE" && !v.eos_regime) {

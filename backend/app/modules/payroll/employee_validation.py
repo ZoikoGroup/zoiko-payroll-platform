@@ -2253,7 +2253,7 @@ class AEEmployeeValidation(EmployeeValidationStrategy):
             errors.append("An expatriate has no pension_scheme (end-of-service benefit applies instead).")
         if scheme not in (None, "NONE") and not cleaned.get("pension_contribution_salary"):
             errors.append("pension_contribution_salary is required when a pension scheme applies.")
-        if cleaned.get("government_support_eligible") and scheme not in ("GPSSA_LAW_7_1999", "GPSSA_LAW_57_2023"):
+        if str(cleaned.get("government_support_eligible") or "").strip().upper() in ("YES", "Y", "TRUE", "1") and scheme not in ("GPSSA_LAW_7_1999", "GPSSA_LAW_57_2023"):
             errors.append("government_support_eligible applies only to GPSSA schemes.")
         regime = cleaned.get("eos_regime")
         if nationality == "EXPATRIATE" and not regime:

@@ -931,6 +931,17 @@ def za_test_data_create(organization_id: int = Depends(_za_org), current_user=De
     return _za_test_data(south_africa_test_data.create_za_test_profiles, db, organization_id, getattr(current_user, "id", None))
 
 
+@router.post("/south-africa/employees/normalise-basic",
+             summary="List (dry run, default) or apply: record the whole salary as Basic for ZA employees that carry an invented HRA/special-allowance split (audited)")
+def za_normalise_basic(apply: bool = Body(False, embed=True), organization_id: int = Depends(_za_org),
+                       current_user=Depends(get_current_payroll_operator), db: Session = Depends(get_db)):
+    from app.modules.payroll import south_africa_service as za
+
+    result = za.normalise_za_basic(db, organization_id, getattr(current_user, "id", None), apply=apply)
+    db.commit()
+    return result
+
+
 @router.get("/south-africa/employees/{employee_id}/directives",
             summary="A South Africa employee's tax directives")
 def list_za_directives(employee_id: int, organization_id: int = Depends(_za_org),

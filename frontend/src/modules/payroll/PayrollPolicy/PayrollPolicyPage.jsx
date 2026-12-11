@@ -12,6 +12,8 @@ import {
   EMPLOYEE_CATEGORY_LABELS,
 } from "../../../service/payrollService";
 import { usePayrollSetup } from "../PayrollSetupContext";
+import { useEntitledCountries } from "../EntitledCountriesContext";
+import { policyScope } from "./policyCountryScope";
 
 const tabs = ["General", "Employee Categories", "Leave & Overtime", "Integrations"];
 
@@ -353,6 +355,8 @@ function SaveBar({ changes, errorCount, saving, saveError, onSave, onDiscard }) 
 export default function PayrollPolicyPage() {
   const { addToast } = useToast();
   const { refresh: refreshPayrollSetup } = usePayrollSetup();
+  const { entitled, loaded: countriesLoaded } = useEntitledCountries();
+  const scope = policyScope(entitled, countriesLoaded);
   const [policy, setPolicy] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -640,7 +644,7 @@ export default function PayrollPolicyPage() {
                       {isLockedOut && <Lock size={12} className="text-foreground-muted" />}
                     </div>
                     {mode === "simple" && (
-                      <p className="text-[11px] text-foreground-muted mt-1">Net = Gross − Unpaid Leave. No PF/ESI/PT/TDS.</p>
+                      <p className="text-[11px] text-foreground-muted mt-1">{scope.hasIndia ? "Net = Gross − Unpaid Leave. No PF/ESI/PT/TDS." : "Net = Gross − Unpaid Leave. No statutory deductions."}</p>
                     )}
                   </button>
                 );
@@ -652,6 +656,8 @@ export default function PayrollPolicyPage() {
             </p>
           </div>
 
+          {scope.showSalaryStructure && (
+          <>
           <div className="mt-5">
             <div className="flex items-center justify-between mb-2">
               <span className="block text-[12px] font-semibold text-foreground-muted">
@@ -695,6 +701,10 @@ export default function PayrollPolicyPage() {
             <FieldError message={errors.salary} />
           </div>
 
+          </>
+          )}
+          {scope.showIndiaCtc && (
+          <>
           {/* India CTC convention (policy ctc_includes_employer_contributions). */}
           <div className="mt-5 rounded-[12px] border border-border p-3">
             <div className="flex items-start justify-between gap-3">
@@ -721,6 +731,10 @@ export default function PayrollPolicyPage() {
             </div>
           </div>
 
+          </>
+          )}
+          {scope.showSalaryStructure && (
+          <>
           <div className="mt-5">
             <span className="block text-[12px] font-semibold text-foreground-muted mb-2">
               Special Allowance
@@ -769,6 +783,19 @@ export default function PayrollPolicyPage() {
               </div>
             )}
           </div>
+          </>
+          )}
+          {scope.hasSouthAfrica && (
+            <div className="mt-5 rounded-[12px] border border-border p-3" data-testid="policy-za-card">
+              <p className="text-[13px] font-semibold text-foreground">South Africa payroll</p>
+              <p className="text-[11px] text-foreground-muted mt-0.5">
+                South African employees are paid their whole monthly salary as Basic (there is no separate allowance split). Statutory deductions are
+                PAYE (employee tax withheld), UIF (an employee and a separate employer contribution) and, for the employer, the Skills Development Levy (SDL)
+                where the employer is liable and not exempt. COIDA (workers&apos; compensation) is handled according to your South Africa employer registration.
+                Rates, ceilings and effective dates come from the South Africa statutory pack, not from this policy; see Compliance &gt; South Africa Compliance Centre.
+              </p>
+            </div>
+          )}
         </Card>
       )}
 
