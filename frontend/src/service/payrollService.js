@@ -56,7 +56,9 @@ export const DEFAULT_COUNTRY = "IN";
 // in this field historically — a 2-letter code ("AU") from the country
 // dropdown, or a full name ("India") from the old schema default.
 export function getCountryMeta(country) {
-  if (!country) return { name: "India" };
+  // No jurisdiction recorded: say so. It used to answer "India", which put "India compliance pack" on the page of
+  // organisations that had not set (or could not load) a country, e.g. a South-Africa-only organisation.
+  if (!country) return { name: "Not set" };
   const code = normalizeCountryCode(country) || (country.length === 2 ? country.toUpperCase() : "");
   const name = getCountryNameFromCode(code) || country;
   return { name };
@@ -122,7 +124,8 @@ const RATES_BY_COUNTRY = {
 };
 
 export function getComplianceRates(country) {
-  return RATES_BY_COUNTRY[country] || RATES_BY_COUNTRY[DEFAULT_COUNTRY];
+  // Unknown / blank country: nothing — never India's table.
+  return RATES_BY_COUNTRY[country] || { rows: [] };
 }
 
 const SLABS_BY_COUNTRY = {
@@ -177,10 +180,10 @@ const SLABS_BY_COUNTRY = {
 };
 
 export function getTaxSlabs(country) {
-  return SLABS_BY_COUNTRY[country] || SLABS_BY_COUNTRY[DEFAULT_COUNTRY];
+  return SLABS_BY_COUNTRY[country] || { slabs: [] };
 }
 
-export function getPolicyBasedExtraction(countryCode = DEFAULT_COUNTRY) {
+export function getPolicyBasedExtraction(countryCode) {
   const contributionRates = (getComplianceRates(countryCode).rows || []).map((row) => ({
     id: row.id,
     label: row.label,
@@ -209,7 +212,7 @@ export function getPolicyBasedExtraction(countryCode = DEFAULT_COUNTRY) {
   };
 }
 
-export function normalizeComplianceDocument(doc, countryCode = DEFAULT_COUNTRY) {
+export function normalizeComplianceDocument(doc, countryCode) {
   const normalized = { ...doc };
   const hasExtractedData = Boolean(
     normalized?.extracted &&
@@ -979,14 +982,16 @@ export const fetchComplianceData = async (params) => {
   }
 };
 
-export const fetchContributionRates = async (countryCode = DEFAULT_COUNTRY) => {
+export const fetchContributionRates = async (countryCode) => {
+  if (!countryCode) return [];                       // no country known: ask for nothing rather than India's rates
   const res = await api.get("/api/payroll/compliance/contribution-rates", {
     params: { country: countryCode },
   });
   return Array.isArray(res) ? res : res?.data || res?.items || [];
 };
 
-export const fetchTaxSlabs = async (countryCode = DEFAULT_COUNTRY) => {
+export const fetchTaxSlabs = async (countryCode) => {
+  if (!countryCode) return [];
   const res = await api.get("/api/payroll/compliance/tax-slabs", {
     params: { country: countryCode },
   });
@@ -999,8 +1004,8 @@ export const fetchTaxSlabs = async (countryCode = DEFAULT_COUNTRY) => {
 // (2026-09-11 fix, keeps them out of federal bracket calculation). Returns
 // [] (not an error) when state is falsy, matching the backend's own
 // falsy-state short-circuit.
-export const fetchStateTaxSlabs = async (countryCode = DEFAULT_COUNTRY, state) => {
-  if (!state) return [];
+export const fetchStateTaxSlabs = async (countryCode, state) => {
+  if (!state || !countryCode) return [];
   const res = await api.get("/api/payroll/compliance/tax-slabs/state", {
     params: { country: countryCode, state },
   });
@@ -1011,7 +1016,8 @@ export const fetchStateTaxSlabs = async (countryCode = DEFAULT_COUNTRY, state) =
 // (US City/County/Local Payroll Tax in TaxConfigurationTab.jsx) — resolves
 // through the same Active-dataset lookup payroll calculation itself uses,
 // so what's shown here is exactly what an employee's paycheck applies.
-export const fetchOrgLocalityRates = async (countryCode = DEFAULT_COUNTRY) => {
+export const fetchOrgLocalityRates = async (countryCode) => {
+  if (!countryCode) return [];
   const res = await api.get("/api/payroll/compliance/locality-rates", {
     params: { country: countryCode },
   });
@@ -1054,14 +1060,16 @@ export const updateCompanyDetails = async (payload) => {
 // Until this exists, uploadComplianceDocument() rejects and the UI marks
 // the file "unavailable" (queued, not lost) rather than failing silently.
 
-export const uploadComplianceDocument = async (file, countryCode = DEFAULT_COUNTRY) => {
+export const uploadComplianceDocument = async (file, countryCode) => {
+  if (!countryCode) throw new Error("Set the organization's country before uploading compliance documents.");
   const formData = new FormData();
   formData.append("file", file);
   formData.append("country", countryCode);
   return await api.post("/api/payroll/compliance/documents", formData);
 };
 
-export const fetchComplianceDocuments = async (countryCode = DEFAULT_COUNTRY) => {
+export const fetchComplianceDocuments = async (countryCode) => {
+  if (!countryCode) return [];
   try {
     const res = await api.get("/api/payroll/compliance/documents", { params: { country: countryCode } });
     return Array.isArray(res) ? res : res?.data || res?.items || [];
@@ -1082,7 +1090,7 @@ export const deleteComplianceDocument = async (id) => {
 // corresponding endpoint is built. Until then this will reject, and the
 // caller (ComplianceDocumentUpload) shows that as a toast rather than
 // silently pretending it worked.
-export const applyExtractedRate = async ({ documentId, kind, row, countryCode = DEFAULT_COUNTRY }) => {
+export const applyExtractedRate = async ({ documentId, kind, row, countryCode }) => {
   return api.post(`/api/payroll/compliance/apply-extracted-rate`, {
     documentId,
     kind, // "contributionRate" | "taxSlab"

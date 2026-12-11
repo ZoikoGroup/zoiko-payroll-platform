@@ -504,7 +504,7 @@ class PapInputContract:
         docstring), but available for the authenticated QA/diagnostic
         preview endpoint."""
         return {
-            "stkl": "EmployeeStatutoryProfile.de_tax_class",
+            "stkl": "EmployeeStatutoryProfile.de_tax_class (Class VI when none is recorded, EStG 39c)",
             "af": "EmployeeStatutoryProfile.de_factor is not null",
             "f": "EmployeeStatutoryProfile.de_factor",
             "zkf": "EmployeeStatutoryProfile.de_zkf_override if set, else de_child_count",
@@ -534,6 +534,19 @@ class PapInputContract:
         }
 
 
+# A profile with NO tax class is taxed on Class VI (EStG 39c: no usable ELStAM / tax class means Class VI), never silently on Class I. Owner decision
+# 2026-12-10. The run row carries MISSING_TAX_CLASS_WARNING so the employer sees it and records the class.
+MISSING_TAX_CLASS_DEFAULT = "VI"
+MISSING_TAX_CLASS_WARNING = (
+    "No tax class is recorded for this employee, so wage tax was calculated on Class VI (the statutory default when no tax class is available). "
+    "To move them onto their real class: record the tax class on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
+)
+
+
+def tax_class_defaulted(profile) -> bool:
+    return not (getattr(profile, "de_tax_class", None) or "").strip()
+
+
 def build_pap_input(
     *, profile, gross_monthly: Decimal, kvz_rate: Decimal, pay_frequency: str = "Monthly",
     sonstb: Optional[Decimal] = None,
@@ -558,7 +571,7 @@ def build_pap_input(
     Do not "deduplicate" the two — they serve different consumers and one
     is deliberately narrower (it does not map the Phase 8N JFREIB/
     LZZFREIB/JHINZU/LZZHINZU/PKPV/PKPVAGZ fields this one does)."""
-    tax_class = (getattr(profile, "de_tax_class", None) or "").upper()
+    tax_class = (getattr(profile, "de_tax_class", None) or "").strip().upper() or MISSING_TAX_CLASS_DEFAULT
     factor = getattr(profile, "de_factor", None)
     # Phase 8K note: de_child_count is also the source resolve_pv_child_category()
     # uses for the PV (long-term care) child category. ZKF (income-tax child
@@ -788,8 +801,9 @@ def resolve_pv_child_category(profile) -> str:
         return "CHILDLESS"
     if child_count is None:
         raise GermanyStatutoryProfileMissingError(
-            "EmployeeStatutoryProfile.de_child_count/de_childless are both unset — "
-            "cannot resolve a PV (long-term care insurance) child category."
+            "This employee's Germany statutory profile does not record children (the number of children, or childless), "
+            "which the long-term-care insurance (Pflegeversicherung) rate needs. "
+            "Record it on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
         )
     if child_count <= 0:
         return "CHILDLESS"
@@ -862,8 +876,9 @@ def calculate_gkv(*, annual_gross: Decimal, ceiling_gkv_pv, rate_map: dict, heal
         return Decimal("0"), Decimal("0"), Decimal("0")
     if health_insurance_status != "PUBLIC":
         raise GermanyStatutoryProfileMissingError(
-            "EmployeeStatutoryProfile.de_health_insurance_status must be PUBLIC or "
-            "PRIVATE to compute GKV — it is unset."
+            "This employee's Germany statutory profile does not say whether they are in statutory (PUBLIC) or private (PRIVATE) "
+            "health insurance, which the health-insurance calculation needs. "
+            "Set Health insurance status on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
         )
     if ceiling_gkv_pv is None:
         raise GermanyCeilingNotAvailableError(
@@ -1242,7 +1257,9 @@ def calculate_midijob_gkv(
         return Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")
     if health_insurance_status != "PUBLIC":
         raise GermanyStatutoryProfileMissingError(
-            "EmployeeStatutoryProfile.de_health_insurance_status must be PUBLIC or PRIVATE to compute GKV — it is unset."
+            "This employee's Germany statutory profile does not say whether they are in statutory (PUBLIC) or private (PRIVATE) "
+            "health insurance, which the health-insurance calculation needs. "
+            "Set Health insurance status on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
         )
     if health_fund is None:
         raise GermanyHealthFundNotAvailableError(
@@ -1325,7 +1342,8 @@ def resolve_church_tax_rate(church_tax_land: Optional[str]) -> Decimal:
     not something to guess through."""
     if not church_tax_land or church_tax_land not in CHURCH_TAX_LAND_RATES:
         raise GermanyStatutoryProfileMissingError(
-            f"EmployeeStatutoryProfile.de_church_tax_land is missing or unrecognized "
-            f"({church_tax_land!r}) for an employee flagged de_church_tax_liable=True."
+            f"This employee is marked liable for church tax, but the church-tax state (Land) on their Germany statutory profile "
+            f"is missing or not recognised ({church_tax_land or 'not set'}). "
+            f"Record a valid Land on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
         )
     return CHURCH_TAX_LAND_RATES[church_tax_land]

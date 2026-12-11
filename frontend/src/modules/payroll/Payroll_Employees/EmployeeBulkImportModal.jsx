@@ -716,7 +716,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, onFillInA
 
         {fillIn ? (
           <FillInSheetPanel parsed={fillIn.parsed} applying={fillIn.applying} result={fillIn.result} error={fillIn.error}
-            onApply={applyFillIn} onCancel={onClose} />
+            onApply={applyFillIn} onCancel={onClose} country={importCountry} />
         ) : result ? (
           <div>
             <div className="flex items-center gap-3 rounded-[12px] bg-primary/10 px-4 py-3.5 text-[13px] font-semibold text-primary border border-primary/20">

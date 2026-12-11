@@ -488,7 +488,7 @@ def calculate_internal_wage_tax(
     module's only version when the caller has no payroll date to resolve
     against (e.g. a unit test), so every pre-existing call site keeps
     working unchanged."""
-    tax_class = (tax_class or "I").upper()
+    tax_class = (tax_class or "VI").upper()          # no tax class available: Class VI (EStG 39c), never Class I
     resolved_tariff = tariff or _TARIFF_VERSIONS[0]
     warnings: list = [
         f"INTERNAL_FUNCTIONAL_REFERENCE: computed via section 32a/39b EStG {resolved_tariff['tax_year']} tariff, "

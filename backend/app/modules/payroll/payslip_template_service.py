@@ -1061,7 +1061,7 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
         raise NotRepresentable("This payslip is blocked or partially calculated; it is shown in the standard format.",
                                "PAYSLIP_BLOCKED", {"status": str(getattr(item.status, "value", item.status))})
 
-    country = payroll_service._normalize_country(data.get("country") or "IN")
+    country = payroll_service._normalize_country(data.get("country"))
     earnings_items, deduction_items = payroll_service.payslip_line_items_coded(dict(data), country)
     gross = Decimal(str(data.get("salary") or 0))
     total_deductions = Decimal(str(data.get("totalDeductions") or 0))
@@ -1157,7 +1157,7 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
 def sample_context(country: str = "IN", config: Optional[dict] = None) -> dict:
     """Illustrative data for the editor preview (no real person)."""
     from app.modules.payroll import service as payroll_service
-    country = payroll_service._normalize_country(country or "IN")
+    country = payroll_service._normalize_country(country)
     symbol = payroll_service._get_currency_symbol(country)
     cfg = normalize_config(config)
     # Same totals as before (gross 82,000 / deductions 12,400 / net 69,600);

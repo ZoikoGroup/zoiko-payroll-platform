@@ -26,19 +26,20 @@ import pytest
 # are unchanged).
 # Re-recorded 2026-12-07 (Issue 3): the Employee ID cell prints the employee CODE (PIN-xx), not the database id.
 # NL re-recorded 2026-12-09: the wage-tax line reads "Loonheffing (wage tax)" instead of India's "TDS".
+# Re-recorded 2026-12-10: the header company name falls back to the organization's registered name (was the literal "Company Name").
 PINNED = {
-    "UK": "af393c5fe73c0e2834f81f0215de2fbd37dfa231c4f3f7dff66776f8b64afd10",
+    "UK": "a4ddc8f10aa241ba7a3697efc09760b03aea8658737d402925a8b29c1c849a6a",
     # US / DE / HK / SG / NL re-recorded for QA BUG-004 (5e06cb42, 385e5f30): country payslip profiles, earnings labels,
     # amount in words with the currency, "Bank Transfer". The pins passed at 1d7ff782 (just before BUG-004). UK and IN are
     # the golden-text countries and did not change.
-    "US": "ec0e27e1011d7d0c81a6af23a0b788cea23433516afe1fc1da85945ba4751d9f",
-    "DE": "6c6fa93f72a6f762a894b8b5042c7f4b3ecfb6e2cb3bab6f82a99425bddf9b9e",
+    "US": "04916f7c34a1f72bfa5298dcbcfe5ed137e31fd67bebc7cde83f6e750295491f",
+    "DE": "197566e1d7d66850bad7dac9a0485c12d4102e0a52f2e880879eec6967d22b20",
     # HK / SG re-recorded 2026-12-03 (venu merge): Payment Mode names their rail
     # (FPS / Autopay, GIRO / FAST) instead of a plain "Bank Transfer".
-    "HK": "5b090369f7ec5cd656f865f9dc996d5e5bdd3a573052bf17805b1f19a0350012",
-    "SG": "aa1808f1ada029f0830dd303c1f556541d364993819999090ac644cba35983b0",
-    "IN": "35210f54fdb49e139871b3b71ba3b9dd9e83d4cdd67c474f86f5828b757a7bf1",
-    "NL": "b03d45988b27299f242325f151be8d66bde07932b29eccfcb3f79227f65ddfb5",
+    "HK": "d1ea69b4fb2423094eb2f100eba15f577d53630f4f32da5a90ecac4fe7c8ac97",
+    "SG": "fa91c3a603d28e5e592b3a8fce4d4aba4c191a6c9f29baf367395314cd35f8e1",
+    "IN": "729e657d4a94a7277d488cd883f82108a23fe61d20d0288b5d1bd5024aceb24c",
+    "NL": "78ba1f6bf7e18da2d10371040201d7e5a196d4b5fe041469abb30be074b50cdf",
 }
 
 

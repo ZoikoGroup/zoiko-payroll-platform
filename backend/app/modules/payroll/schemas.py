@@ -1269,7 +1269,7 @@ class PayrollRunUpdate(BaseModel):
 
 class PayrollRunPreviewRequest(BaseModel):
     employee_ids: List[int] = Field(..., alias="employeeIds", description="Employee IDs to include in preview")
-    country: str = Field(default="IN", description="Jurisdiction country code (IN/US/UK)")
+    country: str = Field(default="", description="Jurisdiction country code; blank = each employee's own country is used (never defaulted to India)")
     period_start: Optional[date] = Field(None, alias="periodStart",
         description="Optional — if provided, real attendance-recorded rewards/bonus/other compensation for this window are included in the preview.")
     period_end: Optional[date] = Field(None, alias="periodEnd")
@@ -1658,6 +1658,8 @@ class PayslipItemResponse(BaseModel):
     # Malaysia (ZP-MY-ENG-001): the frozen my_result (coverage, bases,
     # schedule rows used, trace) without the frozen inputs. MY only.
     myCalculationSnapshot: Optional[dict] = None
+    # Germany: employee social-insurance split (rv / alv / gkv / pv) from the frozen calculation; DE only.
+    deSocialInsurance: Optional[dict] = None
     # Mexico (ZP-MX-ENG-001 Phase 6): mx_calculation_snapshot (mx_result +
     # input / content hashes, or the blocked reasons). Emitted for MX only;
     # declared here so response_model does not strip it.

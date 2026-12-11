@@ -3048,7 +3048,7 @@ def test_australia_super_guarantee_calculates():
     # (no guessed fallback), so this test only exercises Superannuation
     # Guarantee, which has its own independent scalar rate.
     rates = {"super": Rate("super", employer_rate_pct=Decimal("11.50"))}
-    result = calc("AU", 5000, rates, [])
+    result = calc("AU", 5000, rates, [], au_tfn_status="PROVIDED")
     assert result.employer_pension > 0
     assert result.tds == 0
 
@@ -3634,7 +3634,7 @@ def test_australia_statutory_deductions_reduce_net_pay():
         gross=Decimal("5000"), basic=Decimal("5000"), country="AU", rate_map={},
         slabs=[Slab(Decimal("0"), None, Decimal("0"), rule_type="AU_PAYG_COEFFICIENT", filing_status="SCALE_1",
                     flat_amount=Decimal("0"))],      # a Schedule 1 band must exist (QA Bug 1)
-        au_statutory_deduction_orders=orders,
+        au_statutory_deduction_orders=orders, au_tfn_status="PROVIDED",
     )
     result = STRATEGY.calculate(ctx)
     assert result.au_statutory_deductions_total == Decimal("500.00")
@@ -3903,7 +3903,7 @@ def test_au_workers_compensation_premium_computed_from_employer_tax_profile():
     jurisdiction-wide default (§18's own 'why it is not a jurisdiction
     default' rule)."""
     profiles = {"AU_WORKERS_COMP": EmployerTaxProfileStub(employer_rate_pct=Decimal("2.5"))}
-    result = calc("AU", 8000, {}, [], employer_tax_profiles=profiles)
+    result = calc("AU", 8000, {}, [], employer_tax_profiles=profiles, au_tfn_status="PROVIDED")
     assert result.au_workers_compensation_premium == Decimal("200.00")  # 8000 * 2.5%
     # Employer-liability-only (AU-D05) — with no other deductions
     # configured, total_deductions/net_pay must be entirely unaffected by

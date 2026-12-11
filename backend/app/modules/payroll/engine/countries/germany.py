@@ -74,6 +74,8 @@ from app.modules.payroll.engine.jurisdictions.germany.pap.core import (
     GermanyPapNotAvailableError,
     GermanyStatutoryProfileMissingError,
     build_pap_input,
+    MISSING_TAX_CLASS_WARNING,
+    tax_class_defaulted,
     trace_tax_data_used,
     calculate_alv,
     calculate_employer_insolvency_levy,
@@ -582,6 +584,9 @@ def _calculate_midijob_path(ctx: PayrollContext, profile, trace: GermanyCalculat
         trace.pap_source_content_sha256 = getattr(ctx.germany_pap_asset, "source_content_sha256", None)
         trace.pap_build_identifier = getattr(ctx.germany_pap_asset, "build_identifier", None)
         trace.pap_tax_year = getattr(ctx.germany_pap_asset, "tax_year", None)
+    class_default_warnings = [MISSING_TAX_CLASS_WARNING] if tax_class_defaulted(profile) else []
+    if class_default_warnings:
+        trace.warnings.append(MISSING_TAX_CLASS_WARNING)
     pap_input = build_pap_input(
         profile=profile, gross_monthly=ctx.gross, kvz_rate=kvz_rate,
         pay_frequency=getattr(ctx, "pay_frequency", None) or "Monthly",
@@ -670,6 +675,7 @@ def _calculate_midijob_path(ctx: PayrollContext, profile, trace: GermanyCalculat
         _germany_unavailable_components=unavailable_components,
         _germany_statutory_profile_id=trace.statutory_profile_id,
         _germany_calculation_snapshot=trace.to_dict(),
+        calculation_warnings=class_default_warnings or None,
     )
 
 
@@ -698,9 +704,11 @@ def calculate(ctx: PayrollContext) -> dict:
     if profile is None:
         _block(
             GermanyStatutoryProfileMissingError(
-                "No effective EmployeeStatutoryProfile exists for this employee as of "
-                "the payroll date. Record one via POST /payroll/employees/{id}/statutory-profile "
-                "before running Germany payroll for this employee."
+                "This employee has no Germany statutory profile in force on the payroll date "
+                "(tax class, tax ID, social-insurance details), so Germany payroll cannot be calculated "
+                "for them. Add it with Bulk Edit or the Download fill-in sheet on this card, or open "
+                "Employees > the employee > Germany statutory profile and record a version effective "
+                "on or before the pay date."
             ),
             "No EmployeeStatutoryProfile resolved.",
         )
@@ -947,6 +955,9 @@ def calculate(ctx: PayrollContext) -> dict:
         trace.pap_build_identifier = getattr(ctx.germany_pap_asset, "build_identifier", None)
         trace.pap_tax_year = getattr(ctx.germany_pap_asset, "tax_year", None)
 
+    class_default_warnings = [MISSING_TAX_CLASS_WARNING] if tax_class_defaulted(profile) else []
+    if class_default_warnings:
+        trace.warnings.append(MISSING_TAX_CLASS_WARNING)
     pap_input = build_pap_input(
         profile=profile, gross_monthly=ctx.gross, kvz_rate=kvz_rate,
         pay_frequency=getattr(ctx, "pay_frequency", None) or "Monthly",
@@ -1050,6 +1061,7 @@ def calculate(ctx: PayrollContext) -> dict:
         # Phase 8BU: non-empty ONLY when this is a PARTIAL result (see
         # service.py's consumer, which sets PayslipStatus.PARTIAL and
         # skips computing a fabricated net_pay when this is present).
+        calculation_warnings=class_default_warnings or None,
         _germany_unavailable_components=unavailable_components,
         # Not part of PayrollResult's dataclass fields (read via .get() with
         # a default by engine/standard.py, so harmless to include) — carried

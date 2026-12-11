@@ -27,7 +27,7 @@ from app.config import settings
 logger = logging.getLogger("zoiko_payroll.pack_expiry_alert")
 
 # pack_windows statuses that mean "no Active successor in place yet" (BLOCKED_NOW: the window has already ended).
-ALERT_STATUSES = ("BLOCKED_NOW", "SUCCESSOR_NEEDED", "GAP", "ACTIVATE_SUCCESSOR", "CHECK_SUCCESSOR_DATES")
+ALERT_STATUSES = ("BLOCKED_NOW", "CARRIED_FORWARD", "SUCCESSOR_NEEDED", "GAP", "ACTIVATE_SUCCESSOR", "CHECK_SUCCESSOR_DATES")
 
 _scheduler: Optional[BackgroundScheduler] = None
 last_run_status: dict = {"last_run_at": None, "last_success_at": None, "last_error": None, "alerts": 0, "emailed": 0}
