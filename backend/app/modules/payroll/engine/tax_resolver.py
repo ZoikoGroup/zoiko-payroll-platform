@@ -156,6 +156,11 @@ def _find_active_tax_pack(
             JurisdictionPack.updated_at.desc(),
         ).first()
 
+    if country in LATEST_ACTIVE_PACK_COUNTRIES and not include_test_pack:
+        # Owner decision (2026-12-11): the effective dates of a UAE pack version never decide whether it is used. The latest Active version always applies.
+        pack = _find_latest_active_pack(db, country, tax_regime)
+        if pack is not None:
+            return pack
     if include_test_pack:
         test_pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state.is_(None)), test_pack=True)
         if test_pack is not None:
@@ -176,7 +181,21 @@ def _find_active_tax_pack(
 # ("no statutory configuration found for 'active statutory pack'"). For these countries a Superseded version whose own window covers the pay date is
 # still the version that was in force then, and is used only when no Active pack covers the date. Never a Draft / Approved / Retired pack, never one
 # that starts after the date.
-SUPERSEDED_HISTORY_COUNTRIES = frozenset({"AE", "ZA"})
+SUPERSEDED_HISTORY_COUNTRIES = frozenset({"ZA"})
+
+# Countries whose payroll always uses the LATEST Active pack version, ignoring its Effective From / Effective To (owner decision, 2026-12-11).
+LATEST_ACTIVE_PACK_COUNTRIES = frozenset({"AE"})
+
+
+def _find_latest_active_pack(db: Session, country: str, tax_regime: Optional[str]) -> Optional[JurisdictionPack]:
+    q = db.query(JurisdictionPack).filter(
+        JurisdictionPack.pack_type == "tax", JurisdictionPack.status == "Active", JurisdictionPack.is_test_pack.is_(False),
+        JurisdictionPack.jurisdiction_country == country, JurisdictionPack.jurisdiction_state.is_(None),
+    )
+    if tax_regime:
+        q = q.filter(or_(JurisdictionPack.tax_regime.is_(None), JurisdictionPack.tax_regime == tax_regime))
+    return q.order_by(case((JurisdictionPack.effective_from.is_(None), 1), else_=0).asc(), JurisdictionPack.effective_from.desc(),
+                      JurisdictionPack.updated_at.desc(), JurisdictionPack.id.desc()).first()
 
 
 def _find_superseded_pack_in_force(db: Session, country: str, as_of: date_cls, tax_regime: Optional[str]) -> Optional[JurisdictionPack]:
@@ -318,6 +337,12 @@ def _resolve_uncached(
     pack = _find_active_tax_pack(db, country, state, tax_regime, as_of, include_test_pack=include_test_pack)
     if not pack:
         return [], [], None
+    if country in LATEST_ACTIVE_PACK_COUNTRIES:
+        # Rows keep their own windows, so read them as of a day inside the pack's own window (never drop them because the pay date is earlier / later).
+        if pack.effective_from is not None and as_of < pack.effective_from:
+            as_of = pack.effective_from
+        elif pack.effective_to is not None and as_of > pack.effective_to:
+            as_of = pack.effective_to
     if pack.effective_to is not None and pack.effective_to < as_of:
         # A carried-forward pack (CARRY_FORWARD_COUNTRIES): use the rows that were
         # in force on its last day, so rows with their own date window carry too.

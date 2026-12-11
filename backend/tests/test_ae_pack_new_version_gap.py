@@ -32,9 +32,22 @@ def _resolve(db, on):
 def test_past_period_before_the_new_version_starts_still_resolves(db):
     v1, v2 = _setup(db, date(2026, 12, 1))
     pack, rates = _resolve(db, date(2026, 8, 31))
-    assert pack is not None and pack.id == v1.id and rates          # the version in force then, not 'no pack'
+    assert pack is not None and pack.id == v2.id and rates          # UAE: the latest Active version always applies, whatever its dates
     pack, rates = _resolve(db, date(2026, 12, 15))
-    assert pack.id == v2.id and rates                              # from its start date the new version applies
+    assert pack.id == v2.id and rates
+    pack, rates = _resolve(db, date(2027, 6, 1))
+    assert pack.id == v2.id and rates
+
+
+def test_dates_never_decide_which_active_uae_version_is_used(db):
+    from app.modules.payroll.models import JurisdictionPack
+
+    v1, v2 = _setup(db, date(2026, 1, 1))
+    v2.effective_from, v2.effective_to = date(2026, 3, 1), date(2026, 3, 31)       # a window that does not contain the pay date
+    db.commit()
+    pack, rates = _resolve(db, date(2026, 11, 30))
+    assert pack is not None and pack.id == v2.id and rates
+    assert db.get(JurisdictionPack, v1.id).status == "Superseded"
 
 
 def test_same_start_new_version_resolves_everywhere(db):
@@ -43,17 +56,15 @@ def test_same_start_new_version_resolves_everywhere(db):
     assert pack.id == v2.id and rates
 
 
-def test_gcc_readiness_message_names_the_version_and_the_later_start(db):
+def test_gcc_row_in_the_latest_version_satisfies_readiness_even_before_its_start_date(db):
     from types import SimpleNamespace
     from app.modules.payroll import readiness as r
     from app.modules.payroll.models import ContributionRate
 
     v1, v2 = _setup(db, date(2026, 12, 1))
-    v1.status, v1.effective_to = "Active", date(2026, 11, 30)          # the old version is still in force until the new one starts
     db.add(ContributionRate(jurisdiction_pack_id=v2.id, organization_id=None, component_key="ae_gcc_sa", label="GCC SA", employee_share=0, employer_share=0,
                             total=0, employee_rate_pct=9, employer_rate_pct=9, jurisdiction_country="AE"))
     db.commit()
     ctx = r.Ctx(db=db, org_id=1, country="AE", period_start=date(2026, 8, 1), period_end=date(2026, 8, 31), pay_date=date(2026, 8, 31),
                 emp=SimpleNamespace(compliance_fields={"nationality_category": "GCC_NATIONAL", "gcc_country": "SA"}))
-    msg = r._ae_gcc_row(ctx)
-    assert msg and v1.pack_id in msg and "v1.0" in msg and "Version 1.1" in msg and "2026-12-01" in msg, msg
+    assert r._ae_gcc_row(ctx) is None                              # v1.1 is the latest Active version; its start date does not matter
