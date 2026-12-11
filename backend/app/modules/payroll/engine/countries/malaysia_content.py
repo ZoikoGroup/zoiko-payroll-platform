@@ -272,6 +272,35 @@ PCB_RELIEFS = {
            "epf_relief_cap": "4000", "minimum_deduction": "10", "non_resident_rate_pct": "30"},
 }
 
+# ── Computed contribution schedules (owner decision 2026-12-11, nobody blocked) ──
+# Used ONLY when the official schedule table is not loaded in the pack (or has no band for the wage); every use is
+# recorded on the payslip as MY_SCHEDULE_COMPUTED:<table>. An uploaded schedule always takes precedence. The bands
+# follow the published schedules' own construction:
+# - EPF Third Schedule (KWSP Act 1991): wages up to RM10 nil; RM20 bands up to RM5,000 and RM100 bands up to
+#   RM20,000, the contribution being the rate on the band's UPPER limit rounded up to the next ringgit; above
+#   RM20,000 the rate on the actual wage, rounded up to the next ringgit. Rates from the pack's my_epf_rate_* rows.
+# - PERKESO Act 4 First Schedule / EIS Act 800 Second Schedule: low bands to RM300, then RM100 bands to the wage
+#   ceiling; the contribution is the rate on the band's MIDPOINT (the "assumed wage"), rounded up to 5 sen.
+EPF_COMPUTED_NIL_UP_TO = "10"
+EPF_COMPUTED_BANDS = (("5000", "20"), ("20000", "100"))          # (wages up to RM, band width RM)
+EPF_COMPUTED_ROUNDING = "RINGGIT_UP"
+EPF_COMPUTED_RATE_KEYS = {                                         # member class -> (rate up to the boundary, above)
+    "MY_PR_BELOW_60": ("my_epf_rate_my_pr_low", "my_epf_rate_my_pr_high"),
+    "MY_60_PLUS": ("my_epf_rate_60_plus", "my_epf_rate_60_plus"),
+    "PR_OR_PRE1998_NONMY_60_PLUS": ("my_epf_rate_pr_hist_60_plus_low", "my_epf_rate_pr_hist_60_plus_high"),
+}
+SOCSO_COMPUTED_LOW_BANDS = ("30", "50", "70", "100", "140", "200", "300")   # band upper limits (RM)
+SOCSO_COMPUTED_BAND_WIDTH = "100"
+SOCSO_COMPUTED_ROUNDING = "FIVE_SEN_UP"
+SOCSO_COMPUTED_RATES = {                                           # category -> (employee %, employer %)
+    "EI_AND_INVALIDITY": ("0.5", "1.75"),                          # employment injury + invalidity (first category)
+    "EI_ONLY": ("0", "1.25"),                                      # employment injury only (aged 60 and over)
+    "FOREIGN_WORKER": ("0", "1.25"),                               # employment injury (foreign workers)
+}
+SCHEDULE_COMPUTED_SOURCE = ("EPF Act 1991 Third Schedule band rule; Employees' Social Security Act 1969 First "
+                            "Schedule; Employment Insurance System Act 2017 Second Schedule (computed from the rate)")
+
+
 # ── Accumulator ledger keys (Phase 2 table, spec §5 / §12) ─────────────────
 ACCUMULATORS = ("PCB_GROSS_NORMAL", "PCB_GROSS_ADDITIONAL", "PCB_PAID", "PCB_EPF_RELIEF_USED", "ZAKAT_PAID",
                 "CP38_PAID", "EPF_EE", "EPF_ER", "SOCSO_EE", "SOCSO_ER", "EIS_EE", "EIS_ER", "HRD_LEVY",

@@ -34,8 +34,9 @@ function SetupStatus() {
       <p className="font-semibold text-foreground">Malaysian payroll is not yet certified.</p>
       <p className="mt-1">
         Rule pack {pack ? `${pack.packId} ${pack.version} (${pack.status})` : "not seeded"}: {summary.pendingRows ?? 0} row(s)
-        awaiting signature. A missing EPF / PERKESO / EIS schedule stops only that employee&apos;s payslip, with its reason.
-        PCB is calculated from the LHDN 2026 computerised specification.
+        awaiting signature. No employee is blocked: until the official EPF / PERKESO / EIS schedules are uploaded, each
+        contribution is worked out from the statutory rate with the schedule&apos;s band rule, and every standard value
+        used is listed on the payslip. PCB is calculated from the LHDN 2026 computerised specification.
       </p>
       <p className="mt-1">
         Approved here: {summary.activeEmployerRegistrations ?? 0} employer registration(s)

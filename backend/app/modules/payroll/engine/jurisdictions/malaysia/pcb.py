@@ -22,7 +22,6 @@ from datetime import date
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 from app.modules.payroll.engine.countries import malaysia_content as content
-from app.modules.payroll.engine.jurisdictions.malaysia import errors as E
 from app.modules.payroll.engine.jurisdictions.malaysia.pack import HUNDRED, ZERO, MyPack, as_date, dec, field, \
     in_window, money, upper
 
@@ -45,9 +44,7 @@ def _year_content(pack: MyPack, year: int) -> tuple:
     if year in content.PCB_TABLES:
         return content.PCB_TABLES[year], content.PCB_RELIEFS[year]
     earlier = [y for y in content.PCB_TABLES if y <= year]
-    if not earlier:
-        pack.block(E.keyed(E.ROW_MISSING, f"PCB_TABLE_{year}"), "no LHDN MTD table for this tax year")
-    latest = max(earlier)
+    latest = max(earlier) if earlier else min(content.PCB_TABLES)     # before the first loaded year: its table
     pack.fallback("MY_PCB_TABLE_CARRIED_FORWARD", f"the {latest} LHDN MTD table is used until the {year} table "
                                                   "is loaded")
     return content.PCB_TABLES[latest], content.PCB_RELIEFS[latest]
@@ -87,8 +84,9 @@ def compute(pack: MyPack, *, normal, additional, epf_normal, epf_total, declarat
     table, reliefs = _year_content(pack, year)
     y1, yt = _t2(normal), _t2(additional)
     if upper(tax_facts.get("scheme")) in _SPECIAL_SCHEMES:
-        pack.block(E.keyed(E.POLICY_NOT_SUPPORTED, f"PCB_{upper(tax_facts['scheme'])}"),
-                   "this special PCB scheme is not calculated in this release")
+        # Owner decision 2026-12-11 (nobody blocked): the ordinary schedule is used, recorded for review.
+        pack.fallback(f"MY_PCB_SCHEME_STANDARD:{upper(tax_facts['scheme'])}",
+                      "this special PCB scheme is not calculated: the ordinary resident schedule is used - review")
     minimum = dec(reliefs["minimum_deduction"])
     cp38 = sum((dec(_value(d).get("amount")) for d in _declared(declarations, "CP38", period_end)), ZERO)
     if residence == "NON_RESIDENT":
@@ -100,9 +98,12 @@ def compute(pack: MyPack, *, normal, additional, epf_normal, epf_total, declarat
                 "trace": {"method": "NON_RESIDENT_FLAT", "ratePct": str(rate), "remuneration": money(y1 + yt),
                           "mtd": money(mtd), "source": content.PCB_SPEC_SOURCE}}
 
-    category = int(tax_facts.get("category") or content.DEFAULT_TAX_CATEGORY)
+    try:
+        category = int(tax_facts.get("category") or content.DEFAULT_TAX_CATEGORY)
+    except (TypeError, ValueError):
+        category = None
     if category not in content.TAX_CATEGORIES:
-        pack.block(E.keyed(E.FACT_CONFLICT, "tax_category"), f"tax category {category} is not 1, 2 or 3")
+        category, tax_facts = content.DEFAULT_TAX_CATEGORY, {**tax_facts, "category": None}
     if not tax_facts.get("category"):
         pack.fallback("MY_TAX_CATEGORY_STANDARD", "no tax category recorded: category 1 (single, no children) "
                                                   "is used")

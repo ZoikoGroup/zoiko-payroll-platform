@@ -1231,11 +1231,12 @@ def resolve_my_calc_inputs(db: Session, organization_id: int, employee, pay_date
 
 def calc_inputs(db: Session, run=None, employee=None, resolved_pack=None, as_of: Optional[date] = None,
                 period=None) -> dict:
-    pay_date = getattr(run, "pay_date", None) or as_of
-    if pay_date is None:
-        raise BadRequestException("Malaysian payroll needs the run's pay date: every rule is selected by it.")
     if period is None and getattr(run, "period_start", None) and getattr(run, "period_end", None):
         period = (run.period_start, run.period_end)
+    # A run without a pay date yet is selected by its period end (2026-12-11, nobody blocked).
+    pay_date = getattr(run, "pay_date", None) or as_of or (period[1] if period else None)
+    if pay_date is None:
+        raise BadRequestException("Malaysian payroll needs the run's pay date: every rule is selected by it.")
     return resolve_my_calc_inputs(db, employee.organization_id, employee, pay_date, period=period)
 
 

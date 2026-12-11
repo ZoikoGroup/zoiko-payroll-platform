@@ -130,8 +130,12 @@ def _hrd(pack: MyPack, registration, profile, end: date):
     if category not in content.HRD_CATEGORIES:
         return None, _blocked(E.keyed(E.FACT_MISSING, "hrd_category"), "the HRD category is not recorded")
     since = as_date(field(registration, "hrd_category_from"))
-    if since is None or since > end:
-        return None, _blocked(E.HRD_CATEGORY_NOT_IN_FORCE, "the HRD category is not in force for this wage month")
+    if since is not None and since > end:
+        # Owner decision 2026-12-11: registered from a later month -> no levy for this wage month (recorded).
+        pack.fallback("MY_HRD_NOT_YET_REGISTERED", "the HRD registration starts after this wage month: no levy")
+        return _decision(False, "HRD_NOT_YET_REGISTERED"), None
+    if since is None:
+        pack.fallback("MY_HRD_START_STANDARD", "no HRD category start date: the registered category applies")
     if upper(field(profile, "citizenship")) == "NON_CITIZEN":
         try:
             rule = pack.text("my_hrd_non_malaysian_rule", content.HRD_NON_MALAYSIAN_RULES)
@@ -223,31 +227,47 @@ def _derive_classes(pack: MyPack, profile: dict, start: date, end: date) -> None
         pack.fallback("MY_TAX_RESIDENCE_STANDARD", "tax residence not reviewed: the resident PCB formula is used")
 
 
+_RECORDED_CLASS = {"EPF": "epf_member_class", "SOCSO": "socso_category", "EIS": "eis_state"}
+
+
 def determine(ctx, pack: MyPack, pay_date: date, start: date, end: date) -> dict:
     """{"profile", "registration", "coverage": {obligation: decision},
     "blocked": {obligation: {code, reason}}} — whole-payslip problems raise."""
-    org = getattr(ctx, "my_organization_id", None)
     profile = _with_defaults(pack, getattr(ctx, "my_profile", None), content.DEFAULT_WORKER_PROFILE, pay_date,
                              "MY_PROFILE_STANDARD", "worker profile", getattr(ctx, "my_employee_facts", None))
     registration = _with_defaults(pack, getattr(ctx, "my_registration", None),
                                   content.DEFAULT_EMPLOYER_REGISTRATION, pay_date, "MY_REGISTRATION_STANDARD",
                                   "employer registration")
+    if upper(profile.get("socso_category")) == "UNSUPPORTED_DOMESTIC":
+        profile["socso_category"] = None
     _derive_classes(pack, profile, start, end)
+    # Owner decision 2026-12-11 (nobody blocked): a worker type / pay frequency outside release 1 is calculated as
+    # the standard monthly contract of service, recorded on the payslip for review.
     contract = upper(field(profile, "contract_type"))
-    if contract == "DOMESTIC" or upper(field(profile, "socso_category")) == "UNSUPPORTED_DOMESTIC":
-        raise E.MYCalculationBlockedError(E.UNSUPPORTED_DOMESTIC,
-                                          "domestic workers are outside the certified scope (spec §1)", org)
     if contract not in pack.text_list("my_supported_contract_types"):
-        raise E.MYCalculationBlockedError(E.keyed(E.UNSUPPORTED_CONTRACT, contract or "NONE"),
-                                          "this worker type is outside the certified scope (spec §1)", org)
+        standard = content.DEFAULT_WORKER_PROFILE["contract_type"]
+        pack.fallback(f"MY_CONTRACT_STANDARD:{contract or 'NONE'}",
+                      f"worker type {contract or 'not recorded'} is calculated as {standard} - review it")
+        contract = profile["contract_type"] = standard
     frequency = upper(field(profile, "pay_frequency"))
     if frequency not in pack.text_list("my_supported_pay_frequencies"):
-        raise E.MYCalculationBlockedError(E.keyed(E.PAY_FREQUENCY_UNSUPPORTED, frequency or "NONE"),
-                                          "this pay frequency is not certified", org)
+        standard = content.DEFAULT_WORKER_PROFILE["pay_frequency"]
+        pack.fallback(f"MY_PAY_FREQUENCY_STANDARD:{frequency or 'NONE'}",
+                      f"pay frequency {frequency or 'not recorded'} is calculated as {standard} - review it")
+        frequency = profile["pay_frequency"] = standard
     coverage, blocked = {"PCB": _decision(True, "PCB_EMPLOYMENT_INCOME")}, {}
-    for name, (decision, problem) in (("EPF", _epf(pack, profile, start, end)), ("SOCSO", _socso(profile)),
-                                      ("EIS", _eis(pack, profile, start, end)),
-                                      ("HRD", _hrd(pack, registration, profile, end))):
+    checks = {"EPF": lambda: _epf(pack, profile, start, end), "SOCSO": lambda: _socso(profile),
+              "EIS": lambda: _eis(pack, profile, start, end), "HRD": lambda: _hrd(pack, registration, profile, end)}
+    for name, check in checks.items():
+        decision, problem = check()
+        fact = _RECORDED_CLASS.get(name)
+        if problem is not None and fact and problem["code"].split(":")[0] in (E.FACT_CONFLICT, E.FACT_MISSING):
+            # A recorded class that contradicts citizenship / age is replaced by the derived one (recorded).
+            pack.fallback(f"MY_CLASS_CORRECTED:{fact}", f"{problem['reason']}: the class worked out from "
+                                                         "citizenship and age is used")
+            profile[fact] = None
+            _derive_classes(pack, profile, start, end)
+            decision, problem = check()
         if problem is not None:
             blocked[name] = problem
         else:

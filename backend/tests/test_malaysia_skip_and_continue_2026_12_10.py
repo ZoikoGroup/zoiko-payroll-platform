@@ -89,3 +89,37 @@ def test_every_malaysia_import_column_is_optional(key):
     from app.modules.payroll.declared_profiles import field_specs
 
     assert field_specs("MY")[key]["required"] is False
+
+
+# ── 2026-12-11: nobody blocked, production shape ───────────────────────────
+def test_an_employee_with_no_records_on_a_pack_without_schedules_is_paid(world):  # noqa: F811
+    """Production 2026-12-10: no payroll_my_* records and no EPF / PERKESO / EIS tables. The payslip is calculated
+    from standard values and the statutory rates, with every substitution recorded."""
+    from app.modules.payroll import malaysia_service as my
+    from app.modules.payroll.engine.base import PayrollContext
+    from app.modules.payroll.engine.resolver import calculate_payroll
+    from tests._my_engine_helpers import build_pack
+
+    w = world
+    w.employee.date_of_birth = date(1990, 1, 1)
+    w.employee.compliance_fields = {"my_tax_category": "1"}
+    inputs = my.calc_inputs(w.db, None, w.employee, None, as_of=PAY_DATE, period=PERIOD)
+    rate_map, slabs = build_pack(schedules=[])
+    result = calculate_payroll(PayrollContext(gross=Decimal("5000"), basic=Decimal("5000"), country="MY",
+                                              rate_map=rate_map, slabs=slabs, pay_date=PAY_DATE, **inputs),
+                               "standard")
+    r = result.my_result
+    assert r["my_epf"] == {"employee": "550.00", "employer": "650.00"}
+    assert r["my_socso"]["employee"] == "24.75" and r["my_eis"]["employee"] == "9.90"
+    assert r["my_pcb"] == "72.00" and r["my_net"] == "4343.35"
+    codes = {f["code"] for f in r["fallbacks"]}
+    assert {"MY_PROFILE_STANDARD", "MY_REGISTRATION_STANDARD", "MY_TERRITORY_STANDARD",
+            "MY_SCHEDULE_COMPUTED:MY_EPF_SCHEDULE"} <= codes
+
+
+def test_a_run_without_a_pay_date_uses_its_period_end(world):  # noqa: F811
+    from app.modules.payroll import malaysia_service as my
+
+    w = world
+    run = SimpleNamespace(pay_date=None, period_start=PERIOD[0], period_end=PERIOD[1])
+    assert my.calc_inputs(w.db, run, w.employee)["my_pay_date"] == PERIOD[1]

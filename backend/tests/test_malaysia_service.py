@@ -314,7 +314,7 @@ def test_inputs_from_the_records_drive_the_engine(world, with_pcb):
 
 def test_inputs_need_a_pay_date_and_missing_records_use_standard_values(world):
     from app.modules.payroll import malaysia_service as my
-    from app.modules.payroll.engine.countries.malaysia import MYCalculationBlockedError, calculate
+    from app.modules.payroll.engine.countries.malaysia import calculate
 
     w = world
     with pytest.raises(BadRequestException, match="pay date"):
@@ -326,8 +326,9 @@ def test_inputs_need_a_pay_date_and_missing_records_use_standard_values(world):
     _setup(w)
     without_period = my.calc_inputs(w.db, None, w.employee, None, as_of=PAY_DATE)    # the preview has none
     assert without_period["my_period_start"] is None
-    with pytest.raises(MYCalculationBlockedError, match="MY_PERIOD_MISSING"):
-        calculate(_context(without_period))
+    out = calculate(_context(without_period))["my_result"]                        # the pay date's month
+    assert out["trace"]["period"] == ["2026-03-01", "2026-03-31"]
+    assert "MY_PERIOD_STANDARD" in [f["code"] for f in out["fallbacks"]]
 
 
 def test_freeze_and_replay_reproduce_the_same_hashes(world, with_pcb):

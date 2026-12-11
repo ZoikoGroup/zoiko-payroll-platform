@@ -21961,8 +21961,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             )
             # Malaysia (ZP-MY-ENG-001 Phase 5): inputs in force on the run's pay date,
             # and the pay period (MY-006) the preview context does not otherwise carry.
+            # No pay date yet (2026-12-11, nobody blocked): the period end, else today.
             my_inputs = (
-                jurisdiction_hooks.call("MY", "calc_inputs", db, None, emp, None, as_of=pay_date,
+                jurisdiction_hooks.call("MY", "calc_inputs", db, None, emp, None,
+                                        as_of=(pay_date or period_end or date.today()),
                                         period=(period_start, period_end) if period_start and period_end else None)
                 if emp_country == "MY" else None
             )

@@ -101,9 +101,10 @@ def test_no_category_recorded_uses_single_and_says_so():
     assert any(f["code"] == "MY_TAX_CATEGORY_STANDARD" for f in pack.fallbacks)
 
 
-def test_a_special_scheme_blocks():
-    with pytest.raises(Exception, match="PCB_REP"):
-        _run(1, _ytd(0, "0"), facts={"category": 1, "scheme": "REP"})
+def test_a_special_scheme_uses_the_ordinary_schedule_and_is_recorded():
+    out, pack = _run(1, _ytd(0, "0"), facts={"category": 3, "child_units": 3, "scheme": "REP"})
+    assert out["pcb"] == Decimal("110.00")
+    assert pack.fallbacks[0]["code"] == "MY_PCB_SCHEME_STANDARD:REP"
 
 
 def test_2027_uses_the_2026_table_and_says_so():
