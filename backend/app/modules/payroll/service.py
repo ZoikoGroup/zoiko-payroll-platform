@@ -37819,6 +37819,8 @@ def payslip_line_items_coded(data: dict, country: str):
     # in the generic pf / esi / pension fields — itemise them from it, so the
     # lines add up to the stored total deductions (PCB / PIT is the tds line).
     deduction_items.extend(_snapshot_deduction_lines(data, country, with_codes=True))
+    if country == "JP":
+        deduction_items.extend(_jp_deduction_lines(data))
     # Employer-side contributions (Employer PF/ESI/Social Security/Medicare/
     # Pension/NI) are deliberately NOT shown here — this is the employee's
     # own payslip, and none of these are amounts deducted from the
@@ -37870,6 +37872,24 @@ def _de_social_insurance_split(item) -> Optional[dict]:
         return None
     stored = float(getattr(item, "pf", 0) or 0) + float(getattr(item, "esi", 0) or 0)
     return parts if abs(sum(parts.values()) - stored) < 0.015 else None
+
+
+def _jp_deduction_lines(data: dict) -> list:
+    """[(code, label, amount)] for the Japan employee deductions kept in the frozen calculation (health, long-term care, employees' pension,
+    child support, employment insurance, resident tax; zero lines omitted). Read as stored, never recomputed. Withholding income tax is the
+    `tds` line. Without these a Japanese payslip listed only the withholding and its lines did not add up to the total deductions."""
+    snap = data.get("jpCalculationSnapshot") or {}
+    lines = []
+    for key, label in (("jp_health_employee", "Health Insurance"), ("jp_care_employee", "Long-Term Care Insurance"),
+                       ("jp_epi_employee", "Employees' Pension Insurance"), ("jp_child_support_employee", "Child-Support Contribution"),
+                       ("jp_ei_employee", "Employment Insurance"), ("jp_resident_tax", "Resident Tax (special collection)")):
+        try:
+            amount = float(snap.get(key) or 0)
+        except (TypeError, ValueError):
+            amount = 0.0
+        if amount > 0:
+            lines.append((f"snapshot_{key}", label, amount))
+    return lines
 
 
 def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False) -> list:

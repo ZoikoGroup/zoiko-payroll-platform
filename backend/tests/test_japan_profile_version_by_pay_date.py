@@ -222,3 +222,19 @@ def test_a_ctc_only_japan_employee_is_not_given_an_invented_basic_housing_split(
     other = {"country_code": "IN", "ctc": Decimal("9000000")}
     service._fill_missing_basic_hra(other)
     assert other["basic"] is not None and other["hra"] is not None      # countries with a housing structure keep the default
+
+
+def test_a_japan_payslip_lists_every_deduction_and_the_lines_add_up_to_the_total():
+    """Found in the real-browser run: the PDF listed only Withholding Tax (25,000) against total deductions of 86,307."""
+    from app.modules.payroll import service
+
+    data = {"basicPay": 600000, "hra": 0, "specialAllowance": 0, "tds": 25000, "pf": 0, "esi": 0, "professionalTax": 0,
+            "jpCalculationSnapshot": {"jp_health_employee": "20250", "jp_care_employee": "0", "jp_epi_employee": "37057",
+                                      "jp_child_support_employee": "0", "jp_ei_employee": "3000", "jp_resident_tax": "1000"}}
+    _earnings, deductions = service.payslip_line_items_coded(data, "JP")
+    labels = {label: amount for _code, label, amount in deductions}
+    assert labels["Health Insurance"] == 20250 and labels["Employees' Pension Insurance"] == 37057
+    assert labels["Employment Insurance"] == 3000 and labels["Resident Tax (special collection)"] == 1000
+    assert "Long-Term Care Insurance" not in labels                    # a zero line is omitted
+    assert round(sum(amount for _c, _l, amount in deductions), 2) == 86307.00
+    assert service.payslip_line_items_coded({**data, "jpCalculationSnapshot": None}, "JP")[1] != deductions    # without a snapshot, no invented lines
