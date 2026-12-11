@@ -269,6 +269,12 @@ _set("GET", "/api/super-admin/compliance/hong-kong/packs/{pack_row_id}/golden-ch
      data_class="platform", note="verified synthetic: runs golden fixtures; returns pass/fail counts")
 _set("GET", "/api/super-admin/compliance/saudi-arabia/packs/{pack_row_id}/golden-check",
      data_class="platform", note="verified synthetic: same golden-vector harness as HK; pass/fail counts only")
+# The static call graph over-reaches from these two into worker tables (shared engine helpers, even Mexico's tables);
+# the handlers themselves read no employee or payslip row (verified 2026-12-11).
+_set("POST", "/api/super-admin/compliance/brazil/golden-check",
+     data_class="platform", note="verified synthetic: replays tests/fixtures JSON cases (run_golden_test_certification)")
+_set("POST", "/api/super-admin/compliance/malaysia/packs/{pack_row_id}/golden-check",
+     data_class="platform", note="verified synthetic: replays the pack's authority examples against its own rates/slabs only")
 _set("GET", "/api/super-admin/compliance/hong-kong/readiness-center",
      data_class="platform", note="verified metadata: readiness gates/status counts only")
 _set("POST", "/api/super-admin/compliance/hong-kong/service-registry",
