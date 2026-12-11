@@ -14477,9 +14477,8 @@ def _my_versioned_checks(prefix: str) -> tuple:
     return (
         sa.CheckConstraint("status IN ('DRAFT', 'ACTIVE', 'SUPERSEDED')", name=f"ck_my_{prefix}_status"),
         sa.CheckConstraint("effective_to IS NULL OR effective_to >= effective_from", name=f"ck_my_{prefix}_dates"),
-        sa.CheckConstraint("status <> 'ACTIVE' OR (approved_by_id IS NOT NULL AND "
-                           "(created_by_id IS NULL OR approved_by_id <> created_by_id))",
-                           name=f"ck_my_{prefix}_four_eyes"),
+        # Owner decision 2026-12-10 (migration b4d7e2a9c6f1): one identified approver, who may be the creator.
+        sa.CheckConstraint("status <> 'ACTIVE' OR approved_by_id IS NOT NULL", name=f"ck_my_{prefix}_approver"),
     )
 
 
@@ -14695,9 +14694,8 @@ class PayrollMyTaxDeclaration(_MyCommon, Base):
                            name="ck_my_declaration_status"),
         sa.CheckConstraint("evidence_ref IS NOT NULL", name="ck_my_declaration_evidence"),
         sa.CheckConstraint("effective_to IS NULL OR effective_to >= effective_from", name="ck_my_declaration_dates"),
-        sa.CheckConstraint("status <> 'APPROVED' OR (approved_by_id IS NOT NULL AND "
-                           "(created_by_id IS NULL OR approved_by_id <> created_by_id))",
-                           name="ck_my_declaration_four_eyes"),
+        # One person (b4d7e2a9c6f1); a TP3 keeps its second person in the service (it posts ledger amounts).
+        sa.CheckConstraint("status <> 'APPROVED' OR approved_by_id IS NOT NULL", name="ck_my_declaration_approver"),
         sa.CheckConstraint("status <> 'WITHDRAWN' OR withdrawn_at IS NOT NULL", name="ck_my_declaration_withdrawn"),
         sa.CheckConstraint("status <> 'SUPERSEDED' OR superseded_by_id IS NOT NULL",
                            name="ck_my_declaration_superseded"),

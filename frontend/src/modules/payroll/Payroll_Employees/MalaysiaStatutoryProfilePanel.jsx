@@ -17,12 +17,12 @@ import {
 } from "../../../components/jurisdiction/malaysia/myOrgOptions";
 import MYIdentifierField from "./MYIdentifierField";
 
-// Every Malaysia record for one employee (ZP-MY-ENG-001 §4-§11). Versioned
-// facts are captured as DRAFT with a reason and count only after a SECOND
-// user approves them; declarations are captured as RECEIVED with their
-// evidence (MY-010). The engine selects by the pay date / period and BLOCKS
-// the affected obligation while a fact it needs is missing (MY-008) — coverage
-// is never inferred, tax residence never follows citizenship (MY-007).
+// Every Malaysia record for one employee (ZP-MY-ENG-001 §4-§11). Owner
+// decision 2026-12-10 (skip and continue): versioned facts are live on save
+// (one person, with a reason); declarations are captured as RECEIVED with their
+// evidence (MY-010) and approved by one person (a TP3 keeps a second person).
+// The engine selects by the pay date / period; a missing fact uses the standard
+// value, recorded on the payslip.
 
 const periodCol = { label: "In force", render: period };
 const ask = (message) => {
@@ -120,9 +120,9 @@ export function MalaysiaEmployeeRecords({ employeeId }) {
     <div className="space-y-4" data-testid="my-employee-records">
       <JPRecordSection
         title="Worker statutory profile" testId="my-worker-profile"
-        description="Contract and pay frequency, citizenship and work pass, reviewed tax residence with evidence (MY-007), EPF member class, SOCSO category and EIS state (unknown blocks that obligation only), manual-worker flag, normal weekly hours, rest day, service start and the vault references."
+        description="Contract and pay frequency, citizenship and work pass, reviewed tax residence with evidence (MY-007), EPF member class, SOCSO category and EIS state (blank = worked out from citizenship and age), manual-worker flag, normal weekly hours, rest day, service start and the vault references."
         load={() => listMyWorkerProfiles(id)} create={(p) => createMyWorkerProfile(id, p)}
-        empty="No worker profile — Malaysian payslips are blocked until one is approved."
+        empty="No worker profile — payroll uses the standard values (Malaysian citizen, resident, monthly contract of service) and records them on the payslip."
         columns={[periodCol, { label: "Contract", key: "contract_type" }, { label: "EPF class", key: "epf_member_class" },
           { label: "SOCSO / EIS", render: (r) => `${r.socso_category || "?"} · ${r.eis_state || "?"}` },
           { label: "Residence", key: "tax_residence" }, statusCol]}
@@ -159,7 +159,7 @@ export function MalaysiaEmployeeRecords({ employeeId }) {
         title="Work assignment (labour territory + holiday state)" testId="my-work-assignments"
         description="Where the employee works decides the labour law (Peninsular + Labuan, Sabah, Sarawak) and the state holiday calendar (MY-001 / MY-003). A conflicting state and territory is refused; a transfer is a new version."
         load={() => listMyAssignments(id)} create={(p) => createMyAssignment(id, p)}
-        empty="No work assignment — the LABOUR obligation is blocked until one is approved."
+        empty="No work assignment — payroll uses Peninsular Malaysia / Labuan and records it on the payslip."
         columns={[periodCol, { label: "Territory", key: "labour_territory" }, { label: "State", key: "holiday_state" },
           { label: "Reason", key: "assignment_reason" }, statusCol]}
         actions={[{ label: "Approve", show: isDraft, run: (r) => approveMyAssignment(r.id), ok: "Work assignment approved." }]}
@@ -176,9 +176,9 @@ export function MalaysiaEmployeeRecords({ employeeId }) {
 
       <JPRecordSection
         title="Tax declarations (TP1, TP3, CP38, zakat, tax borne, EPF voluntary excess)" testId="my-declarations"
-        description="Each declaration keeps its received date, channel and evidence and covers one tax year (MY-010). A second user approves it; an approved TP3 posts the prior employer's figures to the year-to-date ledger. How PCB uses them follows the HASiL specification (Phase 4)."
+        description="Each declaration keeps its received date, channel and evidence and covers one tax year (MY-010). One person approves it; a TP3 needs a second user because it posts the prior employer's figures to the year-to-date ledger. PCB uses them as the LHDN 2026 computerised specification sets out."
         load={() => listMyDeclarations(id)} create={(p) => createMyDeclaration(id, p)} transform={declarationPayload}
-        createLabel="Record as RECEIVED" createdNotice="Recorded — a second user must approve it."
+        createLabel="Record as RECEIVED" createdNotice="Recorded — approve it to use it in payroll."
         empty="No declarations."
         columns={[periodCol, { label: "Type", key: "declaration_type" }, { label: "Tax year", key: "tax_year" },
           { label: "Value", render: (r) => (r.value && Object.keys(r.value).length ? JSON.stringify(r.value) : "—") },
@@ -210,7 +210,7 @@ export function MalaysiaEmployeeRecords({ employeeId }) {
 
       <JPRecordSection
         title="Employer events (CP22, CP22A, CP21, death notice)" testId="my-employer-events"
-        description="The due date comes from the signed pack (empty until signed — the run is then refused). The HASiL receipt is recorded by a second user. A CP22A / CP21 that requires tax clearance needs its hold opened before final pay (MY-019 / MY-020)."
+        description="The due date comes from the signed pack (shown here as a reminder; it does not stop the payroll run). The HASiL receipt is recorded by a second user. A CP22A / CP21 that requires tax clearance needs its hold opened before final pay (MY-019 / MY-020)."
         load={() => listMyEmployerEvents(id)} create={(p) => createMyEmployerEvent(id, p)}
         empty="No employer events."
         columns={[{ label: "Type", key: "event_type" }, { label: "Event date", key: "event_date" },

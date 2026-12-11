@@ -204,6 +204,74 @@ MY_FORM_SCHEMA_CATALOG = {
         ("CP22A", "HASIL", "S2"), ("CP21", "HASIL", "S2"))
 }
 
+# ── Skip and continue (owner decisions 2026-12-10, "run like Sweden / the Netherlands") ──────────
+# Standard values used when an employee or employer record is missing. Each use is recorded on the payslip
+# (my_result["fallbacks"]); a recorded value always wins.
+DEFAULT_WORKER_PROFILE = {
+    "contract_type": "CONTRACT_OF_SERVICE", "pay_frequency": "MONTHLY", "citizenship": "CITIZEN",
+    "tax_residence": "RESIDENT", "manual_worker": False, "status": "ACTIVE",
+}
+# No HRD registration recorded -> no HRD levy; a recorded category applies.
+DEFAULT_EMPLOYER_REGISTRATION = {"hrd_category": "NOT_REGISTERED", "verification_state": "UNVERIFIED",
+                                 "status": "ACTIVE"}
+# No work assignment -> Peninsular Malaysia + Labuan, Kuala Lumpur holiday calendar (Sabah / Sarawak use the
+# same figures today, GATE_REMOVAL decision).
+DEFAULT_TERRITORY = ("PENINSULAR_LABUAN", "KUL")
+# PCB tax category when none is recorded: 1 = single (the employee may record 2 or 3 and the children).
+DEFAULT_TAX_CATEGORY = 1
+TAX_CATEGORIES = (1, 2, 3)
+
+# Additional remuneration under the HASiL specification (bonus, arrears, compensation, non-monthly commission).
+PCB_ADDITIONAL_COMPONENTS = ("BONUS", "COMMISSION", "ARREARS", "TERMINATION_PAY")
+_NON_CASH = ("BENEFIT_IN_KIND", "PERQUISITE")
+
+
+def review_fallback(obligation: str, component: str) -> str:
+    """Treatment for a pay component the content leaves at REVIEW (owner decision 2026-12-10: ordinary pay).
+    PCB splits normal / additional remuneration as the HASiL specification lists them; minimum wage and the
+    overtime rate are tested on basic pay only; non-cash benefits carry no contribution; EPF excludes overtime
+    and termination pay; HRD is levied on basic pay and fixed allowances only."""
+    if obligation == "PCB_NORMAL":
+        return "EXCLUDED" if component in PCB_ADDITIONAL_COMPONENTS else "INCLUDED"
+    if obligation == "PCB_ADDITIONAL":
+        return "INCLUDED" if component in PCB_ADDITIONAL_COMPONENTS else "EXCLUDED"
+    if obligation in ("MIN_WAGE_BASIC", "OT_RATE_BASE", "HRD"):
+        return "EXCLUDED"
+    if component in _NON_CASH or component == "TERMINATION_PAY":
+        return "EXCLUDED"
+    if obligation == "EPF" and component == "OVERTIME":
+        return "EXCLUDED"
+    return "INCLUDED"
+
+
+# ── PCB / MTD computerised calculation (LHDN specification, built in) ─────────────────────────
+# Source: LHDN "Amendment to: Specification for Monthly Tax Deduction (MTD) Calculations using Computerized
+# Calculation for 2026", updated 01 January 2026 (hasil.gov.my/wp-content/uploads/
+# spesifikasi-kaedah-pengiraan-berkomputer-pcb-2026.pdf, sha256 a1618051c858393d92d868c9975c183309d3d07e48f0e4f0cdef
+# 589f45f5800c). Table 1 and the deductions of part E; checked against the worked examples of Exhibit 5.
+PCB_SPEC_SOURCE = {"document": "LHDN MTD computerised calculation specification 2026", "updated": "2026-01-01",
+                   "sha256": "a1618051c858393d92d868c9975c183309d3d07e48f0e4f0cdef589f45f5800c"}
+# Table 1: (P from, M, R %, B category 1 & 3, B category 2). P up to 5,000 bears no tax.
+PCB_TABLES = {
+    2026: (
+        ("5000", "5000", "1", "-400", "-800"),
+        ("20000", "20000", "3", "-250", "-650"),
+        ("35000", "35000", "6", "600", "600"),
+        ("50000", "50000", "11", "1500", "1500"),
+        ("70000", "70000", "19", "3700", "3700"),
+        ("100000", "100000", "25", "9400", "9400"),
+        ("400000", "400000", "26", "84400", "84400"),
+        ("600000", "600000", "28", "136400", "136400"),
+        ("2000000", "2000000", "30", "528400", "528400"),
+    ),
+}
+# Part E deductions (RM a year) and the computation rules of the same document.
+PCB_MONTHS_IN_YEAR = 12                     # n = months left in the tax year after the wage month
+PCB_RELIEFS = {
+    2026: {"individual": "9000", "spouse": "4000", "child": "2000", "disabled": "7000", "disabled_spouse": "6000",
+           "epf_relief_cap": "4000", "minimum_deduction": "10", "non_resident_rate_pct": "30"},
+}
+
 # ── Accumulator ledger keys (Phase 2 table, spec §5 / §12) ─────────────────
 ACCUMULATORS = ("PCB_GROSS_NORMAL", "PCB_GROSS_ADDITIONAL", "PCB_PAID", "PCB_EPF_RELIEF_USED", "ZAKAT_PAID",
                 "CP38_PAID", "EPF_EE", "EPF_ER", "SOCSO_EE", "SOCSO_ER", "EIS_EE", "EIS_ER", "HRD_LEVY",

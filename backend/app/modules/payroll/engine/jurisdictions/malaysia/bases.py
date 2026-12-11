@@ -69,12 +69,13 @@ def base(pay: dict, classes: dict, obligation: str, pack: MyPack) -> dict:
     total, lines = ZERO, []
     for component, amount in sorted(pay.items()):
         treatment = classes.get((obligation, component))
-        if treatment is None:
-            pack.block(E.keyed(E.EARNING_CLASS_MISSING, f"{obligation}:{component}"),
-                       "the component is not classified for this obligation")
-        if treatment == "REVIEW" and amount != ZERO:
-            pack.block(E.keyed(E.EARNING_CLASS_REVIEW, f"{obligation}:{component}"),
-                       "the treatment is not signed; a non-zero amount cannot be calculated")
+        if treatment in (None, "REVIEW") and amount != ZERO:
+            # Owner decision 2026-12-10: unclassified pay is ordinary pay (content.review_fallback), recorded.
+            treatment = content.review_fallback(obligation, component)
+            pack.fallback(f"MY_EARNING_CLASS_STANDARD:{component}",
+                          f"{component} has no signed treatment: treated as ordinary pay where the law allows")
+        elif treatment is None:
+            treatment = "EXCLUDED"
         if treatment == "INCLUDED":
             total += amount
         lines.append({"component": component, "amount": money(amount), "treatment": treatment})

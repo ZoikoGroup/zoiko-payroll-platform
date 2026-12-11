@@ -32981,15 +32981,15 @@ def _split_period_salary(
 ) -> tuple:
     """Split period gross into (basic, hra, special, allowance_items, allowance_total).
 
-    Uses stored basic/hra when both are explicitly set; otherwise Japan (and Poland, always) put
+    Uses stored basic/hra when both are explicitly set; otherwise Japan (and Poland and Malaysia, always) put
     the full non-allowance salary into Basic (no India-style HRA/Special split,
     which japan.py treats as unreviewed OTHER_EARNINGS), and other countries
     use the org's Basic/HRA policy percentages.
     """
     allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
-    if (country or "").upper() == "PL":
-        # Owner decision 2026-12-10: Polish pay is the monthly salary (SALARY component); the org's
-        # basic/HRA/special split is an India structure with no Polish pay component. Named allowances stay
+    if (country or "").upper() in ("PL", "MY"):
+        # Owner decisions 2026-12-10 (Poland, then Malaysia): pay is the monthly salary (SALARY component); the org's
+        # basic/HRA/special split is an India structure with no Polish or Malaysian pay component. Named allowances stay
         # separate lines; the engine maps them to ALLOWANCE (ordinary remuneration).
         basic = _round2(monthly_gross - allowance_total)
         return basic, Decimal("0"), Decimal("0"), allowance_items, allowance_total

@@ -49,11 +49,12 @@ def with_pcb(monkeypatch):
 
 
 # ── territory (MY-001 / MY-003) ────────────────────────────────────────────
-def test_no_assignment_blocks_labour_only(with_pcb):
-    error = _blocked(ctx(my_assignment=None))
-    assert set(error.blocked) == {"LABOUR"} and error.blocked["LABOUR"]["code"] == "MY_TERRITORY_UNRESOLVED"
-    assert error.partial["obligations"]["EPF"]["employee"] == "550.00"            # national work is still done
-    assert error.partial["minimumWage"]["reasons"] == ["labour territory not resolved"]
+def test_no_assignment_uses_peninsular_malaysia(with_pcb):
+    """Owner decision 2026-12-10 (skip and continue): no territory -> Peninsular / Labuan, recorded."""
+    r = malaysia.calculate(ctx(my_assignment=None))["my_result"]
+    assert r["trace"]["labour"]["territory"]["territory"] == "PENINSULAR_LABUAN"
+    assert "MY_TERRITORY_STANDARD" in [f["code"] for f in r["fallbacks"]]
+    assert r["my_epf"]["employee"] == "550.00"
 
 
 def test_a_holiday_state_outside_the_territory_is_a_conflict(with_pcb):
@@ -99,8 +100,13 @@ def test_a_public_holiday_event_must_be_a_signed_holiday_of_the_state(with_pcb):
     assert sabah["my_result"]["trace"]["labour"]["territory"]["territory"] == "SABAH"
 
 
+def test_overtime_without_events_is_paid_as_entered(with_pcb):
+    r = malaysia.calculate(_ot_ctx("125.00", []))["my_result"]
+    assert r["trace"]["labour"]["overtime"]["status"] == "AS_ENTERED"
+    assert "MY_OVERTIME_AS_ENTERED" in [f["code"] for f in r["fallbacks"]]
+
+
 @pytest.mark.parametrize("overtime, events, code", [
-    ("125.00", [], "MY_OVERTIME_EVENTS_MISSING"),
     ("120.00", [_event("T-1", "WORKDAY", date(2026, 3, 10), "4"), _event("T-2", "REST_DAY", date(2026, 3, 29), "2")],
      "MY_OVERTIME_MISMATCH"),
     ("150.00", [_event("T-1", "WORKDAY", date(2026, 3, 10), "4"), _event("T-1", "WORKDAY", date(2026, 3, 11), "4")],
@@ -121,8 +127,9 @@ def test_eligibility_by_wage_and_manual_work(with_pcb):
     assert above["trace"]["labour"]["overtime"]["status"] == "CONTRACTUAL"           # traced, not verified
     manual = _ot_ctx("150.00", events, basic=Decimal("5200"), profile_=profile(manual_worker=True))   # 25.00/h
     assert malaysia.calculate(manual)["my_result"]["trace"]["labour"]["overtime"]["status"] == "MATCHED"
-    error = _blocked(_ot_ctx("75.00", events, profile_=profile(manual_worker=None)))
-    assert error.blocked["LABOUR"]["code"] == "MY_FACT_MISSING:manual_worker"
+    blank = malaysia.calculate(_ot_ctx("75.00", events, profile_=profile(manual_worker=None)))["my_result"]
+    assert blank["trace"]["labour"]["overtime"]["status"] == "MATCHED"            # blank -> not a manual worker
+    assert "MY_PROFILE_STANDARD_FIELDS" in [f["code"] for f in blank["fallbacks"]]
 
 
 def test_pending_divisor_or_empty_multiplier_blocks_and_territories_differ(with_pcb):

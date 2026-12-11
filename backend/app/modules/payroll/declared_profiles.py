@@ -237,8 +237,36 @@ def _pl() -> List[Declared]:
     ]
 
 
+# Malaysia (owner decision 2026-12-10, skip and continue): every fact is optional. The calculation reads them straight
+# from the employee record (no profile record is created): blank citizenship = Malaysian citizen, blank tax residence =
+# resident, blank tax category = 1 (single). EPF / PERKESO / EIS classes follow from citizenship and date of birth.
+MY_TAX_CATEGORIES = ("1", "2", "3")
+
+
+def _my() -> List[Declared]:
+    from app.modules.payroll.engine.countries import malaysia_content as c
+
+    return [
+        Declared("my_citizenship", "Citizenship", "select", tuple(c.CITIZENSHIP),
+                 note="Optional. Blank = Malaysian citizen. Decides the EPF, PERKESO and EIS classes with the date of "
+                      "birth."),
+        Declared("my_tax_residence", "Tax residence (PCB)", "select",
+                 tuple(t for t in c.TAX_RESIDENCE if t != "REVIEW_REQUIRED"),
+                 note="Optional. Blank = resident. NON_RESIDENT uses the flat non-resident PCB rate."),
+        Declared("my_tax_category", "PCB category", "select", MY_TAX_CATEGORIES,
+                 note="Optional. 1 = single; 2 = married, spouse not working; 3 = married, spouse working (or single "
+                      "parent). Blank = 1."),
+        Declared("my_child_units", "Child relief units", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",
+                 error="Child relief units must be a number such as 2 or 2.5.",
+                 note="Optional. Number of child relief units claimed (categories 2 and 3)."),
+        Declared("my_disabled", "Employee is disabled", "select", _YES_NO, note="Optional. Blank = NO."),
+        Declared("my_spouse_disabled", "Spouse is disabled", "select", _YES_NO,
+                 note="Optional (category 2). Blank = NO."),
+    ]
+
+
 _BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch,
-                                                      "NL": _nl, "SA": _sa, "PL": _pl}
+                                                      "NL": _nl, "SA": _sa, "PL": _pl, "MY": _my}
 
 
 def declared_fields(country: str) -> List[Declared]:

@@ -112,9 +112,23 @@ def calculate(ctx: PayrollContext) -> dict:
     if "HRD" in coverage:
         attempt("HRD", lambda: _hrd.compute(pack, base_of("HRD"), coverage["HRD"])
                 if coverage["HRD"]["applies"] else None)
-    attempt("PCB", lambda: _pcb.compute(pack, normal=base_of("PCB_NORMAL"), additional=base_of("PCB_ADDITIONAL"),
-                                        epf=results.get("EPF"), declarations=declarations, profile=profile,
-                                        residence=_applicability.residence(profile)))
+    def pcb_step():
+        # K1 is the EPF on normal remuneration; Kt the rest (LHDN specification, part E rule 13).
+        normal, additional = base_of("PCB_NORMAL"), base_of("PCB_ADDITIONAL")
+        epf = results.get("EPF")
+        epf_total = epf["employee"] if epf else ZERO
+        epf_normal = epf_total
+        if additional > ZERO and epf and coverage.get("EPF", {}).get("applies"):
+            normal_pay = {c: a for c, a in pay.items() if c not in content.PCB_ADDITIONAL_COMPONENTS}
+            epf_base = _bases.base(normal_pay, classes, "EPF", pack)["base"]
+            epf_normal = _epf.compute(pack, epf_base, coverage["EPF"], declarations, end)["employee"]
+        return _pcb.compute(pack, normal=normal, additional=additional, epf_normal=epf_normal, epf_total=epf_total,
+                            declarations=declarations, residence=_applicability.residence(profile),
+                            ytd=getattr(ctx, "my_ytd", None) or {}, period_start=start, period_end=end,
+                            tax_facts=getattr(ctx, "my_tax_facts", None),
+                            tp1_earlier=getattr(ctx, "my_tp1_earlier", None) or ZERO)
+
+    attempt("PCB", pcb_step)
     # LABOUR (Phase 6, MY-001 / MY-017): the territory from the approved work
     # assignment, then overtime verified against its approved events. Its own
     # obligation: a labour block never hides the national computations.
@@ -151,7 +165,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "obligations": {name: (r or {}).get("trace") for name, r in results.items()},
         "minimumWage": minimum_wage and {k: v for k, v in minimum_wage.items() if k != "exception"},
         "labour": labour,
-        "rounding": pack.rounding_events, "contentUsed": pack.used(),
+        "rounding": pack.rounding_events, "contentUsed": pack.used(), "fallbacks": pack.fallbacks,
     }
     if blocked:
         detail = "; ".join(f"{name}: {b['code']}" for name, b in sorted(blocked.items()))
@@ -168,7 +182,7 @@ def calculate(ctx: PayrollContext) -> dict:
     deltas = {"EPF_EE": side("EPF", "employee"), "EPF_ER": side("EPF", "employer"),
               "SOCSO_EE": side("SOCSO", "employee"), "SOCSO_ER": side("SOCSO", "employer"),
               "EIS_EE": side("EIS", "employee"), "EIS_ER": side("EIS", "employer"),
-              "HRD_LEVY": side("HRD", "employer"), "PCB_PAID": pcb}
+              "HRD_LEVY": side("HRD", "employer"), **(results["PCB"].get("accumulate") or {"PCB_PAID": pcb})}
     inputs = {"payDate": pay_date.isoformat(), "period": trace["period"], "gross": str(gross),
               "components": trace["components"], "profile": _record(profile, _PROFILE_FIELDS),
               "registration": _record(applicability["registration"], _REGISTRATION_FIELDS),
@@ -191,7 +205,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "my_net": money(net),
         "coverage": coverage,
         "accumulatorDeltas": {k: money(v) for k, v in sorted(deltas.items())},
-        "exceptions": exceptions, "hashes": hashes, "trace": trace,
+        "exceptions": exceptions, "hashes": hashes, "trace": trace, "fallbacks": list(pack.fallbacks),
     }
     return {
         "tds": pcb,

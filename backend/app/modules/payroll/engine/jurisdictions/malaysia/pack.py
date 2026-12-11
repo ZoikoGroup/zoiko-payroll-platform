@@ -100,6 +100,22 @@ class MyPack:
         self.as_of = as_of
         self.rounding_events: list = []
         self._used: dict = {}
+        # Standard values used instead of a missing record / row (owner decision 2026-12-10, skip and continue).
+        self.fallbacks: list = []
+
+    def fallback(self, code: str, detail: str) -> None:
+        """Record a standard value used (once per code) - published on the payslip, never silent."""
+        if all(f["code"] != code for f in self.fallbacks):
+            self.fallbacks.append({"code": code, "detail": detail})
+
+    def _carried(self, row) -> bool:
+        """A row that ended before the pay date is carried forward (a new year's pack not loaded yet)."""
+        end = as_date(field(row, "effective_to"))
+        if end is not None and end < self.as_of:
+            self.fallback("MY_PACK_CARRIED_FORWARD", "a value that ended before the pay date is carried forward "
+                                                     "until the new year's pack is active")
+            return True
+        return False
 
     # ── blocking ─────────────────────────────────────────────────────────
     def block(self, key: str, reason: str):
@@ -123,7 +139,8 @@ class MyPack:
     def row(self, base: str, territory: Optional[str] = None):
         key = self.key(base, territory)
         row = self.rate_map.get(key)
-        if row is None or not in_window(field(row, "effective_from"), field(row, "effective_to"), self.as_of):
+        if row is None or not (in_window(field(row, "effective_from"), field(row, "effective_to"), self.as_of)
+                               or self._carried(row)):
             self.block(E.keyed(E.ROW_MISSING, key), "no parameter row is in force on the pay date")
         names = ("employee_rate_pct", "employer_rate_pct", "flat_amount", "text_value")
         self._note("rate", key, row, {n: None if field(row, n) is None else str(field(row, n)) for n in names})
@@ -169,9 +186,15 @@ class MyPack:
 
     # ── tables ───────────────────────────────────────────────────────────
     def table(self, rule_type: str) -> list:
-        rows = [r for r in self.slabs
-                if upper(field(r, "rule_type")) == rule_type
-                and in_window(field(r, "effective_from"), field(r, "effective_to"), self.as_of)]
+        typed = [r for r in self.slabs if upper(field(r, "rule_type")) == rule_type]
+        rows = [r for r in typed if in_window(field(r, "effective_from"), field(r, "effective_to"), self.as_of)]
+        if not rows:
+            ended = [as_date(field(r, "effective_to")) for r in typed
+                     if as_date(field(r, "effective_to")) is not None and as_date(field(r, "effective_to")) < self.as_of]
+            if ended:
+                last = max(ended)
+                rows = [r for r in typed if in_window(field(r, "effective_from"), field(r, "effective_to"), last)]
+                self._carried({"effective_to": last})
         if not rows:
             self.block(E.keyed(E.TABLE_EMPTY, rule_type), f"{rule_type} has no rows in force on the pay date")
         return sorted(rows, key=lambda r: (dec(field(r, "min_amount")), field(r, "sort_order") or 0))

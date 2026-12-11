@@ -2,8 +2,9 @@
 schedule ROWS (MY-005 / MY-011), coverage per obligation with reason codes
 (MY-004 / MY-026), a missing fact failing only its obligation (MY-008), the
 wage ceiling on its own base (MY-013), the LINDUNG phase by contribution month
-(MY-014), HRD from the registered category (MY-016), and PCB blocked until the
-HASiL specification is archived (MY-009). Schedules are TEST rows
+(MY-014), HRD from the registered category (MY-016), and PCB from the LHDN 2026
+computerised-calculation specification (MY-009; exact figures in
+tests/test_malaysia_pcb_2026.py). Schedules are TEST rows
 (tests/_my_engine_helpers.py) — never certifying values."""
 from datetime import date
 from decimal import Decimal
@@ -29,17 +30,18 @@ def with_pcb(monkeypatch):
     monkeypatch.setattr(pcb, "compute", lambda pack, **_: {"pcb": Decimal("100.00"), "trace": {"stub": True}})
 
 
-# ── PCB blocks until the specification is archived ─────────────────────────
-def test_pcb_blocks_and_everything_else_is_still_computed():
-    error = _blocked(ctx())
-    assert error.key == "MY_OBLIGATIONS_BLOCKED"
-    assert error.blocked == {"PCB": {"code": "MY_PCB_SPEC_NOT_ARCHIVED", "reason": error.blocked["PCB"]["reason"]}}
-    obligations = error.partial["obligations"]
-    assert (obligations["EPF"]["employee"], obligations["EPF"]["employer"]) == ("550.00", "650.00")
-    assert obligations["EPF"]["method"] == "THIRD_SCHEDULE" and obligations["EPF"]["rows"]
-    assert (obligations["SOCSO"]["employee"], obligations["SOCSO"]["employer"]) == ("24.75", "86.65")
-    assert (obligations["EIS"]["employee"], obligations["EIS"]["employer"]) == ("9.90", "9.90")
-    assert obligations["HRD"]["levy"] == "50.00"                               # 1% x 5,000, employer cost
+# ── PCB from the LHDN 2026 specification, with every other obligation ───────
+def test_pcb_is_calculated_with_everything_else():
+    out = malaysia.calculate(ctx())
+    r = out["my_result"]
+    assert out["tds"] == Decimal("72.00")              # March, no earlier months: category 1, P 37,000.03
+    assert r["my_epf"] == {"employee": "550.00", "employer": "650.00"}
+    assert r["trace"]["obligations"]["EPF"]["method"] == "THIRD_SCHEDULE"
+    assert (r["my_socso"]["employee"], r["my_socso"]["employer"]) == ("24.75", "86.65")
+    assert (r["my_eis"]["employee"], r["my_eis"]["employer"]) == ("9.90", "9.90")
+    assert r["my_hrd"] == "50.00"                                               # 1% x 5,000, employer cost
+    assert r["my_net"] == "4343.35"                                             # 5000 - 72 - 584.65
+    assert "MY_TAX_CATEGORY_STANDARD" in [f["code"] for f in r["fallbacks"]]
 
 
 def test_full_result_and_net_with_a_stand_in_pcb(with_pcb):
@@ -96,18 +98,34 @@ def test_non_malaysian_epf_starts_only_from_its_effective_wage_month(with_pcb):
     assert later["coverage"]["EPF"] == {"applies": False, "reason": "EPF_NON_MALAYSIAN_BEFORE_EFFECTIVE_DATE"}
 
 
-# ── MY-008: a missing fact fails only its own obligation ───────────────────
-@pytest.mark.parametrize("change, obligation, code", [
-    ({"epf_member_class": None}, "EPF", "MY_FACT_MISSING:epf_member_class"),
-    ({"socso_category": None}, "SOCSO", "MY_FACT_MISSING:socso_category"),
-    ({"eis_state": None}, "EIS", "MY_FACT_MISSING:eis_state"),
-    ({"epf_member_class": "MY_60_PLUS"}, "EPF", "MY_FACT_CONFLICT:epf_member_class"),
-    ({"date_of_birth": None}, "EPF", "MY_FACT_MISSING:date_of_birth"),
+# ── skip and continue (owner decision 2026-12-10): a blank fact is derived ──
+@pytest.mark.parametrize("change, fallback", [
+    ({"epf_member_class": None}, "MY_CLASSES_DERIVED"),
+    ({"socso_category": None}, "MY_CLASSES_DERIVED"),
+    ({"eis_state": None}, "MY_CLASSES_DERIVED"),
+    ({"date_of_birth": None}, "MY_AGE_STANDARD"),
+    ({"citizenship": None}, "MY_PROFILE_STANDARD_FIELDS"),
+    ({"tax_residence": None}, "MY_PROFILE_STANDARD_FIELDS"),
 ])
-def test_a_missing_or_contradictory_fact_blocks_only_its_obligation(change, obligation, code):
-    error = _blocked(ctx(profile_=profile(**change)))
-    assert error.blocked[obligation]["code"] == code
-    others = {"EPF", "SOCSO", "EIS", "HRD"} - {obligation} - set(error.blocked)
+def test_a_blank_fact_is_derived_and_recorded(with_pcb, change, fallback):
+    r = malaysia.calculate(ctx(profile_=profile(**change)))["my_result"]
+    assert r["my_epf"] == {"employee": "550.00", "employer": "650.00"}
+    assert r["my_socso"]["employee"] == "24.75" and r["my_eis"]["employee"] == "9.90"
+    assert fallback in [f["code"] for f in r["fallbacks"]]
+
+
+def test_no_profile_or_registration_uses_the_standard_values(with_pcb):
+    r = malaysia.calculate(ctx(my_profile=None, my_registration=None))["my_result"]
+    codes = [f["code"] for f in r["fallbacks"]]
+    assert "MY_PROFILE_STANDARD" in codes and "MY_REGISTRATION_STANDARD" in codes
+    assert r["my_epf"] == {"employee": "550.00", "employer": "650.00"}
+    assert r["coverage"]["HRD"] == {"applies": False, "reason": "HRD_NOT_REGISTERED"}   # no HRD unless registered
+
+
+def test_a_contradictory_fact_blocks_only_its_obligation():
+    error = _blocked(ctx(profile_=profile(epf_member_class="MY_60_PLUS")))
+    assert error.blocked["EPF"]["code"] == "MY_FACT_CONFLICT:epf_member_class"
+    others = {"SOCSO", "EIS", "HRD"} - set(error.blocked)
     assert others and all(name in error.partial["obligations"] for name in others)
 
 
@@ -115,8 +133,8 @@ def test_turning_60_in_the_wage_month_needs_the_signed_transition_rule():
     born = profile(date_of_birth=date(1966, 3, 15))                            # 60 on 15 March 2026
     error = _blocked(ctx(profile_=born, pack=build_pack(overrides={"my_epf_age_transition_rule": {"text_value": None}})))
     assert error.blocked["EPF"]["code"] == "MY_EPF_AGE_TRANSITION"
-    error = _blocked(ctx(profile_=born))                                       # rule: age at month start (59)
-    assert "EPF" not in error.blocked and error.partial["obligations"]["EPF"]["memberClass"] == "MY_PR_BELOW_60"
+    r = malaysia.calculate(ctx(profile_=born))["my_result"]                    # rule: age at month start (59)
+    assert r["trace"]["obligations"]["EPF"]["memberClass"] == "MY_PR_BELOW_60"
 
 
 def test_eis_age_outside_the_signed_bounds_is_a_conflict():
@@ -125,10 +143,11 @@ def test_eis_age_outside_the_signed_bounds_is_a_conflict():
     assert error.partial["obligations"]["EPF"]["employer"] == "200.00"          # the 60+ schedule row
 
 
-def test_review_treatment_with_an_amount_blocks_the_obligations_that_need_it():
-    error = _blocked(ctx(gross="5100", components={"BASIC_SALARY": Decimal("5000"), "BENEFIT_IN_KIND": Decimal("100")}))
-    assert error.blocked["EPF"]["code"] == "MY_EARNING_CLASS_REVIEW:EPF:BENEFIT_IN_KIND"
-    assert error.blocked["SOCSO"]["code"] == "MY_EARNING_CLASS_REVIEW:SOCSO:BENEFIT_IN_KIND"
+def test_review_treatment_with_an_amount_uses_the_standard_treatment(with_pcb):
+    r = malaysia.calculate(ctx(gross="5100", components={"BASIC_SALARY": Decimal("5000"),
+                                                         "BENEFIT_IN_KIND": Decimal("100")}))["my_result"]
+    assert r["my_epf"]["employee"] == "550.00"          # benefit in kind is non-cash: excluded from EPF
+    assert "MY_EARNING_CLASS_STANDARD:BENEFIT_IN_KIND" in [f["code"] for f in r["fallbacks"]]
 
 
 def test_a_legacy_pending_marker_on_a_schedule_row_no_longer_blocks():
@@ -138,9 +157,7 @@ def test_a_legacy_pending_marker_on_a_schedule_row_no_longer_blocks():
     for s in slabs:
         if s["rule_type"] == "MY_EIS_SCHEDULE":
             s["rate_label"] += " [PENDING G1]"
-    error = _blocked(ctx(pack=(rate_map, slabs)))
-    assert "EIS" not in error.blocked
-    assert error.partial["obligations"]["EIS"]["employee"] == "9.90"
+    assert malaysia.calculate(ctx(pack=(rate_map, slabs)))["my_result"]["my_eis"]["employee"] == "9.90"
 
 
 def test_a_legacy_pending_marker_on_a_scalar_row_with_a_value_calculates():
@@ -153,8 +170,8 @@ def test_a_legacy_pending_marker_on_a_scalar_row_with_a_value_calculates():
     pack = MyPack(rate_map, slabs, 1, date(2026, 3, 31))
     assert pack.amount("my_socso_wage_ceiling") == Decimal("6000")
     assert pack.rounder("my_rounding_hrd")(Decimal("50.005")) == Decimal("50.01")
-    error = _blocked(ctx(pack=(rate_map, slabs)))
-    assert "SOCSO" not in error.blocked and "HRD" not in error.blocked
+    r = malaysia.calculate(ctx(pack=(rate_map, slabs)))["my_result"]
+    assert r["my_socso"]["employee"] == "24.75" and r["my_hrd"] == "50.00"
     empty = MyPack(build_pack(overrides={"my_socso_wage_ceiling": {"flat_amount": None}})[0], slabs, 1,
                    date(2026, 3, 31))
     with pytest.raises(MYCalculationBlockedError, match="MY_ROW_MISSING:my_socso_wage_ceiling"):
@@ -202,7 +219,6 @@ def test_minimum_wage_breach_and_not_evaluated_are_exceptions(with_pcb):
     ({"contract_type": "DOMESTIC"}, "MY_UNSUPPORTED_DOMESTIC"),
     ({"contract_type": "GIG_PLATFORM"}, "MY_UNSUPPORTED_CONTRACT:GIG_PLATFORM"),
     ({"pay_frequency": "WEEKLY"}, "MY_PAY_FREQUENCY_UNSUPPORTED:WEEKLY"),
-    ({"status": "DRAFT"}, "MY_PROFILE_NOT_ACTIVE"),
 ])
 def test_unsupported_workers_are_refused(change, code):
     assert _blocked(ctx(profile_=profile(**change))).key == code
