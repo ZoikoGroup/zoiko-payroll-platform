@@ -25,6 +25,7 @@ import pytest
 # (DE/NL -> SEPA, US -> ACH, HK -> FPS / Autopay, SG -> GIRO / FAST; IN and UK
 # are unchanged).
 # Re-recorded 2026-12-07 (Issue 3): the Employee ID cell prints the employee CODE (PIN-xx), not the database id.
+# DE re-recorded 2026-12-11: German number format (6.000,00 €) and no invented HRA/Special split.
 # NL re-recorded 2026-12-09: the wage-tax line reads "Loonheffing (wage tax)" instead of India's "TDS".
 # Re-recorded 2026-12-10: the header company name falls back to the organization's registered name (was the literal "Company Name").
 PINNED = {
@@ -33,7 +34,7 @@ PINNED = {
     # amount in words with the currency, "Bank Transfer". The pins passed at 1d7ff782 (just before BUG-004). UK and IN are
     # the golden-text countries and did not change.
     "US": "04916f7c34a1f72bfa5298dcbcfe5ed137e31fd67bebc7cde83f6e750295491f",
-    "DE": "197566e1d7d66850bad7dac9a0485c12d4102e0a52f2e880879eec6967d22b20",
+    "DE": "a6544cae28be9b15703c3c490de275920c1c6d51d085f9379aeee52434c8237c",
     # HK / SG re-recorded 2026-12-03 (venu merge): Payment Mode names their rail
     # (FPS / Autopay, GIRO / FAST) instead of a plain "Bank Transfer".
     "HK": "d1ea69b4fb2423094eb2f100eba15f577d53630f4f32da5a90ecac4fe7c8ac97",

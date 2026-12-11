@@ -122,8 +122,8 @@ def test_germany_from_registration_to_one_payroll_run(http, db):
 
     pdf = service.generate_payslip_pdf_bytes(db, item.id, item.organization_id)
     text = "\n".join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(pdf)).pages)
-    lines = {label: D(amount.replace(",", "")) for label, amount in
-             re.findall(r"^(Lohnsteuer|Pension insurance \(RV\)|Health insurance \(KV\)|Unemployment insurance \(AV\)|Long-term care insurance \(PV\))\n([\d,]+\.\d\d)$", text, re.M)}
+    lines = {label: D(amount.replace(".", "").replace(",", ".")) for label, amount in
+             re.findall(r"^(Lohnsteuer|Pension insurance \(RV\)|Health insurance \(KV\)|Unemployment insurance \(AV\)|Long-term care insurance \(PV\))\n([\d.]+,\d\d)$", text, re.M)}
     assert set(lines) == {"Lohnsteuer", "Pension insurance (RV)", "Health insurance (KV)", "Unemployment insurance (AV)",
                           "Long-term care insurance (PV)"}, text
     assert sum(lines.values()) == D(run["deductions"])                       # the lines add up to Total Deductions

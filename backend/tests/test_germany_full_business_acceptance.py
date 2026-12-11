@@ -521,7 +521,8 @@ class TestPayslipPdfGeneration:
         # f"{float(v):,.2f}" (service.py's generate_payslip_pdf_bytes) —
         # checked against the ACTUAL persisted net_pay, never a hand-typed
         # duplicate figure.
-        assert f"{float(item1.net_pay):,.2f}" in text
+        # Germany prints German-style amounts (1.234,56), as the on-screen payslip does.
+        assert f"{float(item1.net_pay):,.2f}".replace(",", "\x00").replace(".", ",").replace("\x00", ".") in text
 
 
 # ══════════════════════════════════════════════════════════════════════════

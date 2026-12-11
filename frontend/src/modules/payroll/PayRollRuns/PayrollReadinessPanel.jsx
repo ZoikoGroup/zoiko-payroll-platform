@@ -127,7 +127,7 @@ export default function PayrollReadinessPanel({ country, periodStart, periodEnd,
       {clean ? (
         <div className="flex items-start gap-2 rounded-[14px] border border-primary/20 bg-primary/5 px-4 py-3">
           <CheckCircle2 size={16} className="mt-0.5 flex-shrink-0 text-primary" />
-          <p className="text-[13px] text-foreground">Nothing is missing: payroll can run for {data.country} in this period.</p>
+          <p className="text-[13px] text-foreground">Statutory and employee data is complete for {data.country} in this period. (Attendance is checked separately below.)</p>
         </div>
       ) : (
         <p className="flex items-center gap-2 text-[13px] font-semibold text-warning" data-testid="readiness-progress">
