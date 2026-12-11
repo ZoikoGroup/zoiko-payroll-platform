@@ -3091,6 +3091,8 @@ export const listJpTaxProfiles = async (employeeId) =>
 export const createJpTaxProfile = (employeeId, payload) =>
   api.post(`${JP}/employees/${employeeId}/tax-profiles`, payload);
 export const approveJpTaxProfile = (id, confirmed = false) => api.post(`${JP}/tax-profiles/${id}/approve`, { confirmed });
+export const diagnoseJpTaxProfiles = async (payDate) => jpOne(await api.get(`${JP}/worker-tax-profiles/diagnosis`, { params: { payDate } }));
+export const discardJpDraft = (kind, id) => api.delete(`${JP}/drafts/${kind}/${id}`);
 export const listJpSocialInsurance = async (employeeId) =>
   jpList(await api.get(`${JP}/employees/${employeeId}/social-insurance`));
 export const createJpSocialInsurance = (employeeId, payload) =>

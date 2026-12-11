@@ -124,3 +124,45 @@ def test_diagnosis_sorts_employees_into_the_reason_their_profile_does_or_does_no
     db.commit()
     (row,) = [r for r in classify(db, organization.id, date(2026, 12, 1)) if r["code"] == "EMP001"]
     assert row["duplicate_same_date"] == ["2026-12-10"] and row["state"] == "COVERED"
+
+
+class _User:
+    def __init__(self, org_id):
+        self.organization_id, self.id = org_id, ME
+
+
+def test_a_draft_can_be_discarded_and_nothing_else_is(db, organization, emp):
+    from app.core.exceptions import BadRequestException, NotFoundException
+    from app.modules.payroll import japan_org_router as r
+    from app.modules.payroll.models import PayrollJpWorkerTaxProfile as P, TaxConfigurationAudit as A
+
+    a, b, c = _alex(db, organization, emp)
+    draft = P(organization_id=organization.id, employee_id=emp.id, status="DRAFT", effective_from=date(2026, 12, 10),
+              residency_status="RESIDENT", declaration_class="PRIMARY", dependants_count=0, created_by_id=ME)   # the orphan from the report
+    db.add(draft)
+    db.commit()
+    did = draft.id
+    user = _User(organization.id)
+    for row in (a, b, c):                                           # approved history is never deleted
+        with pytest.raises(BadRequestException, match="Only a DRAFT"):
+            r.jp_discard_draft_version("worker-tax-profile", row.id, current_user=user, db=db)
+    with pytest.raises(BadRequestException, match="kind must be"):
+        r.jp_discard_draft_version("nonsense", did, current_user=user, db=db)
+    assert r.jp_discard_draft_version("worker-tax-profile", did, current_user=user, db=db)["discarded"] is True
+    assert db.query(P).filter(P.id == did).first() is None
+    assert db.query(P).filter(P.employee_id == emp.id).count() == 3
+    (entry,) = db.query(A).filter(A.entity_type == "jp_worker_tax_profile", A.entity_id == did, A.action == "discarded").all()
+    assert entry.actor_id == ME and entry.old_value["status"] == "DRAFT"
+    with pytest.raises(NotFoundException):
+        r.jp_discard_draft_version("worker-tax-profile", did, current_user=user, db=db)
+    assert _resolved(db, organization, emp, date(2026, 12, 1)).id == b.id     # calculation untouched
+    assert r.jp_diagnose_worker_tax_profiles(date(2026, 12, 1), current_user=user, db=db)["counts"] == {"COVERED": 1}
+
+
+def test_a_discard_cannot_reach_another_organisations_draft(db, organization, emp):
+    from app.core.exceptions import NotFoundException
+    from app.modules.payroll import japan_org_router as r
+
+    draft = _version(db, organization, emp, date(2026, 5, 1), approve=False)
+    with pytest.raises(NotFoundException):
+        r.jp_discard_draft_version("worker-tax-profile", draft.id, current_user=_User(organization.id + 999), db=db)

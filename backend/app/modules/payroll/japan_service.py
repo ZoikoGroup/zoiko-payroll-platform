@@ -1207,6 +1207,74 @@ def _jp_create_version(db: Session, model, organization_id: int, employee_id: Op
     return row
 
 
+_JP_DRAFT_KINDS = {
+    "worker-tax-profile": ("PayrollJpWorkerTaxProfile", "jp_worker_tax_profile"),
+    "social-insurance-enrollment": ("PayrollJpSocialInsuranceEnrollment", "jp_social_insurance_enrollment"),
+    "employment-insurance-profile": ("PayrollJpEmploymentInsuranceProfile", "jp_employment_insurance_profile"),
+    "employer-registration": ("PayrollJpEmployerRegistration", "jp_employer_registration"),
+    "work-conditions": ("PayrollJpWorkConditions", "jp_work_conditions"),
+}
+
+
+def discard_draft_version(db: Session, organization_id: int, kind: str, row_id: int, actor_id: Optional[int]):
+    """Withdraw a version that was never approved. Only a DRAFT can be discarded: an ACTIVE or SUPERSEDED version is history that
+    payroll may already have used, so it is never deleted. A DRAFT is never read by a calculation, so removing it changes no result.
+    The removal is audited (what the draft held, who discarded it). Rows that point at it via previous_version_id are set to NULL by the FK."""
+    from app.core.exceptions import NotFoundException
+
+    if kind not in _JP_DRAFT_KINDS:
+        raise BadRequestException(f"kind must be one of {', '.join(sorted(_JP_DRAFT_KINDS))}.")
+    model_name, label = _JP_DRAFT_KINDS[kind]
+    model = getattr(_jp_models(), model_name)
+    row = db.query(model).filter(model.id == row_id, model.organization_id == organization_id).first()
+    if row is None:
+        raise NotFoundException(f"Japan {label.replace('_', ' ')} not found.")
+    if row.status != "DRAFT":
+        raise BadRequestException(f"Only a DRAFT can be discarded. This version is {row.status}; approved history is kept.")
+    snapshot = {c.name: (str(getattr(row, c.name)) if getattr(row, c.name) is not None else None) for c in row.__table__.columns}
+    db.delete(row)
+    db.flush()
+    _jp_audit(db, actor_id, "discarded", label, row_id, old=snapshot, new={"status": "DISCARDED", "discarded_by_id": actor_id})
+    return {"id": row_id, "kind": kind, "discarded": True}
+
+
+def diagnose_worker_tax_profiles(db: Session, organization_id: int, pay_date: date) -> dict:
+    """READ-ONLY. For one pay date, sort every Active Japan employee by why their worker tax profile does or does not resolve:
+    COVERED (a version whose range contains the date; ACTIVE, or SUPERSEDED by a later one), AMBIGUOUS (more than one covers it),
+    STARTS_AFTER_PAY_DATE (approved versions exist but all start later), DRAFT_ONLY, NO_PROFILE. DUPLICATE_SAME_DATE is flagged on any row."""
+    from collections import Counter
+
+    m = _jp_models()
+    P = m.PayrollJpWorkerTaxProfile
+    from app.modules.payroll.models import PayrollEmployee
+
+    employees = (db.query(PayrollEmployee).filter(PayrollEmployee.organization_id == organization_id, PayrollEmployee.country_code == "JP",
+                                                  PayrollEmployee.status == "Active").order_by(PayrollEmployee.id).all())
+    out = []
+    for e in employees:
+        rows = db.query(P).filter(P.organization_id == organization_id, P.employee_id == e.id).order_by(P.effective_from, P.id).all()
+        covering = [r for r in rows if r.status in ("ACTIVE", "SUPERSEDED") and r.effective_from <= pay_date
+                    and (r.effective_to is None or r.effective_to >= pay_date)]
+        approved = [r for r in rows if r.status in ("ACTIVE", "SUPERSEDED")]
+        drafts = [r for r in rows if r.status == "DRAFT"]
+        if len(covering) > 1:
+            state = "AMBIGUOUS"
+        elif covering:
+            state = "COVERED"
+        elif approved:
+            state = "STARTS_AFTER_PAY_DATE"
+        elif drafts:
+            state = "DRAFT_ONLY"
+        else:
+            state = "NO_PROFILE"
+        live = Counter(r.effective_from for r in rows if r.status in ("ACTIVE", "DRAFT"))
+        out.append({"employee_id": e.id, "code": e.employee_code, "name": e.name, "state": state,
+                    "duplicate_same_date": sorted(d.isoformat() for d, n in live.items() if n > 1),
+                    "draft_ids": [r.id for r in drafts],
+                    "versions": [f"{r.status} {r.effective_from}->{r.effective_to or 'open'}" for r in rows]})
+    return {"payDate": pay_date.isoformat(), "counts": dict(Counter(r["state"] for r in out)), "employees": out}
+
+
 def jp_corporate_number_ok(value: str) -> bool:
     """NTA corporate number: 13 digits whose first digit is the check digit,
     9 - (sum(Pn x Qn) mod 9) over the 12 base digits counted from the right

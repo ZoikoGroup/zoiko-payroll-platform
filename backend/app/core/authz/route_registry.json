@@ -9936,6 +9936,22 @@
    "overridden": false
   },
   {
+   "method": "DELETE",
+   "path": "/api/payroll/japan/drafts/{kind}/{row_id}",
+   "data_class": "tenant_config",
+   "action": "delete",
+   "resource": "drafts",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/payroll/japan/employees/{employee_id}/attendance-approvals",
    "data_class": "worker",
@@ -11046,6 +11062,26 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/japan/worker-tax-profiles/diagnosis",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "diagnosis",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_jp_worker_tax_profiles"
+   ],
    "overridden": false
   },
   {

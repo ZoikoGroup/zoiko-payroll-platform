@@ -13,6 +13,8 @@ profile does or does not resolve, so you know who needs what before touching any
   NO_PROFILE            no worker tax profile at all -> the Compliance page "Worker tax profiles: import" is the right tool
   Also flagged on any row: DUPLICATE_SAME_DATE (two live ACTIVE/DRAFT versions sharing one effective date).
 
+The same result is available in the app: Compliance page > Japan > Worker tax profiles > "Check profiles for a pay date".
+
 Usage:
     python -m scripts.jp_profile_diagnosis --org 12 --pay-date 2026-12-01
 """
@@ -26,32 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 def classify(db, org_id: int, pay_date: date) -> list:
-    from app.modules.payroll.models import PayrollEmployee, PayrollJpWorkerTaxProfile as P
+    from app.modules.payroll.japan_service import diagnose_worker_tax_profiles
 
-    employees = (db.query(PayrollEmployee).filter(PayrollEmployee.organization_id == org_id, PayrollEmployee.country_code == "JP",
-                                                  PayrollEmployee.status == "Active").order_by(PayrollEmployee.id).all())
-    out = []
-    for e in employees:
-        rows = db.query(P).filter(P.organization_id == org_id, P.employee_id == e.id).order_by(P.effective_from, P.id).all()
-        covering = [r for r in rows if r.status in ("ACTIVE", "SUPERSEDED") and r.effective_from <= pay_date
-                    and (r.effective_to is None or r.effective_to >= pay_date)]
-        approved = [r for r in rows if r.status in ("ACTIVE", "SUPERSEDED")]
-        drafts = [r for r in rows if r.status == "DRAFT"]
-        if len(covering) > 1:
-            state = "AMBIGUOUS"
-        elif covering:
-            state = "COVERED"
-        elif approved:
-            state = "STARTS_AFTER_PAY_DATE"
-        elif drafts:
-            state = "DRAFT_ONLY"
-        else:
-            state = "NO_PROFILE"
-        live = Counter(r.effective_from for r in rows if r.status in ("ACTIVE", "DRAFT"))
-        out.append({"employee_id": e.id, "code": e.employee_code, "state": state,
-                    "duplicate_same_date": sorted(d.isoformat() for d, n in live.items() if n > 1),
-                    "versions": [f"{r.status} {r.effective_from}->{r.effective_to or 'open'}" for r in rows]})
-    return out
+    return diagnose_worker_tax_profiles(db, org_id, pay_date)["employees"]
 
 
 def main() -> int:
