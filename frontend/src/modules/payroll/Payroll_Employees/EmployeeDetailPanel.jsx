@@ -239,7 +239,7 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
                   <DetailRow label="Bank branch" value={employee.bankBranch} />
                   {/* PAN is India's tax ID — a Hong Kong employee shows their HK
                       identifiers and HKICL routing in the block below instead. */}
-                  {employee.countryCode !== "HK" && <DetailRow label="PAN" value={employee.panNumber} />}
+                  {(employee.countryCode === "IN" || employee.panNumber) && <DetailRow label="PAN" value={employee.panNumber} />}
                 </dl>
                 {employee.countryCode === "UK" && (
                   <div className="mt-3 space-y-2">
