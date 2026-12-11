@@ -448,7 +448,7 @@ export default function RunDetailPanel({ run, onClose, fmtCurrency, canOperate =
 
   const load = useCallback(async () => {
     if (!run?.id) return;
-    setLoading(true);
+    // `loading` starts true; a reload (after advancing the run) keeps the current rows on screen until the fresh ones arrive.
     try {
       const [runDetail, runItems, leave] = await Promise.all([
         getRunById(run.id),

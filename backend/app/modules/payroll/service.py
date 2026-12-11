@@ -11223,6 +11223,7 @@ _PAYSLIP_FIELD_LABEL_OVERRIDES = {
         "employee_pension": "MPF Mandatory Contribution (Employee)",
         "employer_pension": "MPF Mandatory Contribution (Employer)",
     },
+    "ZA": {"employee_pension": "Retirement Fund Contribution (Employee)"},
     # Saudi Arabia — the generic pension/social-security slots carry GOSI
     # branch figures; show them under their real branch names (the catalog
     # originals belong to India/UK/US). Labels only, never which column is read.
@@ -33048,6 +33049,12 @@ def _split_period_salary(
     if stored_basic is not None and stored_hra is not None:
         basic = _round2(Decimal(str(stored_basic)) / period_divisor)
         hra = _round2(Decimal(str(stored_hra)) / period_divisor)
+        # Calculation-time cap (2026-12-11): the housing allowance can never push Basic + Housing + named allowances above the
+        # period gross, so a stale or oversized stored Housing figure no longer drives "Other Allowances" negative. Only the
+        # split moves; the gross is untouched. Existing employees self-correct with no backfill.
+        headroom = monthly_gross - basic - allowance_total
+        if hra > headroom:
+            hra = _round2(max(Decimal("0"), headroom))
         special = _round2(monthly_gross - basic - hra - allowance_total)
         return basic, hra, special, allowance_items, allowance_total
     if (country or "").upper() in ("JP", "DE"):
@@ -34375,12 +34382,11 @@ def _run_candidates(db: Session, organization_id: int, target_ids, period_start)
     return keep, left_out
 
 
-# Countries whose run already has an established "blocked employee" contract: the run is CREATED with that employee's FAILED row
-# (reason in the notes, visible in the run, approval blocked until fixed) and the wizard keeps "Next" disabled while a ticked
-# employee is blocked. Germany and Mexico have always worked this way (their tests and screens rely on it), so the create-time
-# refusal below does not apply to them. France used to be here too; it is refused with the list like every other country
-# (owner decision 2026-12-10), so a blocked France employee never produces a run with 0 employees.
-_FAILED_ROW_RUN_COUNTRIES = frozenset({"DE", "MX"})
+# Countries whose run is CREATED with a blocked employee's FAILED row instead of being refused. EMPTY since 2026-12-11 (owner
+# decision): Germany and Mexico used to be exempt (their screens and tests relied on it); they are now refused with the list of
+# blocked employees and reasons like every other country (France moved out of here on 2026-12-10), so no run is ever created with
+# an employee who cannot be paid. The admin fixes the data or unticks the employee, which records the exclusion on the run.
+_FAILED_ROW_RUN_COUNTRIES = frozenset()
 
 
 def _refuse_if_selected_employees_blocked(db: Session, organization_id: int, employees: list, data) -> None:
@@ -37770,6 +37776,9 @@ def payslip_line_items_coded(data: dict, country: str):
         # Hong Kong: MPF employee mandatory contribution — never an income
         # tax line (no `tds` is ever set for HK).
         "HK": {"employeePension": "MPF Mandatory Contribution (Employee)"},
+        # South Africa: the employee retirement-fund contribution travels in `employee_pension` (south_africa.py); never the UK's
+        # "Workplace Pension". (UIF is `esi`, labelled above; South Africa has no "Social Security" line.)
+        "ZA": {"employeePension": "Retirement Fund Contribution (Employee)"},
     }.get(country, {})
     for lbl, key in [
         (other_labels.get("socialSecurity", "Social Security"), "socialSecurity"),

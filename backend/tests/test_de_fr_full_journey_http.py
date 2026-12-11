@@ -143,6 +143,8 @@ def test_france_import_to_closed_run(http, db):
         {"name": "Louis Martin", "email": "louis@journey-sarl.example", "countryCode": "FR", "ctc": "60000", "basic": "60000",
          "dateOfJoining": "2024-03-04", "dateOfBirth": "1985-05-05", "designation": "Engineer",
          "complianceFields": {**cf, "nir": "185057800608463", "cadre": "YES"}}])
+    empty = http.get("/api/payroll/france/employer-profile", headers=headers)          # not set up yet: a normal state, not a 404
+    assert empty.status_code == 200 and empty.json() is None, empty.text
     keys = {f["key"] for f in _readiness(http, headers, "FR")["org"]}
     assert keys == {"fr.org.establishment_rates"}, keys               # only the org's establishment rates are left to enter
     r = http.put("/api/payroll/france/establishment-rate-packs", headers=headers, json={

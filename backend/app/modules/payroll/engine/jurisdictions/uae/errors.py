@@ -32,5 +32,6 @@ EMPLOYEE_FACT_MISSING = "AE_EMPLOYEE_FACT_MISSING"    # nationality / scheme / s
 OUT_OF_SCOPE = "AE_OUT_OF_SCOPE"                      # DIFC / ADGM (AE-002), non-monthly pay
 GCC_RATES_NOT_CONFIGURED = "AE_GCC_RATES_NOT_CONFIGURED"   # spec §8 gives no GCC home-country rates
 PART_TIME_EOS_NOT_SUPPORTED = "AE_PART_TIME_EOS_NOT_SUPPORTED"   # AE-030: no part-time formula in the spec
+BASIC_WAGE_IMPLAUSIBLE = "AE_BASIC_WAGE_IMPLAUSIBLE"            # stored basic is a tiny share of the wage: almost certainly a monthly figure entered as annual
 PENSION_SALARY_BELOW_MINIMUM = "AE_PENSION_SALARY_BELOW_MINIMUM"
 EMIRATI_MINIMUM_SALARY = "AE_EMIRATI_MINIMUM_SALARY"  # AE-014

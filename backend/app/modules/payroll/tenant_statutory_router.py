@@ -80,12 +80,15 @@ def _france_org(organization_id: int = Depends(get_organization_id), db: Session
 
 # ── France employer identity, effectif, establishments, rate packs ─────────
 
-@router.get("/france/employer-profile", response_model=EmployerFranceProfileResponse,
-            response_model_by_alias=True, summary="Your France employer profile")
+@router.get("/france/employer-profile", response_model=Optional[EmployerFranceProfileResponse],
+            response_model_by_alias=True, summary="Your France employer profile (null until it is set up)")
 def get_france_employer_profile(organization_id: int = Depends(_france_org), db: Session = Depends(get_db)):
     from app.modules.payroll import service as payroll_service
 
-    return payroll_service.get_employer_france_profile(db, organization_id)
+    try:
+        return payroll_service.get_employer_france_profile(db, organization_id)
+    except NotFoundException:
+        return None          # "not set up yet" is a normal state of the screen, not an error (it used to log a 404 on every visit)
 
 
 @router.put("/france/employer-profile", response_model=EmployerFranceProfileResponse,
