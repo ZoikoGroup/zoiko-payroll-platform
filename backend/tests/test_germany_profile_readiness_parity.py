@@ -15,6 +15,13 @@ def _emp(db, org, code="DE-R1"):
     return e
 
 
+def _fund(db, code="X"):
+    """A PUBLISHED health fund: a PUBLIC-insurance employee is calculated on it, so readiness asks for it (de.employee.health_fund_code)."""
+    from tests.test_germany_functional_payroll_final import _publish_health_fund
+
+    _publish_health_fund(db, code, effective_from=date(2020, 1, 1))
+
+
 def _profile(db, emp, org, **kw):
     from app.modules.payroll import service
     from app.modules.payroll.schemas import EmployeeStatutoryProfileCreate
@@ -39,6 +46,7 @@ def test_class_only_profile_asks_for_health_status_and_children(db, organization
 
 def test_complete_profile_asks_for_nothing(db, organization):
     emp = _emp(db, organization)
+    _fund(db)
     _profile(db, emp, organization, de_health_insurance_status="PUBLIC", de_health_fund_code="X", de_childless=True,
              de_church_tax_liable=False, de_employment_classification="REGULAR")
     assert _keys(db, organization, emp) == set()
@@ -53,11 +61,12 @@ def test_private_insurance_needs_no_children_fact_and_minijob_needs_neither(db, 
 
 def test_church_tax_liable_without_a_recognised_land_is_asked_for(db, organization):
     emp = _emp(db, organization)
-    _profile(db, emp, organization, de_health_insurance_status="PUBLIC", de_childless=True, de_church_tax_liable=True)
+    _fund(db)
+    _profile(db, emp, organization, de_health_insurance_status="PUBLIC", de_health_fund_code="X", de_childless=True, de_church_tax_liable=True)
     assert _keys(db, organization, emp) == {"de.employee.church_tax_land"}
     emp2 = _emp(db, organization, "DE-R4")
-    _profile(db, emp2, organization, de_health_insurance_status="PUBLIC", de_childless=True, de_church_tax_liable=True,
-             de_church_tax_land="DE-BY")
+    _profile(db, emp2, organization, de_health_insurance_status="PUBLIC", de_health_fund_code="X", de_childless=True,
+             de_church_tax_liable=True, de_church_tax_land="DE-BY")
     assert _keys(db, organization, emp2) == set()
 
 
@@ -87,3 +96,11 @@ def test_engine_block_messages_are_plain_language():
     assert len(raised) == 3
     for m in raised:
         assert "EmployeeStatutoryProfile" not in m and not re.search(r"\bde_[a-z_]+", m) and "Germany statutory profile" in m
+
+
+def test_public_insurance_without_a_published_fund_asks_for_the_fund(db, organization):
+    emp = _emp(db, organization, "DE-R6")
+    _profile(db, emp, organization, de_health_insurance_status="PUBLIC", de_health_fund_code="X", de_childless=True)
+    assert _keys(db, organization, emp) == {"de.employee.health_fund_code"}
+    _fund(db)
+    assert _keys(db, organization, emp) == set()
