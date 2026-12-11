@@ -167,6 +167,35 @@ def _find_active_tax_pack(
     pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state.is_(None)))
     if pack is None and country in CARRY_FORWARD_COUNTRIES:
         pack = find_latest_ended_pack(db, country, None, as_of, tax_regime=tax_regime)
+    if pack is None and country in SUPERSEDED_HISTORY_COUNTRIES:
+        pack = _find_superseded_pack_in_force(db, country, as_of, tax_regime)
+    return pack
+
+
+# A new pack version that starts later than a past pay period supersedes the version before it, which used to leave that earlier period with NO pack
+# ("no statutory configuration found for 'active statutory pack'"). For these countries a Superseded version whose own window covers the pay date is
+# still the version that was in force then, and is used only when no Active pack covers the date. Never a Draft / Approved / Retired pack, never one
+# that starts after the date.
+SUPERSEDED_HISTORY_COUNTRIES = frozenset({"AE", "ZA"})
+
+
+def _find_superseded_pack_in_force(db: Session, country: str, as_of: date_cls, tax_regime: Optional[str]) -> Optional[JurisdictionPack]:
+    q = db.query(JurisdictionPack).filter(
+        JurisdictionPack.pack_type == "tax",
+        JurisdictionPack.status == "Superseded",
+        JurisdictionPack.is_test_pack.is_(False),
+        JurisdictionPack.jurisdiction_country == country,
+        JurisdictionPack.jurisdiction_state.is_(None),
+        (JurisdictionPack.effective_from.is_(None)) | (JurisdictionPack.effective_from <= as_of),
+        (JurisdictionPack.effective_to.is_(None)) | (JurisdictionPack.effective_to >= as_of),
+    )
+    if tax_regime:
+        q = q.filter(or_(JurisdictionPack.tax_regime.is_(None), JurisdictionPack.tax_regime == tax_regime))
+    pack = q.order_by(case((JurisdictionPack.effective_from.is_(None), 1), else_=0).asc(),
+                      JurisdictionPack.effective_from.desc(), JurisdictionPack.id.desc()).first()
+    if pack is not None:
+        _logger.warning("[pack-superseded-history] country=%s date=%s: no Active pack covers it; using the version in force then, %s v%s (Superseded)",
+                        country, as_of, pack.pack_id, pack.version)
     return pack
 
 

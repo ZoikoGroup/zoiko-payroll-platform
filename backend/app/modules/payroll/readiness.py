@@ -803,8 +803,29 @@ def _ae_gcc_row(ctx: Ctx):
     cc = str(f.get("gcc_country") or "").upper()
     if cc not in _AE_GCC:
         return None                                                   # reported by ae.employee.pension
-    return None if f"ae_gcc_{cc.lower()}" not in _missing_keys(ctx, {f"ae_gcc_{cc.lower()}"}) else \
-        f"GCC home-country contribution rates for '{cc}' are not configured (add 'ae_gcc_{cc.lower()}' under Super Admin > Compliance)."
+    key = f"ae_gcc_{cc.lower()}"
+    if key not in _missing_keys(ctx, {key}):
+        return None
+    msg = f"GCC home-country contribution rates for '{cc}' are not configured (add '{key}' under Super Admin > Compliance)."
+    try:                                                              # say WHICH version applies, and when a newer one that has the row starts
+        from app.modules.payroll.models import ContributionRate, JurisdictionPack as P
+
+        st = _engine_state(ctx)
+        pack = st.get("pack")
+        later = (ctx.db.query(P).join(ContributionRate, ContributionRate.jurisdiction_pack_id == P.id)
+                 .filter(P.jurisdiction_country == "AE", P.pack_type == "tax", P.status == "Active", ContributionRate.component_key == key,
+                         P.effective_from > ctx.pay_date).order_by(P.effective_from).first())
+        if pack is not None:
+            msg = (f"GCC home-country contribution rates for '{cc}' are not in {pack.pack_id} v{pack.version}, the version in force on "
+                   f"{ctx.pay_date.isoformat()}.")
+            if later is not None:
+                msg += (f" Version {later.version} has the row but only starts {later.effective_from.isoformat()}, after this pay date: "
+                        f"set its Effective From to cover {ctx.pay_date.isoformat()} (or run payroll for a date on or after it).")
+            else:
+                msg += f" Add '{key}' in a pack version that covers this date (Super Admin > Compliance > United Arab Emirates > Contribution rates)."
+    except Exception:                                                 # the explanation must never break the readiness report
+        pass
+    return msg
 
 
 @requirement(key="ae.employee.end_of_service", country="AE", level="employee", category="EMP",
