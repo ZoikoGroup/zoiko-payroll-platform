@@ -298,9 +298,34 @@ def _my() -> List[Declared]:
     ]
 
 
+# Belgium (owner decision 2026-12-11, production live): every fact is optional. The calculation reads them straight
+# from the employee record when the employee has no Belgian record of its own (no profile record is created): blank =
+# white-collar (ONSS worker code 495; 015 for a manual worker), joint committee 200, indefinite contract, 38 hours.
+BE_WORKER_CATEGORIES = ("EMPLOYEE", "MANUAL")
+BE_WORKER_CODES = ("495", "015")
+BE_CONTRACT_TYPES = ("INDEFINITE", "FIXED_TERM", "SPECIFIC_WORK", "REPLACEMENT")
+
+
+def _be() -> List[Declared]:
+    return [
+        Declared("be_worker_category", "Worker category", "select", BE_WORKER_CATEGORIES,
+                 note="Optional. Blank = EMPLOYEE (white-collar). MANUAL = blue-collar (ONSS on 108 % of pay)."),
+        Declared("be_worker_code", "ONSS worker code", "select", BE_WORKER_CODES,
+                 note="Optional. Blank = 495 for a white-collar worker, 015 for a manual worker."),
+        Declared("be_joint_committee", "Joint committee (PC/CP)", "text", pattern=r"^\d{3}(\.\d{1,2})?$",
+                 error="Joint committee must be the committee number, such as 200 or 124.01.",
+                 note="Optional. Blank = 200 (auxiliary joint committee for white-collar workers)."),
+        Declared("be_contract_type", "Contract type", "select", BE_CONTRACT_TYPES,
+                 note="Optional. Blank = INDEFINITE."),
+        Declared("be_weekly_hours", "Weekly hours", "text", pattern=r"^\d{1,2}(\.\d{1,2})?$",
+                 error="Weekly hours must be a number such as 38 or 19.",
+                 note="Optional. Blank = 38 (full time)."),
+    ]
+
+
 _BUILDERS: Dict[str, Callable[[], List[Declared]]] = {"NZ": _nz, "JP": _jp, "MX": _mx, "SE": _se, "IT": _it, "CH": _ch,
                                                       "NL": _nl, "SA": _sa, "HK": _hk, "ZA": _za, "PL": _pl,
-                                                      "MY": _my}
+                                                      "MY": _my, "BE": _be}
 
 
 def declared_fields(country: str) -> List[Declared]:

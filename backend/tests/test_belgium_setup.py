@@ -1,7 +1,7 @@
 """Belgium (ZP-BE-ENG-001) Block A1: statutory setup through the service layer.
 
 Versioned records (employer registration, establishment unit, worker profile,
-work schedule, employment classification) with four-eyes approval, received
+work schedule, employment classification) live on save by one person (owner decision 2026-12-11), received
 declarations, the identifier vault (masked everywhere, single-use reveal), the
 one-active indexes and the dormant, Belgium-only organisation router.
 
@@ -62,19 +62,20 @@ def _profile(w, **over):
 
 
 # ── versioned records and four-eyes ────────────────────────────────────────
-def test_registration_is_a_draft_until_a_second_person_approves(world):
+def test_registration_is_live_on_save_by_one_person(world):
+    """Owner decision 2026-12-11 (c2e7a4b9d1f3): one identified person saves, approves and verifies."""
     be, w = _svc(), world
     row = _registration(w, approve=False)
-    assert row.status == "DRAFT" and row.enterprise_number == "0999999999"
+    assert row.status == "ACTIVE" and row.approved_by_id == w.a and row.enterprise_number == "0999999999"
     assert row.legal_language == "NL" and row.employer_category_code == "X1"
-    with pytest.raises(Exception, match="(?i)four|approv|same"):
-        be.approve_be_employer_registration(w.db, w.org, row.id, w.a)
-    w.db.rollback()
-    assert be.approve_be_employer_registration(w.db, w.org, row.id, w.b).status == "ACTIVE"
+    assert be.approve_be_employer_registration(w.db, w.org, row.id, w.a).status == "ACTIVE"     # no-op when live
     with pytest.raises(BadRequestException, match="outcome"):
-        be.verify_be_employer_registration(w.db, w.org, row.id, w.b, "maybe", "checked")
-    assert be.verify_be_employer_registration(w.db, w.org, row.id, w.b, "verified",
+        be.verify_be_employer_registration(w.db, w.org, row.id, w.a, "maybe", "checked")
+    assert be.verify_be_employer_registration(w.db, w.org, row.id, w.a, "verified",
                                               "checked against KBO").verification_state == "VERIFIED"
+    with pytest.raises(BadRequestException, match="approver"):
+        be.record_be_employer_registration(w.db, w.org, {"effective_from": "2026-07-01", "legal_name": "Test BV",
+                                                         "enterprise_number": KBO}, None, "no identified person")
 
 
 @pytest.mark.parametrize("bad, message", [({"enterprise_number": "12"}, "enterprise_number"),
@@ -102,10 +103,10 @@ def test_a_new_version_supersedes_the_old_one_and_an_earlier_one_refuses(world):
     second = _profile(w, effective_from="2026-06-01", worker_category="MANUAL")
     assert first.status == "SUPERSEDED" and first.effective_to == date(2026, 5, 31)
     assert second.status == "ACTIVE" and second.previous_version_id == first.id
-    late = be.record_be_worker_profile(w.db, w.org, w.employee.id, {"effective_from": "2026-03-01",
-                                                                    "worker_category": "EMPLOYEE"}, w.a, "x")
-    with pytest.raises(BadRequestException, match="on or after"):
-        be.approve_be_worker_profile(w.db, w.org, late.id, w.b)
+    with pytest.raises(BadRequestException, match="on or after"):          # live on save: refused when saved
+        be.record_be_worker_profile(w.db, w.org, w.employee.id, {"effective_from": "2026-03-01",
+                                                                 "worker_category": "EMPLOYEE"}, w.a, "x")
+    w.db.rollback()
     assert be._one_active(w.db, be._models().PayrollBeWorkerProfile, w.org, date(2026, 7, 1), "profile",
                           employee_id=w.employee.id).id == second.id
 
@@ -246,12 +247,9 @@ def test_declarations_are_received_then_approved_superseded_and_withdrawn(world)
     be, w = _svc(), world
     first = _declaration(w)
     assert first.status == "RECEIVED" and first.declaration_type == "FAMILY_SITUATION"
-    with pytest.raises(Exception, match="(?i)four|approv|same"):
-        be.approve_be_declaration(w.db, w.org, first.id, w.a)
-    w.db.rollback()
-    be.approve_be_declaration(w.db, w.org, first.id, w.b)
+    be.approve_be_declaration(w.db, w.org, first.id, w.a)                  # one person (2026-12-11)
     second = _declaration(w, start="2026-07-01")
-    be.approve_be_declaration(w.db, w.org, second.id, w.b)
+    be.approve_be_declaration(w.db, w.org, second.id, w.a)
     assert first.status == "SUPERSEDED" and first.superseded_by_id == second.id
     assert first.effective_to == date(2026, 6, 30)
     with pytest.raises(BadRequestException, match="before"):
@@ -328,16 +326,15 @@ def test_reveal_is_requested_approved_by_another_person_and_single_use(world, ca
     assert again.id != row.id                                                       # re-collectable after delete
 
 
-def test_employer_onss_number_links_only_to_a_draft_registration(world):
+def test_employer_onss_number_fills_a_blank_and_never_changes_one(world):
     be, w = _svc(), world
-    active = _registration(w)
-    with pytest.raises(BadRequestException, match="DRAFT"):
+    active = _registration(w)                                                # ACTIVE on save (2026-12-11)
+    vault = be.set_be_employer_onss(w.db, w.org, active.id, ONSS, w.a)
+    assert active.onss_number_vault_id == vault.id and vault.identifier_type == "ONSS" and vault.employee_id is None
+    with pytest.raises(BadRequestException, match="already has an ONSS number"):
         be.set_be_employer_onss(w.db, w.org, active.id, ONSS, w.a)
-    draft = _registration(w, approve=False, effective_from="2026-07-01")
-    vault = be.set_be_employer_onss(w.db, w.org, draft.id, ONSS, w.a)
-    assert draft.onss_number_vault_id == vault.id and vault.identifier_type == "ONSS" and vault.employee_id is None
     assert ONSS not in json.dumps(be.identifier_view(vault)) and ONSS not in json.dumps(
-        be._json_safe(be._facts(draft)))
+        be._json_safe(be._facts(active)))
 
 
 def test_vault_refuses_without_keys_and_unknown_types(world, monkeypatch):
@@ -429,25 +426,21 @@ def test_decision_fields_are_validated_on_their_records(world):
     assert (row.contract_type, row.contract_end_date) == ("FIXED_TERM", date(2026, 12, 31))
 
 
-def test_component_mappings_are_versioned_with_four_eyes(world):
+def test_component_mappings_are_versioned_and_live_on_save(world):
     be, w = _svc(), world
     payload = {"platform_component_source": "policy_allowance", "platform_component_key": "transport",
                "be_component": "reimbursement", "effective_from": "2026-01-01"}
     row = be.record_be_component_mapping(w.db, w.org, payload, w.a, "map transport")
     w.db.commit()
     assert (row.platform_component_source, row.be_component, row.status) == ("POLICY_ALLOWANCE", "REIMBURSEMENT",
-                                                                              "DRAFT")
-    assert be.be_component_mapping_index(w.db, w.org, date(2026, 3, 31)) == {}                     # DRAFT never counts
-    with pytest.raises(Exception, match="(?i)four|approv|same"):
-        be.approve_be_component_mapping(w.db, w.org, row.id, w.a)
-    w.db.rollback()
-    be.approve_be_component_mapping(w.db, w.org, row.id, w.b)
+                                                                              "ACTIVE")       # one person, on save
+    be.approve_be_component_mapping(w.db, w.org, row.id, w.a)                                     # no-op when live
     assert be.be_component_mapping_index(w.db, w.org, date(2026, 3, 31)) == {
         "POLICY_ALLOWANCE:transport": "REIMBURSEMENT"}
     newer = be.record_be_component_mapping(w.db, w.org, {**payload, "be_component": "BONUS",
                                                          "effective_from": "2026-06-01"}, w.a, "remap")
     w.db.commit()
-    be.approve_be_component_mapping(w.db, w.org, newer.id, w.b)
+    assert newer.status == "ACTIVE"
     assert row.status == "SUPERSEDED" and row.effective_to == date(2026, 5, 31)
     assert be.be_component_mapping_index(w.db, w.org, date(2026, 3, 31))["POLICY_ALLOWANCE:transport"] == "REIMBURSEMENT"
     assert be.be_component_mapping_index(w.db, w.org, date(2026, 7, 1))["POLICY_ALLOWANCE:transport"] == "BONUS"

@@ -144,7 +144,8 @@ def test_literal_names_manifest_single_child_and_single_head():
     # editor d7a3f1c9e5b2 both grow from that; merge b5f3e8a1c6d9 joins them; Spain 86f1ec062709 and
     # e4b7c2a9d1f3 (certification runs tied to a pack) grow from it, joined by merge c8d2f6a4e1b9 (the head).
     # Poland f3a8c6e1d4b7 and Malaysia b4d7e2a9c6f1 (one-person approval) sit on that merge; b4d7e2a9c6f1 is the head.
-    assert script.get_heads() == ["b4d7e2a9c6f1"]
+    assert script.get_heads() == ["c2e7a4b9d1f3"]
+    assert script.get_revision("c2e7a4b9d1f3").down_revision == "b4d7e2a9c6f1"   # Belgium one-person approval
     assert script.get_revision("b4d7e2a9c6f1").down_revision == "f3a8c6e1d4b7"
     assert script.get_revision("f3a8c6e1d4b7").down_revision == "e6b2d8f4a1c3"
     assert script.get_revision("ad01fc67ce44").down_revision == "c3e8a1d5f7b2"

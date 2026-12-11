@@ -1,5 +1,5 @@
 """Belgium (ZP-BE-ENG-001) Block B3: run lifecycle, ledger at commit (G-29),
-four-eyes and commit idempotency (G-18), corrections, payment batches (D13) and
+one identified approver (owner decision 2026-12-11) and commit idempotency (G-18), corrections, payment batches (D13) and
 the spec §11 payslip content.
 
 SYNTHETIC TEST ONLY packs and records (tests/_be_engine_helpers.py). Seams: the
@@ -139,7 +139,7 @@ def _acknowledge_all(w, run, actor=None):
     from app.modules.payroll import belgium_service as be
 
     for p in be.be_run_preflight(w.db, run):
-        if p.get("exception") and p["severity"] == "BLOCK":
+        if p.get("exception") and p["severity"] in ("BLOCK", "NOTE"):
             be.acknowledge_be_run_exception(w.db, w.org, run.id, {"employeeId": p["employeeId"], "code": p["code"],
                                                                   "reason": "TEST ONLY reviewed"}, actor or w.a)
     w.db.commit()
@@ -165,16 +165,14 @@ def test_approval_needs_a_clear_preflight_and_acknowledged_exceptions(world):
     run = _run(w)
     assert _entries(w) == []                                              # G-29: nothing at generation
     view = be.be_run_preflight_view(w.db, w.org, run.id)
-    assert {p["code"] for p in view["blocking"]} == {"BE_BSSC_PENDING", "BE_SECTOR_AGREEMENT_MISSING:MAIN"}
-    assert not view["approvable"]
-    assert view["pending"] == []                                          # Block C replaced the Dimona placeholder
+    # Owner decision 2026-12-11: statutory exceptions are payslip NOTES, not approval blockers.
+    assert view["blocking"] == [] and view["approvable"]
+    assert {p["code"] for p in view["notes"]} == {"BE_BSSC_PENDING", "BE_SECTOR_AGREEMENT_MISSING:MAIN"}
+    assert view["pending"] == []
     _advance(w, run, w.a)
-    with pytest.raises(HTTPException, match="BE_BSSC_PENDING"):
-        _advance(w, run, w.b)
-    _acknowledge_all(w, run)
-    assert be.be_run_preflight_view(w.db, w.org, run.id)["approvable"]
-    with pytest.raises(HTTPException, match="preparer"):
-        _advance(w, run, w.a)                                             # four-eyes (G-18)
+    _acknowledge_all(w, run)                                              # notes can still be acknowledged
+    assert {p["code"] for p in be.be_run_preflight_view(w.db, w.org, run.id)["acknowledged"]} == {
+        "BE_BSSC_PENDING", "BE_SECTOR_AGREEMENT_MISSING:MAIN"}
     _advance(w, run, w.b)
     w.db.refresh(run)
     assert _status(run) == "Approved"
@@ -205,22 +203,19 @@ def test_pending_content_and_resolver_blockers_cannot_be_acknowledged(world, mon
         _advance(w, run, w.b)
 
 
-def test_a_creator_of_the_inputs_cannot_approve(world):
+def test_one_person_prepares_and_approves(world):
+    """Owner decision 2026-12-11: one identified approver; the preparer and the record creator may approve."""
     w = world
-    run = _run(w, created_by=w.c)                                   # c prepared the run; a created the records
-    _advance(w, run, w.c)
-    _acknowledge_all(w, run, w.c)
-    with pytest.raises(HTTPException, match="created a Belgian record"):
-        _advance(w, run, w.a)
-    _advance(w, run, w.b)
+    run = _run(w)                                                   # a prepared the run and created the records
+    _advance(w, run, w.a)
+    _advance(w, run, w.a)
+    w.db.refresh(run)
     assert _status(run) == "Approved"
 
 
 def test_a_retried_approval_never_advances_twice_and_the_fingerprint_guards_authorization(world):
     w = world
     run = _approve(w, _run(w))
-    with pytest.raises(HTTPException, match="other than its approver"):
-        _advance(w, run, w.b)                                       # the approver's retry / double click (G-18)
     w.db.refresh(run)
     assert _status(run) == "Approved"
     item = w.db.query(__import__("app.modules.payroll.models", fromlist=["PayslipItem"]).PayslipItem).filter_by(
@@ -394,9 +389,9 @@ def test_the_individual_account_template_is_seeded_inactive(db):
     assert jh.call("BE", "template_activation_refusal", db, row, 1) is None       # gate removal 2026-11-25
 
 
-def test_no_approval_without_an_accepted_dimona_in(world):
-    """Block C (BE-033): an employee whose employment line has no ACCEPTED
-    Dimona IN blocks the run; the check names the line."""
+def test_a_missing_dimona_in_is_a_note_not_an_approval_blocker(world):
+    """Block C (BE-033) as changed on 2026-12-11: an employment line without an ACCEPTED Dimona IN is listed as a
+    NOTE (file the Dimona); it no longer stops the payroll approval."""
     from app.modules.payroll import belgium_filing as bf
     from app.modules.payroll import belgium_service as be
     from app.modules.payroll.models import PayrollBeFiling
@@ -407,8 +402,9 @@ def test_no_approval_without_an_accepted_dimona_in(world):
     accepted.receipt_ref = None
     w.db.commit()
     run = _run(w)
-    codes = {p["code"] for p in be.be_run_preflight(w.db, run) if p["severity"] == "BLOCK"}
-    assert "BE_DIMONA_IN_NOT_ACCEPTED" in codes
+    problems = be.be_run_preflight(w.db, run)
+    assert "BE_DIMONA_IN_NOT_ACCEPTED" in {p["code"] for p in problems if p["severity"] == "NOTE"}
+    assert not [p for p in problems if p["severity"] == "BLOCK"]
     assert bf.dimona_status(w.db, w.org, w.employee.id, "MAIN", PAY)["code"] == "BE_DIMONA_IN_NOT_ACCEPTED"
     w.db.delete(accepted)
     w.db.commit()

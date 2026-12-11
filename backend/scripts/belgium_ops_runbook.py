@@ -69,6 +69,10 @@ CATALOGUE = {
     "BE_BSSC_PENDING": ("EXCEPTION", "The special social security contribution is not computed (decision D7).",
                         "Every Belgian payslip carries it until the specialist decides.", OPERATOR,
                         "Acknowledge with a reason; settle the contribution outside the engine."),
+    "BE_STANDARD_VALUE": ("WARNING", "A figure came from the Belgian standard values configured in code "
+                          "(standard_values.py), because the pack has no value for it.",
+                          "The pack row is empty, PENDING or missing, or an earning class is REVIEW.", CONTENT,
+                          "Nothing to do; to override, enter the value in the pack (the pack always wins)."),
     "BE_PACK_MISSING": ("BLOCK", "No Active Belgian pack is in force on the pay date.",
                         "Pack still Draft, or the pay date is outside its window.", CONTENT,
                         "Complete G1-G7 and activate (runbook); check the run's pay date."),
@@ -251,8 +255,6 @@ CATALOGUE = {
     # ── run lifecycle / preflight ──
     "BE_PAYSLIP_BLOCKED": ("PREFLIGHT", "The employee's calculation is blocked in this run.",
                            "See the block on the payslip remarks.", OPERATOR, "Fix the named block; regenerate."),
-    "BE_RESOLVER_FAILED": ("PREFLIGHT", "The classification resolver failed for the employee.",
-                           "Inconsistent Belgian records.", EMPLOYEE, "Open the employee's Belgian records; correct."),
     "BE_DEMO_DIMONA_SIMULATED": ("PREFLIGHT", "Demo organisation: Dimona is simulated (never transmitted).",
                                  "Staging demo only.", OPERATOR, "Informational (demo)."),
     "BE_DIMONA_IN_MISSING": ("PREFLIGHT", "No Dimona IN for the employment line (BE-033).",

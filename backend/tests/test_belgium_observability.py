@@ -90,9 +90,11 @@ def test_real_flows_log_codes_and_ids_only(db, demo, caplog):
             with pytest.raises(Exception):
                 service.advance_payroll_run_status(db, run.id, b, org)
             db.rollback()
-        # engine block: an employee with no Belgian records
+        # engine block: an employee with no Belgian records still calculates on the code standard values
+        # (owner decision 2026-12-11), so the block comes from a declared contract type that is not supported
         bare = PayrollEmployee(organization_id=org, employee_code="OBS-BARE", name="Bare Synthetic Worker",
-                               country_code="BE", ctc=3000, basic=3000, hra=0)
+                               country_code="BE", ctc=3000, basic=3000, hra=0,
+                               compliance_fields={"be_contract_type": "INTERIM"})
         db.add(bare)
         db.commit()
         # QA BUG-8/10: the engine block is now that employee's blocked preview row (it used to refuse the whole run);

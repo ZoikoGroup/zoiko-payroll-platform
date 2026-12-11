@@ -1098,6 +1098,10 @@ class PayrollContext:
     be_exceptional_reference: Decimal = None  # annual reference remuneration for exceptional withholding
     be_ytd: dict = None                       # {accumulator: sum before this pay date}
     be_pack_version: str = None               # pack id / version recorded in the trace (BE-010)
+    # Code standard values (standard_values.py) fill what the pack does not provide; False = the pack only
+    # (a snapshot frozen before 2026-12-11 replays that way).
+    be_standard_values: bool = True
+    be_declared_facts: dict = None            # optional be_* facts from the employee record (import / form)
     be_organization_id: int = None
     be_legal_entity_id: int = None
     be_employee_id: int = None

@@ -177,7 +177,7 @@ def test_rules_are_read_by_the_incapacity_start_date():
     """An episode that started before the pack window needs the rule in force
     THEN — the 2026 rows do not apply, so it blocks (fail closed)."""
     old = _episode(1, "2025-11-01", "2026-03-31")
-    assert _blocked(context(be_absence_episodes=[old])) == "BE_ROW_MISSING:be_abs_relapse_window_weeks"
+    assert _blocked(context(be_absence_episodes=[old], be_standard_values=False)) == "BE_ROW_MISSING:be_abs_relapse_window_weeks"
 
 
 def test_maternity_suspends_the_salary_and_a_cba_top_up_is_an_overlay():
@@ -225,7 +225,7 @@ def world(db):
     return w
 
 
-def test_episodes_record_dates_only_with_four_eyes_and_cancellation(world):
+def test_episodes_record_dates_only_with_one_approver_and_cancellation(world):
     from app.core.exceptions import BadRequestException
     from app.modules.payroll import belgium_service as be
 
@@ -238,10 +238,8 @@ def test_episodes_record_dates_only_with_four_eyes_and_cancellation(world):
                                                                     "certificate_ref": "TEST-REF"}, w.a, "sick")
     w.db.commit()
     assert (row.kind, row.worker_category_at_start, row.status) == ("SICKNESS", "EMPLOYEE", "DRAFT")
-    with pytest.raises(Exception, match="(?i)four|approv|same"):
-        be.approve_be_absence_episode(w.db, w.org, row.id, w.a)
-    w.db.rollback()
-    assert be.approve_be_absence_episode(w.db, w.org, row.id, w.b).status == "ACTIVE"
+    # One identified approver, who may be the creator (owner decision 2026-12-11).
+    assert be.approve_be_absence_episode(w.db, w.org, row.id, w.a).status == "ACTIVE"
     relapse = be.record_be_absence_episode(w.db, w.org, w.employee.id, {
         "kind": "SICKNESS", "start_date": "2026-03-20", "cause_link_id": row.id}, w.a, "relapse")
     assert relapse.cause_link_id == row.id
@@ -270,10 +268,7 @@ def test_holiday_certificates_are_immutable_after_approval(world):
         "direction": "in", "service_year": "2025", "double_pay_amount": "30",
         "prior_employer_ref": "TEST ONLY prior employer"}, w.a, "hire")
     w.db.commit()
-    with pytest.raises(Exception, match="(?i)four|approv|same"):
-        be.approve_be_holiday_certificate(w.db, w.org, cert.id, w.a)
-    w.db.rollback()
-    be.approve_be_holiday_certificate(w.db, w.org, cert.id, w.b)
+    be.approve_be_holiday_certificate(w.db, w.org, cert.id, w.a)             # one person (2026-12-11)
     with pytest.raises(BadRequestException, match="immutable"):
         be.approve_be_holiday_certificate(w.db, w.org, cert.id, w.b)
     correction = be.record_be_holiday_certificate(w.db, w.org, w.employee.id, {

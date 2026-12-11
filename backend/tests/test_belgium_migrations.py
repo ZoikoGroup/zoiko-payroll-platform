@@ -190,6 +190,21 @@ def test_new_tables_match_the_models_exactly(model_engine):
         assert model_indexes[table] <= _indexes(engine, table), table
 
 
+# Migration c2e7a4b9d1f3 (Belgium one-person approval, 2026-12-11) changes these CHECK constraints on PostgreSQL only;
+# SQLite test databases are built from the models, so a database built by the earlier Belgian migrations still has
+# the old four-eyes names here.
+def _one_person_constraint(diff) -> bool:
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).resolve().parents[1] / "alembic" / "versions" / "c2e7a4b9d1f3_be_one_person_approval.py"
+    spec = importlib.util.spec_from_file_location("be_one_person", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    names = {n for _t, old, new, _f in module.CHECKS for n in (old, new)}
+    return any(f"'{n}'" in repr(diff) for n in names)
+
+
 def test_autogenerate_sees_no_difference_for_belgium(model_engine):
     """Alembic compare_metadata on a database built by the MIGRATION (not the
     models) reports nothing for payroll_be_* or the two shared columns."""
@@ -216,7 +231,7 @@ def test_autogenerate_sees_no_difference_for_belgium(model_engine):
     flat = []
     for d in diffs:
         flat.extend(d if isinstance(d, list) else [d])
-    assert [d for d in flat if touches_belgium(d)] == []
+    assert [d for d in flat if touches_belgium(d) and not _one_person_constraint(d)] == []
 
 
 def test_shared_columns_exist_on_the_models_and_are_added_literally():
@@ -438,10 +453,10 @@ def test_employer_registration_rules(model_engine):
     _rejects(engine, metadata, t, **_employer(verification_state="PENDING"))
     _rejects(engine, metadata, t, **_employer(status="LIVE"))
     _rejects(engine, metadata, t, **_employer(effective_to=date(2025, 12, 31)))
-    # Four-eyes: ACTIVE without an approver, and ACTIVE approved by its creator, are refused.
+    # ACTIVE needs an approver; owner decision 2026-12-11 (c2e7a4b9d1f3): one identified approver, who may be
+    # the creator.
     _rejects(engine, metadata, t, **_employer(status="ACTIVE"))
-    _rejects(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=7))
-    _insert(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=8,
+    _insert(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=7,
                                              legal_language="NL"))
     _rejects(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=8))  # one per org
     _insert(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=8,
@@ -455,8 +470,8 @@ def _versioned(engine, metadata, table, base):
     """The three _be_versioned_checks on any versioned table."""
     _rejects(engine, metadata, table, **dict(base, status="LIVE"))
     _rejects(engine, metadata, table, **dict(base, effective_to=date(2025, 12, 31)))
-    _rejects(engine, metadata, table, **dict(base, status="ACTIVE"))
-    _rejects(engine, metadata, table, **dict(base, status="ACTIVE", created_by_id=3, approved_by_id=3))
+    _rejects(engine, metadata, table, **dict(base, status="ACTIVE"))         # ACTIVE needs an approver
+    # (an approver who is the creator is allowed since 2026-12-11, migration c2e7a4b9d1f3)
 
 
 def test_establishment_unit_rules(model_engine):
@@ -543,7 +558,8 @@ def test_declaration_rules(model_engine):
     _rejects(engine, metadata, t, **_declaration(source_channel="EMAIL"))
     _rejects(engine, metadata, t, **_declaration(status="FILED"))
     _rejects(engine, metadata, t, **_declaration(status="APPROVED"))                       # no approver
-    _rejects(engine, metadata, t, **_declaration(status="APPROVED", created_by_id=3, approved_by_id=3))
+    # One identified approver, who may be the creator (owner decision 2026-12-11, c2e7a4b9d1f3).
+    _insert(engine, metadata, t, **_declaration(status="APPROVED", created_by_id=3, approved_by_id=3))
     _insert(engine, metadata, t, **_declaration(status="APPROVED", created_by_id=3, approved_by_id=4))
     _rejects(engine, metadata, t, **_declaration(status="WITHDRAWN"))
     _rejects(engine, metadata, t, **_declaration(status="SUPERSEDED"))

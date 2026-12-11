@@ -4,12 +4,11 @@ import { useLoad } from "../../../components/jurisdiction/japan/jpFormat";
 import { btn } from "../../../components/jurisdiction/japan/JPRecordSection";
 import { errorText } from "../../../components/jurisdiction/new_zealand/nzOrgOptions";
 
-// Belgium run preflight (ZP-BE-ENG-001 §12; Block B3). Blocking reasons (the
-// resolver, pending content) refuse approval and cannot be waived; an engine
-// EXCEPTION (e.g. the special social security contribution that is never
-// computed) stops approval until an org admin acknowledges it with a reason;
-// an accepted Dimona IN is required (Block C1). Approval (four-eyes) and the
-// approval fingerprint are enforced server-side; this panel only shows them.
+// Belgium run preflight (ZP-BE-ENG-001 §12; Block B3). Owner decision 2026-12-11:
+// only a missing pack, a blocked payslip or a negative net (until acknowledged)
+// stops approval; every other engine exception and a missing Dimona IN is a NOTE
+// that does not stop approval (it can still be acknowledged). One identified
+// person may approve; the approval fingerprint is enforced server-side.
 // Block J3: exceptions can be selected (or all selected) and acknowledged with
 // one reason in a single batched request; one row keeps its own Acknowledge.
 
@@ -31,7 +30,8 @@ export default function BERunPreflightPanel({ runId }) {
     }
   };
   const blocking = view?.blocking || [];
-  const exceptions = blocking.filter((p) => p.exception);
+  const notes = view?.notes || [];
+  const exceptions = [...blocking, ...notes].filter((p) => p.exception);
   const chosen = exceptions.filter((p) => selected[keyOf(p)]);
   const allChosen = exceptions.length > 0 && chosen.length === exceptions.length;
   const toggleAll = () => setSelected(allChosen ? {} : Object.fromEntries(exceptions.map((p) => [keyOf(p), true])));
@@ -65,7 +65,7 @@ export default function BERunPreflightPanel({ runId }) {
       {view && (
         <>
           <p className={`mt-1 text-[12px] font-semibold ${view.approvable ? "text-success" : "text-error"}`}>
-            {view.approvable ? "Ready for approval by a second person" : "Blocked"}
+            {view.approvable ? (notes.length ? `Ready for approval (${notes.length} note(s) to review)` : "Ready for approval") : "Blocked"}
           </p>
           {exceptions.length > 0 && (
             <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px]" data-testid="be-exceptions-bulk">
@@ -88,6 +88,18 @@ export default function BERunPreflightPanel({ runId }) {
                 )}
                 <span className="font-mono">{p.code}</span>
                 {p.employeeId ? `(employee #${p.employeeId})` : ""} — {p.message}
+                {p.exception && <button type="button" className={btn} onClick={() => acknowledge(p)}>Acknowledge</button>}
+              </li>
+            ))}
+            {notes.map((p, index) => (
+              <li key={`note-${p.code}-${p.employeeId}-${index}`} className="flex flex-wrap items-center gap-2 text-[12px] text-warning"
+                data-testid="be-preflight-note">
+                {p.exception && (
+                  <input type="checkbox" checked={!!selected[keyOf(p)]} aria-label={`Select ${p.code} for employee #${p.employeeId}`}
+                    onChange={(e) => setSelected({ ...selected, [keyOf(p)]: e.target.checked })} />
+                )}
+                <span className="font-mono">{p.code}</span>
+                {p.employeeId ? `(employee #${p.employeeId})` : ""} — {p.message} (note, does not stop approval)
                 {p.exception && <button type="button" className={btn} onClick={() => acknowledge(p)}>Acknowledge</button>}
               </li>
             ))}

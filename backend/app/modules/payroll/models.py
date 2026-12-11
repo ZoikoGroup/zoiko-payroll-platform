@@ -15130,9 +15130,8 @@ def _be_versioned_checks(prefix: str) -> tuple:
     return (
         sa.CheckConstraint("status IN ('DRAFT', 'ACTIVE', 'SUPERSEDED')", name=f"ck_be_{prefix}_status"),
         sa.CheckConstraint("effective_to IS NULL OR effective_to >= effective_from", name=f"ck_be_{prefix}_dates"),
-        sa.CheckConstraint("status <> 'ACTIVE' OR (approved_by_id IS NOT NULL AND "
-                           "(created_by_id IS NULL OR approved_by_id <> created_by_id))",
-                           name=f"ck_be_{prefix}_four_eyes"),
+        # Owner decision 2026-12-11 (migration c2e7a4b9d1f3): one identified approver, who may be the creator.
+        sa.CheckConstraint("status <> 'ACTIVE' OR approved_by_id IS NOT NULL", name=f"ck_be_{prefix}_approver"),
     )
 
 
@@ -15445,9 +15444,8 @@ class PayrollBeDeclaration(_BeCommon, Base):
                            name="ck_be_declaration_status"),
         sa.CheckConstraint("evidence_ref IS NOT NULL", name="ck_be_declaration_evidence"),
         sa.CheckConstraint("effective_to IS NULL OR effective_to >= effective_from", name="ck_be_declaration_dates"),
-        sa.CheckConstraint("status <> 'APPROVED' OR (approved_by_id IS NOT NULL AND "
-                           "(created_by_id IS NULL OR approved_by_id <> created_by_id))",
-                           name="ck_be_declaration_four_eyes"),
+        sa.CheckConstraint("status <> 'APPROVED' OR approved_by_id IS NOT NULL",       # one person (c2e7a4b9d1f3)
+                           name="ck_be_declaration_approver"),
         sa.CheckConstraint("status <> 'WITHDRAWN' OR withdrawn_at IS NOT NULL", name="ck_be_declaration_withdrawn"),
         sa.CheckConstraint("status <> 'SUPERSEDED' OR superseded_by_id IS NOT NULL", name="ck_be_declaration_superseded"),
         Index("ix_be_declaration_lookup", "employee_id", "declaration_type", "effective_from"),
@@ -15550,9 +15548,8 @@ class PayrollBeAbsenceEpisode(_BeCommon, Base):
                            name="ck_be_absence_worker_category"),
         sa.CheckConstraint("status IN ('DRAFT', 'ACTIVE', 'SUPERSEDED', 'CANCELLED')", name="ck_be_absence_status"),
         sa.CheckConstraint("end_date IS NULL OR end_date >= start_date", name="ck_be_absence_dates"),
-        sa.CheckConstraint("status <> 'ACTIVE' OR (approved_by_id IS NOT NULL AND "
-                           "(created_by_id IS NULL OR approved_by_id <> created_by_id))",
-                           name="ck_be_absence_four_eyes"),
+        sa.CheckConstraint("status <> 'ACTIVE' OR approved_by_id IS NOT NULL",         # one person (c2e7a4b9d1f3)
+                           name="ck_be_absence_approver"),
         sa.CheckConstraint("status <> 'CANCELLED' OR cancelled_reason IS NOT NULL", name="ck_be_absence_cancelled"),
         Index("ix_be_absence_employee_start", "employee_id", "start_date"),
     )
@@ -15585,9 +15582,8 @@ class PayrollBeHolidayCertificate(_BeCommon, Base):
     __table_args__ = (
         sa.CheckConstraint("direction IN ('IN', 'OUT')", name="ck_be_holiday_cert_direction"),
         sa.CheckConstraint("status IN ('DRAFT', 'APPROVED', 'SUPERSEDED')", name="ck_be_holiday_cert_status"),
-        sa.CheckConstraint("status = 'DRAFT' OR (approved_by_id IS NOT NULL AND "
-                           "(created_by_id IS NULL OR approved_by_id <> created_by_id))",
-                           name="ck_be_holiday_cert_four_eyes"),
+        sa.CheckConstraint("status = 'DRAFT' OR approved_by_id IS NOT NULL",            # one person (c2e7a4b9d1f3)
+                           name="ck_be_holiday_cert_approver"),
         sa.CheckConstraint("direction <> 'IN' OR prior_employer_ref IS NOT NULL", name="ck_be_holiday_cert_prior"),
         sa.CheckConstraint("(gross_base_amount IS NULL OR gross_base_amount >= 0) AND "
                            "(simple_pay_amount IS NULL OR simple_pay_amount >= 0) AND "

@@ -33066,7 +33066,7 @@ def _split_period_salary(
     use the org's Basic/HRA policy percentages.
     """
     allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
-    if (country or "").upper() in ("PL", "MY"):
+    if (country or "").upper() in ("PL", "MY", "BE"):   # BE: owner decision 2026-12-11 (all salary)
         # Owner decisions 2026-12-10 (Poland, then Malaysia): pay is the monthly salary (SALARY component); the org's
         # basic/HRA/special split is an India structure with no Polish or Malaysian pay component. Named allowances stay
         # separate lines; the engine maps them to ALLOWANCE (ordinary remuneration).
