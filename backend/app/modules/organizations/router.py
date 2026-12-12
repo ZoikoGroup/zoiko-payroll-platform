@@ -944,6 +944,11 @@ def delete_organization(
         text('SELECT identity_id FROM "users" WHERE organization_id = :org_id AND identity_id IS NOT NULL'),
         {"org_id": organization_id},
     )]
+    # Multi-organization: a person's authenticator stored on one of these rows moves to their
+    # account in another organization first, so they keep it there.
+    from app.modules.auth.models import hand_over_person_factor
+    hand_over_person_factor(db.connection(), [row[0] for row in db.execute(
+        text('SELECT id FROM "users" WHERE organization_id = :org_id'), {"org_id": organization_id})])
     db.execute(
         text('DELETE FROM "users" WHERE organization_id = :org_id'),
         {"org_id": organization_id},

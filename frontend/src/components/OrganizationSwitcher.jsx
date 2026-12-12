@@ -3,6 +3,8 @@ import { ArrowLeftRight, Check, Plus } from "lucide-react";
 import { apiFetch, clearSession, getRefreshToken, setSession } from "../api/client";
 import { ROLE_DEFAULT_REDIRECT, ROLE_LABELS } from "../config/roles";
 import { useOpenRegistrationCountries } from "../utils/pausedCountries";
+import { getJurisdictionTaxFields, primaryTaxValue, validateJurisdictionTaxIds } from "../utils/jurisdictionTax";
+import { getDefaultTimezoneForCountry } from "../utils/registrationRegions";
 import Modal from "./Modal";
 
 // Multi-organization sign-in (shown only when the server has it switched on).
@@ -38,18 +40,40 @@ function CreateOrganizationModal({ onClose, onCreated }) {
   const countries = useOpenRegistrationCountries();
   const [organization, setOrganization] = useState("");
   const [country, setCountry] = useState("");
+  // The country's own registration IDs, same fields and format rules as the
+  // public sign-up page (Germany, for example, needs its Steuernummer).
+  const [taxIds, setTaxIds] = useState({});
+  const [taxNo, setTaxNo] = useState("");
   const [terms, setTerms] = useState(false);
+  const taxFields = getJurisdictionTaxFields(country);
+  const missingRequired = taxFields.some((f) => f.required && !(taxIds[f.key] || "").trim());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
   async function submit(e) {
     e.preventDefault();
+    const formatErrors = validateJurisdictionTaxIds(country, taxIds);
+    if (formatErrors.length) {
+      setError(formatErrors.map((x) => x.message).join(" "));
+      return;
+    }
     setBusy(true);
     setError(null);
+    const hasTaxIdentifiers = taxFields.length > 0;
+    const cleanIds = Object.fromEntries(
+      Object.entries(taxIds).map(([k, v]) => [k, String(v || "").trim()]).filter(([, v]) => v),
+    );
     try {
       const created = await apiFetch("/api/auth/organizations", {
         method: "POST",
-        body: { organization: organization.trim(), country, terms_accepted: terms },
+        body: {
+          organization: organization.trim(),
+          country,
+          timezone: getDefaultTimezoneForCountry(country) || undefined,
+          terms_accepted: terms,
+          tax_no: hasTaxIdentifiers ? primaryTaxValue(country, cleanIds) || undefined : taxNo.trim() || undefined,
+          tax_identifiers: hasTaxIdentifiers && Object.keys(cleanIds).length ? cleanIds : undefined,
+        },
       });
       await onCreated(created);
     } catch (err) {
@@ -75,13 +99,37 @@ function CreateOrganizationModal({ onClose, onCreated }) {
         <label className="block text-sm font-medium text-foreground">
           Country
           <select
-            required value={country} onChange={(e) => setCountry(e.target.value)}
+            required value={country}
+            onChange={(e) => {
+              setCountry(e.target.value);
+              setTaxIds({});
+            }}
             className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
           >
             <option value="">Select country</option>
             {countries.map((name) => <option key={name} value={name}>{name}</option>)}
           </select>
         </label>
+        {taxFields.map((field) => (
+          <label key={field.key} className="block text-sm font-medium text-foreground">
+            {field.label}{field.required ? " *" : ""}
+            <input
+              required={Boolean(field.required)} maxLength={60} spellCheck={false} autoCapitalize="characters"
+              value={taxIds[field.key] || ""} placeholder={`e.g. ${field.example}`}
+              onChange={(e) => setTaxIds((prev) => ({ ...prev, [field.key]: e.target.value }))}
+              className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
+            />
+          </label>
+        ))}
+        {country && taxFields.length === 0 && (
+          <label className="block text-sm font-medium text-foreground">
+            Tax registration no.
+            <input
+              maxLength={60} value={taxNo} onChange={(e) => setTaxNo(e.target.value)} placeholder="e.g. EIN, VAT no."
+              className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
+            />
+          </label>
+        )}
         <label className="flex items-start gap-2 text-sm text-foreground">
           <input type="checkbox" checked={terms} onChange={(e) => setTerms(e.target.checked)} required className="mt-0.5" />
           I accept the registration terms for this organization.
@@ -90,7 +138,7 @@ function CreateOrganizationModal({ onClose, onCreated }) {
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className="rounded-lg border border-border px-3 py-2 text-sm">Cancel</button>
           <button
-            type="submit" disabled={busy || !organization.trim() || !country || !terms}
+            type="submit" disabled={busy || !organization.trim() || !country || !terms || missingRequired}
             className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-60"
           >
             {busy ? "Creating…" : "Create and open"}

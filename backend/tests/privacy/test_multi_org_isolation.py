@@ -473,3 +473,74 @@ def test_forgot_password_reaches_a_person_deactivated_in_one_organization(world,
     service.request_password_reset(world.db, MO_EMAIL)
     token = world.db.query(SecurityActionToken).filter(SecurityActionToken.email == MO_EMAIL).one()
     assert token.organization_id == world.orgs["B"].id
+
+
+def _confirmed_factor(db, user_id):
+    from datetime import datetime
+
+    from app.modules.auth.models import MfaCredential, MfaRecoveryCode
+
+    db.add(MfaCredential(user_id=user_id, type="TOTP", secret_encrypted="synthetic", confirmed_at=datetime.utcnow()))
+    db.add(MfaRecoveryCode(user_id=user_id, code_hash="a" * 64))
+    db.commit()
+
+
+def test_deleting_the_account_that_holds_the_authenticator_keeps_it_for_the_person(world, person):
+    from app.modules.auth import mfa
+    from app.modules.auth.models import MfaCredential, MfaRecoveryCode
+
+    db = world.db
+    _confirmed_factor(db, person["A"].id)
+    row_b_id = person["B"].id
+    db.delete(person["A"])                                    # the person's account in A goes away
+    db.commit()
+    cred = db.query(MfaCredential).one()
+    assert cred.user_id == row_b_id and cred.confirmed_at is not None
+    assert db.query(MfaRecoveryCode).one().user_id == row_b_id
+    from app.modules.auth.models import User
+
+    assert mfa.is_enrolled(db, db.query(User).get(row_b_id))
+
+
+def test_organization_delete_hands_the_authenticator_over_first(world, person):
+    """Same rule for the raw-SQL organization delete: hand_over_person_factor runs before
+    DELETE FROM users (source order check + behaviour on the leaving rows)."""
+    import inspect
+
+    from app.modules.auth.models import MfaCredential, hand_over_person_factor
+    from app.modules.organizations import router as org_router
+
+    source = inspect.getsource(org_router.delete_organization)
+    assert source.index("hand_over_person_factor") < source.index('DELETE FROM "users" WHERE organization_id')
+    db = world.db
+    _confirmed_factor(db, person["A"].id)
+    assert hand_over_person_factor(db.connection(), [person["A"].id]) == 1
+    db.commit()
+    assert db.query(MfaCredential).one().user_id == person["B"].id
+
+
+def test_a_person_with_one_account_loses_nothing_new(world, multi_org):
+    """No other account: hand-over does nothing (the factor is deleted with the row, as before)."""
+    from app.modules.auth.models import hand_over_person_factor
+    from tests.privacy.conftest import _user
+
+    row = _user(world.db, "single@person.example", "payroll_admin", world.orgs["A"].id)
+    world.db.commit()
+    _confirmed_factor(world.db, row.id)
+    assert hand_over_person_factor(world.db.connection(), [row.id]) == 0
+
+
+def test_create_another_organization_needs_the_countrys_registration_id(client, world, person, monkeypatch):
+    """Germany needs its Steuernummer at sign-up; the in-app form sends it the same way."""
+    from app.modules.auth import service
+    from app.modules.payroll.engine import tax_resolver
+
+    monkeypatch.setattr(service, "_dispatch_email_guarded", lambda *a, **k: True)
+    monkeypatch.setattr(tax_resolver, "get_jurisdiction_onboarding_block_reason", lambda db, country: None)
+    session = _session_in(client, world, "A")
+    body = {"organization": "Person GmbH", "country": "Germany", "terms_accepted": True}
+    missing = client.post("/api/auth/organizations", headers=_bearer(session["access_token"]), json=body)
+    assert missing.status_code == 400 and "Steuernummer" in missing.text
+    ok = client.post("/api/auth/organizations", headers=_bearer(session["access_token"]),
+                     json={**body, "tax_identifiers": {"steuernummer": "143/123/45678"}})
+    assert ok.status_code == 200, ok.text

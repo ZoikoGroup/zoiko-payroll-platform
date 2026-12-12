@@ -53,6 +53,15 @@ Further safety rules:
     any organization.
   - Reset links set the person's password, because the link was emailed to the
     person.
+- **Authenticator kept when an organization goes.**
+  - The person's MFA authenticator and recovery codes are stored on one of their
+    account rows.
+  - Before that row is deleted (user delete or organization delete), they move
+    to another account row of the same person (`models.hand_over_person_factor`).
+  - A person with only one account loses the factor with it, as before.
+- **Create another organization asks for the country's registration IDs.** It
+  uses the same fields and format rules as public sign-up (for example the
+  Germany Steuernummer).
 - **Legacy unlinked rows.** Rows left unlinked by the M1 backfill (case-variant
   duplicate emails) keep working alone. They can never join another organization.
 - **Audit.** Events are written to `auth_audit_events`:
@@ -112,7 +121,7 @@ Two migrations are involved:
 
 ## Tests
 
-- `backend/tests/privacy/test_multi_org_isolation.py` (27 tests, synthetic data,
+- `backend/tests/privacy/test_multi_org_isolation.py` (31 tests, synthetic data,
   real HTTP auth chain).
 - `backend/tests/test_login_identities_m1.py`.
 - `frontend/scripts/multi-org-ui-validation.mjs`.

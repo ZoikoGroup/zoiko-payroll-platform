@@ -517,6 +517,48 @@ def _user_after_update(_mapper, _connection, user):
             _delete_identity_if_orphan(_connection, old_identity)
 
 
+def hand_over_person_factor(connection, leaving_user_ids) -> int:
+    """Multi-organization: the person's MFA authenticator (and recovery codes)
+    is stored on ONE of their user rows. Before rows are deleted (user delete,
+    organization delete), a confirmed authenticator on a leaving row moves to
+    a surviving row of the same person, so deleting one organization never
+    removes the person's authenticator for the others. Returns how many moved.
+    A row with no other rows of the same person keeps today's behaviour (the
+    factor is deleted with it)."""
+    leaving = {int(i) for i in leaving_user_ids if i is not None}
+    if not leaving:
+        return 0
+    users_t, cred_t, codes_t = User.__table__, MfaCredential.__table__, MfaRecoveryCode.__table__
+    moved = 0
+    for user_id in sorted(leaving):
+        cred = connection.execute(cred_t.select().where(cred_t.c.user_id == user_id,
+                                                        cred_t.c.confirmed_at.isnot(None))).first()
+        if cred is None:
+            continue
+        identity_id = connection.execute(users_t.select().with_only_columns(users_t.c.identity_id)
+                                         .where(users_t.c.id == user_id)).scalar()
+        if identity_id is None:
+            continue
+        heir = connection.execute(users_t.select().with_only_columns(users_t.c.id)
+                                  .where(users_t.c.identity_id == identity_id, users_t.c.id.notin_(leaving))
+                                  .order_by(users_t.c.id).limit(1)).scalar()
+        if heir is None:
+            continue
+        # The heir may hold an unfinished (unconfirmed) setup of its own: the
+        # person's confirmed authenticator replaces it.
+        connection.execute(codes_t.delete().where(codes_t.c.user_id == heir))
+        connection.execute(cred_t.delete().where(cred_t.c.user_id == heir))
+        connection.execute(cred_t.update().where(cred_t.c.user_id == user_id).values(user_id=heir))
+        connection.execute(codes_t.update().where(codes_t.c.user_id == user_id).values(user_id=heir))
+        moved += 1
+    return moved
+
+
+@_sa_event.listens_for(User, "before_delete")
+def _user_before_delete(_mapper, connection, user):
+    hand_over_person_factor(connection, {user.id})
+
+
 @_sa_event.listens_for(User, "after_delete")
 def _user_after_delete(_mapper, connection, user):
     _delete_identity_if_orphan(connection, getattr(user, "identity_id", None))
