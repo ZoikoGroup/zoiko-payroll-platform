@@ -47,7 +47,7 @@ from app.modules.payroll.engine.jurisdictions.malaysia import minimum_wage as _m
 from app.modules.payroll.engine.jurisdictions.malaysia import pcb as _pcb
 from app.modules.payroll.engine.jurisdictions.malaysia import perkeso as _perkeso
 from app.modules.payroll.engine.jurisdictions.malaysia.errors import MYCalculationBlockedError  # noqa: F401 (re-export)
-from app.modules.payroll.engine.jurisdictions.malaysia.pack import ZERO, MyPack, as_date, field, money
+from app.modules.payroll.engine.jurisdictions.malaysia.pack import ZERO, MyPack, as_date, dec, field, money
 from app.modules.payroll.engine.jurisdictions.malaysia.periods import legal_periods
 
 
@@ -75,6 +75,25 @@ def _sha(value) -> str:
 
 def _record(record, names) -> dict:
     return None if record is None else {n: field(record, n) for n in names}
+
+
+def _no_earlier_pay_warning(ctx, profile, start, end) -> list:
+    """QA bug 9 (2026-12-12): the LHDN formula reads this year's earlier pay from the year-to-date ledger. With none (a first
+    run in Zoiko after January) it treats this month as the first income of the year, so PCB can be far lower than a
+    full-year amount. Nothing is blocked or changed; the run row says so. Not for a person who joined in this period, or a
+    non-resident (flat rate, no year-to-date)."""
+    if end is None or end.month == 1 or _applicability.residence(profile) == "NON_RESIDENT":
+        return []
+    joined = as_date(getattr(ctx, "date_of_joining", None))
+    if joined is not None and joined >= start:
+        return []
+    ytd = getattr(ctx, "my_ytd", None) or {}
+    if (dec(ytd.get("PCB_GROSS_NORMAL")) + dec(ytd.get("PCB_GROSS_ADDITIONAL"))) > ZERO:
+        return []
+    return [f"PCB: no earlier {end.year} pay is recorded in Zoiko for this employee, so the LHDN formula treats "
+            f"{end:%B} as their first month of income this year and PCB may be lower than a full-year amount. "
+            "A previous employer's pay this year can be recorded on a TP3 declaration; earlier months with this "
+            "employer paid outside Zoiko are not counted."]
 
 
 def calculate(ctx: PayrollContext) -> dict:
@@ -227,6 +246,7 @@ def calculate(ctx: PayrollContext) -> dict:
     }
     return {
         "tds": pcb,
+        "calculation_warnings": _no_earlier_pay_warning(ctx, profile, start, end) or None,
         "my_employee_total": employee_total,
         "employer_pension": side("EPF", "employer"),
         "employer_esi": side("SOCSO", "employer") + side("EIS", "employer"),

@@ -1660,6 +1660,10 @@ class PayslipItemResponse(BaseModel):
     myCalculationSnapshot: Optional[dict] = None
     # Sweden: {"preliminaryTax", "pensionEmployee"} from the frozen calculation; SE only.
     seDeductions: Optional[dict] = None
+    # Ireland: {"usc", "prsiEmployee", "myFutureFundEmployee", "lpt"} from the frozen calculation; IE only.
+    ieDeductions: Optional[dict] = None
+    # [{code, label, amount}]: the snapshot-only employee deductions (PL / MY / SE / IE / JP), the same lines the PDF prints.
+    snapshotDeductionLines: Optional[list] = None
     # Germany: employee social-insurance split (rv / alv / gkv / pv) from the frozen calculation; DE only.
     deSocialInsurance: Optional[dict] = None
     # Mexico (ZP-MX-ENG-001 Phase 6): mx_calculation_snapshot (mx_result +

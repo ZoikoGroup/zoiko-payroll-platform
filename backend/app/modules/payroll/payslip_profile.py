@@ -168,6 +168,9 @@ def safe_compliance_fields(compliance_fields, country: Optional[str]):
     return out
 
 
+_ACCOUNT_ROUTING_KEYS = ("bank_account", "account_number")
+
+
 def employee_detail_cells(country: str, data: dict, identity_rows: list, mask_account) -> list:
     """The (label, value) cells of the employee-details grid for a non-India payslip, in order, with every cell
     that has no value left out: name and id, department, designation, joining date, the country's identifiers,
@@ -189,8 +192,13 @@ def employee_detail_cells(country: str, data: dict, identity_rows: list, mask_ac
         seen_labels.add(label)
     cells.append(("Bank", data.get("bankName")))
     account = data.get("bankAccount")
-    cells.append(("Account No.", mask_account(account) if has(account) and mask_account(account) != "-" else None))
+    account_cell = mask_account(account) if has(account) and mask_account(account) != "-" else None
+    cells.append(("Account No.", account_cell))
     for route in data.get("routing") or []:
+        # Malaysia / Brazil / South Africa also list the account number among their routing rows: it is already the
+        # "Account No." cell, so it is not printed a second time (QA bug 9: "XXXXXX6443" and "1*****6443").
+        if account_cell and route.get("key") in _ACCOUNT_ROUTING_KEYS:
+            continue
         if has(route.get("value")) and route.get("label") not in seen_labels:
             cells.append((route["label"], route["value"]))
     return [(label, value) for label, value in cells if has(value)]

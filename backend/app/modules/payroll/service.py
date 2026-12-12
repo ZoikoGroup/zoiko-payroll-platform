@@ -22365,8 +22365,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "employerQcLabourStandards": float(calc.employer_qc_labour_standards),
                 "taxSlabRate": (
                     _au_payg_basis_label(calc) if emp_country == "AU"
-                    else _get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country, annual_tax=calc.annual_tax,
-                                         taxable_income=calc.taxable_income_annual)
+                    else _rate_badge(_get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country,
+                                                     annual_tax=calc.annual_tax, taxable_income=calc.taxable_income_annual),
+                                     calc.tds, calc.gross)
                 ),
             })
             if emp_country == "CH":
@@ -22507,6 +22508,22 @@ def au_deduction_breakdown(trace, tds, mls, stsl, statutory) -> list:
                   "status": "APPLICABLE" if statutory > zero else "NOT_APPLICABLE",
                   "basis": "Active deduction order(s)." if statutory > zero else "No active order."})
     return lines
+
+
+def _rate_badge(label, tax, gross) -> str:
+    """The run grid's small rate badge. A pack whose first table row is a rule, not a tax band (Malaysia: "PCB_NORMAL: Basic
+    salary - ..."), used to print that sentence beside the tax amount (QA bug 9); such a label is replaced by the effective
+    rate this month (tax / gross, whole percent). A real rate label ("12%", "Nil (87A rebate)", "—") is kept as it is."""
+    text = str(label or "—")
+    if text == "—" or "%" in text or text.lower().startswith("nil"):
+        return text
+    try:
+        gross_value = Decimal(str(gross or 0))
+        if gross_value <= 0:
+            return "—"
+        return f"{(Decimal(str(tax or 0)) * 100 / gross_value).quantize(Decimal('1'), rounding=ROUND_HALF_UP)}%"
+    except (ArithmeticError, ValueError, TypeError):
+        return "—"
 
 
 def _get_slab_label(annual_income: Decimal, slabs: List[TaxSlab], country: str,
@@ -36790,7 +36807,7 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
     # not just the affected row. Coalesce to 0 so old rows still serialize.
     z = Decimal("0")
     run_status = _status_value(run.status) if run is not None else None
-    return {
+    out = {
         "id": item.id,
         "runId": item.payroll_run_id,
         "runStatus": run_status,
@@ -37016,7 +37033,13 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "beCalculationSnapshot": (
             _be_snapshot_view(item.be_calculation_snapshot)
             if (item.country_code or country) == "BE" and item.be_calculation_snapshot else None),
+        # Ireland: USC / PRSI / MyFutureFund / LPT kept only in the frozen ie_calculation_snapshot (PAYE is `tds`); IE only.
+        "ieDeductions": _ie_payslip_deductions(item) if (item.country_code or country) == "IE" else None,
     }
+    # The snapshot-only deduction lines the PDF prints (PL / MY / SE / IE / JP), so the on-screen payslip lists the same lines.
+    out["snapshotDeductionLines"] = _payslip_snapshot_deduction_lines(
+        out, str(item.country_code or country or "").strip().upper())
+    return out
 
 
 def list_payslips(db: Session, organization_id: int = None, search: str = None,
@@ -37904,7 +37927,8 @@ def payslip_line_items_coded(data: dict, country: str):
         v = float(data.get("auStatutoryDeductionsTotal", 0) or 0)
         if v > 0:
             deduction_items.append((_LINE_CODES["auStatutoryDeductionsTotal"], "Child Support / Garnishee Orders", v))
-    if country == "US":
+    # Puerto Rico's SINOT (state disability) travels in the same field, so it is listed for PR too.
+    if country in ("US", "PR"):
         for lbl, key in [
             ("State Disability Insurance", "stateDisabilityInsurance"),
             ("State Payroll Programs (e.g. Paid Leave/TDI)", "stateProgramDeductions"),
@@ -37988,6 +38012,34 @@ def _se_payslip_deductions(item) -> Optional[dict]:
             "pensionEmployee": amount((snap.get("pension") or {}).get("employee"))}
 
 
+def _ie_payslip_deductions(item) -> Optional[dict]:
+    """{"usc", "prsiEmployee", "myFutureFundEmployee", "lpt"} (floats) read from the frozen Ireland calculation, never recomputed.
+    PAYE is the `tds` line. None without a snapshot."""
+    snap = getattr(item, "ie_calculation_snapshot", None) or {}
+    if not snap:
+        return None
+
+    def amount(section) -> float:
+        try:
+            return float(section or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    return {"usc": amount((snap.get("usc") or {}).get("amount")),
+            "prsiEmployee": amount((snap.get("prsi") or {}).get("employee")),
+            "myFutureFundEmployee": amount((snap.get("myfuturefund") or {}).get("employee")),
+            "lpt": amount((snap.get("lpt") or {}).get("amount"))}
+
+
+def _payslip_snapshot_deduction_lines(data: dict, country: str) -> list:
+    """[{code, label, amount}] of the employee deductions a payslip keeps only in its frozen calculation (PL / MY / SE / IE / JP),
+    exactly the lines the PDF prints, so the on-screen payslip shows the same lines from one source."""
+    lines = list(_snapshot_deduction_lines(data, country, with_codes=True))
+    if country == "JP":
+        lines.extend(_jp_deduction_lines(data))
+    return [{"code": code, "label": label, "amount": value} for code, label, value in lines]
+
+
 def _jp_deduction_lines(data: dict) -> list:
     """[(code, label, amount)] for the Japan employee deductions kept in the frozen calculation (health, long-term care, employees' pension,
     child support, employment insurance, resident tax; zero lines omitted). Read as stored, never recomputed. Withholding income tax is the
@@ -38036,6 +38088,13 @@ def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False
         se = data.get("seDeductions") or {}
         lines.append(("snapshot_se_preliminary_tax", "Preliminary Tax (Skatteavdrag)", amount(se.get("preliminaryTax"))))
         lines.append(("snapshot_se_pension_employee", "Occupational Pension (Employee)", amount(se.get("pensionEmployee"))))
+    elif country == "IE":
+        # Ireland: PAYE is the `tds` line; USC / PRSI / MyFutureFund / LPT live only in the frozen calculation.
+        ie = data.get("ieDeductions") or {}
+        lines.append(("snapshot_ie_usc", "USC (Universal Social Charge)", amount(ie.get("usc"))))
+        lines.append(("snapshot_ie_prsi_employee", "PRSI (Employee)", amount(ie.get("prsiEmployee"))))
+        lines.append(("snapshot_ie_mff_employee", "MyFutureFund (Employee)", amount(ie.get("myFutureFundEmployee"))))
+        lines.append(("snapshot_ie_lpt", "Local Property Tax", amount(ie.get("lpt"))))
     if with_codes:
         return [(code, label, value) for code, label, value in lines if value > 0]
     return [(label, value) for _code, label, value in lines if value > 0]
@@ -38471,8 +38530,17 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
             c.setFont(FB, lbl_size)
             c.drawString(lx + 3 * mm, baseline, lbl)
             c.setFillColor(gray_900)
-            c.setFont(F, 10)
-            c.drawString(vx + 3 * mm, baseline, str(val))
+            # A long masked number (a Polish 26-digit account / IBAN) ran into the next cell: shorten any run of
+            # mask characters (no digit is revealed), then shrink a value that still does not fit its column.
+            val_text = str(val)
+            val_room = (col_x[i * 2 + 2] - vx) - 4 * mm
+            if _sw(val_text, F, 10) > val_room:
+                val_text = re.sub(r"[X*]{5,}", "XXXX", val_text)
+            val_size = 10
+            while val_size > 7 and _sw(val_text, F, val_size) > val_room:
+                val_size -= 0.5
+            c.setFont(F, val_size)
+            c.drawString(vx + 3 * mm, baseline, val_text)
 
     for row in emp_rows:
         draw_detail_row(y, row_h, row)

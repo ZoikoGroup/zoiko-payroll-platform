@@ -26,5 +26,14 @@ check("CA: an old payslip with no split keeps one honest combined line", caOld.l
 check("AU: the medicare field is labelled as the Surcharge", /Surcharge/.test(labels.getPayrollLabels("AU").medicare));
 check("AU: PayslipStub lists the child-support/garnishee total", /auStatutoryDeductionsTotal/.test(stub));
 
+// QA bugs 7/8 (2026-12-12): Poland ZUS + health, Ireland USC/PRSI etc. come from the server's snapshotDeductionLines
+// (the same lines the PDF prints) — never a second, country-by-country copy that can drift from the PDF.
+check("PayslipStub renders the server's snapshotDeductionLines", /payslip\.snapshotDeductionLines/.test(stub));
+check("PayslipStub has no Sweden-only seDeductions copy (no line listed twice)", !/seDeductions/.test(stub));
+check("MY: the payslip's routing row is labelled SWIFT / BIC (the account has its own row)",
+  /=== "MY" \? "SWIFT \/ BIC"/.test(stub));
+check("PayslipStub shows State Disability Insurance for every country (Puerto Rico SINOT)",
+  /stateDisabilityInsurance/.test(stub) && !/=== "US"[^\n]*stateDisabilityInsurance/.test(stub));
+
 if (failures.length) { console.error(`payslip-deduction-lines validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("payslip-deduction-lines validation passed");

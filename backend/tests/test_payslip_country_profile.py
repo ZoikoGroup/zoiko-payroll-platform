@@ -198,3 +198,111 @@ def test_countries_with_no_identifier_source_show_no_identifier_rows(country):
     cells = payslip_profile.employee_detail_cells(
         country, {"employee": "A", "employeeCode": "E1"}, service._payslip_identity_rows(country, {"complianceFields": {}}), lambda a: "-")
     assert [lbl for lbl, _v in cells] == ["Employee Name", "Employee ID"]
+
+
+# ── QA bugs 6 / 7 / 8 (2026-12-12): payslip lines add up to Total Deductions; long masked numbers fit ─────────
+
+def _payslip_item(db, organization, country, **fields):
+    """A synthetic run + payslip item (no calculation is run; the frozen figures are given)."""
+    from datetime import date
+
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    emp = PayrollEmployee(organization_id=organization.id, employee_code=f"Q-{country}", name="Pay Example", country_code=country,
+                          ctc=Decimal("48000"), date_of_joining=date(2025, 1, 13))
+    db.add(emp)
+    db.commit()
+    run = PayrollRun(organization_id=organization.id, period_label="2026-10", period_start=date(2026, 10, 1),
+                     period_end=date(2026, 10, 31), pay_date=date(2026, 11, 1))
+    db.add(run)
+    db.commit()
+    item = PayslipItem(payroll_run_id=run.id, employee_id=emp.id, organization_id=organization.id, employee_name="Pay Example",
+                       country_code=country, basic_salary=Decimal("4000.00"), gross_pay=Decimal("4000.00"), **fields)
+    db.add(item)
+    db.commit()
+    return item, run
+
+
+def test_puerto_rico_payslip_lists_state_disability_insurance():
+    """Bug 6: Puerto Rico's SINOT travels in stateDisabilityInsurance; the PDF printed it for US only."""
+    from app.modules.payroll import service
+
+    data = {"basicPay": 4000, "hra": 0, "specialAllowance": 0, "tds": 348.33, "socialSecurity": 248.0, "medicare": 58.0,
+            "stateDisabilityInsurance": 12.0, "totalDeductions": 666.33}
+    _earn, ded = service.payslip_line_items(dict(data), "PR")
+    assert ("State Disability Insurance", 12.0) in ded
+    assert round(sum(a for _l, a in ded), 2) == 666.33
+
+
+def test_ireland_payslip_itemises_usc_prsi_from_the_snapshot():
+    """Bug 7: PAYE is `tds`; USC / PRSI / MyFutureFund / LPT live only in the frozen calculation. Zero lines are hidden."""
+    from app.modules.payroll import service
+
+    data = {"basicPay": 3291.67, "hra": 0, "specialAllowance": 0, "tds": 493.07, "totalDeductions": 647.78,
+            "ieDeductions": {"usc": 49.01, "prsiEmployee": 105.70, "myFutureFundEmployee": 0, "lpt": 0}}
+    _earn, ded = service.payslip_line_items(dict(data), "IE")
+    assert ded == [("PAYE", 493.07), ("USC (Universal Social Charge)", 49.01), ("PRSI (Employee)", 105.70)]
+    assert round(sum(a for _l, a in ded), 2) == 647.78
+
+
+def test_snapshot_deduction_lines_feed_the_on_screen_payslip(db, organization):
+    """Bugs 7 / 8: the API sends the same snapshot lines the PDF prints, so the on-screen payslip cannot drift from it."""
+    from app.modules.payroll import service
+
+    pl, run = _payslip_item(db, organization, "PL", pl_calculation_snapshot={
+        "pl_zus_employee": {"EMERYTALNE": "390.40", "RENTOWE": "60.00", "CHOROBOWE": "98.00"}, "pl_health": "310.64"})
+    lines = service._serialize_payslip(pl, run, country="PL")["snapshotDeductionLines"]
+    assert sorted((ln["label"], ln["amount"]) for ln in lines) == sorted([
+        ("ZUS Pension (emerytalne)", 390.40), ("ZUS Disability (rentowe)", 60.0), ("ZUS Sickness (chorobowe)", 98.0),
+        ("Health contribution (zdrowotna)", 310.64)])
+
+    ie, run = _payslip_item(db, organization, "IE", ie_calculation_snapshot={
+        "usc": {"amount": "49.01"}, "prsi": {"employee": "105.70"}, "myfuturefund": {"employee": "0"}, "lpt": {"amount": "0"}})
+    out = service._serialize_payslip(ie, run, country="IE")
+    assert out["ieDeductions"] == {"usc": 49.01, "prsiEmployee": 105.70, "myFutureFundEmployee": 0.0, "lpt": 0.0}
+    assert [ln["code"] for ln in out["snapshotDeductionLines"]] == ["snapshot_ie_usc", "snapshot_ie_prsi_employee"]
+
+    tt, run = _payslip_item(db, organization, "TT")
+    assert service._serialize_payslip(tt, run, country="TT")["snapshotDeductionLines"] == []
+
+
+def test_long_masked_account_and_iban_fit_their_cells(db, organization):
+    """Bug 8: a 26-digit Polish account and its IBAN printed one X per hidden digit and ran into the next cell."""
+    from app.modules.payroll import service
+    from tests.payslip_pdf_harness import _pdf_text
+
+    item, _run = _payslip_item(db, organization, "PL", bank_name="Example Bank", bank_account="0" * 22 + "3681",
+                               compliance_fields={"iban": "PL" + "0" * 22 + "3681"}, net_pay=Decimal("4000.00"),
+                               total_deductions=Decimal("0"))
+    text = _pdf_text(service.generate_payslip_pdf_bytes(db, item.id, organization.id))
+    assert "XXXX3681" in text and "PLXXXX3681" in text
+    assert "XXXXX" not in text                                 # no long run of mask characters left
+    assert "0" * 22 not in text                                # nothing hidden is revealed
+
+
+def test_run_grid_rate_badge_never_shows_a_rule_sentence():
+    """Bug 9: Malaysia's first table row is a treatment rule, and its text was printed in the rate badge."""
+    from app.modules.payroll import service
+
+    assert service._rate_badge("PCB_NORMAL: Basic salary — base pay under the contract of service", 0, 8000) == "0%"
+    assert service._rate_badge("PCB_NORMAL: Basic salary", 488, 5000) == "10%"
+    assert service._rate_badge("12%", 488, 5000) == "12%"                   # a real rate label is kept
+    assert service._rate_badge("Nil (87A rebate)", 0, 5000) == "Nil (87A rebate)"
+    assert service._rate_badge("—", 0, 5000) == "—"
+    assert service._rate_badge("Some rule", 10, 0) == "—"
+
+
+def test_account_number_is_not_printed_twice_from_the_routing_rows():
+    """Bug 9: Malaysia (also Brazil / South Africa) lists the account among its routing rows; it is the Account No. cell."""
+    from app.modules.payroll import payslip_profile as p
+
+    mask = lambda a: "X" * (len(a) - 4) + a[-4:]                            # noqa: E731
+    data = {"employee": "A", "employeeCode": "E1", "bankName": "Example Bank", "bankAccount": "1000006443",
+            "routing": [{"key": "swift_bic", "label": "SWIFT / BIC", "value": "EXAMMYKL"},
+                        {"key": "bank_account", "label": "Account Number", "value": "1*****6443"}]}
+    cells = p.employee_detail_cells("MY", data, [], mask)
+    assert ("Account No.", "XXXXXX6443") in cells and ("SWIFT / BIC", "EXAMMYKL") in cells
+    assert "Account Number" not in [label for label, _v in cells]
+    # With no account on file, the routing row is still the only place the account is shown.
+    no_account = p.employee_detail_cells("MY", {**data, "bankAccount": None}, [], mask)
+    assert ("Account Number", "1*****6443") in no_account

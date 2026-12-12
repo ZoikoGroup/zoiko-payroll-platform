@@ -209,11 +209,9 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     // Australia: child support / garnishee orders are part of total deductions.
     ...((payslip.country || payslip.countryCode) === "AU"
       ? [{ label: "Child Support / Garnishee Orders", amount: payslip.auStatutoryDeductionsTotal || 0 }] : []),
-    // Sweden: preliminary tax and employee pension live only in the frozen calculation (tds stays 0).
-    ...((payslip.country || payslip.countryCode) === "SE" && payslip.seDeductions ? [
-      { label: "Preliminary Tax (Skatteavdrag)", amount: payslip.seDeductions.preliminaryTax || 0 },
-      { label: "Occupational Pension (Employee)", amount: payslip.seDeductions.pensionEmployee || 0 },
-    ] : []),
+    // Poland / Malaysia / Sweden / Ireland / Japan: employee deductions kept only in the frozen calculation
+    // (ZUS + health, EPF/SOCSO/EIS, preliminary tax, USC/PRSI, ...) — the same lines the PDF prints, sent by the server.
+    ...(payslip.snapshotDeductionLines || []).map(({ label, amount }) => ({ label, amount })),
     { label: "State Disability Insurance", amount: payslip.stateDisabilityInsurance || 0 },
     { label: "State Payroll Programs (e.g. Paid Leave/TDI)", amount: payslip.stateProgramDeductions || 0 },
   ].filter((r) => Number(r.amount) > 0);
@@ -255,7 +253,9 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     // Jurisdiction-correct routing code (IFSC / Sort Code / ABA / Transit /
     // IBAN / BSB) from the payslip snapshot — falls back to the legacy ifsc
     // field for payslips generated before the `routing` block existed.
-    [bankBtfLabel(payslip.country),
+    // Malaysia: the account number has its own "Bank Account" row, so this row holds only the SWIFT / BIC code
+    // (the bank-transfer file keeps its combined "SWIFT / Account" column header).
+    [(payslip.country || payslip.countryCode) === "MY" ? "SWIFT / BIC" : bankBtfLabel(payslip.country),
       payslip.routing?.length
         ? combineRoutingValue(payslip.country, (key) => payslip.routing.find((r) => r.key === key)?.value)
         : payslip.ifsc || null],
