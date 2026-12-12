@@ -270,7 +270,10 @@ def _ae_pack_rates(ctx: Ctx):
 
 # Empty authority tables the engine no longer needs because it uses a documented value with a row warning
 # (owner decision 2026-12-05): NZ main-code annualisation (content.NZ_DOCUMENTED_ANNUALISATION).
-_TABLES_WITH_DOCUMENTED_FALLBACK = {("NZ", "paye_main_method")}
+# Tables whose empty state the engine covers with a documented / code standard value (listed on the payslip):
+# NZ secondary / ND / independent-earner rows come from NZ_STANDARD_TABLES (IRD IR340 2026-27, owner decision 2026-12-12).
+_TABLES_WITH_DOCUMENTED_FALLBACK = {("NZ", "paye_main_method"), ("NZ", "paye_secondary_rates"), ("NZ", "paye_nd_rate"),
+                                    ("NZ", "ietc_parameters")}
 
 
 def _empty_tables_check(catalog_name: str, tables: dict, slug: str):
@@ -304,8 +307,10 @@ def _register_table_requirements():
     REQUIREMENTS.append(Requirement(
         key="nz.pack.authority_tables", country="NZ", level="pack", category="PACK", label="New Zealand IRD authority tables",
         fix=_super_admin("new-zealand", "Compliance > New Zealand > Authority tables (NZAuthorityTablesTab)"),
-        check=_empty_tables_check("NZ", NZ_EMPTY_TABLES, "new-zealand"),
-        description="Derived from NZ_EMPTY_TABLES: each table is filled only from an archived IRD artefact; empty means every calculation needing it blocks."))
+        check=_empty_tables_check("NZ", NZ_EMPTY_TABLES, "new-zealand"), severity="warning",
+        description="Derived from NZ_EMPTY_TABLES. PAYE main / secondary / ND / independent-earner values come from the code "
+                    "standard (IRD 2026-27) when the pack has none; a table still empty here is needed only for its own event "
+                    "(child-support variation, lump sum, holiday-pay advance, public-holiday pay), so ordinary pay runs."))
     REQUIREMENTS.append(Requirement(
         key="jp.pack.authority_tables", country="JP", level="pack", category="PACK", label="Japan NTA / insurer authority tables",
         fix=_super_admin("japan", "Compliance > Japan > authority tables"),

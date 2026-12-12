@@ -24,7 +24,22 @@ PAYSLIPS_MODULE_TABLES = {"payroll_run_status_events", "payslip_distributions", 
 
 # Microsoft / Apple sign-in and Company SSO domains (d3f5a7c9e2b1, from main):
 # tables pending on top of every earlier stamp.
-SOCIAL_SIGN_IN_TABLES = {"user_oauth_identities", "oauth_pending", "organization_sso_domains"}
+# Multi-organization M1 login identities (9d4b6e2f7a1c, 2026-12-12): one table + users.identity_id, pending on
+# top of every earlier stamp; counted with the sign-in tables.
+LOGIN_IDENTITY_TABLES = {"login_identities"}
+LOGIN_IDENTITY_COLUMNS = {"users": {"identity_id"}}
+
+
+def pop_login_identity_columns(columns: dict) -> bool:
+    """Remove users.identity_id (multi-org M1) from a pending-columns map; other pending users columns stay."""
+    users = columns.get("users")
+    if not users or "identity_id" not in users:
+        return False
+    users.discard("identity_id")
+    if not users:
+        del columns["users"]
+    return True
+SOCIAL_SIGN_IN_TABLES = {"user_oauth_identities", "oauth_pending", "organization_sso_domains"} | LOGIN_IDENTITY_TABLES
 
 # Billing overhaul P4 (d304f3ca7228): billing document center tables, pending
 # on top of every earlier stamp.

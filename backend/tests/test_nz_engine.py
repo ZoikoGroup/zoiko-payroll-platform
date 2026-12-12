@@ -120,13 +120,17 @@ def test_a_legacy_marked_pack_calculates_when_its_values_are_present():
     assert marked["netPay"] == plain["netPay"] and marked["obligations"] == plain["obligations"]
 
 
-def test_empty_authority_tables_still_block_the_codes_that_need_them():
-    """The documented fallback covers only the main-code annualisation: an ME code still needs the IETC
-    table, which no document gives."""
+def test_empty_authority_tables_use_the_ird_standard_and_block_only_in_strict_mode():
+    """Owner decision 2026-12-12: an empty secondary / ND / IETC table uses the IRD 2026-27 code standard rows
+    (listed on the payslip); with nz_standard_values=False the code that needs the table still blocks."""
     pack = build_pack(drop_tables=("NZ_PAYE_METHOD", "NZ_SECONDARY_RATE", "NZ_ND_RATE", "NZ_IETC",
                                    "NZ_CS_VARIATION"))
     assert engine.calculate(ctx(pack=pack))["nz_warnings"]
-    _blocked(ctx(pack=pack, nz_tax_profile=tax_profile(tax_code="ME")), "NZ_TABLE_EMPTY:ietc_parameters")
+    for code in ("ME", "S", "SH"):
+        warnings = engine.calculate(ctx(pack=pack, nz_tax_profile=tax_profile(tax_code=code)))["nz_warnings"]
+        assert any("NZ_STANDARD_VALUE" in w for w in warnings), code
+    _blocked(ctx(pack=pack, nz_tax_profile=tax_profile(tax_code="ME"), nz_standard_values=False),
+             "NZ_TABLE_EMPTY:ietc_parameters")
 
 
 # ── determinism, trace, privacy, purity ─────────────────────────────────────

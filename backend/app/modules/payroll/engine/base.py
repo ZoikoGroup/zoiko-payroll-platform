@@ -1012,6 +1012,7 @@ class PayrollContext:
     nz_kiwisaver: object = None               # ACTIVE KiwiSaver election
     nz_authority_deductions: list = None      # APPROVED authority notices
     nz_work_pattern: object = None            # ACTIVE work pattern
+    nz_standard_values: bool = True           # code standard treatments / IRD values fill REVIEW or empty (2026-12-12)
     nz_accumulators: dict = None              # {obligation: YTD before this payday}; missing = unknown
     nz_hours: Decimal = None                  # paid hours this period (minimum-wage test)
     nz_hours_source: str = None               # ATTENDANCE / WORK_PATTERN

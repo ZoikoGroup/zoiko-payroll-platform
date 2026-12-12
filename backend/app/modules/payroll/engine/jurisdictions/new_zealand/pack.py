@@ -5,7 +5,10 @@ Every statutory value the engine uses is read here from ``ctx.rate_map`` /
 selected by the PAYDAY (NZ-008). An empty value (or the literal PENDING_G1)
 blocks and an empty authority table blocks: nothing is ever defaulted
 (fail-closed). A label marker ("[PENDING G1]", as older seeded packs carry) no
-longer blocks (gate removal, owner decision 2026-11-25).
+longer blocks (gate removal, owner decision 2026-11-25). Exception (owner decision
+2026-12-12): an authority table the pack leaves EMPTY uses the IRD code standard
+rows in new_zealand_content.NZ_STANDARD_TABLES, listed on the payslip; a table the
+pack fills always wins, and pack.standard=False keeps the strict behaviour.
 
 Rounding is never done with a bare quantize elsewhere in the engine: the rule
 text comes from the pack and only its vocabulary lives here (spec §3).
@@ -120,6 +123,8 @@ class NzPack:
         self._used: dict = {}
         # Documented values used because an authority table had no rows (shown on the row).
         self.warnings: list = []
+        # Code standard values may fill what the pack leaves REVIEW / empty (owner decision 2026-12-12).
+        self.standard = True
 
     def block(self, key: str, reason: str):
         raise E.NZCalculationBlockedError(key, reason, self.organization_id)
@@ -175,11 +180,25 @@ class NzPack:
 
         return _round
 
+    def _standard_table(self, rule_type: str, table_name: str) -> list:
+        """The code standard rows for an EMPTY authority table (owner decision 2026-12-12), recorded once."""
+        standard = content.NZ_STANDARD_TABLES.get(rule_type)
+        if not (self.standard and standard) or (self.as_of is not None and self.as_of < content.NZ_STANDARD_FROM):
+            return []
+        note = (f"NZ_STANDARD_VALUE: {table_name} taken from the code standard values "
+                f"({content.NZ_STANDARD_SOURCE}); the pack has no rows.")
+        if note not in self.warnings:
+            self.warnings.append(note)
+        return [dict(row, rule_type=rule_type, effective_from=content.NZ_STANDARD_FROM, effective_to=None,
+                     id=f"standard:{index}") for index, row in enumerate(standard)]
+
     def table(self, rule_type: str, table_name: str, required: bool = True) -> list:
         rows = [r for r in self.slabs
                 if upper(field(r, "rule_type")) == rule_type
                 and (self.as_of is None or in_window(field(r, "effective_from"),
                                                      field(r, "effective_to"), self.as_of))]
+        if not rows and not any(upper(field(r, "rule_type")) == rule_type for r in self.slabs):
+            rows = self._standard_table(rule_type, table_name)
         if not rows and required:
             self.block(E.keyed(E.TABLE_EMPTY, table_name), f"{table_name} has no rows in force (release gate)")
         for index, r in enumerate(rows):

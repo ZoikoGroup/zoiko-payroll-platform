@@ -530,6 +530,32 @@ NZ_EMPTY_TABLES = {
                                      "rule_type": NZ_ACC_CLASSIFICATION_RULE, "employer_content": True},
 }
 
+# ── Code standard authority rows (owner decision 2026-12-12) ─────────────
+# Used by NzPack.table only while the pack's own table is EMPTY (a table filled
+# in the pack always wins; ctx.nz_standard_values=False keeps fail-closed), and
+# listed on the payslip. Tax only: the ACC earners' levy is its own line.
+#   Secondary codes: IR340 "Tax tables for pay periods between 1 April 2026 and
+#     31 March 2027" p.299 (per $20: SB 2.45, S 3.85, SH 6.35, ST 6.95, SA 8.15
+#     = 10.5 / 17.5 / 30 / 33 / 39 % tax + 1.75 % ACC earners' levy).
+#   ND: ird.govt.nz "Tax codes for individuals" (updated 2026-05-07): "the
+#     non-declaration rate of 45%".
+#   IETC: IR340 Apr 2026 p.3 (annual income between $24,000 and $70,000);
+#     ird.govt.nz "Independent earner tax credit" (from July 2024): $520 a year
+#     from $24,000 to $66,000, reduced by 13 cents per dollar above $66,000.
+NZ_STANDARD_FROM = date(2026, 4, 1)
+NZ_STANDARD_SOURCE = "IRD IR340 (1 April 2026 - 31 March 2027) / ird.govt.nz"
+NZ_STANDARD_TABLES = {
+    NZ_SECONDARY_RATE_RULE: tuple(
+        {"filing_status": code, "rate_pct": rate, "sort_order": index}
+        for index, (code, rate) in enumerate((("SB", "10.5"), ("S", "17.5"), ("SH", "30"), ("ST", "33"),
+                                              ("SA", "39")))),
+    NZ_ND_RATE_RULE: ({"rate_pct": "45", "sort_order": 0},),
+    NZ_IETC_RULE: (
+        {"min_amount": "24000", "max_amount": "66000", "flat_amount": "520", "rate_pct": "0", "sort_order": 0},
+        {"min_amount": "66000", "max_amount": "70000", "flat_amount": "520", "rate_pct": "13", "sort_order": 1},
+    ),
+}
+
 # ── Regions (ISO 3166-2:NZ) — for regional anniversary days (Phase 5) ─────
 NZ_REGIONS = (
     ("NTL", "Northland"), ("AUK", "Auckland"), ("WKO", "Waikato"), ("BOP", "Bay of Plenty"),

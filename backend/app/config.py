@@ -145,6 +145,15 @@ class Settings(BaseSettings):
     TRUSTED_PROXY_CIDRS: str = ""
     MFA_STEP_UP_MAX_AGE_SECONDS: int = 300
     MFA_CHALLENGE_TOKEN_MINUTES: int = 5
+    # Multi-organization sign-in (one email, one user row per organization).
+    # Off (default): every email has at most one account, exactly as before.
+    # On: an invite to an existing email adds that person to the organization,
+    # a signed-in person can create another organization, and sign-in asks
+    # which organization to open. Each session stays bound to ONE user row and
+    # ONE organization; switching ends the old session.
+    MULTI_ORG_ENABLED: bool = False
+    MULTI_ORG_MAX_ORGS_PER_EMAIL: int = 200
+    ORG_SELECTION_TOKEN_MINUTES: int = 5
     # "enforce": privileged roles must enrol and pass TOTP at login.
     # "off" exists only for local development; production refuses it.
     # Two-step verification is switched off (owner decision 2026-10-19,

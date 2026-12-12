@@ -171,6 +171,7 @@ def _regular_paye(base: Decimal, code, profile, frequency: str, pay_date, kind: 
 
 def calculate(ctx: PayrollContext) -> dict:
     pack = NzPack(ctx.rate_map, ctx.slabs, _organization_id(ctx), payday(ctx))
+    pack.standard = getattr(ctx, "nz_standard_values", True) is not False
     # Component-level skip-and-continue (2026-12-06): PAYE, ACC, employee KiwiSaver, student loan and
     # child support stay mandatory; employer KiwiSaver + ESCT are skipped and listed when they cannot be
     # calculated (content.COMPONENT_POLICY).

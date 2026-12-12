@@ -85,6 +85,10 @@ ROLE_CHANGED_EVENT_TYPE = "identity.role_changed"
 # Account deactivation notice (Class P1) — catalog ID pending.
 DEACTIVATED_TEMPLATE_ID = "IAM-TBD-DEACTIVATED"
 DEACTIVATED_EVENT_TYPE = "identity.account_deactivated"
+# Multi-organization: "you were added to another organization" notice (Class P1,
+# no link) - catalog ID pending, same placeholder rule as above.
+MEMBERSHIP_ADDED_TEMPLATE_ID = "IAM-TBD-ORG-ACCESS-ADDED"
+MEMBERSHIP_ADDED_EVENT_TYPE = "identity.organization_access_added"
 # Bump when the template copy or TTL changes materially (§04 idempotency key).
 TOKEN_MATERIAL_VERSION = "v2"
 
@@ -554,17 +558,20 @@ def claim_invitation(db: Session, raw_token: str) -> Optional[tuple[User, str]]:
     if consumed is None:
         return None
 
-    user = db.query(User).filter(User.email == consumed["email"]).first()
+    from app.modules.auth import memberships
+
+    user = memberships.row_for_action_token(db, consumed["email"], consumed["organization_id"])
     # §06 accept-time re-resolution: claimed (verified) or deactivated
-    # accounts can never be taken over by replaying a still-live link.
-    if user is None or not user.is_active or user.is_verified:
+    # accounts can never be taken over by replaying a still-live link. With
+    # multi-organization sign-in "claimed" means ANY row of the person: an
+    # invite link never replaces the password of someone already set up.
+    if user is None or not user.is_active or memberships.person_has_claimed_account(db, user):
         db.rollback()
         return None
 
     temp_password = secrets.token_urlsafe(12)
-    user.hashed_password = hash_password(temp_password)
+    memberships.set_password_for_person(db, user, hash_password(temp_password), mark_verified=True)
     user.is_active = True
-    user.is_verified = True
     db.commit()
     db.refresh(user)
     logger.info(
@@ -581,20 +588,24 @@ def complete_action_token(db: Session, raw_token: str, purpose, new_password: st
     if consumed is None:
         raise BadRequestException(INVALID_TOKEN_MESSAGE)
 
-    user = db.query(User).filter(User.email == consumed["email"]).first()
+    from app.modules.auth import memberships
+
+    user = memberships.row_for_action_token(db, consumed["email"], consumed["organization_id"])
     # §06 recipient resolution: re-check existence AND active state at the
     # moment the password is set, not only at request time.
     if user is None or not user.is_active:
         raise BadRequestException(INVALID_TOKEN_MESSAGE)
     # §06 invite claim-guard: a claimed (already set-up) account can never be
-    # taken over by replaying a still-circulating invite link.
-    if purpose == SecurityActionPurpose.INVITE and user.is_verified:
+    # taken over by replaying a still-circulating invite link - for a person
+    # with several organizations, "claimed" means any of their rows.
+    if purpose == SecurityActionPurpose.INVITE and memberships.person_has_claimed_account(db, user):
         raise BadRequestException(INVALID_TOKEN_MESSAGE)
 
-    user.hashed_password = hash_password(new_password)
+    # The link was emailed to the person, so it sets the PERSON's password
+    # (every organization row of that email), never only one row.
+    memberships.set_password_for_person(db, user, hash_password(new_password),
+                                        mark_verified=purpose == SecurityActionPurpose.INVITE)
     user.is_active = True
-    if purpose == SecurityActionPurpose.INVITE:
-        user.is_verified = True
     db.commit()
     db.refresh(user)
     from app.modules.auth import audit as auth_audit
@@ -776,17 +787,42 @@ def _post_registration_session(db: Session, admin) -> dict:
 # ── Login ───────────────────────────────────────────────────────────────────
 
 def login_user(db: Session, email: str, password: str, request=None) -> dict:
-    from app.core.security import MFA_CHALLENGE_TOKEN_TYPE, MFA_ENROLL_TOKEN_TYPE, create_mfa_token
     from app.modules.auth import audit as auth_audit
-    from app.modules.auth import mfa
+    from app.modules.auth import memberships
 
-    user = db.query(User).filter(User.email == email).first()
+    if memberships.enabled():
+        # Multi-organization: the password proves the PERSON; with more than one
+        # organization they choose which one to open (selection token, single use).
+        rows = memberships.password_login_rows(db, email)
+        if len(rows) > 1:
+            matched = memberships.rows_matching_password(rows, password)
+            if not matched:
+                auth_audit.record(db, auth_audit.LOGIN_FAILED, user=rows[0], request=request, reason="BAD_PASSWORD")
+                raise UnauthorizedException("Invalid email or password.")
+            choices = memberships.selectable_rows(db, matched)
+            if len(choices) > 1:
+                return memberships.selection_response(db, rows[0].identity_id, choices, request=request)
+            # One organization (or none) can be opened: the usual checks below say why not.
+            return finish_sign_in(db, choices[0] if choices else matched[0], request)
+        user = rows[0] if rows else None
+    else:
+        user = db.query(User).filter(User.email == email).first()
     if user is None:
         auth_audit.record(db, auth_audit.LOGIN_FAILED, email=email, request=request, reason="UNKNOWN_EMAIL")
         raise UnauthorizedException("Invalid email or password.")
     if not verify_password(password, user.hashed_password):
         auth_audit.record(db, auth_audit.LOGIN_FAILED, user=user, request=request, reason="BAD_PASSWORD")
         raise UnauthorizedException("Invalid email or password.")
+    return finish_sign_in(db, user, request)
+
+
+def finish_sign_in(db: Session, user, request=None) -> dict:
+    """After the first factor proved ``user`` (password, or an organization
+    chosen with a selection token): account and organization checks, then the
+    second factor or a session. Same rules for every way in."""
+    from app.core.security import MFA_CHALLENGE_TOKEN_TYPE, MFA_ENROLL_TOKEN_TYPE, create_mfa_token
+    from app.modules.auth import audit as auth_audit
+    from app.modules.auth import mfa
 
     if user.organization_id:
         org = db.query(Organization).filter(Organization.id == user.organization_id).first()
@@ -1031,6 +1067,11 @@ def google_sign_in(db: Session, code: str, request=None, mode: str = "login") ->
 
     user = _find_google_user(db, profile)
     if user is not None:
+        from app.modules.auth import memberships
+
+        user, choices = memberships.federated_pick(db, user)
+        if choices:
+            return memberships.federated_selection(db, user, choices, request, via="Google")
         refuse_inactive_federated_user(db, user, request)
 
         # Refresh Google-sourced names/avatar in case they changed.
@@ -1235,10 +1276,33 @@ def refresh_user_token(db: Session, refresh_token: str, request=None) -> dict:
 
 # ── Registration (public self-serve onboarding) ─────────────────────────────
 
-def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Optional[BackgroundTasks] = None) -> dict:
-    existing = db.query(User).filter(func.lower(User.email) == str(data.email).strip().lower()).first()
-    if existing:
-        raise AlreadyExistsException("User", "email")
+EXISTING_LOGIN_MESSAGE = ("This email already has a Zoiko Payroll login. Sign in, then choose "
+                          "\"Create another organization\" to add a new organization to it.")
+
+
+def _refuse_existing_login():
+    from app.core.exceptions import ZoikoException
+    from app.modules.auth import memberships
+
+    if memberships.enabled():
+        raise ZoikoException(409, "ALREADY_EXISTS", EXISTING_LOGIN_MESSAGE)
+    raise AlreadyExistsException("User", "email")
+
+
+def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Optional[BackgroundTasks] = None,
+                        *, member_of: Optional[User] = None) -> dict:
+    """Public sign-up (``member_of`` None), or - multi-organization - a signed-in
+    person creating another organization (``member_of`` = their current row):
+    the new organization gets that person as its admin, with their own login."""
+    from app.modules.auth import memberships
+
+    if member_of is None:
+        existing = db.query(User).filter(func.lower(User.email) == str(data.email).strip().lower()).first()
+        if existing:
+            # D3: an existing email signs in first and creates the organization from inside.
+            _refuse_existing_login()
+    elif not memberships.can_create_organization(db, member_of):
+        raise ForbiddenException("You can't create another organization with this login.")
     if not data.terms_accepted:
         raise BadRequestException("You must accept the registration terms.")
 
@@ -1282,7 +1346,7 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
                 f"{google_profile.get('email')}).")
         if db.query(User.id).filter(User.google_id == google_profile["google_id"]).first():
             raise AlreadyExistsException("User", "Google account")
-    elif social_profile is None and not data.password:
+    elif social_profile is None and not data.password and member_of is None:
         raise BadRequestException("A password is required.")
 
     # Reject registration outright for a jurisdiction with no valid Active
@@ -1356,23 +1420,29 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
     last_name = name_parts[1] if len(name_parts) > 1 else "Admin"
 
     passwordless = is_google or social_profile is not None
-    admin = User(
-        email=data.email,
-        # Provider-signed-up accounts have no usable password — the provider
-        # (Google / Microsoft / Apple) is the IdP.
-        hashed_password="" if passwordless else hash_password(data.password),
-        role=UserRole.ORG_ADMIN,
-        organization_id=org.id,
-        first_name=first_name,
-        last_name=last_name,
-        phone=data.phone or "",
-        is_active=True,
-        is_verified=True,
-        auth_provider=provider if passwordless else "email",
-        google_id=google_profile["google_id"] if is_google else None,
-        avatar_url=google_profile.get("picture") if is_google else None,
-    )
-    db.add(admin)
+    if member_of is not None:
+        admin = memberships.new_membership(
+            db, person=member_of, organization_id=org.id, role=UserRole.ORG_ADMIN,
+            first_name=member_of.first_name, last_name=member_of.last_name, phone=data.phone,
+        )
+    else:
+        admin = User(
+            email=data.email,
+            # Provider-signed-up accounts have no usable password — the provider
+            # (Google / Microsoft / Apple) is the IdP.
+            hashed_password="" if passwordless else hash_password(data.password),
+            role=UserRole.ORG_ADMIN,
+            organization_id=org.id,
+            first_name=first_name,
+            last_name=last_name,
+            phone=data.phone or "",
+            is_active=True,
+            is_verified=True,
+            auth_provider=provider if passwordless else "email",
+            google_id=google_profile["google_id"] if is_google else None,
+            avatar_url=google_profile.get("picture") if is_google else None,
+        )
+        db.add(admin)
     if social_profile is not None:
         # Same transaction as the user: an account never exists without the
         # identity it was created to sign in with.
@@ -1476,6 +1546,15 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
     else:
         _dispatch_org_created_emails()
 
+    if member_of is not None:
+        # The person keeps working in their current organization; the browser
+        # switches to the new one with POST /auth/switch-organization (D8).
+        memberships.record_membership_added(db, admin, member_of, created_org=True)
+        return {
+            "organization_id": org_snap.id,
+            "organization_name": org_snap.organization_name,
+            "organization_code": org_snap.organization_code,
+        }
     return _post_registration_session(db, admin)
 
 
@@ -1501,9 +1580,11 @@ def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Op
     """
     from app.core.jurisdiction import REGISTRATION_COUNTRIES
 
-    existing = db.query(User).filter(User.email == data.email).first()
+    # One trial per email (D7), letter case ignored: an email that already has a
+    # login signs in instead (and creates further organizations from inside).
+    existing = db.query(User).filter(func.lower(User.email) == str(data.email).strip().lower()).first()
     if existing:
-        raise AlreadyExistsException("User", "email")
+        _refuse_existing_login()
 
     if data.country not in REGISTRATION_COUNTRIES:
         raise BadRequestException(
@@ -1691,6 +1772,12 @@ def request_password_reset(db: Session, email: str, base_url: Optional[str] = No
     user = db.query(User).filter(User.email == email).first()
     if user is None:
         user = db.query(User).filter(func.lower(User.email) == email.lower()).first()
+    if user is not None and not user.is_active:
+        # Multi-organization: deactivated in one organization, active in
+        # another - the reset (which sets the person's password) still goes out.
+        from app.modules.auth import memberships
+
+        user = next((row for row in memberships.sibling_rows(db, user) if row.is_active), user)
     if user is not None and user.is_active:
         # §04 idempotency key: tenant | event | recipient | template | material
         # version — a double "Forgot password" submit can never leave two live,
@@ -1769,7 +1856,11 @@ def change_password(db: Session, user_id: int, current_password: str, new_passwo
         raise NotFoundException("User", "id")
     if not verify_password(current_password, user.hashed_password):
         raise BadRequestException("Current password is incorrect.")
-    user.hashed_password = hash_password(new_password)
+    from app.modules.auth import memberships
+
+    # The signed-in person changes their own password: one password for all
+    # their organizations.
+    memberships.set_password_for_person(db, user, hash_password(new_password))
     db.commit()
     db.refresh(user)
     # IAM-008: notify the owner after the change is committed. Strict
@@ -1800,7 +1891,9 @@ def generate_random_password(db: Session, user_id: int) -> dict:
     if user is None:
         raise NotFoundException("User", "id")
     new_password = secrets.token_urlsafe(12)
-    user.hashed_password = hash_password(new_password)
+    from app.modules.auth import memberships
+
+    memberships.set_password_for_person(db, user, hash_password(new_password))
     db.commit()
     db.refresh(user)
     logger.info("User %s generated a new random password for their own account.", user.email)
@@ -1834,9 +1927,13 @@ def invite_user(db: Session, actor, data) -> User:
     if actor.organization_id is None:
         raise ForbiddenException("Super Admin must create users via the super-admin API.")
 
-    existing = db.query(User).filter(func.lower(User.email) == data.email.lower()).first()
+    existing = db.query(User).filter(func.lower(User.email) == data.email.lower()).order_by(User.id).first()
     if existing:
-        raise AlreadyExistsException("User", "email")
+        from app.modules.auth import memberships
+
+        if not memberships.enabled():
+            raise AlreadyExistsException("User", "email")
+        return _add_existing_person(db, actor, existing, data)
 
     user = User(
         email=data.email,
@@ -1872,6 +1969,62 @@ def invite_user(db: Session, actor, data) -> User:
             )
 
     return db.query(User).filter(User.id == user_id).one()
+
+
+def _add_existing_person(db: Session, actor, existing: User, data) -> User:
+    """Multi-organization (D4): the invited email already has a Zoiko login, so
+    the person is added to the actor's organization with their OWN sign-in -
+    no invite link and no new password are created. They get a notice email
+    naming the organization and who added them."""
+    from app.modules.auth import memberships
+
+    user = memberships.new_membership(
+        db, person=existing, organization_id=actor.organization_id, role=data.role,
+        first_name=data.first_name, last_name=data.last_name, phone=data.phone,
+    )
+    db.commit()
+    user_id = user.id
+    memberships.record_membership_added(db, user, actor)
+    logger.info("identity_audit event=identity.membership_added user_id=%s organization_id=%s actor_user_id=%s",
+                user_id, actor.organization_id, getattr(actor, "id", None))
+    org = db.query(Organization).filter(Organization.id == actor.organization_id).first()
+    org_name = org.organization_name if org is not None else "an organization"
+    actor_name = getattr(actor, "full_name", None) or "an organization administrator"
+    try:
+        _dispatch_email_guarded(
+            db,
+            event_type=MEMBERSHIP_ADDED_EVENT_TYPE,
+            template_id=MEMBERSHIP_ADDED_TEMPLATE_ID,
+            recipient_email=user.email,
+            user_id=user_id,
+            organization_id=actor.organization_id,
+            actor_user_id=getattr(actor, "id", None),
+            idempotency_key=_idempotency_key(
+                actor.organization_id, MEMBERSHIP_ADDED_EVENT_TYPE, user.email, MEMBERSHIP_ADDED_TEMPLATE_ID,
+            ),
+            send=lambda db, _u=_user_snapshot(user): _send_membership_added_email(
+                db, _u, organization_name=org_name, actor_name=actor_name, role=data.role),
+        )
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.warning("Membership notice failed for user %s: %s - access was added, notice not sent", user_id, exc)
+    return db.query(User).filter(User.id == user_id).one()
+
+
+def _send_membership_added_email(db: Session, user, *, organization_name: str, actor_name: str, role) -> bool:
+    from app.services.email_service import send_organization_access_added_email
+
+    return send_organization_access_added_email(
+        db=db,
+        email=user.email,
+        first_name=user.first_name,
+        organization_name=organization_name,
+        role_label=_role_label(role),
+        actor_name=actor_name,
+        added_at_display=_format_expiry_local(datetime.utcnow()),
+        organization_id=user.organization_id,
+    )
 
 
 def resend_user_invite(db: Session, actor, user: User) -> None:
