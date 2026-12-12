@@ -371,6 +371,8 @@ def test_holiday_gross_review_recorded_not_blocking_pay():
     assert holiday["base"] == D("3000")
     assert [(l["component"], l["treatment"], l["counted"]) for l in holiday["lines"]] == [
         ("SALARY", "INCLUDED", D("3000")), ("ALLOWANCE", "REVIEW", D("0"))]
+    assert comp.obligation_base("PAYE", parts, classes, pack)["base"] == D("3120")   # standard: allowance is wages
+    pack.standard = False
     with pytest.raises(NZCalculationBlockedError, match="REVIEW"):
-        comp.obligation_base("PAYE", parts, classes, pack)                            # pay bases still block
+        comp.obligation_base("PAYE", parts, classes, pack)                            # strict pay bases still block
     assert "HOLIDAY_GROSS" in comp.BASES

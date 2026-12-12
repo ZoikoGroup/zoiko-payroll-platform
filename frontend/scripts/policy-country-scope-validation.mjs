@@ -11,6 +11,8 @@ const za = policyScope(["ZA"], true);
 eq("ZA hides India CTC", za.showIndiaCtc, false);
 eq("ZA hides salary split", za.showSalaryStructure, false);
 eq("ZA shows ZA card", za.hasSouthAfrica, true);
+for (const cc of ["NZ", "PL", "MY", "BE"]) eq(`${cc} hides salary split`, policyScope([cc], true).showSalaryStructure, false);
+eq("IN+NZ keeps salary split", policyScope(["IN", "NZ"], true).showSalaryStructure, true);
 
 const inn = policyScope(["IN"], true);
 eq("IN shows India CTC", inn.showIndiaCtc, true);

@@ -103,8 +103,10 @@ def test_leave_lines_replace_displaced_pay():
     lines = {l["component"]: l["amount"] for l in r["baseLines"]["PAYE"]}
     assert lines == {"SALARY": "1800.00", "HOLIDAY_PAY": "1300.00"} and r["leavePay"] == [line]
     _blocked("NZ_LEAVE_TOP_UP_NOT_IN_GROSS", nz_leave_lines=[line])        # gross 3000: top-up missing
+    standard = _r(pack=build_p6_pack(holiday_pay="REVIEW"), gross=D("3100"), nz_leave_lines=[line])
+    assert {l["component"]: l["counted"] for l in standard["baseLines"]["PAYE"]}["HOLIDAY_PAY"] == "1300.00"
     _blocked("NZ_EARNING_CLASS_REVIEW", pack=build_p6_pack(holiday_pay="REVIEW"), gross=D("3100"),
-             nz_leave_lines=[line])                                        # shipped HOLIDAY_PAY treatment
+             nz_leave_lines=[line], nz_standard_values=False)             # strict: shipped HOLIDAY_PAY treatment
 
 
 def test_final_pay_lines_taxed_as_extra():

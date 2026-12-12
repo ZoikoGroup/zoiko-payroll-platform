@@ -33066,10 +33066,11 @@ def _split_period_salary(
     use the org's Basic/HRA policy percentages.
     """
     allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
-    if (country or "").upper() in ("PL", "MY", "BE"):   # BE: owner decision 2026-12-11 (all salary)
+    if (country or "").upper() in ("PL", "MY", "BE", "NZ"):   # BE: owner decision 2026-12-11; NZ: 2026-12-12 (all salary)
         # Owner decisions 2026-12-10 (Poland, then Malaysia): pay is the monthly salary (SALARY component); the org's
         # basic/HRA/special split is an India structure with no Polish or Malaysian pay component. Named allowances stay
-        # separate lines; the engine maps them to ALLOWANCE (ordinary remuneration).
+        # separate lines; the engine maps them to ALLOWANCE (ordinary remuneration). New Zealand (2026-12-12): the engine
+        # reads SALARY = basic and treats the rest as OTHER_EARNINGS, so a stored 50/20 split blocked every employee.
         basic = _round2(monthly_gross - allowance_total)
         return basic, Decimal("0"), Decimal("0"), allowance_items, allowance_total
     stored_basic = getattr(employee, "basic", None)
@@ -33173,7 +33174,7 @@ def _fill_missing_basic_hra(fields: dict, db: Session = None, organization_id: O
     Germany, Japan and South Africa are left blank (2026-12-11): none has an HRA structure (the Japan engine reads the whole monthly salary
     as Basic; the ZA engine refuses an invented "OTHER_EARNINGS" component as REVIEW, which blocked every template-imported employee), so a CTC-only employee must not be stored with an invented 50/20 Basic/Housing split (it then printed "Housing Allowance" and
     "Other Allowances" on the payslip)."""
-    if (fields.get("country_code") or "").upper() in ("DE", "JP", "ZA"):
+    if (fields.get("country_code") or "").upper() in ("DE", "JP", "ZA", "NZ"):
         return
     if fields.get("basic") is None or fields.get("hra") is None:
         default_basic, default_hra = _default_basic_hra_from_ctc(fields.get("ctc"), db, organization_id)
