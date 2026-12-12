@@ -89,6 +89,11 @@ class User(Base):
     support_grant_id = Column(Integer, nullable=True, index=True)
     # Employee persona only: the PayrollEmployee this login represents.
     self_service_employee_id = Column(Integer, nullable=True)
+    # Multi-organization step M1 (2026-12-12): the person behind this login. One
+    # LoginIdentity per email; today every identity has exactly one user row (the
+    # email stays unique on users). NULL = a legacy row the backfill left unlinked
+    # (a case-variant duplicate email) - it keeps working exactly as before.
+    identity_id = Column(Integer, ForeignKey("login_identities.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -105,6 +110,31 @@ class User(Base):
 
     def __repr__(self):
         return f"<User id={self.id} email={self.email!r} role={self.role}>"
+
+
+class LoginIdentity(Base):
+    """The person behind one or more login users (multi-organization, step M1).
+
+    One row per email (compared lower-cased and trimmed). Each organization keeps
+    its own ``users`` row for that person (role, active flag, organization_id), so
+    every request stays bound to exactly one user row and one organization: tenant
+    isolation is unchanged. In M1 this table only anchors the person; passwords,
+    MFA and sign-in links still live on ``users``. Holds no organization data; it
+    is deleted together with the last user row that points at it (user delete and
+    organization delete), so no email outlives its accounts.
+    """
+
+    __tablename__ = "login_identities"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(200), nullable=False)
+    email_normalized = Column(String(200), nullable=False, unique=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+def normalize_login_email(email) -> str:
+    return str(email or "").strip().lower()
 
 
 class SecurityActionPurpose(str, enum.Enum):
@@ -387,6 +417,90 @@ class OrganizationSsoDomain(Base):
     login_url = Column(String(500), nullable=False)
     is_active = Column(Boolean, nullable=False, default=True, server_default=true())
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+# ── Login identity bookkeeping (multi-organization step M1) ─────────────────
+# Every new user row is linked to the identity of its email; an identity that is
+# already used by ANOTHER user row is never shared here (that would join two
+# accounts) - the new row stays unlinked until the multi-organization flow (M2+)
+# links memberships deliberately. Emails stay unique on users in M1.
+from sqlalchemy import event as _sa_event  # noqa: E402
+
+
+def _identity_table():
+    return LoginIdentity.__table__
+
+
+def _link_identity(connection, user) -> None:
+    normalized = normalize_login_email(user.email)
+    if not normalized:
+        return
+    ident, users_t = _identity_table(), User.__table__
+    row = connection.execute(ident.select().where(ident.c.email_normalized == normalized)).first()
+    if row is None:
+        now = datetime.utcnow()
+        result = connection.execute(ident.insert().values(email=str(user.email).strip(), email_normalized=normalized,
+                                                          created_at=now, updated_at=now))
+        user.identity_id = result.inserted_primary_key[0]
+        return
+    in_use = connection.execute(users_t.select().where(users_t.c.identity_id == row.id)
+                                .with_only_columns(users_t.c.id).limit(1)).first()
+    if in_use is None:
+        user.identity_id = row.id                      # an orphan identity of this email: reuse it
+
+
+def _delete_identity_if_orphan(connection, identity_id) -> None:
+    if identity_id is None:
+        return
+    users_t = User.__table__
+    still_used = connection.execute(users_t.select().where(users_t.c.identity_id == identity_id)
+                                    .with_only_columns(users_t.c.id).limit(1)).first()
+    if still_used is None:
+        connection.execute(_identity_table().delete().where(_identity_table().c.id == identity_id))
+
+
+@_sa_event.listens_for(User, "before_insert")
+def _user_before_insert(_mapper, connection, user):
+    if getattr(user, "identity_id", None) is None:
+        _link_identity(connection, user)
+
+
+@_sa_event.listens_for(User, "before_update")
+def _user_before_update(_mapper, connection, user):
+    """An email change moves the row to the identity of the new email (never edits a shared identity)."""
+    from sqlalchemy import inspect as _inspect
+
+    history = _inspect(user).attrs.email.history
+    if not history.has_changes():
+        return
+    user.identity_id = None
+    _link_identity(connection, user)
+
+
+@_sa_event.listens_for(User, "after_update")
+def _user_after_update(_mapper, _connection, user):
+    """After the row's UPDATE: the identity it left is removed if nobody else uses it."""
+    from sqlalchemy import inspect as _inspect
+
+    for old_identity in _inspect(user).attrs.identity_id.history.deleted or ():
+        if old_identity is not None and old_identity != user.identity_id:
+            _delete_identity_if_orphan(_connection, old_identity)
+
+
+@_sa_event.listens_for(User, "after_delete")
+def _user_after_delete(_mapper, connection, user):
+    _delete_identity_if_orphan(connection, getattr(user, "identity_id", None))
+
+
+def delete_orphan_identities(db, identity_ids) -> int:
+    """For raw-SQL deletes of users (organization delete): remove the identities left with no user row."""
+    removed = 0
+    for identity_id in {i for i in identity_ids if i is not None}:
+        before = db.query(LoginIdentity.id).filter(LoginIdentity.id == identity_id).first()
+        _delete_identity_if_orphan(db.connection(), identity_id)
+        if before is not None and db.query(LoginIdentity.id).filter(LoginIdentity.id == identity_id).first() is None:
+            removed += 1
+    return removed
 
 
 from app.core import audit_immutability as _audit_immutability  # noqa: E402

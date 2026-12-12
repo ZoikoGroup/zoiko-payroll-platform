@@ -121,10 +121,12 @@ def test_deploy_drift_filter_explains_the_column():
     finally:
         os.chdir(here)
     from tests._mx_lifecycle_pending import CERT_RUN_PACK_COLUMNS, PAYSLIPS_MODULE_TABLES, SOCIAL_SIGN_IN_TABLES, BILLING_OVERHAUL_TABLES
+    from tests._mx_lifecycle_pending import pop_login_identity_columns
 
     assert tables == PAYSLIPS_MODULE_TABLES | SOCIAL_SIGN_IN_TABLES | BILLING_OVERHAUL_TABLES   # Payslips + social sign-in tables, pending on top
     # e4b7c2a9d1f3 (certification runs tied to a pack) is also pending on PARENT (sibling branch, merge c8d2f6a4e1b9).
     assert {t: columns.pop(t, None) for t in CERT_RUN_PACK_COLUMNS} == CERT_RUN_PACK_COLUMNS
+    assert pop_login_identity_columns(columns)   # + multi-org M1 login identities (9d4b6e2f7a1c)
     assert columns == {"payslip_items": {COLUMN}}
 
 
@@ -140,7 +142,7 @@ def test_revision_is_the_single_child_of_the_previous_head_and_the_head():
     assert sorted(children) == sorted([FILENAME, "e4b7c2a9d1f3_tie_certification_runs_to_a_pack.py"])
     script = ScriptDirectory.from_config(Config(str(BACKEND / "alembic.ini")))
     # e4b7c2a9d1f3 (certification runs tied to a pack) also grows from b5f3e8a1c6d9; merge c8d2f6a4e1b9 joins them.
-    assert list(script.get_heads()) == ["c2e7a4b9d1f3"]   # Belgium, on Malaysia b4d7e2a9c6f1, on Poland f3a8c6e1d4b7, on e6b2d8f4a1c3
+    assert list(script.get_heads()) == ["9d4b6e2f7a1c"]   # login identities, on Belgium c2e7a4b9d1f3, on Malaysia b4d7e2a9c6f1, on Poland f3a8c6e1d4b7, on e6b2d8f4a1c3
     assert REVISION in script.get_revision("c8d2f6a4e1b9").down_revision
     assert set(script.get_revision(PARENT).down_revision) == {"ad01fc67ce44", "d7a3f1c9e5b2"}
 

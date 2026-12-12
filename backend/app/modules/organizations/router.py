@@ -938,10 +938,18 @@ def delete_organization(
         text('DELETE FROM "security_action_tokens" WHERE organization_id = :org_id'),
         {"org_id": organization_id},
     )
+    # Multi-organization M1: the login identities of these users are removed with them unless the
+    # person still has a user row in another organization (no email outlives its accounts).
+    identity_ids = [row[0] for row in db.execute(
+        text('SELECT identity_id FROM "users" WHERE organization_id = :org_id AND identity_id IS NOT NULL'),
+        {"org_id": organization_id},
+    )]
     db.execute(
         text('DELETE FROM "users" WHERE organization_id = :org_id'),
         {"org_id": organization_id},
     )
+    from app.modules.auth.models import delete_orphan_identities
+    delete_orphan_identities(db, identity_ids)
 
     db.delete(org)
     db.commit()
