@@ -143,7 +143,8 @@ def test_single_head():
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(Config(str(BACKEND / "alembic.ini")))
-    assert list(script.get_heads()) == ["9d4b6e2f7a1c"]   # login identities, on Belgium c2e7a4b9d1f3, on Malaysia b4d7e2a9c6f1, on Poland f3a8c6e1d4b7, on merge e6b2d8f4a1c3 (Spain + e4b7c2a9d1f3)
+    assert list(script.get_heads()) == ["e5b8c2a7d9f4"]   # login identities, on Belgium c2e7a4b9d1f3, on Malaysia b4d7e2a9c6f1, on Poland f3a8c6e1d4b7, on merge e6b2d8f4a1c3 (Spain + e4b7c2a9d1f3)
+    assert script.get_revision("e5b8c2a7d9f4").down_revision == "9d4b6e2f7a1c"   # multi-org memberships (M2)
     assert set(script.get_revision("b5f3e8a1c6d9").down_revision) == {REVISION, "d7a3f1c9e5b2"}
 
 

@@ -114,3 +114,22 @@ def create_mfa_token(user_id: int, token_type: str) -> str:
 
 def decode_mfa_token(token: str, token_type: str) -> Optional[dict]:
     return _decode(token, expected_type=token_type)
+
+
+# ── Multi-organization sign-in: organization selection token ──────────────────
+# Issued only after the first factor (password / Google / Microsoft / Apple)
+# succeeded for a person with more than one organization. Short-lived
+# (ORG_SELECTION_TOKEN_MINUTES), single-use (its jti is revoked when redeemed),
+# bound to ONE login identity, and a distinct type so no endpoint that expects
+# an access token can accept it. It grants nothing by itself: redeeming it
+# re-checks that the identity owns an active row in the chosen organization.
+ORG_SELECTION_TOKEN_TYPE = "org_selection"
+
+
+def create_org_selection_token(identity_id: int, via: str = "password") -> str:
+    return _encode({"identity_id": int(identity_id), "via": via[:20]},
+                   timedelta(minutes=settings.ORG_SELECTION_TOKEN_MINUTES), ORG_SELECTION_TOKEN_TYPE)
+
+
+def decode_org_selection_token(token: str) -> Optional[dict]:
+    return _decode(token, expected_type=ORG_SELECTION_TOKEN_TYPE)

@@ -53,10 +53,15 @@ def test_email_is_still_unique_on_users(db, organization):
 
 
 def test_a_case_variant_email_is_never_joined_to_another_account(db, organization):
+    # M2: a second row for an existing email (any letter case) is refused unless
+    # the multi-organization code joins it on purpose - never silently linked.
+    from sqlalchemy.exc import IntegrityError
+
     first = _user(db, organization, "Same@Example.com")
-    second = _user(db, _org(db, "SYNTH3"), "same@example.com")      # different exact string: allowed today
     assert first.identity_id is not None
-    assert second.identity_id is None                               # left unlinked, never shares the identity
+    with pytest.raises(IntegrityError):
+        _user(db, _org(db, "SYNTH3"), "same@example.com")
+    db.rollback()
     assert len(_identities(db)) == 1
 
 

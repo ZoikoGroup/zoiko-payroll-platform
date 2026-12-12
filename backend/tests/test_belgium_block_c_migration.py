@@ -147,7 +147,8 @@ def test_revision_is_the_single_child_and_the_single_head():
     # joins it with Mexico's CFDI lifecycle, and merges d6b2e8f4a1c9 / e3f9a7c1b5d2 rejoin them all.
     # Single head: Malaysia b4d7e2a9c6f1, on Poland f3a8c6e1d4b7, on e6b2d8f4a1c3 (merge of Spain 86f1ec062709 +
     # e4b7c2a9d1f3, on b5f3e8a1c6d9).
-    assert list(script.get_heads()) == ["9d4b6e2f7a1c"]
+    assert list(script.get_heads()) == ["e5b8c2a7d9f4"]
+    assert script.get_revision("e5b8c2a7d9f4").down_revision == "9d4b6e2f7a1c"   # multi-org memberships (M2)
     assert script.get_revision("9d4b6e2f7a1c").down_revision == "c2e7a4b9d1f3"   # login identities (multi-org M1)
     assert script.get_revision("c2e7a4b9d1f3").down_revision == "b4d7e2a9c6f1"   # Belgium one-person approval
     assert script.get_revision("b4d7e2a9c6f1").down_revision == "f3a8c6e1d4b7"

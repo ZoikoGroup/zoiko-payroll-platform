@@ -201,6 +201,74 @@ class LoginResponse(BaseModel):
     # before re-authentication is required (None = no idle limit). Lets the
     # client warn before the deadline rather than sign the user out silently.
     refresh_idle_timeout_seconds: Optional[int] = None
+    # Multi-organization sign-in: the first factor succeeded for a person with
+    # more than one organization. ``selection_token`` (single use, minutes) +
+    # one of ``organizations`` go to /auth/select-organization.
+    organization_selection_required: bool = False
+    selection_token: Optional[str] = None
+    organizations: Optional[List["OrganizationChoice"]] = None
+
+
+class OrganizationChoice(BaseModel):
+    organization_id: int
+    organization_name: Optional[str] = None
+    organization_code: Optional[str] = None
+    country: Optional[str] = None
+    role: Optional[str] = None
+    current: bool = False
+
+
+class OrganizationSelectRequest(BaseModel):
+    selection_token: str = Field(..., alias="selectionToken", min_length=1, max_length=2000)
+    organization_id: int = Field(..., alias="organizationId")
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class SelectionTokenRequest(BaseModel):
+    selection_token: str = Field(..., alias="selectionToken", min_length=1, max_length=2000)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OrganizationChoicesResponse(BaseModel):
+    organizations: List[OrganizationChoice]
+
+
+class MyOrganizationsResponse(BaseModel):
+    multi_org_enabled: bool = False
+    can_create_organization: bool = False
+    organizations: List[OrganizationChoice]
+
+
+class SwitchOrganizationRequest(BaseModel):
+    organization_id: int = Field(..., alias="organizationId")
+    # The browser's current refresh token: its family is ended by the switch.
+    refresh_token: Optional[str] = Field(None, alias="refreshToken", max_length=4000)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class CreateOrganizationRequest(BaseModel):
+    """A signed-in person creates another organization (multi-organization).
+    The admin is the signed-in person - no name, email or password here."""
+    organization: str = Field(..., min_length=1, max_length=200)
+    industry: Optional[str] = None
+    company_type: Optional[str] = None
+    tax_no: Optional[str] = None
+    registration_number: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    country: Optional[str] = None
+    timezone: Optional[str] = "UTC"
+    phone: Optional[str] = None
+    terms_accepted: bool = Field(..., description="Whether the registration terms were accepted")
+    tax_identifiers: Optional[dict] = None
+    plan_code: Optional[str] = None
+
+
+class CreatedOrganizationResponse(BaseModel):
+    organization_id: int
+    organization_name: Optional[str] = None
+    organization_code: Optional[str] = None
 
 
 class MfaChallengeRequest(BaseModel):
@@ -277,3 +345,7 @@ class TrialStatusResponse(BaseModel):
     # A paid plan was already chosen (Stripe subscription, first charge
     # deferred to trial_expires_at) - the banner must not ask to choose again.
     has_payment_method: bool = False
+
+
+# OrganizationChoice is declared after LoginResponse.
+LoginResponse.model_rebuild()

@@ -68,7 +68,8 @@ def test_the_widening_revision_is_the_single_head_on_the_report_field_revision()
     # revision; merge b5f3e8a1c6d9 joins them; Spain 86f1ec062709 and e4b7c2a9d1f3 (certification runs
     # tied to a pack) grow from it, joined by merge c8d2f6a4e1b9, the single head.
     # Poland f3a8c6e1d4b7 and Malaysia b4d7e2a9c6f1 (one-person approval) sit on that merge; b4d7e2a9c6f1 is the head.
-    assert script.get_heads() == ["9d4b6e2f7a1c"]
+    assert script.get_heads() == ["e5b8c2a7d9f4"]
+    assert script.get_revision("e5b8c2a7d9f4").down_revision == "9d4b6e2f7a1c"   # multi-org memberships (M2)
     assert script.get_revision("9d4b6e2f7a1c").down_revision == "c2e7a4b9d1f3"   # login identities (multi-org M1)
     assert script.get_revision("c2e7a4b9d1f3").down_revision == "b4d7e2a9c6f1"   # Belgium one-person approval
     assert script.get_revision("b4d7e2a9c6f1").down_revision == "f3a8c6e1d4b7"

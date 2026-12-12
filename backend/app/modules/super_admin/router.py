@@ -329,7 +329,10 @@ def get_platform_user_detail(
                   .filter(AuthAuditEvent.user_id == user.id,
                           AuthAuditEvent.event_type == auth_audit.LOGIN_FAILED,
                           AuthAuditEvent.occurred_at >= datetime.utcnow() - timedelta(days=30)).count())
-    mfa = db.query(MfaCredential).filter(MfaCredential.user_id == user.id).first()
+    from app.modules.auth.mfa import factor_user_id
+
+    # MFA belongs to the person (multi-organization): show the person's factor.
+    mfa = db.query(MfaCredential).filter(MfaCredential.user_id == factor_user_id(db, user)).first()
     security = {
         "mfa_required": is_privileged(user),
         "mfa_enrolled_at": _as_utc(mfa.enrolled_at) if mfa else None,

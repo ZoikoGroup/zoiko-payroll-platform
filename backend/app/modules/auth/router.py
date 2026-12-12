@@ -32,6 +32,8 @@ from app.modules.auth import service
 from app.modules.auth.models import SecurityActionPurpose, User, UserRole
 from app.modules.auth.schemas import (
     ChangePasswordRequest,
+    CreatedOrganizationResponse,
+    CreateOrganizationRequest,
     ForgotPasswordRequest,
     GeneratedPasswordResponse,
     LoginRequest,
@@ -41,9 +43,14 @@ from app.modules.auth.schemas import (
     MfaEnrollConfirmRequest,
     MfaTokenRequest,
     LogoutRequest,
+    MyOrganizationsResponse,
+    OrganizationChoicesResponse,
+    OrganizationSelectRequest,
     RefreshRequest,
     RegisterRequest,
+    SelectionTokenRequest,
     SuccessResponse,
+    SwitchOrganizationRequest,
     TokenPasswordRequest,
     TrialRegisterRequest,
     TrialStatusResponse,
@@ -256,6 +263,12 @@ def google_callback(request: Request, code: Annotated[Optional[str], Query()] = 
         mfa_url = frontend + "/login#" + urlencode({"mfa_token": result["mfa_token"], "mfa_mode": result["mfa_mode"]})
         return _clear_google_state(RedirectResponse(mfa_url, status_code=302))
 
+    if result["action"] == "select":
+        # More than one organization: the login page asks which one to open.
+        # The single-use selection token travels in the fragment only.
+        select_url = frontend + "/login#" + urlencode({"selection_token": result["selection_token"]})
+        return _clear_google_state(RedirectResponse(select_url, status_code=302))
+
     # New Google identity: send to registration page pre-filled via the
     # pending token (never auto-create an account during Google sign-in).
     register_url = (
@@ -358,6 +371,9 @@ def _social_callback(request: Request, provider: str, db: Session, *, code, stat
     if result["action"] == "mfa":
         return _social_redirect(provider, frontend + "/login#" + urlencode(
             {"mfa_token": result["mfa_token"], "mfa_mode": result["mfa_mode"]}), status_code)
+    if result["action"] == "select":
+        return _social_redirect(provider, frontend + "/login#" + urlencode(
+            {"selection_token": result["selection_token"]}), status_code)
     return _social_redirect(provider, frontend + "/register?" + urlencode(
         {"pending": result["token"], "provider": provider, "email": result["email"]}), status_code)
 
@@ -593,6 +609,93 @@ def get_me_trial_status(
     return service.get_my_trial_status(db, current_user.organization_id)
 
 
+# ── Multi-organization sign-in (MULTI_ORG_ENABLED) ──────────────────────────
+# Every route below ends in a session for ONE user row in ONE organization; the
+# person proves who they are first (password / provider / current session).
+
+@router.post("/organization-choices", response_model=OrganizationChoicesResponse,
+             summary="Organizations a sign-in selection token may open (does not use the token)")
+@limiter.limit("20/minute")
+def organization_choices(request: Request, data: SelectionTokenRequest, db: Session = Depends(get_db)):
+    from app.modules.auth import memberships
+
+    return memberships.selection_choices(db, data.selection_token)
+
+
+@router.post("/select-organization", response_model=LoginResponse,
+             summary="Finish sign-in by choosing one of your organizations")
+@limiter.limit("10/minute")
+def select_organization(request: Request, data: OrganizationSelectRequest, db: Session = Depends(get_db)):
+    from app.modules.auth import memberships
+
+    user = memberships.redeem_selection(db, data.selection_token, data.organization_id, request)
+    return service.finish_sign_in(db, user, request)
+
+
+@router.get("/organizations", response_model=MyOrganizationsResponse,
+            summary="The organizations your login can open")
+def my_organizations(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.modules.auth import memberships
+
+    if not isinstance(current_user, User):
+        return {"multi_org_enabled": memberships.enabled(), "can_create_organization": False, "organizations": []}
+    return memberships.my_organizations(db, current_user)
+
+
+@router.post("/switch-organization", response_model=LoginResponse,
+             summary="Switch this browser to another of your organizations")
+@limiter.limit("20/minute")
+def switch_organization(
+    request: Request,
+    data: SwitchOrganizationRequest,
+    token: str = Depends(oauth2_scheme),
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from app.core.security import decode_access_token
+    from app.modules.auth import audit as auth_audit
+    from app.modules.auth import memberships
+
+    target = memberships.switch_target(db, current_user, data.organization_id, request)
+    payload = decode_access_token(token) or {}
+    memberships.end_current_session(db, current_user, payload, data.refresh_token)
+    memberships._audit(db, memberships.ORG_SWITCHED, user=current_user, request=request,
+                       reason=f"TO_ORG:{target.organization_id}")
+    memberships._audit(db, memberships.ORG_SWITCHED, user=target, request=request,
+                       reason=f"FROM_ORG:{current_user.organization_id}")
+    mfa_at = payload.get("mfa_at")
+    if mfa_at:
+        # The person's second factor (shared by all their organizations) was
+        # verified in this session: it carries over, unchanged in time.
+        auth_audit.record(db, auth_audit.LOGIN_SUCCESS, user=target, request=request, required=True)
+        return service.issue_session(db, target, request, mfa_at=int(mfa_at))
+    return service.finish_sign_in(db, target, request)
+
+
+@router.post("/organizations", response_model=CreatedOrganizationResponse,
+             summary="Create another organization with your login (you become its admin)")
+@limiter.limit("5/minute")
+def create_another_organization(
+    request: Request,
+    data: CreateOrganizationRequest,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from app.core.exceptions import ForbiddenException
+
+    if not isinstance(current_user, User):
+        raise ForbiddenException("You can't create an organization with this sign-in.")
+    registration = RegisterRequest.model_validate({
+        **data.model_dump(),
+        "name": current_user.full_name or current_user.email,
+        "email": current_user.email,
+        "password": None,
+        "auth_provider": "email",
+    })
+    return service.register_enterprise(db, registration, background_tasks, member_of=current_user)
+
+
 @router.post("/logout", response_model=SuccessResponse, summary="Logout")
 def logout(
     request: Request,
@@ -799,7 +902,11 @@ def resend_invite(
     user = db.query(User).filter(User.id == user_id, User.organization_id == org_id).first()
     if user is None:
         raise NotFoundException("User", "id")
-    if user.is_verified:
+    from app.modules.auth import memberships
+
+    # Multi-organization: a person already set up in ANY organization never
+    # gets an invite link (it could only replace their own password).
+    if user.is_verified or memberships.person_has_claimed_account(db, user):
         raise BadRequestException("This user has already set up their account.")
 
     # Same §04 supersession / idempotency / audit path as the original invite.

@@ -24,11 +24,13 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     false,
+    text,
     true,
 )
 from sqlalchemy.orm import relationship
@@ -52,9 +54,20 @@ class UserRole(str, enum.Enum):
 
 class User(Base):
     __tablename__ = "users"
+    # Multi-organization (step M2, 2026-12-12): one email may have one row per
+    # organization. Uniqueness is now: (email, organization_id) for tenant rows,
+    # email alone for platform rows (organization_id NULL), and one row per
+    # login identity per organization. The model listeners below refuse a second
+    # row for an email unless the multi-organization flow joins it on purpose.
+    __table_args__ = (
+        Index("uq_users_email_organization", "email", "organization_id", unique=True),
+        Index("uq_users_email_platform", "email", unique=True,
+              postgresql_where=text("organization_id IS NULL"), sqlite_where=text("organization_id IS NULL")),
+        Index("uq_users_identity_organization", "identity_id", "organization_id", unique=True),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
-    email = Column(String(200), unique=True, index=True, nullable=False)
+    email = Column(String(200), index=True, nullable=False)
     hashed_password = Column(String(255), nullable=False)
 
     role = Column(Enum(UserRole), nullable=False, default=UserRole.PAYROLL_ADMIN)
@@ -419,12 +432,24 @@ class OrganizationSsoDomain(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
-# ── Login identity bookkeeping (multi-organization step M1) ─────────────────
-# Every new user row is linked to the identity of its email; an identity that is
-# already used by ANOTHER user row is never shared here (that would join two
-# accounts) - the new row stays unlinked until the multi-organization flow (M2+)
-# links memberships deliberately. Emails stay unique on users in M1.
+# ── Login identity bookkeeping (multi-organization M1/M2) ───────────────────
+# Every new user row is linked to the identity of its email. An identity that is
+# already used by ANOTHER user row is joined ONLY when the multi-organization
+# code (auth/memberships.py) marks the new row with that identity on purpose
+# (``user._join_identity_id``), after checking who is asking. Anything else that
+# tries to create a second row for an existing email is refused with an
+# IntegrityError - the same outcome as the old UNIQUE(users.email), now also for
+# case variants. So no code path can silently attach an account to somebody
+# else's login.
 from sqlalchemy import event as _sa_event  # noqa: E402
+
+DUPLICATE_LOGIN_EMAIL = "An account with this email already exists."
+
+
+def _refuse_duplicate_email():
+    from sqlalchemy.exc import IntegrityError
+
+    raise IntegrityError("users.email", None, Exception(DUPLICATE_LOGIN_EMAIL))
 
 
 def _identity_table():
@@ -447,6 +472,11 @@ def _link_identity(connection, user) -> None:
                                 .with_only_columns(users_t.c.id).limit(1)).first()
     if in_use is None:
         user.identity_id = row.id                      # an orphan identity of this email: reuse it
+        return
+    if getattr(user, "_join_identity_id", None) == row.id:
+        user.identity_id = row.id                      # a deliberate membership (auth/memberships.py)
+        return
+    _refuse_duplicate_email()
 
 
 def _delete_identity_if_orphan(connection, identity_id) -> None:
