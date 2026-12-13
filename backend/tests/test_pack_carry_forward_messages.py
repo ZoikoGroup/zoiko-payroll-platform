@@ -5,7 +5,7 @@ from datetime import date
 
 import pytest
 
-CARRY = ["IE", "SE", "IT", "CH", "NZ", "JP"]
+CARRY = ["IE", "SE", "IT", "CH", "NZ", "JP", "SG"]
 END = date(2026, 12, 31)
 AFTER, WITHIN = date(2027, 1, 15), date(2026, 12, 10)
 
@@ -59,11 +59,11 @@ def test_with_no_ended_active_pack_to_carry_it_really_is_blocked_and_says_so(db,
 
 
 def test_a_country_that_does_not_carry_forward_still_blocks_and_still_says_so(db):
-    # Japan carries forward since 2026-12-13; Singapore still does not.
-    _pack(db, "SG")
-    assert _resolves(db, "SG", AFTER) is None
-    assert _row(db, "SG", AFTER)["status"] == "BLOCKED_NOW"
-    within = _row(db, "SG", WITHIN)
+    # Japan and Singapore carry forward since 2026-12-13; Hong Kong still does not.
+    _pack(db, "HK")
+    assert _resolves(db, "HK", AFTER) is None
+    assert _row(db, "HK", AFTER)["status"] == "BLOCKED_NOW"
+    within = _row(db, "HK", WITHIN)
     assert within["status"] == "SUCCESSOR_NEEDED" and "onward blocks" in within["message"] and "carried forward" not in within["message"]
 
 
@@ -82,9 +82,9 @@ def test_the_tenant_readiness_shows_no_pack_notice_for_a_carry_forward_country(d
 def test_a_blocking_country_still_gets_the_tenant_notice_and_says_blocks(db, organization):
     from app.modules.payroll import readiness
 
-    _pack(db, "SG")
-    out = readiness.payroll_readiness(db, organization.id, "SG", (date(2026, 12, 1), date(2026, 12, 31)), pay_date=WITHIN)
-    w = [x for x in out["warnings"] if x["key"] == "sg.pack.successor_needed"]
+    _pack(db, "HK")
+    out = readiness.payroll_readiness(db, organization.id, "HK", (date(2026, 12, 1), date(2026, 12, 31)), pay_date=WITHIN)
+    w = [x for x in out["warnings"] if x["key"] == "hk.pack.successor_needed"]
     assert w and "blocks" in w[0]["reason"] and "carried forward" not in w[0]["reason"]
 
 

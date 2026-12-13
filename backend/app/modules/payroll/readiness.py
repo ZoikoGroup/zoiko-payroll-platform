@@ -1515,8 +1515,9 @@ def _sg_employment_class(ctx: Ctx):
 REQUIREMENTS.append(Requirement(
     key="sg.employee.employment_class", country="SG", level="employee", category="EMP", label="Singapore employment class",
     fix=_employee_profile_fix("employment_class", "Employee form / import: Employment class (STANDARD unless one of the unsupported classes applies)"),
-    check=_sg_employment_class,
-    description="Required (SG-002): an unrecorded class is never assumed to be STANDARD; the preview and the run block this employee."))
+    check=_sg_employment_class, severity="warning",
+    description="Recommended (SG-002): until it is recorded the payroll calculates the employee as STANDARD and the "
+                "payslip records it (skip-and-continue, 2026-12-13)."))
 
 
 def _sg_cpf_facts(ctx: Ctx):
@@ -1605,9 +1606,11 @@ REQUIREMENTS.append(Requirement(
     fix=_employee_profile_fix("cpf_residency_status", "Employee form / import / bulk edit: date of birth, CPF residency "
                                                       "(SC / SPR / FOREIGN), work pass type (NONE for citizens and SPRs), "
                                                       "SPR effective date, NRIC/FIN"),
-    check=_sg_cpf_facts,
-    description="The CPF cohort and age band come from these facts; the preview and the run block the employee while one "
-                "is missing or contradictory (SG-001)."))
+    check=_sg_cpf_facts, severity="warning",
+    description="The CPF cohort and age band come from these facts. While one is missing or contradictory the payroll "
+                "uses a default (55-and-below rates, Singapore Citizen, work pass NONE, 3rd-year SPR) and the payslip "
+                "records it; a missing NRIC is a review item at approval and the CPF EZPay file waits for it "
+                "(skip-and-continue, 2026-12-13)."))
 
 
 # ═════════════════════════════════ SERVICE ═════════════════════════════════

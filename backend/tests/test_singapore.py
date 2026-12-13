@@ -131,6 +131,11 @@ def _trace(out):
     return out["sgp_calculation_trace"]
 
 
+def _fallback_codes(out):
+    """Skip-and-continue (2026-12-13): the fallback codes the payslip trace records."""
+    return {f["code"] for f in _trace(out).get("fallbacks") or []}
+
+
 _WEEK5 = {"workPattern": "5_DAY", "unpaidDates": []}   # MOM Monday–Friday week, no no-pay days
 
 
@@ -220,10 +225,15 @@ def test_age_band_changes_the_month_after_the_birthday(boundary, before, after):
     assert months == {5: before, 6: before, 7: after}   # month before, birthday month, month after
 
 
-def test_boundary_age_blocks_without_the_age_rule():
+def test_boundary_age_uses_cpf_boards_rule_without_the_age_rule_row():
+    # Skip-and-continue (2026-12-13): the payslip uses CPF Board's published rule and records it; outside the
+    # calculation (readiness, preflight) the missing row is still reported.
     rates = _rate_map(cpf_age_band_semantics=None)
+    out = singapore.calculate(_ctx("6000", date_of_birth=_dob_for_age(55), rate_map=rates))
+    assert "SG_AGE_RULE_STANDARD" in _fallback_codes(out)
+    assert out["employee_pension"] == singapore.calculate(_ctx("6000", date_of_birth=_dob_for_age(55)))["employee_pension"]
     with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_ctx("6000", date_of_birth=_dob_for_age(55), rate_map=rates))
+        singapore.resolve_cpf_age_band(_dob_for_age(55), date(2026, 6, 1), date(2026, 6, 30), rates)
     assert exc.value.key == "cpf_age_band_semantics"
 
 
@@ -261,9 +271,11 @@ def test_spr_year1_above_65_uses_the_single_above_65_group():
         assert (out["employee_pension"], out["employer_pension"]) == (D("300"), D("210"))  # 8.5% / 5%
 
 
-def test_mid_month_spr_conversion_blocks():
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_spr(date(2026, 6, 15), date(2026, 6, 30)))
+def test_mid_month_spr_conversion_is_treated_as_spr_for_the_whole_month():
+    out = singapore.calculate(_spr(date(2026, 6, 15), date(2026, 6, 30)))
+    assert "SG_SPR_MID_MONTH" in _fallback_codes(out) and _trace(out)["cohort"] == "SPR1_GG"
+    with pytest.raises(SingaporeCalculationBlockedError) as exc:          # still reported outside the calculation
+        singapore.resolve_spr_year(date(2026, 6, 15), date(2026, 6, 1), date(2026, 6, 30))
     assert exc.value.key == "sgp_spr_effective_date"
 
 
@@ -291,16 +303,17 @@ def test_low_wage_boundaries(gross, total, ee):
     assert out["employee_pension"] + out["employer_pension"] == D(total)
 
 
-def test_missing_cpf_rows_block():
-    with pytest.raises(SingaporeCalculationBlockedError):
-        singapore.calculate(_ctx("6000", slabs=_slabs(without_cpf=True)))
+def test_missing_cpf_rows_skip_cpf_and_record_it():
+    out = singapore.calculate(_ctx("6000", slabs=_slabs(without_cpf=True)))
+    assert out["employee_pension"] == 0 and out["employer_pension"] == 0
+    assert _trace(out)["cpf"]["status"] == "SKIPPED" and "SG_CPF_SKIPPED" in _fallback_codes(out)
 
 
-def test_overlapping_cpf_rows_block():
+def test_overlapping_cpf_rows_use_the_newest_and_record_it():
     dup = Slab(D("750"), None, "CPF_RATE_BAND", "SC_SPR3", D("20"), D("17"), tax_regime="AGE_LE_55",
                assessment_basis="FULL", rate_label="DUP")
-    with pytest.raises(SingaporeCalculationBlockedError, match="overlapping"):
-        singapore.calculate(_ctx("6000", slabs=_slabs([dup])))
+    out = singapore.calculate(_ctx("6000", slabs=_slabs([dup])))
+    assert "SG_OVERLAPPING_BAND" in _fallback_codes(out) and out["employee_pension"] > 0
 
 
 # ── OW ceiling / rounding ────────────────────────────────────────────────
@@ -476,17 +489,16 @@ def test_Q_shortfall_trace_preserves_original_and_final_figures():
     assert aug["allocations"][0]["reason"].startswith("AW ceiling re-calculated")
 
 
-def test_aw_without_ytd_accumulator_blocks():
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_ctx("9000", additional_compensation=D("1000"), ytd_cpf_ow_subject_before=None))
-    assert exc.value.key == "ytd_cpf_accumulator"
+def test_aw_without_ytd_accumulator_takes_the_year_to_date_as_zero():
+    out = singapore.calculate(_ctx("9000", additional_compensation=D("1000"), ytd_cpf_ow_subject_before=None))
+    assert "SG_YTD_DEFAULT" in _fallback_codes(out) and out["employee_pension"] > 0
 
 
-def test_final_month_true_up_blocks_when_ledger_does_not_reconcile():
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_ctx("10000", pay_date=date(2026, 12, 31), ytd_cpf_ow_subject_before=D("88000"),
-                                 ytd_cpf_aw_subject_before=D("6000"), ytd_cpf_aw_paid_before=D("20000"), sgp_aw_ledger=[]))
-    assert exc.value.key == "sgp_aw_ledger"
+def test_final_month_true_up_is_skipped_when_ledger_does_not_reconcile():
+    out = singapore.calculate(_ctx("10000", pay_date=date(2026, 12, 31), ytd_cpf_ow_subject_before=D("88000"),
+                                   ytd_cpf_aw_subject_before=D("6000"), ytd_cpf_aw_paid_before=D("20000"), sgp_aw_ledger=[]))
+    assert "SG_AW_TRUEUP_SKIPPED" in _fallback_codes(out)
+    assert _trace(out)["cpf"]["additionalWages"]["shortfallAwSubject"] == "0"
 
 
 # ── SDL ───────────────────────────────────────────────────────────────────
@@ -536,11 +548,14 @@ def test_multiple_shg_funds_are_summed_as_employee_deduction():
 ])
 def test_shg_residency_eligibility(residency, work_pass, fund, eligible):
     ctx = _ctx("5000", sgp_cpf_residency_status=residency, sgp_work_pass_type=work_pass, sgp_shg_funds=fund)
+    out = singapore.calculate(ctx)
     if eligible:
-        assert singapore.calculate(ctx)["professional_tax"] > 0
+        assert out["professional_tax"] > 0
     else:
+        # Skip-and-continue (2026-12-13): a fund the employee cannot belong to is not deducted, and the trace says so.
+        assert out["professional_tax"] == 0 and "SG_SHG_SKIPPED" in _fallback_codes(out)
         with pytest.raises(SingaporeCalculationBlockedError) as exc:
-            singapore.calculate(ctx)
+            singapore.validate_shg_eligibility([fund], residency, work_pass)
         assert exc.value.key == "sgp_shg_funds"
 
 
@@ -559,11 +574,10 @@ def test_unrecorded_shg_is_none(value):
     assert singapore.calculate(_ctx("6000", sgp_shg_funds=value)) is not None
 
 
-def test_missing_shg_band_blocks():
+def test_missing_shg_band_skips_that_fund():
     slabs = [s for s in SLABS if s.filing_status != "ECF"]
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_ctx("6000", sgp_shg_funds="ECF", slabs=slabs))
-    assert exc.value.key == "shg:ECF"
+    out = singapore.calculate(_ctx("6000", sgp_shg_funds="ECF", slabs=slabs))
+    assert out["professional_tax"] == 0 and "SG_SHG_SKIPPED" in _fallback_codes(out)
 
 
 # ── Foreign worker levy (employer cost) ──────────────────────────────────
@@ -574,25 +588,26 @@ def test_s_pass_levy_is_employer_cost_and_never_reduces_net_pay():
     assert (r.total_deductions, r.net_pay) == (D("0.00"), D("5000.00"))
 
 
-def test_s_pass_partial_month_levy_is_blocked_not_guessed():
+def test_s_pass_partial_month_levy_is_skipped_not_guessed():
     out = singapore.calculate(_ctx("5000", sgp_cpf_residency_status="FOREIGN", sgp_work_pass_type="S_PASS",
                                    date_of_joining=date(2026, 6, 10), sgp_employment_facts=_WEEK5))
-    assert out["employer_eht"] == D("0") and _trace(out)["fwl"]["status"] == "BLOCKED"
+    assert out["employer_eht"] == D("0") and _trace(out)["fwl"]["status"] == "SKIPPED"
+    assert "SG_FWL_SKIPPED" in _fallback_codes(out)
 
 
-def test_work_permit_levy_without_worker_levy_facts_is_blocked():
+def test_work_permit_levy_without_worker_levy_facts_is_skipped():
     """Phase 5: the levy is priced (MOM sector pages), but a Work Permit holder
-    without sector / skill / tier is never guessed."""
+    without sector / skill / tier is never guessed — not charged, and recorded (2026-12-13)."""
     out = singapore.calculate(_ctx("2500", sgp_cpf_residency_status="FOREIGN", sgp_work_pass_type="WORK_PERMIT"))
-    assert _trace(out)["fwl"]["status"] == "BLOCKED"
+    assert _trace(out)["fwl"]["status"] == "SKIPPED"
     assert "sector, skill level" in _trace(out)["fwl"]["detail"]
-    assert out["employer_eht"] == D("0")
+    assert out["employer_eht"] == D("0") and "SG_FWL_SKIPPED" in _fallback_codes(out)
 
 
-def test_missing_s_pass_levy_row_is_blocked():
+def test_missing_s_pass_levy_row_is_skipped():
     out = singapore.calculate(_ctx("5000", sgp_cpf_residency_status="FOREIGN", sgp_work_pass_type="S_PASS",
                                    rate_map=_rate_map(fwl_s_pass_monthly=None)))
-    assert _trace(out)["fwl"]["status"] == "BLOCKED"
+    assert _trace(out)["fwl"]["status"] == "SKIPPED" and out["employer_eht"] == D("0")
 
 
 # ── LQS ───────────────────────────────────────────────────────────────────
@@ -646,20 +661,44 @@ def test_missing_statutory_parameter_blocks_never_defaults(missing):
     assert exc.value.key == missing
 
 
+@pytest.mark.parametrize("overrides,code,same_as_citizen", [
+    (dict(sgp_cpf_residency_status=None), "SG_RESIDENCY_DEFAULT", True),
+    (dict(sgp_work_pass_type=None), "SG_WORK_PASS_DEFAULT", True),
+    (dict(sgp_work_pass_type="EP"), "SG_FACTS_CONTRADICTORY", True),
+    (dict(sgp_cpf_residency_status="FOREIGN", sgp_work_pass_type="NONE"), "SG_WORK_PASS_DEFAULT", False),
+    (dict(sgp_cpf_residency_status="SPR", sgp_spr_effective_date=None), "SG_SPR_YEAR_DEFAULT", True),
+    (dict(sgp_cpf_residency_status="SPR", sgp_spr_effective_date=date(2020, 1, 1), sgp_work_pass_type="EP"),
+     "SG_FACTS_CONTRADICTORY", True),
+    (dict(date_of_birth=None), "SG_AGE_BAND_DEFAULT", True),
+    (dict(pay_frequency="Weekly"), "SG_PAY_FREQUENCY", True),
+])
+def test_missing_or_contradictory_facts_use_defaults_and_record_them(overrides, code, same_as_citizen):
+    # Skip-and-continue (2026-12-13): citizen / NONE / 55-and-below / 3rd-year SPR defaults; a foreigner with no
+    # pass is an EP holder (no CPF).
+    citizen = singapore.calculate(_ctx("6000"))
+    out = singapore.calculate(_ctx("6000", **overrides))
+    assert code in _fallback_codes(out)
+    if same_as_citizen:
+        assert (out["employee_pension"], out["employer_pension"]) == (citizen["employee_pension"], citizen["employer_pension"])
+    else:
+        assert out["employee_pension"] == 0 and _trace(out)["fwl"]["status"] == "NOT_APPLICABLE"
+
+
+def test_a_missing_pay_date_still_blocks():
+    with pytest.raises(SingaporeCalculationBlockedError) as exc:
+        singapore.calculate(_ctx("6000", pay_date=None))
+    assert exc.value.key == "pay_date"
+
+
 @pytest.mark.parametrize("overrides,key", [
     (dict(sgp_cpf_residency_status=None), "sgp_cpf_residency_status"),
-    (dict(sgp_work_pass_type=None), "sgp_work_pass_type"),
     (dict(sgp_work_pass_type="EP"), "sgp_work_pass_type"),
-    (dict(sgp_cpf_residency_status="FOREIGN", sgp_work_pass_type="NONE"), "sgp_work_pass_type"),
     (dict(sgp_cpf_residency_status="SPR", sgp_spr_effective_date=None), "sgp_spr_effective_date"),
-    (dict(sgp_cpf_residency_status="SPR", sgp_spr_effective_date=date(2020, 1, 1), sgp_work_pass_type="EP"), "sgp_work_pass_type"),
-    (dict(date_of_birth=None), "date_of_birth"),
-    (dict(pay_frequency="Weekly"), "pay_frequency"),
-    (dict(pay_date=None), "pay_date"),
 ])
-def test_missing_or_contradictory_facts_block(overrides, key):
+def test_the_cohort_check_still_reports_missing_facts_outside_the_calculation(overrides, key):
+    ctx = _ctx("6000", **overrides)
     with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_ctx("6000", **overrides))
+        singapore.resolve_cpf_cohort(ctx, date(2026, 6, 1), date(2026, 6, 30))
     assert exc.value.key == key
 
 
@@ -1118,10 +1157,10 @@ def test_rule_can_move_a_component_to_aw_or_make_it_non_cpf():
     assert _trace(out)["inputs"]["nonCpfWages"] == "1000"
 
 
-def test_contradictory_classification_blocks():
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_ctx("6000", sgp_cpf_wage_classification=_classified(ow={"basic": True}, aw={"basic": True})))
-    assert exc.value.key == "cpf_wage_classification:basic"
+def test_contradictory_classification_is_treated_as_ordinary_wages():
+    out = singapore.calculate(_ctx("6000", sgp_cpf_wage_classification=_classified(ow={"basic": True}, aw={"basic": True})))
+    assert "SG_WAGE_CLASS_OW" in _fallback_codes(out)
+    assert out["employee_pension"] == singapore.calculate(_ctx("6000"))["employee_pension"]
 
 
 def test_classification_components_never_double_count():
@@ -1198,8 +1237,13 @@ def test_backend_preview_returns_blocked_reason(db):
     from app.modules.payroll import service
 
     pack = _seed(db)
-    out = service.preview_singapore_calculation(db, _preview_data(pack.id, residencyStatus=None))
-    assert out["blocked"] is True and out["blockedKey"] == "sgp_cpf_residency_status"
+    # Skip-and-continue (2026-12-13): a missing residency is calculated as a citizen ...
+    assert service.preview_singapore_calculation(db, _preview_data(pack.id, residencyStatus=None))["blocked"] is False
+    # ... while an unknown CPF arrangement code still blocks, with the engine's own reason.
+    out = service.preview_singapore_calculation(db, _preview_data(pack.id, residencyStatus="SPR",
+                                                                  sprEffectiveDate=date(2025, 6, 1),
+                                                                  contributionArrangement="XX"))
+    assert out["blocked"] is True and out["blockedKey"] == "sgp_cpf_contribution_arrangement"
 
 
 def test_backend_preview_rejects_non_singapore_pack(db):
@@ -1367,20 +1411,18 @@ def test_other_months_are_not_aggregated():
     assert june["employee_pension"] == D("1200") and "monthToDate" not in _trace(june)
 
 
-def test_month_recalculated_below_amount_already_booked_blocks():
+def test_month_recalculated_below_amount_already_booked_books_zero():
     first = singapore.calculate(_ctx("6000"))
     tampered = {**_trace(first), "paymentId": "PS-1", "result": {**_trace(first)["result"], "employeeCpf": "5000"}}
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_ctx("100", ytd_cpf_ow_subject_before=D("6000"), sgp_month_to_date=[tampered]))
-    assert exc.value.key == "cpf_total"   # month total checked first
+    out = singapore.calculate(_ctx("100", ytd_cpf_ow_subject_before=D("6000"), sgp_month_to_date=[tampered]))
+    assert "SG_NO_REFUND_NETTING" in _fallback_codes(out) and out["employee_pension"] == 0
 
 
-def test_status_change_within_the_month_blocks():
+def test_status_change_within_the_month_uses_this_payslips_cohort():
     first = singapore.calculate(_ctx("6000"))
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_then(first, gross=D("1000"), basic=D("1000"),
-                                  sgp_cpf_residency_status="FOREIGN", sgp_work_pass_type="EP"))
-    assert exc.value.key == "cpf_cohort_within_month"
+    out = singapore.calculate(_then(first, gross=D("1000"), basic=D("1000"),
+                                    sgp_cpf_residency_status="FOREIGN", sgp_work_pass_type="EP"))
+    assert "SG_MONTH_FACTS_CHANGED" in _fallback_codes(out) and _trace(out)["cohort"] == "NOT_CPF_ELIGIBLE"
 
 
 def test_month_to_date_loader_reads_only_earlier_payslips_of_the_same_month(db, organization):
@@ -1637,9 +1679,9 @@ def test_s_pass_issued_mid_month_levies_days_from_the_issue_day():
     assert (amount, fwl["daysLevied"], fwl["dailyRate"], fwl["basis"]) == (_DAILY * 15, 15, "21.37", "DAILY")
 
 
-def test_s_pass_ending_mid_month_is_blocked_without_the_authoritative_end_day_rule():
+def test_s_pass_ending_mid_month_is_skipped_without_the_authoritative_end_day_rule():
     amount, fwl = _levy(date(2026, 6, 30), issued=date(2025, 1, 1), ends=date(2026, 6, 10))
-    assert (amount, fwl["status"]) == (D("0"), "BLOCKED") and "AUTHORITATIVE VALUE REQUIRED" in fwl["detail"]
+    assert (amount, fwl["status"]) == (D("0"), "SKIPPED") and "AUTHORITATIVE VALUE REQUIRED" in fwl["detail"]
 
 
 def test_s_pass_ending_mid_month_with_a_configured_end_day_rule():
@@ -1678,7 +1720,7 @@ def test_s_pass_not_charged_twice_across_payslips_of_one_month():
 def test_s_pass_null_dates_keep_the_previous_behaviour():
     assert _levy(date(2026, 6, 30))[0] == D("650")                                           # full month still levied
     amount, fwl = _levy(date(2026, 6, 30), date_of_joining=date(2026, 6, 10), sgp_employment_facts=_WEEK5)
-    assert (amount, fwl["status"]) == (D("0"), "BLOCKED")                                   # partial never guessed
+    assert (amount, fwl["status"]) == (D("0"), "SKIPPED")                                   # partial never guessed
 
 
 def test_s_pass_dates_validation_and_column_mapping():
@@ -2262,18 +2304,20 @@ def test_sg011_december_paid_in_january():
     assert (late_month, rule) == ("2027-01", "LATE_OW_IS_AW_FOR_PAYABLE_MONTH")
 
 
-def test_sg011_blocks_a_period_spanning_two_calendar_months():
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        _wm(date(2026, 6, 30), date(2026, 5, 25), date(2026, 6, 24))
+def test_sg011_a_period_spanning_two_calendar_months_uses_the_period_end_month():
+    out, wage_month, _rule = _wm(date(2026, 6, 30), date(2026, 5, 25), date(2026, 6, 24))
+    assert wage_month == "2026-06" and "SG_PERIOD_TWO_MONTHS" in _fallback_codes(out)
+    with pytest.raises(SingaporeCalculationBlockedError) as exc:                 # still reported outside the calculation
+        singapore.resolve_wage_month(date(2026, 6, 30), date(2026, 5, 25), date(2026, 6, 24))
     assert exc.value.key == "payroll_period"
 
 
-def test_sg011_blocks_aw_in_a_payslip_whose_ow_belongs_to_the_previous_month():
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        _wm(date(2026, 7, 10), date(2026, 6, 1), date(2026, 6, 30), gross="8000", additional_compensation=D("2000"))
-    assert exc.value.key == "aw_wage_month"
+def test_sg011_aw_in_a_payslip_whose_ow_belongs_to_the_previous_month_is_counted_in_that_month():
+    out, wage_month, _rule = _wm(date(2026, 7, 10), date(2026, 6, 1), date(2026, 6, 30), gross="8000",
+                                 additional_compensation=D("2000"))
+    assert wage_month == "2026-06" and "SG_AW_IN_OW_MONTH" in _fallback_codes(out)
     same_month = _wm(date(2026, 6, 30), date(2026, 6, 1), date(2026, 6, 30), gross="8000", additional_compensation=D("2000"))
-    assert same_month[1] == "2026-06"                                            # bonus in its own month is fine
+    assert same_month[1] == "2026-06" and "SG_AW_IN_OW_MONTH" not in _fallback_codes(same_month[0])
 
 
 def test_sg011_without_a_period_keeps_the_pay_date_month():
@@ -2933,11 +2977,16 @@ def test_preflight_dry_runs_the_engine_read_only_and_reports_its_blocks(db, orga
     ok = _sg_employee(db, organization.id, "PFOK")
     missing = _sg_employee(db, organization.id, "PFMISS", sgp_cpf_residency_status=None)
     no_nric = _sg_employee(db, organization.id, "PFNRIC", compliance_fields={})
+    bad = _sg_employee(db, organization.id, "PFBAD", sgp_cpf_residency_status="SPR", sgp_spr_effective_date=date(2025, 12, 1),
+                       sgp_cpf_contribution_arrangement="XX")
     result = service.sg_payroll_preflight(db, organization.id, run.id)
     assert result["status"] == "BLOCKED" and result["pack"] == "SG-PAYROLL-2026 v1.2"
-    assert "ENGINE_BLOCK:sgp_cpf_residency_status" in _codes(result, missing)
+    # Skip-and-continue (2026-12-13): a missing residency is calculated (citizen); a missing NRIC is a review item;
+    # an unknown arrangement code is still an engine block.
     blocks = lambda e: {c["code"] for c in result["checks"] if c.get("employeeId") == e.id and c["severity"] == "BLOCK"}  # noqa: E731
-    assert blocks(no_nric) == {"NRIC_MISSING"} and not blocks(ok)
+    assert not blocks(missing) and not blocks(no_nric) and not blocks(ok)
+    assert "NRIC_MISSING" in _codes(result, no_nric)
+    assert blocks(bad) == {"ENGINE_BLOCK:sgp_cpf_contribution_arrangement"}
     assert db.query(PayslipItem).count() == 0 and db.query(PayrollYtdAccumulator).count() == 0   # nothing written
 
 
@@ -2982,8 +3031,7 @@ def test_ir21_is_opened_on_termination_and_blocks_or_holds_the_run(db, organizat
         _route("/api/payroll/singapore/employees/{employee_id}/cessation", "POST"))
 
 
-def test_approval_is_refused_while_preflight_blocks(db, organization, monkeypatch):
-    from fastapi import HTTPException
+def test_a_missing_nric_no_longer_refuses_approval(db, organization, monkeypatch):
     from app.modules.payroll import service
     from app.modules.payroll.models import PayrollStatus
 
@@ -2994,10 +3042,11 @@ def test_approval_is_refused_while_preflight_blocks(db, organization, monkeypatc
     db.commit()
     emp.compliance_fields = {}                                   # NRIC removed after calculation
     db.commit()
-    with pytest.raises(HTTPException) as exc:
-        service.advance_payroll_run_status(db, run.id, CHECKER.id, organization.id)
-    assert exc.value.status_code == 409 and "NRIC_MISSING" in exc.value.detail
-    assert db.get(type(run), run.id).status == PayrollStatus.REVIEW
+    # Skip-and-continue (2026-12-13): a review item (WARN), not a block; the CPF EZPay file still waits for the NRIC.
+    checks = service.sg_payroll_preflight(db, organization.id, run.id)["checks"]
+    assert [c["severity"] for c in checks if c["code"] == "NRIC_MISSING"] == ["WARN"]
+    service.advance_payroll_run_status(db, run.id, CHECKER.id, organization.id)
+    assert db.get(type(run), run.id).status != PayrollStatus.REVIEW
 
 
 def test_approval_binds_a_fingerprint_and_sg032_changes_invalidate_it(db, organization, monkeypatch):
@@ -3137,15 +3186,16 @@ def test_partial_month_work_permit_levy_uses_mom_daily_rate_from_issue_day():
     assert out["employer_eht"] == D("19.73") * 15
 
 
-def test_work_permit_ending_within_the_month_is_blocked_without_the_end_day_rule():
+def test_work_permit_ending_within_the_month_is_skipped_without_the_end_day_rule():
     out = _wp(sgp_work_pass_issue_date=date(2024, 1, 1), sgp_work_pass_end_date=date(2026, 10, 20))
-    assert _trace(out)["fwl"]["status"] == "BLOCKED" and "fwl_work_permit_end_day_basis" in _trace(out)["fwl"]["detail"]
+    assert _trace(out)["fwl"]["status"] == "SKIPPED" and "fwl_work_permit_end_day_basis" in _trace(out)["fwl"]["detail"]
 
 
-def test_work_permit_levy_fails_closed_on_bad_facts_and_unevidenced_months():
+def test_work_permit_levy_is_skipped_on_bad_facts_and_unevidenced_months():
     assert "does not exist" in _trace(_wp(sector="SERVICES", tier="NTS"))["fwl"]["detail"]
     early = _wp(pay_date=date(2026, 8, 31))                               # before the rate is evidenced (24 Sep 2026)
-    assert _trace(early)["fwl"]["status"] == "BLOCKED" and "no MOM Work Permit levy row" in _trace(early)["fwl"]["detail"]
+    assert _trace(early)["fwl"]["status"] == "SKIPPED" and "no MOM Work Permit levy row" in _trace(early)["fwl"]["detail"]
+    assert early["employer_eht"] == D("0")
     assert _wp(sector="CONSTRUCTION", tier="NO_CERT", skill="R1")["employer_eht"] == D("900")   # regardless of skill
     assert _wp(sector="MARINE_SHIPYARD", tier=None, skill="R1")["employer_eht"] == D("350")
 
@@ -3665,6 +3715,7 @@ def test_loan_deduction_reduces_net_pay_and_stops_when_collected(db, organizatio
 def test_invalid_deductions_never_pass_silently(db, organization, monkeypatch):
     from app.core.exceptions import BadRequestException
     from app.modules.payroll import service
+    from app.modules.payroll.models import PayslipItem
 
     run = _pf_run(db, organization, monkeypatch)
     emp = _sg_employee(db, organization.id, "SGBAD", sgp_cpf_residency_status="FOREIGN", sgp_work_pass_type="EP",
@@ -3674,10 +3725,13 @@ def test_invalid_deductions_never_pass_silently(db, organization, monkeypatch):
     with pytest.raises(BadRequestException, match="reference and date"):
         _deduction(db, organization, emp, "COOPERATIVE", evidence_ref="")
     _deduction(db, organization, emp, "ACCOMMODATION", evidence_ref="ACC-OK", amount=D("3000"), total_to_collect=None)
-    with pytest.raises(Exception) as exc:                                   # 3,000 > 25% of 10,000 → the run BLOCKS
-        service.generate_payslips_for_run(db, run, organization.id)
-    assert "25" in str(exc.value) or "salary_deductions" in str(exc.value)
-    assert "ENGINE_BLOCK:salary_deductions" in _codes(service.sg_payroll_preflight(db, organization.id, run.id), emp)
+    # Skip-and-continue (2026-12-13): 3,000 > 25% of 10,000 — the run is not blocked; the deduction is cut to the
+    # 2,500 MOM allows and the payslip records why.
+    service.generate_payslips_for_run(db, run, organization.id)
+    trace = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).one().sgp_calculation_trace
+    assert D(trace["salaryDeductions"]["total"]) == D("2500")
+    assert "SG_DEDUCTION_CAPPED" in {f["code"] for f in trace["fallbacks"]}
+    assert not any(c.startswith("ENGINE_BLOCK") for c in _codes(service.sg_payroll_preflight(db, organization.id, run.id), emp))
 
 
 def test_deduction_routes_are_sg_only_and_rbac(db, organization):
@@ -3859,11 +3913,11 @@ def test_spr_year_transitions_follow_the_cpf_board_rule(spr_date, pay_date, expe
     assert (_trace(out)["cohort"] if expected else _trace(out)["cohort"]) == (expected or "NOT_CPF_ELIGIBLE")
 
 
-def test_mid_month_spr_conversion_stays_blocked_pending_cpf_evidence():
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_ctx("6000", sgp_cpf_residency_status="SPR", sgp_spr_effective_date=date(2026, 5, 16),
-                                 sgp_cpf_contribution_arrangement="GG", pay_date=date(2026, 5, 31)))
-    assert exc.value.key == "sgp_spr_effective_date" and "SG-009" in exc.value.reason
+def test_mid_month_spr_conversion_is_spr_for_the_month_pending_cpf_evidence():
+    out = singapore.calculate(_ctx("6000", sgp_cpf_residency_status="SPR", sgp_spr_effective_date=date(2026, 5, 16),
+                                   sgp_cpf_contribution_arrangement="GG", pay_date=date(2026, 5, 31)))
+    assert "SG_SPR_MID_MONTH" in _fallback_codes(out) and _trace(out)["cohort"] == "SPR1_GG"
+    assert any("SG-009" in f["detail"] for f in _trace(out)["fallbacks"])
 
 
 # WS9 — SG-047 disaster-recovery freeze.
@@ -3965,23 +4019,25 @@ def test_half_day_no_pay_leave_counts_half():
     assert (month["noPayDays"], month["daysWorked"], month["salary"]) == ("0.5", "21.5", "5863.64")   # 6,000 × 21.5 / 22
 
 
-def test_incomplete_month_fails_closed():
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:          # no work pattern
-        singapore.calculate(_jctx(date_of_joining=date(2026, 6, 16), sgp_employment_facts={"unpaidDates": []}))
+def test_incomplete_month_uses_defaults_and_records_them():
+    # Skip-and-continue (2026-12-13): no work pattern = 5-day week; an unusual rest day is ignored; part-time uses
+    # the same MOM formula; undated no-pay days count as working days not worked; salary outside the employment is
+    # paid as entered. Each is recorded.
+    no_pattern = singapore.calculate(_jctx(date_of_joining=date(2026, 6, 16), sgp_employment_facts={"unpaidDates": []}))
+    assert _trace(no_pattern)["incompleteMonth"]["workPattern"] == "5_DAY"
+    rest_day = singapore.calculate(_jctx(date_of_joining=date(2026, 6, 16),
+                                         sgp_employment_facts={"workPattern": "6_DAY", "restDay": "WED", "unpaidDates": []}))
+    part_time = singapore.calculate(_jctx(date_of_joining=date(2026, 6, 16), employment_type="part_time"))
+    undated = singapore.calculate(_ctx("6000", unpaid_leave_days=2))
+    month = _trace(undated)["incompleteMonth"]
+    assert month["status"] == "INCOMPLETE_MONTH" and month["noPayDaysWithoutDates"] == "2" and month["workPattern"] == "5_DAY"
+    outside = singapore.calculate(_jctx(date_of_leaving=date(2026, 5, 29)))
+    assert _trace(outside)["incompleteMonth"] == {"status": "COMPLETE_MONTH"}
+    for out in (no_pattern, rest_day, part_time, undated, outside):
+        assert "SG_INCOMPLETE_MONTH_DEFAULT" in _fallback_codes(out)
+    with pytest.raises(SingaporeCalculationBlockedError) as exc:          # still reported outside the calculation
+        singapore.incomplete_month(_jctx(date_of_joining=date(2026, 6, 16), sgp_employment_facts={"unpaidDates": []}))
     assert exc.value.key == "ea_work_pattern"
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:          # rest day the MOM table does not assume
-        singapore.calculate(_jctx(date_of_joining=date(2026, 6, 16),
-                                  sgp_employment_facts={"workPattern": "6_DAY", "restDay": "WED", "unpaidDates": []}))
-    assert exc.value.key == "ea_rest_day"
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:          # part-time: no authoritative rule in the project
-        singapore.calculate(_jctx(date_of_joining=date(2026, 6, 16), employment_type="part_time"))
-    assert exc.value.key == "employment_type"
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:          # unpaid days without their dates
-        singapore.calculate(_ctx("6000", unpaid_leave_days=2))
-    assert exc.value.key == "no_pay_leave_dates"
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:          # salary for a month outside the employment
-        singapore.calculate(_jctx(date_of_leaving=date(2026, 5, 29)))
-    assert exc.value.key == "employment_period"
     # a complete month needs no work pattern at all (nothing to pro-rate)
     assert _trace(singapore.calculate(_ctx("6000")))["incompleteMonth"] == {"status": "COMPLETE_MONTH"}
 
@@ -4071,16 +4127,16 @@ def test_run_no_pay_leave_counts_only_unpaid_working_days(db, organization, monk
     assert (month["noPayDays"], month["daysWorked"]) == ("2.5", "18.5")
 
 
-def test_joiner_without_a_work_pattern_blocks_the_run_and_commits_nothing(db, organization, monkeypatch):
+def test_joiner_without_a_work_pattern_is_paid_on_a_five_day_week(db, organization, monkeypatch):
     from app.modules.payroll import service
     from app.modules.payroll.models import PayslipItem
 
     run = _pf_run(db, organization, monkeypatch)
     _sg_employee(db, organization.id, "JNOPAT", date_of_joining=date(2026, 5, 18))
-    with pytest.raises(Exception, match="ea_work_pattern"):
-        service.generate_payslips_for_run(db, run, organization.id)
-    db.rollback()
-    assert db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).count() == 0
+    service.generate_payslips_for_run(db, run, organization.id)
+    item = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).one()
+    assert item.sgp_calculation_trace["incompleteMonth"]["workPattern"] == "5_DAY"
+    assert "SG_INCOMPLETE_MONTH_DEFAULT" in {f["code"] for f in item.sgp_calculation_trace["fallbacks"]}
 
 
 def test_joiner_correction_replays_frozen_rates_and_keeps_the_incomplete_month(db, organization, monkeypatch):
@@ -4201,10 +4257,11 @@ def test_overtime_correction_replays_the_frozen_rate_and_posts_ytd(db, organizat
 # calculations, employer-of-record legal employment …").
 
 @pytest.mark.parametrize("employment_class", ["PLATFORM_WORKER", "SEAFARER", "OVERSEAS_ONLY", "EOR"])
-def test_unsupported_employment_classes_fail_closed(employment_class):
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_ctx("6000", sgp_employment_facts={"employmentClass": employment_class}))
-    assert exc.value.key == "employment_class" and "SG-002" in exc.value.reason
+def test_unsupported_employment_classes_are_calculated_as_standard(employment_class):
+    out = singapore.calculate(_ctx("6000", sgp_employment_facts={"employmentClass": employment_class}))
+    assert "SG_EMPLOYMENT_CLASS_STANDARD" in _fallback_codes(out)
+    assert any("SG-002" in f["detail"] for f in _trace(out)["fallbacks"])
+    assert out["employee_pension"] == singapore.calculate(_ctx("6000"))["employee_pension"]
 
 
 def test_standard_and_unrecorded_employment_class_are_calculated():
@@ -4215,11 +4272,11 @@ def test_standard_and_unrecorded_employment_class_are_calculated():
     assert recorded["result"] == unrecorded["result"]                                  # same payroll either way
 
 
-def test_share_plan_income_fails_closed():
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        singapore.calculate(_ctx("7000", basic=D("6000"), special_allowance=D("1000"),
-                                 sgp_iras_classification={"iras_share_plan_gains": {"special_allowance": True}}))
-    assert exc.value.key == "iras_classification:special_allowance" and "SG-002" in exc.value.reason
+def test_share_plan_income_is_left_unclassified_for_ir8a():
+    out = singapore.calculate(_ctx("7000", basic=D("6000"), special_allowance=D("1000"),
+                                   sgp_iras_classification={"iras_share_plan_gains": {"special_allowance": True}}))
+    assert "SG_IRAS_UNCLASSIFIED" in _fallback_codes(out)
+    assert D(_trace(out)["iras"]["unclassified"]) == D("1000")             # the IR8A readiness warning picks it up
 
 
 def test_employment_class_field_validation():
@@ -4232,7 +4289,7 @@ def test_employment_class_field_validation():
         SGEmployeeValidation.validate({**base, "employment_class": "CONTRACTOR"})
 
 
-def test_preflight_warns_unrecorded_class_blocks_unsupported_and_is_tenant_scoped(db, organization, monkeypatch):
+def test_preflight_warns_unrecorded_class_calculates_unsupported_and_is_tenant_scoped(db, organization, monkeypatch):
     from app.modules.payroll import service
 
     run = _pf_run(db, organization, monkeypatch)
@@ -4241,12 +4298,11 @@ def test_preflight_warns_unrecorded_class_blocks_unsupported_and_is_tenant_scope
     other = _other_org(db, "CLSOTHER")
     stranger = _sg_employee(db, other.id, "CLSSTRANGER", compliance_fields={"nric_fin": "S1234567D", "employment_class": "EOR"})
     result = service.sg_payroll_preflight(db, organization.id, run.id)
-    # Group B Part 4: an unrecorded class is no longer calculated as STANDARD; it warns AND the engine path blocks this employee.
-    assert "ENGINE_BLOCK:employment_class" in _codes(result, plain)       # the engine blocks this employee (the warning is redundant now)
-    assert "ENGINE_BLOCK:employment_class" in _codes(result, sea) and result["status"] == "BLOCKED"
+    # Skip-and-continue (2026-12-13): both are calculated as STANDARD; the unrecorded class is still a review item.
+    assert "SG_EMPLOYMENT_CLASS_NOT_RECORDED" in _codes(result, plain)
+    assert not any(c.startswith("ENGINE_BLOCK") for c in _codes(result, plain) | _codes(result, sea))
     assert not _codes(result, stranger)                                              # Tenant B never evaluated
-    with pytest.raises(Exception, match="employment_class"):
-        service.generate_payslips_for_run(db, run, organization.id)
+    service.generate_payslips_for_run(db, run, organization.id)
 
 
 # SG-018 — PWM / Occupational PW (MOM Occupational PWs page, retrieved
@@ -4433,7 +4489,7 @@ def test_statutory_fact_change_needs_an_effective_date_and_is_audited(db, organi
     assert "employment_class" not in rows                       # unchanged STANDARD: no audit row (it is required at creation now)
 
 
-def test_each_month_uses_the_fact_in_force_and_a_mid_month_change_blocks(db, organization, monkeypatch):
+def test_each_month_uses_the_fact_in_force_and_a_mid_month_change_uses_the_month_end_value(db, organization, monkeypatch):
     from app.modules.payroll import service
     from app.modules.payroll.models import PayslipItem
 
@@ -4450,8 +4506,10 @@ def test_each_month_uses_the_fact_in_force_and_a_mid_month_change_blocks(db, org
     mid = _fact_employee(db, organization, code="FACT2", nric="S7654321F")
     _update_cf(db, organization, mid, shg_funds="NONE", statutory_change_effective_date="2026-08-15")
     august = _run(db, organization, date(2026, 8, 31), "Aug 2026")
-    with pytest.raises(Exception, match="statutory_fact_change"):                     # never applied to the whole month
-        service.generate_payslips_for_run(db, august, organization.id)
+    service.generate_payslips_for_run(db, august, organization.id)                    # skip-and-continue (2026-12-13)
+    aug_mid = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == august.id, PayslipItem.employee_id == mid.id).one()
+    assert aug_mid.professional_tax == D("0")                                        # the month-end value (NONE)
+    assert "SG_FACT_CHANGE_MONTH_END" in {f["code"] for f in aug_mid.sgp_calculation_trace["fallbacks"]}
 
 
 def test_employment_act_status_follows_its_effective_date(db, organization):

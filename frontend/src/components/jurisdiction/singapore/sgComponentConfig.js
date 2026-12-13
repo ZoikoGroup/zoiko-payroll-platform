@@ -71,7 +71,9 @@ export const SHG_FUNDS = [
 ];
 
 export const NOT_CONFIGURED = "Statutory rule not configured";
-export const CPF_BLOCKED = "Calculation blocked — authoritative CPF rule required.";
+// Skip-and-continue (owner decision 2026-12-13): a missing CPF row no longer blocks the payslip — CPF is not charged
+// and the payslip records it. The pack still needs the row.
+export const CPF_BLOCKED = "Missing row: CPF is not charged on the payslip (recorded) until the authoritative CPF rule is entered.";
 
 // Operational workflows that deliberately do NOT exist in this phase —
 // shown as status only, never as actions (ZP-SG-ENG-001 §7/§8/§13).
@@ -205,17 +207,17 @@ export function evaluateSgHealth({ pack, rates, slabs, latestRun, aisCalendarEnt
     fullMissing.length ? `${fullMissing.length} of 5 age bands not configured` : "All 5 age bands configured"));
   const lowMissing = missingCells(["SC_SPR3"], ["NIL", "ER_ONLY", "PHASE_IN"]);
   checks.push(check("cpfLow", "CPF low-wage rows", lowMissing.length ? HEALTH.BLOCKED : HEALTH.COMPLIANT,
-    lowMissing.length ? `${lowMissing.length} of 15 cells not configured — wages ≤ S$750 BLOCKED` : "All low-wage cells configured"));
+    lowMissing.length ? `${lowMissing.length} of 15 cells not configured — wages ≤ S$750 get no CPF (recorded on the payslip)` : "All low-wage cells configured"));
   const sprCohorts = CPF_COHORTS.filter((c) => c.key !== "SC_SPR3").map((c) => c.key);
   const sprMissing = missingCells(sprCohorts, CPF_WAGE_BANDS.map((b) => b.basis));
   checks.push(check("cpfSpr", "CPF SPR year 1 / 2 rows", sprMissing.length ? HEALTH.BLOCKED : HEALTH.COMPLIANT,
-    sprMissing.length ? `${sprMissing.length} of 120 cells not configured — SPR years 1–2 BLOCKED` : "All SPR cells configured"));
+    sprMissing.length ? `${sprMissing.length} of 120 cells not configured — SPR years 1–2 get no CPF (recorded on the payslip)` : "All SPR cells configured"));
   checks.push(check("owCeiling", "CPF OW ceiling", has("cpf_ow_ceiling_monthly") ? HEALTH.COMPLIANT : HEALTH.BLOCKED,
     has("cpf_ow_ceiling_monthly") ? formatSgdAuto(rateByKey(rates, "cpf_ow_ceiling_monthly").flatAmount) : NOT_CONFIGURED));
   checks.push(check("awCeiling", "CPF annual (AW) ceiling", has("cpf_annual_wage_ceiling") ? HEALTH.COMPLIANT : HEALTH.BLOCKED,
     has("cpf_annual_wage_ceiling") ? formatSgdAuto(rateByKey(rates, "cpf_annual_wage_ceiling").flatAmount) : NOT_CONFIGURED));
   checks.push(check("ageRule", "CPF age-band boundary rule", has("cpf_age_band_semantics") ? HEALTH.COMPLIANT : HEALTH.WARNING,
-    has("cpf_age_band_semantics") ? rateByKey(rates, "cpf_age_band_semantics").textValue : "Not configured — employees at age 55/60/65/70 in their boundary year are BLOCKED"));
+    has("cpf_age_band_semantics") ? rateByKey(rates, "cpf_age_band_semantics").textValue : "Not configured — CPF Board's published rule (new rates from the month after the birthday) is used and recorded"));
   checks.push(check("rounding", "CPF rounding", HEALTH.COMPLIANT,
     "Statutory sequence implemented in the engine (total → nearest $, employee → down, employer = residual)"));
 
@@ -242,7 +244,7 @@ export function evaluateSgHealth({ pack, rates, slabs, latestRun, aisCalendarEnt
 
   checks.push(check("fwl", "Foreign Worker Levy", has("fwl_s_pass_monthly") ? HEALTH.WARNING : HEALTH.BLOCKED,
     has("fwl_s_pass_monthly")
-      ? `S Pass ${formatSgdAuto(rateByKey(rates, "fwl_s_pass_monthly").flatAmount)}/month (employer cost), partial month at MOM's daily rate from the pass issue date; a pass ending within a month and Work Permit tiers BLOCKED — AUTHORITATIVE VALUE REQUIRED`
+      ? `S Pass ${formatSgdAuto(rateByKey(rates, "fwl_s_pass_monthly").flatAmount)}/month (employer cost), partial month at MOM's daily rate from the pass issue date; a pass ending within a month and Work Permit tiers without a value are not levied (recorded) — AUTHORITATIVE VALUE REQUIRED`
       : "S Pass levy not configured"));
 
   const unevidenced = [...(rates || []), ...(slabs || [])].filter((r) => !r.sourceDocumentId).length;

@@ -99,19 +99,17 @@ def test_a_31_december_birthday_moves_the_band_in_january_of_the_next_year(db, a
     assert band(date(2026, 6, 30)) == "AGE_55_60"
 
 
-def test_a_leap_day_birthday_at_a_boundary_in_a_non_leap_year_blocks_until_a_sourced_rule_decides(db, active_pack):
+def test_a_leap_day_birthday_at_a_boundary_in_a_non_leap_year_uses_1_march_until_a_sourced_rule_decides(db, active_pack):
     """29 Feb 1956 -> 70 in 2026, which has no 29 February. No pack source
     says whether CPF observes it on 28 Feb or 1 Mar, and it decides whether
-    March is still AGE_65_70. February and March fail closed; other months
-    and other birth dates are unaffected."""
-    from app.modules.payroll.engine.countries.singapore import SingaporeCalculationBlockedError
-
+    March is still AGE_65_70. Skip-and-continue (owner decision 2026-12-13):
+    1 March is used and recorded; other months and other birth dates are unaffected."""
     dob = date(1956, 2, 29)
     band = lambda on, **kw: _calculate(db, on, date_of_birth=dob, **kw)["sgp_calculation_trace"]["cpf"]["ageBand"]  # noqa: E731
     for month_end in (date(2026, 2, 28), date(2026, 3, 31)):
-        with pytest.raises(SingaporeCalculationBlockedError) as exc:
-            band(month_end)
-        assert exc.value.key == "cpf_leap_day_birthday_basis"
+        out = _calculate(db, month_end, date_of_birth=dob)
+        assert out["sgp_calculation_trace"]["cpf"]["ageBand"] == "AGE_65_70"
+        assert "SG_LEAP_DAY_MARCH" in {f["code"] for f in out["sgp_calculation_trace"]["fallbacks"]}
     assert band(date(2026, 1, 31)) == "AGE_65_70" and band(date(2026, 4, 30)) == "AGE_GT_70"
     # Once a (sourced) rule row exists the two months resolve deterministically either way.
     rate_map, slabs = _pack_inputs(db, date(2026, 3, 31))
@@ -137,9 +135,9 @@ def test_the_work_permit_levy_is_blocked_before_its_first_evidenced_day_and_the_
               sgp_wp_sector="SERVICES", sgp_wp_skill_level="R2", sgp_wp_levy_tier="TIER_2",
               sgp_work_pass_issue_date=date(2024, 1, 1), sgp_work_pass_end_date=date(2028, 12, 31))
     blocked = _calculate(db, date(2026, 9, 23), **wp)
-    assert blocked["sgp_calculation_trace"]["fwl"]["status"] == "BLOCKED"
+    assert blocked["sgp_calculation_trace"]["fwl"]["status"] == "SKIPPED" and blocked["employer_eht"] == 0
     levied = _calculate(db, date(2026, 9, 24), **wp)
-    assert levied["sgp_calculation_trace"]["fwl"]["status"] != "BLOCKED"
+    assert levied["sgp_calculation_trace"]["fwl"]["status"] not in ("BLOCKED", "SKIPPED")
     assert levied["employer_eht"] == row[key].flat_amount
 
 

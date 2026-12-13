@@ -18146,7 +18146,10 @@ def sg_pack_golden_check(db: Session, pack: JurisdictionPack) -> dict:
         rate_map, slabs = rows_on[pay_date]
         return {"rate_map": rate_map, "slabs": slabs}
 
-    return run_pack_golden_vectors(db, pack, _GOLDEN_FIXTURES_DIR_BY_COUNTRY["SG"], bind)
+    from app.modules.payroll.engine.countries.singapore import strict_mode
+
+    with strict_mode():         # verifies the PACK: a missing row is reported, never covered by a default (2026-12-13)
+        return run_pack_golden_vectors(db, pack, _GOLDEN_FIXTURES_DIR_BY_COUNTRY["SG"], bind)
 
 
 def _sg_activation_evidence_refusal(db: Session, pack: JurisdictionPack) -> Optional[str]:
@@ -18828,14 +18831,17 @@ def _sg_employee_ir21_case(db: Session, organization_id: int, employee_id: int) 
 
 
 def sg_payroll_preflight(db: Session, organization_id: int, run_id: int, today: Optional[date] = None) -> dict:
-    from app.modules.payroll.engine.countries.singapore import resolve_wage_month, SingaporeCalculationBlockedError
+    from app.modules.payroll.engine.countries.singapore import (
+        resolve_wage_month, SingaporeCalculationBlockedError, skip_and_continue,
+    )
     from app.modules.payroll.engine.jurisdictions.singapore import preflight as pf
 
     run = get_payroll_run_by_id(db, run_id, organization_id)
     today = today or date.today()
     checks = []
     try:
-        month_start, month_end, _late, basis = resolve_wage_month(run.pay_date, run.period_start, run.period_end)
+        with skip_and_continue():          # 2026-12-13: same wage month as the engine (period-end month for a two-month period)
+            month_start, month_end, _late, basis = resolve_wage_month(run.pay_date, run.period_start, run.period_end)
     except SingaporeCalculationBlockedError as exc:
         checks.append(pf.check(f"ENGINE_BLOCK:{exc.key}", pf.BLOCK, exc.reason, source="SG-011 wage month",
                                action="Use a payroll period within one calendar month"))
@@ -18926,9 +18932,9 @@ def _sg_labour_checks(db, run, employee, item, trace, rates, month_start, month_
                          facts, source="MOM Hours of work, overtime and rest day"))
     out.extend(labour.salary_timing_check(facts, run.period_end, run.pay_date, employee.date_of_leaving, rates))
     if not cf.get("employment_class"):
-        out.append(check("SG_EMPLOYMENT_CLASS_NOT_RECORDED", WARN, "employment class not recorded — payroll for this employee is "
-                         "blocked until it is recorded; platform workers, seafarers, overseas-only contracts and employer-of-record "
-                         "arrangements are not supported (SG-002)", facts, source="ZP-SG-ENG-001 SG-002",
+        out.append(check("SG_EMPLOYMENT_CLASS_NOT_RECORDED", WARN, "employment class not recorded — payroll calculates this "
+                         "employee as STANDARD until it is recorded; platform workers, seafarers, overseas-only contracts and "
+                         "employer-of-record arrangements are not supported (SG-002)", facts, source="ZP-SG-ENG-001 SG-002",
                          action="Record the employment class (STANDARD if none of the unsupported classes applies)"))
     if item is not None:
         statutory = Decimal(str(item.employee_pension or 0)) + Decimal(str(item.professional_tax or 0))
@@ -24679,10 +24685,13 @@ def _sg_wage_date(run: PayrollRun):
     month-to-date aggregation all key on it. A period the engine will BLOCK
     (two calendar months) falls back to the pay date here — the engine
     itself raises the block."""
-    from app.modules.payroll.engine.countries.singapore import SingaporeCalculationBlockedError, resolve_wage_month
+    from app.modules.payroll.engine.countries.singapore import (
+        SingaporeCalculationBlockedError, resolve_wage_month, skip_and_continue,
+    )
 
     try:
-        return resolve_wage_month(run.pay_date, run.period_start, run.period_end)[1]
+        with skip_and_continue():          # 2026-12-13: a two-month period uses the period-end month, as the engine does
+            return resolve_wage_month(run.pay_date, run.period_start, run.period_end)[1]
     except SingaporeCalculationBlockedError:
         return run.pay_date
 
@@ -24883,14 +24892,10 @@ def _sg_employment_inputs(db: Session, organization_id: int, employee, period_st
     DATE of every unpaid attendance day in the period — the same records
     _count_unpaid_leave_days counts ("absent", or "leave" with leave_type
     unpaid / None), so both paths agree on what is unpaid."""
+    # Skip-and-continue (owner decision 2026-12-13): an unrecorded employment class no longer blocks the employee
+    # (Group B Part 4 had made it a block); the engine calculates it as STANDARD and records SG_EMPLOYMENT_CLASS_STANDARD,
+    # and readiness / the preflight still ask for it.
     cf = employee.compliance_fields or {}
-    if not cf.get("employment_class"):
-        # A required fact, shared by the preview and the real run (the only two callers). Before Group B Part 4 an unrecorded class
-        # was calculated as STANDARD with a preflight warning; it now blocks THIS employee (Singapore's real run stays all-or-nothing, SG-043).
-        from app.modules.payroll.engine.countries.singapore import (
-            SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON, SingaporeCalculationBlockedError)
-
-        raise SingaporeCalculationBlockedError("employment_class", SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON, getattr(employee, "organization_id", None))
     dates = []
     if period_start and period_end and period_end >= period_start:
         if attendance_records is None:
