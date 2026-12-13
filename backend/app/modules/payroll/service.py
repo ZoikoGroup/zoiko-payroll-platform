@@ -37877,31 +37877,7 @@ def payslip_line_items_coded(data: dict, country: str):
         church_tax_val = float(data.get("churchTax", 0) or 0)
         if church_tax_val > 0:
             deduction_items.append(("church_tax", "Kirchensteuer", church_tax_val))
-    other_labels = {
-        "CA": {"socialSecurity": "Canada Pension Plan (CPP)"},
-        "AU": {"medicare": "Medicare Levy Surcharge (MLS)", "studyLoanDeduction": "Study and Training Support Loan (STSL)"},
-        # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
-        # real terms verified from each country's own engine module
-        # docstring. `employeePension` and `niEmployee` are both reused/
-        # repurposed fields in these countries, NOT a literal pension or UK
-        # National Insurance — see barbados.py/dominican_republic.py/
-        # jamaica.py's own comments on those fields.
-        "BB": {"socialSecurity": "NIS", "employeePension": "Reserve & Retraining (R&R) Levy"},
-        "DO": {"socialSecurity": "SFS (Seguro Familiar de Salud)", "employeePension": "Pension (SVDS)"},
-        "GY": {"socialSecurity": "NIS"},
-        "JM": {"socialSecurity": "NIS", "employeePension": "National Housing Trust (NHT)", "niEmployee": "Education Tax"},
-        "TT": {"socialSecurity": "NIS"},
-        "BS": {"socialSecurity": "NIB"},
-        "KY": {"socialSecurity": "NIB Pension", "employeePension": "Mandatory Pension (Employee)"},
-        # Singapore reuses employee_pension for employee CPF.
-        "SG": {"employeePension": "CPF (Employee)"},
-        # Hong Kong: MPF employee mandatory contribution — never an income
-        # tax line (no `tds` is ever set for HK).
-        "HK": {"employeePension": "MPF Mandatory Contribution (Employee)"},
-        # South Africa: the employee retirement-fund contribution travels in `employee_pension` (south_africa.py); never the UK's
-        # "Workplace Pension". (UIF is `esi`, labelled above; South Africa has no "Social Security" line.)
-        "ZA": {"employeePension": "Retirement Fund Contribution (Employee)"},
-    }.get(country, {})
+    other_labels = _PAYSLIP_OTHER_LABELS.get(country, {})
     for lbl, key in [
         (other_labels.get("socialSecurity", "Social Security"), "socialSecurity"),
         (other_labels.get("medicare", "Medicare"), "medicare"),
@@ -37952,6 +37928,68 @@ def payslip_line_items_coded(data: dict, country: str):
     # visible to admins on the Payroll Register / Run Detail views, which
     # are internal cost-review screens, not the payslip document itself.
     return earnings_items, deduction_items
+
+
+# How each country writes money on a payslip: thousands separator, decimal separator, symbol before / after, space between
+# symbol and number. Same table as frontend/src/utils/currency.js COUNTRY_MONEY_STYLE (a test keeps them identical). QA bug 11:
+# a Dutch payslip read "1,583.33" on the PDF, "€1.583,33" on screen and "1.583,33 €" in the run preview.
+_COUNTRY_MONEY_STYLE = {
+    "NL": {"group": ".", "decimal": ",", "symbolFirst": True, "space": True},
+    "BE": {"group": ".", "decimal": ",", "symbolFirst": True, "space": True},
+    "AT": {"group": ".", "decimal": ",", "symbolFirst": True, "space": True},
+    "DE": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
+    "IT": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
+    "ES": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
+    "PT": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
+    "FR": {"group": " ", "decimal": ",", "symbolFirst": False, "space": True},
+    "IE": {"group": ",", "decimal": ".", "symbolFirst": True, "space": False},
+}
+
+
+def _styled_number(value, style) -> str:
+    """2 decimals with the style's separators (1583.33 -> "1.583,33" for the Netherlands)."""
+    text = f"{abs(float(value or 0)):,.2f}"
+    text = text.replace(",", "\x00").replace(".", style["decimal"]).replace("\x00", style["group"])
+    return ("-" if float(value or 0) < 0 else "") + text
+
+
+def _styled_money(value, symbol, style) -> str:
+    number = _styled_number(value, style)
+    gap = " " if style["space"] else ""
+    return f"{symbol}{gap}{number}" if style["symbolFirst"] else f"{number}{gap}{symbol}"
+
+
+# Per-country names of the employee deductions carried on the generic fields (payslip_line_items_coded). The on-screen
+# payslip uses the same names (frontend/src/utils/jurisdictionLabels.js); a test keeps the two identical (QA bug 10).
+_PAYSLIP_OTHER_LABELS = {
+    "CA": {"socialSecurity": "Canada Pension Plan (CPP)"},
+    "AU": {"medicare": "Medicare Levy Surcharge (MLS)", "studyLoanDeduction": "Study and Training Support Loan (STSL)"},
+    # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
+    # real terms verified from each country's own engine module
+    # docstring. `employeePension` and `niEmployee` are both reused/
+    # repurposed fields in these countries, NOT a literal pension or UK
+    # National Insurance — see barbados.py/dominican_republic.py/
+    # jamaica.py's own comments on those fields.
+    "BB": {"socialSecurity": "NIS", "employeePension": "Reserve & Retraining (R&R) Levy"},
+    "DO": {"socialSecurity": "SFS (Seguro Familiar de Salud)", "employeePension": "Pension (SVDS)"},
+    "GY": {"socialSecurity": "NIS"},
+    "JM": {"socialSecurity": "NIS", "employeePension": "National Housing Trust (NHT)", "niEmployee": "Education Tax"},
+    "TT": {"socialSecurity": "NIS"},
+    "BS": {"socialSecurity": "NIB"},
+    "KY": {"socialSecurity": "NIB Pension", "employeePension": "Mandatory Pension (Employee)"},
+    # Singapore reuses employee_pension for employee CPF.
+    "SG": {"employeePension": "CPF (Employee)"},
+    # Hong Kong: MPF employee mandatory contribution — never an income
+    # tax line (no `tds` is ever set for HK).
+    "HK": {"employeePension": "MPF Mandatory Contribution (Employee)"},
+    # South Africa: the employee retirement-fund contribution travels in `employee_pension` (south_africa.py); never the UK's
+    # "Workplace Pension". (UIF is `esi`, labelled above; South Africa has no "Social Security" line.)
+    "ZA": {"employeePension": "Retirement Fund Contribution (Employee)"},
+    # Saudi Arabia (ZP-SA-ENG-001): the employee GOSI branches, as the run preview and on-screen payslip name them.
+    "SA": {"socialSecurity": "GOSI SANED / Unemployment (Employee)", "employeePension": "GOSI Pension (Employee)"},
+    # Brazil: the employee INSS share and the FGTS line, as the on-screen payslip names them.
+    "BR": {"socialSecurity": "INSS", "employeePension": "FGTS"},
+}
 
 
 # Stored payslip field -> stable line code (payslip_line_items_coded).
@@ -38323,16 +38361,17 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         if _ae_pdf is not None:
             return _ae_pdf
     sym = _get_currency_symbol(country)
-    _de = (country or "").upper() == "DE"
+    # QA bug 11: the country's own way of writing money (Netherlands "€ 1.583,33", Germany "1.583,33 €", Ireland
+    # "€1,583.33"), the same as the on-screen payslip and the run preview. Countries not listed keep "€ 1,583.33".
+    _style = _COUNTRY_MONEY_STYLE.get((country or "").upper())
 
     def _num(v):
-        s = f"{v:,.2f}"
-        return s.replace(",", "\x00").replace(".", ",").replace("\x00", ".") if _de else s        # Germany: 6.000,00
+        return _styled_number(v, _style) if _style else f"{v:,.2f}"
 
     def fmt(val):
         v = float(val or 0)
-        if _de:
-            return f"{_num(v)} {sym}"
+        if _style:
+            return _styled_money(v, sym, _style)
         if v == 0:
             return f"{sym} 0.00"
         return f"{sym} {v:,.2f}"

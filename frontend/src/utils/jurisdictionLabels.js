@@ -141,18 +141,22 @@ const EMPLOYEE_PENSION_LABELS = {
   DO: "Pension (SVDS)",
   JM: "National Housing Trust (NHT)",
   HK: "MPF Mandatory Contribution (Employee)",
+  // Singapore — the employee CPF contribution travels in employee_pension (same name as the PDF).
+  SG: "CPF (Employee)",
   // Brazil — FGTS (Fundo de Garantia do Tempo de Serviço), the employer's 8%
   // length-of-service deposit, shown on the payslip's savings line.
   BR: "FGTS",
   // Saudi Arabia — GOSI Pension (Employee share), from sa_result.employee_pension
   SA: "GOSI Pension (Employee)",
   // South Africa — the employee's retirement fund contribution (employee_pension)
-  ZA: "Retirement Fund Contribution",
+  ZA: "Retirement Fund Contribution (Employee)",
   // Cayman Islands — mandatory pension under the National Pensions Act (employee share), never the UK's
   // "Workplace Pension". Same wording as the backend report-field label.
   KY: "Mandatory Pension (Employee)",
 };
 const NI_EMPLOYEE_LABELS = { JM: "Education Tax" };
+// Australia: the Study and Training Support Loan repayment (same name as the PDF).
+const STUDY_LOAN_LABELS = { AU: "Study and Training Support Loan (STSL)" };
 
 // US-specific: federal/state/local income tax are stored as separate
 // PayslipItem columns (federal_income_tax/state_income_tax/local_tax) —
@@ -227,6 +231,7 @@ export function getPayrollLabels(country) {
     professionalTax: PROFESSIONAL_TAX_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Other statutory deduction" : "Professional Tax"),
     employeePension: EMPLOYEE_PENSION_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Employee pension / fund contribution" : "Workplace Pension"),
     niEmployee: NI_EMPLOYEE_LABELS[c] || (NEUTRAL_LABEL_COUNTRIES.has(c) ? "Employee insurance contribution" : "National Insurance"),
+    studyLoan: STUDY_LOAN_LABELS[c] || "Student Loan Deduction",
   };
 }
 

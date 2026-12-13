@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, ListTree, LayoutTemplate, Table } from "lucide-react";
 import StatutoryTraceDrawer from "../../../components/payroll/StatutoryTraceDrawer";
-import { formatCurrency, getCurrencyForJurisdiction } from "../../../utils/currency";
+import { formatMoneyForCountry, getCurrencyForJurisdiction } from "../../../utils/currency";
 import { earningLabels, netInWordsLine } from "../../../utils/payslipProfile";
 import { getPayrollLabels, getIdentityField, getIncomeTaxLines } from "../../../utils/jurisdictionLabels";
 import { payslipPaymentModeText, bankBtfLabel, combineRoutingValue } from "../Payroll_Employees/bankFieldsFor";
@@ -127,7 +127,8 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
   const companyName = company?.name?.trim() || "Company name not set";
   const companyAddress = company?.address?.trim() || "Address not set — add it in Compliance › Company Details";
 
-  const fmt = (n) => formatCurrency(n || 0, currencyCode);
+  // The country's own money style (QA bug 11), the same as the PDF and the run preview.
+  const fmt = (n) => formatMoneyForCountry(n || 0, currencyCode, payslip.country || payslip.countryCode);
   const labels = getPayrollLabels(payslip.country);
   const identity = getIdentityField(payslip);
 
@@ -197,7 +198,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     { label: labels.medicare, amount: payslip.medicare || 0 },
     { label: labels.niEmployee, amount: payslip.niEmployee || 0 },
     { label: labels.employeePension, amount: payslip.employeePension || 0 },
-    { label: "Student Loan Deduction", amount: payslip.studyLoanDeduction || 0 },
+    { label: labels.studyLoan, amount: payslip.studyLoanDeduction || 0 },
     // UK: was reaching the API response (once the schema fix landed) but
     // still had no row here — found 2026-09-09 gap-closure Phase 3.
     { label: "Postgraduate Loan Deduction", amount: payslip.postgradLoanDeduction || 0 },

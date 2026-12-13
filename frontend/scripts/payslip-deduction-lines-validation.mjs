@@ -35,5 +35,14 @@ check("MY: the payslip's routing row is labelled SWIFT / BIC (the account has it
 check("PayslipStub shows State Disability Insurance for every country (Puerto Rico SINOT)",
   /stateDisabilityInsurance/.test(stub) && !/=== "US"[^\n]*stateDisabilityInsurance/.test(stub));
 
+// QA bug 11 (2026-12-13): one money style per country on the payslip and in the run preview (same table as the PDF).
+const money = await import(pathToFileURL(resolve(SRC, "utils/currency.js")).href);
+check("NL: payslip money in the Dutch style", money.formatMoneyForCountry(3166.67, "EUR", "NL") === "€ 3.166,67");
+check("NL: run preview money in the same style", money.createCurrencyFormatterForCode("EUR", "NL")(3166.67) === "€ 3.166,67");
+check("IE: Irish style, not German", money.formatMoneyForCountry(3291.67, "EUR", "IE") === "€3,291.67");
+check("DE: German style", money.createCurrencyFormatterForCode("EUR", "DE")(3291.67) === "3.291,67 €");
+check("Unlisted country keeps formatCurrency", money.formatMoneyForCountry(1583.33, "INR", "IN") === money.formatCurrency(1583.33, "INR"));
+check("PayslipStub formats with the country's style", /formatMoneyForCountry\(n \|\| 0, currencyCode, payslip\.country/.test(stub));
+
 if (failures.length) { console.error(`payslip-deduction-lines validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("payslip-deduction-lines validation passed");

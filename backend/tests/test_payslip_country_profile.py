@@ -160,7 +160,11 @@ def test_generic_payslip_pdf_uses_the_countrys_own_currency(db, organization, co
     code = service._get_currency_code(country)
     symbol = service._get_currency_symbol(country)
     assert f"Amount ({symbol})" in text, f"{country}: amount header should use {symbol!r}"
-    assert f"{symbol} 1,500.00" in text or "1,500.00" in text or (country == "DE" and "1.500,00" in text)
+    style = service._COUNTRY_MONEY_STYLE.get(country)
+    if style:                                       # QA bug 11: the country's own money style
+        assert service._styled_money(1500, symbol, style) in text, f"{country}: amounts in the country's own style"
+    else:
+        assert f"{symbol} 1,500.00" in text or "1,500.00" in text
     spec = payslip_profile.CURRENCIES[code]
     assert f"One Thousand Five Hundred {spec[1]} Only" in text, f"{country}: amount in words should name {spec[1]!r}"
     assert "NEFT" not in text and "Rupee" not in text
@@ -306,3 +310,72 @@ def test_account_number_is_not_printed_twice_from_the_routing_rows():
     # With no account on file, the routing row is still the only place the account is shown.
     no_account = p.employee_detail_cells("MY", {**data, "bankAccount": None}, [], mask)
     assert ("Account Number", "1*****6443") in no_account
+
+
+# ── QA bug 10 (2026-12-13): the PDF and the on-screen payslip / run preview use the same deduction names ─────
+
+def test_saudi_payslip_pdf_lines_use_the_gosi_names():
+    """Bug 10: the PDF read "Social Security" / "Workplace Pension" while the screen read the GOSI names."""
+    from app.modules.payroll import service
+
+    data = {"basicPay": 3800, "hra": 1900, "specialAllowance": 3800, "tds": 0, "socialSecurity": 42.75,
+            "employeePension": 513.0, "totalDeductions": 555.75}
+    _earn, ded = service.payslip_line_items(dict(data), "SA")
+    assert ded == [("GOSI SANED / Unemployment (Employee)", 42.75), ("GOSI Pension (Employee)", 513.0)]
+
+
+def test_pdf_and_screen_deduction_names_are_identical_for_every_country():
+    """One test over every country both sides name: a name added on one side only fails here (Saudi, Brazil, Singapore,
+    South Africa and Australia had drifted apart)."""
+    import re
+    from pathlib import Path
+
+    from app.modules.payroll import service
+
+    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "utils" / "jurisdictionLabels.js").read_text(encoding="utf-8")
+    screen = {}
+    for const, key in (("SOCIAL_SECURITY_LABELS", "socialSecurity"), ("MEDICARE_LABELS", "medicare"),
+                       ("EMPLOYEE_PENSION_LABELS", "employeePension"), ("NI_EMPLOYEE_LABELS", "niEmployee"),
+                       ("STUDY_LOAN_LABELS", "studyLoanDeduction")):
+        block = js.split(f"const {const} = {{", 1)[1].split("};", 1)[0]
+        block = "\n".join(line.split("//", 1)[0] for line in block.splitlines())        # drop comments
+        for country, label in re.findall(r'\b([A-Z]{2}):\s*"([^"]+)"', block):
+            screen.setdefault(country, {})[key] = label
+    assert screen == service._PAYSLIP_OTHER_LABELS
+
+
+
+# ── QA bug 11 (2026-12-13): one money style per country on the PDF, the payslip screen and the run preview; BSN masked ─
+
+def test_pdf_money_style_follows_the_country():
+    from app.modules.payroll import service
+
+    styles = service._COUNTRY_MONEY_STYLE
+    assert service._styled_money(3166.67, "€", styles["NL"]) == "€ 3.166,67"
+    assert service._styled_money(3166.67, "€", styles["DE"]) == "3.166,67 €"
+    assert service._styled_money(3166.67, "€", styles["IE"]) == "€3,166.67"
+    assert service._styled_money(1234567.5, "€", styles["FR"]) == "1 234 567,50 €"
+    assert service._styled_money(-12.5, "€", styles["NL"]) == "€ -12,50"
+
+
+def test_frontend_and_backend_money_styles_agree():
+    import re
+    from pathlib import Path
+
+    from app.modules.payroll import service
+
+    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "utils" / "currency.js").read_text(encoding="utf-8")
+    block = js.split("export const COUNTRY_MONEY_STYLE = {", 1)[1].split("};", 1)[0]
+    parsed = {c: {"group": g, "decimal": d, "symbolFirst": f == "true", "space": sp == "true"}
+              for c, g, d, f, sp in re.findall(r'([A-Z]{2}): \{ group: "(.*?)", decimal: "(.*?)", symbolFirst: (true|false), '
+                                               r'space: (true|false) \}', block)}
+    assert parsed == service._COUNTRY_MONEY_STYLE
+
+
+def test_netherlands_payslip_masks_the_bsn_like_the_screen():
+    """The PDF printed the BSN in full (250752918) while the on-screen payslip showed 2****2918. Synthetic number."""
+    from app.modules.payroll import payslip_profile
+
+    out = payslip_profile.safe_compliance_fields({"bsn": "123456789", "iban": "NL00TEST0000000000"}, "NL")
+    assert out["bsn"] == "1****6789"
+    assert payslip_profile.safe_compliance_fields({"bsn": "123456789"}, "BE")["bsn"] == "123456789"   # NL only

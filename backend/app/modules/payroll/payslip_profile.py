@@ -165,6 +165,9 @@ def safe_compliance_fields(compliance_fields, country: Optional[str]):
         out["iban"] = mask_iban(out["iban"])
     if (country or "").upper() == "FR" and out.get("nir") not in (None, ""):
         out["nir"] = mask_identifier(out["nir"])
+    # Netherlands (QA bug 11): the BSN was printed in full on the PDF while the on-screen payslip masked it (2****2918).
+    if (country or "").upper() == "NL" and out.get("bsn") not in (None, ""):
+        out["bsn"] = mask_identifier(out["bsn"])
     return out
 
 
