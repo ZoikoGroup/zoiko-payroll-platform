@@ -314,16 +314,20 @@ def _register_table_requirements():
     REQUIREMENTS.append(Requirement(
         key="jp.pack.authority_tables", country="JP", level="pack", category="PACK", label="Japan NTA / insurer authority tables",
         fix=_super_admin("japan", "Compliance > Japan > authority tables"),
-        check=_empty_tables_check("JP", JP_EMPTY_TABLES, "japan"),
-        description="Derived from JP_EMPTY_TABLES (NTA withholding, bonus, YEA, SMR grades, Kyokai health rates, minimum wage, holidays)."))
+        check=_empty_tables_check("JP", JP_EMPTY_TABLES, "japan"), severity="warning",
+        description="Derived from JP_EMPTY_TABLES. Monthly withholding (NTA computer method / 乙欄 formula), Kyokai Kenpo health "
+                    "rates and SMR grades come from the official tables in code when the pack has none (skip-and-continue, "
+                    "2026-12-13); a table still empty here is needed only for its own event (bonus, year-end adjustment, "
+                    "minimum-wage / holiday checks, which are skipped and recorded)."))
 
 
 _register_table_requirements()
 
 
-@requirement(key="jp.pack.earning_classes", country="JP", level="pack", category="PACK", label="Japan earning classifications set beyond REVIEW",
+@requirement(key="jp.pack.earning_classes", country="JP", level="pack", category="PACK", severity="warning",
+             label="Japan earning classifications set beyond REVIEW",
              fix=_super_admin("japan", "Compliance > Japan > Earning classification: set each REVIEW row to its signed treatment"),
-             description="Seeded REVIEW rows block any payslip containing that pay component until Super Admin decides them.")
+             description="A REVIEW row takes the standard treatment (standard_values.STANDARD_TREATMENTS) and is recorded on the payslip.")
 def _jp_classes(ctx: Ctx):
     from app.modules.payroll.models import TaxSlab
 
@@ -369,11 +373,12 @@ def _fr_establishment(ctx: Ctx):
 # employee with no tax profile is calculated on the main tax code M (new_zealand_service.nz_fallback_tax_profile).
 
 
-@requirement(key="jp.org.employer_registration", country="JP", level="org", category="ORG",
+@requirement(key="jp.org.employer_registration", country="JP", level="org", category="ORG", severity="warning",
              label="Employer registration (insurer type, prefecture, EI industry class) - Active",
              fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > Japan > Employer registration (a second person approves)",
                      path="/payroll/compliances?tab=jp", who="org admin + second approver"),
-             description="The Japan engine reads the Active registration for insurer, prefecture and employment-insurance class.")
+             description="Without one the engine uses Kyokai Kenpo in the workplace prefecture (else Tokyo) and GENERAL "
+                         "employment insurance, and records it (skip-and-continue, 2026-12-13).")
 def _jp_registration(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpEmployerRegistration as R
 
@@ -906,11 +911,12 @@ def _mx_opening(ctx: Ctx):
     return None if has else "MX_VARIABLE_OPENING_BALANCE_MISSING: a variable-salary employee has no opening balance recorded."
 
 
-@requirement(key="jp.employee.worker_tax_profile", country="JP", level="employee", category="EMP",
+@requirement(key="jp.employee.worker_tax_profile", country="JP", level="employee", category="EMP", severity="warning",
              label="Worker tax profile (declaration class, dependants, residency) - Active",
              fix=Fix(ORG_SCREEN, "Payroll > Compliances > Japan Compliance Centre > Worker tax profiles: import, or Employee records (org admin; a second approver is not required)",
                      path="/payroll/compliances?tab=jp", field="jp_worker_tax_profile", who="org admin (approving your own entry asks you to confirm)"),
-             description="jp_worker_tax_profile: no Japan worker tax profile is in force.")
+             description="Without one the engine uses resident, primary column (甲欄), 0 dependants and records it; a saved "
+                         "DRAFT version is used when none is approved.")
 def _jp_profile(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpWorkerTaxProfile as P
 
@@ -935,11 +941,12 @@ def _jp_profile(ctx: Ctx):
     return "jp_worker_tax_profile: no Japan worker tax profile is in force."
 
 
-@requirement(key="jp.employee.social_insurance_smr", country="JP", level="employee", category="EMP",
+@requirement(key="jp.employee.social_insurance_smr", country="JP", level="employee", category="EMP", severity="warning",
              label="Social-insurance enrolment with a standard monthly remuneration (SMR) for each scheme the employee is eligible for",
              fix=Fix(ORG_SCREEN, "Payroll > Compliances > Japan Compliance Centre > Employee records: social-insurance enrolment (add the SMR health / pension grade, then approve)",
                      path="/payroll/compliances?tab=jp", field="jp_social_insurance_enrollment", who="org admin (approving your own entry asks you to confirm)"),
-             description="jp_smr: an eligible employee needs an SMR (grade or amount) for health and for pension; the calculation refuses to guess one.")
+             description="Without an enrolment or SMR the engine insures the employee and takes the SMR from the official grade "
+                         "table for the month's remuneration, and records it.")
 def _jp_social_insurance(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpSocialInsuranceEnrollment as E
 

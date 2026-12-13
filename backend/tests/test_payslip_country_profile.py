@@ -373,7 +373,7 @@ def test_frontend_and_backend_money_styles_agree():
 
 
 def test_netherlands_payslip_masks_the_bsn_like_the_screen():
-    """The PDF printed the BSN in full (250752918) while the on-screen payslip showed 2****2918. Synthetic number."""
+    """The PDF printed the BSN in full (250752917) while the on-screen payslip showed 2****2917. Synthetic number."""
     from app.modules.payroll import payslip_profile
 
     out = payslip_profile.safe_compliance_fields({"bsn": "123456789", "iban": "NL00TEST0000000000"}, "NL")

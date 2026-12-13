@@ -197,6 +197,22 @@ def _jp_one_active(db: Session, model, organization_id: int, employee_id: Option
     return rows[0] if rows else None
 
 
+def _jp_draft_version(db: Session, model, organization_id: int, employee_id: Optional[int], as_of: date):
+    """The newest DRAFT version that has not ended before ``as_of`` (one starting on or before it first), used
+    only when no approved version is in force (skip-and-continue, owner decision 2026-12-13)."""
+    q = (db.query(model)
+         .filter(model.organization_id == organization_id, model.status == "DRAFT",
+                 (model.effective_to.is_(None)) | (model.effective_to >= as_of)))
+    if employee_id is not None:
+        q = q.filter(model.employee_id == employee_id)
+    rows = q.all()
+    started = [row for row in rows if row.effective_from is None or row.effective_from <= as_of]
+    pool = started or rows
+    if not pool:
+        return None
+    return sorted(pool, key=lambda row: (row.effective_from or date.min, row.id))[-1 if started else 0]
+
+
 def _jp_events_for_month(db: Session, organization_id: int, employee_id: int, as_of: date):
     m = _jp_models()
     start = date(as_of.year, as_of.month, 1)
@@ -436,25 +452,21 @@ def _jp_year_end_inputs(db: Session, organization_id: int, employee_id: int, run
 
 def resolve_jp_calc_inputs(db: Session, organization_id: int, employee, as_of: date,
                            run=None, period=None) -> dict:
-    """Resolve every Japan input effective at ``as_of``. No value is inferred:
-    a missing row stays missing so the engine's own BLOCK is the one surfaced.
+    """Resolve every Japan input effective at ``as_of``. Skip-and-continue (owner decision 2026-12-13): when no
+    approved version is in force, the newest saved DRAFT version is handed over (the engine records that it was not
+    approved); when there is none at all the engine uses its standard defaults and records them.
     """
     m = _jp_models()
-    registration = _jp_one_active(
-        db, m.PayrollJpEmployerRegistration, organization_id, None, as_of,
-        "employer registration")
-    profile = _jp_one_active(
-        db, m.PayrollJpWorkerTaxProfile, organization_id, employee.id, as_of,
-        "worker tax profile")
-    enrollment = _jp_one_active(
-        db, m.PayrollJpSocialInsuranceEnrollment, organization_id, employee.id, as_of,
-        "social-insurance enrollment")
-    ei_profile = _jp_one_active(
-        db, m.PayrollJpEmploymentInsuranceProfile, organization_id, employee.id, as_of,
-        "employment-insurance profile")
-    work_conditions = _jp_one_active(
-        db, m.PayrollJpWorkConditions, organization_id, None, as_of,
-        "work conditions")
+
+    def one(model, employee_id, label):
+        return (_jp_one_active(db, model, organization_id, employee_id, as_of, label)
+                or _jp_draft_version(db, model, organization_id, employee_id, as_of))
+
+    registration = one(m.PayrollJpEmployerRegistration, None, "employer registration")
+    profile = one(m.PayrollJpWorkerTaxProfile, employee.id, "worker tax profile")
+    enrollment = one(m.PayrollJpSocialInsuranceEnrollment, employee.id, "social-insurance enrollment")
+    ei_profile = one(m.PayrollJpEmploymentInsuranceProfile, employee.id, "employment-insurance profile")
+    work_conditions = one(m.PayrollJpWorkConditions, None, "work conditions")
     period_start, period_end = _jp_period(run, period, as_of)
     hours = _jp_hours_for_period(
         db, organization_id, employee.id, period_start, period_end, work_conditions)

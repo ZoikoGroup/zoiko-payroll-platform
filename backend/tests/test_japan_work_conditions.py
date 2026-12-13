@@ -259,14 +259,24 @@ def test_freeze_context_carries_the_work_conditions_and_attendance():
     assert frozen["attendance"]["days"][0]["worked_minutes"] == 480
 
 
-def test_calc_inputs_ignores_drafts_and_no_hours_is_unapproved(db, organization, employee):
-    db.add(_conditions(organization, status="DRAFT"))
+def test_calc_inputs_use_a_draft_only_when_nothing_is_approved_and_no_hours_is_unapproved(db, organization, employee):
+    # Skip-and-continue (owner decision 2026-12-13): with no approved version the saved DRAFT is handed over (the engine
+    # records it); an approved version always wins over a draft.
+    draft = _conditions(organization, status="DRAFT")
+    db.add(draft)
     db.commit()
     got = jp.resolve_jp_calc_inputs(
         db, organization.id, employee, date(2026, 6, 15),
         period=(date(2026, 6, 1), date(2026, 6, 30)))
-    assert got["jp_work_conditions"] is None
+    assert got["jp_work_conditions"].id == draft.id
     assert got["jp_hours"] == [] and got["jp_hours_approved"] is False
+    approved = _conditions(organization)
+    db.add(approved)
+    db.commit()
+    got = jp.resolve_jp_calc_inputs(
+        db, organization.id, employee, date(2026, 6, 15),
+        period=(date(2026, 6, 1), date(2026, 6, 30)))
+    assert got["jp_work_conditions"].id == approved.id
 
 
 def test_two_versions_in_force_are_a_configuration_error(db, organization, employee):

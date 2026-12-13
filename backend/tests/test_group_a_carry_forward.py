@@ -89,10 +89,10 @@ def test_a_pack_in_force_is_still_preferred(db):
 
 def test_countries_outside_group_a_are_not_carried_forward(db):
     _pack(db, "DE", "DE-2026", Y26)
-    _pack(db, "JP", "JP-2026", Y26)
+    _pack(db, "SG", "SG-2026", Y26)          # JP joined carry-forward on 2026-12-13; SG has not
 
     assert tax_resolver._find_active_tax_pack(db, "DE", None, None, date(2027, 1, 15)) is None
-    assert tax_resolver._find_active_tax_pack(db, "JP", None, None, date(2027, 1, 15)) is None
+    assert tax_resolver._find_active_tax_pack(db, "SG", None, None, date(2027, 1, 15)) is None
 
 
 def test_swiss_federal_and_canton_packs_carry_forward(db):
@@ -172,4 +172,4 @@ def test_a_value_no_pack_has_ever_held_still_blocks(db, organization):
 def test_gap_fill_never_touches_countries_outside_group_a():
     rate_map, slabs = {}, []
     assert service._fill_group_a_gaps(None, "IN", rate_map, slabs, date(2026, 6, 1), 1) == (rate_map, slabs)
-    assert service._fill_group_a_gaps(None, "JP", rate_map, slabs, date(2026, 6, 1), 1) == (rate_map, slabs)
+    assert service._fill_group_a_gaps(None, "SG", rate_map, slabs, date(2026, 6, 1), 1) == (rate_map, slabs)

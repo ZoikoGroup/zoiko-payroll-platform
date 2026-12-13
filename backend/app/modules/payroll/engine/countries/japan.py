@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
 from decimal import (Decimal, ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, ROUND_HALF_DOWN, ROUND_HALF_EVEN,
                      ROUND_HALF_UP, ROUND_UP)
 
@@ -13,6 +14,7 @@ from app.modules.payroll.engine.jurisdictions.japan import labour as _labour
 from app.modules.payroll.engine.jurisdictions.japan import resident_tax as _resident_tax
 from app.modules.payroll.engine.jurisdictions.japan import smr_lifecycle as _lifecycle
 from app.modules.payroll.engine.jurisdictions.japan import social_insurance as _si
+from app.modules.payroll.engine.jurisdictions.japan import standard_values as _std
 from app.modules.payroll.engine.jurisdictions.japan import withholding as _wht
 from app.modules.payroll.engine.jurisdictions.japan.errors import JapanCalculationBlockedError
 
@@ -85,9 +87,16 @@ class _Pack:
         self.rate_map = rate_map or {}
         self.organization_id = organization_id
         self.as_of = as_of
+        self.fallbacks = []
 
     def block(self, key: str, reason: str):
         raise JPCalculationBlockedError(key, reason, self.organization_id)
+
+    def note(self, code: str, detail: str):
+        """Skip-and-continue (owner decision 2026-12-13): record a standard value used or a step skipped."""
+        entry = {"code": code, "detail": detail}
+        if entry not in self.fallbacks:
+            self.fallbacks.append(entry)
 
     def in_force(self, row, as_of=None) -> bool:
         if row is None:
@@ -165,20 +174,66 @@ JPPack = _Pack
 
 
 def _status_active(obj, key, pack, pay_date):
+    """Skip-and-continue (owner decision 2026-12-13): a record that is still DRAFT (saved, not yet approved) or whose
+    dates do not cover the pay date is used as it stands and recorded. Only a REJECTED / RETIRED record is refused."""
     status = _upper(_field(obj, "status"))
-    # A version a LATER one has superseded still governs the dates it covered (the resolver only hands over a version whose range
-    # contains the pay date; the end-date check below enforces it). DRAFT and anything else is never usable.
-    if status and status not in (ACTIVE, "SUPERSEDED"):
+    if status in ("REJECTED", "RETIRED", "CANCELLED", "VOID"):
         pack.block(key, f"row is {status}, not ACTIVE")
+    if status and status not in (ACTIVE, "SUPERSEDED"):
+        pack.note("JP_RECORD_NOT_APPROVED", f"{key}: the {status} version is used (no approved version is in force)")
     start = _as_date(_field(obj, "effective_from"))
     end = _as_date(_field(obj, "effective_to"))
-    if status == "SUPERSEDED" and end is None:
-        # A supersession always closes the range the day before the newer version starts; an open-ended one is inconsistent data.
-        pack.block(key, "row is SUPERSEDED but has no closed effective range")
     if start is not None and start > pay_date:
-        pack.block(key, "row is not yet effective on the pay date")
+        pack.note("JP_RECORD_DATES", f"{key}: the version starting {start.isoformat()} is used for an earlier pay date")
     if end is not None and end < pay_date:
-        pack.block(key, "row has expired before the pay date")
+        pack.note("JP_RECORD_DATES", f"{key}: the version that ended {end.isoformat()} is carried forward")
+
+
+def _has_value(row) -> bool:
+    if row is None:
+        return False
+    if any(_field(row, name) is not None for name in ("employee_rate_pct", "employer_rate_pct", "flat_amount")):
+        return True
+    text = _upper(_field(row, "text_value"))
+    return bool(text) and text != PENDING
+
+
+def _content_row(spec):
+    key, _label, employee, employer, flat, text, _source, _pending, start, _end = spec
+    dec = lambda v: None if v is None else Decimal(str(v))  # noqa: E731
+    return SimpleNamespace(component_key=key, employee_rate_pct=dec(employee), employer_rate_pct=dec(employer),
+                           flat_amount=dec(flat), text_value=text, effective_from=start, effective_to=None,
+                           standard_source="JP_CONTENT")
+
+
+def with_standard_rows(rate_map: dict, pay_date, notes: list) -> dict:
+    """The pack's rows, with each row that holds no value (or is PENDING) replaced by the published content value,
+    and each row that has ended before the pay date carried forward (owner decision 2026-12-13, like Malaysia's
+    MY_STANDARD_VALUE). A row the pack holds and that is in force always wins."""
+    out = dict(rate_map or {})
+    standard, carried_keys = [], []
+    for spec in content.JP_SCALAR_CONTENT:
+        key = spec[0]
+        row = out.get(key)
+        content_value = _has_value(_content_row(spec))
+        if not _has_value(row):
+            if content_value:
+                out[key] = _content_row(spec)
+                standard.append(key)
+            continue
+        end = _as_date(_field(row, "effective_to"))
+        if pay_date is not None and end is not None and end < pay_date:
+            carried = SimpleNamespace(**{name: _field(row, name) for name in (
+                "component_key", "employee_rate_pct", "employer_rate_pct", "flat_amount", "text_value",
+                "effective_from")}, effective_to=None, standard_source="CARRIED")
+            out[key] = carried
+            carried_keys.append(f"{key} (ended {end.isoformat()})")
+    if standard:
+        notes.append({"code": "JP_STANDARD_VALUE",
+                      "detail": "the pack holds no value; the published content value is used for: " + ", ".join(standard)})
+    if carried_keys:
+        notes.append({"code": "JP_PACK_ROW_CARRIED_FORWARD", "detail": "carried forward: " + ", ".join(carried_keys)})
+    return out
 
 
 def resolve_applicability(ctx: PayrollContext, pack: _Pack) -> dict:
@@ -186,49 +241,65 @@ def resolve_applicability(ctx: PayrollContext, pack: _Pack) -> dict:
         pack.block("pay_date", "payment date is a first-class rule-pack key")
     supported = [part.strip().upper() for part in
                  pack.require_text("jp_supported_pay_frequencies").split(",") if part.strip()]
-    frequency = _upper(ctx.pay_frequency)
+    frequency = _upper(ctx.pay_frequency) or "MONTHLY"
     if frequency not in supported:
-        pack.block("pay_frequency",
-                   f"{ctx.pay_frequency!r} pay is not certified (supported: {', '.join(supported)})")
+        pack.note("JP_PAY_FREQUENCY", f"{ctx.pay_frequency!r} pay is calculated on the monthly method "
+                                      f"(certified: {', '.join(supported)})")
 
     currency = _upper(getattr(ctx, "currency", None))
     if currency and currency != content.CURRENCY:
         pack.block("currency", f"{currency!r} is not a JPY payroll")
 
+    conditions = getattr(ctx, "jp_work_conditions", None)
     registration = getattr(ctx, "jp_employer_registration", None)
     if registration is None:
-        pack.block("jp_employer_registration", "no Japan employer registration is in force")
-    _status_active(registration, "jp_employer_registration", pack, ctx.pay_date)
+        registration = _std.default_registration(_field(conditions, "workplace_prefecture"))
+        pack.note("JP_EMPLOYER_REGISTRATION_DEFAULT",
+                  "no employer registration: Kyokai Kenpo, prefecture "
+                  f"{registration.health_insurer_prefecture}, employment insurance GENERAL")
+    else:
+        _status_active(registration, "jp_employer_registration", pack, ctx.pay_date)
 
     profile = getattr(ctx, "jp_worker_tax_profile", None)
     if profile is None:
-        pack.block("jp_worker_tax_profile", "no Japan worker tax profile is in force")
-    _status_active(profile, "jp_worker_tax_profile", pack, ctx.pay_date)
+        profile = _std.default_worker_profile()
+        pack.note("JP_WORKER_TAX_PROFILE_DEFAULT", "no worker tax profile: resident, primary column (甲欄), 0 dependants")
+    else:
+        _status_active(profile, "jp_worker_tax_profile", pack, ctx.pay_date)
     residency = _upper(_field(profile, "residency_status"))
     if not residency:
-        pack.block("jp_tax_residency", "tax residency is not recorded")
+        residency = RESIDENT
+        pack.note("JP_RESIDENCY_DEFAULT", "tax residency not recorded: resident")
     if residency != RESIDENT:
-        pack.block("JP_NON_RESIDENT_UNSUPPORTED",
-                   f"tax residency {residency!r} is outside the certified resident cohort")
+        pack.note("JP_NON_RESIDENT_FLAT_RATE",
+                  f"tax residency {residency!r}: national withholding at the flat {_std.NON_RESIDENT_RATE_PCT}%")
     declaration = _upper(_field(profile, "declaration_class"))
     if declaration not in content.DECLARATION_CLASSES:
-        pack.block("jp_declaration_class",
-                   f"declaration class {declaration!r} is not PRIMARY or SECONDARY")
+        pack.note("JP_DECLARATION_DEFAULT", f"declaration class {declaration or 'not recorded'!r}: primary column (甲欄)")
+        declaration = "PRIMARY"
     dependants = _field(profile, "dependants_count")
     if dependants is None:
         dependants = 0
     if not isinstance(dependants, int) or dependants < 0:
-        pack.block("jp_dependants_count", f"dependant count {dependants!r} is not a whole number")
+        pack.note("JP_DEPENDANTS_DEFAULT", f"dependant count {dependants!r} is not a whole number: 0")
+        dependants = 0
 
     enrollment = getattr(ctx, "jp_social_insurance_enrollment", None)
     if enrollment is None:
-        pack.block("jp_social_insurance_enrollment", "no social-insurance enrollment is in force")
-    _status_active(enrollment, "jp_social_insurance_enrollment", pack, ctx.pay_date)
+        has_dob = bool(getattr(ctx, "jp_date_of_birth", None) or getattr(ctx, "date_of_birth", None))
+        enrollment = _std.default_enrollment(has_dob)
+        pack.note("JP_SI_ENROLLMENT_DEFAULT",
+                  "no social-insurance enrolment: health and pension insured, SMR from monthly remuneration"
+                  + ("" if has_dob else "; care insurance not charged (no date of birth)"))
+    else:
+        _status_active(enrollment, "jp_social_insurance_enrollment", pack, ctx.pay_date)
 
     ei_profile = getattr(ctx, "jp_employment_insurance_profile", None)
     if ei_profile is None:
-        pack.block("jp_employment_insurance_profile", "no employment-insurance profile is in force")
-    _status_active(ei_profile, "jp_employment_insurance_profile", pack, ctx.pay_date)
+        ei_profile = _std.default_ei_profile()
+        pack.note("JP_EI_PROFILE_DEFAULT", "no employment-insurance profile: insured, GENERAL class")
+    else:
+        _status_active(ei_profile, "jp_employment_insurance_profile", pack, ctx.pay_date)
 
     return {"frequency": frequency, "residency": residency, "declarationClass": declaration,
             "dependants": dependants, "registration": registration, "profile": profile,
@@ -242,6 +313,22 @@ def _classes(slabs) -> dict:
             continue
         out[(_upper(_field(row, "tax_regime")), _upper(_field(row, "filing_status")))] = \
             _upper(_field(row, "assessment_basis"))
+    return out
+
+
+def _standard_classes(classes: dict, pack: _Pack) -> dict:
+    """Skip-and-continue (2026-12-13): each classification the pack leaves REVIEW or does not hold takes the standard
+    treatment (standard_values.STANDARD_TREATMENTS). A signed pack treatment always wins."""
+    out = dict(classes)
+    filled = []
+    for obligation, treatments in _std.STANDARD_TREATMENTS.items():
+        for component, treatment in treatments.items():
+            current = out.get((obligation, component))
+            if current in (None, "", TREATMENT_REVIEW):
+                out[(obligation, component)] = treatment
+                filled.append(f"{obligation}:{component}={treatment}")
+    if filled:
+        pack.note("JP_STANDARD_CLASSIFICATION", "standard earning classification used for " + ", ".join(filled))
     return out
 
 
@@ -486,15 +573,150 @@ def _bonus_treatments(classes: dict, pack: _Pack) -> dict:
     return out
 
 
+def _registration_view(registration, ctx, pack: _Pack):
+    """The registration facts the insurance modules read. A Kyokai Kenpo registration with no prefecture, or no
+    recognised insurer type, uses Kyokai Kenpo in the workplace prefecture (else Tokyo) and is recorded."""
+    insurer = _upper(_field(registration, "health_insurer_type"))
+    prefecture = str(_field(registration, "health_insurer_prefecture") or "").strip()
+    code = _field(registration, "health_insurer_code")
+    if insurer not in ("KYOKAI_KENPO", "HEALTH_INSURANCE_SOCIETY") or (insurer == "KYOKAI_KENPO" and not prefecture):
+        workplace = _field(getattr(ctx, "jp_work_conditions", None), "workplace_prefecture")
+        prefecture = _std.prefecture_code(prefecture) or _std.prefecture_code(workplace) or _std.DEFAULT_PREFECTURE
+        pack.note("JP_HEALTH_INSURER_DEFAULT", f"health insurer {insurer or 'not recorded'}: Kyokai Kenpo, "
+                                               f"prefecture {prefecture}")
+        insurer = "KYOKAI_KENPO"
+    return SimpleNamespace(health_insurer_type=insurer, health_insurer_prefecture=prefecture or None,
+                           health_insurer_code=code, date_of_birth=None, age=None)
+
+
+def _health_rows(slabs, insurer, state, on):
+    return [row for row in slabs
+            if _upper(_field(row, "rule_type")) == "JP_HEALTH_RATE"
+            and _upper(_field(row, "tax_regime")) == insurer
+            and str(_field(row, "jurisdiction_state") or "").strip() == state
+            and _Pack({}, None).in_force(row, on)]
+
+
+def _si_slabs(ctx, registration, pack: _Pack) -> list:
+    """The pack's table rows, plus the official Kyokai Kenpo rate for the registration's prefecture when the pack
+    holds none for it (standard_values.KYOKAI_HEALTH)."""
+    slabs = list(getattr(ctx, "slabs", None) or [])
+    if _upper(_field(registration, "health_insurer_type")) != "KYOKAI_KENPO":
+        return slabs
+    state = str(_field(registration, "health_insurer_prefecture") or "").strip()
+    if _health_rows(slabs, "KYOKAI_KENPO", state, ctx.pay_date):
+        return slabs
+    row = _std.kyokai_health_row(state, ctx.pay_date)
+    if row is not None:
+        row.jurisdiction_state = state
+        slabs.append(row)
+        pack.note("JP_KYOKAI_RATE_STANDARD",
+                  f"Kyokai Kenpo {row.standard_source} health rate {row.rate_pct}% for prefecture {state}"
+                  + (" (latest fiscal year held, carried)" if row.carried else ""))
+    return slabs
+
+
+def _enrollment_view(enrollment, registration, slabs, si_base, ctx, pack: _Pack):
+    """The enrolment facts the insurance modules read, with each missing standard monthly remuneration (SMR) taken
+    from the official grade table for this month's remuneration (or for the recorded grade)."""
+    names = ("health_eligible", "pension_eligible", "health_insurer_code", "smr_health_grade", "smr_pension_grade",
+             "smr_health_amount", "smr_pension_amount", "care_state", "child_support_state", "date_of_birth", "age")
+    facts = {name: _field(enrollment, name) for name in names}
+    insurer = _upper(_field(registration, "health_insurer_type"))
+    if facts["health_eligible"] is True and insurer == "HEALTH_INSURANCE_SOCIETY":
+        society = str(_field(registration, "health_insurer_code") or facts["health_insurer_code"] or "").strip()
+        if not society or not _health_rows(slabs, insurer, society, ctx.pay_date):
+            facts.update(health_eligible=False, care_state="NOT_COVERED", child_support_state="NOT_COVERED")
+            pack.note("JP_HEALTH_SKIPPED", f"no health-insurance society rate for {society or 'an unrecorded society'}: "
+                                           "health, care and child-support contributions not charged (0)")
+    if insurer != "KYOKAI_KENPO":
+        # Only Kyokai Kenpo's care and child-support rates are published; a health-insurance society sets its own,
+        # which the pack does not hold: those two are not charged (0) and recorded, health itself still is.
+        for name, label in (("care_state", "care insurance"), ("child_support_state", "child-support contribution")):
+            if _upper(facts[name]) == "COVERED":
+                facts[name] = "NOT_COVERED"
+                if facts["health_eligible"] is True:
+                    pack.note("JP_SOCIETY_RATE_MISSING", f"{label}: no rate for a health-insurance society, not charged (0)")
+    if _upper(facts["care_state"]) == "COVERED" and not (
+            getattr(ctx, "jp_date_of_birth", None) or getattr(ctx, "date_of_birth", None) or facts["date_of_birth"]
+            or isinstance(facts["age"], int)):
+        facts["care_state"] = "NOT_COVERED"
+        pack.note("JP_CARE_SKIPPED", "no date of birth: care insurance not charged (0)")
+    for kind in ("health", "pension"):
+        if facts[f"{kind}_eligible"] is not True or facts[f"smr_{kind}_amount"] is not None:
+            continue
+        grade = facts[f"smr_{kind}_grade"]
+        if grade is not None:
+            signed = [row for row in slabs if _upper(_field(row, "rule_type")) == "JP_SMR_GRADE"
+                      and _upper(_field(row, "filing_status")) == kind.upper()
+                      and str(_field(row, "tax_table_number")) == str(grade)]
+            if signed:
+                continue
+            smr = _std.smr_for_grade(grade, kind)
+            if smr is not None:
+                facts[f"smr_{kind}_amount"] = smr
+                pack.note("JP_SMR_STANDARD", f"{kind} grade {grade} = SMR {smr} (official grade table)")
+                continue
+        grade, smr = _std.smr_for_remuneration(si_base, kind)
+        facts[f"smr_{kind}_amount"] = smr
+        pack.note("JP_SMR_STANDARD", f"{kind} SMR {smr} (grade {grade}) from this month's remuneration {si_base}")
+    return SimpleNamespace(**facts)
+
+
+def _zero_si(reason: str):
+    si = _no_monthly_obligations()[0]
+    si["trace"] = {"skipped": reason, "roundingEvents": []}
+    return si
+
+
+def _pack_has_withholding(slabs, pack: _Pack, declaration: str, method: str) -> bool:
+    rules = {_upper(_field(row, "rule_type")) for row in slabs}
+    if declaration == "PRIMARY" and method == "COMPUTER_PRIMARY_TABLES_OTHERS":
+        scalars = all(_field(pack.row(key, required=False), "flat_amount") is not None
+                      for key in ("jp_wht_cmp_basic_deduction", "jp_wht_cmp_dependant_deduction"))
+        return scalars and {"JP_WHT_CMP_EID", "JP_WHT_CMP_RATE"} <= rules
+    return any(_upper(_field(row, "rule_type")) == "JP_WHT_MONTHLY"
+               and _upper(_field(row, "tax_column")) == declaration for row in slabs)
+
+
+def _monthly_withholding(ctx, applicability, gross_base, wht_base, slabs, pack: _Pack):
+    """National withholding: the pack's signed method and tables when it holds them; otherwise the official NTA
+    computer method (甲欄) or the NTA 乙欄 formula for the pay year (standard_values); a non-resident at the flat
+    20.42 %."""
+    if applicability["residency"] != RESIDENT:
+        tax = _std.non_resident_withholding(gross_base)
+        return _wht.WithholdingResult(tax=tax, branch="NON_RESIDENT_FLAT", row=None, rounding_events=[]), None
+    declaration = applicability["declarationClass"]
+    method = _upper(_field(pack.row("jp_withholding_method", required=False), "text_value"))
+    if method in content.WITHHOLDING_METHODS and _pack_has_withholding(slabs, pack, declaration, method):
+        try:
+            return _wht.monthly_withholding(wht_base, declaration, applicability["dependants"], method, slabs,
+                                            pack), method
+        except JPCalculationBlockedError as exc:
+            pack.note("JP_WITHHOLDING_STANDARD", f"the pack's withholding could not be used ({exc.args[0]})")
+    year = ctx.pay_date.year
+    if declaration == "SECONDARY":
+        detail = _std.secondary_withholding(wht_base, year)
+    else:
+        detail = _std.primary_withholding(wht_base, applicability["dependants"], year)
+    pack.note("JP_WITHHOLDING_STANDARD",
+              f"national withholding by the {detail['source']}"
+              + (" (latest year held, carried)" if detail["carriedFromLatestYear"] else ""))
+    branch = "NTA_STANDARD_SECONDARY" if declaration == "SECONDARY" else "NTA_STANDARD_PRIMARY"
+    return _wht.WithholdingResult(tax=detail["tax"], branch=branch, row=None, rounding_events=[],
+                                  standard=detail), "NTA_STANDARD"
+
+
 def _bonus_payment(ctx: PayrollContext, applicability: dict, classes: dict, pack: _Pack,
-                   amount: Decimal, date_of_birth) -> dict:
+                   amount: Decimal, date_of_birth, slabs=None) -> dict:
     """Social insurance, employment insurance and withholding on a bonus
     (S1/S8), each on its own base and with its own trace."""
     treatments = _bonus_treatments(classes, pack)
     enrollment = applicability["enrollment"]
+    slabs = getattr(ctx, "slabs", None) if slabs is None else slabs
     si = _si.bonus_contributions(
         amount, enrollment, applicability["registration"], pack, as_of=ctx.pay_date,
-        date_of_birth=date_of_birth, slabs=getattr(ctx, "slabs", None),
+        date_of_birth=date_of_birth, slabs=slabs,
         ytd_health_sba=getattr(ctx, "jp_ytd_health_sba", None),
         month_pension_sba=getattr(ctx, "jp_month_pension_sba", None))
     if treatments["EI"] == TREATMENT_INCLUDED:
@@ -507,7 +729,7 @@ def _bonus_payment(ctx: PayrollContext, applicability: dict, classes: dict, pack
     wht = _bonus.bonus_withholding(
         wht_base, getattr(ctx, "jp_prior_month_pay_after_si", None),
         applicability["declarationClass"], applicability["dependants"],
-        getattr(ctx, "slabs", None), pack, as_of=ctx.pay_date)
+        slabs, pack, as_of=ctx.pay_date)
     insured = (_field(enrollment, "health_eligible") is True
                or _field(enrollment, "pension_eligible") is True)
     report_due = _bonus.bonus_report_due(ctx.pay_date, pack) if insured else None
@@ -533,9 +755,14 @@ def _no_monthly_obligations():
 
 def calculate(ctx: PayrollContext) -> dict:
     org_id = getattr(ctx, "jp_organization_id", None) or getattr(ctx, "organization_id", None)
-    pack = _Pack(getattr(ctx, "rate_map", {}) or {}, org_id, as_of=ctx.pay_date)
+    standard_notes = []
+    rate_map = with_standard_rows(getattr(ctx, "rate_map", {}) or {}, ctx.pay_date, standard_notes)
+    pack = _Pack(rate_map, org_id, as_of=ctx.pay_date)
+    for entry in standard_notes:
+        pack.note(entry["code"], entry["detail"])
     test_data = pack.row(content.TEST_PACK_MARKER_KEY, required=False) is not None  # synthetic TEST pack (never a real one)
     applicability = resolve_applicability(ctx, pack)
+    applicability["registration"] = _registration_view(applicability["registration"], ctx, pack)
     payment_kind = _upper(getattr(ctx, "jp_payment_kind", None)) or PAYMENT_SALARY
     if payment_kind not in PAYMENT_KINDS:
         pack.block("jp_payment_kind", f"payment kind {payment_kind!r} is not SALARY or BONUS")
@@ -554,45 +781,68 @@ def calculate(ctx: PayrollContext) -> dict:
     exemptions = _lifecycle.exemption_events_in_month(
         getattr(ctx, "jp_social_insurance_events", None), ctx.pay_date)
     if exemptions:
-        # Maternity / childcare exemptions waive both shares by month; the
-        # month rules are not certified, so the case is never charged or
-        # waived by assumption.
-        pack.block("JP_SI_EXEMPTION_PENDING",
-                   f"a social-insurance exemption event ({', '.join(exemptions)}) covers the pay month")
+        # Maternity / childcare exemption months: both shares are waived for the month (skip-and-continue,
+        # owner decision 2026-12-13), recorded, never charged.
+        pack.note("JP_SI_EXEMPTION_WAIVED",
+                  f"a social-insurance exemption event ({', '.join(exemptions)}) covers the pay month: "
+                  "social insurance not charged (0)")
 
-    classes = _classes(getattr(ctx, "slabs", None))
+    slabs = _si_slabs(ctx, applicability["registration"], pack)
+    classes = _standard_classes(_classes(slabs), pack)
     bases = {name: obligation_base(name, salary_components, classes, pack)
              for name in ("WHT", "SI", "EI")}
+    applicability["enrollment"] = _enrollment_view(
+        applicability["enrollment"], applicability["registration"], slabs, bases["SI"]["base"], ctx, pack)
 
     date_of_birth = getattr(ctx, "jp_date_of_birth", None) or getattr(ctx, "date_of_birth", None)
     method = None
     labour_trace = None
     if payment_kind == PAYMENT_SALARY:
-        labour_trace = _labour_check(ctx, pack, salary_components, classes)
-        si = _si.monthly_contributions(
-            applicability["enrollment"], applicability["registration"], pack, as_of=ctx.pay_date,
-            date_of_birth=date_of_birth, slabs=getattr(ctx, "slabs", None))
-        ei = _ei.monthly_employment_insurance(
-            applicability["eiProfile"], bases["EI"]["base"], pack, as_of=ctx.pay_date)
+        try:
+            labour_trace = _labour_check(ctx, pack, salary_components, classes)
+        except JPCalculationBlockedError as exc:
+            labour_trace = {"skipped": str(exc.args[0])}
+            pack.note("JP_LABOUR_CHECK_SKIPPED", f"working-time / minimum-wage check skipped: {exc.args[0]}")
+        if exemptions:
+            si = _zero_si("social-insurance exemption month")
+        else:
+            try:
+                si = _si.monthly_contributions(
+                    applicability["enrollment"], applicability["registration"], pack, as_of=ctx.pay_date,
+                    date_of_birth=date_of_birth, slabs=slabs)
+            except JPCalculationBlockedError as exc:
+                si = _zero_si(str(exc.args[0]))
+                pack.note("JP_SOCIAL_INSURANCE_SKIPPED", f"social insurance not charged (0): {exc.args[0]}")
+        try:
+            ei = _ei.monthly_employment_insurance(
+                applicability["eiProfile"], bases["EI"]["base"], pack, as_of=ctx.pay_date)
+        except JPCalculationBlockedError as exc:
+            ei = _ei.EIResult(employee=ZERO, employer=ZERO, rate_row=None,
+                              trace={"skipped": str(exc.args[0]), "roundingEvents": []})
+            pack.note("JP_EMPLOYMENT_INSURANCE_SKIPPED", f"employment insurance not charged (0): {exc.args[0]}")
         wht_base = bases["WHT"]["base"] - si.employee_total - ei.employee
         if wht_base < ZERO:
-            pack.block("jp_wht_base",
-                       f"the withholding base is negative ({wht_base}) after social insurance")
-        method = pack.require_text("jp_withholding_method",
-                                   allowed=content.WITHHOLDING_METHODS)
-        wht = _wht.monthly_withholding(
-            wht_base, applicability["declarationClass"], applicability["dependants"], method,
-            getattr(ctx, "slabs", None), pack)
-        resident = _resident_tax.resident_tax_for_month(
-            getattr(ctx, "jp_resident_tax_assessments", None), ctx.pay_date,
-            collection=_field(applicability["profile"], "resident_tax_collection") or "SPECIAL")
+            pack.note("JP_WHT_BASE_ZERO", f"the withholding base is negative ({wht_base}) after social insurance: 0")
+            wht_base = ZERO
+        wht, method = _monthly_withholding(ctx, applicability, bases["WHT"]["base"], wht_base, slabs, pack)
+        try:
+            resident = _resident_tax.resident_tax_for_month(
+                getattr(ctx, "jp_resident_tax_assessments", None), ctx.pay_date,
+                collection=_field(applicability["profile"], "resident_tax_collection") or "SPECIAL")
+        except JPCalculationBlockedError as exc:
+            if not str(exc.args[0]).startswith("Japan calculation blocked (JP_RESIDENT_TAX_NOTICE_MISSING)"):
+                raise
+            resident = _resident_tax.RTResult(amount=ZERO, municipality=None, notice_year=None, version=None,
+                                              notice_id=None, trace={"skipped": "no resident-tax notice"})
+            pack.note("JP_RESIDENT_TAX_NOT_DEDUCTED", "no approved municipal resident-tax notice covers this month: "
+                                                      "resident tax not deducted (0)")
     else:
         si, ei, wht, resident = _no_monthly_obligations()
         wht_base = ZERO
 
     bonus = None
     if bonus_amount > ZERO:
-        bonus = _bonus_payment(ctx, applicability, classes, pack, bonus_amount, date_of_birth)
+        bonus = _bonus_payment(ctx, applicability, classes, pack, bonus_amount, date_of_birth, slabs=slabs)
 
     bonus_si_employee = bonus["si"].employee_total if bonus else ZERO
     bonus_si_employer = bonus["si"].employer_total if bonus else ZERO
@@ -679,7 +929,8 @@ def calculate(ctx: PayrollContext) -> dict:
         "bases": {name: {"base": str(value["base"]), "lines": value["lines"]}
                   for name, value in bases.items()},
         "withholding": {"branch": wht.branch, "row": _row_ref(wht.row),
-                        "roundingEvents": wht.rounding_events},
+                        "roundingEvents": wht.rounding_events, "standard": wht.get("standard")},
+        "fallbacks": list(pack.fallbacks),
         "socialInsurance": si.trace,
         "employmentInsurance": ei.trace,
         "residentTax": resident.trace,
@@ -735,6 +986,7 @@ def calculate(ctx: PayrollContext) -> dict:
             "jp_yea_case_id": None if yea_difference is None else ctx.jp_yea_case_id,
             "jp_employee_total": str(jp_employee_total),
             "jp_employer_total": str(jp_employer_total),
+            "fallbacks": list(pack.fallbacks),
             "trace": trace,
         },
     }
