@@ -7468,8 +7468,10 @@ def _resolve_france_calc_inputs(db: Session, organization_id: int, employee, pay
              if p.effective_from <= payroll_date and (p.effective_to is None or p.effective_to >= payroll_date)]
     # The France headcount drives the FNAL / CFP classes and the versement mobilité threshold when the establishment record is missing
     # or incomplete (skip-and-continue, 2026-12-14).
-    france_employees = (db.query(PayrollEmployee.compliance_fields)
-                        .filter(PayrollEmployee.organization_id == organization_id, PayrollEmployee.country_code == "FR",
+    from app.core.authz.scopes import organization_scoped
+    france_employees = (organization_scoped(db, PayrollEmployee, organization_id)
+                        .with_entities(PayrollEmployee.compliance_fields)
+                        .filter(PayrollEmployee.country_code == "FR",
                                 PayrollEmployee.status == EmployeeStatus.ACTIVE.value)
                         .all())
     headcount = len(france_employees)
