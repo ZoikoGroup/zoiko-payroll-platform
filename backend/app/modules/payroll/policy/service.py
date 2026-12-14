@@ -432,6 +432,32 @@ def get_active_policy(db: Session, organization_id: int) -> PayrollPolicy:
     return policy
 
 
+# Attendance sources that actually gate manual / sheet-based writes. Zoiko Time and Biometric are not live yet and never enable anything.
+ATTENDANCE_SOURCE_KEYS = {"manual": "manual_attendance", "csv_import": "csv_import"}
+ATTENDANCE_SOURCE_DISABLED_MESSAGE = {
+    "manual": "Manual attendance is disabled in Payroll Policy → Integrations.",
+    "csv_import": "CSV import of attendance is disabled in Payroll Policy → Integrations.",
+}
+
+
+def attendance_source_enabled(db: Session, organization_id: int, source: str) -> bool:
+    """Is the Policy → Integrations → Attendance switch for `source` ("manual" | "csv_import") ON? An organization with no policy row, or a policy
+    without that integration row, gets the shipped default (ON) - nothing changes for organizations that never touched the switch."""
+    key = ATTENDANCE_SOURCE_KEYS.get(source)
+    if key is None:
+        return True
+    row = (
+        db.query(PolicyIntegration.enabled)
+        .join(PayrollPolicy, PayrollPolicy.id == PolicyIntegration.policy_id)
+        .filter(PayrollPolicy.organization_id == organization_id, PayrollPolicy.is_default == True,  # noqa: E712
+                PolicyIntegration.category == "attendance", PolicyIntegration.provider_key == key)
+        .first()
+    )
+    if row is not None:
+        return bool(row[0])
+    return next((enabled for cat, k, enabled in DEFAULT_INTEGRATIONS if cat == "attendance" and k == key), True)
+
+
 def _attach_standard_day(db: Session, policy: PayrollPolicy, organization_id: int) -> None:
     """In-memory (not mapped) effective standard day for the response and for callers."""
     from app.modules.payroll.standard_hours import resolve_standard_day, country_pack_rate_map

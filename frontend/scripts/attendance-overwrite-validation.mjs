@@ -25,5 +25,5 @@ assert.ok(att.includes('reason: "upload sheet overwrite"'), "upload sheet guarde
 assert.ok(!att.includes("promptOnOverwrite: false"), "no save path skips the dialog");
 assert.ok(!att.includes("pendingOverrideRows"), "generic upload confirm removed");
 const svc = readFileSync(new URL("../src/service/payrollService.js", import.meta.url), "utf8");
-assert.ok(svc.includes('"/api/payroll/attendance/conflicts"') && svc.includes("saveAttendanceRecords(batch, { mode, reason })"), "mode + reason sent");
+assert.ok(svc.includes('"/api/payroll/attendance/conflicts"') && svc.includes("saveAttendanceRecords(batch, { mode, reason, source })"), "mode + reason sent");
 console.log("attendance overwrite validation passed");

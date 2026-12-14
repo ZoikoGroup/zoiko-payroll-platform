@@ -40229,6 +40229,12 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
 
     Returns a dict with saved records and skipped-row details so the frontend
     can surface exactly what succeeded and what didn't."""
+    # Policy -> Integrations -> Attendance: the switch for this source must be ON (server-enforced; the UI hides the same entry points).
+    from app.core.exceptions import ForbiddenException
+    from app.modules.payroll.policy.service import attendance_source_enabled, ATTENDANCE_SOURCE_DISABLED_MESSAGE
+    _source = getattr(data, "source", "manual") or "manual"
+    if not attendance_source_enabled(db, organization_id, _source):
+        raise ForbiddenException(ATTENDANCE_SOURCE_DISABLED_MESSAGE[_source])
     # ── 1. Single query: fetch all payroll employees for this org ──────
     emp_rows = db.query(
         PayrollEmployee.id,

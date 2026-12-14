@@ -1150,11 +1150,12 @@ export const getAttendanceBase = getEmployeeRoster;
 // Save attendance + compensation records for a pay period
 // `mode`: "overwrite" (default) replaces existing days; "fill_empty" keeps
 // days that already have a record. `reason` lands on the audit row.
-export const saveAttendanceRecords = async (records, { mode, reason } = {}) => {
+export const saveAttendanceRecords = async (records, { mode, reason, source } = {}) => {
   return await api.post("/api/payroll/attendance/bulk", {
     records,
     ...(mode ? { mode } : {}),
     ...(reason ? { reason } : {}),
+    ...(source ? { source } : {}),
   });
 };
 
@@ -1194,14 +1195,14 @@ export const summariseAttendanceRecords = (records) => {
 // progress honestly.
 export const ATTENDANCE_SAVE_BATCH_SIZE = 500;
 
-export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTENDANCE_SAVE_BATCH_SIZE, onProgress, mode, reason } = {}) => {
+export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTENDANCE_SAVE_BATCH_SIZE, onProgress, mode, reason, source } = {}) => {
   const total = records.length;
   const result = { saved: 0, skipped: 0, skippedDetails: [], records: [], overwritten: 0, skippedExisting: 0, recalculateRuns: [] };
   for (let i = 0; i < total; i += batchSize) {
     const batch = records.slice(i, i + batchSize);
     let res;
     try {
-      res = await saveAttendanceRecords(batch, { mode, reason });
+      res = await saveAttendanceRecords(batch, { mode, reason, source });
     } catch (err) {
       err.savedCount = result.saved;
       err.totalCount = total;
