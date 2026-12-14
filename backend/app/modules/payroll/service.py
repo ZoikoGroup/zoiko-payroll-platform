@@ -21830,6 +21830,18 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 )
             emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[emp_country]
 
+            # Policy-driven overtime from attendance (countries whose engine has no overtime path
+            # of their own only; see payroll/overtime.py). Gross was built before the country's
+            # pack was known, so the overtime is added to it here.
+            from app.modules.payroll.overtime_service import overtime_line_label as _overtime_line_label
+            _ot_facts = {}
+            if is_active and period_start and period_end:
+                from app.modules.payroll.overtime_service import policy_overtime as _policy_overtime
+                _ot_amount, _ot_facts = _policy_overtime(db, organization_id, emp, emp_country, emp_rate_map, period_start, period_end, monthly_gross)
+                if _ot_amount > 0:
+                    overtime = _ot_amount
+                    gross = gross + _ot_amount
+
             work_state = getattr(emp, "work_state", None)
             # Phase 7 fix (Germany) + Canada filing-status caching (main) both
             # apply here: resolve state/cache-key using THIS employee's own
@@ -22270,6 +22282,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "attendanceDeduction": float(calc.attendance_deduction),
                 "perDaySalary": float(calc.per_day_salary),
                 "monthlyGross": float(calc.gross),
+                "overtime": float(calc.overtime or 0),
+                "overtimeCalculation": _ot_facts or None,
+                "overtimeLabel": _overtime_line_label(_ot_facts) if (calc.overtime or 0) else None,
                 "allowanceItems": [{"key": i["key"], "label": i["label"], "amount": float(i["amount"])} for i in allowance_items],
                 "monthlyTax": float(calc.tds),
                 # Canada: the parts of monthlyTax, so the run can show Federal and
@@ -27682,6 +27697,13 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
 
         overtime, hk_overtime_facts = _hk_service.overtime_pay(
             db, employee, run.period_start or run.pay_date.replace(day=1), run.period_end or run.pay_date)
+    policy_overtime_facts = {}
+    if is_active:
+        from app.modules.payroll.overtime_service import policy_overtime as _policy_overtime
+        _ot_amount, policy_overtime_facts = _policy_overtime(db, run.organization_id, employee, country, rate_map,
+                                                             run.period_start, run.period_end, monthly_gross)
+        if _ot_amount > 0:
+            overtime = _ot_amount
     additional_compensation = (
         _sum_attendance_extras(db, run.organization_id, employee.id, run.period_start, run.period_end, records=attendance_records)
         if is_active else Decimal("0")
@@ -28025,6 +28047,8 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
     tax_snapshot["tax_rule_snapshot"].update(
         _build_overlay_tax_snapshot(state_rate_map, state_slabs, employer_tax_profiles, reciprocity, locality_rate)
     )
+    if policy_overtime_facts:
+        tax_snapshot["tax_rule_snapshot"]["overtime_calculation"] = policy_overtime_facts
 
     return {
         "employee_name": employee_name,
@@ -36744,6 +36768,7 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
             {"key": a.key, "label": a.label, "amount": a.amount or z} for a in (item.allowance_items or [])
         ],
         "overtime": item.overtime or z,
+        "overtimeCalculation": ((getattr(item, "tax_rule_snapshot", None) or {}).get("overtime_calculation")),
         "additionalCompensation": item.additional_compensation or z,
         "payableDays": item.payable_days,        # None on old rows generated before this
         "totalWorkingDays": item.total_working_days,  # column existed — genuinely unknown, not 0
@@ -37643,7 +37668,8 @@ def payslip_line_items_coded(data: dict, country: str):
     earnings_items.append(("special", _earning_labels["special"], data["specialAllowance"]))
     ov = float(data.get("overtime", 0) or 0)
     if ov > 0:
-        earnings_items.append(("overtime", "Overtime", ov))
+        from app.modules.payroll.overtime_service import overtime_line_label as _ot_label
+        earnings_items.append(("overtime", _ot_label(data.get("overtimeCalculation")), ov))
     add_comp = float(data.get("additionalCompensation", 0) or 0)
     if add_comp > 0:
         # Singapore: this is exactly the CPF Additional Wages figure the

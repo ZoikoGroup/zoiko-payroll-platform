@@ -3707,3 +3707,14 @@ export const withdrawMyParallelImport = (id, reason) => api.post(`${MYP}/paralle
 export const explainMyParallelDifference = (id, reason) =>
   api.post(`${MYP}/parallel-differences/${id}/explain`, { reason });
 export const acceptMyParallelDifference = (id) => api.post(`${MYP}/parallel-differences/${id}/accept`, {});
+
+
+// Overtime the attendance shows for a range, with each day/week's approval state.
+export const getOvertime = async (startDate, endDate) => {
+  return await api.get("/api/payroll/overtime", { params: { startDate, endDate } });
+};
+
+// decisions: [{ employeeId, unit: "day"|"week", key: "YYYY-MM-DD", action: "approve"|"reject", overtimeMinutes }]
+export const decideOvertime = async (decisions, note) => {
+  return await api.post("/api/payroll/overtime/decisions", { decisions, ...(note ? { note } : {}) });
+};

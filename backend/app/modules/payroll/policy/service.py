@@ -439,6 +439,9 @@ def get_policy_by_id(db: Session, policy_id: int, organization_id: int) -> Payro
     return policy
 
 
+_OVERTIME_RATE_FIELDS = ("overtime_basis", "overtime_multiplier", "overtime_tier2_multiplier", "overtime_tier2_after_weekly_hours")
+
+
 def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organization_id: int) -> PayrollPolicy:
     policy = get_policy_by_id(db, policy_id, organization_id)
 
@@ -497,7 +500,8 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
         ot = policy.overtime_rule
         if ot:
             for field, value in overtime_update.items():
-                if value is not None and hasattr(ot, field):
+                # The explicit-rate fields may be cleared back to "not set" (None); the switches may not.
+                if (value is not None or field in _OVERTIME_RATE_FIELDS) and hasattr(ot, field):
                     setattr(ot, field, value)
         else:
             db.add(PolicyOvertimeRule(policy_id=policy.id, **{k: v for k, v in overtime_update.items() if v is not None}))
@@ -596,6 +600,10 @@ def _policy_overtime_snapshot(policy: PayrollPolicy) -> dict:
         "enabled": bool(ot.enabled),
         "minimum_overtime_minutes": ot.minimum_overtime_minutes,
         "approval_required": bool(ot.approval_required),
+        "overtime_basis": ot.overtime_basis,
+        "overtime_multiplier": str(ot.overtime_multiplier) if ot.overtime_multiplier is not None else None,
+        "overtime_tier2_multiplier": str(ot.overtime_tier2_multiplier) if ot.overtime_tier2_multiplier is not None else None,
+        "overtime_tier2_after_weekly_hours": str(ot.overtime_tier2_after_weekly_hours) if ot.overtime_tier2_after_weekly_hours is not None else None,
     }
 
 

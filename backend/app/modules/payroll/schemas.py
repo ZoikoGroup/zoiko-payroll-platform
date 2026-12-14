@@ -6080,3 +6080,18 @@ class SaWpsFileBuildResponse(BaseModel):
 class SaWpsRejectRequest(BaseModel):
     reason: str
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+
+class OvertimeDecision(BaseModel):
+    employeeId: int
+    unit: str                       # "day" | "week"
+    key: date                       # the day, or the week's Monday
+    action: str                     # "approve" | "reject"
+    overtimeMinutes: int = Field(0, ge=0, le=10080)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OvertimeDecisionRequest(BaseModel):
+    decisions: List[OvertimeDecision] = Field(..., min_length=1, max_length=2000)
+    note: Optional[str] = Field(None, max_length=500)
+    model_config = ConfigDict(populate_by_name=True)

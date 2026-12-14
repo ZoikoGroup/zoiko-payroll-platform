@@ -257,6 +257,12 @@ function validateDraft(view, draft, policyLocks) {
   if ("overtimeRule" in draft && view.overtimeRule) {
     const m = view.overtimeRule.minimumOvertimeMinutes;
     if (!isNumberIn(m, 0, 1440) || !Number.isInteger(Number(m))) errors.overtimeMinutes = "Enter whole minutes from 0 to 1440.";
+    const o = view.overtimeRule;
+    const blank = (v) => v === "" || v === null || v === undefined;
+    if (!blank(o.overtimeMultiplier) && !isNumberIn(o.overtimeMultiplier, 0.001, 10)) errors.overtimeMultiplier = "Enter a multiplier such as 1.25 or 1.5.";
+    if (!blank(o.overtimeTier2Multiplier) && !isNumberIn(o.overtimeTier2Multiplier, 0.001, 10)) errors.overtimeTier2 = "Enter a multiplier such as 1.5.";
+    if (!blank(o.overtimeTier2AfterWeeklyHours) && !isNumberIn(o.overtimeTier2AfterWeeklyHours, 0.01, 168)) errors.overtimeTier2After = "Enter weekly hours from 1 to 168.";
+    if (!blank(o.overtimeMultiplier) && blank(o.overtimeBasis)) errors.overtimeBasis = "Choose whether overtime is counted per day or per week.";
   }
   if ("standardDayMinutes" in draft) {
     const m = view.standardDayMinutes;
@@ -289,7 +295,13 @@ function draftPayload(draft) {
     }));
   }
   if (payload.overtimeRule) {
-    payload.overtimeRule = { ...payload.overtimeRule, minimumOvertimeMinutes: Number(payload.overtimeRule.minimumOvertimeMinutes) };
+    payload.overtimeRule = {
+      ...payload.overtimeRule, minimumOvertimeMinutes: Number(payload.overtimeRule.minimumOvertimeMinutes),
+      overtimeBasis: payload.overtimeRule.overtimeBasis || null,
+      overtimeMultiplier: toNumberOrNull(payload.overtimeRule.overtimeMultiplier),
+      overtimeTier2Multiplier: toNumberOrNull(payload.overtimeRule.overtimeTier2Multiplier),
+      overtimeTier2AfterWeeklyHours: toNumberOrNull(payload.overtimeRule.overtimeTier2AfterWeeklyHours),
+    };
   }
   if (payload.employeeCategories) {
     payload.employeeCategories = payload.employeeCategories.map((c) => ({
@@ -980,6 +992,41 @@ export default function PayrollPolicyPage() {
                   />
                   <FieldError message={errors.overtimeMinutes} />
                 </Field>
+                <div className="border-t border-border pt-3 space-y-3" data-testid="overtime-rate">
+                  <p className="text-[13px] font-bold text-foreground">Overtime rate</p>
+                  <p className="text-[11px] text-foreground-muted">
+                    Your country&apos;s compliance pack decides the basis and multiplier where it defines them. These values are used only where the pack has none.
+                    If neither exists, overtime is not paid and Payroll Readiness shows &ldquo;Set an overtime rate&rdquo;.
+                  </p>
+                  <Field label="Counted per">
+                    <select className={inputClass} disabled={!view.overtimeRule.enabled} value={view.overtimeRule.overtimeBasis || ""}
+                      onChange={(e) => setOvertime({ overtimeBasis: e.target.value || null })}>
+                      <option value="">Not set</option>
+                      <option value="daily">Day (hours above the standard day)</option>
+                      <option value="weekly">Week (hours above the standard week)</option>
+                    </select>
+                    <FieldError message={errors.overtimeBasis} />
+                  </Field>
+                  <Field label="Overtime multiplier (e.g. 1.5 = time and a half)">
+                    <input type="number" min="0" step="0.01" disabled={!view.overtimeRule.enabled} className={inputClass}
+                      value={view.overtimeRule.overtimeMultiplier ?? ""} onChange={(e) => setOvertime({ overtimeMultiplier: e.target.value })} />
+                    <FieldError message={errors.overtimeMultiplier} />
+                  </Field>
+                  {view.overtimeRule.overtimeBasis === "weekly" && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Second-band multiplier (optional)">
+                        <input type="number" min="0" step="0.01" disabled={!view.overtimeRule.enabled} className={inputClass}
+                          value={view.overtimeRule.overtimeTier2Multiplier ?? ""} onChange={(e) => setOvertime({ overtimeTier2Multiplier: e.target.value })} />
+                        <FieldError message={errors.overtimeTier2} />
+                      </Field>
+                      <Field label="…above weekly hours">
+                        <input type="number" min="0" step="0.5" disabled={!view.overtimeRule.enabled} className={inputClass}
+                          value={view.overtimeRule.overtimeTier2AfterWeeklyHours ?? ""} onChange={(e) => setOvertime({ overtimeTier2AfterWeeklyHours: e.target.value })} />
+                        <FieldError message={errors.overtimeTier2After} />
+                      </Field>
+                    </div>
+                  )}
+                </div>
                 <p className="text-[11px] text-foreground-muted">Saved with <strong>Save changes</strong> at the bottom of the page.</p>
               </div>
               );

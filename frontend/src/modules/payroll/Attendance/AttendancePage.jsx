@@ -9,6 +9,7 @@ import CountryScopeSelect from "../CountryScopeSelect";
 import * as XLSX from "xlsx";
 import OverwriteDialog from "./OverwriteDialog";
 import EmployeeMultiSelect from "./EmployeeMultiSelect";
+import OvertimeTab from "./OvertimeTab";
 import { selectableEmployees } from "./employeeSelection";
 import { conflictDecision, recalcBanner } from "./overwriteGuard";
 
@@ -125,6 +126,7 @@ const tabs = [
   { id: "upload",        label: "Upload Sheet",   icon: Upload },
   { id: "records",       label: "Records",        icon: List },
   { id: "summary",       label: "Summary",        icon: FileText },
+  { id: "overtime",      label: "Overtime",       icon: Clock },
 ];
 
 const STATUS_OPTIONS = ["present", "absent", "leave"];
@@ -2882,6 +2884,10 @@ export default function AttendancePage() {
             )}
           </div>
         </div>
+      )}
+
+      {activeTab === "overtime" && (
+        <OvertimeTab addToast={addToast} />
       )}
 
       {activeTab === "summary" && (

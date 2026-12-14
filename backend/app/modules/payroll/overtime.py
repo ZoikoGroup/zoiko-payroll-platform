@@ -1,0 +1,202 @@
+"""Policy-driven overtime from attendance, for countries whose engine has no overtime path of its own.
+
+Nothing statutory is typed in here. The rule (basis, thresholds, multipliers, monthly-hours divisor) is read from the country pack's
+own keys; when the pack carries no multiplier the organisation's Payroll Policy supplies an explicit one; when neither does, overtime is
+BLOCKED (readiness row "Overtime rule not configured for <country>") and never assumed.
+
+Pack keys read (all optional; a pack only gets them from its spec):
+  ot_daily_threshold_hours        hours in a day above which overtime starts            (daily basis)
+  ot_weekly_threshold_hours       hours in an ISO week above which overtime starts      (weekly basis)
+  ot_tier1_multiplier             premium multiplier for the first overtime band
+  ot_tier2_multiplier             premium multiplier above ot_tier2_after_weekly_hours
+  ot_tier2_after_weekly_hours     weekly hours above which the second band applies
+  ot_monthly_hours_divisor        monthly base / this = hourly rate   (FR: the pack's fr_fulltime_monthly_hours is used when absent)
+
+Countries whose engine already computes overtime (or must not be touched) are listed in COUNTRY_MANAGED and are never computed here, so
+overtime can't be counted twice.
+"""
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Dict, Iterable, List, Optional
+
+ZERO = Decimal("0")
+
+# Each already has its own overtime handling (own work-record / event path) or is out of scope for this feature.
+COUNTRY_MANAGED = {
+    "SG": "attendance-based statutory minimum (singapore labour module)",
+    "HK": "contractual rate on verified work-hours records (hong_kong_service.overtime_pay)",
+    "MX": "weekly work records, overtime/Sunday premium (mexico_run_service)",
+    "DE": "overtime work-record module with premium components (germany/overtime)",
+    "JP": "approved attendance hours with statutory premium classification (japan engine)",
+    "BE": "working-time module with signed premium rows (belgium/working_time)",
+    "BR": "CLT art. 59 overtime in brazil labor module",
+    "MY": "approved overtime events (my_overtime_events)",
+    "PL": "overtime events (pl_overtime_events)",
+    "NZ": "own named OVERTIME component",
+}
+
+
+def _dec(value) -> Optional[Decimal]:
+    try:
+        return Decimal(str(value).strip())
+    except (InvalidOperation, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _hours_key(rate_map: dict, key: str) -> Optional[Decimal]:
+    v = _dec((rate_map or {}).get(key))
+    return v if v is not None and v > 0 else None
+
+
+def resolve_rule(country: Optional[str], rate_map: dict, policy_rule, standard_day_minutes: int, weekly_working_days: int = 5) -> dict:
+    """The overtime rule for a country: {configured, source, basis, dailyThresholdMin, weeklyThresholdMin, tier1Multiplier, tier2Multiplier,
+    tier2AfterWeeklyMin, divisor, divisorSource, reason}. configured=False carries the reason; nothing is guessed."""
+    c = (country or "").upper()
+    rm = rate_map or {}
+    daily = _hours_key(rm, "ot_daily_threshold_hours")
+    weekly = _hours_key(rm, "ot_weekly_threshold_hours")
+    p_mult = _hours_key(rm, "ot_tier1_multiplier")
+    p_mult2 = _hours_key(rm, "ot_tier2_multiplier")
+    p_after = _hours_key(rm, "ot_tier2_after_weekly_hours")
+    pol_basis = (getattr(policy_rule, "overtime_basis", None) or "").lower() or None
+    pol_mult = _dec(getattr(policy_rule, "overtime_multiplier", None))
+    pol_mult2 = _dec(getattr(policy_rule, "overtime_tier2_multiplier", None))
+    pol_after = _dec(getattr(policy_rule, "overtime_tier2_after_weekly_hours", None))
+
+    source_parts = []
+    if p_mult is not None:
+        mult1, mult2, after = p_mult, p_mult2, p_after
+        source_parts.append("pack:ot_tier1_multiplier")
+    elif pol_mult is not None and pol_mult > 0:
+        mult1, mult2, after = pol_mult, (pol_mult2 if pol_mult2 and pol_mult2 > 0 else None), (pol_after if pol_after and pol_after > 0 else None)
+        source_parts.append("policy:overtime_multiplier")
+    else:
+        return {"configured": False, "country": c, "reason": f"Overtime rule not configured for {c or 'this country'}: the country pack has no overtime "
+                "multiplier (ot_tier1_multiplier) and the Payroll Policy has no explicit Overtime rate. Overtime is not paid until one of them is set.",
+                "fixWhere": "Policy > Leave & Overtime > Overtime rate (or a Super Admin adds the pack's overtime keys)"}
+
+    std = Decimal(int(standard_day_minutes or 480)) / 60
+    if daily is not None or weekly is not None:
+        basis = "both" if (daily is not None and weekly is not None) else ("daily" if daily is not None else "weekly")
+        d_thr, w_thr = daily, weekly
+        source_parts.append("pack:thresholds")
+    elif pol_basis in ("daily", "weekly"):
+        basis = pol_basis
+        d_thr = std if basis == "daily" else None
+        w_thr = std * Decimal(int(weekly_working_days or 5)) if basis == "weekly" else None
+        source_parts.append("policy:basis+standard day")
+    else:
+        return {"configured": False, "country": c, "reason": f"Overtime rule not configured for {c or 'this country'}: no overtime basis (daily or weekly) "
+                "in the country pack or the Payroll Policy.", "fixWhere": "Policy > Leave & Overtime > Overtime rate > Counted per day / per week"}
+
+    divisor = _hours_key(rm, "ot_monthly_hours_divisor")
+    divisor_source = "pack:ot_monthly_hours_divisor" if divisor is not None else None
+    if divisor is None:
+        divisor = _hours_key(rm, "fr_fulltime_monthly_hours")
+        divisor_source = "pack:fr_fulltime_monthly_hours" if divisor is not None else None
+    if divisor is None:
+        weekly_std = (w_thr if w_thr is not None else std * Decimal(int(weekly_working_days or 5)))
+        divisor = (weekly_std * 52 / 12).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        divisor_source = "policy: weekly standard hours x 52 / 12"
+    return {"configured": True, "country": c, "source": "+".join(source_parts), "basis": basis,
+            "dailyThresholdMin": int((d_thr * 60).to_integral_value()) if d_thr is not None else None,
+            "weeklyThresholdMin": int((w_thr * 60).to_integral_value()) if w_thr is not None else None,
+            "tier1Multiplier": mult1, "tier2Multiplier": mult2,
+            "tier2AfterWeeklyMin": int((after * 60).to_integral_value()) if after is not None else None,
+            "divisor": divisor, "divisorSource": divisor_source}
+
+
+def monday_of(d: date) -> date:
+    return d - timedelta(days=d.weekday())
+
+
+def worked_minutes(record) -> Optional[int]:
+    """Minutes worked (clock-out minus clock-in minus break, already stored as the record's decimal hours); None when not a worked day."""
+    if (getattr(record, "status", "present") or "present") != "present":
+        return None
+    h = _dec(getattr(record, "hours", None))
+    if h is None or h <= 0:
+        return None
+    return int((h * 60).to_integral_value())
+
+
+def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_start: date, period_end: date) -> List[dict]:
+    """Overtime per counting unit: [{unit: 'day'|'week', key: ISO date (day, or the week's Monday), workedMinutes, thresholdMinutes,
+    tier1Minutes, tier2Minutes}] — only units at or above the policy minimum. Weekly units belong to the run containing the week's Sunday."""
+    if not rule.get("configured"):
+        return []
+    per_day: Dict[date, int] = {}
+    for r in records or []:
+        m = worked_minutes(r)
+        d = getattr(r, "date", None)
+        if m is not None and d is not None:
+            per_day[d] = per_day.get(d, 0) + m
+    minimum = int(minimum_minutes or 0)
+    units: List[dict] = []
+    basis = rule["basis"]
+    daily_counted_by_week: Dict[date, int] = {}
+    if basis in ("daily", "both"):
+        thr = rule["dailyThresholdMin"]
+        for d in sorted(per_day):
+            if not (period_start <= d <= period_end):
+                continue
+            excess = per_day[d] - thr
+            if excess > 0 and excess >= minimum:
+                units.append({"unit": "day", "key": d.isoformat(), "workedMinutes": per_day[d], "thresholdMinutes": thr, "tier1Minutes": excess, "tier2Minutes": 0})
+                wk = monday_of(d)
+                daily_counted_by_week[wk] = daily_counted_by_week.get(wk, 0) + excess
+    if basis in ("weekly", "both"):
+        thr = rule["weeklyThresholdMin"]
+        after = rule.get("tier2AfterWeeklyMin")
+        weeks: Dict[date, int] = {}
+        for d, m in per_day.items():
+            weeks[monday_of(d)] = weeks.get(monday_of(d), 0) + m
+        for wk in sorted(weeks):
+            if not (period_start <= wk + timedelta(days=6) <= period_end):
+                continue
+            total = weeks[wk]
+            already = daily_counted_by_week.get(wk, 0)
+            if after is not None and total > after:
+                t2 = total - after
+                t1 = max(0, after - thr)
+            else:
+                t2 = 0
+                t1 = max(0, total - thr)
+            t1 = max(0, t1 - already)
+            if (t1 + t2) > 0 and (t1 + t2) >= minimum:
+                units.append({"unit": "week", "key": wk.isoformat(), "workedMinutes": total, "thresholdMinutes": thr, "tier1Minutes": t1, "tier2Minutes": t2})
+    return units
+
+
+def price_overtime(units: List[dict], rule: dict, monthly_base: Decimal, approval_required: bool, approved_minutes: Optional[Dict[str, int]] = None) -> dict:
+    """Money for the units. approval_required: only approved minutes are paid (approved_minutes[key] = approved total minutes for that unit,
+    taken from the tier-1 band first); the rest is reported as pending, never silently paid."""
+    divisor = rule["divisor"]
+    hourly = (Decimal(monthly_base) / divisor)
+    m1, m2 = rule["tier1Multiplier"], rule.get("tier2Multiplier") or rule["tier1Multiplier"]
+    paid1 = paid2 = pend = 0
+    pending_units = []
+    for u in units:
+        t1, t2 = u["tier1Minutes"], u["tier2Minutes"]
+        if approval_required:
+            ok = int((approved_minutes or {}).get(f"{u['unit']}:{u['key']}", 0))
+            take1 = min(t1, ok)
+            take2 = min(t2, max(0, ok - take1))
+            lost = (t1 + t2) - (take1 + take2)
+            if lost > 0:
+                pend += lost
+                pending_units.append({**u, "pendingMinutes": lost})
+            t1, t2 = take1, take2
+        paid1 += t1
+        paid2 += t2
+    q = lambda x: x.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    lines = []
+    if paid1:
+        h = Decimal(paid1) / 60
+        lines.append({"band": 1, "hours": h, "multiplier": m1, "hourlyRate": hourly, "amount": q(h * hourly * m1)})
+    if paid2:
+        h = Decimal(paid2) / 60
+        lines.append({"band": 2, "hours": h, "multiplier": m2, "hourlyRate": hourly, "amount": q(h * hourly * m2)})
+    total = sum((l["amount"] for l in lines), ZERO)
+    return {"amount": total, "hours": sum((l["hours"] for l in lines), ZERO), "hourlyRate": hourly, "lines": lines,
+            "pendingMinutes": pend, "pendingUnits": pending_units}

@@ -207,6 +207,11 @@ export default function RunsTable({
                               <Avatar name={emp.name} />
                               <div className="flex flex-col">
                                 <span className="font-semibold text-foreground text-xs whitespace-nowrap">{emp.name}</span>
+                                {Number(emp.overtime) > 0 && (
+                                  <span className="text-[9px] font-semibold text-foreground-muted whitespace-nowrap" data-testid="overtime-line">
+                                    {emp.overtimeLabel || "Overtime"}: {Number(emp.overtime).toFixed(2)}
+                                  </span>
+                                )}
                                 {emp.attendanceStatus && emp.attendanceStatus !== "unknown" && (
                                   <span className={`text-[9px] font-bold ${
                                     emp.attendanceStatus === "present" ? "text-primary" :
