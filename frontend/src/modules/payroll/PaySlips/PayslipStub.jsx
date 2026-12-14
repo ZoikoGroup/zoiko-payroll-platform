@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, ListTree, LayoutTemplate, Table } from "lucide-react";
 import StatutoryTraceDrawer from "../../../components/payroll/StatutoryTraceDrawer";
-import { formatCurrency, getCurrencyForJurisdiction } from "../../../utils/currency";
+import { formatMoneyForCountry, getCurrencyForJurisdiction } from "../../../utils/currency";
 import { earningLabels, netInWordsLine } from "../../../utils/payslipProfile";
 import { getPayrollLabels, getIdentityField, getIncomeTaxLines } from "../../../utils/jurisdictionLabels";
 import { payslipPaymentModeText, bankBtfLabel, combineRoutingValue } from "../Payroll_Employees/bankFieldsFor";
@@ -127,7 +127,8 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
   const companyName = company?.name?.trim() || "Company name not set";
   const companyAddress = company?.address?.trim() || "Address not set — add it in Compliance › Company Details";
 
-  const fmt = (n) => formatCurrency(n || 0, currencyCode);
+  // The country's own money style (QA bug 11), the same as the PDF and the run preview.
+  const fmt = (n) => formatMoneyForCountry(n || 0, currencyCode, payslip.country || payslip.countryCode);
   const labels = getPayrollLabels(payslip.country);
   const identity = getIdentityField(payslip);
 
@@ -197,7 +198,7 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     { label: labels.medicare, amount: payslip.medicare || 0 },
     { label: labels.niEmployee, amount: payslip.niEmployee || 0 },
     { label: labels.employeePension, amount: payslip.employeePension || 0 },
-    { label: "Student Loan Deduction", amount: payslip.studyLoanDeduction || 0 },
+    { label: labels.studyLoan, amount: payslip.studyLoanDeduction || 0 },
     // UK: was reaching the API response (once the schema fix landed) but
     // still had no row here — found 2026-09-09 gap-closure Phase 3.
     { label: "Postgraduate Loan Deduction", amount: payslip.postgradLoanDeduction || 0 },
@@ -209,11 +210,9 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     // Australia: child support / garnishee orders are part of total deductions.
     ...((payslip.country || payslip.countryCode) === "AU"
       ? [{ label: "Child Support / Garnishee Orders", amount: payslip.auStatutoryDeductionsTotal || 0 }] : []),
-    // Sweden: preliminary tax and employee pension live only in the frozen calculation (tds stays 0).
-    ...((payslip.country || payslip.countryCode) === "SE" && payslip.seDeductions ? [
-      { label: "Preliminary Tax (Skatteavdrag)", amount: payslip.seDeductions.preliminaryTax || 0 },
-      { label: "Occupational Pension (Employee)", amount: payslip.seDeductions.pensionEmployee || 0 },
-    ] : []),
+    // Poland / Malaysia / Sweden / Ireland / Japan: employee deductions kept only in the frozen calculation
+    // (ZUS + health, EPF/SOCSO/EIS, preliminary tax, USC/PRSI, ...) — the same lines the PDF prints, sent by the server.
+    ...(payslip.snapshotDeductionLines || []).map(({ label, amount }) => ({ label, amount })),
     { label: "State Disability Insurance", amount: payslip.stateDisabilityInsurance || 0 },
     { label: "State Payroll Programs (e.g. Paid Leave/TDI)", amount: payslip.stateProgramDeductions || 0 },
   ].filter((r) => Number(r.amount) > 0);
@@ -255,7 +254,9 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     // Jurisdiction-correct routing code (IFSC / Sort Code / ABA / Transit /
     // IBAN / BSB) from the payslip snapshot — falls back to the legacy ifsc
     // field for payslips generated before the `routing` block existed.
-    [bankBtfLabel(payslip.country),
+    // Malaysia: the account number has its own "Bank Account" row, so this row holds only the SWIFT / BIC code
+    // (the bank-transfer file keeps its combined "SWIFT / Account" column header).
+    [(payslip.country || payslip.countryCode) === "MY" ? "SWIFT / BIC" : bankBtfLabel(payslip.country),
       payslip.routing?.length
         ? combineRoutingValue(payslip.country, (key) => payslip.routing.find((r) => r.key === key)?.value)
         : payslip.ifsc || null],

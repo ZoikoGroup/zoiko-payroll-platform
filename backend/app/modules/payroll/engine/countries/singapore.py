@@ -71,6 +71,12 @@ difference is recorded in every trace:
   - Contributions for OW and every AW chunk of the month are summed, then
     rounded once (CPF rate table note 4).
 
+Skip-and-continue (owner decision 2026-12-13): inside calculate() a missing or
+contradictory employee fact, CPF / SHG band or levy fact no longer blocks — the
+stated default is used (or the step is skipped) and the trace lists it under
+"fallbacks" (see skip_and_continue / _soft). Outside calculate() the checks
+below still raise, so readiness lists what to fill in.
+
 Fail-closed (SG-001): every statutory parameter resolves through
 resolve_jurisdiction_parameter with NO fallback value ("SG" is in
 shared._VALIDATION_ENABLED_COUNTRIES), and every missing CPF/SHG band,
@@ -102,6 +108,9 @@ is not given):
 """
 
 import calendar
+import contextvars
+import copy
+from contextlib import contextmanager
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 
@@ -183,6 +192,69 @@ class SingaporeCalculationBlockedError(MissingComplianceConfigurationError):
         self.args = (f"Singapore calculation blocked ({key}): {reason}",)
 
 
+# Skip-and-continue (owner decision 2026-12-13, the Japan / Malaysia pattern): INSIDE calculate() a missing or
+# contradictory fact or rule row no longer blocks the payslip. The step uses a stated default (or is skipped) and
+# the payslip's trace records it under "fallbacks"; there is no warning banner. OUTSIDE calculate() (readiness,
+# the approval preflight's transition checks, any direct caller) every check still raises, so readiness keeps
+# listing what to fill in.
+_SKIP_AND_CONTINUE = contextvars.ContextVar("sg_skip_and_continue", default=None)
+
+
+class _Fallbacks(list):
+    def add(self, code: str, detail: str) -> None:
+        entry = {"code": code, "detail": detail}
+        if entry not in self:
+            self.append(entry)
+
+
+_STRICT = "STRICT"
+
+
+@contextmanager
+def strict_mode():
+    """Fail-closed as before 2026-12-13, even inside calculate(): used where the engine verifies PACK content
+    (the pack golden-vector check), so a missing pack row is reported, never covered by a default."""
+    token = _SKIP_AND_CONTINUE.set(_STRICT)
+    try:
+        yield
+    finally:
+        _SKIP_AND_CONTINUE.reset(token)
+
+
+@contextmanager
+def skip_and_continue():
+    """Run Singapore engine functions in skip-and-continue mode; yields the fallbacks list (shared when nested), or
+    None under strict_mode()."""
+    current = _SKIP_AND_CONTINUE.get()
+    if current is _STRICT:
+        yield None
+        return
+    if current is not None:
+        yield current
+        return
+    notes = _Fallbacks()
+    token = _SKIP_AND_CONTINUE.set(notes)
+    try:
+        yield notes
+    finally:
+        _SKIP_AND_CONTINUE.reset(token)
+
+
+def _soft(key: str, reason: str, code: str, used: str = "", note: str = None) -> None:
+    """Strict mode: raise the block exactly as before (`reason`). Skip-and-continue mode: record it — "key: reason;
+    used" (or `note` where the original reason would read as a contradiction) — and return, the caller then applying
+    the default `used` describes."""
+    notes = _SKIP_AND_CONTINUE.get()
+    if notes is None or notes is _STRICT:
+        raise SingaporeCalculationBlockedError(key, reason)
+    notes.add(code, note or (f"{key}: {reason}" + (f"; {used}" if used else "")))
+
+
+def _newest(rows):
+    """The most recent of overlapping rows (latest effective_from, then highest id)."""
+    return max(rows, key=lambda r: (getattr(r, "effective_from", None) or date.min, getattr(r, "id", None) or 0))
+
+
 def _param(rate_map, key, default, side=None):
     return resolve_jurisdiction_parameter(rate_map, key, default, side=side, country=_COUNTRY)
 
@@ -261,11 +333,11 @@ def resolve_cpf_age_band(date_of_birth: date, month_start: date, month_end: date
         row = rate_map.get("cpf_leap_day_birthday_basis")
         basis = (getattr(row, "text_value", None) or "").upper() if row is not None else ""
         if basis not in ("FEBRUARY", "MARCH"):
-            raise SingaporeCalculationBlockedError(
-                "cpf_leap_day_birthday_basis",
-                f"the employee's {boundary}th birthday falls on 29 February in {year}, a non-leap year, and no "
-                "sourced rule says whether CPF observes it on 28 February or 1 March",
-            )
+            _soft("cpf_leap_day_birthday_basis",
+                  f"the employee's {boundary}th birthday falls on 29 February in {year}, a non-leap year, and no "
+                  "sourced rule says whether CPF observes it on 28 February or 1 March", "SG_LEAP_DAY_MARCH",
+                  used="1 March is used")
+            basis = "MARCH"
         observed = date(year, 2, 28) if basis == "FEBRUARY" else date(year, 3, 1)
         return _band_for_age(boundary + 1 if observed < month_start else boundary - 1)
     ages = {_age_on(date_of_birth, month_start), _age_on(date_of_birth, month_end)}
@@ -275,11 +347,10 @@ def resolve_cpf_age_band(date_of_birth: date, month_start: date, month_end: date
     row = rate_map.get("cpf_age_band_semantics")
     semantics = getattr(row, "text_value", None) if row is not None else None
     if semantics != "MONTH_AFTER_BIRTHDAY":
-        raise SingaporeCalculationBlockedError(
-            "cpf_age_band_semantics",
-            "employee is at a CPF age-band boundary this wage month and no authoritative "
-            "age-band rule is configured",
-        )
+        _soft("cpf_age_band_semantics",
+              "employee is at a CPF age-band boundary this wage month and no authoritative "
+              "age-band rule is configured", "SG_AGE_RULE_STANDARD",
+              used="CPF Board's published rule is used (new rates from the month after the birthday)")
     # The higher band applies only once the boundary birthday fell before
     # this wage month began (i.e. from the month AFTER the birthday month).
     completed = _age_on(date_of_birth, month_start - timedelta(days=1))
@@ -296,11 +367,9 @@ def resolve_spr_year(spr_effective_date: date, month_start: date, month_end: dat
     if spr_effective_date > month_end:
         return None
     if spr_effective_date > month_start:
-        raise SingaporeCalculationBlockedError(
-            "sgp_spr_effective_date",
-            "SPR status begins part-way through the wage month — an approved wage-segmentation "
-            "method is required (SG-009)",
-        )
+        _soft("sgp_spr_effective_date",
+              "SPR status begins part-way through the wage month — an approved wage-segmentation "
+              "method is required (SG-009)", "SG_SPR_MID_MONTH", used="treated as SPR for the whole month")
     year1_end = _month_end(_add_years(spr_effective_date, 1))
     year2_end = _month_end(_add_years(spr_effective_date, 2))
     if month_end <= year1_end:
@@ -315,57 +384,73 @@ def resolve_cpf_cohort(ctx: PayrollContext, month_start: date, month_end: date):
     ("SC_SPR3", "SPR1_GG", ...) or None when CPF is not payable (foreign
     employee / SPR status not yet begun). effective_residency is SC, SPR
     (in force this month) or FOREIGN. Missing or contradictory statutory
-    facts BLOCK (SG-001)."""
+    facts BLOCK (SG-001) outside calculate(); inside it they take the
+    defaults in resolve_cpf_facts."""
+    cohort, effective_residency, _residency, _work_pass = resolve_cpf_facts(ctx, month_start, month_end)
+    return cohort, effective_residency
+
+
+def resolve_cpf_facts(ctx: PayrollContext, month_start: date, month_end: date):
+    """(cohort, effective_residency, residency, work_pass) with the residency and work pass actually used.
+    Skip-and-continue defaults (2026-12-13): missing residency = Singapore Citizen, or FOREIGN when a foreign work
+    pass is recorded; missing work pass = NONE for citizens / SPRs and EP for a foreigner; a contradiction keeps the
+    residency and ignores the work pass; an SPR without its start date = 3rd-year SPR (full rates)."""
     residency = ctx.sgp_cpf_residency_status
     work_pass = ctx.sgp_work_pass_type
     if residency not in (RESIDENCY_SC, RESIDENCY_SPR, RESIDENCY_FOREIGN):
-        raise SingaporeCalculationBlockedError(
-            "sgp_cpf_residency_status", "citizenship/SPR/foreign status is required for the CPF cohort",
-        )
+        _soft("sgp_cpf_residency_status", "citizenship/SPR/foreign status is required for the CPF cohort",
+              "SG_RESIDENCY_DEFAULT", used="treated as FOREIGN (a foreign work pass is recorded)"
+              if work_pass in FOREIGN_WORK_PASSES else "treated as a Singapore Citizen")
+        residency = RESIDENCY_FOREIGN if work_pass in FOREIGN_WORK_PASSES else RESIDENCY_SC
     if work_pass not in (WORK_PASS_NONE,) + FOREIGN_WORK_PASSES:
-        raise SingaporeCalculationBlockedError(
-            "sgp_work_pass_type", "work pass type is required (NONE for citizens/SPRs)",
-        )
+        default_pass = "EP" if residency == RESIDENCY_FOREIGN else WORK_PASS_NONE
+        _soft("sgp_work_pass_type", "work pass type is required (NONE for citizens/SPRs)", "SG_WORK_PASS_DEFAULT",
+              used=f"{default_pass} is used")
+        work_pass = default_pass
 
     if residency == RESIDENCY_FOREIGN:
         if work_pass == WORK_PASS_NONE:
-            raise SingaporeCalculationBlockedError(
-                "sgp_work_pass_type", "a foreign employee must have an EP, S Pass or Work Permit",
-            )
-        return None, RESIDENCY_FOREIGN
+            _soft("sgp_work_pass_type", "a foreign employee must have an EP, S Pass or Work Permit", "SG_WORK_PASS_DEFAULT",
+                  used="treated as an Employment Pass holder (no levy)")
+            work_pass = "EP"
+        return None, RESIDENCY_FOREIGN, residency, work_pass
     if residency == RESIDENCY_SC:
         if work_pass != WORK_PASS_NONE:
-            raise SingaporeCalculationBlockedError(
-                "sgp_work_pass_type", "a Singapore Citizen cannot hold a work pass — contradictory facts",
-            )
-        return "SC_SPR3", RESIDENCY_SC
+            _soft("sgp_work_pass_type", "a Singapore Citizen cannot hold a work pass — contradictory facts",
+                  "SG_FACTS_CONTRADICTORY", used="the residency is kept and the work pass ignored")
+            work_pass = WORK_PASS_NONE
+        return "SC_SPR3", RESIDENCY_SC, residency, work_pass
 
     # SPR
     if ctx.sgp_spr_effective_date is None:
-        raise SingaporeCalculationBlockedError(
-            "sgp_spr_effective_date", "SPR effective date is required to derive the SPR year",
-        )
+        _soft("sgp_spr_effective_date", "SPR effective date is required to derive the SPR year", "SG_SPR_YEAR_DEFAULT",
+              used="treated as a 3rd-year SPR (full rates)")
+        if work_pass != WORK_PASS_NONE:
+            _soft("sgp_work_pass_type", "an employee with SPR status cannot hold a work pass — contradictory facts",
+                  "SG_FACTS_CONTRADICTORY", used="the residency is kept and the work pass ignored")
+        return "SC_SPR3", RESIDENCY_SPR, residency, WORK_PASS_NONE
     spr_year = resolve_spr_year(ctx.sgp_spr_effective_date, month_start, month_end)
     if spr_year is None:
         # SPR status not yet begun: still a work-pass holder this month.
         if work_pass == WORK_PASS_NONE:
-            raise SingaporeCalculationBlockedError(
-                "sgp_work_pass_type",
-                "SPR status begins after this wage month but no work pass is recorded — contradictory facts",
-            )
-        return None, RESIDENCY_FOREIGN
+            _soft("sgp_work_pass_type",
+                  "SPR status begins after this wage month but no work pass is recorded — contradictory facts",
+                  "SG_FACTS_CONTRADICTORY", used="treated as a 1st-year SPR from this month")
+            spr_year = 1
+        else:
+            return None, RESIDENCY_FOREIGN, residency, work_pass
     if work_pass != WORK_PASS_NONE:
-        raise SingaporeCalculationBlockedError(
-            "sgp_work_pass_type", "an employee with SPR status in force cannot hold a work pass — contradictory facts",
-        )
+        _soft("sgp_work_pass_type", "an employee with SPR status in force cannot hold a work pass — contradictory facts",
+              "SG_FACTS_CONTRADICTORY", used="the residency is kept and the work pass ignored")
+        work_pass = WORK_PASS_NONE
     if spr_year >= 3:
-        return "SC_SPR3", RESIDENCY_SPR
+        return "SC_SPR3", RESIDENCY_SPR, residency, work_pass
     arrangement = ctx.sgp_cpf_contribution_arrangement or "GG"  # G/G is the default first two years (§3)
     if arrangement not in CONTRIBUTION_ARRANGEMENTS:
         raise SingaporeCalculationBlockedError(
             "sgp_cpf_contribution_arrangement", f"unknown CPF contribution arrangement {arrangement!r}",
         )
-    return f"SPR{spr_year}_{arrangement}", RESIDENCY_SPR
+    return f"SPR{spr_year}_{arrangement}", RESIDENCY_SPR, residency, work_pass
 
 
 def _in_band(row, amount: Decimal) -> bool:
@@ -382,14 +467,17 @@ def select_cpf_band(slabs, cohort: str, age_band: str, total_wages: Decimal):
         and getattr(s, "tax_regime", None) == age_band
     ]
     matches = [r for r in rows if _in_band(r, total_wages)]
-    if len(matches) != 1:
-        raise SingaporeCalculationBlockedError(
-            f"cpf:{cohort}:{age_band}",
-            "CPF rate unavailable for employee cohort — authoritative CPF rule required "
-            f"(cohort {cohort}, age band {age_band}, total wages {total_wages})"
-            if not matches else
-            f"overlapping CPF rules for cohort {cohort}, age band {age_band} — configuration invalid",
-        )
+    if not matches:
+        _soft(f"cpf:{cohort}:{age_band}",
+              "CPF rate unavailable for employee cohort — authoritative CPF rule required "
+              f"(cohort {cohort}, age band {age_band}, total wages {total_wages})", "SG_CPF_SKIPPED",
+              used="CPF is not charged on this payslip")
+        return None
+    if len(matches) > 1:
+        _soft(f"cpf:{cohort}:{age_band}",
+              f"overlapping CPF rules for cohort {cohort}, age band {age_band} — configuration invalid", "SG_OVERLAPPING_BAND",
+              used="the newest row is used")
+        return _newest(matches)
     return matches[0]
 
 
@@ -418,9 +506,9 @@ def cpf_raw_for_row(row, wages_subject: Decimal):
     if basis == "FULL":
         employee_pct = row.rate_pct / _HUNDRED
         return (employee_pct + employer_pct) * wages_subject, employee_pct * wages_subject
-    raise SingaporeCalculationBlockedError(
-        f"cpf_formula:{row.rate_label}", f"unknown CPF formula type {basis!r} on rule {row.rate_label}",
-    )
+    _soft(f"cpf_formula:{row.rate_label}", f"unknown CPF formula type {basis!r} on rule {row.rate_label}",
+          "SG_CPF_SKIPPED", used="no CPF charged under it")
+    return _ZERO, _ZERO
 
 
 def round_cpf(total_raw: Decimal, employee_raw: Decimal):
@@ -487,21 +575,27 @@ def parse_shg_funds(value):
     return parse_shg_instruction(value)[0]
 
 
-def validate_shg_eligibility(funds, effective_residency: str, work_pass: str) -> None:
+def validate_shg_eligibility(funds, effective_residency: str, work_pass: str) -> list:
     """A fund code the employee cannot legally belong to (CPF Board SHG
-    page) is a contradictory fact — BLOCKED, never silently dropped."""
+    page) is a contradictory fact — BLOCKED outside calculate(); inside it
+    (skip-and-continue, 2026-12-13) that fund is not deducted and the trace
+    says so. Returns the funds kept."""
+    kept = []
     for fund in funds:
         rule = _SHG_ELIGIBILITY[fund]
         if effective_residency in (RESIDENCY_SC, RESIDENCY_SPR):
+            kept.append(fund)
             continue
         allowed = rule["foreign_passes"]
         if allowed is not None and work_pass not in allowed:
-            raise SingaporeCalculationBlockedError(
-                "sgp_shg_funds",
-                f"{fund} applies only to Singapore Citizens / SPRs"
-                + (f" and {', '.join(allowed)} holders" if allowed else "")
-                + f" — not to a foreign employee on {work_pass} (contradictory facts)",
-            )
+            _soft("sgp_shg_funds",
+                  f"{fund} applies only to Singapore Citizens / SPRs"
+                  + (f" and {', '.join(allowed)} holders" if allowed else "")
+                  + f" — not to a foreign employee on {work_pass} (contradictory facts)", "SG_SHG_SKIPPED",
+                  used=f"{fund} is not deducted")
+            continue
+        kept.append(fund)
+    return kept
 
 
 def calculate_shg(slabs, funds, total_wages: Decimal) -> dict:
@@ -513,12 +607,15 @@ def shg_rows_for(slabs, funds, total_wages: Decimal) -> dict:
     for fund in funds:
         rows = [s for s in slabs if getattr(s, "rule_type", None) == SHG_FUND_BAND and getattr(s, "filing_status", None) == fund]
         matches = [r for r in rows if _in_band(r, total_wages)]
-        if len(matches) != 1:
-            raise SingaporeCalculationBlockedError(
-                f"shg:{fund}",
-                f"{fund} contribution band unavailable for total wages {total_wages} — authoritative SHG rule required"
-                if not matches else f"overlapping {fund} bands — configuration invalid",
-            )
+        if not matches:
+            _soft(f"shg:{fund}", f"{fund} contribution band unavailable for total wages {total_wages} — authoritative SHG rule "
+                  "required", "SG_SHG_SKIPPED", used=f"{fund} is not deducted")
+            continue
+        if len(matches) > 1:
+            _soft(f"shg:{fund}", f"overlapping {fund} bands — configuration invalid", "SG_OVERLAPPING_BAND",
+                  used="the newest row is used")
+            out[fund] = _newest(matches)
+            continue
         out[fund] = matches[0]
     return out
 
@@ -609,10 +706,10 @@ def _book_difference(key: str, month_amount: Decimal, booked: Decimal) -> Decima
     was over-charged: that is a correction/refund, never netted here."""
     diff = month_amount - booked
     if diff < _ZERO:
-        raise SingaporeCalculationBlockedError(
-            key, f"the month's recalculated {key} ({month_amount}) is below the amount already booked on earlier "
-                 f"payslips of the same wage month ({booked}) — correct the earlier payslip; refunds are not netted",
-        )
+        _soft(key, f"the month's recalculated {key} ({month_amount}) is below the amount already booked on earlier "
+                   f"payslips of the same wage month ({booked}) — correct the earlier payslip; refunds are not netted",
+              "SG_NO_REFUND_NETTING", used="0 is booked on this payslip")
+        return _ZERO
     return diff
 
 
@@ -638,9 +735,12 @@ def calculate_cpf_month(ctx, row, cohort, age_band, month_start, month_end, ow_a
         ytd_aw_paid_before = ytd_aw_subject_before  # no separate paid figure loaded → no outstanding AW known
     ytd_loaded = ytd_ow_before is not None and ytd_aw_subject_before is not None
     if aw_actual > _ZERO and not ytd_loaded:
-        raise SingaporeCalculationBlockedError(
-            "ytd_cpf_accumulator", "Additional Wages need the YTD CPF accumulator to apply the annual AW ceiling",
-        )
+        _soft("ytd_cpf_accumulator", "Additional Wages need the YTD CPF accumulator to apply the annual AW ceiling",
+              "SG_YTD_DEFAULT", used="the year-to-date figures are taken as 0")
+        ytd_ow_before = ytd_ow_before if ytd_ow_before is not None else _ZERO
+        ytd_aw_subject_before = ytd_aw_subject_before if ytd_aw_subject_before is not None else _ZERO
+        ytd_aw_paid_before = ytd_aw_paid_before if ytd_aw_paid_before is not None else ytd_aw_subject_before
+        ytd_loaded = True
 
     is_final = _is_final_month(ctx, month_start, month_end)
     current_is_full = getattr(row, "assessment_basis", None) == "FULL"
@@ -682,20 +782,20 @@ def calculate_cpf_month(ctx, row, cohort, age_band, month_start, month_end, ow_a
             outstanding = ytd_aw_paid_before - ytd_aw_subject_before
             remainders = _ledger_remainders(getattr(ctx, "sgp_aw_ledger", None))
             if outstanding > _ZERO and sum((r for _, r in remainders), _ZERO) != outstanding:
-                raise SingaporeCalculationBlockedError(
-                    "sgp_aw_ledger",
-                    "earlier AW not yet CPF-subject exists but the per-payment AW ledger (prior payslip traces) does "
-                    "not reconcile to the YTD accumulator — the final AW-ceiling true-up cannot be computed",
-                )
+                _soft("sgp_aw_ledger",
+                      "earlier AW not yet CPF-subject exists but the per-payment AW ledger (prior payslip traces) does "
+                      "not reconcile to the YTD accumulator — the final AW-ceiling true-up cannot be computed",
+                      "SG_AW_TRUEUP_SKIPPED", used="the true-up is skipped")
+                remainders = []
             for entry, remaining in remainders:
                 if available <= _ZERO:
                     break
                 if entry.get("formulaType") != "FULL":
-                    raise SingaporeCalculationBlockedError(
-                        "sgp_aw_ledger",
-                        f"AW paid in {entry['month']} was under a {entry.get('formulaType')} (low-wage) CPF row — the "
-                        "shortfall rate for that payment is not defined by a full-rate row",
-                    )
+                    _soft("sgp_aw_ledger",
+                          f"AW paid in {entry['month']} was under a {entry.get('formulaType')} (low-wage) CPF row — the "
+                          "shortfall rate for that payment is not defined by a full-rate row", "SG_AW_TRUEUP_SKIPPED",
+                          used="that payment is skipped")
+                    continue
                 take = min(remaining, available)
                 available -= take
                 shortfall_total += take
@@ -1127,45 +1227,47 @@ def incomplete_month(ctx: PayrollContext, components: dict = None):
                         and wage_bases(k, _component_class(ctx, k)[0])["eaGrossRate"] == "INCLUDED"]
         if not salary_parts:
             return None
-        raise SingaporeCalculationBlockedError(
-            "employment_period",
-            f"the employee is not employed during {month_start.strftime('%Y-%m')} (joined "
-            f"{joined.isoformat() if joined else '—'}, left {leaving.isoformat() if leaving else '—'}) but the payslip carries salary ({', '.join(salary_parts)}) — no salary is payable for that month",
-        )
+        _soft("employment_period",
+              f"the employee is not employed during {month_start.strftime('%Y-%m')} (joined "
+              f"{joined.isoformat() if joined else '—'}, left {leaving.isoformat() if leaving else '—'}) but the payslip carries salary ({', '.join(salary_parts)}) — no salary is payable for that month",
+              "SG_INCOMPLETE_MONTH_DEFAULT",
+              note=f"employment_period: salary ({', '.join(salary_parts)}) for {month_start.strftime('%Y-%m')}, outside the "
+                   "employment dates — paid as entered")
+        return None
     facts = getattr(ctx, "sgp_employment_facts", None) or {}
     unpaid_count = max(getattr(ctx, "unpaid_leave_days", 0) or 0, 0)
+    undated = _ZERO
     if unpaid_count and "unpaidDates" not in facts:
-        raise SingaporeCalculationBlockedError(
-            "no_pay_leave_dates",
-            f"{unpaid_count} no-pay day(s) without their dates — MOM's incomplete-month salary counts working days, "
-            "so each no-pay date is needed",
-        )
+        _soft("no_pay_leave_dates",
+              f"{unpaid_count} no-pay day(s) without their dates — MOM's incomplete-month salary counts working days, "
+              "so each no-pay date is needed", "SG_INCOMPLETE_MONTH_DEFAULT",
+              used="the day count is used as working days not worked")
+        undated = Decimal(str(unpaid_count))
     unpaid_dates = sorted({date.fromisoformat(str(d)) for d in facts.get("unpaidDates") or []})
     in_employment = [d for d in unpaid_dates if start <= d <= end]
     reasons = [r for r, on in (("JOINED_AFTER_FIRST_DAY", start > month_start), ("LEFT_BEFORE_LAST_DAY", end < month_end),
-                                 ("NO_PAY_LEAVE", bool(in_employment))) if on]
+                                 ("NO_PAY_LEAVE", bool(in_employment) or undated > _ZERO)) if on]
     if not reasons:
         return None
     pattern = facts.get("workPattern")
     if pattern not in SG_WORK_PATTERNS:
-        raise SingaporeCalculationBlockedError(
-            "ea_work_pattern",
-            f"incomplete month ({', '.join(reasons)}): MOM's incomplete-month salary needs the working days of the "
-            f"month — record the employee's work pattern (ea_work_pattern: {' / '.join(SG_WORK_PATTERNS)})",
-        )
+        _soft("ea_work_pattern",
+              f"incomplete month ({', '.join(reasons)}): MOM's incomplete-month salary needs the working days of the "
+              f"month — record the employee's work pattern (ea_work_pattern: {' / '.join(SG_WORK_PATTERNS)})",
+              "SG_INCOMPLETE_MONTH_DEFAULT", used="a 5-day Monday–Friday week is used")
+        pattern = "5_DAY"
     rest_day = facts.get("restDay")
     if rest_day and rest_day not in _SG_PATTERN_REST_DAYS[pattern]:
-        raise SingaporeCalculationBlockedError(
-            "ea_rest_day",
-            f"rest day {rest_day} with a {pattern} work pattern — MOM's working-day table assumes a Monday–Friday week "
-            "with Sunday as the rest day; a different week needs the employer's own day schedule, which is not captured",
-        )
+        _soft("ea_rest_day",
+              f"rest day {rest_day} with a {pattern} work pattern — MOM's working-day table assumes a Monday–Friday week "
+              "with Sunday as the rest day; a different week needs the employer's own day schedule, which is not captured",
+              "SG_INCOMPLETE_MONTH_DEFAULT", used="the recorded rest day is ignored")
     if (getattr(ctx, "employment_type", None) or "").strip().lower().replace("-", "_").replace(" ", "_") == "part_time":
-        raise SingaporeCalculationBlockedError(
-            "employment_type",
-            "incomplete month for a part-time employee — MOM's formula is for monthly-rated full-time employees; the "
-            "part-time rule is not evaluated (BLOCKED — AUTHORITATIVE EVIDENCE REQUIRED)",
-        )
+        _soft("employment_type",
+              "incomplete month for a part-time employee — MOM's formula is for monthly-rated full-time employees; the "
+              "part-time rule is not evaluated (BLOCKED — AUTHORITATIVE EVIDENCE REQUIRED)", "SG_INCOMPLETE_MONTH_DEFAULT",
+              note="employment_type: incomplete month for a part-time employee — MOM's formula is for monthly-rated full-time "
+                   "employees; the same formula is applied")
     weights = SG_WORK_PATTERNS[pattern]
     month_days = working_days(month_start, month_end, pattern)
     employed_days = working_days(start, end, pattern)
@@ -1174,7 +1276,7 @@ def incomplete_month(ctx: PayrollContext, components: dict = None):
     # less), never more than the day itself (a 5.5-day week's Saturday).
     half_days = {date.fromisoformat(str(d)) for d in facts.get("unpaidHalfDayDates") or []}
     no_pay_days = sum((min(weights[d.weekday()], Decimal("0.5")) if d in half_days else weights[d.weekday()]
-                       for d in counted), _ZERO)
+                       for d in counted), _ZERO) + undated
     days_worked = max(employed_days - no_pay_days, _ZERO)
     gross_rate_parts, excluded = {}, {}
     for key, amount in components.items():
@@ -1211,6 +1313,7 @@ def incomplete_month(ctx: PayrollContext, components: dict = None):
         "noPayDates": [d.isoformat() for d in counted],
         "noPayHalfDayDates": sorted(d.isoformat() for d in counted if d in half_days),
         "noPayDatesNotCounted": [d.isoformat() for d in unpaid_dates if d not in counted],
+        **({"noPayDaysWithoutDates": str(undated)} if undated else {}),
         "daysWorked": str(days_worked), "monthlyGrossRate": str(gross_rate),
         "grossRateComponents": {k: str(v) for k, v in gross_rate_parts.items()},
         "excludedMonthlyComponentsPaidInFull": {k: str(v) for k, v in excluded.items()},
@@ -1246,10 +1349,10 @@ def _component_class(ctx: PayrollContext, key: str) -> tuple:
     ow_flag = (rules.get(CPF_OW_COMPONENT) or {}).get(key)
     aw_flag = (rules.get(CPF_AW_COMPONENT) or {}).get(key)
     if ow_flag is True and aw_flag is True:
-        raise SingaporeCalculationBlockedError(
-            f"cpf_wage_classification:{key}",
-            f"earning component {key!r} is configured as BOTH Ordinary and Additional Wages — contradictory TaxabilityRule rows",
-        )
+        _soft(f"cpf_wage_classification:{key}",
+              f"earning component {key!r} is configured as BOTH Ordinary and Additional Wages — contradictory TaxabilityRule rows",
+              "SG_WAGE_CLASS_OW", used="treated as Ordinary Wages")
+        return "OW", "rule"
     default = _default_wage_class(key)
     if ow_flag is True:
         return "OW", "rule"
@@ -1326,8 +1429,8 @@ SG_SUPPORTED_EMPLOYMENT_CLASS = "STANDARD"
 # The pure calculate() below keeps its certified behaviour (golden vectors call it with no class). One wording, used by the block and
 # by the readiness entry, so they always read the same.
 SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON = (
-    "the employment class is not recorded on the employee; it is never assumed. Record it (STANDARD if none of the unsupported classes "
-    "applies: platform worker, seafarer, overseas-only, employer of record) (SG-002)")
+    "the employment class is not recorded on the employee; payroll calculates it as STANDARD until it is recorded "
+    "(STANDARD if none of the unsupported classes applies: platform worker, seafarer, overseas-only, employer of record) (SG-002)")
 SG_UNSUPPORTED_EMPLOYMENT_CLASSES = {
     "PLATFORM_WORKER": "platform-worker CPF", "SEAFARER": "seafarer / special employment classes",
     "OVERSEAS_ONLY": "overseas-only contracts", "EOR": "employer-of-record legal employment",
@@ -1357,21 +1460,21 @@ def classify_iras_earnings(ctx: PayrollContext) -> tuple:
         amount = max(amount or _ZERO, _ZERO)
         if not amount:
             continue
-        if (rules.get(IRAS_SHARE_PLAN_CATEGORY) or {}).get(key) is True:
-            raise SingaporeCalculationBlockedError(
-                f"iras_classification:{key}",
-                f"earning component {key!r} is classified as share-plan / share-option income — complex equity "
-                "compensation is not supported in this release (SG-002; Appendix 8B)",
-            )
+        share_plan = (rules.get(IRAS_SHARE_PLAN_CATEGORY) or {}).get(key) is True
+        if share_plan:
+            _soft(f"iras_classification:{key}",
+                  f"earning component {key!r} is classified as share-plan / share-option income — complex equity "
+                  "compensation is not supported in this release (SG-002; Appendix 8B)", "SG_IRAS_UNCLASSIFIED",
+                  used="left unclassified for IR8A")
         chosen = [c for c in IRAS_CATEGORIES if (rules.get(c) or {}).get(key) is True]
         if len(chosen) > 1:
-            raise SingaporeCalculationBlockedError(
-                f"iras_classification:{key}",
-                f"earning component {key!r} is configured under more than one IRAS item {chosen} — contradictory "
-                "TaxabilityRule rows",
-            )
+            _soft(f"iras_classification:{key}",
+                  f"earning component {key!r} is configured under more than one IRAS item {chosen} — contradictory "
+                  "TaxabilityRule rows", "SG_IRAS_FIRST_ITEM", used=f"{chosen[0]} is used")
         default = _default_iras_category(key)
-        if chosen:
+        if share_plan:
+            category, source = IRAS_UNCLASSIFIED, "rule"
+        elif chosen:
             category, source = chosen[0], "rule"
         elif (rules.get(default) or {}).get(key) is False:
             category, source = IRAS_UNCLASSIFIED, "rule"
@@ -1402,12 +1505,10 @@ def resolve_wage_month(pay_date: date, period_start: date = None, period_end: da
     if period_end is None:
         return pay_date.replace(day=1), _month_end(pay_date), False, {"rule": "PAY_DATE_MONTH", "detail": "no payroll period supplied"}
     if period_start is not None and (period_start.year, period_start.month) != (period_end.year, period_end.month):
-        raise SingaporeCalculationBlockedError(
-            "payroll_period",
-            f"the payroll period {period_start.isoformat()}–{period_end.isoformat()} spans two calendar months — CPF "
-            "requires the wages to be apportioned per calendar month before OW/AW classification (CPF Board), and "
-            "per-month earnings are not captured",
-        )
+        _soft("payroll_period",
+              f"the payroll period {period_start.isoformat()}–{period_end.isoformat()} spans two calendar months — CPF "
+              "requires the wages to be apportioned per calendar month before OW/AW classification (CPF Board), and "
+              "per-month earnings are not captured", "SG_PERIOD_TWO_MONTHS", used="the month of the period end is used")
     employment_start = period_end.replace(day=1)
     nm_year, nm_month = (employment_start.year + 1, 1) if employment_start.month == 12 else (employment_start.year, employment_start.month + 1)
     deadline = date(nm_year, nm_month, 14)
@@ -1424,29 +1525,45 @@ def resolve_wage_month(pay_date: date, period_start: date = None, period_end: da
 def calculate(ctx: PayrollContext) -> dict:
     """Singapore: CPF (cohort × age band × wage band, OW/AW ceilings,
     statutory rounding) + SDL (employer cost) + SHG + FWL (employer cost).
-    No `tds`. Returns the result fields plus the full calculation trace."""
+    No `tds`. Returns the result fields plus the full calculation trace.
+
+    Skip-and-continue (owner decision 2026-12-13): a missing or contradictory
+    fact or rule row uses its stated default, or the step is skipped, and the
+    trace lists each under "fallbacks"; only a missing pay date, a missing
+    statutory parameter row, an unknown CPF arrangement code and unreadable
+    SHG text still block."""
+    with skip_and_continue() as fallbacks:
+        result = _calculate(ctx, fallbacks)
+    return result
+
+
+def _calculate(ctx: PayrollContext, fallbacks) -> dict:
     if (ctx.pay_frequency or "Monthly") != "Monthly":
-        raise SingaporeCalculationBlockedError(
-            "pay_frequency", "only Monthly payrolls are supported — calendar-month CPF aggregation is not built",
-        )
+        _soft("pay_frequency", "only Monthly payrolls are supported — calendar-month CPF aggregation is not built",
+              "SG_PAY_FREQUENCY",
+              note=f"pay_frequency: {ctx.pay_frequency} payroll — calendar-month CPF aggregation is not built; each payslip "
+                   "books its share of the month (month-to-date)")
     if ctx.pay_date is None:
         raise SingaporeCalculationBlockedError("pay_date", "the wage month (pay date) is required to select CPF rules")
     facts = getattr(ctx, "sgp_employment_facts", None) or {}
     employment_class = facts.get("employmentClass")
     if employment_class and employment_class != SG_SUPPORTED_EMPLOYMENT_CLASS:
-        raise SingaporeCalculationBlockedError(
-            "employment_class",
-            f"employment class {employment_class} — "
-            f"{SG_UNSUPPORTED_EMPLOYMENT_CLASSES.get(employment_class, 'this class')} is not supported in this release (SG-002)",
-        )
+        _soft("employment_class",
+              f"employment class {employment_class} — "
+              f"{SG_UNSUPPORTED_EMPLOYMENT_CLASSES.get(employment_class, 'this class')} is not supported in this release (SG-002)",
+              "SG_EMPLOYMENT_CLASS_STANDARD", used="calculated as STANDARD")
+    elif not employment_class and facts and fallbacks is not None:
+        # facts present = a real payroll run (the read-only calculator preview carries none)
+        fallbacks.add("SG_EMPLOYMENT_CLASS_STANDARD", "employment_class: not recorded on the employee - calculated as STANDARD")
     if facts.get("statutoryChangeBlock"):
         block = facts["statutoryChangeBlock"]
-        raise SingaporeCalculationBlockedError(
-            "statutory_fact_change",
-            f"{block['field']} changed from {block['old']!r} to {block['new']!r} effective {block['effectiveDate']}, within "
-            f"the wage month — no published segmentation rule applies to it, so the change is never applied to the "
-            "whole month (SG-045)",
-        )
+        _soft("statutory_fact_change",
+              f"{block['field']} changed from {block['old']!r} to {block['new']!r} effective {block['effectiveDate']}, within "
+              f"the wage month — no published segmentation rule applies to it, so the change is never applied to the "
+              "whole month (SG-045)", "SG_FACT_CHANGE_MONTH_END",
+              note=f"statutory_fact_change: {block['field']} changed from {block['old']!r} to {block['new']!r} effective "
+                   f"{block['effectiveDate']}, within the wage month — no published segmentation rule applies (SG-045); the "
+                   "value in force at month end is used for the whole month")
 
     rate_map = ctx.rate_map
     slabs = ctx.slabs
@@ -1464,11 +1581,10 @@ def calculate(ctx: PayrollContext) -> dict:
         # The OW belongs to the employment month but AW is "AW for the month"
         # it is payable — one payslip would span two CPF months; the month of
         # such AW is not stated by the source for this case.
-        raise SingaporeCalculationBlockedError(
-            "aw_wage_month",
-            f"this payslip's OW belongs to {month_start.strftime('%Y-%m')} (payable by the 14th) but it also carries "
-            f"Additional Wages payable in {ctx.pay_date.strftime('%Y-%m')} — pay the AW in a separate payslip of its own month",
-        )
+        _soft("aw_wage_month",
+              f"this payslip's OW belongs to {month_start.strftime('%Y-%m')} (payable by the 14th) but it also carries "
+              f"Additional Wages payable in {ctx.pay_date.strftime('%Y-%m')} — pay the AW in a separate payslip of its own month",
+              "SG_AW_IN_OW_MONTH", used=f"the AW is counted in {month_start.strftime('%Y-%m')}")
     total_wages = ow_actual + aw_actual   # CPF total wages (TW) — non-CPF items excluded
     iras_totals, iras_classes = classify_iras_earnings(ctx)
 
@@ -1494,7 +1610,12 @@ def calculate(ctx: PayrollContext) -> dict:
         },
     }
 
-    cohort, effective_residency = resolve_cpf_cohort(ctx, month_start, month_end)
+    cohort, effective_residency, residency_used, work_pass_used = resolve_cpf_facts(ctx, month_start, month_end)
+    if (residency_used, work_pass_used) != (ctx.sgp_cpf_residency_status, ctx.sgp_work_pass_type):
+        # The defaults reach every later step (SHG eligibility, levy, LQS, IR21) through a copy of the context;
+        # trace["inputs"] above keeps what was recorded.
+        ctx = copy.copy(ctx)
+        ctx.sgp_cpf_residency_status, ctx.sgp_work_pass_type = residency_used, work_pass_used
     trace["cohort"] = cohort or "NOT_CPF_ELIGIBLE"
     trace["effectiveResidency"] = effective_residency
 
@@ -1506,11 +1627,10 @@ def calculate(ctx: PayrollContext) -> dict:
     month_total_wages = month_ow + mtd["aw_actual"] + aw_actual
     if mtd["payments"]:
         if mtd["cohorts"] - {trace["cohort"]}:
-            raise SingaporeCalculationBlockedError(
-                "cpf_cohort_within_month",
-                f"an earlier payslip of {trace['wageMonth']} used CPF cohort {sorted(c or '' for c in mtd['cohorts'])}, "
-                f"this one resolves {trace['cohort']} — status facts changed within the month; correct the earlier payslip",
-            )
+            _soft("cpf_cohort_within_month",
+                  f"an earlier payslip of {trace['wageMonth']} used CPF cohort {sorted(c or '' for c in mtd['cohorts'])}, "
+                  f"this one resolves {trace['cohort']} — status facts changed within the month; correct the earlier payslip",
+                  "SG_MONTH_FACTS_CHANGED", used="this payslip's cohort is used")
         trace["monthToDate"] = {
             "earlierPayments": mtd["payments"], "ordinaryWagesEarlier": str(mtd["ow_actual"]),
             "additionalWagesEarlier": str(mtd["aw_actual"]), "monthTotalWages": str(month_total_wages),
@@ -1518,27 +1638,32 @@ def calculate(ctx: PayrollContext) -> dict:
                      "wages; this payslip books the difference from amounts already booked this month",
         }
 
-    funds = parse_shg_funds(ctx.sgp_shg_funds)
-    validate_shg_eligibility(funds, effective_residency, ctx.sgp_work_pass_type)
+    funds = validate_shg_eligibility(parse_shg_funds(ctx.sgp_shg_funds), effective_residency, ctx.sgp_work_pass_type)
 
     employee_cpf = employer_cpf = _ZERO
     ytd = dict(ow_after=None, aw_subject_after=None, aw_paid_after=None)
     if cohort is not None:
         if ctx.date_of_birth is None:
-            raise SingaporeCalculationBlockedError("date_of_birth", "date of birth is required for the CPF age band")
-        age_band = resolve_cpf_age_band(ctx.date_of_birth, month_start, month_end, rate_map)
+            _soft("date_of_birth", "date of birth is required for the CPF age band", "SG_AGE_BAND_DEFAULT",
+                  used="the 55-and-below band (full rates) is used")
+            age_band = _CPF_AGE_BANDS[0][0]
+        else:
+            age_band = resolve_cpf_age_band(ctx.date_of_birth, month_start, month_end, rate_map)
         if mtd["age_bands"] - {age_band}:
-            raise SingaporeCalculationBlockedError(
-                "cpf_age_band_within_month",
-                f"an earlier payslip of {trace['wageMonth']} used age band {sorted(mtd['age_bands'])}, this one {age_band}",
-            )
+            _soft("cpf_age_band_within_month",
+                  f"an earlier payslip of {trace['wageMonth']} used age band {sorted(mtd['age_bands'])}, this one {age_band}",
+                  "SG_MONTH_FACTS_CHANGED", used="this payslip's band is used")
         row = select_cpf_band(slabs, cohort, age_band, month_total_wages)
-        (total_cpf, employee_cpf, employer_cpf), ytd, cpf_trace = calculate_cpf_month(
-            ctx, row, cohort, age_band, month_start, month_end, ow_actual, aw_actual, month_total_wages, mtd=mtd,
-        )
-        age_rule = rate_map.get("cpf_age_band_semantics")
-        cpf_trace["ageBandRule"] = getattr(age_rule, "text_value", None) if age_rule is not None else None
-        trace["cpf"] = cpf_trace
+        if row is None:
+            trace["cpf"] = {"status": "SKIPPED", "cohort": cohort, "ageBand": age_band,
+                            "detail": "no CPF rate band for this cohort / age band / wage - not charged (see fallbacks)"}
+        else:
+            (total_cpf, employee_cpf, employer_cpf), ytd, cpf_trace = calculate_cpf_month(
+                ctx, row, cohort, age_band, month_start, month_end, ow_actual, aw_actual, month_total_wages, mtd=mtd,
+            )
+            age_rule = rate_map.get("cpf_age_band_semantics")
+            cpf_trace["ageBandRule"] = getattr(age_rule, "text_value", None) if age_rule is not None else None
+            trace["cpf"] = cpf_trace
     else:
         trace["cpf"] = {"status": "NOT_PAYABLE", "detail": "No CPF for foreign employees (or SPR status not yet in force)"}
 
@@ -1555,10 +1680,9 @@ def calculate(ctx: PayrollContext) -> dict:
 
     shg_rows = shg_rows_for(slabs, funds, month_total_wages)
     if set(mtd["shg"]) - set(shg_rows):
-        raise SingaporeCalculationBlockedError(
-            "shg_funds_within_month", f"an earlier payslip of {trace['wageMonth']} deducted SHG for "
-            f"{sorted(mtd['shg'])}; this one applies {sorted(shg_rows)} — SHG determination changed within the month",
-        )
+        _soft("shg_funds_within_month", f"an earlier payslip of {trace['wageMonth']} deducted SHG for "
+              f"{sorted(mtd['shg'])}; this one applies {sorted(shg_rows)} — SHG determination changed within the month",
+              "SG_MONTH_FACTS_CHANGED", used="this payslip's funds are used")
     _codes, shg_instructed = parse_shg_instruction(ctx.sgp_shg_funds)
     shg_month = {f: shg_instructed.get(f, r.flat_amount) for f, r in shg_rows.items()}
     shg_amounts = {f: _book_difference(f"shg:{f}", shg_month[f], mtd["shg"].get(f, _ZERO)) for f in shg_rows}
@@ -1572,6 +1696,10 @@ def calculate(ctx: PayrollContext) -> dict:
         trace["shg"]["monthlyAmounts"] = {f: str(shg_month[f]) for f in shg_rows}
 
     fwl_month, trace["fwl"] = _fwl(ctx, effective_residency, month_start, month_end)
+    if trace["fwl"].get("status") == "BLOCKED" and fallbacks is not None:
+        fallbacks.add("SG_FWL_SKIPPED", f"foreign worker levy not charged: {trace['fwl'].get('detail')}")
+        trace["fwl"] = {**trace["fwl"], "status": "SKIPPED"}
+        fwl_month = _ZERO
     fwl_amount = _book_difference("fwl", fwl_month, mtd["fwl"]) if trace["fwl"].get("status") == "CALCULATED" else fwl_month
     if mtd["payments"] and trace["fwl"].get("status") == "CALCULATED":
         trace["fwl"].update({"amount": str(fwl_amount), "monthlyLevy": str(fwl_month), "bookedEarlierThisMonth": str(mtd["fwl"])})
@@ -1583,9 +1711,12 @@ def calculate(ctx: PayrollContext) -> dict:
 
         salary = _round2(ctx.gross - unpayable)
         final = bool(getattr(ctx, "date_of_leaving", None) and month_start <= ctx.date_of_leaving <= month_end)
-        ded = evaluate_salary_deductions(ctx.sgp_deduction_orders, salary, rate_map, final_payment=final)
-        if ded["errors"]:
+        ded = evaluate_salary_deductions(ctx.sgp_deduction_orders, salary, rate_map, final_payment=final,
+                                         keep_allowed=fallbacks is not None)
+        if ded["errors"] and fallbacks is None:
             raise SingaporeCalculationBlockedError("salary_deductions", "; ".join(ded["errors"]))
+        for error in ded["errors"]:
+            fallbacks.add("SG_DEDUCTION_CAPPED", f"salary deduction not taken in full: {error}")
         salary_deductions = ded["total"]
         trace["salaryDeductions"] = {"lines": ded["lines"], "total": str(ded["total"]), "capBase": ded["capBase"],
                                      "finalPayment": final, "source": "MOM Allowable salary deductions"}
@@ -1594,6 +1725,7 @@ def calculate(ctx: PayrollContext) -> dict:
     trace["iras"] = {"totals": {c: str(v) for c, v in sorted(iras_totals.items())},
                      "unclassified": str(iras_totals.get(IRAS_UNCLASSIFIED, _ZERO)),
                      "basis": "Form IR8A items per IRAS explanatory notes (YA2027); amounts as paid in this payslip"}
+    trace["fallbacks"] = list(fallbacks or [])
     trace["result"] = {
         "employeeCpf": str(employee_cpf), "employerCpf": str(employer_cpf), "shg": str(_round2(shg_total)),
         "sdl": str(sdl), "fwl": str(fwl_amount),

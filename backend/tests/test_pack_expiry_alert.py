@@ -37,8 +37,8 @@ def test_a_draft_successor_still_alerts_and_an_active_one_silences_it(db):
 
 
 def test_after_the_window_ends_with_no_successor_it_keeps_alerting_as_blocked_now(db):
-    _pack(db, "JP", "JP-2026", date(2026, 1, 1), date(2026, 12, 31))
-    assert _countries(db, date(2027, 1, 5)) == {"JP": "BLOCKED_NOW"}
+    _pack(db, "HK", "HK-2026", date(2026, 1, 1), date(2026, 12, 31))          # HK: not a carry-forward country
+    assert _countries(db, date(2027, 1, 5)) == {"HK": "BLOCKED_NOW"}
 
 
 def test_run_sends_one_digest_per_recipient_logs_always_and_is_silent_when_nothing_is_due(db, monkeypatch, caplog):
@@ -70,9 +70,9 @@ def test_with_no_recipients_configured_it_logs_and_sends_nothing(db, monkeypatch
 
 
 def test_the_alert_changes_no_resolver_behaviour_an_expired_pack_still_resolves_to_nothing(db):
-    """Alert-only: JP (not a carry-forward country) still fails closed after the window ends."""
+    """Alert-only: HK (not a carry-forward country; JP and SG joined carry-forward on 2026-12-13) still fails closed after the window ends."""
     from app.modules.payroll.engine.tax_resolver import resolve_tax_configuration
 
-    _pack(db, "JP", "JP-2026", date(2026, 1, 1), date(2026, 12, 31))
-    rates, slabs, pack = resolve_tax_configuration(db, "JP", payroll_date=date(2027, 1, 31))
+    _pack(db, "HK", "HK-2026", date(2026, 1, 1), date(2026, 12, 31))
+    rates, slabs, pack = resolve_tax_configuration(db, "HK", payroll_date=date(2027, 1, 31))
     assert pack is None and not rates and not slabs

@@ -296,7 +296,7 @@ def test_japan_resolves_to_jp(value):
     assert "Japan" in REGISTRATION_COUNTRIES                          # registrable since the gate removal
 
 
-def test_japan_dispatch_is_fail_closed():
+def test_japan_dispatch_uses_the_japan_engine_with_recorded_defaults():
     from app.modules.payroll.engine import standard
     from app.modules.payroll.engine.base import PayrollContext
     from app.modules.payroll.engine.countries import japan
@@ -306,8 +306,11 @@ def test_japan_dispatch_is_fail_closed():
     assert standard._COUNTRY_CALC["JP"] is not standard._calc_generic
     ctx = PayrollContext(country="JP", pay_frequency="Monthly", pay_date=date(2026, 1, 31),
                          basic=Decimal("300000"), gross=Decimal("300000"))
-    with pytest.raises(japan.JPCalculationBlockedError):
-        calculate_payroll(ctx, calculation_mode="standard")
+    # Skip-and-continue (2026-12-13): with no pack rows or records the Japan engine still calculates, on the official
+    # tables in code, and says so - it never falls through to the generic calculation.
+    result = calculate_payroll(ctx, calculation_mode="standard")
+    codes = {f["code"] for f in result.jp_result["fallbacks"]}
+    assert {"JP_EMPLOYER_REGISTRATION_DEFAULT", "JP_WITHHOLDING_STANDARD", "JP_STANDARD_VALUE"} <= codes
     # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
     assert calculate_payroll(ctx, calculation_mode="simple").net_pay == Decimal("300000")
 

@@ -26,7 +26,7 @@ def _cpf_findings(db, org, emp):
 def test_missing_date_of_birth_and_residency_are_listed_before_the_run(db, organization):
     emp = _emp(db, organization, "SG-1", compliance_fields={"employment_class": "STANDARD"})
     [finding] = _cpf_findings(db, organization, emp)
-    assert finding["severity"] == "blocking"
+    assert finding["severity"] == "warning"           # skip-and-continue (2026-12-13): listed, payroll uses defaults
     assert "date of birth is required for the CPF age band" in finding["reason"]
     assert "citizenship/SPR/foreign status is required" in finding["reason"]
 

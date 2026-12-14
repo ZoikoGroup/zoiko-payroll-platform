@@ -201,7 +201,7 @@ export default function RunsTable({
                       const isSelected = selectedEmployees.includes(emp.id);
                       const extraBenefits = emp.monthlyExtra ?? ((Number(emp.rewards) || 0) + (Number(emp.bonus) || 0) + (Number(emp.otherCompensation) || 0));
                       const empContribs = Object.fromEntries((emp.contribComponents || []).map((c) => [c.id, c.value]));
-                      const empFmt = emp.currency ? createCurrencyFormatterForCode(emp.currency) : fmtCurrency;
+                      const empFmt = emp.currency ? createCurrencyFormatterForCode(emp.currency, emp.country) : fmtCurrency;
                       return (
                         <tr key={emp.id} className={`transition-colors ${isSelected ? "bg-primary/5 dark:bg-primary/10" : "hover:bg-background dark:hover:bg-surface-muted"}`}>
                           <td className="px-3 py-2.5">

@@ -123,3 +123,24 @@ def test_a_run_without_a_pay_date_uses_its_period_end(world):  # noqa: F811
     w = world
     run = SimpleNamespace(pay_date=None, period_start=PERIOD[0], period_end=PERIOD[1])
     assert my.calc_inputs(w.db, run, w.employee)["my_pay_date"] == PERIOD[1]
+
+
+# ── QA bug 9 (2026-12-12): a first run in Zoiko after January says why PCB may be low ──
+def test_pcb_note_when_no_earlier_pay_this_year_is_recorded():
+    """The LHDN formula treats a month with no year-to-date pay as the first income of the year (RM 8,000 in September:
+    PCB 0). Nothing is blocked or changed; the run row carries a note. No note in January, once earlier pay exists, or for
+    someone who joined in this period."""
+    from app.modules.payroll.engine.countries import malaysia
+    from tests._my_engine_helpers import ctx
+
+    sept = dict(gross="8000", pay_date=date(2026, 9, 30), start=date(2026, 9, 1), end=date(2026, 9, 30))
+    out = malaysia.calculate(ctx(**sept))
+    assert out["tds"] == Decimal("0")
+    assert len(out["calculation_warnings"]) == 1 and "no earlier 2026 pay" in out["calculation_warnings"][0]
+    assert "September" in out["calculation_warnings"][0]
+
+    with_history = malaysia.calculate(ctx(**sept, my_ytd={"PCB_GROSS_NORMAL": Decimal("64000")}))
+    assert not with_history["calculation_warnings"] and with_history["tds"] > 0
+    assert not malaysia.calculate(ctx(**sept, date_of_joining=date(2026, 9, 1)))["calculation_warnings"]
+    assert not malaysia.calculate(ctx(gross="8000", pay_date=date(2026, 1, 31), start=date(2026, 1, 1),
+                                      end=date(2026, 1, 31)))["calculation_warnings"]

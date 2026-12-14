@@ -42,16 +42,17 @@ def test_a_cancelled_s_pass_is_levied_up_to_the_day_before_cancellation():
     assert (amount, fwl["endReason"], fwl["endDayBasis"], fwl["leviedTo"]) == (DAILY * 9, "CANCELLED", "EXCLUSIVE", "2026-06-09")
 
 
-def test_an_expired_or_unexplained_pass_ending_mid_month_stays_blocked():
+def test_an_expired_or_unexplained_pass_ending_mid_month_is_not_levied():
+    # Skip-and-continue (2026-12-13): no end-day rule -> the levy step is SKIPPED (0, recorded), never guessed.
     for reason in ("EXPIRED", None):
         amount, fwl = _sp(date(2026, 6, 10), reason=reason)
-        assert (amount, fwl["status"]) == (D("0"), "BLOCKED"), reason
+        assert (amount, fwl["status"]) == (D("0"), "SKIPPED"), reason
         assert "fwl_s_pass_end_day_basis" in fwl["detail"] and "AUTHORITATIVE VALUE REQUIRED" in fwl["detail"]
 
 
 def test_the_cancellation_rule_never_leaks_into_expiry():
     amount, fwl = _sp(date(2026, 6, 10), reason="EXPIRED", cancellation_rule="EXCLUSIVE", expiry_rule=None)
-    assert fwl["status"] == "BLOCKED"
+    assert fwl["status"] == "SKIPPED"
     amount, fwl = _sp(date(2026, 6, 10), reason="EXPIRED", cancellation_rule=None, expiry_rule="INCLUSIVE")
     assert amount == DAILY * 10                                                 # an expiry rule, once published, applies
 
@@ -69,8 +70,8 @@ def test_a_cancelled_work_permit_uses_its_own_sourced_rule():
                                         rate_map=_wp_rates(**extra)))
     out = wp("CANCELLED", fwl_work_permit_cancellation_end_day_basis=Rate(text_value="EXCLUSIVE"))
     assert out["employer_eht"] == D("19.73") * 14 and _trace(out)["fwl"]["leviedTo"] == "2026-10-14"
-    blocked = _trace(wp("CANCELLED"))["fwl"]                                     # rule not configured -> fail closed
-    assert blocked["status"] == "BLOCKED" and "fwl_work_permit_cancellation_end_day_basis" in blocked["detail"]
+    blocked = _trace(wp("CANCELLED"))["fwl"]                                     # rule not configured -> not levied
+    assert blocked["status"] == "SKIPPED" and "fwl_work_permit_cancellation_end_day_basis" in blocked["detail"]
 
 
 def test_the_canonical_seed_carries_both_sourced_cancellation_rules(db):

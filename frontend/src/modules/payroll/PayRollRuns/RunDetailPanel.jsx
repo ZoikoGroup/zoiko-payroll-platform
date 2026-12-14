@@ -339,7 +339,7 @@ function EmployeeRow({ item, leave, fmtCurrency: orgFmtCurrency, currencyByCount
   // Each payslip is paid in its own country's currency (from the run's
   // totalsByCountry); the org-currency formatter is only the fallback.
   const rowCurrency = currencyByCountry?.[String(item.country || item.countryCode || "").toUpperCase()];
-  const fmtCurrency = rowCurrency ? createCurrencyFormatterForCode(rowCurrency) : orgFmtCurrency;
+  const fmtCurrency = rowCurrency ? createCurrencyFormatterForCode(rowCurrency, item.country || item.countryCode) : orgFmtCurrency;
 
   async function handleRecalculate(e) {
     e.stopPropagation();
@@ -701,7 +701,7 @@ export default function RunDetailPanel({ run, onClose, fmtCurrency, canOperate =
                   {[...itemsByCountry.entries()].map(([country, countryItems]) => {
                     const countryName = getCountryNameFromCode(country) || country;
                     const currency = currencyByCountry[country] || getCurrencyForJurisdiction(country)?.code;
-                    const countryFormatter = currency ? createCurrencyFormatterForCode(currency) : fmtCurrency;
+                    const countryFormatter = currency ? createCurrencyFormatterForCode(currency, country) : fmtCurrency;
 
                     return (
                       <section key={country} className="overflow-hidden rounded-[16px] border border-border">

@@ -298,7 +298,7 @@ def _preview_http_post(db, org, payload):
         app.dependency_overrides.update(saved)
 
 
-def test_preview_blocked_japan_rows_serialize_over_http(db, organization):
+def test_preview_japan_rows_without_records_calculate_over_http(db, organization):
     from app.modules.payroll import japan_service as jp
 
     jp_emp = _employee(db, organization, "JP-BL1", "JP")
@@ -314,8 +314,8 @@ def test_preview_blocked_japan_rows_serialize_over_http(db, organization):
     assert missing_pack.status_code == 400, missing_pack.text
     assert "active statutory pack" in missing_pack.json()["detail"]
 
-    # With an Active JP pack but missing employee/employer records, FastAPI must
-    # return 200 with blocked=True (not 500 ResponseValidationError).
+    # With an Active JP pack but no employee/employer records, skip-and-continue (2026-12-13) calculates on the
+    # standard values (NTA withholding, Kyokai Kenpo) instead of blocking; the response still serialises cleanly.
     pack = jp.seed_japan_pack(db)
     pack.status = "Active"
     db.commit()
@@ -323,16 +323,13 @@ def test_preview_blocked_japan_rows_serialize_over_http(db, organization):
     resp = _preview_http_post(db, organization, payload)
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["totals"]["count"] == 0
-    assert body["totals"]["blockedCount"] == 1
+    assert body["totals"]["count"] == 1
+    assert body["totals"]["blockedCount"] == 0
     assert len(body["employees"]) == 1
     row = body["employees"][0]
     assert row["employeeId"] == jp_emp.id
-    assert row["blocked"] is True
-    assert row["blockedReasonCode"]
-    assert row["blockedReasonMessage"]
-    assert row["monthlyGross"] is None
-    assert row["monthlyNet"] is None
+    assert not row["blocked"]
+    assert row["monthlyGross"] and row["monthlyNet"] is not None
 
 
 def test_preview_mixed_calculated_and_blocked_rows_over_http(db, organization):

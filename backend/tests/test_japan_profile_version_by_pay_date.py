@@ -171,9 +171,13 @@ def test_a_discard_cannot_reach_another_organisations_draft(db, organization, em
 class _Pack:
     def __init__(self):
         self.blocks = []
+        self.notes = []
 
     def block(self, key, msg):
         self.blocks.append((key, msg))
+
+    def note(self, code, detail):
+        self.notes.append(code)
 
 
 def _engine_check(status, start, end, pay):
@@ -182,15 +186,17 @@ def _engine_check(status, start, end, pay):
 
     pack = _Pack()
     japan._status_active(SimpleNamespace(status=status, effective_from=start, effective_to=end), "jp_worker_tax_profile", pack, pay)
-    return pack.blocks
+    return pack.blocks, pack.notes
 
 
-def test_the_engine_accepts_a_superseded_version_only_inside_its_own_range():
-    assert _engine_check("SUPERSEDED", date(2026, 9, 9), date(2026, 12, 9), date(2026, 12, 1)) == []
-    assert _engine_check("ACTIVE", date(2026, 12, 10), None, date(2026, 12, 11)) == []
-    assert _engine_check("SUPERSEDED", date(2026, 9, 9), date(2026, 12, 9), date(2026, 12, 20))          # after its range: blocked
-    assert _engine_check("SUPERSEDED", date(2026, 9, 9), date(2026, 12, 9), date(2026, 9, 1))            # before its range: blocked
-    assert _engine_check("DRAFT", date(2026, 9, 9), None, date(2026, 12, 1))                             # a draft is never usable
+def test_the_engine_uses_a_version_outside_its_range_or_a_draft_and_records_it():
+    # Skip-and-continue (owner decision 2026-12-13): nothing here blocks any more; anything unusual is recorded.
+    assert _engine_check("SUPERSEDED", date(2026, 9, 9), date(2026, 12, 9), date(2026, 12, 1)) == ([], [])
+    assert _engine_check("ACTIVE", date(2026, 12, 10), None, date(2026, 12, 11)) == ([], [])
+    assert _engine_check("SUPERSEDED", date(2026, 9, 9), date(2026, 12, 9), date(2026, 12, 20)) == ([], ["JP_RECORD_DATES"])
+    assert _engine_check("SUPERSEDED", date(2026, 9, 9), date(2026, 12, 9), date(2026, 9, 1)) == ([], ["JP_RECORD_DATES"])
+    assert _engine_check("DRAFT", date(2026, 9, 9), None, date(2026, 12, 1)) == ([], ["JP_RECORD_NOT_APPROVED"])
+    assert _engine_check("REJECTED", date(2026, 9, 9), None, date(2026, 12, 1))[0]                      # rejected: still refused
 
 
 def test_readiness_flags_an_eligible_employee_with_no_smr_and_stays_quiet_once_it_is_recorded(db, organization, emp):

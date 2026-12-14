@@ -23,7 +23,7 @@ const GENERIC_DEDUCTION_FIELDS = [
   { previewField: "monthlyMedicare", labelKey: "medicare" },
   { previewField: "monthlyNi", labelKey: "niEmployee" },
   { previewField: "monthlyEmployeePension", labelKey: "employeePension" },
-  { previewField: "monthlyStudyLoanDeduction", label: "Student Loan Deduction" },
+  { previewField: "monthlyStudyLoanDeduction", labelKey: "studyLoan" },
   { previewField: "monthlyPostgradLoanDeduction", label: "Postgraduate Loan Deduction" },
 ];
 

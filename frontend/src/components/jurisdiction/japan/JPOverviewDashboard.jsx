@@ -44,7 +44,7 @@ export default function JPOverviewDashboard({ pack, rates, slabs, onReload }) {
       </div>
       <div className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-[12px] text-foreground-secondary">
         Japan remains PLANNED. {stats.pending} row{stats.pending === 1 ? "" : "s"} marked PENDING G1 and {stats.notConfigured} parameter
-        {stats.notConfigured === 1 ? "" : "s"} not configured. Japan payroll stays blocked until every release gate is evidenced and signed.
+        {stats.notConfigured === 1 ? "" : "s"} not configured. Payroll still runs: an empty value uses the published standard (NTA withholding, Kyokai Kenpo rates and grades), and each payslip records what was used.
       </div>
       <JPProgressPanel pack={pack} slabs={slabs} rates={rates} />
     </div>
