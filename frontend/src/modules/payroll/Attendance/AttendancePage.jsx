@@ -7,6 +7,9 @@ import { getEmployeeRoster, saveAttendanceRecordsInBatches, checkAttendanceConfl
 import { useCountryScope } from "../useCountryScope";
 import CountryScopeSelect from "../CountryScopeSelect";
 import * as XLSX from "xlsx";
+import PeriodSelector from "./PeriodSelector";
+import AttendanceGrid, { MAX_GRID_DAYS } from "./AttendanceGrid";
+import { coverageByDay, daysBetween, loadSavedPeriod, savePeriod } from "./periodPresets";
 import OverwriteDialog from "./OverwriteDialog";
 import EmployeeMultiSelect from "./EmployeeMultiSelect";
 import OvertimeTab from "./OvertimeTab";
@@ -174,15 +177,6 @@ function monthYearLabelsForDates(dates) {
   return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
 }
 
-const TIME_RANGES = [
-  { label: "1W", days: 7 },
-  { label: "1M", days: 30, calendarMonth: true },
-  { label: "4M", days: 120 },
-  { label: "6M", days: 180 },
-  { label: "1Y", days: 365 },
-  { label: "ALL", days: 0 },
-];
-
 // Last calendar day of the month containing the given date string — native
 // Date rollover handles Feb 28/29, 30-day and 31-day months, and the
 // December→January boundary without any manual month-length table.
@@ -317,6 +311,26 @@ export default function AttendancePage() {
   const [showClockChoice, setShowClockChoice] = useState(false);
   // Summary tab pagination
   const [summaryPage, setSummaryPage] = useState(0);
+  // Item 7: period selection. The period is stored as (filterStartDate, timeRange = days) so every existing loader is unchanged.
+  const periodRange = useMemo(() => {
+    const r = timeRange > 0 ? getDateRange(timeRange, filterStartDate, monthRange) : { start: filterStartDate, end: toLocalDateStr(new Date()) };
+    return r;
+  }, [timeRange, filterStartDate, monthRange]);
+  const applyPeriod = useCallback((r) => {
+    setMonthRange(false);
+    setTimeRange(daysBetween(r.start, r.end));
+    setFilterStartDate(r.start);
+    savePeriod(orgId ? `${orgId}_${user?.id ?? user?.email ?? ""}` : "", r);
+  }, [orgId, user]);
+  const periodRestoredRef = useRef(false);
+  useEffect(() => {
+    if (periodRestoredRef.current || !user) return;
+    periodRestoredRef.current = true;
+    const saved = loadSavedPeriod(orgId ? `${orgId}_${user?.id ?? user?.email ?? ""}` : "");
+    if (saved) { setMonthRange(false); setTimeRange(daysBetween(saved.start, saved.end)); setFilterStartDate(saved.start); }
+  }, [user, orgId]);
+  const [gridRows, setGridRows] = useState([]);
+  const [gridLoading, setGridLoading] = useState(false);
   const SUMMARY_PAGE_SIZE = 50;
 
   const loadRecords = useCallback(async () => {
@@ -483,6 +497,26 @@ export default function AttendancePage() {
       if (requestId === summaryRequestIdRef.current) setSummaryLoading(false);
     }
   }, [timeRange, filterStartDate, monthRange, countryParam]);
+
+  // Day-by-day rows for the period grid + coverage heatmap (capped: long periods are not drawn).
+  useEffect(() => {
+    if (activeTab !== "records") return undefined;
+    if (daysBetween(periodRange.start, periodRange.end) > MAX_GRID_DAYS) { setGridRows([]); return undefined; }
+    let cancelled = false;
+    setGridLoading(true);
+    (async () => {
+      const out = [];
+      for (let offset = 0; offset < 5000; offset += 500) {
+        const page = await getAttendanceRecordsPaginated({ startDate: periodRange.start, endDate: periodRange.end, country: countryParam }, 500, offset);
+        if (page.error) break;
+        out.push(...page.items);
+        if (!page.hasMore || !page.items.length) break;
+      }
+      if (!cancelled) { setGridRows(out); setGridLoading(false); }
+    })();
+    return () => { cancelled = true; };
+  }, [activeTab, periodRange, countryParam, historyTotal]);
+  const coverage = useMemo(() => coverageByDay(gridRows, summaryTotal), [gridRows, summaryTotal]);
 
   useEffect(() => {
     loadHistory(timeRange);
@@ -2717,35 +2751,6 @@ export default function AttendancePage() {
           <div className="flex items-center justify-between flex-wrap gap-3">
             <h3 className="text-[15px] font-bold text-foreground">Attendance Records</h3>
             <div className="flex items-center gap-2 flex-wrap">
-              <div className="flex items-center gap-2 bg-surface border border-border rounded-[12px] px-3 py-2 shadow-[0_1px_3px_rgba(0,0,0,0.04)]" title="Start date">
-                <CalendarDays size={14} className="text-foreground-muted" />
-                <input type="date" value={filterStartDate} onChange={(e) => setFilterStartDate(e.target.value)}
-                  title="Start date — the range extends forward by the selected duration (1W/1M/4M...)"
-                  className="text-xs border-none outline-none bg-transparent text-foreground-muted font-medium w-28" />
-              </div>
-              {timeRange > 0 && (
-                <span className="text-[11px] text-foreground-muted">
-                  {formatDisplayDate(getDateRange(timeRange, filterStartDate, monthRange).start)} → {formatDisplayDate(getDateRange(timeRange, filterStartDate, monthRange).end)}
-                </span>
-              )}
-              <div className="flex gap-1 bg-surface-muted rounded-[12px] p-1">
-                {TIME_RANGES.map((r) => (
-                  <button
-                    key={r.label}
-                    onClick={() => {
-                      setMonthRange(r.calendarMonth === true);
-                      setTimeRange(r.days);
-                    }}
-                    className={`px-3 py-1.5 rounded-[10px] text-[12px] font-semibold transition-all ${
-                      timeRange === r.days
-                        ? "bg-surface text-primary shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
-                        : "text-foreground-muted hover:text-foreground-muted"
-                    }`}
-                  >
-                    {r.label}
-                  </button>
-                ))}
-              </div>
               <button onClick={handleResetAll}
                 title="Clears unsaved edits only — already-saved attendance is never deleted."
                 className="flex items-center gap-1.5 border border-border bg-surface-muted rounded-[12px] px-3 py-1.5 text-[12px] font-semibold text-error transition-all duration-200 hover:border-error">
@@ -2754,6 +2759,15 @@ export default function AttendancePage() {
               </button>
             </div>
           </div>
+
+          <PeriodSelector
+            range={periodRange}
+            onChange={applyPeriod}
+            coverage={coverage}
+            totalEmployees={summaryTotal}
+            summary={{ employees: summaryTotal, present: rangePresent, absent: rangeAbsent, leave: summaryTotals.leave || 0 }}
+          />
+          <AttendanceGrid rows={gridRows} range={periodRange} loading={gridLoading} />
 
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             {/* Employee Search */}
