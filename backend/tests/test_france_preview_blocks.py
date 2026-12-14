@@ -2,8 +2,8 @@
 
 Production shape: an Active FR pack covering the pay date with contribution rates but ZERO tax slabs (no
 FR_PAS_NEUTRAL grid), France employees in Centre-Val de Loire, and no payroll_fr_pas_rates row for anyone.
-Legally nobody can have PAS withheld, so every employee must be blocked with a clear reason - but the preview used to
-return HTTP 500: a blocked row has no monthlyGross / monthlyNet..., and PayrollRunPreviewEmployee required them, so the
+Since the skip-and-continue change (2026-12-14) they calculate on the published BOFiP default grid; blocked rows (a real
+remaining stop) must still come back per employee - the preview used to return HTTP 500: a blocked row has no monthlyGross / monthlyNet..., and PayrollRunPreviewEmployee required them, so the
 endpoint's own response validation failed.
 
 The tests post through a FastAPI route that declares the same response_model as POST /runs/preview, so the response
@@ -71,6 +71,13 @@ def fr(db, organization):
     return SimpleNamespace(org=organization, pack=pack, employees=employees)
 
 
+def _unsupported_regime(db, employees):
+    """A real remaining stop for tests that need a blocked row: a social regime France launch does not support."""
+    for emp in employees:
+        emp.compliance_fields = {**(emp.compliance_fields or {}), "social_coverage": "MSA"}
+    db.commit()
+
+
 def _add_grid(db, pack):
     """SYNTHETIC test grid (not statutory data): 0% to 1,500, 5% to 3,000, 10% above."""
     from app.modules.payroll.models import TaxSlab
@@ -86,13 +93,21 @@ def _add_grid(db, pack):
 # (i) no PAS rate, no grid -> HTTP 200 and every employee blocked with a PAS reason ──────────────────────────────
 
 def test_no_pas_rates_and_no_grid_returns_200_with_every_employee_blocked(db, fr):
+    """No PAS rate and no grid (skip-and-continue 2026-12-14): every employee calculates on the published default grid with
+    a warning. A genuinely blocked row (unsupported social regime) still returns 200 with no invented figures."""
     response = _post_preview(db, fr.org.id, [e.id for e in fr.employees])
     assert response.status_code == 200, response.text
     body = response.json()
     assert len(body["employees"]) == 3
     for row in body["employees"]:
+        assert row["blocked"] is False and row["monthlyNet"] > 0 and row["warnings"]
+    _unsupported_regime(db, fr.employees)
+    response = _post_preview(db, fr.org.id, [e.id for e in fr.employees])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    for row in body["employees"]:
         assert row["blocked"] is True
-        assert row["blockedReasonCode"] in ("PAS_NOT_RESOLVED", "PAS_NEUTRAL_GRID_MISSING")
+        assert row["blockedReasonCode"] == "SOCIAL_COVERAGE_UNSUPPORTED"
         assert row["blockedReasonMessage"]
         assert row["monthlyGross"] is None and row["monthlyNet"] is None        # no figures invented for a blocked row
     assert body["totals"]["count"] == 0 and body["totals"]["blockedCount"] == 3
@@ -101,11 +116,12 @@ def test_no_pas_rates_and_no_grid_returns_200_with_every_employee_blocked(db, fr
 # (v) run-level summary and per-row reasons are in the response ────────────────────────────────────────────────
 
 def test_response_carries_a_run_level_summary_and_each_rows_reason(db, fr):
+    _unsupported_regime(db, fr.employees)
     body = _post_preview(db, fr.org.id, [e.id for e in fr.employees]).json()
     summary = body["blockedSummary"]
-    assert [(g["code"], g["count"]) for g in summary] == [("PAS_NOT_RESOLVED", 3)]
-    assert "PAS rate not available" in summary[0]["message"]
-    assert all(row["blockedReasonCode"] == "PAS_NOT_RESOLVED" for row in body["employees"])
+    assert [(g["code"], g["count"]) for g in summary] == [("SOCIAL_COVERAGE_UNSUPPORTED", 3)]
+    assert summary[0]["message"]
+    assert all(row["blockedReasonCode"] == "SOCIAL_COVERAGE_UNSUPPORTED" for row in body["employees"])
 
 
 # France reports PAS inside its combined employee total (fr_employee_total -> monthlyContributions), not in monthlyTax,
@@ -146,25 +162,27 @@ def test_neutral_grid_present_lets_neutral_employees_calculate(db, fr):
 
 
 def test_neutral_employee_without_a_grid_is_blocked_with_the_grid_reason(db, fr):
+    """A NEUTRAL record with no grid in the pack calculates on the published BOFiP grid; so does an employee with no record."""
     from app.modules.payroll import service
     from app.modules.payroll.schemas import FrancePASRateUpsert
 
     service.ingest_france_pas_rate(db, fr.org.id, FrancePASRateUpsert(
         employeeId=fr.employees[0].id, rateType="NEUTRAL", effectiveFrom=date(2026, 5, 1)), actor_id=None)
     rows = {r["employeeId"]: r for r in _post_preview(db, fr.org.id, [e.id for e in fr.employees]).json()["employees"]}
-    assert rows[fr.employees[0].id]["blockedReasonCode"] == "PAS_NEUTRAL_GRID_MISSING"
-    assert rows[fr.employees[1].id]["blockedReasonCode"] == "PAS_NOT_RESOLVED"
+    assert rows[fr.employees[0].id]["blocked"] is False and rows[fr.employees[0].id]["monthlyTax"] > 0
+    assert rows[fr.employees[1].id]["blocked"] is False and rows[fr.employees[1].id]["monthlyTax"] > 0
 
 
 # (iii) one employee with a personalised rate calculates using it, the others block ─────────────────────────────
 
 def test_one_personalised_rate_calculates_that_employee_and_the_others_block(db, fr):
+    """The personalised employee calculates on their rate with no warning; the others on the default grid, with one."""
     first = fr.employees[0]
     _personalised(db, fr.org.id, first, "7.5")
     rows = {r["employeeId"]: r for r in _post_preview(db, fr.org.id, [e.id for e in fr.employees]).json()["employees"]}
-    assert rows[first.id]["blocked"] is False and rows[first.id]["monthlyNet"] > 0
+    assert rows[first.id]["blocked"] is False and rows[first.id]["monthlyNet"] > 0 and not rows[first.id]["warnings"]
     for other in fr.employees[1:]:
-        assert rows[other.id]["blocked"] is True and rows[other.id]["blockedReasonCode"] == "PAS_NOT_RESOLVED"
+        assert rows[other.id]["blocked"] is False and "no personalised rate" in rows[other.id]["warnings"][0]
 
 
 def test_the_personalised_rate_is_the_one_applied(db, fr):
@@ -188,7 +206,7 @@ def test_region_value_never_breaks_the_france_preview(db, fr, region):
     db.commit()
     response = _post_preview(db, fr.org.id, [e.id for e in fr.employees])
     assert response.status_code == 200, response.text
-    assert all(r["blockedReasonCode"] == "PAS_NOT_RESOLVED" for r in response.json()["employees"])
+    assert all(r["blocked"] is False and r["monthlyNet"] > 0 for r in response.json()["employees"])
 
 
 # hardening: one employee failing for any reason never aborts the run ────────────────────────────────────────
@@ -210,7 +228,7 @@ def test_an_unexpected_error_for_one_employee_blocks_only_that_employee(db, fr, 
     rows = {r["employeeId"]: r for r in response.json()["employees"]}
     assert rows[bad_id]["blockedReasonCode"] == "UNEXPECTED_ERROR"
     assert "secret internals" not in rows[bad_id]["blockedReasonMessage"] and "/srv" not in rows[bad_id]["blockedReasonMessage"]
-    assert rows[fr.employees[0].id]["blockedReasonCode"] == "PAS_NOT_RESOLVED"       # the others were still evaluated
+    assert rows[fr.employees[0].id]["blocked"] is False                              # the others were still evaluated
     assert any("deliberate failure" in rec.getMessage() or rec.exc_info for rec in caplog.records) or "RuntimeError" in caplog.text   # logged with a traceback
 
 

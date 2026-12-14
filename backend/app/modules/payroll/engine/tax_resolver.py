@@ -261,7 +261,7 @@ def _find_superseded_pack_in_force(db: Session, country: str, as_of: date_cls, t
 # (its engine also falls back to the standard values in code for anything the carried pack does not cover).
 # Japan joined on 2026-12-13 (skip-and-continue: the engine also uses the official NTA / Kyokai tables in code),
 # Singapore the same day (skip-and-continue; its 2027 pack is already Active, this covers the next year change).
-CARRY_FORWARD_COUNTRIES = frozenset({"IE", "SE", "IT", "CH", "NZ", "NL", "SA", "PL", "MY", "BE", "JP", "SG"})
+CARRY_FORWARD_COUNTRIES = frozenset({"IE", "SE", "IT", "CH", "NZ", "NL", "SA", "PL", "MY", "BE", "JP", "SG", "FR"})
 
 
 def find_latest_ended_pack(

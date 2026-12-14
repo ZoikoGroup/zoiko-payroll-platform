@@ -62,12 +62,15 @@ def test_employees_are_listed_under_their_card_with_a_short_reason(db, organizat
 
 
 def test_progress_line_counts_the_tasks_the_admin_can_do(db, organization):
+    """France facts / PAS / establishment are warnings since skip-and-continue (2026-12-14): payroll runs on the defaults, so
+    they are not counted as tasks left; only the Zoiko pack card remains in this bare org."""
     _fr_org_with_employees(db, organization.id)
     out = _readiness(db, organization.id)
     mine = [t for t in out["tasks"] if t["kind"] != "zoiko"]
-    assert out["progress"]["tasksLeft"] == len(mine) == 3
-    assert out["progress"]["text"] == "3 tasks left before France payroll can run"
+    assert len(mine) == 3 and all(t["severity"] == "warning" for t in mine)
+    assert out["progress"]["tasksLeft"] == 0
     assert out["progress"]["waitingOnZoiko"] == len([t for t in out["tasks"] if t["kind"] == "zoiko"]) >= 1
+    assert out["progress"]["text"].startswith("Nothing left for you to do; waiting on Zoiko compliance")
 
 
 def test_a_suggestion_is_offered_only_where_the_data_is_unambiguous_and_is_never_saved(db, organization):

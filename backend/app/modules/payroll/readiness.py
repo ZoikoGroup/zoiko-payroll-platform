@@ -232,9 +232,10 @@ def _missing_keys(ctx: Ctx, wanted) -> List[str]:
 
 _MX_CODE = "MX"   # a constant: tests/test_mexico_run_dormancy.py scans for a literal MX country argument outside Mexico modules
 
-@requirement(key="fr.pack.rates", country="FR", level="pack", category="PACK", label="France contribution rates and parameters",
+@requirement(key="fr.pack.rates", country="FR", level="pack", category="PACK", severity="warning", label="France contribution rates and parameters",
              fix=_super_admin("france", "Compliance > France > Contribution rates (\"Load statutory defaults\" into an editable pack, then verify each row)"),
-             description="Every key in the France content catalog must be a configured row; an unknown mandatory rate is NOT_READY (FR-027).")
+             description="A key in the France content catalog with no configured row is calculated on the published default in the engine "
+                         "and listed on the payslip (skip-and-continue, 2026-12-14).")
 def _fr_pack_rates(ctx: Ctx):
     from app.modules.payroll.engine.countries.france_content import FR_2026_CONTENT
 
@@ -244,9 +245,11 @@ def _fr_pack_rates(ctx: Ctx):
     return f"{len(miss)} France pack row(s) have no value: {', '.join(miss)}" if miss else None
 
 
-@requirement(key="fr.pack.pas_neutral_grid", country="FR", level="pack", category="PACK", label="France PAS neutral grid (FR_PAS_NEUTRAL)",
+@requirement(key="fr.pack.pas_neutral_grid", country="FR", level="pack", category="PACK", severity="warning",
+             label="France PAS neutral grid (FR_PAS_NEUTRAL)",
              fix=_super_admin("france", "Compliance > France > Statutory reference > PAS neutral grid (Draft pack, then second-Super-Admin approval)"),
-             description="Needed for every employee whose PAS record is NEUTRAL; the official grid is not in the repository.")
+             description="Without pack rows the engine uses the published BOFiP default grid for the pay date "
+                         "(engine/jurisdictions/france/standard_values.py) and says so on the payslip.")
 def _fr_grid(ctx: Ctx):
     from app.modules.payroll.models import TaxSlab
 
@@ -341,11 +344,13 @@ def _jp_classes(ctx: Ctx):
 
 # ═════════════════════════════════ ORG LEVEL ═════════════════════════════════
 
-@requirement(key="fr.org.establishment_rates", country="FR", level="org", category="ORG",
+@requirement(key="fr.org.establishment_rates", country="FR", level="org", category="ORG", severity="warning",
              label="SIRET establishment rate pack (SIRET, AT/MP rate, FNAL class, CFP class, versement mobilité)",
              fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > Establishments > Append rate pack period",
                      path="/payroll/employer-statutory?tab=fr", who="org admin / payroll admin"),
-             description="FR-013: the engine reads these four facts per SIRET and period; without them every employee blocks ESTABLISHMENT_INCOMPLETE.")
+             description="FR-013: the engine reads these facts per SIRET and period. A missing one is defaulted and listed on the payslip: "
+                         "FNAL / CFP class from the France headcount, AT/MP at the national average rate, versement mobilité not due "
+                         "under 11 employees (otherwise not calculated).")
 def _fr_establishment(ctx: Ctx):
     from app.modules.payroll import service
     from app.modules.payroll.engine.countries.france import normalize_cfp_class, normalize_fnal_class
@@ -401,10 +406,11 @@ def _mx_registration(ctx: Ctx):
 
 # ═════════════════════════════════ EMPLOYEE LEVEL ═════════════════════════════════
 
-@requirement(key="fr.employee.establishment_resolved", country="FR", level="employee", category="EMP",
+@requirement(key="fr.employee.establishment_resolved", country="FR", level="employee", category="EMP", severity="warning",
              label="Which SIRET establishment the employee belongs to",
              fix=_employee_profile_fix("siret", "Employee form / import column SIRET (needed only when the organization has several establishments)"),
-             description="With several establishments in force, an employee without a SIRET is never guessed onto one (service.py:7319-7323).")
+             description="With several establishments in force, an employee without a SIRET is calculated at the establishment most France "
+                         "employees are recorded at, and the payslip says which one.")
 def _fr_emp_siret(ctx: Ctx):
     from app.modules.payroll import service
 
@@ -418,15 +424,16 @@ def _fr_emp_siret(ctx: Ctx):
     return None
 
 
-@requirement(key="fr.employee.facts", country="FR", level="employee", category="EMP",
+@requirement(key="fr.employee.facts", country="FR", level="employee", category="EMP", severity="warning",
              label="Cadre, short contract, apprentice (and working hours for part-time)",
              fix=_employee_profile_fix("cadre", "Employee form / import: Cadre, Short contract, Apprentice, Monthly working hours (part-time)"),
-             description="cadre drives Apec, short contract / apprentice the PAS abatement, part-time hours the SMIC minimum: never assumed.")
+             description="cadre drives Apec, short contract / apprentice the PAS abatement, part-time hours the SMIC minimum. A missing one is "
+                         "calculated as non-cadre / not a short contract / not an apprentice / full time (SMIC check skipped) and listed on the payslip.")
 def _fr_emp_facts(ctx: Ctx):
     from app.modules.payroll import service
 
     missing = service._resolve_france_calc_inputs(ctx.db, ctx.org_id, ctx.emp, ctx.pay_date).get("france_facts_missing")
-    return ("France employee facts missing - enter them on the employee record, they are never assumed: " + ", ".join(missing)) if missing else None
+    return ("France employee facts not recorded, calculated on the defaults until they are entered: " + ", ".join(missing)) if missing else None
 
 
 def _fr_pack_has_neutral_grid(ctx: Ctx) -> bool:
@@ -436,11 +443,12 @@ def _fr_pack_has_neutral_grid(ctx: Ctx) -> bool:
     return pack is not None and any(r.rule_type == "FR_PAS_NEUTRAL" for r in _pack_rows(ctx, TaxSlab, pack))
 
 
-@requirement(key="fr.employee.pas_rate", country="FR", level="employee", category="EMP",
+@requirement(key="fr.employee.pas_rate", country="FR", level="employee", category="EMP", severity="warning",
              label="PAS (prélèvement à la source) rate record covering the pay date",
              fix=Fix(ORG_SCREEN, "Payroll > Employer statutory > France > PAS rates (enter or import the DGFiP rate return; an Org Admin approves it)",
                      path="/payroll/employer-statutory?tab=fr", available=True, who="org admin / payroll admin + a different approver"),
-             description="PAS_NOT_RESOLVED: no PERSONALIZED (CRM) or NEUTRAL record covers the pay date; nobody is ever guessed a rate (FR-008/009/010).")
+             description="No PERSONALIZED (CRM) or NEUTRAL record covers the pay date and the pack has no neutral grid: the employee is "
+                         "calculated on the published BOFiP default grid and the payslip says so (FR-009).")
 def _fr_emp_pas(ctx: Ctx):
     from app.modules.payroll import service
 
@@ -448,7 +456,8 @@ def _fr_emp_pas(ctx: Ctx):
         return None
     if _fr_pack_has_neutral_grid(ctx):
         return None                          # the engine calculates on the pack's neutral grid and warns: see fr.employee.pas_neutral_default
-    return f"France PAS rate not available: no PAS record covers {ctx.pay_date.isoformat()} (PAS_NOT_RESOLVED)."
+    return (f"No PAS record covers {ctx.pay_date.isoformat()}: this employee will be calculated on the published default (neutral) grid. "
+            "Record the rate the DGFiP notified to move them onto their personalised rate.")
 
 
 @requirement(key="fr.employee.pas_neutral_default", country="FR", level="employee", category="EMP", severity="warning",

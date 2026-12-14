@@ -7,14 +7,18 @@ France production calculation path (ZP-FR-ENG-001, 2026-09-24).
 (`engine/standard.py`'s `_COUNTRY_CALC["FR"]` and, through it,
 `EnterpriseStrategy` too) — there is no silent second path. It:
 
-1. Blocks on anything genuinely unresolvable (FR-027 / FR-014):
-   unsupported social-coverage regime, Alsace-Moselle commune (not
-   enabled at launch — spec §scoping), missing SIRET establishment
-   facts, missing/unusable PAS rate (authority data — FR-008),
-   SMIC or IDCC minimum-wage breach (FR-044/FR-039), or a mandatory
-   2026 contribution rate with no configured `rate_map` row and no
-   published hardcoded default. It NEVER returns a fabricated
-   "zero-because-complete" result.
+1. Skip-and-continue (owner decision 2026-12-14): a MISSING value no longer
+   stops the payslip. Missing employee facts (cadre / short contract /
+   apprentice / part-time hours), a missing or incomplete establishment
+   record, a missing PAS rate or neutral grid, and a missing pack row are
+   replaced by the stated default (engine/jurisdictions/france/
+   standard_values.py, the published hardcoded defaults, FNAL/CFP from the
+   France headcount, the national average AT/MP rate) and every default is
+   listed in fr_calculation_snapshot["fallbacks"]. It still BLOCKS on:
+   unsupported social-coverage regime, Alsace-Moselle commune (not enabled
+   at launch), a bad PAS record (unknown rate_type, PERSONALIZED without a
+   rate), no pay date, and a SMIC shortfall (FR-044) when the hours are
+   known. An IDCC minimum shortfall (FR-039) is a review warning.
 
 2. Computes each contribution on its OWN independent statutory base
    (FR-005): vieillesse capped (PSS), vieillesse uncapped (total),
@@ -59,6 +63,7 @@ from datetime import date
 from decimal import Decimal
 
 from app.modules.payroll.engine.base import PayrollContext, _round2
+from app.modules.payroll.engine.jurisdictions.france import standard_values as _std
 from app.modules.payroll.engine.countries.shared import (
     MONTHS_PER_YEAR,
     is_parameter_configured,
@@ -167,6 +172,29 @@ def _amount(rate_map: dict, key: str, default: Decimal, missing: list, ctx: Payr
     return Decimal(str(_required(rate_map, key, None, default, missing, ctx)))
 
 
+def _dated_amount(rate_map: dict, key: str, default: Decimal, missing: list, ctx: PayrollContext,
+                  pay_date: date, fallbacks: list) -> Decimal:
+    """A flat-amount parameter with a published dated value in standard_values (PASS, SMIC, PAS abatement...).
+
+    A configured row wins when it is at least as recent as the published value in force on the pay date, or carries
+    the same value. Otherwise (no row, or an older row such as the 2026 PASS in January 2027 or the June SMIC after
+    the 1 December revaluation) the published value is used and the payslip says so. Keys with no published value
+    keep the old behaviour (row, else the hardcoded default, recorded in `missing`)."""
+    published = _std.parameter(key, pay_date)
+    if published is None:
+        return _amount(rate_map, key, default, missing, ctx)
+    value, valid_from = published
+    row = rate_map.get(key)
+    if is_parameter_configured(rate_map, key, None):
+        row_value = Decimal(str(row.flat_amount))
+        row_from = getattr(row, "effective_from", None)
+        if row_value == value or (row_from is not None and row_from >= valid_from):
+            return row_value
+    carried = " (carried: the next official value is not published yet)" if _std.is_carried(key, pay_date) else ""
+    fallbacks.append(f"FR_STANDARD_VALUE: {key} = {value} (published value from {valid_from.isoformat()}){carried}")
+    return value
+
+
 def _ratio(rate_map: dict, key: str, side: str, default_pct: Decimal, missing: list, ctx: PayrollContext) -> Decimal:
     """Mandatory percent parameter returned as a fraction (37.81 → 0.3781).
     Used for RGDU coefficients/CSG factor: ContributionRate.flat_amount is
@@ -218,23 +246,20 @@ def _neutral_grid_rate(slabs, monthly_base: Decimal):
 
 
 def _compute_pas(ctx: PayrollContext, net_imposable: Decimal, net_social: Decimal,
-                 short_contract_abatement: Decimal, apprentice_threshold: Decimal) -> dict:
+                 short_contract_abatement: Decimal, apprentice_threshold: Decimal,
+                 pay_date: date = None, fallbacks: list = None) -> dict:
     pas = ctx.france_pas or {}
     rate_type = pas.get("rate_type")
     rate_pct = pas.get("rate_pct")
     defaulted_to_neutral = False
-    if not rate_type and any(getattr(s, "rule_type", None) == FR_PAS_NEUTRAL_RULE_TYPE for s in (ctx.slabs or [])):
-        # No personalised rate has been notified, but the ACTIVE pack itself carries the statutory non-personalised (neutral) grid
-        # (FR_PAS_NEUTRAL rows, FR-009): that is the law's rate for an employee with no DGFiP-notified rate, so the employee is calculated on
-        # it and the row says so (calculation_warnings). With NO grid in the pack this does not apply and the block below stays.
-        rate_type, defaulted_to_neutral = "NEUTRAL", True
+    fallbacks = fallbacks if fallbacks is not None else []
+    pay_date = pay_date or getattr(ctx, "france_payroll_date", None) or getattr(ctx, "pay_date", None)
     if not rate_type:
-        raise FranceCalculationBlockedError(
-            "PAS_NOT_RESOLVED",
-            "France payroll requires a pre-resolved PAS rate (PERSONALIZED authority rate "
-            "from the DGFiP CRM or the legal NEUTRAL grid — ZP-FR-ENG-001 §4). None was "
-            "supplied for this employee/pay date; resolve before running France payroll.",
-        )
+        # No personalised rate has been notified: the law's rate for that employee is the non-personalised (neutral) default grid
+        # (FR-009, CGI art. 204 H III) — the Active pack's FR_PAS_NEUTRAL rows when it carries them, otherwise the published grid in
+        # standard_values. The row says so (calculation_warnings + fallbacks).
+        rate_type, defaulted_to_neutral = "NEUTRAL", True
+        fallbacks.append("FR_PAS_NEUTRAL_DEFAULTED: no PAS rate from the DGFiP is recorded, the neutral default grid is used")
     if rate_type not in ("PERSONALIZED", "NEUTRAL"):
         raise FranceCalculationBlockedError(
             "PAS_TYPE_INVALID",
@@ -257,6 +282,7 @@ def _compute_pas(ctx: PayrollContext, net_imposable: Decimal, net_social: Decima
         pas_base = pas_base - abatement
 
     grid_row = None
+    standard_grid_label = None
     if rate_type == "NEUTRAL" and rate is None:
         # FR-009: the statutory non-personalized grid is PACK content — the
         # FR_PAS_NEUTRAL TaxSlab rows in force on the pay date (row-level
@@ -264,12 +290,9 @@ def _compute_pas(ctx: PayrollContext, net_imposable: Decimal, net_social: Decima
         # base after any short-contract abatement.
         rate, grid_row = _neutral_grid_rate(ctx.slabs or [], pas_base)
         if rate is None:
-            raise FranceCalculationBlockedError(
-                "PAS_NEUTRAL_GRID_MISSING",
-                "France NEUTRAL PAS needs the statutory non-personalized grid (FR_PAS_NEUTRAL rows) in the "
-                "active France pack for this pay date — none covers a monthly base of "
-                f"{_round2(pas_base)} (FR-009).",
-            )
+            # The pack carries no grid band for this base: the published default grid for the pay date (standard_values).
+            rate, standard_grid_label = _std.pas_grid_rate(pay_date, pas_base)
+            fallbacks.append(f"FR_STANDARD_PAS_GRID: {standard_grid_label}")
 
     exempt = False
     apprentice_exempt_amount = Decimal("0")
@@ -292,7 +315,8 @@ def _compute_pas(ctx: PayrollContext, net_imposable: Decimal, net_social: Decima
         "rate_pct": rate,
         "rate_id": pas.get("rate_id") or None,
         "grid_version": pas.get("grid_version") or (
-            f"FR_PAS_NEUTRAL {grid_row.min_amount}–{grid_row.max_amount or '∞'}" if grid_row is not None else None),
+            f"FR_PAS_NEUTRAL {grid_row.min_amount}–{grid_row.max_amount or '∞'}" if grid_row is not None
+            else (standard_grid_label if rate_type == "NEUTRAL" and standard_grid_label else None)),
         "apprentice_exempt": exempt,
         "apprentice_exempt_amount": _round2(apprentice_exempt_amount),
         "pas_base": _round2(pas_base),
@@ -406,6 +430,8 @@ def calculate(ctx: PayrollContext) -> dict:
     employee-side and employer-side totals plus the France informational
     fields engine/standard.py propagates onto PayrollResult."""
     missing = []
+    fallbacks = []
+    calculation_warnings = []
     result = {}
 
     pay_date = ctx.france_payroll_date or ctx.pay_date
@@ -422,29 +448,45 @@ def calculate(ctx: PayrollContext) -> dict:
             f"got social_coverage='{ctx.france_social_coverage}' (FR-014).",
         )
 
-    if ctx.france_facts_missing:
-        raise FranceCalculationBlockedError(
-            "EMPLOYEE_FACTS_MISSING",
-            "France employee facts missing - enter them on the employee record, they are never assumed: "
-            + ", ".join(ctx.france_facts_missing),
-        )
+    # Missing employee facts: the service passes False (non-cadre / not a short contract / not an apprentice) and no hours
+    # (full time); each is recorded. A part-timer with no hours skips the SMIC check below (its minimum depends on the hours).
+    hours_defaulted = False
+    for fact in (ctx.france_facts_missing or []):
+        name = str(fact).split(" ")[0]
+        if name == "working_hours":
+            hours_defaulted = True
+            fallbacks.append("FR_WORKING_HOURS_DEFAULTED: a part-time employee's hours are not recorded; full-time hours are used "
+                             "and the SMIC minimum check is skipped")
+        else:
+            label = {"cadre": "non-cadre", "short_contract": "not a short contract", "apprentice": "not an apprentice"}.get(name, "no")
+            fallbacks.append(f"FR_{name.upper()}_DEFAULTED: not recorded on the employee, calculated as {label}")
 
-    establishment = ctx.france_establishment or {}
+    establishment = dict(ctx.france_establishment or {})
+    headcount = establishment.get("effectif")
+    if headcount in (None, ""):
+        headcount = establishment.get("_headcount")
+    if establishment.get("_defaulted"):
+        fallbacks.append("FR_ESTABLISHMENT_DEFAULTED: no establishment rate record covers the pay date; FNAL and CFP are taken "
+                         "from the France headcount and AT/MP from the national average rate")
+    if establishment.get("_chosen"):
+        fallbacks.append(f"FR_ESTABLISHMENT_CHOSEN: {establishment['_chosen']}")
     fnal_class = normalize_fnal_class(establishment.get("fnal_class"))
     cfp_class = normalize_cfp_class(establishment.get("cfp_class"))
-    missing_est = [
-        k for k in ("siret", "at_mp_rate_pct")
-        if establishment.get(k) in (None, "")
-    ]
     if fnal_class is None:
-        missing_est.append("fnal_class")
+        fnal_class = _std.fnal_class_for(int(headcount or 0))
+        if not establishment.get("_defaulted"):
+            fallbacks.append(f"FR_FNAL_CLASS_DEFAULTED: {fnal_class} from a France headcount of {int(headcount or 0)}")
     if cfp_class is None:
-        missing_est.append("cfp_class")
-    if missing_est:
-        raise FranceCalculationBlockedError(
-            "ESTABLISHMENT_INCOMPLETE",
-            "SIRET-scoped employer facts missing/invalid for this period (FR-013): " + ", ".join(missing_est),
-        )
+        cfp_class = _std.cfp_class_for(int(headcount or 0))
+        if not establishment.get("_defaulted"):
+            fallbacks.append(f"FR_CFP_CLASS_DEFAULTED: {cfp_class} from a France headcount of {int(headcount or 0)}")
+    if establishment.get("at_mp_rate_pct") in (None, ""):
+        atmp_default, atmp_carried = _std.national_average_atmp_rate(pay_date)
+        establishment["at_mp_rate_pct"] = atmp_default
+        fallbacks.append(f"FR_ATMP_NATIONAL_AVERAGE: AT/MP rate {atmp_default}% (national average"
+                         f"{', carried from the latest published year' if atmp_carried else ''})")
+    if establishment.get("effectif") in (None, "") and headcount not in (None, ""):
+        establishment["effectif"] = int(headcount)
 
     commune_insee = str(establishment.get("commune_insee", ""))
     if commune_insee[:2] in _ALSACE_MOSELLE_DEPARTEMENTS:
@@ -458,10 +500,10 @@ def calculate(ctx: PayrollContext) -> dict:
     rate_map = ctx.rate_map or {}
 
     # ── Statutory parameters (FR-003 content, pack rows) ──────────────
-    pass_annual = _amount(rate_map, "fr_pass_annual", _FR_PASS_ANNUAL, missing, ctx)
-    pmss = _amount(rate_map, "fr_pmss", _FR_PASS_MONTHLY, missing, ctx)
-    smic_hourly = _amount(rate_map, "fr_smic_hourly", _smic_hourly(pay_date), missing, ctx)
-    smic_monthly = _amount(rate_map, "fr_smic_monthly", _smic_monthly(pay_date), missing, ctx)
+    pass_annual = _dated_amount(rate_map, "fr_pass_annual", _FR_PASS_ANNUAL, missing, ctx, pay_date, fallbacks)
+    pmss = _dated_amount(rate_map, "fr_pmss", _FR_PASS_MONTHLY, missing, ctx, pay_date, fallbacks)
+    smic_hourly = _dated_amount(rate_map, "fr_smic_hourly", _smic_hourly(pay_date), missing, ctx, pay_date, fallbacks)
+    smic_monthly = _dated_amount(rate_map, "fr_smic_monthly", _smic_monthly(pay_date), missing, ctx, pay_date, fallbacks)
     full_time_hours = _amount(rate_map, "fr_fulltime_monthly_hours", _FULL_TIME_HOURS, missing, ctx)
     chomage_multiple = _amount(rate_map, "fr_chomage_ceiling_pass_multiple", Decimal("4"), missing, ctx)
     t2_multiple = _amount(rate_map, "fr_agirc_t2_ceiling_pss_multiple", Decimal("8"), missing, ctx)
@@ -474,11 +516,13 @@ def calculate(ctx: PayrollContext) -> dict:
         "tdelta_ge50": _ratio(rate_map, "fr_rgdu_tdelta_ge50", "employer", _FR_RGDU_TDELTA_FNAL_0P50 * 100, missing, ctx),
         "power": _amount(rate_map, "fr_rgdu_power", _FR_RGDU_POWER, missing, ctx),
         "multiple": _amount(rate_map, "fr_rgdu_smic_multiple", _FR_RGDU_ELIGIBILITY_MULTIPLE, missing, ctx),
-        "smic_annual": _amount(rate_map, "fr_smic_rgdu_annual", _FR_SMIC_2026_ANNUAL_FROZEN, missing, ctx),
-        "smic_hourly": _amount(rate_map, "fr_smic_rgdu_hourly", _FR_SMIC_2026_HOURLY_FROZEN, missing, ctx),
+        "smic_annual": _dated_amount(rate_map, "fr_smic_rgdu_annual", _FR_SMIC_2026_ANNUAL_FROZEN, missing, ctx, pay_date, fallbacks),
+        "smic_hourly": _dated_amount(rate_map, "fr_smic_rgdu_hourly", _FR_SMIC_2026_HOURLY_FROZEN, missing, ctx, pay_date, fallbacks),
     }
-    pas_short_contract_abatement = _amount(rate_map, "fr_pas_short_contract_abatement", _FR_PAS_SHORT_CONTRACT_ABATEMENT, missing, ctx)
-    pas_apprentice_threshold = _amount(rate_map, "fr_pas_apprentice_threshold", _FR_PAS_APPRENTICE_THRESHOLD, missing, ctx)
+    # The PAS abatement / apprentice threshold are named on the payslip only when they are actually applied (below).
+    abatement_notes, apprentice_notes = [], []
+    pas_short_contract_abatement = _dated_amount(rate_map, "fr_pas_short_contract_abatement", _FR_PAS_SHORT_CONTRACT_ABATEMENT, missing, ctx, pay_date, abatement_notes)
+    pas_apprentice_threshold = _dated_amount(rate_map, "fr_pas_apprentice_threshold", _FR_PAS_APPRENTICE_THRESHOLD, missing, ctx, pay_date, apprentice_notes)
 
     # ── Ceilings (FR-012: period PSS prorated by hours; every multiple of
     # the PSS is prorated the same way so part-time T2/Apec/4×PASS limits
@@ -589,11 +633,14 @@ def calculate(ctx: PayrollContext) -> dict:
         vm_er = _round2(gross * Decimal(str(vm_rate_pct)) / Decimal("100"))
     elif establishment.get("vm_threshold_applies") is False:
         vm_disclosures.append("versement_mobilite: establishment below the 11-employee threshold; not due")
+    elif int(establishment.get("effectif") or 0) < 11:
+        vm_disclosures.append("versement_mobilite: France headcount below the 11-employee threshold; not due")
+        if establishment.get("vm_threshold_applies") is None:
+            fallbacks.append("FR_VM_NOT_DUE_FROM_HEADCOUNT: no versement mobilité rate recorded; under 11 employees, so not due")
     else:
-        # FR-027: unknown mandatory rate = NOT_READY, never a silent zero.
-        # Only an explicit "threshold does not apply" (vm_threshold_applies
-        # is False) makes a missing VM rate legitimately zero.
-        missing.append("versement_mobilite (SIRET rate pack vm_rate_pct)")
+        # The rate depends on the commune's mobility authority and is not recorded: not calculated, and the payslip says so.
+        fallbacks.append("FR_VM_NOT_CALCULATED: no versement mobilité rate is recorded for the establishment (11+ employees); "
+                         "record it on the establishment rate record")
 
     # ── NETS (FR-042: three separate values, never one "net") ──────────
     employee_ss_total = (
@@ -612,28 +659,30 @@ def calculate(ctx: PayrollContext) -> dict:
     # hourly × 151.67 rounds to a few cents above it. Part-time: hourly × hours.
     smic_minimum = (smic_monthly if effective_hours >= full_time_hours
                     else _round2(smic_hourly * effective_hours))
-    if gross < smic_minimum:
+    if gross < smic_minimum and not hours_defaulted:
         raise FranceCalculationBlockedError(
             "SMIC_MINIMUM_BREACH",
             f"France payroll block: period gross {gross} is below the applicable SMIC minimum "
             f"{smic_minimum} for {effective_hours}h in {pay_date.isoformat()} (FR-044).",
         )
     if ctx.france_idcc_minimum is not None and gross < Decimal(str(ctx.france_idcc_minimum)):
-        raise FranceCalculationBlockedError(
-            "IDCC_MINIMUM_BREACH",
-            f"France payroll block: period gross {gross} is below the applicable IDCC "
-            f"conventional minimum {ctx.france_idcc_minimum} for this classification (FR-039).",
-        )
+        # FR-039: a typed-in conventional minimum — a review item, not a stop (owner decision 2026-12-14).
+        calculation_warnings.append(
+            f"IDCC minimum: period gross {gross} is below the conventional minimum {ctx.france_idcc_minimum} recorded for this "
+            "employee's classification (FR-039). Check the pay or the recorded minimum before approving.")
 
     if missing:
-        raise FranceCalculationBlockedError(
-            "MANDATORY_RATE_NOT_CONFIGURED",
-            "France payroll block — mandatory 2026 content has no configured value in the active "
-            "France pack (FR-027): " + ", ".join(sorted(missing)),
-        )
+        # A pack row with no configured value: the published default in the engine is used and the payslip says so.
+        fallbacks.append("FR_STANDARD_VALUE: no pack row for " + ", ".join(sorted(missing))
+                         + "; the published default in the engine is used")
 
     # ── PAS (authority rate, FR-008/FR-010) ─────────────────────────────
-    pas_result = _compute_pas(ctx, net_imposable, net_social, pas_short_contract_abatement, pas_apprentice_threshold)
+    pas_result = _compute_pas(ctx, net_imposable, net_social, pas_short_contract_abatement, pas_apprentice_threshold,
+                              pay_date=pay_date, fallbacks=fallbacks)
+    if pas_result["short_contract_abatement"] > 0:
+        fallbacks.extend(abatement_notes)
+    if pas_result["apprentice_exempt_amount"] > 0:
+        fallbacks.extend(apprentice_notes)
     pas_withheld = pas_result["withheld"]
     net_a_payer = _round2(net_social - pas_withheld)
 
@@ -731,11 +780,11 @@ def calculate(ctx: PayrollContext) -> dict:
         "fr_pas_rate_pct": pas_result["rate_pct"],
         "fr_pas_rate_id": pas_result["rate_id"],
         # Visible on the run row, the run banner and the payslip audit record (never dismissible): the employee is on the statutory default.
-        "calculation_warnings": ([
+        "calculation_warnings": (([
             f"PAS: no personalised rate from the DGFiP is recorded for this employee, so the statutory neutral (non-personalised) grid rate "
             f"{pas_result['rate_pct']}% ({pas_result['grid_version']}) was applied. To move this employee onto their personalised rate: "
             "record the rate the DGFiP notified (Payroll > Employer Statutory > France PAS rates); it applies from its effective date."
-        ] if pas_result.get("defaulted_to_neutral") else None),
+        ] if pas_result.get("defaulted_to_neutral") else []) + calculation_warnings) or None,
         "fr_ytd_after": ytd_after,
         "fr_calculation_snapshot": {
             "pay_date": pay_date.isoformat(),
@@ -756,6 +805,7 @@ def calculate(ctx: PayrollContext) -> dict:
             "relief_granted_period": relief,
             "employer_before_relief": employer_total_before_relief,
             "disclosures": vm_disclosures,
+            "fallbacks": list(fallbacks),
         },
         "fr_rgdu": rgdu,
     })

@@ -28,7 +28,8 @@ def _preview(db, org_id, emp):
 def test_france_blocks_when_cadre_short_contract_or_apprentice_is_missing(db, organization):
     emp = _fr(db, organization.id, "F1", {"nir": "185057800608436"})
     row = _preview(db, organization.id, emp)
-    assert row["blocked"] and row["blockedReasonCode"] in ("EMPLOYEE_FACTS_MISSING", "ESTABLISHMENT_INCOMPLETE")
+    # skip-and-continue (2026-12-14): the missing facts are calculated as non-cadre / no / no and listed, never a stop
+    assert not row.get("blocked") and row.get("blockedReasonCode") in (None, "")
     from app.modules.payroll import service
 
     missing = service._resolve_france_calc_inputs(db, organization.id, emp, PAY)["france_facts_missing"]
