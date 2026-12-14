@@ -41,7 +41,7 @@ def upgrade() -> None:
             op.add_column(RULES, sa.Column(name, type_, nullable=True))
     if APPROVALS not in _inspector().get_table_names():
         op.create_table(
-            APPROVALS,
+            'payroll_overtime_approvals',
             sa.Column('id', sa.Integer(), primary_key=True),
             sa.Column('organization_id', sa.Integer(), sa.ForeignKey('organizations.id'), nullable=False),
             sa.Column('employee_id', sa.Integer(), sa.ForeignKey('payroll_employees.id'), nullable=False),

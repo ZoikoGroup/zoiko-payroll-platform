@@ -557,6 +557,8 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
         # in the request wins, and a custom name is never overwritten).
         if "name" not in updates and (policy.name or "").strip() == DEFAULT_POLICY_NAME:
             policy.name = _org_policy_name(db, organization_id)
+            if "name" in old_scalars:
+                old_scalars["name"] = policy.name  # a system rename is not an admin change: no "policy changed" email
 
     db.commit()
     db.refresh(policy)
