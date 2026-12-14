@@ -2381,7 +2381,7 @@ export default function AttendancePage() {
             </p>
 
             <div className="mb-4 inline-flex gap-1 rounded-[12px] bg-surface-muted p-1" role="radiogroup" aria-label="Bulk scope" data-testid="bulk-mode">
-              {[["single", "Single Employee"], ["all", "All Employees"]].map(([value, label]) => (
+              {[["single", "Selected Employees"], ["all", "All Employees"]].map(([value, label]) => (
                 <button key={value} type="button" role="radio" aria-checked={bulkMode === value} data-testid={`bulk-mode-${value}`} onClick={() => setBulkMode(value)}
                   className={`rounded-[10px] px-4 py-1.5 text-[13px] font-semibold ${bulkMode === value ? "bg-surface text-primary shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-foreground-muted hover:text-foreground"}`}>
                   {label}
