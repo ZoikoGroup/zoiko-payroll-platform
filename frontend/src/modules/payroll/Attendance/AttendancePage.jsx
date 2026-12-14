@@ -9,7 +9,7 @@ import CountryScopeSelect from "../CountryScopeSelect";
 import * as XLSX from "xlsx";
 import PeriodSelector from "./PeriodSelector";
 import AttendanceGrid, { MAX_GRID_DAYS } from "./AttendanceGrid";
-import { coverageByDay, daysBetween, loadSavedPeriod, savePeriod } from "./periodPresets";
+import { cellEditRecord, coverageByDay, daysBetween, loadSavedPeriod, savePeriod } from "./periodPresets";
 import OverwriteDialog from "./OverwriteDialog";
 import EmployeeMultiSelect from "./EmployeeMultiSelect";
 import OvertimeTab from "./OvertimeTab";
@@ -331,6 +331,7 @@ export default function AttendancePage() {
   }, [user, orgId]);
   const [gridRows, setGridRows] = useState([]);
   const [gridLoading, setGridLoading] = useState(false);
+  const [gridVersion, setGridVersion] = useState(0);
   const SUMMARY_PAGE_SIZE = 50;
 
   const loadRecords = useCallback(async () => {
@@ -515,7 +516,7 @@ export default function AttendancePage() {
       if (!cancelled) { setGridRows(out); setGridLoading(false); }
     })();
     return () => { cancelled = true; };
-  }, [activeTab, periodRange, countryParam, historyTotal]);
+  }, [activeTab, periodRange, countryParam, historyTotal, gridVersion]);
   const coverage = useMemo(() => coverageByDay(gridRows, summaryTotal), [gridRows, summaryTotal]);
 
   useEffect(() => {
@@ -920,6 +921,21 @@ export default function AttendancePage() {
       setSaving(false);
     }
   };
+
+  // Clicking a grid cell changes that employee's status for that day through the SAME conflict / overwrite / audit path as every other save.
+  async function handleGridCellEdit(employee, cellDate, status, existing) {
+    try {
+      const record = cellEditRecord(employee, cellDate, status, existing, standardDayMinutes);
+      const result = await saveWithOverwriteGuard([record], { reason: "records grid cell edit" });
+      if (!result) return; // cancelled in the dialog
+      addToast?.(`${employee.name}: ${cellDate} set to ${status}.`, "success");
+      setGridVersion((v) => v + 1);
+      await loadHistory(timeRange);
+      loadSummary(summaryPage, employeeSearch);
+    } catch (err) {
+      addToast?.(`Not saved: ${describeAttendanceSaveError(err)}`, "error");
+    }
+  }
 
   const handleBulkGenerate = async () => {
     if (!bulkStartDate || !bulkEndDate || !bulkClockIn || !bulkClockOut) {
@@ -2048,12 +2064,7 @@ export default function AttendancePage() {
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <div className="flex items-center gap-2">
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground placeholder:text-foreground-muted focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200"
-            />
+            <span className="rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] font-semibold text-foreground" data-testid="overview-date-label">{formatDisplayDate(date)}</span>
             {isFutureDate(date) && (
               <span className="text-[10px] font-bold uppercase tracking-widest text-warning bg-warning/10 rounded-full px-3 py-1">
                 Scheduled — upcoming day
@@ -2154,6 +2165,8 @@ export default function AttendancePage() {
 
       {activeTab === "overview" && (
         <div className="space-y-6">
+          <PeriodSelector mode="day" showChips={false} showSummary={false} testId="overview-day-picker" range={{ start: date, end: date }}
+            onChange={(r) => setDate(r.start)} coverage={coverage} totalEmployees={summaryTotal} />
           <div className="bg-primary/5 border border-primary/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted">
             Only <strong>Active</strong> employees are shown. Inactive employees are excluded from attendance tracking.
           </div>
@@ -2357,6 +2370,11 @@ export default function AttendancePage() {
             <EmployeeMultiSelect employees={selectableEmployees(visibleRecords)} value={bulkSelectedIds} onChange={setBulkSelectedIds} />
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+              <div className="md:col-span-2 lg:col-span-4" data-testid="bulk-calendar">
+                <PeriodSelector mode="range" showChips={false} showSummary={false} testId="bulk-period-picker"
+                  range={{ start: bulkStartDate, end: bulkEndDate || bulkStartDate }}
+                  onChange={(r) => { setBulkStartDate(r.start); setBulkEndDate(r.end); }} coverage={{}} />
+              </div>
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">Start Date</label>
                 <input type="date" value={bulkStartDate} onChange={(e) => setBulkStartDate(e.target.value)}
@@ -2767,7 +2785,7 @@ export default function AttendancePage() {
             totalEmployees={summaryTotal}
             summary={{ employees: summaryTotal, present: rangePresent, absent: rangeAbsent, leave: summaryTotals.leave || 0 }}
           />
-          <AttendanceGrid rows={gridRows} range={periodRange} loading={gridLoading} />
+          <AttendanceGrid rows={gridRows} range={periodRange} loading={gridLoading} onEditCell={handleGridCellEdit} />
 
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             {/* Employee Search */}
@@ -2905,6 +2923,9 @@ export default function AttendancePage() {
       )}
 
       {activeTab === "summary" && (
+        <div className="space-y-6">
+          <PeriodSelector testId="summary-period-selector" range={periodRange} onChange={applyPeriod} coverage={coverage} totalEmployees={summaryTotal}
+            summary={{ employees: summaryTotal, present: rangePresent, absent: rangeAbsent, leave: rangeOnLeave }} />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             <h3 className="text-[15px] font-bold text-foreground mb-4">Attendance Summary</h3>
@@ -2954,6 +2975,7 @@ export default function AttendancePage() {
               Absences and leaves affect gross pay. Save records before creating a payroll run to include this data.
             </p>
           </div>
+        </div>
         </div>
       )}
     </div>

@@ -6,10 +6,12 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 const HEAT = ["bg-surface-muted", "bg-primary/10", "bg-primary/25", "bg-primary/45", "bg-primary/70 text-white"];
 
 // Chips + month calendar (range selection) + coverage heatmap tint + live summary. Controlled: `range` {start,end}; onChange(range).
-export default function PeriodSelector({ range, onChange, coverage = {}, totalEmployees = 0, payPeriods = [], summary }) {
-  const [view, setView] = useState(() => { const d = parseYmd(range.start); return { y: d.getFullYear(), m: d.getMonth() }; });
+// mode "range" (default): chips + two-click range. mode "day": a single date (Overview). showChips / showSummary hide those parts (Bulk keeps its own
+// start/end fields but uses this same calendar).
+export default function PeriodSelector({ range, onChange, coverage = {}, totalEmployees = 0, payPeriods = [], summary, mode = "range", showChips = true, showSummary = true, testId = "period-selector" }) {
+  const [view, setView] = useState(() => { const d = range.start ? parseYmd(range.start) : new Date(); return { y: d.getFullYear(), m: d.getMonth() }; });
   const [selecting, setSelecting] = useState(null);
-  const active = chipForRange(range, new Date(), payPeriods);
+  const active = range.start && range.end ? chipForRange(range, new Date(), payPeriods) : "custom";
   const weeks = useMemo(() => monthGrid(view.y, view.m), [view]);
   const shown = selecting && !selecting.end ? { start: selecting.start, end: selecting.start } : range;
 
@@ -19,6 +21,7 @@ export default function PeriodSelector({ range, onChange, coverage = {}, totalEm
     if (r) { setSelecting(null); onChange(r); const d = parseYmd(r.start); setView({ y: d.getFullYear(), m: d.getMonth() }); }
   };
   const click = (date) => {
+    if (mode === "day") { onChange({ start: date, end: date }); return; }
     const sel = nextSelection(selecting, date);
     setSelecting(sel);
     if (sel.end) onChange({ start: sel.start, end: sel.end });
@@ -26,16 +29,16 @@ export default function PeriodSelector({ range, onChange, coverage = {}, totalEm
   const step = (n) => setView((v) => { const d = new Date(v.y, v.m + n, 1); return { y: d.getFullYear(), m: d.getMonth() }; });
 
   return (
-    <div className="space-y-3" data-testid="period-selector">
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Attendance period">
+    <div className="space-y-3" data-testid={testId}>
+      {showChips && mode === "range" && <div className="flex flex-wrap gap-1.5" role="group" aria-label="Attendance period">
         {PERIOD_CHIPS.map((c) => (
           <button key={c.id} type="button" onClick={() => pick(c.id)} data-testid={`period-chip-${c.id}`}
             className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-all ${active === c.id ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground-muted hover:text-foreground"}`}>
             {c.label}
           </button>
         ))}
-      </div>
-      <div className="grid gap-4 md:grid-cols-[auto_1fr]">
+      </div>}
+      <div className={showSummary ? "grid gap-4 md:grid-cols-[auto_1fr]" : ""}>
         <div className="w-fit rounded-[14px] border border-border bg-surface p-3" data-testid="period-calendar">
           <div className="mb-2 flex items-center justify-between">
             <button type="button" aria-label="Previous month" onClick={() => step(-1)} className="rounded p-1 hover:bg-surface-muted"><ChevronLeft size={16} /></button>
@@ -63,12 +66,12 @@ export default function PeriodSelector({ range, onChange, coverage = {}, totalEm
             Coverage {HEAT.map((h, i) => <span key={i} className={`h-3 w-3 rounded-sm ${h}`} />)}
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 content-start" data-testid="period-summary">
-          <Stat label="Period" value={`${daysBetween(range.start, range.end)} days`} sub={`${range.start} → ${range.end}`} />
+        {showSummary && <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 content-start" data-testid="period-summary">
+          <Stat label="Period" value={range.start && range.end ? `${daysBetween(range.start, range.end)} days` : "–"} sub={`${range.start} → ${range.end}`} />
           <Stat label="Employees" value={summary?.employees ?? "–"} />
           <Stat label="Present days" value={summary?.present ?? "–"} />
           <Stat label="Absent / leave days" value={summary ? `${summary.absent} / ${summary.leave}` : "–"} />
-        </div>
+        </div>}
       </div>
     </div>
   );

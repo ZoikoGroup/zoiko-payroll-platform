@@ -95,7 +95,7 @@ export function buildGrid(rows) {
   for (const r of rows || []) {
     const id = String(r.employeeId);
     if (!byEmp.has(id)) byEmp.set(id, { id, name: r.employeeName || r.name || id, cells: {} });
-    byEmp.get(id).cells[String(r.date).slice(0, 10)] = { status: String(r.status || "").toLowerCase(), hours: r.hours };
+    byEmp.get(id).cells[String(r.date).slice(0, 10)] = { status: String(r.status || "").toLowerCase(), hours: r.hours, leaveType: r.leaveType || null };
   }
   return [...byEmp.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
 }
@@ -115,4 +115,14 @@ export function loadSavedPeriod(userKey, storage = (typeof window !== "undefined
 }
 export function savePeriod(userKey, range, storage = (typeof window !== "undefined" ? window.localStorage : null)) {
   try { storage?.setItem(storageKey(userKey), JSON.stringify({ start: range.start, end: range.end })); } catch { /* ignore */ }
+}
+
+// One grid-cell edit as an attendance record for the normal save path (conflict check + overwrite dialog + audit happen there).
+export function cellEditRecord(employee, date, status, existing, standardDayMinutes = 480) {
+  const hours = status === "present" ? String(existing?.hours && Number(existing.hours) > 0 ? existing.hours : Math.round((standardDayMinutes / 60) * 100) / 100) : "0";
+  return {
+    employeeId: employee.id, name: employee.name, date, status, hours,
+    leaveType: status === "leave" ? (existing?.leaveType || null) : null,
+    isHalfDay: false, breakMinutes: 0, rewards: 0, bonus: 0, otherCompensation: 0,
+  };
 }

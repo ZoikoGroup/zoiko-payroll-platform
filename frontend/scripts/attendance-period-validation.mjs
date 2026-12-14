@@ -46,4 +46,18 @@ mem.set("zoiko_attendance_period_u3", "{not json"); assert.equal(P.loadSavedPeri
 const page = readFileSync(new URL("../src/modules/payroll/Attendance/AttendancePage.jsx", import.meta.url), "utf8");
 assert.ok(page.includes("<PeriodSelector") && page.includes("<AttendanceGrid") && page.includes("savePeriod(") && page.includes("loadSavedPeriod("));
 assert.ok(!page.includes("TIME_RANGES.map"), "old 1W/1M/4M chips replaced");
+
+// grid cell edit: record built for the normal save path
+const emp = { id: "7", name: "Amy" };
+const rec = P.cellEditRecord(emp, "2026-12-01", "absent", { status: "present", hours: "8" });
+assert.equal(rec.status, "absent"); assert.equal(rec.hours, "0"); assert.equal(rec.leaveType, null); assert.equal(rec.employeeId, "7");
+assert.equal(P.cellEditRecord(emp, "2026-12-01", "present", null, 450).hours, "7.5", "new present day = the policy standard day");
+assert.equal(P.cellEditRecord(emp, "2026-12-01", "present", { hours: "6" }).hours, "6");
+assert.equal(P.cellEditRecord(emp, "2026-12-01", "leave", { leaveType: "Sick" }).leaveType, "Sick");
+assert.ok(page.includes("handleGridCellEdit") && page.includes('saveWithOverwriteGuard([record], { reason: "records grid cell edit" })'), "cell edits use the conflict/overwrite flow");
+const grid2 = readFileSync(new URL("../src/modules/payroll/Attendance/AttendanceGrid.jsx", import.meta.url), "utf8");
+assert.ok(grid2.includes('data-testid="grid-cell"') && grid2.includes("onEditCell"));
+// same period component on every tab
+assert.ok(page.includes('testId="summary-period-selector"') && page.includes('mode="day"') && page.includes('testId="bulk-period-picker"'), "Summary, Overview and Bulk use the shared selector");
+assert.ok(!page.includes('type="date"\n              value={date}'), "Overview native date input replaced");
 console.log("attendance period validation passed");
