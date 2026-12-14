@@ -1895,6 +1895,13 @@ export const generateIndiaForm123 = async (payload) => {
   });
 };
 
+export const generateCaEmployeeForm = async (payload) => {
+  return await api.post("/api/payroll/canada/reports/employee-form", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
 export const generateIndiaForm122 = async (payload) => {
   return await api.post("/api/payroll/india/reports/form122", {
     report_template_id: payload.reportTemplateId,

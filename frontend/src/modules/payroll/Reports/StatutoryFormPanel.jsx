@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { CalendarClock, ExternalLink, FileText, Loader2 } from "lucide-react";
 import {
   generateAuSuperstream,
+  generateCaEmployeeForm,
   generateIndiaForm122,
   generateIndiaForm123,
   generateIndiaForm124,
@@ -19,6 +20,7 @@ import INForm138Panel from "./INForm138Panel";
 // follows the form's `generator`:
 //   in_form_138               quarter-level, employer-wide (INForm138Panel)
 //   in_form_130 / in_form_122 / in_form_123 / in_form_124  one document per employee
+//   ca_employee_form          one statement per employee (TD1, TD1X, TP-1015.3-V, CPT30, ...)
 //   generic_run / au_superstream  one finalized payroll run of this country
 //   dedicated                 generated from the country's own workspace
 
@@ -177,7 +179,9 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
       const base = { reportTemplateId: selected.templateId, employeeId: Number(employeeId) };
       const startYear = Number((year || "").split("-")[0]);
       const byTaxYear = { in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124 };
-      const report = byTaxYear[form.generator]
+      const report = form.generator === "ca_employee_form"
+        ? await generateCaEmployeeForm(base)
+        : byTaxYear[form.generator]
         ? await byTaxYear[form.generator]({ ...base, taxYear: year })
         : await generateIndiaForm130({ ...base, asOfDate: startYear ? `${startYear + 1}-03-31` : undefined });
       setStatus("done");
@@ -224,7 +228,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
     );
   }
 
-  const perEmployee = ["in_form_122", "in_form_123", "in_form_124", "in_form_130"].includes(form.generator);
+  const perEmployee = ["in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form"].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
       <div>

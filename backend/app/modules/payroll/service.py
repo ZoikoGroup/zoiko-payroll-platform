@@ -11459,6 +11459,21 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "PD7A": [
         ("employer_info", "Employer Information"), ("remittance", "Remittance Totals (Period)"),
     ],
+    # Canada employee declarations (ZP-TAX-CA-2026-001 §6/§18) — per
+    # EMPLOYEE, event-driven, rendered by generate_ca_employee_form from the
+    # values on the employee record; only the headers are mappable here.
+    "CA_TD1": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+               ("claim", "Claim on File")],
+    "CA_TD1_PROVINCIAL": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+                          ("claim", "Claim on File")],
+    "QC_TP1015_3": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+                    ("claim", "Claim on File")],
+    "CA_TD1X": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+                ("commission", "Commission Income & Expenses")],
+    "CA_CPT30": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+                 ("election", "CPP/QPP Election")],
+    "CA_ADDITIONAL_TAX": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+                          ("additional_tax", "Additional Tax Requested")],
     # US W-2 — per EMPLOYEE, annual (calendar-year), no PayrollRun. Actual
     # box values are computed by the bespoke generate_us_w2 (wage-base cap,
     # per-state/per-locality repeating groups) rather than this generic
@@ -13097,12 +13112,20 @@ def list_available_reports_for_org(db: Session, organization_id: int, reporting_
 # Everything else that the generic payslip-column generator can render uses
 # the generic run-based panel; types it refuses get a pointer to their own
 # workspace instead of a Generate button that would only fail.
+# Canada employee declarations (ZP-TAX-CA-2026-001 §6/§18): per-employee,
+# event-driven statements of what is on file — see generate_ca_employee_form.
+CA_EMPLOYEE_FORM_REPORT_TYPES = (
+    "CA_TD1", "CA_TD1_PROVINCIAL", "CA_TD1X", "QC_TP1015_3", "CA_CPT30", "CA_ADDITIONAL_TAX",
+)
+
+
 _CATALOG_GENERATORS = {
     ("IN", "FORM_138"): "in_form_138",
     ("IN", "FORM_130"): "in_form_130",
     ("IN", "FORM_123"): "in_form_123",
     ("IN", "FORM_122"): "in_form_122",
     ("IN", "FORM_124"): "in_form_124",
+    **{("CA", report_type): "ca_employee_form" for report_type in CA_EMPLOYEE_FORM_REPORT_TYPES},
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -14188,16 +14211,19 @@ def generate_india_form_138(
 # fields the template author configured still resolve through the
 # generic engine, same as EPS's own declaration-bypass pattern.
 
-def _india_employee_form_header(db: Session, organization_id: int, report_template_id: int, employee_id: int,
-                                report_type: str):
-    """Shared start of India's per-employee, record-sourced forms (122/123/
-    124): the Active template of the right type, the employee, and the
-    template's component snapshot with its EMPLOYER_PROFILE values
-    resolved. Returns (template, employee, component_snapshots, values)."""
+def _employee_form_header(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                          report_types):
+    """Shared start of per-employee, record-sourced forms (India 122/123/
+    124, Canada TD1/TD1X/TP-1015.3-V/CPT30/additional tax): the Active
+    template of an accepted type (`report_types`: one type or a tuple),
+    the employee, and the template's component snapshot with its
+    EMPLOYER_PROFILE values resolved. Returns (template, employee,
+    component_snapshots, values)."""
+    accepted = (report_types,) if isinstance(report_types, str) else tuple(report_types)
     template = get_report_template(db, report_template_id)
-    if template.report_type != report_type:
+    if template.report_type not in accepted:
         raise BadRequestException(
-            f"This generator is only for {report_type} templates, not {template.report_type!r}."
+            f"This generator is only for {'/'.join(accepted)} templates, not {template.report_type!r}."
         )
     if template.status != "Active":
         raise BadRequestException(template_not_active_message(template))
@@ -14232,9 +14258,9 @@ def _india_employee_form_header(db: Session, organization_id: int, report_templa
     return template, employee, component_snapshots, values
 
 
-def _save_india_employee_form(db: Session, organization_id: int, template, employee, tax_year: str,
+def _save_employee_form(db: Session, organization_id: int, template, employee, tax_year: str,
                               rendered_data: dict, actor_id: Optional[int]) -> GeneratedReport:
-    """Shared end of India's per-employee forms: supersede the previous
+    """Shared end of per-employee forms: supersede the previous
     Generated row for this employee+tax year and insert the new one."""
     scope_key = f"EMPLOYEE:{employee.id}:{tax_year}"
     existing = (
@@ -14268,7 +14294,7 @@ def generate_india_form_123(
     db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
     actor_id: Optional[int] = None,
 ) -> GeneratedReport:
-    template, employee, component_snapshots, values = _india_employee_form_header(
+    template, employee, component_snapshots, values = _employee_form_header(
         db, organization_id, report_template_id, employee_id, "FORM_123",
     )
 
@@ -14297,7 +14323,7 @@ def generate_india_form_123(
         }],
         "taxYear": tax_year,
     }
-    return _save_india_employee_form(db, organization_id, template, employee, tax_year, rendered_data, actor_id)
+    return _save_employee_form(db, organization_id, template, employee, tax_year, rendered_data, actor_id)
 
 
 # ── India: Form 122 employee salary TDS particulars (§6.2) ──────────────
@@ -14310,7 +14336,7 @@ def generate_india_form_122(
     db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
     actor_id: Optional[int] = None,
 ) -> GeneratedReport:
-    template, employee, component_snapshots, values = _india_employee_form_header(
+    template, employee, component_snapshots, values = _employee_form_header(
         db, organization_id, report_template_id, employee_id, "FORM_122",
     )
     declaration = (
@@ -14349,7 +14375,7 @@ def generate_india_form_122(
         }],
         "taxYear": tax_year,
     }
-    return _save_india_employee_form(db, organization_id, template, employee, tax_year, rendered_data, actor_id)
+    return _save_employee_form(db, organization_id, template, employee, tax_year, rendered_data, actor_id)
 
 
 # ── India: Form 124 employee claims/evidence (§6.2) ─────────────────────
@@ -14361,7 +14387,7 @@ def generate_india_form_124(
     db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
     actor_id: Optional[int] = None,
 ) -> GeneratedReport:
-    template, employee, component_snapshots, values = _india_employee_form_header(
+    template, employee, component_snapshots, values = _employee_form_header(
         db, organization_id, report_template_id, employee_id, "FORM_124",
     )
     claims = (
@@ -14398,7 +14424,92 @@ def generate_india_form_124(
         }],
         "taxYear": tax_year,
     }
-    return _save_india_employee_form(db, organization_id, template, employee, tax_year, rendered_data, actor_id)
+    return _save_employee_form(db, organization_id, template, employee, tax_year, rendered_data, actor_id)
+
+
+# ── Canada: employee declaration statements (ZP-TAX-CA-2026-001 §6/§18) ──
+# TD1 (federal), provincial/territorial TD1, TD1X, TP-1015.3-V (Quebec),
+# CPT30 and an additional-tax request are employee declarations the engine
+# already reads from the employee record (td1_claim_amount, ...). These
+# statements render what is on file at generation time. Only the current
+# value is stored (no tax year, signed/received dates or history), so a
+# statement is a snapshot, never a record of when the form was filed. When
+# nothing is on file the statement still generates and says which default
+# rule the engine applies instead — that is itself what HR needs to see.
+
+def _ca_money(value) -> Optional[float]:
+    return float(value) if value is not None else None
+
+
+def _ca_employee_form_body(report_type: str, employee, poe: Optional[str]) -> dict:
+    if report_type == "CA_TD1":
+        amount = employee.td1_claim_amount
+        return {"onFile": amount is not None, "claimAmount": _ca_money(amount),
+                "note": None if amount is not None else "No TD1 on file — T4127 default BPAF applies."}
+    if report_type == "CA_TD1_PROVINCIAL":
+        amount = employee.provincial_td1_claim_amount
+        return {"onFile": amount is not None, "claimAmount": _ca_money(amount),
+                "note": None if amount is not None
+                else f"No provincial TD1 on file — {poe or 'the province'}'s default basic personal amount applies."}
+    if report_type == "QC_TP1015_3":
+        amount = employee.qc_tp1015_claim_amount
+        return {"onFile": amount is not None, "claimAmount": _ca_money(amount),
+                "note": None if amount is not None else "No TP-1015.3-V on file — the Quebec default basic personal amount applies."}
+    if report_type == "CA_TD1X":
+        commission, expenses = employee.td1x_estimated_annual_commission, employee.td1x_estimated_annual_expenses
+        on_file = commission is not None or expenses is not None
+        return {"onFile": on_file, "estimatedAnnualCommission": _ca_money(commission),
+                "estimatedAnnualExpenses": _ca_money(expenses),
+                "note": None if on_file else "No TD1X on file — the regular TD1 method applies."}
+    if report_type == "CA_CPT30":
+        status = (employee.cpp_qpp_election_status or "").strip().upper() or None
+        dob = employee.date_of_birth
+        today = date.today()
+        age = (today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))) if dob else None
+        return {"onFile": status is not None, "electionStatus": status or "ACTIVE",
+                "effectiveDate": employee.cpp_election_effective_date.isoformat() if employee.cpp_election_effective_date else None,
+                "ageToday": age,
+                "note": None if status is not None else "No CPT30 election on file — CPP/QPP contributions continue (ACTIVE)."}
+    # CA_ADDITIONAL_TAX
+    amount = employee.td1_additional_tax
+    return {"onFile": amount is not None, "additionalTaxPerPayPeriod": _ca_money(amount),
+            "note": None if amount is not None else "No additional tax requested."}
+
+
+def generate_ca_employee_form(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, CA_EMPLOYEE_FORM_REPORT_TYPES,
+    )
+    country = _resolve_employee_country(db, organization_id, getattr(employee, "country_code", None))
+    if country != "CA":
+        raise BadRequestException(f"{employee.name} is not a Canada employee ({country}) — {template.name} applies to Canada only.")
+    poe, poe_reason = _resolve_country_aware_state("CA", employee, employee.work_state, db, organization_id)
+    report_type = template.report_type
+    if report_type == "CA_TD1_PROVINCIAL" and poe == "QC":
+        raise BadRequestException(
+            f"{employee.name}'s province of employment is Quebec — use TP-1015.3-V, not the provincial TD1."
+        )
+    if report_type == "QC_TP1015_3" and poe != "QC":
+        raise BadRequestException(
+            f"TP-1015.3-V applies to Quebec only; {employee.name}'s province of employment is {poe or 'not resolved'}."
+        )
+    body = _ca_employee_form_body(report_type, employee, poe)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employees": [{
+            "employeeId": employee.id, "employeeName": employee.name,
+            "provinceOfEmployment": poe, "poeReason": poe_reason,
+            "values": {**values, **body},
+            "form": body,
+        }],
+        "reportingYear": template.reporting_year,
+        "asOf": date.today().isoformat(),
+    }
+    return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered_data, actor_id)
 
 
 # ── US: New Hire Reporting (Production-Readiness Plan Phase 5, 2026-09-15) ──
@@ -21194,7 +21305,7 @@ def set_rti_submission_status(
 # needed no schema change.
 _UK_RTI_REPORT_TYPES = ("FPS", "EPS", "P45", "P60")
 _INDIA_FORM_REPORT_TYPES = ("FORM_130", "FORM_138", "FORM_122", "FORM_123", "FORM_124")
-_CA_FORM_REPORT_TYPES = ("T4", "RL1", "ROE", "PD7A")
+_CA_FORM_REPORT_TYPES = ("T4", "RL1", "ROE", "PD7A") + CA_EMPLOYEE_FORM_REPORT_TYPES
 # Widened 2026-09-17 (ZP-TAX-AU-2026-27-001 §12, Phase 9) the same way
 # India's forms were widened in 2026-09-10 — Australia's own STP
 # submission report (the "AU-STP" seeded ReportTemplate, see

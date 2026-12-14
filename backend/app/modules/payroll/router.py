@@ -124,7 +124,7 @@ from app.modules.payroll.schemas import (
     UKCourtOrderCalculateRequest, UKCourtOrderCalculateResponse,
     AUCourtOrderCalculateRequest,
     GratuityCalculateRequest, GratuityCalculateResponse,
-    IndiaForm138GenerateRequest, IndiaForm123GenerateRequest, USW2GenerateRequest,
+    IndiaForm138GenerateRequest, IndiaForm123GenerateRequest, CAEmployeeFormGenerateRequest, USW2GenerateRequest,
     USForm941GenerateRequest, USForm940GenerateRequest,
     HongKongBir56aGenerateRequest, HongKongIr56bGenerateRequest,
     HongKongIr56NotificationGenerateRequest, HongKongEmpfRemittanceGenerateRequest,
@@ -4073,6 +4073,21 @@ def mark_us_new_hire_report_filed(
 
 # ── Canada: T4/RL-1/ROE (per-employee) + PD7A (per-period) generation ───
 # (ZP-TAX-CA-2026-001, forms/reports gap-closure).
+
+@payroll_router.post(
+    "/canada/reports/employee-form", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Canada employee declaration statement (TD1, provincial TD1, TD1X, TP-1015.3-V, CPT30 or additional tax) for one employee — from the values on file",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ca_employee_form(
+    data: CAEmployeeFormGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ca_employee_form(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
 
 @payroll_router.post(
     "/canada/reports/t4", response_model=GeneratedReportResponse, response_model_by_alias=True,

@@ -73,6 +73,18 @@ def test_india_forms_122_and_124_list_as_per_employee_forms_without_due_dates(db
     assert india["FORM_124"]["filingCalendar"] == []
 
 
+def test_canada_employee_declaration_forms_use_the_employee_form_generator(db, organization, monkeypatch):
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("CA", ["CA"]))
+    for report_type in service.CA_EMPLOYEE_FORM_REPORT_TYPES:
+        _template(db, f"CA-{report_type}", "CA", report_type, year="2026", scope="PER_EMPLOYEE", status="Active")
+
+    canada = _forms(service.list_report_catalog_for_org(db, organization.id), "CA")
+    assert set(canada) == set(service.CA_EMPLOYEE_FORM_REPORT_TYPES)
+    for form in canada.values():
+        assert form["generator"] == "ca_employee_form"
+        assert form["filingCalendar"] == []
+
+
 def test_draft_or_superseded_forms_are_hidden_and_active_wins(db, organization, four_countries):
     _template(db, "IN-FORM-130", "IN", "FORM_130", status="Draft")
     _template(db, "IN-FORM-123", "IN", "FORM_123", status="Superseded")

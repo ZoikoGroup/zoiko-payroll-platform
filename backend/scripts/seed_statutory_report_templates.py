@@ -420,6 +420,30 @@ def run():
         # not as a mapped field, since it's a sum-of-sums no single
         # PayslipItem column represents.
 
+        # Canada employee declarations (ZP-TAX-CA-2026-001 §6/§18): per-
+        # employee, event-driven, no filing calendar. The body comes from
+        # the values on the employee record at generation time
+        # (service.generate_ca_employee_form), like India Forms 122-124.
+        for template_key, report_type, name in [
+            ("CA-TD1", "CA_TD1", "TD1 - Personal Tax Credits Return (Federal)"),
+            ("CA-TD1-PROV", "CA_TD1_PROVINCIAL", "TD1 - Provincial/Territorial Personal Tax Credits Return"),
+            ("CA-TD1X", "CA_TD1X", "TD1X - Statement of Commission Income and Expenses"),
+            ("CA-QC-TP1015-3", "QC_TP1015_3", "TP-1015.3-V - Source Deductions Return (Québec)"),
+            ("CA-CPT30", "CA_CPT30", "CPT30 - Election to Stop/Revoke CPP Contributions"),
+            ("CA-ADDITIONAL-TAX", "CA_ADDITIONAL_TAX", "Additional Tax Deduction Request"),
+        ]:
+            print(f"Seeding Canada {name} (per-employee)...")
+            _seed_template(
+                db, template_key=template_key, name=name, report_type=report_type,
+                country="CA", reporting_year="2026", document_scope="PER_EMPLOYEE",
+                components=[
+                    ("employer_info", "Employer Information", [
+                        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                        ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                    ]),
+                ],
+            )
+
         print("Seeding US W-2 (Wage and Tax Statement, per-employee, calendar year)...")
         _seed_template(
             db, template_key="US-W2", name="W-2 - Wage and Tax Statement", report_type="W2",
