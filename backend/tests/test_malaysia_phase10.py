@@ -62,22 +62,23 @@ def _pack_with_examples(db, examples):
     return pack
 
 
-def test_golden_check_proves_contributions_while_pcb_is_blocked(db):
+def test_golden_check_proves_contributions_and_the_lhdn_pcb(db):
+    """PCB is calculated from the LHDN 2026 specification (2026-12-10): examples prove the whole payslip."""
     from app.modules.payroll import malaysia_golden
 
     pack = _pack_with_examples(db, [
-        "G=5000;D=2026-03-31 => epfEe=550;epfEr=650;socsoEe=24.75;eisEe=9.90",
+        "G=5000;D=2026-03-31 => epfEe=550;epfEr=650;socsoEe=24.75;eisEe=9.90;pcb=72",
         "G=5000;D=2026-06-30;CIT=NON_CITIZEN;CLS=NONMY_POST_1998;SOC=FOREIGN_WORKER;EIS=FOREIGN_EXCLUDED "
         "=> epfEe=100;socsoEe=37.50",
     ])
     out = malaysia_golden.my_golden_check(db, pack)
-    assert out["examples"] == 2 and out["passed"] is True and out["pcbProven"] is False
-    assert all(r["partial"] for r in out["results"])
+    assert out["examples"] == 2 and out["passed"] is True and out["pcbProven"] is True
+    assert not any(r["partial"] for r in out["results"])
     wrong = _pack_with_examples(db, ["G=5000;D=2026-03-31 => epfEe=551", "G=5000;D=2026-03-31 => pcb=100"])
     out = malaysia_golden.my_golden_check(db, wrong)
     assert out["passed"] is False
     assert out["results"][0]["failures"] == [{"field": "epfEe", "expected": "551", "actual": "550.00"}]
-    assert "MY_PCB_SPEC_NOT_ARCHIVED" in out["results"][1]["error"]                 # PCB is never approximated
+    assert out["results"][1]["failures"] == [{"field": "pcb", "expected": "100", "actual": "72.00"}]
 
 
 def test_golden_check_is_exact_once_pcb_is_built(db, with_pcb):

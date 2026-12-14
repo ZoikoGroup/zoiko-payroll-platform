@@ -39,7 +39,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestException, NotFoundException
-from app.modules.payroll.engine.countries.switzerland_content import CH_CANTON_CODES
+from app.modules.payroll.engine.countries.switzerland_content import CH_CANTON_CODES, CH_CANTONS
 from app.modules.payroll.engine.jurisdictions.switzerland import qst_tariffs as _qst_tariffs
 from app.modules.payroll.models import ChQstTariffFile, ChQstTariffRow
 
@@ -1394,10 +1394,139 @@ def ch_statutory_profile_values(db: Session, employee, data, latest) -> dict:
     return values
 
 
+# ── Skip-and-continue (owner decisions 2026-12-10, like SA / NL / IE) ──────────
+# An employee with no CH profile in force is calculated on the facts recorded on the employee record (compliance_fields,
+# the same ch_* names the import / form declare), and a missing fact takes a documented fallback. Every fallback is a
+# derived note kept in the payslip's frozen snapshot; no warning is shown.
+CH_DEFAULT_QST_TARIFF = "A0N"        # ESTV: single, no children, no church tax
+
+
+def _recorded_value(key: str, value):
+    if value in (None, ""):
+        return None
+    if key in _UPPER:
+        return str(value).strip().upper()
+    if key in ("ch_church_tax", "ch_multiple_employment", "ch_cross_border", "ch_spouse_employed"):
+        return str(value).strip().upper() in ("YES", "Y", "TRUE", "1") if not isinstance(value, bool) else value
+    if key in ("ch_children_count", "ch_experience_years"):
+        try:
+            return int(str(value).strip())
+        except ValueError:
+            return None
+    if key in ("ch_weekly_hours", "ch_other_employment_pct"):
+        try:
+            return Decimal(str(value).strip())
+        except (InvalidOperation, ValueError):
+            return None
+    return value
+
+
+def ch_canton_from_text(value) -> Optional[str]:
+    """A canton code from free text: "CH-ZH", "ZH" or the canton's name ("Zurich"); None when it is not one."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    upper = text.upper()
+    if upper in CH_CANTON_CODES:
+        return upper
+    if f"CH-{upper}" in CH_CANTON_CODES:
+        return f"CH-{upper}"
+    folded = text.casefold()
+    return next((code for code, name in CH_CANTONS if name.casefold() == folded), None)
+
+
+def ch_default_work_canton(db: Session) -> Optional[str]:
+    """Last resort for the work canton (owner decision 2026-12-10: nothing blocks on the employer profile) when
+    neither the employee nor the employer profile names one: Zurich when its pack is Active, otherwise the first
+    canton (by code) with an Active pack. None only when no canton pack is Active at all."""
+    rows = (db.query(JurisdictionPack.jurisdiction_state)
+            .filter(JurisdictionPack.jurisdiction_country == "CH", JurisdictionPack.status == "Active",
+                    JurisdictionPack.jurisdiction_locality.is_(None), JurisdictionPack.jurisdiction_state.isnot(None))
+            .distinct().all())
+    cantons = sorted({r[0] for r in rows if r[0] in CH_CANTON_CODES})
+    if not cantons:
+        return None
+    return "CH-ZH" if "CH-ZH" in cantons else cantons[0]
+
+
+def ch_qst_subject_by_rule(nationality, permit) -> str:
+    """Owner decision 2026-12-10: Swiss nationals and C-permit holders are not taxed at source; other foreign workers
+    are; nationality not recorded -> not taxed at source."""
+    nationality, permit = (nationality or "").strip().upper(), (permit or "").strip().upper()
+    if not nationality or nationality == "CH" or permit == "C":
+        return "NO"
+    return "YES"
+
+
+def ch_effective_facts(profile, employee, entity, notes: list, default_canton=None) -> dict:
+    """The ch_* facts the calculation uses: the profile's, else (no profile) the employee record's, then the
+    documented fallbacks for the facts the calculation cannot do without. Pure apart from reading its arguments."""
+    recorded = getattr(employee, "compliance_fields", None) or {}
+    recorded = recorded if isinstance(recorded, dict) else {}
+    facts = {}
+    for key in CH_PROFILE_FIELDS:
+        value = getattr(profile, key, None) if profile is not None else _recorded_value(key, recorded.get(key))
+        facts[key] = value
+    if profile is None:
+        notes.append("No Swiss statutory profile in force: calculated from the employee record.")
+
+    if not _valid_canton(facts["ch_work_canton"]):
+        seat = (getattr(entity, "seat_canton", None) or "").strip().upper() if entity is not None else ""
+        if _valid_canton(seat):
+            facts["ch_work_canton"] = seat
+            notes.append(f"Work canton not recorded: the employer's seat canton {seat} used.")
+    if not _valid_canton(facts["ch_work_canton"]):
+        own = ch_canton_from_text(getattr(employee, "work_state", None))
+        if own:
+            facts["ch_work_canton"] = own
+            notes.append(f"Work canton not recorded: the employee's work location {own} used.")
+    if not _valid_canton(facts["ch_work_canton"]):
+        fallback = default_canton() if callable(default_canton) else default_canton
+        if _valid_canton(fallback):
+            facts["ch_work_canton"] = fallback
+            notes.append(f"Work canton not recorded on the employee or an employer profile: {fallback} used "
+                         "(the default canton with an Active pack).")
+    if not facts["ch_residence_country"]:
+        facts["ch_residence_country"] = "CH"
+        notes.append("Residence country not recorded: Switzerland used.")
+    if facts["ch_residence_country"] == "CH" and not _valid_canton(facts["ch_residence_canton"]) \
+            and _valid_canton(facts["ch_work_canton"]):
+        facts["ch_residence_canton"] = facts["ch_work_canton"]
+        notes.append(f"Residence canton not recorded: the work canton {facts['ch_work_canton']} used.")
+    if facts["ch_qst_subject"] not in CH_QST_SUBJECT_VALUES:
+        facts["ch_qst_subject"] = ch_qst_subject_by_rule(facts["ch_nationality"], facts["ch_permit_type"])
+        notes.append(f"Tax at source not recorded: {'taxed' if facts['ch_qst_subject'] == 'YES' else 'not taxed'} at "
+                     "source by nationality / permit (Swiss or C permit: not taxed; other foreign workers: taxed).")
+    if facts["ch_qst_subject"] == "YES":
+        if not _valid_canton(facts["ch_qst_canton"]):
+            canton = facts["ch_residence_canton"] if facts["ch_residence_country"] == "CH" else facts["ch_work_canton"]
+            if _valid_canton(canton):
+                facts["ch_qst_canton"] = canton
+                notes.append(f"Tax-at-source canton not recorded: {canton} used.")
+        if not facts["ch_qst_tariff_code"]:
+            facts["ch_qst_tariff_code"] = CH_DEFAULT_QST_TARIFF
+            notes.append(f"Tax-at-source tariff not recorded: {CH_DEFAULT_QST_TARIFF} used "
+                         "(single, no children, no church tax).")
+        group, children, church = _qst_tariffs.split_qst_code(
+            facts["ch_qst_tariff_code"], facts["ch_children_count"], facts["ch_church_tax"])
+        if children is None:
+            facts["ch_children_count"] = 0
+            notes.append("Children not recorded: 0 used for the tax-at-source tariff.")
+        if church is None:
+            facts["ch_church_tax"] = False
+            notes.append("Church tax not recorded: no church tax used for the tax-at-source tariff.")
+    return facts
+
+
 def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_date: date,
                            period_start: Optional[date] = None, period_end: Optional[date] = None) -> dict:
     """{"ready", "blocked": [{key, reason}], "inputs"} for one CH employee on
-    `payroll_date`. Read-only — never writes, never defaults a missing fact."""
+    `payroll_date`. Read-only — never writes. Missing facts take the documented
+    fallbacks (ch_effective_facts, 2026-12-10); BVG / UVG with no plan / policy on
+    file, the compensation-office admin cost and the FAK contribution with no
+    employer profile are skipped and listed. What still blocks: a missing federal
+    or canton pack, a QST liability under review, no work canton at all, a
+    missing earning classification and non-monthly pay."""
     from app.modules.payroll.service import get_taxability_classification, resolve_employee_statutory_profile
 
     on = payroll_date
@@ -1407,51 +1536,54 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
     inputs: dict = {"employeeId": employee.id, "payrollDate": on.isoformat(),
                     "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()}
 
-    # 1. entity profile
+    notes = inputs.setdefault("derivedNotes", [])
+
+    # 1. entity profile — optional since 2026-12-10: without one, the compensation-office admin cost and the FAK
+    #    contribution (both employer-only) are not calculated and listed.
     entity = _profile_in_force(db, organization_id, on)
     if entity is None:
-        _block(blocked, "ch_entity_profile", f"no CH employer profile is in force on {on.isoformat()}")
+        notes.append("No Swiss employer profile in force: compensation-office admin cost and family-allowance fund "
+                     "contribution not calculated.")
     inputs["entityProfileId"] = entity.id if entity else None
 
-    # 2. worker profile
+    # 2. worker facts: the profile, else the employee record, then the documented fallbacks
     profile = resolve_employee_statutory_profile(db, employee.id, organization_id, as_of=on)
     if profile is None or profile.country_code != "CH":
-        _block(blocked, "ch_worker_profile", f"no CH statutory profile is in force on {on.isoformat()}")
         profile = None
-    get = (lambda attr: getattr(profile, attr, None)) if profile is not None else (lambda attr: None)
+    facts = ch_effective_facts(profile, employee, entity, notes, default_canton=lambda: ch_default_work_canton(db))
+    get = facts.get
     inputs["workerProfileId"] = profile.id if profile else None
+    inputs["effectiveFacts"] = facts
     # The tariff group with its children / church tax, whether the profile holds the full ESTV code ("A0N", from the
     # import / bulk edit) or the group letter with separate fields (the Switzerland panel) - 2026-12-09.
     qst_group, qst_children, qst_church = _qst_tariffs.split_qst_code(
         get("ch_qst_tariff_code"), get("ch_children_count"), get("ch_church_tax"))
 
-    # 3. cantons — explicit ch_* fields only
+    # 3. cantons — the effective facts (recorded, else the documented fallbacks above)
     work, residence, residence_country = get("ch_work_canton"), get("ch_residence_canton"), get("ch_residence_country")
     qst_subject, qst_canton = get("ch_qst_subject"), get("ch_qst_canton")
-    if profile is not None:
-        if not _valid_canton(work):
-            _block(blocked, "ch_work_canton", "work canton is missing or not a CH-XX code "
-                                              "(work_state and addresses are never used to infer it)")
-        if not residence_country:
-            _block(blocked, "ch_residence_country", "residence country is missing")
-        elif residence_country == "CH" and not _valid_canton(residence):
-            _block(blocked, "ch_residence_canton", "a Swiss resident needs a CH-XX residence canton")
-        elif residence_country != "CH" and residence is not None:
-            _block(blocked, "ch_residence_canton",
-                   f"a residence canton is set although the residence country is {residence_country}")
-        if qst_subject is None or qst_subject not in CH_QST_SUBJECT_VALUES:
-            _block(blocked, "ch_qst_subject", "QST liability (YES / NO / REVIEW_REQUIRED) is not recorded")
-        elif qst_subject == "REVIEW_REQUIRED":
-            _block(blocked, "ch_qst_subject_review", "QST liability is under review — it is never inferred")
-        if qst_subject == "YES":
-            if not _valid_canton(qst_canton):
-                _block(blocked, "ch_qst_canton", "a QST-liable worker needs a CH-XX QST canton")
-            if not qst_group:
-                _block(blocked, "ch_qst_tariff_code", "a QST-liable worker needs a tariff code")
-            if qst_children is None:
-                _block(blocked, "ch_children_count", "children count is needed for the QST tariff")
-            if qst_church is None:
-                _block(blocked, "ch_church_tax", "church-tax liability is needed for the QST tariff")
+    if not _valid_canton(work):
+        _block(blocked, "ch_work_canton", "no Swiss canton pack is Active, so no work canton can be used (CH-XX)")
+    if not residence_country:
+        _block(blocked, "ch_residence_country", "residence country is missing")
+    elif residence_country == "CH" and not _valid_canton(residence):
+        _block(blocked, "ch_residence_canton", "a Swiss resident needs a CH-XX residence canton")
+    elif residence_country != "CH" and residence is not None:
+        _block(blocked, "ch_residence_canton",
+               f"a residence canton is set although the residence country is {residence_country}")
+    if qst_subject is None or qst_subject not in CH_QST_SUBJECT_VALUES:
+        _block(blocked, "ch_qst_subject", "QST liability (YES / NO / REVIEW_REQUIRED) is not recorded")
+    elif qst_subject == "REVIEW_REQUIRED":
+        _block(blocked, "ch_qst_subject_review", "QST liability is under review — it is never inferred")
+    if qst_subject == "YES":
+        if not _valid_canton(qst_canton):
+            _block(blocked, "ch_qst_canton", "a QST-liable worker needs a CH-XX QST canton")
+        if not qst_group:
+            _block(blocked, "ch_qst_tariff_code", "a QST-liable worker needs a tariff code")
+        if qst_children is None:
+            _block(blocked, "ch_children_count", "children count is needed for the QST tariff")
+        if qst_church is None:
+            _block(blocked, "ch_church_tax", "church-tax liability is needed for the QST tariff")
     inputs["cantons"] = {"work": work, "residence": residence, "residenceCountry": residence_country,
                          "qst": qst_canton if qst_subject == "YES" else None}
     inputs["qstSubject"] = qst_subject
@@ -1548,46 +1680,55 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
                 ("ch_compensation_office", "compensation_office_scheme_id", "COMPENSATION_OFFICE", "compensation office"),
                 ("ch_fak_scheme", "fak_scheme_id", "FAK", "FAK fund")):
             s, why = _live_scheme(db, getattr(entity, attr), organization_id, scheme_type, on)
-            if s is None and scheme_type == "FAK":
-                # Component skip (2026-12-06): the FAK fund contribution is an employer-only cost;
-                # without a live FAK scheme it is not calculated (shown on the row), the rest is.
-                inputs.setdefault("derivedNotes", []).append(
-                    f"Family-allowance fund contribution not calculated: {label}: {why}.")
-            elif s is None:
-                _block(blocked, key, f"{label}: {why}")
+            if s is None:
+                # Component skip (2026-12-06 FAK; 2026-12-10 compensation office): both are employer-only costs;
+                # without a live scheme they are not calculated (listed), the rest is.
+                what = ("Family-allowance fund contribution" if scheme_type == "FAK"
+                        else "Compensation-office admin cost")
+                notes.append(f"{what} not calculated: {label}: {why}.")
             schemes[scheme_type] = s.id if s else None
-    bvg_eligible = _bvg_eligibility(employee, federal_params, on, blocked) if federal is not None else None
+    bvg_skip = uvg_skip = None
+    if federal is not None and getattr(employee, "date_of_birth", None) is None:
+        # Owner decision 2026-12-10: BVG insurance cannot be decided without the date of birth -> BVG skipped, listed.
+        bvg_eligible, bvg_skip = None, "date of birth not recorded: BVG insurance cannot be decided"
+    else:
+        bvg_eligible = _bvg_eligibility(employee, federal_params, on, blocked) if federal is not None else None
     inputs["bvgEligible"] = bvg_eligible
     inputs["uvgRiskClass"] = get("ch_uvg_risk_class")
-    if profile is not None:
-        # Owner decision 2026-12-09 (like the Netherlands' documented defaults): an employee with no BVG plan / UVG
-        # policy assigned uses the employer's ONLY live one of that type; a missing risk class uses the policy's
-        # ONLY risk class. With several to choose from, nothing is guessed and it still blocks.
-        if bvg_eligible:
-            s, why = _live_scheme(db, get("ch_bvg_plan_scheme_id") or _only_live_scheme_id(db, organization_id, "BVG_PLAN", on),
-                                  organization_id, "BVG_PLAN", on)
-            if s is None:
-                _block(blocked, "ch_bvg_plan", f"BVG-insured worker — BVG plan: {why}")
-            schemes["BVG_PLAN"] = s.id if s else None
-        s, why = _live_scheme(db, get("ch_uvg_policy_scheme_id") or _only_live_scheme_id(db, organization_id, "UVG_POLICY", on),
-                              organization_id, "UVG_POLICY", on)
+    # Owner decision 2026-12-09 (like the Netherlands' documented defaults): an employee with no BVG plan / UVG
+    # policy assigned uses the employer's ONLY live one of that type; a missing risk class uses the policy's
+    # ONLY risk class. With several to choose from, nothing is guessed and it still blocks.
+    if bvg_eligible:
+        s, why = _live_scheme(db, get("ch_bvg_plan_scheme_id") or _only_live_scheme_id(db, organization_id, "BVG_PLAN", on),
+                              organization_id, "BVG_PLAN", on)
         if s is None:
-            _block(blocked, "ch_uvg_policy", f"UVG policy (always required): {why}")
-        else:
-            classes = [rc.get("code") for rc in (s.rules or {}).get("risk_classes", []) if rc.get("code")]
-            risk = get("ch_uvg_risk_class") or (classes[0] if len(classes) == 1 else None)
-            inputs["uvgRiskClass"] = risk
-            if risk not in classes:
-                _block(blocked, "ch_uvg_risk_class",
-                       f"risk class {risk!r} is not in UVG policy {s.scheme_code}")
-        schemes["UVG_POLICY"] = s.id if s else None
-        if get("ch_ktg_policy_scheme_id") is not None:
-            s, why = _live_scheme(db, get("ch_ktg_policy_scheme_id"), organization_id, "KTG_POLICY", on)
-            if s is None:
-                # Component skip (2026-12-06): KTG is optional insurance; not calculated, shown on the row.
-                inputs.setdefault("derivedNotes", []).append(f"Sickness allowance insurance (KTG) not calculated: {why}.")
-            schemes["KTG_POLICY"] = s.id if s else None
+            # Owner decision 2026-12-10: no BVG plan on file -> BVG 0 and listed (plan rates are the insurer's).
+            bvg_skip = f"BVG plan: {why}"
+        schemes["BVG_PLAN"] = s.id if s else None
+    s, why = _live_scheme(db, get("ch_uvg_policy_scheme_id") or _only_live_scheme_id(db, organization_id, "UVG_POLICY", on),
+                          organization_id, "UVG_POLICY", on)
+    if s is None:
+        # Owner decision 2026-12-10: no UVG policy on file -> UVG 0 and listed (rates are the insurer's).
+        uvg_skip = f"UVG policy: {why}"
+    else:
+        classes = [rc.get("code") for rc in (s.rules or {}).get("risk_classes", []) if rc.get("code")]
+        risk = get("ch_uvg_risk_class") or (classes[0] if len(classes) == 1 else None)
+        inputs["uvgRiskClass"] = risk
+        if risk not in classes:
+            uvg_skip = f"risk class {risk!r} is not in UVG policy {s.scheme_code}"
+    schemes["UVG_POLICY"] = s.id if s else None
+    if get("ch_ktg_policy_scheme_id") is not None:
+        s, why = _live_scheme(db, get("ch_ktg_policy_scheme_id"), organization_id, "KTG_POLICY", on)
+        if s is None:
+            # Component skip (2026-12-06): KTG is optional insurance; not calculated, shown on the row.
+            inputs.setdefault("derivedNotes", []).append(f"Sickness allowance insurance (KTG) not calculated: {why}.")
+        schemes["KTG_POLICY"] = s.id if s else None
     inputs["schemes"] = schemes
+    inputs["bvgSkipReason"], inputs["uvgSkipReason"] = bvg_skip, uvg_skip
+    if bvg_skip:
+        notes.append(f"BVG not calculated: {bvg_skip}.")
+    if uvg_skip:
+        notes.append(f"UVG not calculated: {uvg_skip}.")
 
     # 8. wage floors — the assigned GAV / NAV (must be Active) plus every
     #    Active canton minimum of the work canton; the engine applies each only
@@ -1647,7 +1788,7 @@ def resolve_ch_calc_inputs(db: Session, organization_id: int, employee, payroll_
 
     # 9. CH earning classification (Approved rules only)
     needed = [CH_AHV, CH_IV, CH_EO, CH_ALV, CH_UVG]
-    if bvg_eligible:
+    if bvg_eligible and not bvg_skip:
         needed.append(CH_BVG)
     if get("ch_ktg_policy_scheme_id") is not None:
         needed.append(CH_KTG)
@@ -2149,7 +2290,8 @@ def ch_calc_context(db: Session, organization_id: int, employee, payroll_date: d
         raise _blocked_error(blocks[0]["key"], "; ".join(f"{b['key']}: {b['reason']}" for b in blocks),
                              organization_id)
     i = resolved["inputs"]
-    profile = db.get(EmployeeStatutoryProfile, i["workerProfileId"])
+    # The facts the resolver used: the profile's, else the employee record's, then the fallbacks (2026-12-10).
+    profile = SimpleNamespace(**i["effectiveFacts"])
     schemes = i["schemes"]
 
     def scheme_rules(scheme_type):
@@ -2188,6 +2330,7 @@ def ch_calc_context(db: Session, organization_id: int, employee, payroll_date: d
         "ch_fak_entitlements": i["fakEntitlements"], "ch_absence_earnings": i["absenceEarnings"],
         "ch_children_count": profile.ch_children_count,
         "ch_qst_subject": i["qstSubject"],
+        "ch_bvg_skip_reason": i.get("bvgSkipReason"), "ch_uvg_skip_reason": i.get("uvgSkipReason"),
         # Values taken from the content document because the canton pack had none
         # (2026-12-05); the engine returns them as ch_warnings on the row.
         "ch_derived_notes": list(i.get("derivedNotes") or []),

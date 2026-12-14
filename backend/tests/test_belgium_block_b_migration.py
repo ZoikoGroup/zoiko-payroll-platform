@@ -85,6 +85,21 @@ def test_new_tables_and_columns_match_the_models_exactly(model_engine):
         assert columns <= _cols(engine, table), table
 
 
+# Migration c2e7a4b9d1f3 (Belgium one-person approval, 2026-12-11) changes these CHECK constraints on PostgreSQL only;
+# SQLite test databases are built from the models, so a database built by the earlier Belgian migrations still has
+# the old four-eyes names here.
+def _one_person_constraint(diff) -> bool:
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).resolve().parents[1] / "alembic" / "versions" / "c2e7a4b9d1f3_be_one_person_approval.py"
+    spec = importlib.util.spec_from_file_location("be_one_person", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    names = {n for _t, old, new, _f in module.CHECKS for n in (old, new)}
+    return any(f"'{n}'" in repr(diff) for n in names)
+
+
 def test_autogenerate_sees_no_difference_for_belgium(model_engine):
     from alembic.autogenerate import compare_metadata
 
@@ -96,7 +111,7 @@ def test_autogenerate_sees_no_difference_for_belgium(model_engine):
     flat = []
     for d in diffs:
         flat.extend(d if isinstance(d, list) else [d])
-    assert [d for d in flat if "payroll_be_" in repr(d)] == []
+    assert [d for d in flat if "payroll_be_" in repr(d) and not _one_person_constraint(d)] == []
 
 
 def test_replay_over_the_full_model_schema_is_a_no_op(model_engine):
@@ -242,7 +257,7 @@ def test_absence_episode_rules(model_engine):
     _rejects(engine, metadata, t, **dict(base, kind="FLU"))
     _rejects(engine, metadata, t, **dict(base, end_date=date(2026, 3, 1)))
     _rejects(engine, metadata, t, **dict(base, status="ACTIVE"))                              # no approver
-    _rejects(engine, metadata, t, **dict(base, status="ACTIVE", created_by_id=1, approved_by_id=1))
+    _insert(engine, metadata, t, **dict(base, status="ACTIVE", created_by_id=1, approved_by_id=1))   # one person (2026-12-11)
     _insert(engine, metadata, t, **dict(base, status="ACTIVE", created_by_id=1, approved_by_id=2))
     _rejects(engine, metadata, t, **dict(base, status="CANCELLED"))                          # needs a reason
     _insert(engine, metadata, t, **dict(base, status="CANCELLED", cancelled_reason="entered twice"))
@@ -257,7 +272,7 @@ def test_holiday_certificate_rules(model_engine):
     _rejects(engine, metadata, t, **dict(base, direction="IN"))                                 # prior employer
     _insert(engine, metadata, t, **dict(base, direction="IN", prior_employer_ref="TEST ONLY employer"))
     _rejects(engine, metadata, t, **dict(base, simple_pay_amount=-1))
-    _rejects(engine, metadata, t, **dict(base, status="APPROVED", created_by_id=1, approved_by_id=1))
+    _insert(engine, metadata, t, **dict(base, status="APPROVED", created_by_id=1, approved_by_id=1))  # one person (2026-12-11)
     _insert(engine, metadata, t, **dict(base, status="APPROVED", created_by_id=1, approved_by_id=2))
 
 

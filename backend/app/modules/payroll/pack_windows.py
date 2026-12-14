@@ -6,7 +6,7 @@ Scope: national tax packs only (pack_type "tax", no state / locality). State and
 
 Statuses, most urgent first (the list is sorted by urgency, then by days until payroll blocks):
   BLOCKED_NOW            no Active pack covers the date (missing, still Draft / Approved / Review, or expired) and payroll really stops.
-  CARRIED_FORWARD        IE / SE / IT / CH / NZ only (tax_resolver.CARRY_FORWARD_COUNTRIES): no Active pack covers the date, but the most
+  CARRIED_FORWARD        only the countries in tax_resolver.CARRY_FORWARD_COUNTRIES: no Active pack covers the date, but the most
                          recent ended Active pack is carried forward, so payroll is RUNNING on an expired pack. Not a block: a successor is needed.
   NO_PACK                the country has employees (or organizations) but no tax pack at all.
   OVERLAP                two or more Active packs cover the date and the ENGINE refuses an overlap for this country

@@ -60,6 +60,14 @@ class Settings(BaseSettings):
     # add-country, Italian employees, Italy payroll runs and the Italy write endpoints refuse. Existing data is kept;
     # set true and restart to resume.
     IT_TENANT_ONBOARDING_ENABLED: bool = False
+    # Mexico pause switch (mexico_dormancy, owner decision 2026-12-10, "pause Mexico like Italy"). False = Mexico is
+    # paused everywhere whatever MX_TENANT_ONBOARDING_ENABLED says: sign-up, add-country, Mexican employees, Mexico
+    # payroll runs and the Mexico API refuse. Existing data is kept; set true and restart to resume.
+    MX_JURISDICTION_ENABLED: bool = False
+    # Brazil pause switch (brazil_dormancy, owner decision 2026-12-10, "pause Brazil like Mexico and Italy"). False =
+    # Brazil is paused everywhere whatever BR_TENANT_ONBOARDING_ENABLED says: sign-up, Super Admin create, add-country,
+    # Brazilian employees, Brazil payroll runs and the Brazil API refuse. Existing data is kept; set true to resume.
+    BR_JURISDICTION_ENABLED: bool = False
     # ZA, JP, NZ, PL, MY and BE have no dormancy switch or canary list (gate
     # removal, owner decision 2026-11-25): like Spain they open on an Active
     # pack. Old *_TENANT_ONBOARDING_ENABLED / *_CANARY_ORG_IDS environment
@@ -137,6 +145,15 @@ class Settings(BaseSettings):
     TRUSTED_PROXY_CIDRS: str = ""
     MFA_STEP_UP_MAX_AGE_SECONDS: int = 300
     MFA_CHALLENGE_TOKEN_MINUTES: int = 5
+    # Multi-organization sign-in (one email, one user row per organization).
+    # Off (default): every email has at most one account, exactly as before.
+    # On: an invite to an existing email adds that person to the organization,
+    # a signed-in person can create another organization, and sign-in asks
+    # which organization to open. Each session stays bound to ONE user row and
+    # ONE organization; switching ends the old session.
+    MULTI_ORG_ENABLED: bool = False
+    MULTI_ORG_MAX_ORGS_PER_EMAIL: int = 200
+    ORG_SELECTION_TOKEN_MINUTES: int = 5
     # "enforce": privileged roles must enrol and pass TOTP at login.
     # "off" exists only for local development; production refuses it.
     # Two-step verification is switched off (owner decision 2026-10-19,

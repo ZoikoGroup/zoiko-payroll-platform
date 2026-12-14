@@ -127,12 +127,12 @@ function GOSIRegistration({ employees }) {
           onChange={(e) => setForm({ ...form, workerClass: e.target.value })}>{CLASSES.map((c) => <option key={c} value={c}>{c}</option>)}</select></Field>
         <Field id="sa-gosi-cohort" text="Cohort (pension system)"><select id="sa-gosi-cohort" className={input} value={form.cohort}
           onChange={(e) => setForm({ ...form, cohort: e.target.value })}>{COHORTS.map((c) => <option key={c} value={c}>{c}</option>)}</select></Field>
-        <Field id="sa-gosi-evidence" text="Cohort evidence ref (required for SAUDI/GCC)"><input id="sa-gosi-evidence" className={input} value={form.cohortEvidenceRef} onChange={(e) => setForm({ ...form, cohortEvidenceRef: e.target.value })} /></Field>
+        <Field id="sa-gosi-evidence" text="Cohort evidence ref (optional)"><input id="sa-gosi-evidence" className={input} value={form.cohortEvidenceRef} onChange={(e) => setForm({ ...form, cohortEvidenceRef: e.target.value })} /></Field>
         <Field id="sa-gosi-wage" text="Contributory wage (SAR)"><input id="sa-gosi-wage" inputMode="decimal" className={input} value={form.contributoryWage} onChange={(e) => setForm({ ...form, contributoryWage: e.target.value })} /></Field>
         <div className="flex items-end"><button type="submit" className={btn}>Preview GOSI calculation</button></div>
       </form>
       {messages}
-      <p className="text-[11px] text-foreground-muted">NON_SAUDI and DOMESTIC workers are always LEGACY cohort (employer-only pension). SAUDI and GCC workers must have a cohort evidence reference.</p>
+      <p className="text-[11px] text-foreground-muted">NON_SAUDI and DOMESTIC workers have no Saudi pension (Occupational Hazards only). For SAUDI workers the cohort comes from the joining date when not recorded (before 3 Jul 2024: legacy, otherwise new); the evidence reference is optional.</p>
       {profiles.length > 0 && (
         <div className={card}>
           <p className="mb-2 text-[13px] font-semibold text-foreground">Existing statutory profiles</p>

@@ -140,7 +140,7 @@ export function MYTablesTab({ pack }) {
       </Shell>
       <Shell pack={pack} title="Public holidays (federal + state)" testId="my-holidays"
         description="A worker's calendar is the national rows plus the rows of their work assignment's holiday state. Loaded with the workbook; never a guessed list.">
-        <Table rows={config?.holidays || []} empty="No holidays loaded — public-holiday overtime stays blocked." columns={[
+        <Table rows={config?.holidays || []} empty="No holidays loaded — public-holiday overtime is paid as entered (noted on the payslip)." columns={[
           { label: "Date", render: (row) => String(row.detail || "").split(" ")[0] },
           { label: "Holiday", render: (row) => cleanLabel({ label: row.label }) },
           { label: "State", render: (row) => row.state || "National" },

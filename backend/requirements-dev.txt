@@ -1,0 +1,3 @@
+# Test-only tools for CI (installed next to requirements.txt by the `test-shard` job).
+# Not installed in the production image.
+pytest-xdist==3.8.0

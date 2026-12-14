@@ -1195,6 +1195,30 @@ def _nz_hours(db: Session, organization_id: int, employee_id: int, start, end, p
     return None, None
 
 
+# Owner decision 2026-12-10 (skip-and-continue, like the Netherlands' ordinary-employee defaults): an employee with no
+# tax profile in force is calculated on the facts recorded on the employee record, else as an ordinary resident on the
+# main tax code M. IRD number state PENDING when none is recorded (M is allowed with a pending IRD number). The fallback
+# is frozen in the payslip snapshot (nz_tax_profile["fallback"] = True) for audit; no warning is shown.
+NZ_FALLBACK_TAX_CODE = "M"
+
+
+def nz_fallback_tax_profile(employee, pay_date: date) -> dict:
+    facts = getattr(employee, "compliance_fields", None) or {}
+    facts = facts if isinstance(facts, dict) else {}
+    code = str(facts.get("nz_tax_code") or "").strip().upper()
+    return {
+        "id": None, "employee_id": getattr(employee, "id", None), "status": "ACTIVE",
+        "effective_from": pay_date, "effective_to": None,
+        "tax_code": code or NZ_FALLBACK_TAX_CODE,
+        "tax_code_source": str(facts.get("nz_tax_code_source") or "").strip().upper() or "IR330_DECLARATION",
+        "ird_number_state": str(facts.get("nz_ird_number_state") or "").strip().upper() or "PENDING",
+        "residency_status": "RESIDENT",
+        "fallback": True,
+        "fallback_reason": ("No New Zealand tax profile in force: "
+                            + ("tax code from the employee record." if code else "main tax code M used.")),
+    }
+
+
 def resolve_nz_calc_inputs(db: Session, organization_id: int, employee, pay_date: date, run=None,
                            period=None) -> dict:
     """Every New Zealand input in force ON THE PAYDAY. Nothing is inferred: a
@@ -1222,7 +1246,8 @@ def resolve_nz_calc_inputs(db: Session, organization_id: int, employee, pay_date
     phase6 = _nz_phase6_inputs(db, organization_id, employee, entity, pay_date, run, kind)
     return {
         **phase6,
-        "nz_employer_profile": _facts(employer), "nz_tax_profile": _facts(profile),
+        "nz_employer_profile": _facts(employer),
+        "nz_tax_profile": _facts(profile) if profile is not None else nz_fallback_tax_profile(employee, pay_date),
         "nz_kiwisaver": _facts(kiwisaver), "nz_work_pattern": _facts(pattern),
         "nz_authority_deductions": [_facts(n) for n in notices],
         "nz_accumulators": _nz_accumulators(db, organization_id, employee.id, entity,
@@ -1423,12 +1448,9 @@ def nz_run_preflight(db: Session, run) -> list:
         employer = _nz_one_active(db, m.PayrollNzEmployerProfile, run.organization_id, None, run.pay_date,
                                   "employer profile", legal_entity_id=getattr(employee, "legal_entity_id", None),
                                   entity_scoped=True)
-        if employer is None:
-            problems.append({"code": "NZ_EMPLOYER_PROFILE_MISSING", "employeeId": item.employee_id,
-                             "message": "No ACTIVE New Zealand employer profile covers the payday."})
-        elif employer.verification_state != "VERIFIED":
-            problems.append({"code": "NZ_EMPLOYER_NOT_VERIFIED", "employeeId": item.employee_id,
-                             "message": "The New Zealand employer profile is not verified."})
+        # Owner decision 2026-12-10 (like the Netherlands): a missing / unverified employer profile no longer blocks
+        # approval. It is needed when the run is marked PAID (IRD remittances and payday filing), which refuses with
+        # its own message until it is in place.
         if employer is not None:
             mismatch = nz_remittance.class_mismatch(db, employer, run.pay_date)
             if mismatch:

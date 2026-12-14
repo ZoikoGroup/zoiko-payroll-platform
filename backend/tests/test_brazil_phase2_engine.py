@@ -17,7 +17,7 @@ Additional boundary tests:
   T2  — IRRF simplified vs legal deduction competition
   T3  — 2026 IRRF reduction curve (R$5k zero-tax, R$5k–R$7.35k phase-out, above)
   T4  — CPRB transition 50% CPP reduction (10% instead of 20%)
-  T5  — Fail-closed: simple mode blocked (BR_SIMPLE_MODE_UNSUPPORTED)
+  T5  — Simple mode runs: gross minus unpaid leave, no statutory deductions
   T6  — Employer charges: RAT × FAP composition
   T7  — Salário-Família not awarded above ceiling
   T8  — Vale-Transporte deduction capped at 6% of base salary
@@ -591,12 +591,11 @@ class TestBrazilEngineIntegration:
 
         assert result.br_cpp_employer == D("1000.00")  # 10000 × 10%
 
-    def test_T5_simple_mode_blocked(self):
-        """T5: BR simple mode must raise the handled blocked error (clean 4xx)."""
+    def test_T5_simple_mode_runs_without_statutory(self):
+        """T5: Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave)."""
         ctx = make_ctx("5000.00", basic="5000.00", brazil_inputs=self._inputs())
-        with pytest.raises(BrazilCalculationBlockedError) as exc_info:
-            calculate_payroll(ctx, calculation_mode="simple")
-        assert exc_info.value.key == "BR_SIMPLE_MODE_UNSUPPORTED"
+        result = calculate_payroll(ctx, calculation_mode="simple")
+        assert result.net_pay == D("5000.00") and result.tds == 0
 
     def test_non_br_countries_unaffected(self):
         """All br_* result fields default to zero for non-BR countries."""

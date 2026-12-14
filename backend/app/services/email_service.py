@@ -1769,6 +1769,31 @@ def send_account_deactivated_email(
     }, db=db, organization_id=organization_id, from_display_name_override=SECURITY_SENDER)
 
 
+def send_organization_access_added_email(
+    email: str,
+    first_name: str,
+    organization_name: str,
+    role_label: str,
+    actor_name: str,
+    added_at_display: str,
+    organization_id=None,
+    db=None,
+) -> bool:
+    """Catalog ID pending - see auth/service.py governance note (Class P1):
+    multi-organization sign-in added an existing login to another
+    organization. Notice only - no link, no password."""
+    return send_approval_email(email, "organization_access_added.html", {
+        "subject": f"You were added to {organization_name} on Zoiko Payroll",
+        "preheader": "Your login now opens another organization.",
+        "first_name": first_name,
+        "organization_name": organization_name,
+        "role_label": role_label or "Payroll Administrator",
+        "actor_name": actor_name or "an organization administrator",
+        "added_at_display": added_at_display,
+        "support_email": "",
+    }, db=db, organization_id=organization_id, from_display_name_override=SECURITY_SENDER)
+
+
 def send_registration_received(email: str, org_name: str, db=None):
     return send_approval_email(email, "registration_received.html", {
         "subject": f"Registration Received — {org_name} | Zoiko Payroll",

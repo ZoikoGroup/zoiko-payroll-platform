@@ -60,7 +60,7 @@ def _is_da(key: str, label: str) -> bool:
 
 # Countries whose payroll engine never reads a Basic split (monthly gross only; DE/JP/ZA treat the whole salary as Basic). Same list as the
 # Basic/HRA section of the Policy page (frontend policyCountryScope.js) - a Basic-based Overtime base saved for one of them falls back to gross.
-NO_BASIC_SPLIT_COUNTRIES = frozenset({"DE", "JP", "ZA", "BS", "BB", "BE", "BR", "KY", "DO", "FR", "GY", "IE", "IT", "JM", "MY", "MX", "PL", "PR", "SE", "TT"})
+NO_BASIC_SPLIT_COUNTRIES = frozenset({"DE", "JP", "ZA", "BS", "BB", "BE", "BR", "KY", "DO", "FR", "GY", "IE", "IT", "JM", "MY", "MX", "NZ", "PL", "PR", "SE", "TT"})
 
 
 def overtime_base(country: str, rule: dict, rule_row, policy, monthly_gross, basic, allowance_items) -> tuple:

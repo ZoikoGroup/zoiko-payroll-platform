@@ -383,7 +383,7 @@ def test_progress_reports_rows_dates_and_whether_2027_is_covered(db, pack):
 
 
 # ── engine reads the approved imported rows; a JP employee calculates end to end ───────────────────────────────
-def test_a_jp_employee_blocks_without_the_tables_and_calculates_from_approved_imported_rows(db, pack):
+def test_a_jp_employee_calculates_on_the_official_tables_until_approved_imported_rows_take_over(db, pack):
     from decimal import Decimal
 
     from app.modules.payroll import japan_super_admin as jsa, service
@@ -398,8 +398,11 @@ def test_a_jp_employee_blocks_without_the_tables_and_calculates_from_approved_im
         slabs = db.query(TaxSlab).filter(TaxSlab.jurisdiction_pack_id == pack.id, TaxSlab.organization_id.is_(None)).all()
         return _context(rate_map=rates, slabs=slabs)
 
-    with pytest.raises(MissingComplianceConfigurationError):             # nothing entered: every table is empty
-        japan.calculate(context())
+    # Nothing entered (every table empty): skip-and-continue (2026-12-13) calculates on the official NTA method and the
+    # Kyokai Kenpo table in code, and records it; the imported, approved rows below take over.
+    first = japan.calculate(context())["jp_result"]
+    assert first["jp_wht_branch"] == "NTA_STANDARD_PRIMARY"
+    assert {"JP_WITHHOLDING_STANDARD", "JP_KYOKAI_RATE_STANDARD"} <= {f["code"] for f in first["fallbacks"]}
 
     _import(db, pack, "JP_WHT_MONTHLY", [{"tax_column": "PRIMARY", "dependants": "0", "pay_from": "0", "pay_to": "", "tax_amount": "5000"}],
             dry_run=False)

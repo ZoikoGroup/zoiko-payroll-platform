@@ -16,10 +16,9 @@ def test_germany_simple_mode_is_blocked_before_statutory_calculation():
         country="DE",
     )
 
-    with pytest.raises(GermanyCalculationError) as exc_info:
-        calculate_payroll(context, "simple")
-
-    assert exc_info.value.code == "GERMANY_SIMPLE_MODE_UNSUPPORTED"
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    result = calculate_payroll(context, "simple")
+    assert result.net_pay == Decimal("3000.00") and result.tds == 0
 
 
 def test_simple_mode_remains_available_for_non_germany_payroll():

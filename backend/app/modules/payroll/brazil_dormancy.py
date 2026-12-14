@@ -33,10 +33,37 @@ DORMANT_MESSAGE = ("Brazil is not open for onboarding on this platform yet — B
                    "until its release gates (G1–G8) are signed.")
 
 
-def onboarding_enabled() -> bool:
+JURISDICTION_PAUSED_MESSAGE = ("Brazil is paused on this platform: Brazilian payroll, employees and sign-up are "
+                               "disabled until Zoiko re-opens the jurisdiction. Existing Brazilian data is kept.")
+
+
+def jurisdiction_enabled() -> bool:
+    """Owner decision 2026-12-10 ("pause Brazil like Mexico and Italy"): BR_JURISDICTION_ENABLED (default False)
+    pauses Brazil everywhere. While paused onboarding_enabled() reads False too, so every existing Brazil gate closes."""
     from app.config import settings
 
-    return bool(getattr(settings, "BR_TENANT_ONBOARDING_ENABLED", False))
+    return bool(getattr(settings, "BR_JURISDICTION_ENABLED", False))
+
+
+def jurisdiction_paused() -> bool:
+    return not jurisdiction_enabled()
+
+
+def pause_refusal(country: Optional[str]) -> Optional[str]:
+    """The paused message when `country` is Brazil and Brazil is paused; None otherwise."""
+    return JURISDICTION_PAUSED_MESSAGE if jurisdiction_paused() and is_brazil(country) else None
+
+
+def closed_message() -> str:
+    """The message for a closed Brazil gate: paused, or not yet open."""
+    return JURISDICTION_PAUSED_MESSAGE if jurisdiction_paused() else DORMANT_MESSAGE
+
+
+def onboarding_enabled() -> bool:
+    """The onboarding flag; always off while Brazil is paused."""
+    from app.config import settings
+
+    return jurisdiction_enabled() and bool(getattr(settings, "BR_TENANT_ONBOARDING_ENABLED", False))
 
 
 def is_brazil(country: Optional[str]) -> bool:
@@ -55,5 +82,5 @@ def entering_brazil_refusal(old_country: Optional[str], new_country: Optional[st
     Brazil while onboarding is disabled; None otherwise (including any change
     that does not involve Brazil, and an org that is already Brazilian)."""
     if is_brazil(new_country) and not is_brazil(old_country) and not onboarding_enabled():
-        return DORMANT_MESSAGE
+        return closed_message()
     return None

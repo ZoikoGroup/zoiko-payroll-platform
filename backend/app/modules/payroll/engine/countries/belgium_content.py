@@ -327,11 +327,17 @@ LIST_VOCABULARIES = {
     "be_supported_pay_bases": PAY_BASES,
     "be_supported_worker_categories": WORKER_CATEGORIES,
     "be_supported_contract_types": CONTRACT_TYPES,                       # G-23
+    "be_onss_manual_base_categories": WORKER_CATEGORIES,                 # BE-016 (2026-12-11)
 }
 CHOICE_VOCABULARIES = {
     "be_rounding_onss": ROUNDING_RULES,
     "be_rounding_withholding": ROUNDING_RULES,
     "be_rounding_holiday": ROUNDING_RULES,
+    # 2026-12-11: one documented value each (the code standard, standard_values.py), so the console can set them.
+    "be_wht_applicability_rule": ("ANNEX3_RESIDENT",),
+    "be_wht_taxable_basis_rule": ("GROSS_MINUS_ONSS",),
+    "be_wht_period_strategy": ("ANNUALISE_MONTHLY",),
+    "be_ot_threshold_rule": ("ANNUAL_HOURS_LIMIT",),
 }
 
 # ── Display text (the specification's own wording) ────────────────────────

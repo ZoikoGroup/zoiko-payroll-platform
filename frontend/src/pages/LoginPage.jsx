@@ -6,6 +6,7 @@ import { ROLE_DEFAULT_REDIRECT, VALID_ROLES } from "../config/roles";
 import { useAuth } from "../context/AuthContext";
 import PublicAssistWidget from "../modules/assist/PublicAssistWidget";
 import MfaLoginStep from "../components/MfaLoginStep";
+import OrganizationPickerStep from "../components/auth/OrganizationPickerStep";
 import AuthLayout from "../components/auth/AuthLayout";
 import SocialSignInButtons from "../components/auth/SocialSignInButtons";
 import { AUTH_LABEL, AuthAlert, AuthPrimaryButton, authInputClass } from "../components/auth/authUi";
@@ -48,6 +49,15 @@ function readGoogleMfaStep() {
   return { mode: fragment.get("mfa_mode") === "enroll" ? "enroll" : "challenge", mfaToken };
 }
 
+// Multi-organization sign-in after a Google / Microsoft / Apple redirect:
+// #selection_token= (fragment only, single use, minutes) - the person belongs
+// to more than one organization and chooses one here.
+function readSelectionStep() {
+  const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const selectionToken = fragment.get("selection_token");
+  return selectionToken ? { selectionToken, organizations: null } : null;
+}
+
 // Why the last session ended, in words (state set by AuthContext from
 // service/api.js): the server's own reason when it gave one, else the
 // client's. One generic line made every sign-out look the same.
@@ -80,10 +90,12 @@ export default function LoginPage() {
   // — or straight after Google Sign-In for a registered account that owes its
   // second factor (see readGoogleMfaStep).
   const [mfaStep, setMfaStep] = useState(readGoogleMfaStep);
+  // {selectionToken, organizations} when the person must choose an organization.
+  const [selectionStep, setSelectionStep] = useState(readSelectionStep);
 
-  // The MFA token arrived in the URL fragment: drop it from the address bar.
+  // The MFA / selection token arrived in the URL fragment: drop it from the address bar.
   useEffect(() => {
-    if (window.location.hash.includes("mfa_token=")) {
+    if (window.location.hash.includes("mfa_token=") || window.location.hash.includes("selection_token=")) {
       window.history.replaceState(null, "", window.location.pathname);
     }
   }, []);
@@ -102,6 +114,20 @@ export default function LoginPage() {
     navigate(from, { replace: true });
   }
 
+  // The next step after any first factor or organization choice.
+  async function handleSignInStep(data) {
+    if (data.organization_selection_required) {
+      setSelectionStep({ selectionToken: data.selection_token, organizations: data.organizations || null });
+      return;
+    }
+    setSelectionStep(null);
+    if (data.mfa_required || data.mfa_enrollment_required) {
+      setMfaStep({ mode: data.mfa_required ? "challenge" : "enroll", mfaToken: data.mfa_token });
+      return;
+    }
+    await completeSignIn(data);
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setLocalError(null);
@@ -112,11 +138,7 @@ export default function LoginPage() {
         body: { email, password },
       });
       storeRememberedEmail(email, remember);
-      if (data.mfa_required || data.mfa_enrollment_required) {
-        setMfaStep({ mode: data.mfa_required ? "challenge" : "enroll", mfaToken: data.mfa_token });
-        return;
-      }
-      await completeSignIn(data);
+      await handleSignInStep(data);
     } catch (err) {
       setLocalError(err.message || "Unable to sign in. Please check your credentials.");
     } finally {
@@ -127,7 +149,17 @@ export default function LoginPage() {
   return (
     <AuthLayout>
       <div className="mx-auto w-full max-w-[420px]">
-        {mfaStep ? (
+        {selectionStep ? (
+          <OrganizationPickerStep
+            selectionToken={selectionStep.selectionToken}
+            organizations={selectionStep.organizations}
+            onResult={handleSignInStep}
+            onCancel={() => {
+              setSelectionStep(null);
+              setPassword("");
+            }}
+          />
+        ) : mfaStep ? (
           <MfaLoginStep
             mode={mfaStep.mode}
             mfaToken={mfaStep.mfaToken}

@@ -11,7 +11,8 @@ Zealand organisation router:
   * The organisation is always the caller's own; no route takes an org id,
     and every child id is checked against that organisation in the service.
   * Reads need a payroll operator; writes need an org admin and a reason;
-    approvals and reveals are four-eyes in the service (spec §13).
+    records need one identified approver (owner decision 2026-12-10); the
+    identifier reveal, filings and parallel-run acceptances stay four-eyes.
   * PESEL / NIP / NRS are returned masked everywhere; the single-use reveal
     response is the only one that carries the value (PL-025).
 """
@@ -101,7 +102,7 @@ def pl_list_registrations(current_user=Depends(get_current_payroll_operator), db
     return _list(db, pl._models().PayrollPlEmployerRegistration, _org_id(current_user))
 
 
-@router.post("/employer-registrations", summary="Record a DRAFT Poland employer registration (org admin)")
+@router.post("/employer-registrations", summary="Record a Poland employer registration, live on save (org admin)")
 def pl_create_registration(body: Dict[str, Any] = Body(...), current_user=Depends(get_current_org_admin),
                            db: Session = Depends(get_db)):
     payload, reason = _split(body)
@@ -109,12 +110,12 @@ def pl_create_registration(body: Dict[str, Any] = Body(...), current_user=Depend
                                                           _actor(current_user), reason))
 
 
-@router.post("/employer-registrations/{row_id}/approve", summary="Approve an employer registration (four-eyes)")
+@router.post("/employer-registrations/{row_id}/approve", summary="Approve an employer registration (no-op once live)")
 def pl_approve_registration(row_id: int, current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
     return _commit(db, pl.approve_pl_employer_registration(db, _org_id(current_user), row_id, _actor(current_user)))
 
 
-@router.post("/employer-registrations/{row_id}/verify", summary="Verify or reject an ACTIVE registration (four-eyes)")
+@router.post("/employer-registrations/{row_id}/verify", summary="Verify or reject an ACTIVE registration")
 def pl_verify_registration(row_id: int, body: Dict[str, Any] = Body(...),
                            current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
     return _commit(db, pl.verify_pl_employer_registration(db, _org_id(current_user), row_id, _actor(current_user),
@@ -122,7 +123,7 @@ def pl_verify_registration(row_id: int, body: Dict[str, Any] = Body(...),
 
 
 @router.post("/employer-registrations/{row_id}/nrs",
-             summary="Put the ZUS contribution account (NRS) on file for a DRAFT registration (masked response)")
+             summary="Put the ZUS contribution account (NRS) on a registration that has none (masked response)")
 def pl_set_nrs(row_id: int, body: Dict[str, Any] = Body(...), current_user=Depends(get_current_org_admin),
                db: Session = Depends(get_db)):
     row = pl.set_pl_employer_nrs(db, _org_id(current_user), row_id, body.get("nrs"), _actor(current_user))
@@ -137,7 +138,7 @@ def pl_list_profiles(employee_id: int, current_user=Depends(get_current_payroll_
     return _list(db, pl._models().PayrollPlWorkerProfile, _org_id(current_user), employee_id)
 
 
-@router.post("/employees/{employee_id}/worker-profiles", summary="Record a DRAFT worker statutory profile")
+@router.post("/employees/{employee_id}/worker-profiles", summary="Record a worker statutory profile, live on save")
 def pl_create_profile(employee_id: int, body: Dict[str, Any] = Body(...), current_user=Depends(get_current_org_admin),
                       db: Session = Depends(get_db)):
     payload, reason = _split(body)
@@ -145,7 +146,7 @@ def pl_create_profile(employee_id: int, body: Dict[str, Any] = Body(...), curren
                                                    _actor(current_user), reason))
 
 
-@router.post("/worker-profiles/{row_id}/approve", summary="Approve a worker statutory profile (four-eyes)")
+@router.post("/worker-profiles/{row_id}/approve", summary="Approve a worker statutory profile (no-op once live)")
 def pl_approve_profile(row_id: int, current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
     return _commit(db, pl.approve_pl_worker_profile(db, _org_id(current_user), row_id, _actor(current_user)))
 
@@ -164,7 +165,7 @@ def pl_create_statement(employee_id: int, body: Dict[str, Any] = Body(...),
                                                 _actor(current_user)))
 
 
-@router.post("/statements/{row_id}/approve", summary="Approve a statement (four-eyes)")
+@router.post("/statements/{row_id}/approve", summary="Approve a statement (one person)")
 def pl_approve_statement(row_id: int, current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
     return _commit(db, pl.approve_pl_declaration(db, _org_id(current_user), row_id, _actor(current_user)))
 
@@ -182,7 +183,7 @@ def pl_list_ppk(employee_id: int, current_user=Depends(get_current_payroll_opera
     return _list(db, pl._models().PayrollPlPpkParticipation, _org_id(current_user), employee_id)
 
 
-@router.post("/employees/{employee_id}/ppk", summary="Record a DRAFT PPK participation version")
+@router.post("/employees/{employee_id}/ppk", summary="Record a PPK participation version, live on save")
 def pl_create_ppk(employee_id: int, body: Dict[str, Any] = Body(...), current_user=Depends(get_current_org_admin),
                   db: Session = Depends(get_db)):
     payload, reason = _split(body)
@@ -190,7 +191,7 @@ def pl_create_ppk(employee_id: int, body: Dict[str, Any] = Body(...), current_us
                                                       _actor(current_user), reason))
 
 
-@router.post("/ppk/{row_id}/approve", summary="Approve a PPK participation version (four-eyes)")
+@router.post("/ppk/{row_id}/approve", summary="Approve a PPK participation version (no-op once live)")
 def pl_approve_ppk(row_id: int, current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
     return _commit(db, pl.approve_pl_ppk_participation(db, _org_id(current_user), row_id, _actor(current_user)))
 
@@ -230,7 +231,7 @@ def pl_create_episode(employee_id: int, body: Dict[str, Any] = Body(...), curren
     return pl.episode_view(row, restricted=False)
 
 
-@router.post("/incapacity-episodes/{row_id}/approve", summary="Approve an incapacity episode (four-eyes)")
+@router.post("/incapacity-episodes/{row_id}/approve", summary="Approve an incapacity episode (one person)")
 def pl_approve_episode(row_id: int, current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
     row = pl.approve_pl_incapacity_episode(db, _org_id(current_user), row_id, _actor(current_user))
     db.commit()

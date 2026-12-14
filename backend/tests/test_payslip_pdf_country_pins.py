@@ -40,7 +40,8 @@ PINNED = {
     "HK": "d1ea69b4fb2423094eb2f100eba15f577d53630f4f32da5a90ecac4fe7c8ac97",
     "SG": "fa91c3a603d28e5e592b3a8fce4d4aba4c191a6c9f29baf367395314cd35f8e1",
     "IN": "729e657d4a94a7277d488cd883f82108a23fe61d20d0288b5d1bd5024aceb24c",
-    "NL": "78ba1f6bf7e18da2d10371040201d7e5a196d4b5fe041469abb30be074b50cdf",
+    # NL re-recorded 2026-12-13 (QA bug 11): Dutch money style (€ 3.500,00, 3.000,00), same as the screen and run preview.
+    "NL": "c6e95e833e24c240b0eefb2a1f8e7fceeaf037177c5853bd19260f099565b23d",
 }
 
 

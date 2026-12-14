@@ -939,6 +939,9 @@ class PayrollContext:
     # fallback. Each is optional at the type level so every non-SA caller is
     # unaffected.
     sa_statutory_profile: object = None      # EmployeeStatutoryProfile | None
+    # The Saudi facts on the employee record (identity type, recorded worker class / cohort / wage, joining date), used
+    # when no profile is in force (skip-and-continue, owner decisions 2026-12-10).
+    sa_recorded_facts: dict = None
     sa_organization_id: int = None
     sa_employee_id: int = None
     # The GOSI branch selector + the pension-system cohort the worker is on.
@@ -1009,6 +1012,7 @@ class PayrollContext:
     nz_kiwisaver: object = None               # ACTIVE KiwiSaver election
     nz_authority_deductions: list = None      # APPROVED authority notices
     nz_work_pattern: object = None            # ACTIVE work pattern
+    nz_standard_values: bool = True           # code standard treatments / IRD values fill REVIEW or empty (2026-12-12)
     nz_accumulators: dict = None              # {obligation: YTD before this payday}; missing = unknown
     nz_hours: Decimal = None                  # paid hours this period (minimum-wage test)
     nz_hours_source: str = None               # ATTENDANCE / WORK_PATTERN
@@ -1054,6 +1058,11 @@ class PayrollContext:
     my_components: dict = None                # {"BASIC_SALARY": ..., "OVERTIME": ...}; must add up to gross
     my_declarations: list = None              # PayrollMyTaxDeclaration rows (only APPROVED in force count)
     my_ytd: dict = None                       # {accumulator: sum before this pay date}
+    # Owner decision 2026-12-10 (skip and continue): facts from the employee record fill a blank worker profile;
+    # the PCB tax facts (category / child units / disability) and the TP1 reliefs claimed in earlier months.
+    my_employee_facts: dict = None            # {citizenship, date_of_birth, tax_residence}
+    my_tax_facts: dict = None                 # {category, child_units, disabled, spouse_disabled}
+    my_tp1_earlier: Decimal = None            # sum of approved TP1 claims starting before the period, same year
     my_organization_id: int = None
     my_legal_entity_id: int = None
     my_employee_id: int = None
@@ -1090,6 +1099,10 @@ class PayrollContext:
     be_exceptional_reference: Decimal = None  # annual reference remuneration for exceptional withholding
     be_ytd: dict = None                       # {accumulator: sum before this pay date}
     be_pack_version: str = None               # pack id / version recorded in the trace (BE-010)
+    # Code standard values (standard_values.py) fill what the pack does not provide; False = the pack only
+    # (a snapshot frozen before 2026-12-11 replays that way).
+    be_standard_values: bool = True
+    be_declared_facts: dict = None            # optional be_* facts from the employee record (import / form)
     be_organization_id: int = None
     be_legal_entity_id: int = None
     be_employee_id: int = None

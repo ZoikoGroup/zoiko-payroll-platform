@@ -117,6 +117,11 @@ def test_components_exceeding_gross_block():
 def test_review_component_blocks_and_lump_sum_path_blocks():
     pack = _pack()
     classes = components.earning_classes(pack)
+    # Standard treatment (owner decision 2026-12-12): an unsigned allowance is salary or wages, listed on the payslip.
+    standard = components.obligation_base("PAYE", [("ALLOWANCE", D("50"))], classes, pack)
+    assert standard["base"] == D("50") and any("NZ_STANDARD_VALUE" in w for w in pack.warnings)
+    assert components.obligation_base("PAYE", [("REIMBURSEMENT", D("50"))], classes, pack)["base"] == D("0")
+    pack.standard = False                                                # strict: REVIEW blocks
     _blocked(lambda: components.obligation_base("PAYE", [("ALLOWANCE", D("50"))], classes, pack),
              "NZ_EARNING_CLASS_REVIEW:PAYE:ALLOWANCE")
     _blocked(lambda: components.obligation_base("PAYE", [("BONUS", D("50"))], classes, pack),
@@ -186,6 +191,10 @@ def test_me_applies_the_annual_credit_and_needs_its_table():
     assert m - me == D("10.00")                                          # TEST 520 / 52
     no_ietc = _pack(drop_tables=("NZ_IETC",))
     tc2 = paye.resolve_tax_code(tax_profile(tax_code="ME"), no_ietc)
+    # An empty IETC table uses the IRD code standard ($520 a year from $24,000 to $66,000) and says so.
+    assert m - paye.calculate_paye(weekly, tc2, tax_profile(tax_code="ME"), "WEEKLY", PAYDAY, no_ietc).paye == D("10.00")
+    assert any("ietc_parameters" in w for w in no_ietc.warnings)
+    no_ietc.standard = False                                             # strict: the empty table blocks
     _blocked(lambda: paye.calculate_paye(weekly, tc2, tax_profile(tax_code="ME"), "WEEKLY", PAYDAY, no_ietc),
              "NZ_TABLE_EMPTY:ietc_parameters")
 

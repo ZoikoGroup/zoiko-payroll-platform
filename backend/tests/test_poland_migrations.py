@@ -231,6 +231,8 @@ def test_deploy_drift_filter_explains_every_pl_object():
                     "payroll_runs": {"my_approval_fingerprint", "be_approval_fingerprint"}}  # + MY P2, BE P2
     assert {t: columns.pop(t, None) for t in MX_LIFECYCLE_COLUMNS} == MX_LIFECYCLE_COLUMNS
     assert {t: columns.pop(t, None) for t in CERT_RUN_PACK_COLUMNS} == CERT_RUN_PACK_COLUMNS  # + e4b7c2a9d1f3
+    from tests._mx_lifecycle_pending import pop_login_identity_columns
+    assert pop_login_identity_columns(columns)   # + multi-org M1 login identities (9d4b6e2f7a1c)
     assert {t: columns.pop(t, None) for t in BE_BLOCK_B_COLUMNS} == BE_BLOCK_B_COLUMNS  # + Belgium Block B (2943a0490b5b)
     # Malaysia P2 / Belgium P2 shared columns, payslip templates and Mexico m21 on the same chain.
     assert columns == {**{t: SHARED[t] | my_be_shared[t] for t in SHARED}, **MX_M21}
@@ -351,8 +353,8 @@ def test_employer_registration_rules(model_engine):
                                              accident_rate_to=date(2027, 3, 31), accident_rate_evidence_ref="notice"))
     # ACTIVE needs a different approver; one ACTIVE open row per legal employer.
     _rejects(engine, metadata, t, **_employer(status="ACTIVE"))
-    _rejects(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=7))
-    _insert(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=8))
+    # Owner decision 2026-12-10 (f3a8c6e1d4b7): one identified approver, who may be the creator.
+    _insert(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=7))
     _rejects(engine, metadata, t, **_employer(status="ACTIVE", created_by_id=7, approved_by_id=8))
     _insert(engine, metadata, t, **_employer(status="SUPERSEDED"))
 
@@ -395,8 +397,8 @@ def test_declaration_rules(model_engine):
     _rejects(engine, metadata, t, **_declaration(evidence_ref=None))             # PL-005
     _rejects(engine, metadata, t, **_declaration(declaration_type="PIT3"))
     _rejects(engine, metadata, t, **_declaration(source_channel="EMAIL"))
-    _rejects(engine, metadata, t, **_declaration(status="APPROVED", created_by_id=3, approved_by_id=3))
-    _insert(engine, metadata, t, **_declaration(status="APPROVED", created_by_id=3, approved_by_id=4))
+    # Owner decision 2026-12-10 (f3a8c6e1d4b7): one identified approver, who may be the creator.
+    _insert(engine, metadata, t, **_declaration(status="APPROVED", created_by_id=3, approved_by_id=3))
     _rejects(engine, metadata, t, **_declaration(status="WITHDRAWN"))
     _rejects(engine, metadata, t, **_declaration(status="SUPERSEDED"))
     _rejects(engine, metadata, t, **_declaration(effective_to=date(2025, 12, 31)))

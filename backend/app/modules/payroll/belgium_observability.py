@@ -29,7 +29,7 @@ logger = logging.getLogger("zoiko.belgium")
 EVENTS = ("be.calculation.blocked", "be.run.approval_refused", "be.filing.state", "be.filing.refused",
           "be.payslip.pdf_refused", "be.identifier.reveal")
 _IDS = ("organization_id", "run_id", "employee_id", "filing_id", "vault_id", "payslip_id")
-_TEXT = {"code": re.compile(r"^BE_[A-Z0-9_]{2,60}(:[a-z0-9_.\-]{1,60})?$"),
+_TEXT = {"code": re.compile(r"^BE_[A-Z0-9_]{2,60}(:[A-Za-z0-9_.\-]{1,60})?$"),
          "form": re.compile(r"^[A-Z0-9_]{2,20}$"), "state": re.compile(r"^[A-Z_]{2,30}$")}
 ALLOWED = frozenset(("event", "count", *_IDS, *_TEXT))
 

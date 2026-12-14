@@ -37,7 +37,7 @@ def _pack(on=PAY, **over):
             rows.pop(key, None)
         else:
             rows[key] = value if isinstance(value, dict) else _row(key, value)
-    return BePack(rows, [], 1, on)
+    return BePack(rows, [], 1, on, standard=False)                    # the pack reader alone
 
 
 def _registration(**over):

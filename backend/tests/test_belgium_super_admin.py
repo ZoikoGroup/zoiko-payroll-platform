@@ -150,10 +150,16 @@ def test_text_rows_use_the_key_vocabulary(db, seeded):
     freq = _rate(db, seeded, "be_supported_pay_frequencies")
     with pytest.raises(BadRequestException, match="unknown value"):
         _update(db, "rate", freq.id, EDITOR, textValue="MONTHLY,HOURLY", reason="r", sourceDocumentId=src.id)
-    nov = _rate(db, seeded, "be_ot_threshold_rule")                 # no vocabulary yet
+    nov = _rate(db, seeded, "be_hol_wc_simple_rule")                # no vocabulary yet
     with pytest.raises(BadRequestException, match="no signed vocabulary"):
         _update(db, "rate", nov.id, EDITOR, textValue="WEEKLY_38", reason="r", sourceDocumentId=src.id)
     _update(db, "rate", nov.id, EDITOR, textValue="NOT_SUPPORTED", reason="r", sourceDocumentId=src.id)
+    # 2026-12-11: the rule keys that had no vocabulary now take their one documented value.
+    threshold = _rate(db, seeded, "be_ot_threshold_rule")
+    with pytest.raises(BadRequestException, match="must be one of"):
+        _update(db, "rate", threshold.id, EDITOR, textValue="WEEKLY_38", reason="r", sourceDocumentId=src.id)
+    _update(db, "rate", threshold.id, EDITOR, textValue="annual_hours_limit", reason="r", sourceDocumentId=src.id)
+    assert _rate(db, seeded, "be_ot_threshold_rule").text_value == "ANNUAL_HOURS_LIMIT"
 
 
 def test_value_slots_follow_the_key_kind(db, seeded):

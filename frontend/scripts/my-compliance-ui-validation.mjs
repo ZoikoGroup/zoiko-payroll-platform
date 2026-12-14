@@ -54,7 +54,8 @@ check("NRIC rejects the backend's invalid vectors", () => {
 });
 check("Malaysia employee field specs mirror MYEmployeeValidation", () => {
   const keys = COUNTRY_FIELD_SPECS.MY.map((s) => s.key);
-  assert(JSON.stringify(keys) === JSON.stringify(["passport_number", "swift_bic", "bank_account"]), keys.join(","));
+  assert(JSON.stringify(keys) === JSON.stringify(["my_citizenship", "my_tax_residence", "my_tax_category", "my_child_units",
+    "my_disabled", "my_spouse_disabled", "passport_number", "swift_bic", "bank_account"]), keys.join(","));
   ["national_id", "nric", "tin", "tax_number", "epf_no", "socso_no"].forEach((k) =>
     assert(!keys.includes(k), `${k} is vault-only`));
   const bic = COUNTRY_FIELD_SPECS.MY.find((s) => s.key === "swift_bic");

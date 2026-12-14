@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { API_BASE } from "../api/client";
 import { REGISTRATION_COUNTRIES } from "./registrationRegions";
 
-export const DEFAULT_PAUSED_COUNTRIES = ["Italy"];
+// Mexico and Brazil are paused by default too (MX_ / BR_JURISDICTION_ENABLED off, 2026-12-10).
+export const DEFAULT_PAUSED_COUNTRIES = ["Italy", "Mexico", "Brazil"];
 let pausedPromise = null;
 
 export function loadPausedCountries() {

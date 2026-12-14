@@ -91,11 +91,13 @@ BRANCHES = ("PENSION_NEW", "PENSION_LEGACY", "SANED", "OCCUPATIONAL_HAZARDS")
 OBLIGATIONS = ("GOSI", "WPS", "EOS")
 TREATMENTS = ("INCLUDED", "EXCLUDED", "REVIEW")
 # sa_rate_selection_basis (SA-007): which date inside the contribution month
-# selects the branch row. PENDING_G1 = not yet signed — a contribution month
-# in which two rows of the same branch are both in force BLOCKS.
+# selects the branch row. PENDING_G1 = not yet signed; the engine then uses the
+# contribution-month END (owner decision 2026-12-10, skip-and-continue).
 RATE_SELECTION_BASES = ("CONTRIBUTION_MONTH_START", "CONTRIBUTION_MONTH_END", "PENDING_G1")
 # sa_gosi_below_min_behaviour (SA-010): a registered contributory wage below
-# a branch minimum either BLOCKS (default) or is raised to the minimum.
+# a branch minimum is raised to the minimum (FLOOR, as GOSI charges it). The
+# engine applies FLOOR even where an older pack still says BLOCK (owner
+# decision 2026-12-10, skip-and-continue).
 BELOW_MIN_BEHAVIOURS = ("BLOCK", "FLOOR")
 ROUNDING_MODES = ("HALF_UP", "DOWN", "UP")
 
@@ -148,9 +150,9 @@ SA_PARAMETER_KEYS = {
 #  source, pending_g1)
 SA_SCALAR_CONTENT = (
     ("sa_rate_selection_basis", "GOSI rate selection inside a contribution month (SA-007)",
-     None, None, None, "PENDING_G1", "S1", True),
+     None, None, None, "CONTRIBUTION_MONTH_END", "S1", True),
     ("sa_gosi_below_min_behaviour", "Registered wage below a branch minimum (SA-010)",
-     None, None, None, "BLOCK", "S4", True),
+     None, None, None, "FLOOR", "S4", True),
     ("sa_rounding_mode", "SAR rounding mode, per branch and per side (SA-009)",
      None, None, None, "HALF_UP", "S4", True),
     ("sa_rounding_precision", "SAR rounding precision (decimals)", None, None, "2", None, "S4", True),

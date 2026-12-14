@@ -825,10 +825,22 @@ def _clean(payload: dict, fields, *, required=()) -> dict:
 
 
 # ── versioned records with a second person's approval ──────────────────────
+_SCOPE = object()
+
+
+def be_require_approver(approver, what: str, **audit) -> None:
+    """Owner decision 2026-12-11 (like Poland / Malaysia): Belgian payroll records need ONE identified person; the
+    preparer may approve their own record. Identifier reveal, filings, payment batches and parallel-run acceptance
+    keep their second person."""
+    from app.modules.payroll.service import require_four_eyes
+
+    require_four_eyes(None, approver, what, **audit)
+
+
 def _create_version(db: Session, model, organization_id: int, data: dict, actor_id, label: str, reason: str,
-                    scope: dict):
-    """A DRAFT version; previous_version_id points at the latest row of the
-    same scope (or the explicitly superseded row)."""
+                    scope: dict, activate_keys=_SCOPE):
+    """A new version, ACTIVE on save (owner decision 2026-12-11, one person); previous_version_id points at the
+    latest row of the same scope (or the explicitly superseded row)."""
     explicit = data.pop("supersedes_id", None)
     if explicit is not None:
         prior = db.query(model).filter(model.id == explicit, model.organization_id == organization_id,
@@ -846,22 +858,30 @@ def _create_version(db: Session, model, organization_id: int, data: dict, actor_
     db.flush()
     _audit(db, actor_id, "created", label, row.id, new={"effective_from": data["effective_from"].isoformat()},
            reason=reason)
-    return row
+    be_require_approver(actor_id, f"Saving a Belgium {label.replace('_', ' ')}", db=db, entity_type=label,
+                        entity_id=row.id, current_status=row.status)
+    return _activate(db, model, organization_id, row, actor_id, label,
+                     tuple(scope) if activate_keys is _SCOPE else activate_keys)
 
 
 def _approve_version(db: Session, model, organization_id: int, row_id: int, actor_id, label: str, scope_keys):
-    """Four-eyes approval (approver != creator, shared require_four_eyes). An
-    earlier ACTIVE version of the same scope that is still open is superseded
-    from this version's start; a later ACTIVE version refuses."""
-    from app.modules.payroll.service import require_four_eyes
-
+    """One-person approval (owner decision 2026-12-11) of a DRAFT version saved before records went live on
+    save; an ACTIVE version is already live."""
     row = db.query(model).filter(model.id == row_id, model.organization_id == organization_id).first()
     if row is None:
         raise NotFoundException(f"Belgium {label.replace('be_', '').replace('_', ' ')}")
+    if row.status == STATUS_ACTIVE:
+        return row                       # already live (saved ACTIVE): approving again changes nothing
     if row.status != STATUS_DRAFT:
         raise BadRequestException(f"Only a DRAFT {label.replace('_', ' ')} can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, f"Approving a Belgium {label.replace('_', ' ')}",
-                      db=db, entity_type=label, entity_id=row.id, current_status=row.status)
+    be_require_approver(actor_id, f"Approving a Belgium {label.replace('_', ' ')}",
+                        db=db, entity_type=label, entity_id=row.id, current_status=row.status)
+    return _activate(db, model, organization_id, row, actor_id, label, scope_keys)
+
+
+def _activate(db: Session, model, organization_id: int, row, actor_id, label: str, scope_keys):
+    """An earlier ACTIVE version of the same scope that is still open is superseded from this version's start; a
+    later ACTIVE version refuses."""
     start = row.effective_from
     if scope_keys is None:
         others = ([db.get(model, row.previous_version_id)] if row.previous_version_id else [])
@@ -933,8 +953,6 @@ def approve_be_employer_registration(db: Session, organization_id: int, row_id: 
 
 
 def verify_be_employer_registration(db: Session, organization_id: int, row_id: int, actor_id, outcome, reason):
-    from app.modules.payroll.service import require_four_eyes
-
     reason = _reason(reason)
     R = _models().PayrollBeEmployerRegistration
     row = db.query(R).filter(R.id == row_id, R.organization_id == organization_id).first()
@@ -945,8 +963,8 @@ def verify_be_employer_registration(db: Session, organization_id: int, row_id: i
         raise BadRequestException("outcome must be VERIFIED or REJECTED.")
     if row.status != STATUS_ACTIVE:
         raise BadRequestException("Only an ACTIVE employer registration is verified.")
-    require_four_eyes(row.created_by_id, actor_id, "Verifying a Belgium employer registration", db=db,
-                      entity_type="be_employer_registration", entity_id=row.id, current_status=row.status)
+    be_require_approver(actor_id, "Verifying a Belgium employer registration", db=db,
+                        entity_type="be_employer_registration", entity_id=row.id, current_status=row.status)
     old = row.verification_state
     row.verification_state = outcome
     db.flush()
@@ -1024,7 +1042,7 @@ def record_be_work_schedule(db: Session, organization_id: int, employee_id: int,
         row = _create_version_lineage(db, organization_id, data, actor_id, reason)
         return row
     return _create_version(db, _models().PayrollBeWorkSchedule, organization_id, data, actor_id,
-                           "be_work_schedule", reason, {"employee_id": employee.id})
+                           "be_work_schedule", reason, {"employee_id": employee.id}, activate_keys=None)
 
 
 def _create_version_lineage(db: Session, organization_id: int, data: dict, actor_id, reason: str):
@@ -1035,7 +1053,9 @@ def _create_version_lineage(db: Session, organization_id: int, data: dict, actor
     db.flush()
     _audit(db, actor_id, "created", "be_work_schedule", row.id,
            new={"effective_from": data["effective_from"].isoformat()}, reason=reason)
-    return row
+    be_require_approver(actor_id, "Saving a Belgium work schedule", db=db, entity_type="be_work_schedule",
+                        entity_id=row.id, current_status=row.status)
+    return _activate(db, S, organization_id, row, actor_id, "be_work_schedule", None)
 
 
 def approve_be_work_schedule(db: Session, organization_id: int, row_id: int, actor_id):
@@ -1122,16 +1142,14 @@ def _declaration(db: Session, organization_id: int, row_id: int):
 
 
 def approve_be_declaration(db: Session, organization_id: int, row_id: int, actor_id):
-    """Four-eyes approval; an earlier APPROVED declaration of the same type that
+    """One-person approval (owner decision 2026-12-11); an earlier APPROVED declaration of the same type that
     is still open is superseded from this one's start (never edited away)."""
-    from app.modules.payroll.service import require_four_eyes
-
     D = _models().PayrollBeDeclaration
     row = _declaration(db, organization_id, row_id)
     if row.status != "RECEIVED":
         raise BadRequestException("Only a RECEIVED declaration can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a Belgium declaration", db=db,
-                      entity_type="be_declaration", entity_id=row.id, current_status=row.status)
+    be_require_approver(actor_id, "Approving a Belgium declaration", db=db,
+                        entity_type="be_declaration", entity_id=row.id, current_status=row.status)
     start = row.effective_from
     for old in (db.query(D).filter(D.organization_id == organization_id, D.employee_id == row.employee_id,
                                    D.declaration_type == row.declaration_type, D.status == "APPROVED",
@@ -1336,13 +1354,17 @@ def delete_be_identifier(db: Session, organization_id: int, vault_id: int, actor
 
 
 def set_be_employer_onss(db: Session, organization_id: int, registration_id: int, raw, actor_id):
-    """Put the employer's ONSS number on file (vault) for a DRAFT registration."""
+    """Put the employer's ONSS number on file (vault) for a DRAFT registration, or (owner decision 2026-12-11:
+    registrations are ACTIVE on save) for an ACTIVE one that has no ONSS number yet - filling a blank identifier
+    reference, never changing one: a different number needs a new registration version."""
     R = _models().PayrollBeEmployerRegistration
     registration = db.query(R).filter(R.id == registration_id, R.organization_id == organization_id).first()
     if registration is None:
         raise NotFoundException("Belgium employer registration")
-    if registration.status != STATUS_DRAFT:
-        raise BadRequestException("The ONSS number is set on a DRAFT registration (create a new version).")
+    if registration.status not in (STATUS_DRAFT, STATUS_ACTIVE) or (
+            registration.status == STATUS_ACTIVE and registration.onss_number_vault_id is not None):
+        raise BadRequestException("This registration already has an ONSS number (or is superseded): save a new "
+                                  "registration version to change it.")
     row = create_be_identifier(db, organization_id, "ONSS", raw, actor_id,
                                legal_entity_id=registration.legal_entity_id)
     registration.onss_number_vault_id = row.id
@@ -1659,6 +1681,9 @@ def resolve_be_calc_inputs(db: Session, organization_id: int, employee, pay_date
         "be_pay_frequency": getattr(employee, "pay_frequency", None),
         "be_component_mappings": be_component_mapping_index(db, organization_id, pay_date),
         "be_date_of_birth": getattr(employee, "date_of_birth", None),
+        # 2026-12-11: the optional be_* facts of the employee record (used only where no Belgian record says otherwise)
+        "be_declared_facts": {k: v for k, v in (getattr(employee, "compliance_fields", None) or {}).items()
+                              if str(k).startswith("be_") and v not in (None, "")},
         **_be_working_time_inputs(db, organization_id, employee, period),
         **_be_holiday_absence_inputs(db, organization_id, employee, pay_date),
         "be_identifier_masked": _be_identifier_masked(db, organization_id, employee.id),
@@ -1676,7 +1701,7 @@ _BE_CTX_DECIMALS = ("gross", "basic", "hra", "special_allowance", "overtime", "a
 _BE_CTX_PLAIN = ("pay_frequency", "be_components", "be_source_periods", "be_pay_frequency", "be_pack_version",
                  "be_organization_id", "be_legal_entity_id", "be_employee_id", "trace_id", "be_component_mappings",
                  "be_allowance_items", "be_working_time", "be_indexation", "be_holiday", "be_identifier_masked",
-                 "be_onss_rate_table")
+                 "be_onss_rate_table", "be_declared_facts")
 _BE_CTX_DATES = ("pay_date", "be_pay_date", "period_start", "period_end", "be_date_of_birth")
 _BE_RECORD_KEYS = ("be_registration", "be_profile")
 _BE_LIST_KEYS = ("be_classifications", "be_schedules", "be_declarations", "be_absence_episodes",
@@ -1767,6 +1792,10 @@ def be_freeze_context(ctx, calculation_mode: str = "standard") -> dict:
         "maps": {k: {str(i): _strip(r) for i, r in (getattr(ctx, k, None) or {}).items()} for k in _BE_MAP_KEYS},
         "ytd": getattr(ctx, "be_ytd", None),
     }
+    if getattr(ctx, "be_standard_values", True) is not False:
+        from app.modules.payroll.engine.jurisdictions.belgium import standard_values as _standard
+
+        frozen["standardValues"] = _standard.SOURCE        # replay uses the same code standard values
     ref = _be_pack_ref(ctx, rate_frozen, slab_frozen)
     if ref is not None:
         frozen.update(version=2, packRef=ref)
@@ -1835,7 +1864,8 @@ def be_thaw_context(frozen: dict, db: Optional[Session] = None):
         **{k: records.get(k) for k in _BE_RECORD_KEYS},
         **{k: list(lists.get(k) or []) for k in _BE_LIST_KEYS},
         **{k: {int(i): r for i, r in (maps.get(k) or {}).items()} for k in _BE_MAP_KEYS},
-        be_ytd=frozen.get("ytd"), rate_map=rate_map, slabs=slabs)
+        be_ytd=frozen.get("ytd"), rate_map=rate_map, slabs=slabs,
+        be_standard_values=bool(frozen.get("standardValues")))
 
 
 def be_replay(frozen: dict, db: Optional[Session] = None):
@@ -2044,32 +2074,15 @@ def be_approval_fingerprint(db: Session, run) -> Optional[str]:
     return hashlib.sha256(_json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _input_creators(db: Session, organization_id: int, employee_ids: list, on: date) -> set:
-    """Users who created a Belgian record a payslip of the run depends on (in
-    force on the pay date): they may not approve the run (G-18)."""
-    m = _models()
-    creators = set()
-    for model in (m.PayrollBeWorkerProfile, m.PayrollBeEmploymentClassification, m.PayrollBeWorkSchedule):
-        rows = _in_force(db.query(model.created_by_id).filter(model.organization_id == organization_id,
-                                                              model.employee_id.in_(employee_ids),
-                                                              model.status.in_((STATUS_ACTIVE, STATUS_SUPERSEDED))),
-                         model, on).all()
-        creators |= {r[0] for r in rows if r[0] is not None}
-    R = m.PayrollBeEmployerRegistration
-    creators |= {r[0] for r in _in_force(db.query(R.created_by_id).filter(
-        R.organization_id == organization_id, R.status.in_((STATUS_ACTIVE, STATUS_SUPERSEDED))), R, on).all()
-        if r[0] is not None}
-    D = m.PayrollBeDeclaration
-    creators |= {r[0] for r in db.query(D.created_by_id).filter(D.organization_id == organization_id,
-                                                                D.employee_id.in_(employee_ids),
-                                                                D.status == "APPROVED").all() if r[0] is not None}
-    return creators
+# Owner decision 2026-12-11 (run like Poland / Malaysia): approval stops only on a missing pack, a payslip that did not
+# calculate or a negative net pay. Every other statutory exception (BSSC notice, sector agreement / scale inputs,
+# minimum wage, ...) stays on the payslip as a NOTE; the Dimona is a filing task (NOTE), not an approval condition.
+APPROVAL_BLOCKING_EXCEPTIONS = ("BE_NEGATIVE_NET",)
+PREFLIGHT_NOTE = "NOTE"
 
 
 def be_run_preflight(db: Session, run) -> list:
-    """[{code, employeeId, severity, message}] — BLOCK items refuse approval.
-    Block C: every employee's employment line needs an ACCEPTED Dimona IN
-    (BE-033); a correction payslip re-declares through DmfA, not Dimona."""
+    """[{code, employeeId, severity, message}] — only BLOCK items refuse approval; NOTE / PENDING items inform."""
     problems = []
     items = _be_run_facts(db, run, hashes="hashes", be_net="be_net", correctionOf="correctionOf",  # J2: paths only
                           exceptions="exceptions", employmentLine="employmentLine", demo="demo",
@@ -2079,27 +2092,22 @@ def be_run_preflight(db: Session, run) -> list:
     acknowledged = {(a["employeeId"], a["code"]) for a in _acknowledgements(run)}
     if pay_date is not None and pack is None:
         problems.append({"code": "BE_PACK_MISSING", "employeeId": None, "severity": "BLOCK",
-                         "message": "No active Belgium rule pack is in force on the pay date (content pending)."})
+                         "message": "No active Belgium rule pack is in force on the pay date."})
     for item in items:
         if item.hashes is None and item.be_net is None:              # no Belgian calculation stored
             problems.append({"code": "BE_PAYSLIP_BLOCKED", "employeeId": item.employee_id, "severity": "BLOCK",
                              "message": item.notes or "The Belgian calculation is blocked for this employee."})
             continue
-        if pay_date is not None and not item.correctionOf:
-            try:
-                decision = resolve_be_classification(db, run.organization_id, item.employee_id, pay_date,
-                                                     period_start=getattr(run, "period_start", None), pack=pack)
-                for blocked in decision["blocking"]:
-                    problems.append({"code": blocked["code"], "employeeId": item.employee_id, "severity": "BLOCK",
-                                     "message": blocked["reason"]})
-            except (BadRequestException, NotFoundException) as error:
-                problems.append({"code": "BE_RESOLVER_FAILED", "employeeId": item.employee_id, "severity": "BLOCK",
-                                 "message": getattr(error, "detail", str(error))})
         for exception in item.exceptions or []:
-            done = (item.employee_id, exception["code"]) in acknowledged
-            problems.append({"code": exception["code"], "employeeId": item.employee_id,
-                             "severity": "ACKNOWLEDGED" if done else "BLOCK", "exception": True,
-                             "message": exception.get("detail") or exception["code"]})
+            # A negative net pay blocks until acknowledged (with its recovery plan); every other exception is a NOTE.
+            if (item.employee_id, exception["code"]) in acknowledged:
+                severity = "ACKNOWLEDGED"
+            elif exception["code"].split(":")[0] in APPROVAL_BLOCKING_EXCEPTIONS:
+                severity = "BLOCK"
+            else:
+                severity = PREFLIGHT_NOTE
+            problems.append({"code": exception["code"], "employeeId": item.employee_id, "severity": severity,
+                             "exception": True, "message": exception.get("detail") or exception["code"]})
         from app.modules.payroll import belgium_demo
 
         if _be_demo_facts(item) and belgium_demo.be_is_demo_org(run.organization_id):
@@ -2112,8 +2120,8 @@ def be_run_preflight(db: Session, run) -> list:
             dimona = belgium_filing.dimona_status(db, run.organization_id, item.employee_id,
                                                   item.employmentLine, pay_date)
             if not dimona["ok"]:
-                problems.append({"code": dimona["code"], "employeeId": item.employee_id, "severity": "BLOCK",
-                                 "message": dimona["message"]})
+                problems.append({"code": dimona["code"], "employeeId": item.employee_id, "severity": PREFLIGHT_NOTE,
+                                 "message": dimona["message"] + " (file the Dimona; it does not stop approval)"})
     return problems
 
 
@@ -2131,6 +2139,7 @@ def be_run_preflight_view(db: Session, organization_id: int, run_id: int) -> dic
             "blocking": [p for p in problems if p["severity"] == "BLOCK"],
             "acknowledged": [p for p in problems if p["severity"] == "ACKNOWLEDGED"],
             "pending": [p for p in problems if p["severity"] == PREFLIGHT_PENDING],
+            "notes": [p for p in problems if p["severity"] == PREFLIGHT_NOTE],
             "approvable": not any(p["severity"] == "BLOCK" for p in problems),
             "fingerprint": {"approved": stored, "current": current,
                             "matches": stored is not None and stored == current}}
@@ -2163,11 +2172,9 @@ def before_run_transition(db: Session, run, next_status, actor_id) -> None:
             listing = "; ".join(f"{p['code']}" + (f" (employee #{p['employeeId']})" if p["employeeId"] else "")
                                 for p in blocking[:10])
             raise _conflict(f"Belgium: the run cannot be approved: {listing}")
-        if actor_id is None or actor_id == getattr(run, "created_by", None):
-            raise _conflict("Belgium: the run must be approved by a user other than its preparer (four-eyes).")
-        if actor_id in _input_creators(db, run.organization_id, [i.employee_id for i in items], run.pay_date):
-            raise _conflict("Belgium: the approver created a Belgian record these payslips use; a second person "
-                            "must approve (four-eyes).")
+        if actor_id is None:
+            raise _conflict("Belgium: the run approval needs an identified approver.")
+        # Owner decision 2026-12-11: one identified approver (the preparer / record creator may approve).
         run.be_approval_fingerprint = {"fingerprint": be_approval_fingerprint(db, run), "approvedBy": actor_id,
                                        "approvedAt": datetime.utcnow().isoformat(),
                                        "acknowledgements": _acknowledgements(run)}
@@ -2180,9 +2187,6 @@ def before_run_transition(db: Session, run, next_status, actor_id) -> None:
         if not stored.get("fingerprint") or stored["fingerprint"] != be_approval_fingerprint(db, run):
             raise _conflict(f"Belgium: the run cannot move to {status_name}: the payslips no longer match the "
                             "approved calculation (approval fingerprint).")
-        if next_status == PayrollStatus.AUTHORIZED and actor_id == stored.get("approvedBy"):
-            raise _conflict("Belgium: the run must be authorized by a user other than its approver (four-eyes); "
-                            "a repeated approval never advances the run.")
 
 
 def _be_payment_treatment_hold(db: Session, organization_id: int, run, items: list) -> dict:
@@ -2485,16 +2489,14 @@ def record_be_absence_episode(db: Session, organization_id: int, employee_id: in
 
 
 def approve_be_absence_episode(db: Session, organization_id: int, row_id: int, actor_id):
-    from app.modules.payroll.service import require_four_eyes
-
     Episode = _models().PayrollBeAbsenceEpisode
     row = db.query(Episode).filter(Episode.id == row_id, Episode.organization_id == organization_id).first()
     if row is None:
         raise NotFoundException("Belgium absence episode")
     if row.status != STATUS_DRAFT:
         raise BadRequestException("Only a DRAFT absence episode can be approved.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a Belgium absence episode", db=db,
-                      entity_type="be_absence_episode", entity_id=row.id, current_status=row.status)
+    be_require_approver(actor_id, "Approving a Belgium absence episode", db=db,
+                        entity_type="be_absence_episode", entity_id=row.id, current_status=row.status)
     row.status, row.approved_by_id, row.approved_at = STATUS_ACTIVE, actor_id, datetime.utcnow()
     db.flush()
     _audit(db, actor_id, "approved", "be_absence_episode", row.id, old={"status": STATUS_DRAFT},
@@ -2570,16 +2572,14 @@ def record_be_holiday_certificate(db: Session, organization_id: int, employee_id
 
 
 def approve_be_holiday_certificate(db: Session, organization_id: int, row_id: int, actor_id):
-    from app.modules.payroll.service import require_four_eyes
-
     Certificate = _models().PayrollBeHolidayCertificate
     row = db.query(Certificate).filter(Certificate.id == row_id, Certificate.organization_id == organization_id).first()
     if row is None:
         raise NotFoundException("Belgium holiday certificate")
     if row.status != STATUS_DRAFT:
         raise BadRequestException("Only a DRAFT holiday certificate can be approved; an approved one is immutable.")
-    require_four_eyes(row.created_by_id, actor_id, "Approving a Belgium holiday certificate", db=db,
-                      entity_type="be_holiday_certificate", entity_id=row.id, current_status=row.status)
+    be_require_approver(actor_id, "Approving a Belgium holiday certificate", db=db,
+                        entity_type="be_holiday_certificate", entity_id=row.id, current_status=row.status)
     if row.previous_version_id:
         old = db.get(Certificate, row.previous_version_id)
         if old is not None and old.status == "APPROVED":

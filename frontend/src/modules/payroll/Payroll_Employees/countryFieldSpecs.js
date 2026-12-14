@@ -624,9 +624,10 @@ export const COUNTRY_FIELD_SPECS = {
   ],
   // Poland — mirrors backend PLEmployeeValidation. PESEL and NIP are held ONLY
   // in the encrypted identifier vault (Poland statutory profile, spec §13) and
-  // are refused as employee fields; the run preflight needs a vault PESEL or a
-  // passport. plPeselIsValid / plNipIsValid above serve the vault form.
+  // are refused as employee fields; ZUS filings need a vault PESEL or a
+  // passport (payroll runs without one). plPeselIsValid / plNipIsValid serve the vault form.
   PL: [
+    ...REGISTRY_FIELD_SPECS.PL,
     { key: "passport_number", label: "Passport number (if no PESEL)", type: "text", placeholder: "6–20 letters/digits", upper: true, strip: " -", pattern: /^[A-Z0-9]{6,20}$/, error: "Passport number must be 6–20 letters/digits." },
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.PL).
     { key: "iban", label: "IBAN", type: "text", placeholder: "PL + 26 digits", upper: true, strip: " ", pattern: /^PL\d{26}$/, check: ibanPassesMod97, error: "Polish IBAN must be PL followed by 26 digits with a valid check digit." },
@@ -634,15 +635,19 @@ export const COUNTRY_FIELD_SPECS = {
   // Malaysia — mirrors backend MYEmployeeValidation. NRIC / TIN / EPF / SOCSO
   // numbers are held ONLY in the encrypted identifier vault and refused here.
   MY: [
+    // Optional PCB / EPF facts (owner decision 2026-12-10): blank = Malaysian citizen, resident, category 1.
+    ...REGISTRY_FIELD_SPECS.MY,
     { key: "passport_number", label: "Passport number (non-Malaysians)", type: "text", placeholder: "6–20 letters/digits", upper: true, strip: " -", pattern: /^[A-Z0-9]{6,20}$/, error: "Passport number must be 6–20 letters/digits." },
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.MY).
     { key: "swift_bic", label: "SWIFT / BIC", type: "text", placeholder: "8 or 11 characters", upper: true, strip: " ", pattern: /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/, error: "SWIFT/BIC must be 8 or 11 characters." },
     { key: "bank_account", label: "Account number", type: "text", placeholder: "6–20 digits", strip: " -", pattern: /^\d{6,20}$/, error: "Bank account number must be 6-20 digits." },
   ],
-  // Belgium — mirrors backend BEEmployeeValidation: IBAN only. NISS/INSZ is
+  // Belgium — mirrors backend BEEmployeeValidation: optional be_* facts + IBAN. NISS/INSZ is
   // held ONLY in the encrypted identifier vault (Phase 4) and is refused as
   // an employee field.
   BE: [
+    // Optional Belgian facts (2026-12-11): blank = white-collar 495, joint committee 200, indefinite, 38 h.
+    ...REGISTRY_FIELD_SPECS.BE,
     // Salary bank routing (backend bank_routing.py ROUTING_FIELDS.BE).
     { key: "iban", label: "IBAN", type: "text", placeholder: "BE + 14 digits", upper: true, strip: " ", pattern: /^BE\d{14}$/, check: ibanPassesMod97, error: "Belgian IBAN must be BE followed by 14 digits with a valid check digit." },
   ],

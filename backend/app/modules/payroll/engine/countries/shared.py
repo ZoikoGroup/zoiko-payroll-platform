@@ -113,6 +113,7 @@ _COMPONENT_POLICY_MODULES = {
     "CH": "app.modules.payroll.engine.countries.switzerland_content",
     "NZ": "app.modules.payroll.engine.countries.new_zealand_content",
     "NL": "app.modules.payroll.engine.countries.netherlands",
+    "SA": "app.modules.payroll.engine.countries.saudi_arabia",
 }
 
 

@@ -38,10 +38,11 @@ existing MISSING_COMPLIANCE_CONFIGURATION 400 handler applies unchanged).
 
 import calendar
 from datetime import date
+from types import SimpleNamespace
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP
 
 from app.modules.payroll.engine.base import PayrollContext
-from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
+from app.modules.payroll.engine.countries.shared import ComponentLedger, MissingComplianceConfigurationError
 from app.modules.payroll.engine.countries import saudi_arabia_content as _content
 from app.modules.payroll.engine.jurisdictions.saudi_arabia import labour as _labour
 
@@ -88,6 +89,45 @@ COMPONENT_OTHER = "OTHER_EARNINGS"
 
 # The scalar parameter catalog — the content file is the one source of truth.
 SA_PARAMETER_KEYS = _content.SA_PARAMETER_KEYS
+
+# ── Skip-and-continue (owner decisions 2026-12-10, same pattern as NL / IE / SE) ──
+# Component classification for shared.ComponentLedger: (kind, why, value-key prefixes only that component reads).
+# GOSI pension and SANED are mandatory social insurance and still block when their row is missing;
+# Occupational Hazards is employer-only and is skipped; the labour checks are skipped when their settings are
+# missing, but a real breach (deduction over the cap, overtime paid below the statutory amount) still blocks.
+COMPONENT_POLICY = {
+    "pension": ("MANDATORY", "GOSI pension (Saudi workers)", ()),
+    "saned": ("MANDATORY", "SANED unemployment insurance (Saudi workers)", ()),
+    "occupational_hazards": ("EMPLOYER_ONLY", "GOSI Occupational Hazards (employer only)", ()),
+    "deduction_check": ("CHECK", "Labour-Law deduction caps; a deduction over the cap still blocks",
+                        ("sa_loan_cap", "sa_damage_cap", "sa_aggregate_deduction_cap")),
+    "overtime_check": ("CHECK", "statutory overtime check; overtime paid below the statutory amount still blocks",
+                       ("sa_overtime_basic_premium", "sa_monthly_hours")),
+}
+
+# The documented values used when a fact or setting is not recorded (owner decisions 2026-12-10). Each use is kept in
+# the payslip's frozen snapshot (sa_result["fallbacks"]) for audit; no warning is shown (as for NL, 2026-12-09).
+SA_NEW_SYSTEM_START = date(2024, 7, 3)       # first GOSI registration on/after this date: new social-insurance system
+SA_DEFAULT_RATE_SELECTION_BASIS = BASIS_MONTH_END
+SA_DEFAULT_BELOW_MIN_BEHAVIOUR = BELOW_MIN_FLOOR
+SA_DEFAULT_ROUNDING = (MODE_HALF_UP, 2)
+_IDENTITY_WORKER_CLASS = {"NATIONAL_ID": WORKER_CLASS_SAUDI, "IQAMA": WORKER_CLASS_NON_SAUDI}
+# Facts the employee record may carry (compliance_fields) for an employee with no statutory profile.
+SA_RECORDED_FACTS = ("identity_type", "sa_worker_class", "sa_cohort", "sa_cohort_evidence_ref",
+                     "sa_contributory_wage", "sa_special_category")
+
+
+def recorded_facts(compliance_fields, date_of_joining=None) -> dict:
+    """The Saudi facts on the employee record (pure: the service and readiness share it)."""
+    fields = compliance_fields if isinstance(compliance_fields, dict) else {}
+    out = {name: fields.get(name) for name in SA_RECORDED_FACTS if fields.get(name) not in (None, "")}
+    # Only the first digit of the National ID / Iqama (1 = National ID, 2 = Iqama) — never the number itself.
+    number = str(fields.get("national_id_iqama") or "").strip()
+    if number[:1] in ("1", "2"):
+        out["identity_prefix"] = number[:1]
+    if date_of_joining is not None:
+        out["date_of_joining"] = date_of_joining
+    return out
 
 # ── Fallback-registry constants (engine/fallback_registry.py) ─────────────
 # Value is always None: Saudi Arabia has no engine fallback by design.
@@ -140,11 +180,18 @@ def _truthy(value) -> bool:
 
 
 def _fact(ctx, profile, name):
-    """A worker fact from the context, else the statutory profile."""
+    """A worker fact from the context, else the statutory profile, else (no profile in force) the employee record."""
     value = getattr(ctx, name, None)
     if value is None or value == "":
         value = getattr(profile, name, None) if profile is not None else None
+    if (value is None or value == "") and profile is None:
+        value = (getattr(ctx, "sa_recorded_facts", None) or {}).get(name)
     return value
+
+
+def _note(fallbacks, text: str) -> None:
+    if fallbacks is not None and text not in fallbacks:
+        fallbacks.append(text)
 
 
 class _Pack:
@@ -188,23 +235,63 @@ def _round_amount(value: Decimal, mode: str, precision: int) -> Decimal:
     return value.quantize(Decimal(1).scaleb(-precision), rounding=_DECIMAL_MODE[mode])
 
 
-def _rounding(pack: _Pack):
-    mode = pack.require_text("sa_rounding_mode", _content.ROUNDING_MODES)
-    precision = pack.require_amount("sa_rounding_precision")
-    if precision != precision.to_integral_value():
-        pack.block("sa_rounding_precision", f"precision {precision} is not a whole number")
-    return mode, int(precision)
+def _text_setting(pack: _Pack, key: str, allowed) -> str:
+    """A configured word setting, or "" when the row / value is missing or not one of `allowed`."""
+    row = pack.rate_map.get(key)
+    value = _upper(getattr(row, "text_value", None) if row is not None else None)
+    return value if value in allowed else ""
+
+
+def _rounding(pack: _Pack, fallbacks: list = None):
+    """SA-009 rounding; HALF_UP to 2 decimals when the pack does not say (owner decision 2026-12-10)."""
+    mode = _text_setting(pack, "sa_rounding_mode", _content.ROUNDING_MODES)
+    row = pack.rate_map.get("sa_rounding_precision")
+    raw = getattr(row, "flat_amount", None) if row is not None else None
+    precision = _dec(raw) if raw not in (None, "") else None
+    if precision is not None and (precision != precision.to_integral_value() or not 0 <= precision <= 6):
+        precision = None
+    if not mode or precision is None:
+        _note(fallbacks, "Rounding not configured in the pack: HALF_UP to 2 decimals used.")
+    return mode or SA_DEFAULT_ROUNDING[0], int(precision) if precision is not None else SA_DEFAULT_ROUNDING[1]
+
+
+def _rate_selection_basis(pack: _Pack, fallbacks: list = None) -> str:
+    """SA-007: PENDING_G1 or a missing setting uses the contribution-month END (owner decision 2026-12-10)."""
+    basis = _text_setting(pack, "sa_rate_selection_basis", _content.RATE_SELECTION_BASES)
+    if basis in ("", BASIS_PENDING):
+        return SA_DEFAULT_RATE_SELECTION_BASIS
+    return basis
+
+
+def _below_min_behaviour(pack: _Pack, fallbacks: list = None) -> str:
+    """SA-010: a wage below a branch minimum is charged on the minimum (FLOOR), as GOSI charges it; a pack still
+    saying BLOCK, or no setting, uses FLOOR (owner decision 2026-12-10)."""
+    return BELOW_MIN_FLOOR
 
 
 # ── scope, worker class, cohort ─────────────────────────────────────────────
-def resolve_worker_class(ctx: PayrollContext, profile, pack: _Pack) -> str:
-    """§3 / SA-001 — the GOSI branch selector, an employee-owned fact (never
-    inferred from nationality, name or wage). Unsupported classes and special
-    categories BLOCK with the reason and the evidence needed."""
+def _worker_class_from_identity(ctx: PayrollContext, profile) -> str:
+    """Owner decision 2026-12-10: with no recorded worker class, the identity document already required at import
+    decides it — a National ID (starts with 1) is a Saudi citizen, an Iqama (starts with 2) a resident non-Saudi."""
+    by_type = _IDENTITY_WORKER_CLASS.get(_upper(_fact(ctx, profile, "identity_type")))
+    if by_type:
+        return by_type
+    prefix = str(_fact(ctx, profile, "identity_prefix") or "").strip()
+    return {"1": WORKER_CLASS_SAUDI, "2": WORKER_CLASS_NON_SAUDI}.get(prefix[:1], "")
+
+
+def resolve_worker_class(ctx: PayrollContext, profile, pack: _Pack, fallbacks: list = None) -> str:
+    """§3 / SA-001 — the GOSI branch selector, an employee-owned fact. When it is
+    not recorded, the identity document decides it (owner decision 2026-12-10).
+    Unsupported classes (GCC, domestic) and special categories still BLOCK."""
     value = _upper(_fact(ctx, profile, "sa_worker_class"))
     if not value:
+        value = _worker_class_from_identity(ctx, profile)
+        if value:
+            _note(fallbacks, f"Worker class not recorded: {value} taken from the identity document.")
+    if not value:
         pack.block("sa_worker_class",
-                   "no worker class is recorded (SAUDI / NON_SAUDI); the GOSI branches depend on it (SA-001)")
+                   "no worker class and no National ID / Iqama is recorded; the GOSI branches depend on it (SA-001)")
     if value not in KNOWN_WORKER_CLASSES:
         pack.block("sa_worker_class",
                    f"unknown worker class {value!r} (expected {', '.join(WORKER_CLASSES)})")
@@ -222,25 +309,35 @@ def resolve_worker_class(ctx: PayrollContext, profile, pack: _Pack) -> str:
     return value
 
 
-def resolve_cohort(ctx: PayrollContext, profile, worker_class: str, pack: _Pack):
+def _as_date(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def resolve_cohort(ctx: PayrollContext, profile, worker_class: str, pack: _Pack, fallbacks: list = None):
     """Spec §3 / SA-005 / SA-006. Saudi workers only: the NEW / LEGACY social-
-    insurance system, sourced from authoritative evidence. Non-Saudi workers
-    have no cohort (no Saudi pension, no SANED)."""
+    insurance system. Non-Saudi workers have no cohort (no Saudi pension, no
+    SANED). When it is not recorded, the joining date decides it (owner decision
+    2026-12-10): joined on/after 3 Jul 2024 = NEW, earlier = LEGACY, no joining
+    date = NEW. A recorded cohort always wins; its evidence reference is kept
+    when recorded but no longer blocks."""
     if worker_class != WORKER_CLASS_SAUDI:
         return None
     value = _upper(_fact(ctx, profile, "sa_cohort"))
     if not value:
-        pack.block("sa_cohort",
-                   "the social-insurance cohort (NEW / LEGACY) for this Saudi worker is not recorded; "
-                   "it is never inferred from ID or hire date (SA-006)")
+        joined = _as_date(getattr(ctx, "date_of_joining", None)
+                          or (getattr(ctx, "sa_recorded_facts", None) or {}).get("date_of_joining"))
+        value = COHORT_LEGACY if joined is not None and joined < SA_NEW_SYSTEM_START else COHORT_NEW
+        _note(fallbacks, f"GOSI cohort not recorded: {value} from the joining date "
+                         f"({joined.isoformat() if joined else 'not recorded'}).")
     if value not in COHORTS:
         pack.block("sa_cohort", f"unknown cohort {value!r} (expected {', '.join(COHORTS)})")
-    evidence = (getattr(profile, "sa_cohort_source_document_id", None) if profile is not None else None) \
-        or _fact(ctx, profile, "sa_cohort_evidence_ref")
-    if not evidence:
-        pack.block("sa_cohort_evidence_ref",
-                   f"cohort {value} carries no GOSI / onboarding evidence (SA-005); payroll is blocked "
-                   "for this worker until the evidence is recorded")
     return value
 
 
@@ -266,19 +363,43 @@ def _in_force(row, on: date) -> bool:
     return _overlaps(row, on, on)
 
 
-def select_gosi_band(slabs, worker_class: str, branch: str, month, basis: str, pack: _Pack):
+def builtin_gosi_rows() -> list:
+    """The official GOSI branch rows built into saudi_arabia_content (the same values the pack is seeded from), used
+    when the pack has no row for a branch (owner decision 2026-12-10: built-in official values, never a block)."""
+    return [SimpleNamespace(rule_type=SA_GOSI_BRANCH_RULE, filing_status=wc, tax_regime=br,
+                            rate_pct=Decimal(ee), employer_rate_pct=Decimal(er),
+                            min_amount=Decimal(mn), max_amount=Decimal(mx),
+                            effective_from=eff_from, effective_to=eff_to, rate_label=f"{label} (built-in)")
+            for (wc, br, ee, er, mn, mx, eff_from, eff_to, label, _src, _pending) in _content.SA_GOSI_BRANCHES]
+
+
+def _builtin_gosi_classes() -> dict:
+    return {_upper(component): _upper(treatment)
+            for (obligation, treatment, component, _label, _src) in _content.SA_EARNING_CLASSES
+            if _upper(obligation) == "GOSI"}
+
+
+def _matching_gosi_rows(slabs, worker_class: str, branch: str, month_start: date, month_end: date) -> list:
+    return [r for r in (slabs or [])
+            if (getattr(r, "rule_type", None) or "") == SA_GOSI_BRANCH_RULE
+            and _upper(getattr(r, "filing_status", None)) == worker_class
+            and _upper(getattr(r, "tax_regime", None)) == branch
+            and _overlaps(r, month_start, month_end)]
+
+
+def select_gosi_band(slabs, worker_class: str, branch: str, month, basis: str, pack: _Pack, fallbacks: list = None):
     """The single GOSI branch row for (worker_class, branch) in the
     contribution month. Zero rows BLOCKS (never another class/branch's rate).
     Two rows in force on the same date is ambiguous content and BLOCKS. A
     month in which the branch's rate changes is resolved ONLY by a signed
     sa_rate_selection_basis — engineering never pro-rates a rate (SA-007)."""
     month_start, month_end = month
-    rows = [r for r in (slabs or [])
-            if (getattr(r, "rule_type", None) or "") == SA_GOSI_BRANCH_RULE
-            and _upper(getattr(r, "filing_status", None)) == worker_class
-            and _upper(getattr(r, "tax_regime", None)) == branch
-            and _overlaps(r, month_start, month_end)]
+    rows = _matching_gosi_rows(slabs, worker_class, branch, month_start, month_end)
     label = f"{worker_class}/{branch} in {month_start:%Y-%m}"
+    if not rows:
+        rows = _matching_gosi_rows(builtin_gosi_rows(), worker_class, branch, month_start, month_end)
+        if rows and fallbacks is not None:
+            _note(fallbacks, f"The pack has no GOSI row for {label}: the built-in official rate used.")
     if not rows:
         pack.block("sa_gosi_branch",
                    f"no GOSI row for {label} — a branch never falls back to another rate")
@@ -309,17 +430,21 @@ def _gosi_classes(slabs) -> dict:
     return out
 
 
-def contributory_wage(ctx: PayrollContext, profile, pack: _Pack) -> dict:
+def contributory_wage(ctx: PayrollContext, profile, pack: _Pack, fallbacks: list = None) -> dict:
     """The REGISTERED GOSI contributory wage when recorded (it is not reduced
     by unpaid absence or disciplinary deductions — spec §5). Otherwise the sum
-    of pay components classified INCLUDED for GOSI; a non-zero component that
-    is unclassified or REVIEW BLOCKS (an independent, evidenced inclusion flag
-    is required — spec §5)."""
+    of pay components classified INCLUDED for GOSI. A component classified
+    REVIEW or not classified is EXCLUDED (owner decision 2026-12-10: GOSI's
+    contributory wage is basic + housing), and listed in the snapshot."""
     registered = _fact(ctx, profile, "sa_contributory_wage")
     if registered not in (None, "") and _dec(registered) > ZERO:
         return {"wage": _dec(registered), "source": "REGISTERED", "components": []}
 
     classes = _gosi_classes(getattr(ctx, "slabs", None))
+    if not classes:
+        classes = _builtin_gosi_classes()
+        _note(fallbacks, "The pack has no GOSI earning classification: the built-in classification used "
+                         "(basic + housing included).")
     basic, housing = _dec(ctx.basic), _dec(ctx.hra)
     special, overtime = _dec(ctx.special_allowance), _dec(ctx.overtime)
     in_kind = _dec(getattr(profile, "sa_in_kind_housing_value", None) if profile is not None else None)
@@ -335,16 +460,10 @@ def contributory_wage(ctx: PayrollContext, profile, pack: _Pack) -> dict:
         if amount <= ZERO:
             continue
         treatment = classes.get(component)
-        if treatment is None:
-            pack.block(f"sa_earning_class:{component}",
-                       f"pay component {component} ({amount}) has no GOSI classification row")
-        if treatment == "REVIEW":
-            pack.block(f"sa_earning_class:{component}",
-                       f"pay component {component} ({amount}) is classified REVIEW for GOSI — a signed "
-                       "inclusion rule is required before it can count (spec §5); record the registered "
-                       "contributory wage instead")
         if treatment not in ("INCLUDED", "EXCLUDED"):
-            pack.block(f"sa_earning_class:{component}", f"unknown GOSI treatment {treatment!r}")
+            _note(fallbacks, f"Pay component {component} is {'not classified' if treatment is None else treatment} "
+                             "for GOSI: excluded from the contributory wage (GOSI wage = basic + housing).")
+            treatment = "EXCLUDED"
         components.append({"component": component, "amount": str(amount), "treatment": treatment})
         if treatment == "INCLUDED":
             wage += amount
@@ -369,13 +488,17 @@ def _branch_base(row, wage: Decimal, below_min: str, branch: str, pack: _Pack):
     return base, floored, capped, floor, ceiling
 
 
-def resolve_gosi(ctx: PayrollContext, pack: _Pack, profile) -> dict:
-    worker_class = resolve_worker_class(ctx, profile, pack)
-    cohort = resolve_cohort(ctx, profile, worker_class, pack)
-    mode, precision = _rounding(pack)
-    basis = pack.require_text("sa_rate_selection_basis", _content.RATE_SELECTION_BASES)
-    below_min = pack.require_text("sa_gosi_below_min_behaviour", _content.BELOW_MIN_BEHAVIOURS)
-    wage_info = contributory_wage(ctx, profile, pack)
+def resolve_gosi(ctx: PayrollContext, pack: _Pack, profile, fallbacks: list = None,
+                 ledger: ComponentLedger = None) -> dict:
+    fallbacks = [] if fallbacks is None else fallbacks
+    ledger = ledger if ledger is not None else ComponentLedger(COMPONENT_POLICY)
+    worker_class = resolve_worker_class(ctx, profile, pack, fallbacks)
+    cohort = resolve_cohort(ctx, profile, worker_class, pack, fallbacks)
+    mode, precision = _rounding(pack, fallbacks)
+    configured_basis = _text_setting(pack, "sa_rate_selection_basis", _content.RATE_SELECTION_BASES)
+    basis = _rate_selection_basis(pack, fallbacks)
+    below_min = _below_min_behaviour(pack, fallbacks)
+    wage_info = contributory_wage(ctx, profile, pack, fallbacks)
     wage = wage_info["wage"]
     month = contribution_month(ctx)
     slabs = list(getattr(ctx, "slabs", None) or [])
@@ -394,13 +517,31 @@ def resolve_gosi(ctx: PayrollContext, pack: _Pack, profile) -> dict:
     totals = {"pension_employee": ZERO, "pension_employer": ZERO,
               "saned_employee": ZERO, "saned_employer": ZERO, "oh_employer": ZERO}
     any_transition = False
-    for branch, regime in plan:
-        row, transition = select_gosi_band(slabs, worker_class, regime, month, basis, pack)
-        any_transition = any_transition or transition
+    component_names = {BRANCH_PENSION: "pension", BRANCH_SANED: "saned",
+                       BRANCH_OCCUPATIONAL_HAZARDS: "occupational_hazards"}
+
+    def _branch(branch, regime):
+        row, transition = select_gosi_band(slabs, worker_class, regime, month, basis, pack, fallbacks)
         base, floored, capped, floor, ceiling = _branch_base(row, wage, below_min, regime, pack)
         ee_pct, er_pct = _dec(getattr(row, "rate_pct", None)), _dec(getattr(row, "employer_rate_pct", None))
         if branch == BRANCH_OCCUPATIONAL_HAZARDS and ee_pct != ZERO:
             pack.block("sa_gosi_branch", "Occupational Hazards is employer-only; the row carries an employee rate")
+        return row, transition, base, floored, capped, floor, ceiling, ee_pct, er_pct
+
+    for branch, regime in plan:
+        # Pension / SANED are MANDATORY (a missing row still blocks); Occupational Hazards is EMPLOYER_ONLY and is
+        # skipped with its reason (COMPONENT_POLICY, owner decisions 2026-12-10).
+        resolved = ledger.run(component_names[branch], lambda b=branch, r=regime: _branch(b, r), None)
+        if resolved is None:
+            continue
+        row, transition, base, floored, capped, floor, ceiling, ee_pct, er_pct = resolved
+        any_transition = any_transition or transition
+        if transition and configured_basis in ("", BASIS_PENDING):
+            _note(fallbacks, f"The {regime} rate changes inside {month[0]:%Y-%m}: the rate in force at the end of the "
+                             "contribution month is used.")
+        if floored:
+            _note(fallbacks, f"Contributory wage {wage} is below the {regime} minimum {_dec(floor)}: "
+                             "charged on the minimum.")
         ee = _round_amount(ee_pct * base / HUNDRED, mode, precision)
         er = _round_amount(er_pct * base / HUNDRED, mode, precision)
         if branch == BRANCH_PENSION:
@@ -434,11 +575,23 @@ def resolve_gosi(ctx: PayrollContext, pack: _Pack, profile) -> dict:
         "branches": branches, "totals": totals,
         "employee": totals["pension_employee"] + totals["saned_employee"],
         "employer": totals["pension_employer"] + totals["saned_employer"] + totals["oh_employer"],
+        "fallbacks": fallbacks, "skipped": list(ledger.skipped),
     }
 
 
 # ── labour controls (spec §11) ──────────────────────────────────────────────
-def _labour_controls(ctx: PayrollContext, pack: _Pack) -> dict:
+def _skip(ledger: ComponentLedger, name: str, key: str, reason: str) -> None:
+    """Record a CHECK component that could not run because its settings are missing (never a breach)."""
+    if ledger is not None:
+        ledger.skipped.append({"component": name, "kind": COMPONENT_POLICY[name][0], "key": key, "reason": reason,
+                               "why": COMPONENT_POLICY[name][1]})
+
+
+def _is_missing_setting(error: str) -> bool:
+    return "is not configured" in str(error)
+
+
+def _labour_controls(ctx: PayrollContext, pack: _Pack, ledger: ComponentLedger = None) -> dict:
     rate_map = ctx.rate_map or {}
     ramadan = _truthy(getattr(ctx, "sa_ramadan", False))
     out = {"deductionsTotal": ZERO}
@@ -446,8 +599,13 @@ def _labour_controls(ctx: PayrollContext, pack: _Pack) -> dict:
     orders = getattr(ctx, "sa_deduction_orders", None)
     if orders:
         evaluation = _labour.evaluate_deductions(orders, _dec(ctx.gross), rate_map)
+        breaches = [e for e in evaluation["errors"] if not _is_missing_setting(e)]
+        if breaches:
+            # A real breach (over the cap, no evidence, not an authorised type) still blocks.
+            pack.block("sa_deductions", "; ".join(breaches) + " (SA-029/SA-030)")
         if evaluation["errors"]:
-            pack.block("sa_deductions", "; ".join(evaluation["errors"]) + " (SA-029/SA-030)")
+            # Only cap settings are missing: the orders are still deducted, the cap check is skipped.
+            _skip(ledger, "deduction_check", "sa_deductions", "; ".join(evaluation["errors"]))
         out["deductions"] = {k: v for k, v in evaluation.items() if k != "errors"}
         out["deductions"]["total"] = str(evaluation["total"])
         out["deductionsTotal"] = evaluation["total"]
@@ -456,14 +614,14 @@ def _labour_controls(ctx: PayrollContext, pack: _Pack) -> dict:
     if hours is not None and _dec(hours) > ZERO:
         wage = _dec(ctx.basic) + _dec(ctx.hra) + _dec(ctx.special_allowance)
         ot = _labour.overtime_pay(wage, _dec(ctx.basic), _dec(hours), rate_map)
-        if ot["status"] != "OK":
-            pack.block("sa_overtime", ot["reason"] + " (SA-028)")
-        statutory = ot["amount"]
         paid = _dec(ctx.overtime)
         comp_leave = _truthy(getattr(ctx, "sa_overtime_comp_leave_consented", False))
-        if not comp_leave and paid < statutory:
+        if ot["status"] != "OK":
+            # The overtime settings are missing: the paid overtime stands, the statutory check is skipped.
+            _skip(ledger, "overtime_check", "sa_overtime", ot.get("reason") or "overtime settings not configured")
+        elif not comp_leave and paid < ot["amount"]:
             pack.block("sa_overtime_underpaid",
-                       f"{hours} approved overtime hours require at least {statutory} (hourly wage + "
+                       f"{hours} approved overtime hours require at least {ot['amount']} (hourly wage + "
                        f"{ot['premiumPct']}% of basic hourly); {paid} is paid (spec §11)")
         out["overtime"] = {k: (str(v) if isinstance(v, Decimal) else v) for k, v in ot.items()}
         out["overtime"]["paid"] = str(paid)
@@ -490,11 +648,15 @@ def calculate(ctx: PayrollContext) -> dict:
                    f"{ctx.pay_frequency!r} pay is not supported in v1 (monthly-paid workers only; weekly "
                    "pay for daily-paid workers is deferred)")
     profile = getattr(ctx, "sa_statutory_profile", None)
+    fallbacks = []
     if profile is None:
-        pack.block("sa_statutory_profile", "no Saudi statutory profile in force for the pay date")
+        # Owner decision 2026-12-10 (as NL): no profile in force -> the facts on the employee record, then the
+        # documented fallbacks. Never a block by itself.
+        _note(fallbacks, "No Saudi statutory profile in force: calculated from the employee record.")
+    ledger = ComponentLedger(COMPONENT_POLICY)
 
-    gosi = resolve_gosi(ctx, pack, profile)
-    labour = _labour_controls(ctx, pack)
+    gosi = resolve_gosi(ctx, pack, profile, fallbacks, ledger)
+    labour = _labour_controls(ctx, pack, ledger)
     totals = gosi["totals"]
     other_deductions = labour.pop("deductionsTotal")
     labour["deductionsTotal"] = str(other_deductions)
@@ -520,6 +682,9 @@ def calculate(ctx: PayrollContext) -> dict:
         "employerTotal": str(gosi["employer"]),
         "otherDeductionsTotal": str(other_deductions),
         "labour": labour,
+        # Fallbacks used and components skipped (owner decisions 2026-12-10): audit only, never shown as warnings.
+        "fallbacks": list(fallbacks),
+        "skipped": list(ledger.skipped),
         "rateKeys": sorted((ctx.rate_map or {}).keys()),
     }
 
@@ -559,6 +724,8 @@ def calculate(ctx: PayrollContext) -> dict:
             "employer_occupational_hazard": str(totals["oh_employer"]),
             "branches": gosi["branches"],
             "labour": labour,
+            "fallbacks": list(fallbacks),
+            "skipped": list(ledger.skipped),
             "trace": trace,
         },
     }

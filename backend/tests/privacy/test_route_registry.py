@@ -37,6 +37,10 @@ KNOWN_PUBLIC = {
     ("POST", "/api/auth/login"),
     ("POST", "/api/auth/register"),
     ("POST", "/api/auth/register-trial"),
+    # Multi-organization sign-in: finish a sign-in that already passed its first
+    # factor - both need the single-use selection token (auth/memberships.py).
+    ("POST", "/api/auth/organization-choices"),
+    ("POST", "/api/auth/select-organization"),
     ("GET", "/api/auth/google/login"),
     ("GET", "/api/auth/google/register"),
     ("GET", "/api/auth/google/callback"),

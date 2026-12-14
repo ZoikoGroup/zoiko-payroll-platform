@@ -217,6 +217,11 @@ def sign_in(db: Session, provider: str, code: str, request=None, mode: str = "lo
 
     user = _find_or_link_user(db, provider, profile)
     if user is not None:
+        from app.modules.auth import memberships
+
+        user, choices = memberships.federated_pick(db, user)
+        if choices:
+            return memberships.federated_selection(db, user, choices, request, via=PROVIDER_LABELS[provider])
         service.refuse_inactive_federated_user(db, user, request)
         return service.federated_session_or_mfa(db, user, request, via=PROVIDER_LABELS[provider])
 

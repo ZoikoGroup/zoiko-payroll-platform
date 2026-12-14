@@ -117,12 +117,21 @@ def class_mismatch(db: Session, profile, on: date) -> Optional[str]:
 
 
 # ── posting at PAID ─────────────────────────────────────────────────────────
-def _profile(db: Session, organization_id: int, legal_entity_id, on: date):
+def profile_or_none(db: Session, organization_id: int, legal_entity_id, on: date):
+    """The ACTIVE employer profile covering `on`, or None. Since 2026-12-10 (owner decision: nothing blocks on the
+    employer profile) a missing profile no longer stops Mark as paid: the IRD remittances and payday filing of that
+    employer are simply not built yet - "Build filing and remittances" on the run builds them once it is saved."""
     m = nzs._nz_models()
-    profile = nzs._nz_one_active(db, m.PayrollNzEmployerProfile, organization_id, None, on, "employer profile",
-                                 legal_entity_id=legal_entity_id, entity_scoped=True)
+    return nzs._nz_one_active(db, m.PayrollNzEmployerProfile, organization_id, None, on, "employer profile",
+                              legal_entity_id=legal_entity_id, entity_scoped=True)
+
+
+def _profile(db: Session, organization_id: int, legal_entity_id, on: date):
+    profile = profile_or_none(db, organization_id, legal_entity_id, on)
     if profile is None:
-        _conflict("no ACTIVE employer profile covers the payday; remittances cannot be posted.")
+        _conflict("no ACTIVE New Zealand employer profile covers the payday: save it in Payroll > Compliance Centre > "
+                  "New Zealand (employer IRD number, remittance class) before marking the run paid - the IRD "
+                  "remittances and payday filing are built from it.")
     return profile
 
 
@@ -178,7 +187,9 @@ def post_run(db: Session, run, actor_id) -> int:
             original_run = db.get(PayrollRun, original.payroll_run_id)
             source, correction_id, pay_date = "CORRECTION", snapshot.get("correctionId"), original_run.pay_date
             kiwisaver = (original.nz_calculation_snapshot or {}).get("kiwisaver") or {}
-        profile = _profile(db, run.organization_id, entity, pay_date)
+        profile = profile_or_none(db, run.organization_id, entity, pay_date)
+        if profile is None:
+            continue                       # no employer profile yet: built later by rebuild_run (2026-12-10)
         for obligation, key in OBLIGATION_FIELDS:
             amount = _dec(obligations.get(key))
             if amount == ZERO:
@@ -200,6 +211,40 @@ def post_run(db: Session, run, actor_id) -> int:
             posted += 1
     db.flush()
     return posted
+
+
+def missing_profile_entities(db: Session, run) -> list:
+    """Legal employers of the run's NZ payslips with no ACTIVE employer profile on the pay date (None = the
+    organisation itself)."""
+    from app.modules.payroll.models import PayrollEmployee
+
+    entities = {getattr(db.get(PayrollEmployee, i.employee_id), "legal_entity_id", None)
+                for i in nzs._nz_run_items(db, run)}
+    return sorted((e for e in entities if profile_or_none(db, run.organization_id, e, run.pay_date) is None),
+                  key=lambda x: (x is not None, x or 0))
+
+
+def rebuild_run(db: Session, organization_id: int, run_id: int, actor_id) -> dict:
+    """Build (again) the IRD remittance lines and payday filing records of a PAID / CLOSED New Zealand run - for a
+    run marked paid before its employer profile was saved. Safe to repeat: lines are unique per payslip and
+    remittance, and an unchanged filing is left as it is."""
+    from app.modules.payroll import nz_filing
+    from app.modules.payroll.models import PayrollRun, PayrollStatus
+
+    run = db.query(PayrollRun).filter(PayrollRun.id == run_id, PayrollRun.organization_id == organization_id).first()
+    if run is None:
+        raise NotFoundException("Payroll run")
+    if run.status not in (PayrollStatus.PAID, PayrollStatus.CLOSED):
+        raise BadRequestException("Filing and remittances are built when the run is marked paid.")
+    if not nzs._nz_run_items(db, run):
+        raise BadRequestException("The run has no New Zealand payslips.")
+    if missing_profile_entities(db, run):
+        _conflict("no ACTIVE New Zealand employer profile covers the payday: save it in Payroll > Compliance Centre > "
+                  "New Zealand (employer IRD number, remittance class), then build the filing again.")
+    lines = post_run(db, run, actor_id)
+    filings = nz_filing.build_filings(db, run, actor_id)
+    nzs._nz_audit(db, actor_id, "rebuilt", "nz_run_filing", run.id, new={"lines": lines, "filings": len(filings)})
+    return {"runId": run.id, "remittanceLines": lines, "filings": len(filings)}
 
 
 # ── settlements ─────────────────────────────────────────────────────────────

@@ -44,7 +44,7 @@ const GROUPS = {
   },
   employmentInsurance: {
     title: "Employment insurance",
-    description: "FY rates by industry class. A class whose split the specification does not state stays empty and blocks.",
+    description: "FY rates by industry class. A class with no employee / employer split is not charged; the payslip records that it was skipped.",
     keys: ["jp_ei_general", "jp_ei_agriculture_sake_total", "jp_ei_agriculture_sake", "jp_ei_construction_total",
       "jp_ei_construction", "jp_ei_employee_share_rounding"],
     tables: [],
@@ -57,7 +57,7 @@ const GROUPS = {
   },
   labour: {
     title: "Working time, premiums and minimum wage",
-    description: "Hours come from approved attendance; the premium floor and the prefectural minimum wage block a payslip — pay is never topped up.",
+    description: "Hours come from approved attendance. When a table is missing or the premium floor / prefectural minimum wage is not met, the check is skipped and recorded on the payslip — pay is never topped up.",
     keys: ["jp_supported_pay_frequencies", "jp_statutory_hours_per_day", "jp_statutory_hours_per_week",
       "jp_overtime_premium_pct", "jp_overtime_60h_threshold_hours", "jp_overtime_over_60h_premium_pct",
       "jp_statutory_holiday_premium_pct", "jp_night_premium_pct", "jp_night_window",

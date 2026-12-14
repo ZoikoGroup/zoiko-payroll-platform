@@ -1,7 +1,7 @@
 """Payroll Policy: organisation-wide standard working day (minutes)
 
 Revision ID: a8d4b0f2e6c1
-Revises: e6b2d8f4a1c3
+Revises: e5b8c2a7d9f4
 Create Date: 2026-12-14 00:00:00.000000
 
 Adds payroll_policies.standard_day_minutes. NULL (every existing row) means "use the country pack's day where it defines one, else
@@ -15,7 +15,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = 'a8d4b0f2e6c1'
-down_revision: Union[str, Sequence[str], None] = 'e6b2d8f4a1c3'
+down_revision: Union[str, Sequence[str], None] = 'e5b8c2a7d9f4'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

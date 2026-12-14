@@ -1762,6 +1762,68 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/auth/organization-choices",
+   "data_class": "public",
+   "action": "create",
+   "resource": "organization-choices",
+   "principals": [],
+   "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/auth/organizations",
+   "data_class": "self",
+   "action": "read",
+   "resource": "organizations",
+   "principals": [
+    "assisted_access",
+    "employee",
+    "machine_client",
+    "org_admin",
+    "payroll_admin",
+    "platform_security",
+    "super_admin",
+    "support_operator",
+    "support_temp"
+   ],
+   "scope_level": "self",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/auth/organizations",
+   "data_class": "self",
+   "action": "create",
+   "resource": "organizations",
+   "principals": [
+    "assisted_access",
+    "employee",
+    "machine_client",
+    "org_admin",
+    "payroll_admin",
+    "platform_security",
+    "super_admin",
+    "support_operator",
+    "support_temp"
+   ],
+   "scope_level": "self",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/auth/paused-countries",
    "data_class": "public",
@@ -1861,12 +1923,50 @@
   },
   {
    "method": "POST",
+   "path": "/api/auth/select-organization",
+   "data_class": "public",
+   "action": "create",
+   "resource": "select-organization",
+   "principals": [],
+   "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/auth/sso/discover",
    "data_class": "public",
    "action": "create",
    "resource": "discover",
    "principals": [],
    "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/auth/switch-organization",
+   "data_class": "self",
+   "action": "create",
+   "resource": "switch-organization",
+   "principals": [
+    "assisted_access",
+    "employee",
+    "machine_client",
+    "org_admin",
+    "payroll_admin",
+    "platform_security",
+    "super_admin",
+    "support_operator",
+    "support_temp"
+   ],
+   "scope_level": "self",
    "field_classes": [],
    "retired_reason": null,
    "note": null,
@@ -4913,10 +5013,7 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
-    "payroll_be_declarations",
     "payroll_be_employment_classifications",
-    "payroll_be_work_schedules",
-    "payroll_be_worker_profiles",
     "payroll_employees",
     "payslip_items"
    ],
@@ -7635,7 +7732,10 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_employee_statutory_profiles",
-    "payroll_employees"
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payslip_items"
    ],
    "overridden": false
   },
@@ -8637,6 +8737,7 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
+    "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -8905,6 +9006,7 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
+    "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -10768,7 +10870,10 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
     "payroll_jp_social_insurance_events",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
     "payslip_items"
    ],
    "overridden": false
@@ -12359,11 +12464,8 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
-    "payroll_employees",
     "payroll_my_clearance_holds",
     "payroll_my_employer_events",
-    "payroll_my_work_assignments",
-    "payroll_my_worker_profiles",
     "payslip_items"
    ],
    "overridden": false
@@ -17967,6 +18069,26 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/new-zealand/runs/{run_id}/filing-status",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "filing-status",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/new-zealand/runs/{run_id}/fingerprint",
    "data_class": "worker",
    "action": "read",
@@ -18023,6 +18145,30 @@
     "payroll_nz_final_pay_cases",
     "payroll_nz_leave_events",
     "payroll_nz_run_exceptions",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/new-zealand/runs/{run_id}/rebuild-filing",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "rebuild-filing",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_nz_employee_tax_profiles",
+    "payroll_nz_employments",
+    "payroll_nz_ird_vault",
+    "payroll_nz_kiwisaver_elections",
+    "payroll_nz_remittance_lines",
     "payslip_items"
    ],
    "overridden": false
@@ -19903,8 +20049,6 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
-    "payroll_employees",
-    "payroll_pl_worker_profiles",
     "payslip_items"
    ],
    "overridden": false
@@ -20679,6 +20823,7 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
+    "payroll_mx_annual_isr_adjustments",
     "payroll_mx_ptu_allocations",
     "payroll_mx_terminations",
     "payroll_ni_relief_facts",
@@ -20721,6 +20866,8 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -20940,6 +21087,8 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -21042,6 +21191,8 @@
     "payroll_fr_pas_rates",
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
     "payroll_ni_relief_facts",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
@@ -21113,7 +21264,7 @@
   {
    "method": "POST",
    "path": "/api/payroll/saudi-arabia/calculation-preview",
-   "data_class": "tenant_config",
+   "data_class": "worker",
    "action": "create",
    "resource": "calculation-preview",
    "principals": [
@@ -21124,7 +21275,12 @@
    "field_classes": [],
    "retired_reason": null,
    "note": null,
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payslip_items"
+   ],
    "overridden": false
   },
   {
@@ -21344,6 +21500,9 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
     "payslip_items"
    ],
    "overridden": false
@@ -21363,6 +21522,9 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
     "payslip_items"
    ],
    "overridden": false
@@ -21915,6 +22077,7 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
+    "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -22260,6 +22423,7 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
+    "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -22822,6 +22986,8 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
     "payroll_za_eti_ledger",
     "payslip_items"
    ],
@@ -23299,7 +23465,10 @@
     "payroll_ch_family_allowance_entitlements",
     "payroll_employee_statutory_profiles",
     "payroll_employees",
-    "payroll_ytd_accumulators"
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payroll_ytd_accumulators",
+    "payslip_items"
    ],
    "overridden": false
   },
@@ -23319,6 +23488,9 @@
    "note": null,
    "scan_worker_tables": [
     "organization_ytd_accumulators",
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
     "payroll_ytd_accumulators",
     "payslip_items"
    ],
@@ -25708,9 +25880,14 @@
    "scope_level": "platform",
    "field_classes": [],
    "retired_reason": null,
-   "note": null,
-   "scan_worker_tables": [],
-   "overridden": false
+   "note": "verified synthetic: replays tests/fixtures JSON cases (run_golden_test_certification)",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payslip_items"
+   ],
+   "overridden": true
   },
   {
    "method": "GET",
@@ -27574,7 +27751,12 @@
    "field_classes": [],
    "retired_reason": null,
    "note": "verified synthetic: preview computes from inline synthetic facts; no employee fields returned",
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payslip_items"
+   ],
    "overridden": true
   },
   {
@@ -27869,7 +28051,9 @@
    "field_classes": [],
    "retired_reason": null,
    "note": "verified synthetic: runs golden fixtures; returns pass/fail counts",
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_mx_annual_isr_adjustments"
+   ],
    "overridden": true
   },
   {
@@ -28080,7 +28264,12 @@
    "field_classes": [],
    "retired_reason": null,
    "note": "verified synthetic: inline synthetic facts; returns gross/deductions/netPay only",
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payslip_items"
+   ],
    "overridden": true
   },
   {
@@ -28581,9 +28770,14 @@
    "scope_level": "platform",
    "field_classes": [],
    "retired_reason": null,
-   "note": null,
-   "scan_worker_tables": [],
-   "overridden": false
+   "note": "verified synthetic: replays the pack's authority examples against its own rates/slabs only",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payslip_items"
+   ],
+   "overridden": true
   },
   {
    "method": "GET",
@@ -30919,7 +31113,12 @@
    "field_classes": [],
    "retired_reason": null,
    "note": "verified synthetic: inline synthetic facts; employeeId is input, not echoed",
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payslip_items"
+   ],
    "overridden": true
   },
   {
@@ -31136,7 +31335,9 @@
    "field_classes": [],
    "retired_reason": null,
    "note": "verified synthetic: same golden-vector harness as HK; pass/fail counts only",
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_mx_annual_isr_adjustments"
+   ],
    "overridden": true
   },
   {
@@ -31151,6 +31352,9 @@
    "retired_reason": "statutory action is tenant-run (ZP-PRIV decision 3)",
    "note": "payslip correction moves to the tenant (decision 3)",
    "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
     "payslip_items"
    ],
    "overridden": true
@@ -31349,7 +31553,10 @@
    "retired_reason": null,
    "note": "verified synthetic: inline synthetic facts; returns CPF/SDL/etc. only",
    "scan_worker_tables": [
-    "payroll_employees"
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payslip_items"
    ],
    "overridden": true
   },
@@ -31599,7 +31806,12 @@
    "field_classes": [],
    "retired_reason": null,
    "note": "verified synthetic: inline synthetic facts; returns totals only",
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payslip_items"
+   ],
    "overridden": true
   },
   {
@@ -31634,7 +31846,10 @@
     "payroll_ch_family_allowance_entitlements",
     "payroll_employee_statutory_profiles",
     "payroll_employees",
-    "payroll_ytd_accumulators"
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payroll_ytd_accumulators",
+    "payslip_items"
    ],
    "overridden": true
   },
@@ -32201,7 +32416,12 @@
    "field_classes": [],
    "retired_reason": null,
    "note": "verified aggregate: returns case pass/fail counts, no worker rows",
-   "scan_worker_tables": [],
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_mx_annual_isr_adjustments",
+    "payroll_mx_run_corrections",
+    "payslip_items"
+   ],
    "overridden": true
   },
   {

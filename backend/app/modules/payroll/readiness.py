@@ -270,7 +270,10 @@ def _ae_pack_rates(ctx: Ctx):
 
 # Empty authority tables the engine no longer needs because it uses a documented value with a row warning
 # (owner decision 2026-12-05): NZ main-code annualisation (content.NZ_DOCUMENTED_ANNUALISATION).
-_TABLES_WITH_DOCUMENTED_FALLBACK = {("NZ", "paye_main_method")}
+# Tables whose empty state the engine covers with a documented / code standard value (listed on the payslip):
+# NZ secondary / ND / independent-earner rows come from NZ_STANDARD_TABLES (IRD IR340 2026-27, owner decision 2026-12-12).
+_TABLES_WITH_DOCUMENTED_FALLBACK = {("NZ", "paye_main_method"), ("NZ", "paye_secondary_rates"), ("NZ", "paye_nd_rate"),
+                                    ("NZ", "ietc_parameters")}
 
 
 def _empty_tables_check(catalog_name: str, tables: dict, slug: str):
@@ -304,21 +307,27 @@ def _register_table_requirements():
     REQUIREMENTS.append(Requirement(
         key="nz.pack.authority_tables", country="NZ", level="pack", category="PACK", label="New Zealand IRD authority tables",
         fix=_super_admin("new-zealand", "Compliance > New Zealand > Authority tables (NZAuthorityTablesTab)"),
-        check=_empty_tables_check("NZ", NZ_EMPTY_TABLES, "new-zealand"),
-        description="Derived from NZ_EMPTY_TABLES: each table is filled only from an archived IRD artefact; empty means every calculation needing it blocks."))
+        check=_empty_tables_check("NZ", NZ_EMPTY_TABLES, "new-zealand"), severity="warning",
+        description="Derived from NZ_EMPTY_TABLES. PAYE main / secondary / ND / independent-earner values come from the code "
+                    "standard (IRD 2026-27) when the pack has none; a table still empty here is needed only for its own event "
+                    "(child-support variation, lump sum, holiday-pay advance, public-holiday pay), so ordinary pay runs."))
     REQUIREMENTS.append(Requirement(
         key="jp.pack.authority_tables", country="JP", level="pack", category="PACK", label="Japan NTA / insurer authority tables",
         fix=_super_admin("japan", "Compliance > Japan > authority tables"),
-        check=_empty_tables_check("JP", JP_EMPTY_TABLES, "japan"),
-        description="Derived from JP_EMPTY_TABLES (NTA withholding, bonus, YEA, SMR grades, Kyokai health rates, minimum wage, holidays)."))
+        check=_empty_tables_check("JP", JP_EMPTY_TABLES, "japan"), severity="warning",
+        description="Derived from JP_EMPTY_TABLES. Monthly withholding (NTA computer method / 乙欄 formula), Kyokai Kenpo health "
+                    "rates and SMR grades come from the official tables in code when the pack has none (skip-and-continue, "
+                    "2026-12-13); a table still empty here is needed only for its own event (bonus, year-end adjustment, "
+                    "minimum-wage / holiday checks, which are skipped and recorded)."))
 
 
 _register_table_requirements()
 
 
-@requirement(key="jp.pack.earning_classes", country="JP", level="pack", category="PACK", label="Japan earning classifications set beyond REVIEW",
+@requirement(key="jp.pack.earning_classes", country="JP", level="pack", category="PACK", severity="warning",
+             label="Japan earning classifications set beyond REVIEW",
              fix=_super_admin("japan", "Compliance > Japan > Earning classification: set each REVIEW row to its signed treatment"),
-             description="Seeded REVIEW rows block any payslip containing that pay component until Super Admin decides them.")
+             description="A REVIEW row takes the standard treatment (standard_values.STANDARD_TREATMENTS) and is recorded on the payslip.")
 def _jp_classes(ctx: Ctx):
     from app.modules.payroll.models import TaxSlab
 
@@ -359,23 +368,17 @@ def _fr_establishment(ctx: Ctx):
     return ("SIRET-scoped employer facts missing/invalid for this period (FR-013): " + "; ".join(problems)) if problems else None
 
 
-@requirement(key="nz.org.employer_profile", country="NZ", level="org", category="ORG", label="Employer profile (IRD, remittance class) - Active",
-             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > New Zealand (in force as soon as it is saved)", path="/payroll/compliances?tab=nz",
-                     who="org admin + second approver"),
-             description="NZ_EMPLOYER_PROFILE_MISSING: an Active employer profile is required.")
-def _nz_employer(ctx: Ctx):
-    from app.modules.payroll.models import PayrollNzEmployerProfile as P
-
-    row = (ctx.db.query(P).filter(P.organization_id == ctx.org_id, P.status == "ACTIVE", P.effective_from <= ctx.pay_date)
-           .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
-    return None if row else "NZ_EMPLOYER_PROFILE_MISSING: there is no ACTIVE New Zealand employer profile in force on the pay date."
+# nz.org.employer_profile and nz.employee.tax_profile were removed 2026-12-10 (skip-and-continue, owner decisions): the
+# calculation never reads the employer profile (it is needed when the run is marked PAID, which says so), and an
+# employee with no tax profile is calculated on the main tax code M (new_zealand_service.nz_fallback_tax_profile).
 
 
-@requirement(key="jp.org.employer_registration", country="JP", level="org", category="ORG",
+@requirement(key="jp.org.employer_registration", country="JP", level="org", category="ORG", severity="warning",
              label="Employer registration (insurer type, prefecture, EI industry class) - Active",
              fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > Japan > Employer registration (a second person approves)",
                      path="/payroll/compliances?tab=jp", who="org admin + second approver"),
-             description="The Japan engine reads the Active registration for insurer, prefecture and employment-insurance class.")
+             description="Without one the engine uses Kyokai Kenpo in the workplace prefecture (else Tokyo) and GENERAL "
+                         "employment insurance, and records it (skip-and-continue, 2026-12-13).")
 def _jp_registration(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpEmployerRegistration as R
 
@@ -671,29 +674,24 @@ def _it_inps_worker_class(ctx: Ctx):
     return f"no INPS rows for worker class {worker_class} within {scope} (configured: {', '.join(configured) or 'none'})"
 
 
-@requirement(key="ch.employee.statutory_profile", country="CH", level="employee", category="EMP",
-             label="Swiss statutory profile (work canton, residence, tax at source)",
-             fix=_employee_profile_fix("ch_work_canton", "Employee form / import / fill-in sheet, or the Switzerland panel on the employee page"),
-             description="Cantons, tax-at-source tariff and family allowances come only from this profile; never inferred.")
-def _ch_statutory_profile(ctx: Ctx):
-    return (None if _profile_for(ctx, "CH") is not None
-            else f"no CH statutory profile is in force on {ctx.pay_date.isoformat()}")
+# ch.employee.statutory_profile was removed 2026-12-10 (skip-and-continue, owner decisions): an employee with no CH
+# profile is calculated on the facts on the employee record and the documented fallbacks
+# (switzerland_service.ch_effective_facts); ch.employee.payroll_inputs lists only what still blocks.
 
 
 @requirement(key="ch.employee.payroll_inputs", country="CH", level="employee", category="EMP",
-             label="Swiss payroll inputs (employer profile, AHV fund, UVG / BVG schemes, cantons, tax at source)",
-             fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > Swiss Employer Profile (schemes), and the Switzerland "
-                                 "panel on the employee page", path="/payroll/compliances?tab=ch", who="org admin"),
+             label="Swiss payroll inputs (work canton, tax at source, packs, earning classification)",
+             fix=Fix(ORG_SCREEN, "The Switzerland panel on the employee page (or the employee form / import), and "
+                                 "Payroll > Compliance Centre > Swiss Employer Profile", path="/payroll/compliances?tab=ch",
+                     who="org admin"),
              description="Exactly what the Swiss payroll run checks before calculating (switzerland_service."
-                         "resolve_ch_calc_inputs): every reason this employee would be blocked, in its own words.")
+                         "resolve_ch_calc_inputs): only what still blocks this employee, in its own words. Missing facts "
+                         "use the documented fallbacks and missing schemes are skipped (2026-12-10).")
 def _ch_payroll_inputs(ctx: Ctx):
     from app.modules.payroll.switzerland_service import resolve_ch_calc_inputs
 
-    if _profile_for(ctx, "CH") is None:
-        return None                                     # ch.employee.statutory_profile already reports it
     resolved = resolve_ch_calc_inputs(ctx.db, ctx.org_id, ctx.emp, ctx.pay_date, ctx.period_start, ctx.period_end)
-    blocks = [b for b in resolved["blocked"] if b["key"] != "ch_worker_profile"]
-    return "; ".join(b["reason"] for b in blocks) or None
+    return "; ".join(b["reason"] for b in resolved["blocked"]) or None
 
 
 # ── Netherlands, 2026-12-07 / 2026-12-08 ─────────────────────────────────
@@ -913,24 +911,12 @@ def _mx_opening(ctx: Ctx):
     return None if has else "MX_VARIABLE_OPENING_BALANCE_MISSING: a variable-salary employee has no opening balance recorded."
 
 
-@requirement(key="nz.employee.tax_profile", country="NZ", level="employee", category="EMP",
-             label="IRD tax code / tax profile (Active, in force)",
-             fix=Fix(ORG_SCREEN, "Employee detail > New Zealand statutory profile, or the employee form / import (in force as soon as it is saved)",
-                     path="/payroll/employees", field="nz_tax_code", who="org admin / payroll admin"),
-             description="NZ_TAX_PROFILE_MISSING: PAYE cannot be computed without an approved tax code.")
-def _nz_tax_profile(ctx: Ctx):
-    from app.modules.payroll.models import PayrollNzEmployeeTaxProfile as P
-
-    row = (ctx.db.query(P).filter(P.employee_id == ctx.emp.id, P.status == "ACTIVE", P.effective_from <= ctx.pay_date)
-           .filter((P.effective_to.is_(None)) | (P.effective_to >= ctx.pay_date)).first())
-    return None if row else "NZ_TAX_PROFILE_MISSING: the employee has no approved New Zealand tax profile in force on the pay date."
-
-
-@requirement(key="jp.employee.worker_tax_profile", country="JP", level="employee", category="EMP",
+@requirement(key="jp.employee.worker_tax_profile", country="JP", level="employee", category="EMP", severity="warning",
              label="Worker tax profile (declaration class, dependants, residency) - Active",
              fix=Fix(ORG_SCREEN, "Payroll > Compliances > Japan Compliance Centre > Worker tax profiles: import, or Employee records (org admin; a second approver is not required)",
                      path="/payroll/compliances?tab=jp", field="jp_worker_tax_profile", who="org admin (approving your own entry asks you to confirm)"),
-             description="jp_worker_tax_profile: no Japan worker tax profile is in force.")
+             description="Without one the engine uses resident, primary column (甲欄), 0 dependants and records it; a saved "
+                         "DRAFT version is used when none is approved.")
 def _jp_profile(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpWorkerTaxProfile as P
 
@@ -955,11 +941,12 @@ def _jp_profile(ctx: Ctx):
     return "jp_worker_tax_profile: no Japan worker tax profile is in force."
 
 
-@requirement(key="jp.employee.social_insurance_smr", country="JP", level="employee", category="EMP",
+@requirement(key="jp.employee.social_insurance_smr", country="JP", level="employee", category="EMP", severity="warning",
              label="Social-insurance enrolment with a standard monthly remuneration (SMR) for each scheme the employee is eligible for",
              fix=Fix(ORG_SCREEN, "Payroll > Compliances > Japan Compliance Centre > Employee records: social-insurance enrolment (add the SMR health / pension grade, then approve)",
                      path="/payroll/compliances?tab=jp", field="jp_social_insurance_enrollment", who="org admin (approving your own entry asks you to confirm)"),
-             description="jp_smr: an eligible employee needs an SMR (grade or amount) for health and for pension; the calculation refuses to guess one.")
+             description="Without an enrolment or SMR the engine insures the employee and takes the SMR from the official grade "
+                         "table for the month's remuneration, and records it.")
 def _jp_social_insurance(ctx: Ctx):
     from app.modules.payroll.models import PayrollJpSocialInsuranceEnrollment as E
 
@@ -1528,8 +1515,9 @@ def _sg_employment_class(ctx: Ctx):
 REQUIREMENTS.append(Requirement(
     key="sg.employee.employment_class", country="SG", level="employee", category="EMP", label="Singapore employment class",
     fix=_employee_profile_fix("employment_class", "Employee form / import: Employment class (STANDARD unless one of the unsupported classes applies)"),
-    check=_sg_employment_class,
-    description="Required (SG-002): an unrecorded class is never assumed to be STANDARD; the preview and the run block this employee."))
+    check=_sg_employment_class, severity="warning",
+    description="Recommended (SG-002): until it is recorded the payroll calculates the employee as STANDARD and the "
+                "payslip records it (skip-and-continue, 2026-12-13)."))
 
 
 def _sg_cpf_facts(ctx: Ctx):
@@ -1570,16 +1558,19 @@ def _sa_statutory_profile(ctx: Ctx):
 
     from app.modules.payroll import service
     from app.modules.payroll.engine.countries.saudi_arabia import (
-        SACalculationBlockedError, _Pack, resolve_cohort, resolve_gosi, resolve_worker_class)
+        SACalculationBlockedError, _Pack, recorded_facts, resolve_cohort, resolve_gosi, resolve_worker_class)
 
+    # Skip-and-continue (owner decisions 2026-12-10): a missing profile, worker class, cohort, evidence or GOSI
+    # classification uses the documented fallbacks and is not listed (no warnings, as for NL). Only what still blocks
+    # the run is listed: a GCC / domestic / special-category worker, no worker class and no identity document, or a
+    # missing pension / SANED row.
     profile = _profile_for(ctx, "SA")
-    if profile is None:
-        return "no Saudi statutory profile in force for the pay date"
+    recorded = recorded_facts(getattr(ctx.emp, "compliance_fields", None), getattr(ctx.emp, "date_of_joining", None))
     state = _engine_state(ctx)
     try:
         if state["gate"] or state["pack"] is None:
             # No usable pack: the pack-level finding names it; still check the employee's own facts.
-            facts, pack = SimpleNamespace(), _Pack({}, ctx.org_id)
+            facts, pack = SimpleNamespace(sa_recorded_facts=recorded), _Pack({}, ctx.org_id)
             resolve_cohort(facts, profile, resolve_worker_class(facts, profile, pack), pack)
             return None
         ctc = Decimal(str(getattr(ctx.emp, "ctc", 0) or 0))
@@ -1590,7 +1581,7 @@ def _sa_statutory_profile(ctx: Ctx):
             ctx.db, ctx.org_id, ctx.emp, "SA", monthly_gross, service.MONTHS_PER_YEAR, allowances)
         calc = SimpleNamespace(gross=monthly_gross, basic=basic, hra=hra, special_allowance=special,
                                overtime=Decimal("0"), slabs=state["slabs"], period_end=ctx.period_end,
-                               pay_date=ctx.pay_date)
+                               pay_date=ctx.pay_date, sa_recorded_facts=recorded)
         resolve_gosi(calc, _Pack({r.component_key: r for r in state["rates"]}, ctx.org_id), profile)
     except SACalculationBlockedError as exc:
         return exc.reason
@@ -1599,15 +1590,14 @@ def _sa_statutory_profile(ctx: Ctx):
 
 REQUIREMENTS.append(Requirement(
     key="sa.employee.statutory_profile", country="SA", level="employee", category="EMP",
-    label="Saudi statutory profile (worker class; cohort and its evidence for Saudi workers; registered GOSI wage)",
-    fix=_employee_profile_fix("sa_worker_class", "Employee form / import / bulk edit: Worker class (SAUDI / NON_SAUDI); "
-                                                 "for Saudi workers the GOSI cohort (NEW / LEGACY) and its evidence "
-                                                 "reference; the registered GOSI contributory wage when the employee is "
-                                                 "paid any allowance other than basic and housing - or the Saudi Arabia "
-                                                 "panel on the employee page"),
+    label="Saudi GOSI facts (worker class or National ID / Iqama; supported worker category)",
+    fix=_employee_profile_fix("sa_worker_class", "Employee form / import / bulk edit: National ID / Iqama and its type "
+                                                 "(or the worker class SAUDI / NON_SAUDI) - or the Saudi Arabia panel on "
+                                                 "the employee page"),
     check=_sa_statutory_profile,
-    description="GOSI branches, rates and the contributory wage come from these facts; the preview and the run block the "
-                "employee while one is missing (SA-001 / SA-005 / SA-006 / SA-011)."))
+    description="GOSI branches come from the worker class (else the identity document); a missing cohort uses the joining "
+                "date and unclassified pay is excluded from the GOSI wage. Only an unsupported worker (GCC, domestic, "
+                "special category) or no identity at all blocks the employee (skip-and-continue, 2026-12-10)."))
 
 
 REQUIREMENTS.append(Requirement(
@@ -1616,9 +1606,11 @@ REQUIREMENTS.append(Requirement(
     fix=_employee_profile_fix("cpf_residency_status", "Employee form / import / bulk edit: date of birth, CPF residency "
                                                       "(SC / SPR / FOREIGN), work pass type (NONE for citizens and SPRs), "
                                                       "SPR effective date, NRIC/FIN"),
-    check=_sg_cpf_facts,
-    description="The CPF cohort and age band come from these facts; the preview and the run block the employee while one "
-                "is missing or contradictory (SG-001)."))
+    check=_sg_cpf_facts, severity="warning",
+    description="The CPF cohort and age band come from these facts. While one is missing or contradictory the payroll "
+                "uses a default (55-and-below rates, Singapore Citizen, work pass NONE, 3rd-year SPR) and the payslip "
+                "records it; a missing NRIC is a review item at approval and the CPF EZPay file waits for it "
+                "(skip-and-continue, 2026-12-13)."))
 
 
 # ═════════════════════════════════ SERVICE ═════════════════════════════════

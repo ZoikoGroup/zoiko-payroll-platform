@@ -93,7 +93,14 @@ class PlPack:
         self.organization_id = organization_id
         self.as_of = as_of
         self.rounding_events: list = []
+        # Owner decision 2026-12-10 ("run like Sweden / the Netherlands"): a missing input that has a legal
+        # standard value uses it instead of blocking; every such use is recorded here (payslip trace, no warning).
+        self.fallbacks: list = []
         self._used: dict = {}
+
+    def fallback(self, code: str, detail: str) -> None:
+        if not any(f["code"] == code for f in self.fallbacks):
+            self.fallbacks.append({"code": code, "detail": detail})
 
     def block(self, key: str, reason: str):
         raise E.PLCalculationBlockedError(key, reason, self.organization_id)
@@ -108,9 +115,20 @@ class PlPack:
                                      "value": {n: None if field(row, n) is None else str(field(row, n))
                                                for n in names}}
 
+    def _carried(self, row) -> bool:
+        """Owner decision 2026-12-10 (Poland in CARRY_FORWARD_COUNTRIES): a row whose window ENDED before the pay
+        date, with no successor in the resolved pack, keeps applying until the next pack is Active (recorded)."""
+        end = as_date(field(row, "effective_to"))
+        if end is None or end >= self.as_of:
+            return False
+        self.fallback("PL_PACK_CARRIED_FORWARD", f"the {end.year} values are carried forward: no newer pack row "
+                                                 "is in force on the pay date")
+        return True
+
     def row(self, key: str):
         row = self.rate_map.get(key)
-        if row is None or not in_window(field(row, "effective_from"), field(row, "effective_to"), self.as_of):
+        if row is None or not (in_window(field(row, "effective_from"), field(row, "effective_to"), self.as_of)
+                               or self._carried(row)):
             self.block(E.keyed(E.ROW_MISSING, key), "no parameter row is in force on the pay date")
         self._note("rate", key, row)
         return row
@@ -153,9 +171,15 @@ class PlPack:
         return _round
 
     def table(self, rule_type: str) -> list:
-        rows = [r for r in self.slabs
-                if upper(field(r, "rule_type")) == rule_type
-                and in_window(field(r, "effective_from"), field(r, "effective_to"), self.as_of)]
+        of_type = [r for r in self.slabs if upper(field(r, "rule_type")) == rule_type]
+        rows = [r for r in of_type if in_window(field(r, "effective_from"), field(r, "effective_to"), self.as_of)]
+        ended = [as_date(field(r, "effective_to")) for r in of_type
+                 if as_date(field(r, "effective_to")) is not None and as_date(field(r, "effective_to")) < self.as_of]
+        if not rows and ended:
+            last = max(ended)                    # the set in force on the last day before the pay date (carried)
+            rows = [r for r in of_type if in_window(field(r, "effective_from"), field(r, "effective_to"), last)]
+            if rows:
+                self._carried(rows[0])
         if not rows:
             self.block(E.keyed(E.TABLE_EMPTY, rule_type), f"{rule_type} has no rows in force on the pay date")
         for index, r in enumerate(rows):

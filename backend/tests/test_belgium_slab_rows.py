@@ -261,7 +261,7 @@ def test_a_band_key_without_signed_rows_no_longer_blocks_activation(db, seeded, 
 def _pack(rate_map, slabs, as_of=date(2026, 7, 1)):
     from app.modules.payroll.engine.jurisdictions.belgium.pack import BePack
 
-    return BePack(rate_map, slabs, 1, as_of)
+    return BePack(rate_map, slabs, 1, as_of, standard=False)          # the pack reader alone
 
 
 def _blocked(code):

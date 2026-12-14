@@ -114,14 +114,12 @@ def _structure_ctx(pack, **extra):
                special_allowance=Decimal("400"), my_components=None, **extra)
 
 
-def test_an_unsigned_allowance_treatment_blocks_only_the_obligations_that_need_it():
-    error = None
-    with pytest.raises(MYCalculationBlockedError) as raised:
-        malaysia.calculate(_structure_ctx(build_pack()))
-    error = raised.value
-    assert error.blocked["EPF"]["code"] == "MY_EARNING_CLASS_REVIEW:EPF:FIXED_ALLOWANCE"
-    assert "HRD" not in error.blocked                                             # HRD: fixed allowances INCLUDED
-    assert error.partial["components"] == {"BASIC_SALARY": "4000.00", "FIXED_ALLOWANCE": "1000.00"}
+def test_an_unsigned_allowance_treatment_is_ordinary_pay_and_recorded():
+    """Owner decision 2026-12-10: a REVIEW treatment with an amount uses the standard treatment (ordinary pay)."""
+    r = malaysia.calculate(_structure_ctx(build_pack()))["my_result"]
+    assert "MY_EARNING_CLASS_STANDARD:FIXED_ALLOWANCE" in [f["code"] for f in r["fallbacks"]]
+    assert r["my_epf"]["employee"] == "550.00"                                    # 11% of 4,000 + 1,000
+    assert r["my_hrd"] == "50.00"                                                 # HRD: fixed allowances INCLUDED
 
 
 def test_with_signed_treatments_a_structured_salary_calculates(with_pcb):

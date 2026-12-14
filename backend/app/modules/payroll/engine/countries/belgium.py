@@ -30,7 +30,9 @@ Platform mapping (standard.py):
   employer_pension    occupational-pension special contribution
   be_result           every base, line, decision, exception, used row and hash
 Manual-worker holiday contributions go to obligation deltas only.
-No statutory value lives in this module: every figure is a signed pack row.
+No statutory value lives in this module: every figure is a pack row, or the
+standard value configured in code (jurisdictions/belgium/standard_values.py)
+when the pack has none — listed in be_result["fallbacks"].
 """
 from __future__ import annotations
 
@@ -90,13 +92,23 @@ def _be_calculate(ctx: PayrollContext) -> dict:
     if pay_date is None:
         raise BECalculationBlockedError(E.PAY_DATE_MISSING, "the pay date selects every Belgian rule (BE-009)",
                                         organization_id)
-    pack = BePack(ctx.rate_map, ctx.slabs, organization_id, pay_date)
+    standard = getattr(ctx, "be_standard_values", True) is not False
+    pack = BePack(ctx.rate_map, ctx.slabs, organization_id, pay_date, standard=standard)
     period_start = as_date(getattr(ctx, "period_start", None))
 
+    registration, profile = getattr(ctx, "be_registration", None), getattr(ctx, "be_profile", None)
+    classifications, schedules = getattr(ctx, "be_classifications", None) or (), getattr(ctx, "be_schedules", None) or ()
+    if standard:
+        # D2 (2026-12-11): a missing Belgian record / fact is the ordinary case, recorded as a fallback.
+        from app.modules.payroll.engine.jurisdictions.belgium import standard_values as _standard
+
+        registration, profile, classifications, schedules = _standard.standard_records(
+            registration, profile, classifications, schedules, pack._fallback,
+            declared=getattr(ctx, "be_declared_facts", None))
     decision = _applicability.require(_applicability.resolve(
-        pack, pay_date, registration=getattr(ctx, "be_registration", None),
-        profile=getattr(ctx, "be_profile", None), classifications=getattr(ctx, "be_classifications", None) or (),
-        schedules=getattr(ctx, "be_schedules", None) or (), units=getattr(ctx, "be_units", None) or {},
+        pack, pay_date, registration=registration,
+        profile=profile, classifications=classifications,
+        schedules=schedules, units=getattr(ctx, "be_units", None) or {},
         agreements=getattr(ctx, "be_agreements", None) or {},
         declarations=getattr(ctx, "be_declarations", None) or (),
         pay_frequency=getattr(ctx, "be_pay_frequency", None), period_start=period_start), organization_id)
@@ -127,12 +139,13 @@ def _be_calculate(ctx: PayrollContext) -> dict:
                                           getattr(ctx, "be_profile_history", None), pay_date)
     period_end = as_date(getattr(ctx, "period_end", None)) or pay_date
     absence = _absence.compute_be_absence(
-        lambda on: BePack(ctx.rate_map, ctx.slabs, organization_id, on), decision["worker"], line,
+        lambda on: BePack(ctx.rate_map, ctx.slabs, organization_id, on, standard=standard,
+                          fallbacks=pack._fallbacks), decision["worker"], line,
         getattr(ctx, "be_absence_episodes", None), agreement, pay, getattr(ctx, "be_daily_rate", None),
         period_start or pay_date.replace(day=1), period_end)
     onss = _onss.compute(pack, built["bases"], decision, getattr(ctx, "be_pension_premium", None),
                          getattr(ctx, "be_onss_rate_table", None),
-                         be_onss_registration_facts(getattr(ctx, "be_registration", None)))
+                         be_onss_registration_facts(registration))
     wht = _withholding.compute(pack, pay, built, decision, approved, onss,
                                getattr(ctx, "be_exceptional_reference", None), getattr(ctx, "be_pack_version", None))
 
@@ -229,6 +242,7 @@ def _be_calculate(ctx: PayrollContext) -> dict:
         "accumulatorDeltas": {k: _money(v) for k, v in sorted(deltas.items())},
         "exceptions": exceptions,
         "warnings": warnings,
+        "fallbacks": pack.fallbacks(),
         "be_wage_floor": {"source": wage_floor["source"],
                           "required": None if wage_floor["required"] is None else _money(wage_floor["required"]),
                           "paid": _money(wage_floor["paid"])},

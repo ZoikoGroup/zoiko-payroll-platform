@@ -73,8 +73,9 @@ def test_readiness_calls_the_engine_functions_not_its_own_copy(db, monkeypatch):
 def test_expired_draft_and_approved_packs_do_not_count_as_in_force(db):
     _pack(db, "ES", "ES-DRAFT", status="Draft")
     _pack(db, "BE", "BE-APPROVED", status="Approved")
-    _pack(db, "PL", "PL-EXPIRED", to=date(2026, 6, 30))
-    for cc in ("ES", "BE", "PL"):
+    # ZA, not PL: Poland (and Malaysia) carry an ended pack forward since 2026-12-10 (CARRY_FORWARD_COUNTRIES).
+    _pack(db, "ZA", "ZA-EXPIRED", to=date(2026, 6, 30))
+    for cc in ("ES", "BE", "ZA"):
         assert any(f["key"] == f"{cc.lower()}.pack.active" for f in _report(db, 0, cc)["missing"]), cc
 
 
@@ -129,18 +130,20 @@ def test_required_pack_values_are_listed_from_the_engines_own_key_list(db):
 
 # ── spec gaps derived from the engine, not typed in ─────────────────────────
 
-def test_malaysia_pcb_is_a_spec_gap_owned_by_the_hasil_specification(db):
-    out = _report(db, 0, "MY")
-    pcb = [f for f in out["missing"] if f["key"] == "my.spec.pcb"]
-    assert pcb and "HASiL" in pcb[0]["reason"] and pcb[0]["category"] == "SPEC"
-    assert pcb[0]["fix"]["kind"] == "spec_gap" and pcb[0]["fix"]["available"] is False
+def test_malaysia_pcb_is_no_longer_a_spec_gap(db):
+    """The LHDN 2026 PCB specification is implemented (2026-12-10): the spec-gap probe clears itself."""
+    assert [f for f in _report(db, 0, "MY")["missing"] if f["key"] == "my.spec.pcb"] == []
 
 
-def test_malaysia_pcb_gap_clears_when_the_engine_stops_blocking(db, monkeypatch):
+def test_malaysia_pcb_gap_returns_if_the_engine_blocks_again(db, monkeypatch):
     from app.modules.payroll.engine.jurisdictions.malaysia import pcb
 
-    monkeypatch.setattr(pcb, "compute", lambda pack, **kw: {"pcb": "0.00"})
-    assert [f for f in _report(db, 0, "MY")["missing"] if f["key"] == "my.spec.pcb"] == []
+    def stub(pack, **kw):
+        pack.block("MY_PCB_SPEC_NOT_ARCHIVED", "stub")
+
+    monkeypatch.setattr(pcb, "compute", stub)
+    out = [f for f in _report(db, 0, "MY")["missing"] if f["key"] == "my.spec.pcb"]
+    assert out and out[0]["category"] == "SPEC" and out[0]["fix"]["available"] is False
 
 
 # ── employee facts from the country's own validator ─────────────────────────

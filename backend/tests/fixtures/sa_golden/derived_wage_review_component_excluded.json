@@ -1,11 +1,11 @@
 {
-  "description": "SA-007 / SA-027: July 2026 contains the 3 Jul pension step; with the selection rule PENDING_G1 a new-system Saudi BLOCKS (never pro-rated).",
-  "source": "ZP-SA-ENG-001 v1.0 (22 Sep 2026) section 4 SA-007: legal effective date selects the rate; no pro-rating without signed guidance.",
+  "description": "No registered wage and a 1,500 allowance classified REVIEW: excluded, GOSI wage = basic 14,000 + housing 3,500 = 17,500. Legacy 9% = 1,575.00 each side; SANED 0.75% = 131.25 each side; OH 2% = 350.00.",
+  "source": "ZP-SA-ENG-001 section 5; ZP-SA-ENG-001 v1.0 + owner decisions 2026-12-10 (skip-and-continue, like NL / IE / SE).",
   "context": {
     "country": "SA",
     "pay_frequency": "Monthly",
-    "gross": "20000",
-    "pay_date": "2026-07-31",
+    "gross": "19000",
+    "pay_date": "2026-09-30",
     "sa_worker_class": "SAUDI",
     "rate_map": {
       "sa_rate_selection_basis": {
@@ -131,10 +131,19 @@
         "assessment_basis": "REVIEW"
       }
     ],
-    "sa_cohort": "NEW",
+    "sa_cohort": "LEGACY",
     "sa_cohort_evidence_ref": "gosi-contributor-statement-0001",
-    "sa_contributory_wage": "20000"
+    "basic": "14000",
+    "hra": "3500",
+    "special_allowance": "1500"
   },
-  "expected_blocked_key": "sa_gosi_rate_transition",
-  "expected": {}
+  "expected": {
+    "employee_pension": "1575.00",
+    "employer_pension": "1575.00",
+    "social_security": "131.25",
+    "employer_social_security": "131.25",
+    "employer_occupational_hazard": "350.00",
+    "sa_employee_total": "1706.25",
+    "sa_employer_total": "2056.25"
+  }
 }

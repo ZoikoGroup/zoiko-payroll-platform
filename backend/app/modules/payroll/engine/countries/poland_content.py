@@ -595,6 +595,41 @@ def _classify(obligation: str, component: str) -> tuple:
     return "REVIEW", "treatment not stated by the specification — blocks until signed"
 
 
+# ── Built-in standard values (owner decision 2026-12-10, "run like Sweden / the Netherlands") ──
+# Used only when the record is missing; a recorded value always wins. Each is the legal standard for an ordinary
+# employee under an employment contract (umowa o prace), or the statutory default for the employer.
+DEFAULT_WORKER_PROFILE = {
+    "contract_type": "UMOWA_O_PRACE", "pay_frequency": "MONTHLY", "tax_residency": "RESIDENT",
+    "fte_numerator": 1, "fte_denominator": 1,
+    # An employment contract makes all five insurances mandatory (ustawa o systemie ubezpieczen spolecznych).
+    "cov_pension": True, "cov_disability": True, "cov_sickness": True, "cov_accident": True, "cov_health": True,
+    "other_titles_declared": False, "a1_certificate": False, "is_student": False, "is_pensioner": False,
+    "fep_qualifying": False, "fund_exemption_code": None,
+    "insurance_title_code": "011000",        # ZUS title code of an ordinary employee
+}
+# Accident insurance: payers who report up to 9 insured persons pay the statutory flat rate (1.67%, ustawa o
+# ubezpieczeniu spolecznym z tytulu wypadkow przy pracy, art. 28). Larger employers record their ZUS-notified rate.
+DEFAULT_ACCIDENT_RATE_PCT = "1.67"
+DEFAULT_EMPLOYER_REGISTRATION = {
+    "accident_rate_pct": DEFAULT_ACCIDENT_RATE_PCT, "accident_rate_source": "STATUTORY_DEFAULT_UP_TO_9_INSURED",
+    "accident_rate_from": None, "accident_rate_to": None,
+    "fp_fs_applicable": True, "fgsp_applicable": True,      # an ordinary employer pays both funds
+    "ppk_employer_additional_pct": None,
+}
+# Pay the pack still classifies REVIEW (or not at all): treated as ordinary remuneration, which in Polish payroll is
+# subject to PIT, every ZUS insurance, health and the funds. Sick pay / sickness benefit are subject to PIT and health
+# only (no social contributions). Non-cash benefits never count toward the minimum-wage test.
+_SICKNESS_COMPONENTS = ("SICK_PAY_EMPLOYER", "SICKNESS_BENEFIT")
+
+
+def review_fallback(obligation: str, component: str) -> str:
+    if component in _SICKNESS_COMPONENTS:
+        return "INCLUDED" if obligation in ("PIT", "ZDROWOTNE") else "EXCLUDED"
+    if obligation == "MIN_WAGE" and component in _MIN_WAGE_EXCLUDED + ("BENEFIT_IN_KIND",):
+        return "EXCLUDED"
+    return "INCLUDED"
+
+
 POLAND_EARNING_CLASSES = tuple(
     (obligation, treatment, component,
      f"{obligation}: {_COMPONENT_LABEL[component]} — {why}"[:150], _OBLIGATION_SOURCE[obligation])

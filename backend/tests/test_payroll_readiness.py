@@ -198,17 +198,18 @@ def test_nz_pack_requirement_lists_every_empty_table_with_its_source_and_clears_
     pack = _active_pack(db, "NZ", currency="NZD")
     out = readiness.pack_completeness(db, "NZ", PAY)
     tables = next(f for f in out["missing"] if f["key"] == "nz.pack.authority_tables")["reason"]
-    # paye_main_method is not listed since 2026-12-05: the engine annualises by the documented pay periods
-    # (content.NZ_DOCUMENTED_ANNUALISATION) and shows a row warning while the table is empty.
-    required = [n for n, s in NZ_EMPTY_TABLES.items() if not s.get("employer_content") and n != "paye_main_method"]
+    # paye_main_method is not listed since 2026-12-05 (documented annualisation), and since 2026-12-12 the
+    # secondary / ND / IETC tables are not either: the engine uses the IRD code standard rows while they are empty.
+    covered = ("paye_main_method", "paye_secondary_rates", "paye_nd_rate", "ietc_parameters")
+    required = [n for n, s in NZ_EMPTY_TABLES.items() if not s.get("employer_content") and n not in covered]
     assert all(n in tables for n in required) and "acc_employer_classifications" not in tables
-    assert "paye_main_method" not in tables
-    assert "paye_secondary_rates (source S1" in tables
-    db.add(TaxSlab(jurisdiction_pack_id=pack.id, organization_id=None, jurisdiction_country="NZ", rule_type="NZ_SECONDARY_RATE",
+    assert not any(n in tables for n in covered)
+    assert "cs_variation_codes (source S3" in tables
+    db.add(TaxSlab(jurisdiction_pack_id=pack.id, organization_id=None, jurisdiction_country="NZ", rule_type="NZ_CS_VARIATION",
                    min_amount=Decimal("0"), rate_pct=Decimal("0"), rate_label="x", tax_formula=""))
     db.commit()
     tables = next(f for f in readiness.pack_completeness(db, "NZ", PAY)["missing"] if f["key"] == "nz.pack.authority_tables")["reason"]
-    assert "paye_secondary_rates" not in tables and "paye_nd_rate" in tables
+    assert "cs_variation_codes" not in tables and "lump_sum_method" in tables
 
 
 def test_jp_pack_requirement_lists_review_earning_classes(db):
