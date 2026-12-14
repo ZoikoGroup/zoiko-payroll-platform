@@ -613,7 +613,7 @@ export default function PayrollPolicyPage() {
           </div>
         </div>
         <span className="rounded-full bg-error/10 border border-error/20 px-3.5 py-1.5 text-[11px] font-bold text-error">
-          {policy.name} {policy.isDefault && "· Default"}
+          <span data-testid="policy-badge">{policy.displayName || policy.name}</span>
         </span>
       </div>
 

@@ -122,6 +122,8 @@ class PayrollPolicyResponse(BaseModel):
     attendance_weekly_off_days: Optional[List[int]] = Field(None, alias="attendanceWeeklyOffDays")
     # Standard working day. standardDayMinutes is what is stored (null = not set);
     # the effective* fields are what attendance/overtime/leave actually use.
+    # "<Organization name> policy" shown in the page badge (the stored name may still be the legacy generic "Default Policy").
+    display_name: Optional[str] = Field(None, alias="displayName")
     standard_day_minutes: Optional[int] = Field(None, alias="standardDayMinutes")
     standard_day_effective_minutes: int = Field(480, alias="standardDayEffectiveMinutes")
     standard_day_source: str = Field("default", alias="standardDaySource")

@@ -46,3 +46,17 @@ def test_overtime_base_basic_falls_back_to_gross_where_no_basic_split():
     assert choice == "gross" and float(b) == 3500 and "not available for FR" in source
     b, choice, _ = overtime_base("IN", {}, row, NS(allowance_components=[]), 3500, 2000, [])
     assert choice == "basic" and float(b) == 2000  # India unchanged
+
+
+def test_display_name_is_the_org_name_even_for_a_legacy_default(db, organization):
+    from app.modules.payroll.policy.service import get_active_policy
+
+    p = get_active_policy(db, organization.id)
+    p.name = "Default Policy"
+    db.commit()
+    p = get_active_policy(db, organization.id)
+    assert p.name == "Default Policy"  # stored name untouched until the first save
+    assert p.display_name == f"{organization.organization_name.strip()} policy"
+    p.name = "My own name"
+    db.commit()
+    assert get_active_policy(db, organization.id).display_name == "My own name"
