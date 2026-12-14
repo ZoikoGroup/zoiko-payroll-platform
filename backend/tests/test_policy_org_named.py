@@ -35,3 +35,14 @@ def test_custom_name_never_overwritten(db, organization):
     db.commit()
     p = update_policy(db, p.id, PayrollPolicyUpdate(standardDayMinutes=450), organization.id)
     assert p.name == "My own name"
+
+
+def test_overtime_base_basic_falls_back_to_gross_where_no_basic_split():
+    from types import SimpleNamespace as NS
+    from app.modules.payroll.overtime_service import overtime_base
+
+    row = NS(overtime_base="basic")
+    b, choice, source = overtime_base("FR", {}, row, NS(allowance_components=[]), 3500, 2000, [])
+    assert choice == "gross" and float(b) == 3500 and "not available for FR" in source
+    b, choice, _ = overtime_base("IN", {}, row, NS(allowance_components=[]), 3500, 2000, [])
+    assert choice == "basic" and float(b) == 2000  # India unchanged

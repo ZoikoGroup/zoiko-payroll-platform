@@ -437,6 +437,7 @@ export default function PayrollPolicyPage() {
   const [draft, setDraft] = useState({});
   const [saveError, setSaveError] = useState("");
   const view = useMemo(() => (policy ? { ...policy, ...draft } : null), [policy, draft]);
+  const basedFallback = scope.known && !scope.showSalaryStructure && ["basic", "basic_da"].includes(view?.overtimeRule?.overtimeBase);
   const dirtyKeys = Object.keys(draft);
   const isDirty = dirtyKeys.length > 0;
   const errors = useMemo(
@@ -1009,13 +1010,18 @@ export default function PayrollPolicyPage() {
                     <FieldError message={errors.overtimeBasis} />
                   </Field>
                   <Field label="Overtime base (what the hourly rate is taken from)">
-                    <select className={inputClass} disabled={!view.overtimeRule.enabled} value={view.overtimeRule.overtimeBase || ""}
+                    <select className={inputClass} disabled={!view.overtimeRule.enabled} value={basedFallback ? "gross" : (view.overtimeRule.overtimeBase || "")}
                       onChange={(e) => setOvertime({ overtimeBase: e.target.value || null })} data-testid="overtime-base">
                       <option value="">{scope.hasIndia ? "Default (India: Basic + DA if you have DA, else Basic · other countries: monthly gross)" : "Default (monthly gross)"}</option>
                       <option value="gross">Monthly gross</option>
-                      <option value="basic">Basic only</option>
-                      <option value="basic_da">Basic + DA</option>
+                      {scope.showSalaryStructure && <option value="basic">Basic only</option>}
+                      {scope.showSalaryStructure && <option value="basic_da">Basic + DA</option>}
                     </select>
+                    {basedFallback && (
+                      <p className="text-[11px] text-warning mt-1" data-testid="overtime-base-fallback">
+                        The saved Overtime base ({view.overtimeRule.overtimeBase === "basic_da" ? "Basic + DA" : "Basic only"}) does not apply to your country - overtime is calculated on monthly gross. Choose Monthly gross to clear this note.
+                      </p>
+                    )}
                     <p className="text-[11px] text-foreground-muted mt-1">Where a country&apos;s rules fix the base (for example UAE: Basic wage), that rule is used instead.</p>
                   </Field>
                   <Field label="Overtime multiplier (e.g. 1.5 = time and a half)">

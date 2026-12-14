@@ -58,6 +58,11 @@ def _is_da(key: str, label: str) -> bool:
     return k in ("da", "dearness_allowance", "dearness-allowance") or "dearness" in l
 
 
+# Countries whose payroll engine never reads a Basic split (monthly gross only; DE/JP/ZA treat the whole salary as Basic). Same list as the
+# Basic/HRA section of the Policy page (frontend policyCountryScope.js) - a Basic-based Overtime base saved for one of them falls back to gross.
+NO_BASIC_SPLIT_COUNTRIES = frozenset({"DE", "JP", "ZA", "BS", "BB", "BE", "BR", "KY", "DO", "FR", "GY", "IE", "IT", "JM", "MY", "MX", "PL", "PR", "SE", "TT"})
+
+
 def overtime_base(country: str, rule: dict, rule_row, policy, monthly_gross, basic, allowance_items) -> tuple:
     """(base amount, choice, source). The country engine's fixed base (UAE: Basic Wage) wins; then the policy's 'Overtime base'; the defaults
     are India = Basic + DA when the pay structure has a DA component else Basic, every other country = monthly gross."""
@@ -66,6 +71,8 @@ def overtime_base(country: str, rule: dict, rule_row, policy, monthly_gross, bas
         choice, source = rule["baseLock"], f"{country} engine: overtime is paid on {rule['baseLock']} wage only"
     elif getattr(rule_row, "overtime_base", None):
         choice, source = rule_row.overtime_base, "policy: Overtime base"
+        if choice in ("basic", "basic_da") and country in NO_BASIC_SPLIT_COUNTRIES:
+            choice, source = "gross", f"policy Overtime base '{rule_row.overtime_base}' is not available for {country} (no Basic split) - monthly gross used"
     elif country == "IN":
         has_da = any(_is_da(getattr(c, "key", ""), getattr(c, "label", "")) for c in (getattr(policy, "allowance_components", None) or []))
         choice, source = ("basic_da" if has_da else "basic"), "default for India" + (" (pay structure has a DA component)" if has_da else " (no DA component)")

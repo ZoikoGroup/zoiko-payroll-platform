@@ -20,4 +20,6 @@ assert.ok(pol.includes("scope.showIndiaCtc &&") && pol.includes("scope.hasIndia 
 assert.ok(pol.includes('"Default (monthly gross)"'), "non-India overtime base default text is neutral");
 const simple = pol.match(/Net = Gross − Unpaid Leave\. No statutory deductions\./);
 assert.ok(simple, "non-India Simple text has no PF/ESI/PT/TDS");
+assert.ok(pol.includes("scope.showSalaryStructure && <option value=\"basic\">") && pol.includes("scope.showSalaryStructure && <option value=\"basic_da\">"), "Basic options only where an engine reads Basic");
+assert.ok(pol.includes('data-testid="overtime-base-fallback"') && pol.includes("basedFallback ? \"gross\""), "saved Basic base falls back to gross with a visible note");
 console.log("policy country-aware validation passed");
