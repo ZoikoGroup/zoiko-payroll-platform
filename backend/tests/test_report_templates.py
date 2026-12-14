@@ -1433,10 +1433,10 @@ def test_rti_forms_summary_excludes_unrelated_report_types(db, organization):
 
 # ── India Form 123 (employer perquisite statement) ──────────────────────
 
-def _build_india_form_123_template(db, creator, approver, key="IN-FORM-123-GEN-TEST"):
+def _build_india_form_123_template(db, creator, approver, key="IN-FORM-123-GEN-TEST", report_type="FORM_123"):
     template = service.upsert_report_template(
         db, ReportTemplateUpsert(
-            templateKey=key, name="Form 123", reportType="FORM_123",
+            templateKey=key, name=report_type, reportType=report_type,
             jurisdictionCountry="IN", reportingYear="2026-27",
             documentScope="PER_EMPLOYEE",
         ), actor_id=creator.id,
@@ -1491,6 +1491,90 @@ def test_generate_india_form_123_rejects_wrong_report_type(db, organization):
     template = _build_template(db, creator, approver, country="IN", version="10.0")  # TDS, not FORM_123
     with pytest.raises(BadRequestException):
         service.generate_india_form_123(db, organization.id, template.id, 1, "2026-27")
+
+
+# ── India Forms 122 / 124 (employee particulars, claims & evidence) ─────
+
+def _india_form_employee(db, organization_id, code):
+    from app.modules.payroll.models import PayrollEmployee
+
+    employee = PayrollEmployee(organization_id=organization_id, employee_code=code, name=f"Employee {code}", country_code="IN")
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    return employee
+
+
+def test_india_forms_122_123_124_component_catalogs():
+    for report_type, body_key in (("FORM_122", "declaration"), ("FORM_123", "benefits"), ("FORM_124", "claims")):
+        keys = {c["key"] for c in service.get_available_report_components(report_type)}
+        assert keys == {"employer_info", "employee_info", body_key}
+
+
+def test_generate_india_form_122_from_approved_declaration_and_supersedes(db, organization):
+    creator = _make_user(db, "creator_f122g@test.example.com")
+    approver = _make_user(db, "approver_f122g@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _india_form_employee(db, organization.id, "F122")
+    template = _build_india_form_123_template(db, creator, approver, key="IN-FORM-122-GEN-TEST", report_type="FORM_122")
+
+    # No Approved declaration yet: a clear error, not an empty statement.
+    draft = service.create_salary_tds_declaration(
+        db, organization.id, employee.id, "2026-27",
+        prior_employer_salary=Decimal("200000"), prior_employer_tds_deducted=Decimal("12000"),
+        other_income=Decimal("5000"), house_property_loss=Decimal("2000"),
+    )
+    with pytest.raises(BadRequestException, match="no Approved Form 122"):
+        service.generate_india_form_122(db, organization.id, template.id, employee.id, "2026-27")
+
+    service.submit_salary_tds_declaration(db, organization.id, draft.id)
+    service.approve_salary_tds_declaration(db, organization.id, draft.id, approver.id)
+    first = service.generate_india_form_122(db, organization.id, template.id, employee.id, "2026-27", actor_id=creator.id)
+
+    assert first.report_type == "FORM_122"
+    assert first.scope_key == f"EMPLOYEE:{employee.id}:2026-27"
+    particulars = first.rendered_data["employees"][0]["declaration"]
+    assert particulars["priorEmployerSalary"] == 200000.0
+    assert particulars["priorEmployerTdsDeducted"] == 12000.0
+    assert particulars["netOtherIncomeForTds"] == 203000.0  # 200000 + 5000 - 2000
+
+    second = service.generate_india_form_122(db, organization.id, template.id, employee.id, "2026-27", actor_id=creator.id)
+    db.refresh(first)
+    assert first.status == "Superseded"
+    assert second.status == "Generated"
+
+
+def test_generate_india_form_124_lists_claims_with_approved_total(db, organization):
+    creator = _make_user(db, "creator_f124g@test.example.com")
+    approver = _make_user(db, "approver_f124g@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _india_form_employee(db, organization.id, "F124")
+    template = _build_india_form_123_template(db, creator, approver, key="IN-FORM-124-GEN-TEST", report_type="FORM_124")
+
+    with pytest.raises(BadRequestException, match="no Form 124 claims"):
+        service.generate_india_form_124(db, organization.id, template.id, employee.id, "2026-27")
+
+    approved = service.create_salary_tds_claim(db, organization.id, employee.id, "2026-27", "SECTION_80C", Decimal("150000"),
+                                               evidence_reference="LIC receipt")
+    service.submit_salary_tds_claim(db, organization.id, approved.id)
+    service.approve_salary_tds_claim(db, organization.id, approved.id, approver.id)
+    service.create_salary_tds_claim(db, organization.id, employee.id, "2026-27", "LTA", Decimal("20000"))  # stays Draft
+
+    generated = service.generate_india_form_124(db, organization.id, template.id, employee.id, "2026-27", actor_id=creator.id)
+    employee_data = generated.rendered_data["employees"][0]
+    assert generated.report_type == "FORM_124"
+    assert [(c["claimType"], c["status"]) for c in employee_data["claims"]] == [("SECTION_80C", "Approved"), ("LTA", "Draft")]
+    assert employee_data["values"]["totalApprovedClaims"] == 150000.0
+
+
+def test_generate_india_form_122_rejects_form_124_template(db, organization):
+    creator = _make_user(db, "creator_f122w@test.example.com")
+    approver = _make_user(db, "approver_f122w@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _india_form_employee(db, organization.id, "F122W")
+    template = _build_india_form_123_template(db, creator, approver, key="IN-FORM-124-WRONG", report_type="FORM_124")
+    with pytest.raises(BadRequestException, match="only for FORM_122"):
+        service.generate_india_form_122(db, organization.id, template.id, employee.id, "2026-27")
 
 
 # ── Canada T4/RL-1/ROE (per-employee) + PD7A (per-period) ────────────────

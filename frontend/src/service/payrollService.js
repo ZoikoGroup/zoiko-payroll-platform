@@ -1895,6 +1895,22 @@ export const generateIndiaForm123 = async (payload) => {
   });
 };
 
+export const generateIndiaForm122 = async (payload) => {
+  return await api.post("/api/payroll/india/reports/form122", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+    tax_year: payload.taxYear,
+  });
+};
+
+export const generateIndiaForm124 = async (payload) => {
+  return await api.post("/api/payroll/india/reports/form124", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+    tax_year: payload.taxYear,
+  });
+};
+
 // ── US: Form W-2 (Production-Readiness Plan Phase 5) ───────────────────
 // Same shape as India's Form 123 above (report_template_id/employee_id/
 // tax_year) — a calendar-year "2026", not India's fiscal-year "2026-27".

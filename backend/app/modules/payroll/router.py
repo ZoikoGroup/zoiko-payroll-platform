@@ -3744,6 +3744,41 @@ def generate_india_form_123(
     )
 
 
+# Forms 122 and 124 take the same per-employee request as Form 123
+# (template, employee, tax year).
+
+@payroll_router.post(
+    "/india/reports/form122", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an India Form 122 salary TDS particulars statement for one employee — from the Approved declaration",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_india_form_122(
+    data: IndiaForm123GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_india_form_122(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.tax_year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/india/reports/form124", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an India Form 124 claims and evidence statement for one employee — every claim with its status",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_india_form_124(
+    data: IndiaForm123GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_india_form_124(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.tax_year,
+        actor_id=current_user.id,
+    )
+
+
 # ── US: Form W-2 (Production-Readiness Plan Phase 5) ────────────────────
 
 @payroll_router.post(

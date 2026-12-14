@@ -196,6 +196,34 @@ def run():
         # field mapping — there's no PayslipItem column for a perquisite's
         # value.
 
+        # Forms 122 and 124 are event-driven (no filing calendar): their
+        # body lines come from the employee's Approved Form 122 declaration
+        # / Form 124 claims at generation time (service.generate_india_
+        # form_122 / _124), like Form 123 above.
+        print("Seeding India Form 122 (Employee Salary TDS Particulars, per-employee)...")
+        _seed_template(
+            db, template_key="IN-FORM-122", name="Employee Salary TDS Particulars (Form 122)", report_type="FORM_122",
+            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
+            components=[
+                ("employer_info", "Employer Information", [
+                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                ]),
+            ],
+        )
+
+        print("Seeding India Form 124 (Employee Salary TDS Claims & Evidence, per-employee)...")
+        _seed_template(
+            db, template_key="IN-FORM-124", name="Employee Salary TDS Claims & Evidence (Form 124)", report_type="FORM_124",
+            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
+            components=[
+                ("employer_info", "Employer Information", [
+                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                ]),
+            ],
+        )
+
         print("Seeding India Form 138 (Quarterly Salary TDS Statement, aggregate)...")
         _seed_template(
             db, template_key="IN-FORM-138", name="Quarterly Salary TDS Statement (Form 138)", report_type="FORM_138",

@@ -61,6 +61,18 @@ def test_india_shows_all_three_super_admin_forms_with_due_dates(db, organization
     assert _forms(catalog, "SG") == {}
 
 
+def test_india_forms_122_and_124_list_as_per_employee_forms_without_due_dates(db, organization, four_countries):
+    _template(db, "IN-FORM-122", "IN", "FORM_122", scope="PER_EMPLOYEE", status="Active")
+    _template(db, "IN-FORM-124", "IN", "FORM_124", scope="PER_EMPLOYEE", status="Active")
+
+    india = _forms(service.list_report_catalog_for_org(db, organization.id), "IN")
+    assert india["FORM_122"]["generator"] == "in_form_122"
+    assert india["FORM_124"]["generator"] == "in_form_124"
+    # Event-driven forms: no filing calendar.
+    assert india["FORM_122"]["filingCalendar"] == []
+    assert india["FORM_124"]["filingCalendar"] == []
+
+
 def test_draft_or_superseded_forms_are_hidden_and_active_wins(db, organization, four_countries):
     _template(db, "IN-FORM-130", "IN", "FORM_130", status="Draft")
     _template(db, "IN-FORM-123", "IN", "FORM_123", status="Superseded")

@@ -11391,6 +11391,22 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "FORM_138": [
         ("employer_info", "Employer Information"), ("tax", "Tax"), ("contributions", "Contributions"),
     ],
+    # India's per-employee, event-driven forms (ZP-TAX-IN-2026-27-001 §6.2).
+    # Their body lines come from the employee's own records at generation
+    # time (generate_india_form_122/123/124), so only the employer/employee
+    # header components are mappable here.
+    "FORM_122": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("declaration", "Declared Particulars"),
+    ],
+    "FORM_123": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("benefits", "Perquisites & Benefits"),
+    ],
+    "FORM_124": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("claims", "Claims & Evidence"),
+    ],
     # Deprecated combined placeholder — kept only so a pre-existing Draft/
     # Superseded template referencing it doesn't break; FPS/EPS below are
     # the real, split successors (ZP-TAX-UK-2026-27-001 §18 gap-closure
@@ -13085,6 +13101,8 @@ _CATALOG_GENERATORS = {
     ("IN", "FORM_138"): "in_form_138",
     ("IN", "FORM_130"): "in_form_130",
     ("IN", "FORM_123"): "in_form_123",
+    ("IN", "FORM_122"): "in_form_122",
+    ("IN", "FORM_124"): "in_form_124",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -14170,13 +14188,17 @@ def generate_india_form_138(
 # fields the template author configured still resolve through the
 # generic engine, same as EPS's own declaration-bypass pattern.
 
-def generate_india_form_123(
-    db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
-    actor_id: Optional[int] = None,
-) -> GeneratedReport:
+def _india_employee_form_header(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                                report_type: str):
+    """Shared start of India's per-employee, record-sourced forms (122/123/
+    124): the Active template of the right type, the employee, and the
+    template's component snapshot with its EMPLOYER_PROFILE values
+    resolved. Returns (template, employee, component_snapshots, values)."""
     template = get_report_template(db, report_template_id)
-    if template.report_type != "FORM_123":
-        raise BadRequestException(f"generate_india_form_123 is only for FORM_123 templates, not {template.report_type!r}.")
+    if template.report_type != report_type:
+        raise BadRequestException(
+            f"This generator is only for {report_type} templates, not {template.report_type!r}."
+        )
     if template.status != "Active":
         raise BadRequestException(template_not_active_message(template))
     employee = _get_employee_or_404(db, organization_id, employee_id)
@@ -14207,6 +14229,48 @@ def generate_india_form_123(
             if field.data_source_kind == "EMPLOYER_PROFILE":
                 values[field.field_key] = _resolve_field_value(db, field, None, None, company, organization_id)
         component_snapshots.append({"componentKey": component.component_key, "label": component.label, "fields": field_snapshots})
+    return template, employee, component_snapshots, values
+
+
+def _save_india_employee_form(db: Session, organization_id: int, template, employee, tax_year: str,
+                              rendered_data: dict, actor_id: Optional[int]) -> GeneratedReport:
+    """Shared end of India's per-employee forms: supersede the previous
+    Generated row for this employee+tax year and insert the new one."""
+    scope_key = f"EMPLOYEE:{employee.id}:{tax_year}"
+    existing = (
+        db.query(GeneratedReport)
+        .filter(
+            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
+            GeneratedReport.report_template_id == template.id, GeneratedReport.status == "Generated",
+        )
+        .first()
+    )
+    if existing:
+        existing.status = "Superseded"
+        db.add(existing)
+
+    row = GeneratedReport(
+        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
+        report_type=template.report_type, payroll_run_id=None, employee_id=employee.id, scope_key=scope_key,
+        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
+        reporting_year=tax_year, reporting_period=None,
+        status="Generated", generated_by_id=actor_id,
+        rendered_data=rendered_data, reconciliation=None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    row.document_scope = template.document_scope
+    return row
+
+
+def generate_india_form_123(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    template, employee, component_snapshots, values = _india_employee_form_header(
+        db, organization_id, report_template_id, employee_id, "FORM_123",
+    )
 
     benefits = (
         db.query(EmployeeBenefitValuation)
@@ -14233,33 +14297,108 @@ def generate_india_form_123(
         }],
         "taxYear": tax_year,
     }
+    return _save_india_employee_form(db, organization_id, template, employee, tax_year, rendered_data, actor_id)
 
-    scope_key = f"EMPLOYEE:{employee.id}:{tax_year}"
-    existing = (
-        db.query(GeneratedReport)
+
+# ── India: Form 122 employee salary TDS particulars (§6.2) ──────────────
+# Event-driven (onboarding, joining from another employer, a change to
+# other income / losses / prior TDS): one statement per employee and tax
+# year, rendered from the employee's Approved SalaryTdsDeclaration — the
+# same row get_india_salary_tds_inputs feeds into the TDS projection.
+
+def generate_india_form_122(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    template, employee, component_snapshots, values = _india_employee_form_header(
+        db, organization_id, report_template_id, employee_id, "FORM_122",
+    )
+    declaration = (
+        db.query(SalaryTdsDeclaration)
         .filter(
-            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
-            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
+            SalaryTdsDeclaration.organization_id == organization_id, SalaryTdsDeclaration.employee_id == employee_id,
+            SalaryTdsDeclaration.tax_year == tax_year, SalaryTdsDeclaration.status == "Approved",
         )
         .first()
     )
-    if existing:
-        existing.status = "Superseded"
-        db.add(existing)
+    if declaration is None:
+        raise BadRequestException(
+            f"{employee.name} has no Approved Form 122 declaration for {tax_year}. "
+            "Approve one under Employees → India Statutory Forms → Form 122 first."
+        )
+    prior_salary = declaration.prior_employer_salary or Decimal("0")
+    prior_tds = declaration.prior_employer_tds_deducted or Decimal("0")
+    other_income = declaration.other_income or Decimal("0")
+    hp_loss = declaration.house_property_loss or Decimal("0")
+    particulars = {
+        "priorEmployerSalary": float(prior_salary),
+        "priorEmployerTdsDeducted": float(prior_tds),
+        "otherIncome": float(other_income),
+        "housePropertyLoss": float(hp_loss),
+        "netOtherIncomeForTds": float(prior_salary + other_income - hp_loss),
+        "declarationId": declaration.id,
+        "approvedAt": declaration.approved_at.isoformat() if declaration.approved_at else None,
+    }
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employees": [{
+            "employeeId": employee.id, "employeeName": employee.name,
+            "values": {**values, **particulars},
+            "declaration": particulars,
+        }],
+        "taxYear": tax_year,
+    }
+    return _save_india_employee_form(db, organization_id, template, employee, tax_year, rendered_data, actor_id)
 
-    row = GeneratedReport(
-        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
-        report_type=template.report_type, payroll_run_id=None, employee_id=employee.id, scope_key=scope_key,
-        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
-        reporting_year=tax_year, reporting_period=None,
-        status="Generated", generated_by_id=actor_id,
-        rendered_data=rendered_data, reconciliation=None,
+
+# ── India: Form 124 employee claims/evidence (§6.2) ─────────────────────
+# Event-driven / claim-wise: one statement per employee and tax year
+# listing every claim (with its status) and the Approved total — the same
+# total get_india_salary_tds_inputs feeds into the TDS projection.
+
+def generate_india_form_124(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    template, employee, component_snapshots, values = _india_employee_form_header(
+        db, organization_id, report_template_id, employee_id, "FORM_124",
     )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    row.document_scope = template.document_scope
-    return row
+    claims = (
+        db.query(SalaryTdsClaim)
+        .filter(
+            SalaryTdsClaim.organization_id == organization_id, SalaryTdsClaim.employee_id == employee_id,
+            SalaryTdsClaim.tax_year == tax_year, SalaryTdsClaim.status != "Superseded",
+        )
+        .order_by(SalaryTdsClaim.created_at, SalaryTdsClaim.id)
+        .all()
+    )
+    if not claims:
+        raise BadRequestException(
+            f"{employee.name} has no Form 124 claims for {tax_year}. "
+            "Add one under Employees → India Statutory Forms → Form 124 first."
+        )
+    claim_lines = [
+        {
+            "claimId": c.id, "claimType": c.claim_type, "claimedAmount": float(c.claimed_amount or 0),
+            "evidenceReference": c.evidence_reference, "status": c.status, "rejectionReason": c.rejection_reason,
+        }
+        for c in claims
+    ]
+    total_approved = float(sum(
+        (c.claimed_amount or Decimal("0") for c in claims if c.status == "Approved"), Decimal("0"),
+    ))
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employees": [{
+            "employeeId": employee.id, "employeeName": employee.name,
+            "values": {**values, "totalApprovedClaims": total_approved},
+            "claims": claim_lines,
+        }],
+        "taxYear": tax_year,
+    }
+    return _save_india_employee_form(db, organization_id, template, employee, tax_year, rendered_data, actor_id)
 
 
 # ── US: New Hire Reporting (Production-Readiness Plan Phase 5, 2026-09-15) ──
@@ -21054,7 +21193,7 @@ def set_rti_submission_status(
 # tracking already renders ("Not tracked" in the UI), so this widening
 # needed no schema change.
 _UK_RTI_REPORT_TYPES = ("FPS", "EPS", "P45", "P60")
-_INDIA_FORM_REPORT_TYPES = ("FORM_130", "FORM_138", "FORM_123")
+_INDIA_FORM_REPORT_TYPES = ("FORM_130", "FORM_138", "FORM_122", "FORM_123", "FORM_124")
 _CA_FORM_REPORT_TYPES = ("T4", "RL1", "ROE", "PD7A")
 # Widened 2026-09-17 (ZP-TAX-AU-2026-27-001 §12, Phase 9) the same way
 # India's forms were widened in 2026-09-10 — Australia's own STP

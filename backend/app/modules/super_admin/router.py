@@ -1922,11 +1922,11 @@ def super_admin_list_india_salary_tds_claims(
 
 @router.get(
     "/india/forms", response_model=List[GeneratedReportResponse], response_model_by_alias=True,
-    summary="Cross-org view: an organization's generated India Form 123/130/138 reports",
+    summary="Cross-org view: an organization's generated India Form 122/123/124/130/138 reports",
 )
 def super_admin_list_india_forms(
     organizationId: int = Query(...),
-    reportType: Optional[str] = Query(None, description="FORM_123 | FORM_130 | FORM_138"),
+    reportType: Optional[str] = Query(None, description="FORM_122 | FORM_123 | FORM_124 | FORM_130 | FORM_138"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
