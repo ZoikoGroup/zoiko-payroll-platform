@@ -13,6 +13,7 @@ import {
 } from "../../../service/payrollService";
 import { usePayrollSetup } from "../PayrollSetupContext";
 import { useEntitledCountries } from "../EntitledCountriesContext";
+import { installBackGuard } from "./unsavedBackGuard";
 import { policyScope } from "./policyCountryScope";
 
 const tabs = ["General", "Employee Categories", "Leave & Overtime", "Integrations"];
@@ -204,13 +205,13 @@ function InheritedDefaultsNote({ hasLock }) {
 const DRAFT_TAB_KEYS = [
   ["name", "description", "status", "effectiveDate", "basicPct", "hraPct", "allowanceComponents"],
   ["employeeCategories"],
-  ["overtimeRule"],
+  ["overtimeRule", "standardDayMinutes"],
   [],
 ];
 const DRAFT_SECTION_LABELS = {
   name: "Policy name", description: "Description", status: "Status", effectiveDate: "Effective date",
   basicPct: "Basic %", hraPct: "HRA %", allowanceComponents: "Allowances",
-  employeeCategories: "Employee categories", overtimeRule: "Overtime rules",
+  employeeCategories: "Employee categories", overtimeRule: "Overtime rules", standardDayMinutes: "Standard working day",
 };
 
 // Comparable form: "40.00" and "40" are the same value, "" is "not set".
@@ -257,6 +258,18 @@ function validateDraft(view, draft, policyLocks) {
   if ("overtimeRule" in draft && view.overtimeRule) {
     const m = view.overtimeRule.minimumOvertimeMinutes;
     if (!isNumberIn(m, 0, 1440) || !Number.isInteger(Number(m))) errors.overtimeMinutes = "Enter whole minutes from 0 to 1440.";
+    const o = view.overtimeRule;
+    const blank = (v) => v === "" || v === null || v === undefined;
+    if (!blank(o.overtimeMultiplier) && !isNumberIn(o.overtimeMultiplier, 0.001, 10)) errors.overtimeMultiplier = "Enter a multiplier such as 1.25 or 1.5.";
+    if (!blank(o.overtimeTier2Multiplier) && !isNumberIn(o.overtimeTier2Multiplier, 0.001, 10)) errors.overtimeTier2 = "Enter a multiplier such as 1.5.";
+    if (!blank(o.overtimeTier2AfterWeeklyHours) && !isNumberIn(o.overtimeTier2AfterWeeklyHours, 0.01, 168)) errors.overtimeTier2After = "Enter weekly hours from 1 to 168.";
+    if (!blank(o.overtimeMultiplier) && blank(o.overtimeBasis)) errors.overtimeBasis = "Choose whether overtime is counted per day or per week.";
+  }
+  if ("standardDayMinutes" in draft) {
+    const m = view.standardDayMinutes;
+    if (m !== null && m !== "" && m !== undefined && (!Number.isInteger(Number(m)) || Number(m) < 1 || Number(m) > 1440)) {
+      errors.standardDay = "Enter a working day between 1 minute and 24 hours.";
+    }
   }
   if ("employeeCategories" in draft) {
     for (const c of view.employeeCategories || []) {
@@ -283,7 +296,14 @@ function draftPayload(draft) {
     }));
   }
   if (payload.overtimeRule) {
-    payload.overtimeRule = { ...payload.overtimeRule, minimumOvertimeMinutes: Number(payload.overtimeRule.minimumOvertimeMinutes) };
+    payload.overtimeRule = {
+      ...payload.overtimeRule, minimumOvertimeMinutes: Number(payload.overtimeRule.minimumOvertimeMinutes),
+      overtimeBasis: payload.overtimeRule.overtimeBasis || null,
+      overtimeBase: payload.overtimeRule.overtimeBase || null,
+      overtimeMultiplier: toNumberOrNull(payload.overtimeRule.overtimeMultiplier),
+      overtimeTier2Multiplier: toNumberOrNull(payload.overtimeRule.overtimeTier2Multiplier),
+      overtimeTier2AfterWeeklyHours: toNumberOrNull(payload.overtimeRule.overtimeTier2AfterWeeklyHours),
+    };
   }
   if (payload.employeeCategories) {
     payload.employeeCategories = payload.employeeCategories.map((c) => ({
@@ -292,6 +312,7 @@ function draftPayload(draft) {
       minimumHours: Number(c.minimumHours), graceTimeMinutes: Number(c.graceTimeMinutes),
     }));
   }
+  if ("standardDayMinutes" in payload) payload.standardDayMinutes = toNumberOrNull(payload.standardDayMinutes);
   if ("name" in payload) payload.name = String(payload.name).trim();
   return payload;
 }
@@ -301,51 +322,34 @@ function FieldError({ message }) {
   return <p className="mt-1 text-[11px] font-medium text-error">{message}</p>;
 }
 
-// Always shown on the General / Employee Categories / Leave & Overtime tabs:
-// greyed out with "No changes to save" until something is edited.
-function SaveBar({ changes, errorCount, saving, saveError, onSave, onDiscard }) {
+// Save / Discard live in the policy tab bar (right side, next to Integrations) so they stay in view while scrolling.
+// Greyed out with "No changes" until something is edited; shows the unsaved count and the changed sections.
+function SaveControls({ changes, errorCount, saving, saveError, onSave, onDiscard }) {
   const dirty = changes.length > 0;
   return (
-    <div className="sticky bottom-4 z-20">
-      <div className={`mx-auto flex max-w-4xl flex-wrap items-center gap-3 rounded-[14px] border bg-surface px-4 py-3 ${
-        dirty ? "border-warning/40 shadow-[0_8px_24px_rgba(0,0,0,0.12)]" : "border-border shadow-[0_2px_8px_rgba(0,0,0,0.06)]"}`}>
-        {dirty
-          ? <AlertTriangle size={16} className={errorCount || saveError ? "text-error" : "text-warning"} />
-          : <Save size={16} className="text-foreground-muted" />}
-        <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-semibold text-foreground">
-            {dirty ? (
-              <>
-                {changes.length} unsaved change{changes.length === 1 ? "" : "s"}
-                <span className="font-normal text-foreground-muted"> · {changes.join(", ")}</span>
-              </>
-            ) : (
-              <span className="font-normal text-foreground-muted">No changes to save. Edit a field, then click Save changes.</span>
-            )}
+    <div className="flex flex-wrap items-center gap-2" data-testid="policy-save-controls">
+      <div className="min-w-0 text-right" aria-live="polite">
+        {dirty ? (
+          <p className="text-[12px] font-semibold text-foreground" data-testid="policy-unsaved-count">
+            <AlertTriangle size={13} className={`mr-1 inline ${errorCount || saveError ? "text-error" : "text-warning"}`} />
+            {changes.length} unsaved change{changes.length === 1 ? "" : "s"}
+            <span className="font-normal text-foreground-muted"> · {changes.join(", ")}</span>
           </p>
-          {errorCount > 0 && (
-            <p className="text-[11px] text-error">Fix {errorCount} problem{errorCount === 1 ? "" : "s"} marked in red before saving.</p>
-          )}
-          {saveError && !errorCount && <p className="text-[11px] text-error">Not saved: {saveError}</p>}
-        </div>
-        <button
-          type="button"
-          onClick={onDiscard}
-          disabled={saving || !dirty}
-          className="inline-flex items-center gap-1.5 rounded-[10px] border border-border px-3.5 py-2 text-[13px] font-semibold text-foreground-muted hover:text-foreground disabled:opacity-50"
-        >
-          <RotateCcw size={14} /> Discard
-        </button>
-        <button
-          type="button"
-          onClick={onSave}
-          disabled={saving || !dirty || errorCount > 0}
-          className="inline-flex items-center gap-1.5 rounded-[10px] bg-error px-4 py-2 text-[13px] font-bold text-white shadow-[0_2px_8px_rgba(255,110,134,0.3)] disabled:opacity-50"
-        >
-          {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-          {saving ? "Saving…" : "Save changes"}
-        </button>
+        ) : (
+          <p className="text-[12px] text-foreground-muted">No changes</p>
+        )}
+        {errorCount > 0 && <p className="text-[11px] text-error">Fix {errorCount} problem{errorCount === 1 ? "" : "s"} marked in red before saving.</p>}
+        {saveError && !errorCount && <p className="text-[11px] text-error">Not saved: {saveError}</p>}
       </div>
+      <button type="button" onClick={onDiscard} disabled={saving || !dirty}
+        className="inline-flex items-center gap-1.5 rounded-[10px] border border-border px-3 py-1.5 text-[13px] font-semibold text-foreground-muted hover:text-foreground disabled:opacity-50">
+        <RotateCcw size={14} /> Discard
+      </button>
+      <button type="button" onClick={onSave} disabled={saving || !dirty || errorCount > 0}
+        className="inline-flex items-center gap-1.5 rounded-[10px] bg-error px-3.5 py-1.5 text-[13px] font-bold text-white shadow-[0_2px_8px_rgba(255,110,134,0.3)] disabled:opacity-50">
+        {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+        {saving ? "Saving…" : "Save changes"}
+      </button>
     </div>
   );
 }
@@ -417,6 +421,7 @@ export default function PayrollPolicyPage() {
   const [draft, setDraft] = useState({});
   const [saveError, setSaveError] = useState("");
   const view = useMemo(() => (policy ? { ...policy, ...draft } : null), [policy, draft]);
+  const basedFallback = scope.known && !scope.showSalaryStructure && ["basic", "basic_da"].includes(view?.overtimeRule?.overtimeBase);
   const dirtyKeys = Object.keys(draft);
   const isDirty = dirtyKeys.length > 0;
   const errors = useMemo(
@@ -487,6 +492,29 @@ export default function PayrollPolicyPage() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [isDirty]);
 
+  // In-app navigation (sidebar / links) with unsaved edits asks first. BrowserRouter has no route blocker, so internal link clicks are intercepted.
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const onClick = (e) => {
+      const a = e.target?.closest?.("a[href]");
+      if (!a || a.target === "_blank" || e.defaultPrevented || e.metaKey || e.ctrlKey) return;
+      const href = a.getAttribute("href") || "";
+      if (!href.startsWith("/") || href.startsWith("//")) return;
+      if (!window.confirm("You have unsaved policy changes. Leave this page and discard them?")) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [isDirty]);
+
+  // Browser Back with unsaved edits asks first (popstate guard; see unsavedBackGuard.js).
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    return installBackGuard(window, () => window.confirm("You have unsaved policy changes. Leave this page and discard them?"));
+  }, [isDirty]);
+
   const handleToggleIntegration = async (category, providerKey, currentlyEnabled) => {
     // Optimistic update so the toggle feels instant, reverted on failure.
     const prevIntegrations = policy.integrations;
@@ -546,6 +574,7 @@ export default function PayrollPolicyPage() {
       </div>
 
       {/* Tabs */}
+      <div className="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-border bg-surface/95 px-2 py-1.5 backdrop-blur" data-testid="policy-tab-bar">
       <div className="flex gap-1 bg-surface-muted rounded-[14px] p-1 w-fit flex-wrap">
         {tabs.map((t, i) => {
           const tabDirty = DRAFT_TAB_KEYS[i].some((k) => k in draft);
@@ -565,6 +594,15 @@ export default function PayrollPolicyPage() {
           );
         })}
       </div>
+      <SaveControls
+        changes={dirtyKeys.map((k) => DRAFT_SECTION_LABELS[k] || k)}
+        errorCount={errorCount}
+        saving={saving}
+        saveError={saveError}
+        onSave={saveDraft}
+        onDiscard={discardDraft}
+      />
+      </div>
 
       {/* General */}
       {activeTab === 0 && (
@@ -573,7 +611,7 @@ export default function PayrollPolicyPage() {
             <Info size={14} className="text-info shrink-0" />
             <span>
               Values below are inherited from the <strong>Super Admin&apos;s</strong> master configuration. You can overwrite any unlocked field — changes apply only to your organization.
-              {" "}Edit the fields, then click <strong>Save changes</strong> at the bottom of the page.
+              {" "}Edit the fields, then click <strong>Save changes</strong> at the top of the page.
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -880,7 +918,7 @@ export default function PayrollPolicyPage() {
           })}
         </div>
           <p className="text-[11px] text-foreground-muted">
-            Changes here are saved together with the other policy changes: click <strong>Save changes</strong> at the bottom of the page.
+            Changes here are saved together with the other policy changes: click <strong>Save changes</strong> at the top of the page.
           </p>
         </div>
       )}
@@ -888,6 +926,46 @@ export default function PayrollPolicyPage() {
       {/* Leave & Overtime */}
       {activeTab === 2 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+          <Card>
+            <div className="flex items-center gap-2 mb-3">
+              <CalendarClock size={16} className="text-foreground-muted" />
+              <p className="text-[14px] font-bold text-foreground">Standard working day</p>
+            </div>
+            {(() => {
+              const stored = view.standardDayMinutes;
+              const effective = stored || policy.standardDayEffectiveMinutes || 480;
+              const h = Math.floor(effective / 60);
+              const m = effective % 60;
+              const setDay = (hours, minutes) => {
+                const total = Number(hours || 0) * 60 + Number(minutes || 0);
+                setDraftField("standardDayMinutes", total > 0 ? total : null);
+              };
+              const sourceText = stored
+                ? "Set by your organisation."
+                : policy.standardDaySource === "pack"
+                  ? `From your country's compliance pack (${policy.standardDayPackKey}).`
+                  : "Default (8 hours) — no country pack value.";
+              return (
+                <div className="space-y-3" data-testid="standard-day">
+                  <p className="text-[13px] text-foreground">1 working day = <strong>{h} h{m ? ` ${m} min` : ""}</strong></p>
+                  <div className="flex items-center gap-2">
+                    <input type="number" min="0" max="24" step="1" aria-label="Standard day hours" className={`${inputClass} w-24`} value={h} onChange={(e) => setDay(e.target.value, m)} />
+                    <span className="text-[12px] text-foreground-muted">hours</span>
+                    <input type="number" min="0" max="59" step="1" aria-label="Standard day minutes" className={`${inputClass} w-24`} value={m} onChange={(e) => setDay(h, e.target.value)} />
+                    <span className="text-[12px] text-foreground-muted">minutes</span>
+                  </div>
+                  <FieldError message={errors.standardDay} />
+                  <p className="text-[11px] text-foreground-muted">{sourceText} Attendance, overtime and leave conversions all use this one value.</p>
+                  {stored ? (
+                    <button type="button" className="text-[12px] font-semibold text-primary" onClick={() => setDraftField("standardDayMinutes", null)}>
+                      Use the default
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })()}
+          </Card>
+
           <Card>
             <div className="flex items-center gap-2 mb-3">
               <CalendarClock size={16} className="text-foreground-muted" />
@@ -933,7 +1011,57 @@ export default function PayrollPolicyPage() {
                   />
                   <FieldError message={errors.overtimeMinutes} />
                 </Field>
-                <p className="text-[11px] text-foreground-muted">Saved with <strong>Save changes</strong> at the bottom of the page.</p>
+                <div className="border-t border-border pt-3 space-y-3" data-testid="overtime-rate">
+                  <p className="text-[13px] font-bold text-foreground">Overtime rate</p>
+                  <p className="text-[11px] text-foreground-muted">
+                    Your country&apos;s compliance pack decides the basis and multiplier where it defines them. These values are used only where the pack has none.
+                    If neither exists, overtime is not paid and Payroll Readiness shows &ldquo;Set an overtime rate&rdquo;.
+                  </p>
+                  <Field label="Counted per">
+                    <select className={inputClass} disabled={!view.overtimeRule.enabled} value={view.overtimeRule.overtimeBasis || ""}
+                      onChange={(e) => setOvertime({ overtimeBasis: e.target.value || null })}>
+                      <option value="">Not set</option>
+                      <option value="daily">Day (hours above the standard day)</option>
+                      <option value="weekly">Week (hours above the standard week)</option>
+                    </select>
+                    <FieldError message={errors.overtimeBasis} />
+                  </Field>
+                  <Field label="Overtime base (what the hourly rate is taken from)">
+                    <select className={inputClass} disabled={!view.overtimeRule.enabled} value={basedFallback ? "gross" : (view.overtimeRule.overtimeBase || "")}
+                      onChange={(e) => setOvertime({ overtimeBase: e.target.value || null })} data-testid="overtime-base">
+                      <option value="">{scope.hasIndia ? "Default (India: Basic + DA if you have DA, else Basic · other countries: monthly gross)" : "Default (monthly gross)"}</option>
+                      <option value="gross">Monthly gross</option>
+                      {scope.showSalaryStructure && <option value="basic">Basic only</option>}
+                      {scope.showSalaryStructure && <option value="basic_da">Basic + DA</option>}
+                    </select>
+                    {basedFallback && (
+                      <p className="text-[11px] text-warning mt-1" data-testid="overtime-base-fallback">
+                        The saved Overtime base ({view.overtimeRule.overtimeBase === "basic_da" ? "Basic + DA" : "Basic only"}) does not apply to your country - overtime is calculated on monthly gross. Choose Monthly gross to clear this note.
+                      </p>
+                    )}
+                    <p className="text-[11px] text-foreground-muted mt-1">Where a country&apos;s rules fix the base (for example UAE: Basic wage), that rule is used instead.</p>
+                  </Field>
+                  <Field label="Overtime multiplier (e.g. 1.5 = time and a half)">
+                    <input type="number" min="0" step="0.01" disabled={!view.overtimeRule.enabled} className={inputClass}
+                      value={view.overtimeRule.overtimeMultiplier ?? ""} onChange={(e) => setOvertime({ overtimeMultiplier: e.target.value })} />
+                    <FieldError message={errors.overtimeMultiplier} />
+                  </Field>
+                  {view.overtimeRule.overtimeBasis === "weekly" && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Second-band multiplier (optional)">
+                        <input type="number" min="0" step="0.01" disabled={!view.overtimeRule.enabled} className={inputClass}
+                          value={view.overtimeRule.overtimeTier2Multiplier ?? ""} onChange={(e) => setOvertime({ overtimeTier2Multiplier: e.target.value })} />
+                        <FieldError message={errors.overtimeTier2} />
+                      </Field>
+                      <Field label="…above weekly hours">
+                        <input type="number" min="0" step="0.5" disabled={!view.overtimeRule.enabled} className={inputClass}
+                          value={view.overtimeRule.overtimeTier2AfterWeeklyHours ?? ""} onChange={(e) => setOvertime({ overtimeTier2AfterWeeklyHours: e.target.value })} />
+                        <FieldError message={errors.overtimeTier2After} />
+                      </Field>
+                    </div>
+                  )}
+                </div>
+                <p className="text-[11px] text-foreground-muted">Saved with <strong>Save changes</strong> at the top of the page.</p>
               </div>
               );
             })() : (
@@ -1095,17 +1223,6 @@ export default function PayrollPolicyPage() {
             );
           })}
         </div>
-      )}
-
-      {(activeTab !== 3 || isDirty || saveError) && (
-        <SaveBar
-          changes={dirtyKeys.map((k) => DRAFT_SECTION_LABELS[k] || k)}
-          errorCount={errorCount}
-          saving={saving}
-          saveError={saveError}
-          onSave={saveDraft}
-          onDiscard={discardDraft}
-        />
       )}
     </div>
   );

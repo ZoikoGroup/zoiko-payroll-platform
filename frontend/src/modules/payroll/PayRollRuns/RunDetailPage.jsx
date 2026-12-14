@@ -404,6 +404,8 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
         department: e.department,
         attendanceStatus: e.attendanceStatus,
         monthlyGross: e.monthlyGross,
+        overtime: e.overtime,
+        overtimeLabel: e.overtimeLabel,
         monthlyTax: e.monthlyTax,
         federalIncomeTax: e.federalIncomeTax,
         stateIncomeTax: e.stateIncomeTax,

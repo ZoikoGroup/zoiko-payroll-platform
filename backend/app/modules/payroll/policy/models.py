@@ -110,6 +110,11 @@ class PayrollPolicy(Base):
     attendance_required_employment_types = Column(JSON, nullable=True)
     attendance_weekly_off_days = Column(JSON, nullable=True)
 
+    # Standard working day in minutes (migration f7c3a9e1d5b2): what "1 day" is for
+    # attendance, overtime and leave conversion. NULL = the country pack's day where
+    # it defines one, else 8 h (see payroll/standard_hours.py).
+    standard_day_minutes = Column(Integer, nullable=True)
+
     # India CTC convention (migration 9ffb5ff78e85). False (default, every
     # org unchanged): monthly gross = CTC / 12 and the employer's statutory
     # contributions are on top of CTC. True: the fixed monthly gross is
@@ -253,6 +258,17 @@ class PolicyOvertimeRule(Base):
     minimum_overtime_minutes = Column(Integer, nullable=False, default=_POLICY_DEFAULT_MINIMUM_OVERTIME_MINUTES)
     approval_required    = Column(Boolean, nullable=False, default=True)
 
+    # Explicit overtime rate (migration b9e5c1a7d3f4). Used only where the country pack
+    # carries no overtime multiplier of its own; NULL = not set, overtime is then blocked
+    # with a readiness row, never assumed (payroll/overtime.py).
+    overtime_basis                    = Column(String(10), nullable=True)    # "daily" | "weekly"
+    overtime_multiplier               = Column(Numeric(6, 3), nullable=True)
+    overtime_tier2_multiplier         = Column(Numeric(6, 3), nullable=True)
+    overtime_tier2_after_weekly_hours = Column(Numeric(6, 2), nullable=True)
+    # What the hourly rate is taken from: "gross" | "basic" | "basic_da". NULL = the default (India: Basic + DA when the pay
+    # structure has a DA component, else Basic; every other country: monthly gross). A country engine that fixes the base (UAE: Basic) wins.
+    overtime_base                     = Column(String(10), nullable=True)
+
     policy = relationship("PayrollPolicy", back_populates="overtime_rule")
 
 
@@ -273,3 +289,23 @@ class PolicyIntegration(Base):
     __table_args__ = (
         UniqueConstraint("policy_id", "category", "provider_key", name="uq_policy_integration"),
     )
+
+# ── Overtime approvals ────────────────────────────────────────────────────
+
+class PayrollOvertimeApproval(Base):
+    """One decision on one counting unit of overtime (a day, or an ISO week identified by its Monday).
+    No row = pending. `approved_minutes` is the most that may be paid for the unit; attendance edited
+    afterwards can only lower the payable minutes, never raise them."""
+    __tablename__ = "payroll_overtime_approvals"
+    __table_args__ = (UniqueConstraint("organization_id", "employee_id", "unit", "unit_key", name="uq_payroll_overtime_approval_unit"),)
+
+    id              = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
+    employee_id     = Column(Integer, ForeignKey("payroll_employees.id"), nullable=False, index=True)
+    unit            = Column(String(10), nullable=False)       # "day" | "week"
+    unit_key        = Column(Date, nullable=False)             # the day, or the week's Monday
+    status          = Column(String(10), nullable=False)       # "approved" | "rejected"
+    approved_minutes = Column(Integer, nullable=False, default=0)
+    decided_by_id   = Column(Integer, nullable=True)
+    decided_at      = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    note            = Column(String(500), nullable=True)

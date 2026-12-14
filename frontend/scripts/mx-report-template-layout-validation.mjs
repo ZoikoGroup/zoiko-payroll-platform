@@ -59,7 +59,7 @@ const layoutCode = layout.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*|\{\/\*)/
 await check("layout has no Mexico-specific code", () => !/\bMX\b|Mexico|mexico|getMx/.test(layoutCode));
 await check("layout extension props default to nothing", () =>
   /extraDetailTabs = NO_EXTRAS, renderOverviewExtra = null, pageTools = NO_EXTRAS, hiddenDetailTabs = NO_EXTRAS/.test(layout));
-await check("layout renderComponentsExtra defaults to nothing", () => /\n\s*renderComponentsExtra = null,\n\}\) \{/.test(layout));
+await check("layout renderComponentsExtra defaults to nothing", () => /\r?\n\s*renderComponentsExtra = null,\r?\n\}\) \{/.test(layout));
 await check("built-in tabs unchanged, extras appended after them", () =>
   /const TABS = \[\s*\{ key: "overview"[\s\S]*?\{ key: "audit", label: "Audit", icon: ScrollText \},\s*\];/.test(layout)
   && layout.includes("buildDetailTabs(TABS, hiddenDetailTabs, extraDetailTabs)"));

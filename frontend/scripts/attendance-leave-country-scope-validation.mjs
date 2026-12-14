@@ -48,7 +48,7 @@ check("one filtered list for the page", att.includes("const visibleRecords = use
 check("edits keyed by employee id", att.includes("function updateRecord(employeeId, field, value)")
   && !att.includes("updateRecord(i, "));
 check("save sends only the visible employees", att.includes("const payload = visibleRecords.map((r) => ({"));
-check("bulk targets the visible employees", att.includes("targetEmployees = visibleRecords;"));
+check("bulk targets the visible employees", att.includes("const targetEmployees = visibleRecords.filter((r) => selectedSet.has(Number(r.employeeId)));"));
 check("records/summary send the country", att.includes("country: countryParam,")
   && att.includes("country: countryParam, search, limit: pageSize, offset,"));
 check("history span follows the country", att.includes("country: countryParam };"));
@@ -56,9 +56,10 @@ check("overview export uses the visible rows", att.includes("const rows = visibl
 check("upload flags other-country rows", att.includes('choose "All countries" at the top to upload them'));
 check("upload flags non-Active employees", att.includes("attendance is only recorded for Active employees`"));
 check("template lists the selected country only", att.includes(".filter(scope.matches).map((e) => ({"));
-check("overwrite check is scoped and never silent on failure",
-  att.includes("getAttendanceRecordsPaginated({ startDate, endDate, country: countryParam }, 1, 0)")
-  && att.includes("existing.error || existing.total > 0"));
+check("overwrite check is scoped to the saved employees; the server re-checks if the pre-check fails",
+  att.includes("summariseAttendanceRecords(records)")
+  && att.includes("checkAttendanceConflicts(employeeIds, startDate, endDate, dates)")
+  && att.includes("the save itself re-checks on the server"));
 check("Total Employees counts every status", att.includes("allEmployees.filter(scope.matches).length"));
 check("weekly off days come from Payroll Policy", att.includes("policyOffDaysToJs(policy?.attendanceWeeklyOffDays)")
   && att.includes("weeklyOffDays.includes(day)"));
