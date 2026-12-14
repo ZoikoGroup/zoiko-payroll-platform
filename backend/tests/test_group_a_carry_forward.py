@@ -89,10 +89,10 @@ def test_a_pack_in_force_is_still_preferred(db):
 
 def test_countries_outside_group_a_are_not_carried_forward(db):
     _pack(db, "DE", "DE-2026", Y26)
-    _pack(db, "HK", "HK-2026", Y26)          # JP and SG joined carry-forward on 2026-12-13; HK has not
+    _pack(db, "ES", "ES-2026", Y26)          # JP and SG joined carry-forward on 2026-12-13, ZA and HK on 2026-12-14; ES has not
 
     assert tax_resolver._find_active_tax_pack(db, "DE", None, None, date(2027, 1, 15)) is None
-    assert tax_resolver._find_active_tax_pack(db, "HK", None, None, date(2027, 1, 15)) is None
+    assert tax_resolver._find_active_tax_pack(db, "ES", None, None, date(2027, 1, 15)) is None
 
 
 def test_swiss_federal_and_canton_packs_carry_forward(db):
@@ -172,4 +172,18 @@ def test_a_value_no_pack_has_ever_held_still_blocks(db, organization):
 def test_gap_fill_never_touches_countries_outside_group_a():
     rate_map, slabs = {}, []
     assert service._fill_group_a_gaps(None, "IN", rate_map, slabs, date(2026, 6, 1), 1) == (rate_map, slabs)
-    assert service._fill_group_a_gaps(None, "HK", rate_map, slabs, date(2026, 6, 1), 1) == (rate_map, slabs)
+    assert service._fill_group_a_gaps(None, "ES", rate_map, slabs, date(2026, 6, 1), 1) == (rate_map, slabs)
+
+
+def test_south_africa_and_hong_kong_carry_their_tax_year_pack_forward(db):
+    # Skip-and-continue (2026-12-14): ZA's tax year ends 28 Feb, HK's year of assessment 31 Mar.
+    za = _pack(db, "ZA", "ZA-2026", (date(2026, 3, 1), date(2027, 2, 28)))
+    hk = _pack(db, "HK", "HK-2026", (date(2026, 4, 1), date(2027, 3, 31)))
+    assert tax_resolver._find_active_tax_pack(db, "ZA", None, None, date(2027, 3, 31)).id == za.id
+    assert tax_resolver._find_active_tax_pack(db, "HK", None, None, date(2027, 4, 30)).id == hk.id
+
+
+def test_a_past_south_africa_month_still_uses_the_superseded_version_in_force_then(db):
+    old = _pack(db, "ZA", "ZA-2025", (date(2025, 3, 1), date(2026, 2, 28)), status="Superseded")
+    _pack(db, "ZA", "ZA-2026", (date(2026, 3, 1), date(2027, 2, 28)))
+    assert tax_resolver._find_active_tax_pack(db, "ZA", None, None, date(2025, 9, 30)).id == old.id

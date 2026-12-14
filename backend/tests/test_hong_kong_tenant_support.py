@@ -44,25 +44,21 @@ def test_readiness_reports_the_pack_in_force_and_no_blocks_for_a_complete_employ
 
 
 def test_readiness_blocks_exactly_what_the_engine_blocks(db, hk):
-    """An employee without a profile version is BLOCKED on readiness AND the
-    calculator refuses them — the two can never disagree."""
+    """An employee without a profile version: skip-and-continue (2026-12-14) calculates them on the default profile, so
+    readiness shows a review item (never BLOCKED for it) and the calculator agrees - the two can never disagree."""
     from app.modules.payroll import hong_kong_service
-    from app.modules.payroll import service
-    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
     from app.modules.payroll.models import PayrollRun
 
     bare = _employee(db, hk.org.id, "HKNOPROF", date_of_joining=date(2025, 1, 1))
     out = _readiness(db, hk.org)
-    assert out["status"] == "BLOCKED"
-    assert [c for c in out["checks"] if c["code"] == "HK_PROFILE_MISSING"][0]["employeeId"] == bare.id
+    row = [c for c in out["checks"] if c["code"] == "HK_PROFILE_MISSING"][0]
+    assert row["employeeId"] == bare.id and row["severity"] == "WARN"
     run = PayrollRun(organization_id=hk.org.id, period_label="x", period_start=date(2026, 6, 1),
                      period_end=date(2026, 6, 30), pay_date=date(2026, 6, 30))
     db.add(run)
     db.commit()
-    with pytest.raises(HongKongCalculationBlockedError, match="statutory profile"):
-        values = hong_kong_service._hk_dry_run_trace(db, run, bare, {}, "standard", [], False)
-        if values[1] is not None:
-            raise values[1]
+    trace, exc = hong_kong_service._hk_dry_run_trace(db, run, bare, {}, "standard", [], False)
+    assert exc is None and any("HK_PROFILE_DEFAULTED" in n for n in trace["fallbacks"])
 
 
 def test_readiness_flags_missing_registration_identity_and_expired_insurance(db, hk):

@@ -71,11 +71,23 @@ def test_unknown_component_blocks():
 
 
 def test_unclassified_other_earnings_block_paye_first():
-    # gross above basic with no named component -> OTHER_EARNINGS, REVIEW for PAYE
+    # gross above basic with no named component -> OTHER_EARNINGS, REVIEW for PAYE. Strict mode (pack verification) still blocks.
     ctx = _f1_context(gross="52000")
+    ctx.za_standard_values = False
     with pytest.raises(za.ZACalculationBlockedError) as exc:
         za.calculate(ctx)
     assert exc.value.key == "za_earning_class:PAYE:OTHER_EARNINGS"
+
+
+def test_other_earnings_still_under_review_are_taxed_as_ordinary_pay_by_default():
+    # Skip-and-continue (2026-12-14): the R2,000 remainder is ordinary remuneration for PAYE / UIF / SDL, with a note.
+    plain = za.calculate(_f1_context(gross="50000"))
+    out = za.calculate(_f1_context(gross="52000"))
+    assert out["za_result"]["za_paye_remuneration"] == "52000"
+    assert out["za_result"]["za_sdl_base"] == "52000"
+    assert out["tds"] > plain["tds"]
+    assert any("OTHER_EARNINGS treated as ordinary remuneration for PAYE" in f for f in out["za_result"]["fallbacks"])
+    assert plain["za_result"]["fallbacks"] == []
 
 
 # ── section 7B timing is derived from structured earned periods (ZA-006) ────
@@ -123,9 +135,16 @@ def test_section_7b_outside_period_passes_the_timing_check_under_payment_date():
 def test_section_7b_empty_basis_still_blocks():
     ctx = _variable_context("2026-09-01", "2026-09-30")
     ctx.rate_map["za_variable_remuneration_basis"].text_value = None
+    ctx.za_standard_values = False                       # strict (pack verification)
     with pytest.raises(za.ZACalculationBlockedError) as exc:
         za.calculate(ctx)
     assert exc.value.key == "za_variable_remuneration_basis"
+    # Default: the published PAYMENT_DATE basis is used, so the basis no longer blocks; the bonus then stops on its UIF
+    # treatment, which the pack still marks REVIEW (only OTHER_EARNINGS has a standard treatment).
+    ctx.za_standard_values = True
+    with pytest.raises(za.ZACalculationBlockedError) as exc:
+        za.calculate(ctx)
+    assert exc.value.key == "za_earning_class:UIF:BONUS"
 
 
 def test_section_7b_item_without_an_earned_period_blocks():
@@ -291,9 +310,14 @@ def test_cross_year_payment_blocks_while_the_basis_is_still_pending_g1():
 def test_empty_tax_year_basis_blocks():
     ctx = _f1_context()
     ctx.rate_map["za_paye_tax_year_date_basis"].text_value = ""
+    ctx.za_standard_values = False                       # strict (pack verification)
     with pytest.raises(za.ZACalculationBlockedError) as exc:
         za.calculate(ctx)
     assert exc.value.key == "za_paye_tax_year_date_basis"
+    ctx.za_standard_values = True
+    out = za.calculate(ctx)
+    assert out["tds"] == za.calculate(_f1_context())["tds"]
+    assert any("za_paye_tax_year_date_basis = PAYMENT_DATE" in f for f in out["za_result"]["fallbacks"])
 
 
 def test_a_row_still_labelled_pending_g1_calculates_when_its_value_is_present():
@@ -334,3 +358,42 @@ def test_standard_strategy_carries_the_za_result():
     result = calculate_payroll(_f1_context(), "standard")
     assert result.za_result["za_paye"] == "11075.58"
     assert result.sa_result is None
+
+
+# ── Skip-and-continue (2026-12-14): missing data uses a stated default, listed in za_result["fallbacks"] ──
+def test_an_employee_with_no_records_at_all_calculates_on_the_published_defaults():
+    ctx = _f1_context()
+    for name in ("za_statutory_profile", "za_employer_registration", "date_of_birth"):
+        setattr(ctx, name, None)
+    ctx.za_has_tax_number = None
+    ctx.rate_map = {}
+    ctx.slabs = [s for s in ctx.slabs if s.rule_type == za.ZA_EARNING_CLASS_RULE]
+    out = za.calculate(ctx)
+    complete = za.calculate(_f1_context())
+    assert out["tds"] == complete["tds"] == Decimal("11075.58")        # same SARS 2026-27 tables, primary rebate only
+    assert out["employee_esi"] == complete["employee_esi"]
+    notes = " | ".join(out["za_result"]["fallbacks"])
+    for code in ("ZA_PROFILE_DEFAULTED", "ZA_DATE_OF_BIRTH_DEFAULTED", "ZA_TAX_NUMBER_MISSING",
+                 "ZA_EMPLOYER_REGISTRATION_DEFAULTED", "ZA_STANDARD_PAYE_BANDS", "za_uif_monthly_ceiling = 17712"):
+        assert code in notes, code
+    assert complete["za_result"]["fallbacks"] == []                    # a complete employee is unchanged
+
+
+def test_march_2027_uses_the_carried_2026_27_values_and_says_so():
+    ctx = _f1_context(pay_date="2027-03-31")
+    ctx.rate_map = {}
+    out = za.calculate(ctx)
+    assert out["tds"] == Decimal("11075.58")
+    assert any("carried until the 2027-28 value is added" in f for f in out["za_result"]["fallbacks"])
+
+
+def test_wrong_data_still_blocks_with_the_defaults_on():
+    ctx = _f1_context()
+    ctx.za_statutory_profile.za_medical_scheme_member = False
+    ctx.za_statutory_profile.za_medical_dependants = 2                 # dependants without membership: contradictory
+    with pytest.raises(za.ZACalculationBlockedError) as exc:
+        za.calculate(ctx)
+    assert exc.value.key == "za_medical_dependants"
+    with pytest.raises(za.ZACalculationBlockedError) as exc:
+        za.calculate(_f1_context(za_components={"MYSTERY": "100"}, gross="50100"))
+    assert exc.value.key == "za_components"

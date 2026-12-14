@@ -203,10 +203,12 @@ def _find_active_tax_pack(
         if pack and _pack_has_income_tax_slabs(db, pack.id):
             return pack
     pack = _query(lambda q: q.filter(JurisdictionPack.jurisdiction_state.is_(None)))
-    if pack is None and country in CARRY_FORWARD_COUNTRIES:
-        pack = find_latest_ended_pack(db, country, None, as_of, tax_regime=tax_regime)
+    # A past period first uses the Superseded version that was in force then (ZA); only a date no version covers
+    # (a new tax year whose pack is not loaded yet) carries the latest ended Active pack forward.
     if pack is None and country in SUPERSEDED_HISTORY_COUNTRIES:
         pack = _find_superseded_pack_in_force(db, country, as_of, tax_regime)
+    if pack is None and country in CARRY_FORWARD_COUNTRIES:
+        pack = find_latest_ended_pack(db, country, None, as_of, tax_regime=tax_regime)
     return pack
 
 
@@ -261,7 +263,9 @@ def _find_superseded_pack_in_force(db: Session, country: str, as_of: date_cls, t
 # (its engine also falls back to the standard values in code for anything the carried pack does not cover).
 # Japan joined on 2026-12-13 (skip-and-continue: the engine also uses the official NTA / Kyokai tables in code),
 # Singapore the same day (skip-and-continue; its 2027 pack is already Active, this covers the next year change).
-CARRY_FORWARD_COUNTRIES = frozenset({"IE", "SE", "IT", "CH", "NZ", "NL", "SA", "PL", "MY", "BE", "JP", "SG", "FR"})
+# South Africa and Hong Kong joined on 2026-12-14 (skip-and-continue): their tax years end on 28 Feb / 31 Mar 2027.
+CARRY_FORWARD_COUNTRIES = frozenset({"IE", "SE", "IT", "CH", "NZ", "NL", "SA", "PL", "MY", "BE", "JP", "SG", "FR",
+                                     "ZA", "HK"})
 
 
 def find_latest_ended_pack(

@@ -175,7 +175,7 @@ export default function HKStatutoryProfilePanel({ employee, onClose, focusField 
                   {h.reason ? ` · ${h.reason}` : ""}
                 </li>
               ))}
-              {!history.length && <li>No version recorded yet — Hong Kong payroll is blocked until one exists.</li>}
+              {!history.length && <li>No version recorded yet — Hong Kong payroll is calculated on the defaults (MPF covered, no exemption) until one exists.</li>}
             </ul>
           </section>
         </div>

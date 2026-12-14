@@ -746,8 +746,9 @@ def test_a_missing_next_year_pack_is_signalled_ahead_and_payroll_for_it_is_refus
     late = signal(date(2027, 1, 15))
     assert late["value"] == 1 and late["alert"] is True and "2027-04-01" in late["label"]
     assert signal(date(2026, 1, 15))["value"] == 0                 # 2026/27 IS covered by an Active pack
+    # Carry-forward (2026-12-14): payroll for 2027/28 keeps the 2026/27 pack until the next one is Active, and says so.
     out = hong_kong_service.explain_resolution(db, date(2027, 4, 1))
-    assert out["outcome"].startswith("BLOCKED") and out["pack"] is None
+    assert out["outcome"].startswith("CARRIED_FORWARD") and out["pack"]["packId"] == "HK-PAYROLL-2026"
     assert db.query(JurisdictionPack).filter(JurisdictionPack.jurisdiction_country == "HK",
                                              JurisdictionPack.tax_year == "2027/28").count() == 0   # nothing invented
 

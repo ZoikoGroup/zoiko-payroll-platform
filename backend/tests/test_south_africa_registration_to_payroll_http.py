@@ -63,8 +63,11 @@ def test_south_africa_from_registration_to_one_payroll_run(http, db):
     r = http.get("/api/payroll/readiness", headers=headers, params=params)
     ready = [(f["key"]) for f in r.json()["employees"] + r.json()["org"]]
     assert ready == ["za.employee.statutory_profile", "za.org.employer_registration"]
+    assert all(f["severity"] == "warning" for f in r.json()["employees"] + r.json()["org"])
     preview = {"employeeIds": [emp_id], "country": "ZA", "periodStart": PERIOD[0], "periodEnd": PERIOD[1], "payDate": PERIOD[2]}
-    assert http.post("/api/payroll/runs/preview", headers=headers, json=preview).json()["employees"][0]["blocked"]
+    # Skip-and-continue (2026-12-14): with no profile and no registration the payslip calculates on the stated defaults.
+    first = http.post("/api/payroll/runs/preview", headers=headers, json=preview).json()["employees"][0]
+    assert not first["blocked"] and first["calculationStatus"] == "CALCULATED" and first["monthlyTax"] == 11075.58
     r = http.post(f"/api/payroll/employees/{emp_id}/statutory-profile", headers=headers, json={
         "countryCode": "ZA", "effectiveFrom": "2025-01-06", "reason": "t", "zaEmploymentType": "STANDARD",
         "zaTaxResidency": "RESIDENT", "zaIsDirector": False, "zaMedicalSchemeMember": False, "zaMedicalDependants": 0,

@@ -73,9 +73,9 @@ def test_readiness_calls_the_engine_functions_not_its_own_copy(db, monkeypatch):
 def test_expired_draft_and_approved_packs_do_not_count_as_in_force(db):
     _pack(db, "ES", "ES-DRAFT", status="Draft")
     _pack(db, "BE", "BE-APPROVED", status="Approved")
-    # ZA, not PL: Poland (and Malaysia) carry an ended pack forward since 2026-12-10 (CARRY_FORWARD_COUNTRIES).
-    _pack(db, "ZA", "ZA-EXPIRED", to=date(2026, 6, 30))
-    for cc in ("ES", "BE", "ZA"):
+    # MX, not PL / ZA: Poland and Malaysia (2026-12-10), South Africa and Hong Kong (2026-12-14) carry an ended pack forward.
+    _pack(db, "MX", "MX-EXPIRED", to=date(2026, 6, 30))
+    for cc in ("ES", "BE", "MX"):
         assert any(f["key"] == f"{cc.lower()}.pack.active" for f in _report(db, 0, cc)["missing"]), cc
 
 

@@ -1,5 +1,5 @@
 {
-  "description": "No employer registration in force: SDL liability is unknown.",
+  "description": "No employer registration in force: SDL liability is unknown. Strict mode (za_standard_values false, pack / fact verification); by default the payslip uses the stated default and lists it (skip-and-continue, 2026-12-14).",
   "source": "ZP-ZA-ENG-001 v1.0 (22 Sep 2026) ZA-011.",
   "context": {
     "country": "ZA",
@@ -436,7 +436,8 @@
         "filing_status": "OTHER_EARNINGS",
         "assessment_basis": "REVIEW"
       }
-    ]
+    ],
+    "za_standard_values": false
   },
   "expected_blocked_key": "za_employer_registration",
   "expected": {}

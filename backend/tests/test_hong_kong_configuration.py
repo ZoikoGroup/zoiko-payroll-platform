@@ -78,8 +78,9 @@ def test_version_states_and_why_a_version_is_selected(db, hk):
     why = hong_kong_service.explain_resolution(db, date(2025, 6, 1))
     assert why["pack"]["packId"] == "HK-PAYROLL-2025" and why["yearOfAssessment"] == "2025/26"
     assert {t["reportType"]: t["yearKey"] for t in why["templates"]}["HK_EMPF_REMITTANCE"] == "2025"
-    none = hong_kong_service.explain_resolution(db, date(2031, 1, 1))
-    assert none["pack"] is None and "blocked" in none["outcome"]
+    # Carry-forward (2026-12-14): after every Active pack has ended, the latest ended pack keeps applying, and says so.
+    later = hong_kong_service.explain_resolution(db, date(2031, 1, 1))
+    assert later["pack"]["packId"] == "HK-PAYROLL-2026" and later["outcome"].startswith("CARRIED_FORWARD")
 
 
 def test_compare_two_years_shows_the_statutory_changes(db, hk):

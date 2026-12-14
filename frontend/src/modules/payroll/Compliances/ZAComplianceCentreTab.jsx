@@ -120,7 +120,7 @@ function EmployerRegistrations() {
       <ApproveDialog key={confirming?.row.id ?? "none"} confirming={confirming} onCancel={() => setConfirming(null)}
         onConfirm={(confirmed) => { const row = confirming.row; setConfirming(null); run(() => approveZaEmployerRegistration(row.id, confirmed), "Registration approved."); }} />
       {loading ? <p className="text-[12px] text-foreground-muted">Loading…</p> : (
-        <Table rows={rows} empty="No employer registration yet — South African payroll is blocked until one is approved."
+        <Table rows={rows} empty="No employer registration yet — South African payroll is calculated with SDL charged and ETI not claimed until one is approved."
           columns={[
             { label: "From", key: "effective_from" },
             { label: "To", key: "effective_to" },

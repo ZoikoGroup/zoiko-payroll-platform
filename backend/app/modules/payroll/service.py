@@ -33116,11 +33116,13 @@ def _split_period_salary(
     use the org's Basic/HRA policy percentages.
     """
     allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
-    if (country or "").upper() in ("PL", "MY", "BE", "NZ"):   # BE: owner decision 2026-12-11; NZ: 2026-12-12 (all salary)
+    if (country or "").upper() in ("PL", "MY", "BE", "NZ", "ZA"):   # BE: owner decision 2026-12-11; NZ: 2026-12-12; ZA: 2026-12-14 (all salary)
         # Owner decisions 2026-12-10 (Poland, then Malaysia): pay is the monthly salary (SALARY component); the org's
         # basic/HRA/special split is an India structure with no Polish or Malaysian pay component. Named allowances stay
         # separate lines; the engine maps them to ALLOWANCE (ordinary remuneration). New Zealand (2026-12-12): the engine
         # reads SALARY = basic and treats the rest as OTHER_EARNINGS, so a stored 50/20 split blocked every employee.
+        # South Africa (2026-12-14) the same: a stored Basic/HRA split left the HRA + special part as OTHER_EARNINGS (REVIEW in the
+        # pack), which blocked every employee of org 138. South Africa has no HRA / special-allowance pay component.
         basic = _round2(monthly_gross - allowance_total)
         return basic, Decimal("0"), Decimal("0"), allowance_items, allowance_total
     stored_basic = getattr(employee, "basic", None)

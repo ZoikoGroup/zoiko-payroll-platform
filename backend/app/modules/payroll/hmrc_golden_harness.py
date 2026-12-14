@@ -293,6 +293,7 @@ def build_context(case_context: dict) -> PayrollContext:
         # Hong Kong (ZP-HK-ENG-001 §16 fixtures): worker facts, verified hours
         # and the period-overlapping SMW segments countries/hong_kong.py reads.
         hk_worker_facts=case_context.get("hk_worker_facts"),
+        hk_standard_values=bool(case_context.get("hk_standard_values", True)),
         hk_hours=case_context.get("hk_hours"),
         hk_rule_segments=case_context.get("hk_rule_segments"),
         # Sweden (ZP-SE-ENG-001 §15 golden payroll): the worker tax/social-
@@ -391,6 +392,7 @@ def _south_africa_context(case_context: dict) -> dict:
                      if case_context.get("za_hours") else None),
         "za_deduction_orders": [dict(o) for o in case_context.get("za_deduction_orders") or []] or None,
         "za_overrides": [dict(o) for o in case_context.get("za_overrides") or []] or None,
+        "za_standard_values": bool(case_context.get("za_standard_values", True)),
     }
 
 

@@ -982,17 +982,18 @@ _HK_PROFILE_FIX = Fix(ORG_SCREEN, "Payroll > Compliances > Hong Kong Compliance 
                       path="/payroll/compliances?tab=hk", field="hk_profile", who="org admin / payroll admin")
 
 
-@requirement(key="hk.employee.statutory_profile", country="HK", level="employee", category="EMP",
+@requirement(key="hk.employee.statutory_profile", country="HK", level="employee", category="EMP", severity="warning",
              label="Hong Kong statutory profile",
              fix=_HK_PROFILE_FIX,
-             description="HK_PROFILE_MISSING: the calculator and the run preflight block an employee with no Hong Kong statutory profile "
-                         "version in force on the pay date (resolved by the engine's own resolver).")
+             description="HK_PROFILE_MISSING: no Hong Kong statutory profile version in force on the pay date. Calculated on a default "
+                         "(MPF covered, no exemption) until it is recorded (skip-and-continue, 2026-12-14).")
 def _hk_statutory_profile(ctx: Ctx):
     from app.modules.payroll import hong_kong_service as hk
 
     if hk.worker_facts(ctx.db, ctx.emp, ctx.pay_date) is not None:
         return None
-    return "HK_PROFILE_MISSING: no Hong Kong statutory profile version is in force on the pay date."
+    return ("HK_PROFILE_MISSING: no Hong Kong statutory profile version is in force on the pay date: calculated on the defaults "
+            "until they are entered (MPF covered, no exemption).")
 
 
 @requirement(key="hk.employee.identity", country="HK", level="employee", category="EMP",
@@ -1008,7 +1009,7 @@ def _hk_identity(ctx: Ctx):
     return ("HK_IDENTITY_MISSING: no HKID or passport number is recorded.") if found else None
 
 
-@requirement(key="hk.employee.date_of_birth", country="HK", level="employee", category="EMP",
+@requirement(key="hk.employee.date_of_birth", country="HK", level="employee", category="EMP", severity="warning",
              label="Date of birth (MPF coverage, ages 18-64)",
              fix=Fix(EMPLOYEE_FORM, "Employee form / import, the Hong Kong statutory profile import (Date of birth column), or Bulk edit",
                      path="/payroll/employees", field="date_of_birth", who="org admin / payroll admin"),
@@ -1018,13 +1019,14 @@ def _hk_date_of_birth(ctx: Ctx):
     # take it from there). No profile is needed to ask for it.
     if getattr(ctx.emp, "date_of_birth", None):
         return None
-    return "date_of_birth: date of birth is required to decide MPF coverage (18-64)."
+    return "date_of_birth: date of birth not recorded: MPF coverage is calculated as aged 18-64 (MPF applies) until it is entered."
 
 
-@requirement(key="hk.employee.mpf_exemption_evidence", country="HK", level="employee", category="EMP",
+@requirement(key="hk.employee.mpf_exemption_evidence", country="HK", level="employee", category="EMP", severity="warning",
              label="MPF exemption evidence",
              fix=_HK_PROFILE_FIX,
-             description="MPF_EXEMPT_WITHOUT_EVIDENCE: an exemption that needs evidence cannot be inferred; the preflight blocks approval.")
+             description="MPF_EXEMPT_WITHOUT_EVIDENCE: an exemption that needs evidence cannot be inferred; until the evidence is recorded "
+                         "the employee is treated as NOT exempt and MPF is deducted (skip-and-continue, 2026-12-14).")
 def _hk_mpf_evidence(ctx: Ctx):
     from app.modules.payroll import hong_kong_service as hk
     from app.modules.payroll.engine.jurisdictions.hong_kong import mpf as hk_mpf
@@ -1034,7 +1036,8 @@ def _hk_mpf_evidence(ctx: Ctx):
         return None                                  # reported by hk.employee.statutory_profile
     code = facts.get("mpfExemptionCode")
     if code in hk_mpf._EVIDENCE_REQUIRED and not facts.get("mpfExemptionEvidenceRef"):
-        return f"MPF_EXEMPT_WITHOUT_EVIDENCE: exemption {code} is recorded with no evidence reference."
+        return (f"MPF_EXEMPT_WITHOUT_EVIDENCE: exemption {code} is recorded with no evidence reference: treated as not exempt "
+                "(MPF deducted) until the evidence is recorded.")
     return None
 
 
@@ -1042,7 +1045,8 @@ def _hk_mpf_evidence(ctx: Ctx):
              label="MPF exemption code consistent with the facts (EXEMPT_INBOUND: entered for employment, arrival date, permission to stay)",
              fix=_HK_PROFILE_FIX,
              description="mpf_exemption_code: asks the engine's own mpf.resolve_coverage (same facts, same pay period, same pack) and names every "
-                         "mpf_exemption_code block it raises, e.g. EXEMPT_INBOUND without an arrival date / permission-to-stay end date or past the 13th month.")
+                         "mpf_exemption_code block it raises, e.g. EXEMPT_INBOUND past the 13th month. Missing inbound facts are treated as not "
+                         "exempt (MPF deducted, skip-and-continue 2026-12-14) and reported by hk.employee.mpf_exemption_facts.")
 def _hk_mpf_exemption_code(ctx: Ctx):
     from app.modules.payroll import hong_kong_service as hk
     from app.modules.payroll.engine.jurisdictions.hong_kong import mpf as hk_mpf
@@ -1059,12 +1063,31 @@ def _hk_mpf_exemption_code(ctx: Ctx):
     if pack is None:
         return None                                  # reported by the pack requirement
     try:
-        params = hk_mpf.mpf_parameters({r.component_key: r for r in rates})
-        hk_mpf.resolve_coverage(facts, ctx.period_start, ctx.period_end, params)
+        notes = []
+        params = hk_mpf.mpf_parameters({r.component_key: r for r in rates}, notes)
+        hk_mpf.resolve_coverage(facts, ctx.period_start, ctx.period_end, params, notes)
     except HongKongCalculationBlockedError as exc:
         if exc.key == "mpf_exemption_code":
             return f"mpf_exemption_code: {exc.reason}"
     return None
+
+
+@requirement(key="hk.employee.mpf_exemption_facts", country="HK", level="employee", category="EMP", severity="warning",
+             label="MPF exemption facts (EXEMPT_INBOUND: entered for employment, arrival date, permission to stay)",
+             fix=_HK_PROFILE_FIX,
+             description="An EXEMPT_INBOUND exemption without its facts is treated as not exempt (MPF deducted) until they are recorded.")
+def _hk_mpf_exemption_facts(ctx: Ctx):
+    from app.modules.payroll import hong_kong_service as hk
+    from app.modules.payroll.engine.jurisdictions.hong_kong import mpf as hk_mpf
+
+    facts = hk.worker_facts(ctx.db, ctx.emp, ctx.pay_date)
+    if not facts or (facts.get("mpfExemptionCode") or "NONE") != "EXEMPT_INBOUND" or not facts.get("mpfExemptionEvidenceRef"):
+        return None                                  # no evidence at all: reported by hk.employee.mpf_exemption_evidence
+    try:
+        missing = hk_mpf._check_inbound(facts, ctx.period_end, 13, lenient=True)
+    except Exception:                                # noqa: BLE001 - a contradiction is reported by hk.employee.mpf_exemption_code
+        return None
+    return (f"EXEMPT_INBOUND {missing}: treated as not exempt (MPF deducted) until it is recorded.") if missing else None
 
 
 @requirement(key="hk.employee.overtime_rate", country="HK", level="employee", category="EMP",
@@ -1113,11 +1136,12 @@ _ZA_PROFILE_FIX = Fix(ORG_SCREEN, "Payroll > Compliances > South Africa Complian
                       path="/payroll/compliances?tab=za", field="za_profile", who="org admin / payroll admin")
 
 
-@requirement(key="za.org.employer_registration", country="ZA", level="org", category="ORG",
+@requirement(key="za.org.employer_registration", country="ZA", level="org", category="ORG", severity="warning",
              label="Employer PAYE / UIF / SDL registration - Active",
              fix=Fix(ORG_SCREEN, "Payroll > Compliance Centre > South Africa > Employer registrations (a second approver, or the Org Admin self-approval)",
                      path="/payroll/compliances?tab=za", who="org admin + approver"),
-             description="ZA-011: liability is an employer fact, never inferred. The engine blocks every employee without an ACTIVE registration for the pay date.")
+             description="ZA-011: liability is an employer fact. Without an ACTIVE registration for the pay date payroll is calculated with SDL charged "
+                         "and ETI not claimed (skip-and-continue, 2026-12-14) until the registration is approved.")
 def _za_employer_registration(ctx: Ctx):
     from app.modules.payroll import south_africa_service as za
     from app.modules.payroll.models import PayrollZaEmployerRegistration as R
@@ -1127,37 +1151,41 @@ def _za_employer_registration(ctx: Ctx):
     draft = (ctx.db.query(R).filter(R.organization_id == ctx.org_id, R.status == "DRAFT").first())
     if draft is not None:
         return ("ZA_EMPLOYER_REGISTRATION_AWAITING_APPROVAL: an employer registration exists only as a DRAFT (awaiting approval); "
-                "no active employer PAYE / UIF / SDL registration for the pay date.")
-    return "no active employer PAYE / UIF / SDL registration for the pay date (ZA-011: liability is an employer fact, never inferred)."
+                "calculated with SDL charged and ETI not claimed until it is approved.")
+    return "no active employer PAYE / UIF / SDL registration for the pay date: calculated with SDL charged and ETI not claimed until it is recorded."
 
 
 def _za_profile(ctx: Ctx):
     return _profile_for(ctx, "ZA")
 
 
-@requirement(key="za.employee.statutory_profile", country="ZA", level="employee", category="EMP",
+@requirement(key="za.employee.statutory_profile", country="ZA", level="employee", category="EMP", severity="warning",
              label="South Africa statutory profile", fix=_ZA_PROFILE_FIX,
-             description="za_statutory_profile: no South African statutory profile version is in force for the pay date (resolved by the engine's own resolver).")
+             description="za_statutory_profile: no South African statutory profile version is in force for the pay date (resolved by the engine's own resolver). "
+                         "Calculated on a default profile until it is entered (skip-and-continue, 2026-12-14).")
 def _za_statutory_profile(ctx: Ctx):
-    return None if _za_profile(ctx) is not None else "no South African statutory profile in force for the pay date"
+    return None if _za_profile(ctx) is not None else ("no South African statutory profile in force for the pay date: calculated on the defaults until "
+                                                      "they are entered (resident, standard employment, no medical scheme, UIF contributing)")
 
 
-@requirement(key="za.employee.date_of_birth", country="ZA", level="employee", category="EMP",
+@requirement(key="za.employee.date_of_birth", country="ZA", level="employee", category="EMP", severity="warning",
              label="Date of birth (age rebates)",
              fix=Fix(EMPLOYEE_FORM, "Edit employee > Date of birth", path="/payroll/employees", field="date_of_birth", who="org admin / payroll admin"),
              description="date_of_birth: required for the age rebates (spec §2).")
 def _za_dob(ctx: Ctx):
-    return None if getattr(ctx.emp, "date_of_birth", None) else "date of birth is required for the age rebates (spec §2)"
+    return None if getattr(ctx.emp, "date_of_birth", None) else ("date of birth not recorded: calculated as under 65 (primary rebate only) "
+                                                                  "until it is entered")
 
 
-@requirement(key="za.employee.tax_number", country="ZA", level="employee", category="EMP",
+@requirement(key="za.employee.tax_number", country="ZA", level="employee", category="EMP", severity="warning",
              label="SARS income-tax reference number",
              fix=Fix(EMPLOYEE_FORM, "Edit employee > SARS income-tax number", path="/payroll/employees", field="tax_number", who="org admin / payroll admin"),
              description="za_tax_number: required for a supported SARS profile and IRP5 acceptance (spec §1, §9).")
 def _za_tax_number(ctx: Ctx):
     from app.modules.payroll import south_africa_service as za
 
-    return None if za._za_has_tax_number(ctx.emp) else "no income tax reference number is recorded (required for a supported SARS profile and IRP5 acceptance)"
+    return None if za._za_has_tax_number(ctx.emp) else ("no income tax reference number is recorded: PAYE is calculated, but the number is needed "
+                                                         "for the IRP5 / EMP501 filing")
 
 
 @requirement(key="za.employee.profile_scope", country="ZA", level="employee", category="EMP",
@@ -1170,13 +1198,9 @@ def _za_profile_scope(ctx: Ctx):
         return None                                   # reported by za.employee.statutory_profile
     residency = (prof.za_tax_residency or "").strip().upper()
     employment = (prof.za_employment_type or "").strip().upper()
-    if not residency:
-        return "tax residency is not recorded (ZA-005)"
-    if residency != "RESIDENT":
+    if residency and residency != "RESIDENT":     # a missing residency / employment type is calculated as RESIDENT / STANDARD
         return f"tax residency {residency!r} is deferred scope: non-resident and treaty cases are blocked until separately certified"
-    if not employment:
-        return "standard / non-standard employment is not recorded (ZA-005)"
-    if employment != "STANDARD":
+    if employment and employment != "STANDARD":
         return f"employment type {employment!r}: non-standard employment PAYE is not in the certified rule pack (spec §3)"
     if prof.za_sez_employee is True:
         return "SEZ-specific ETI is deferred scope (spec §1)"
@@ -1191,32 +1215,14 @@ def _za_uif_status(ctx: Ctx):
     prof = _za_profile(ctx)
     if prof is None:
         return None
-    if prof.za_is_director is True and prof.za_uif_excluded is None:
-        return "a director's UIF contributor status must be recorded explicitly (ZA-005): it is never assumed"
+    # A director with no recorded UIF status is calculated as contributing (skip-and-continue, 2026-12-14).
     if prof.za_uif_excluded is True and not (prof.za_uif_exclusion_reason or "").strip():
         return "UIF exclusion is recorded without its reason / evidence"
     return None
 
 
-@requirement(key="za.employee.basic_covers_salary", country="ZA", level="employee", category="EMP",
-             label="Basic salary covers the whole monthly salary (no unclassified remainder)",
-             fix=_employee_profile_fix("basic", "Employee form: set Basic to the full annual salary (South Africa has no HRA / special-allowance split), "
-                                       "or record the extra amount as a named earning (bonus, commission, leave payout, travel, fringe benefit) in the run"),
-             description="za_other_earnings: any part of the monthly salary that is not Basic, overtime or a named earning becomes OTHER_EARNINGS, whose PAYE / UIF / SDL "
-                         "treatment is REVIEW in the statutory pack, so the calculation blocks the employee. Readiness reports it before the run.")
-def _za_basic_covers_salary(ctx: Ctx):
-    from decimal import Decimal
-
-    emp = ctx.emp
-    basic, ctc = getattr(emp, "basic", None), getattr(emp, "ctc", None)
-    if basic is None or not ctc or Decimal(str(ctc)) <= 0:
-        return None                                   # no stored split: the whole salary is Basic
-    gap = (Decimal(str(ctc)) - Decimal(str(basic))) / Decimal(12)
-    if gap > Decimal("0.01"):
-        return (f"ZA_OTHER_EARNINGS: R{gap.quantize(Decimal('0.01'))} a month of the salary is not Basic, so it would be an unclassified OTHER_EARNINGS amount "
-                "whose PAYE treatment is under review, and the calculation blocks this employee. Set Basic to the full annual salary "
-                "(South Africa has no HRA / special-allowance split), or record the amount as a named earning (bonus, commission, leave payout, travel, fringe benefit).")
-    return None
+# za.employee.basic_covers_salary was removed on 2026-12-14: a South Africa run now pays the whole salary as one SALARY
+# component (service._split_period_salary ignores a stored Basic/HRA split), so no unclassified remainder can arise.
 
 
 @requirement(key="za.employee.medical_dependants", country="ZA", level="employee", category="EMP",
@@ -1227,8 +1233,7 @@ def _za_medical(ctx: Ctx):
     prof = _za_profile(ctx)
     if prof is None:
         return None
-    if prof.za_medical_scheme_member is True and prof.za_medical_dependants is None:
-        return "a medical scheme member must record the number of dependants (0 or more) for the medical tax credit"
+    # A member with no dependants count is calculated with the main-member credit only (skip-and-continue, 2026-12-14).
     if prof.za_medical_scheme_member is not True and (prof.za_medical_dependants or 0):
         return "dependants are recorded but the employee is not a medical scheme member (contradictory facts)"
     return None
