@@ -44,6 +44,7 @@ from app.modules.payroll.engine.jurisdictions.germany.pap.core import (
     GermanyStatutoryProfileMissingError,
     GermanyMinijobThresholdViolationError,
     GermanyMidijobThresholdViolationError,
+    GermanyInvalidEmploymentClassificationError,
     build_pap_input,
     calculate_alv,
     calculate_employer_insolvency_levy,
@@ -560,29 +561,39 @@ def _ctx(**overrides):
     return PayrollContext(**kwargs)
 
 
-def test_calculate_raises_when_no_statutory_profile():
-    with pytest.raises(GermanyStatutoryProfileMissingError):
-        germany.calculate(_ctx(germany_statutory_profile=None))
+def test_calculate_uses_a_default_profile_when_none_exists():
+    """Skip-and-continue (2026-12-14): no statutory profile no longer blocks — the engine calculates on an in-memory default
+    profile (tax class I, statutory, childless, no church tax, classification from the pay) and says so in the snapshot."""
+    result = germany.calculate(_ctx(germany_statutory_profile=None))
+    snap = result["_germany_calculation_snapshot"]
+    assert snap["calculationStatus"] == "COMPLETE" and snap["statutoryProfileId"] is None
+    assert snap["taxClassUsed"] == "I" and snap["pvChildCategory"] == "CHILDLESS"
+    assert any(f.startswith("DE_PROFILE_DEFAULTED") for f in snap["fallbacks"])
+    assert result["tds"] > 0 and result["employee_pf"] > 0
 
 
-def test_calculate_raises_for_minijob_classification_with_out_of_range_earnings():
-    """Phase 8I: Minijob/Midijob are now genuinely implemented (see
-    test_germany_minijob_midijob.py) — this test's own default `_ctx()`
-    gross (5,000/month) is far outside the Minijob corridor, so it now
-    correctly exercises the NEW, more specific threshold-violation guard
-    rather than the old "not implemented" block. Employment classification
-    is never silently corrected by the engine."""
+def test_calculate_minijob_classification_with_out_of_range_earnings_is_worked_out_from_the_pay():
+    """Skip-and-continue (2026-12-14): a MINIJOB profile earning 5,000/month no longer blocks — it is calculated as REGULAR
+    (worked out from this month's pay) and the snapshot notes DE_CLASSIFICATION_FROM_PAY. The profile itself is untouched."""
     profile = _FakeProfile(de_employment_classification="MINIJOB")
-    with pytest.raises(GermanyMinijobThresholdViolationError):
-        germany.calculate(_ctx(germany_statutory_profile=profile))
+    snap = germany.calculate(_ctx(germany_statutory_profile=profile))["_germany_calculation_snapshot"]
+    assert snap["employmentClassification"] == "REGULAR"
+    assert any(f.startswith("DE_CLASSIFICATION_FROM_PAY") for f in snap["fallbacks"])
+    assert profile.de_employment_classification == "MINIJOB"
 
 
-def test_calculate_raises_for_midijob_classification_with_out_of_range_earnings():
-    """Phase 8I: same reasoning as the Minijob test above — 5,000/month is
-    outside the Midijob corridor (603.01-2,000.00) too."""
+def test_calculate_midijob_classification_with_out_of_range_earnings_is_worked_out_from_the_pay():
+    """Same as the Minijob case: 5,000/month is outside the Midijob corridor, so it is calculated as REGULAR with a note."""
     profile = _FakeProfile(de_employment_classification="MIDIJOB")
-    with pytest.raises(GermanyMidijobThresholdViolationError):
-        germany.calculate(_ctx(germany_statutory_profile=profile))
+    snap = germany.calculate(_ctx(germany_statutory_profile=profile))["_germany_calculation_snapshot"]
+    assert snap["employmentClassification"] == "REGULAR"
+    assert any(f.startswith("DE_CLASSIFICATION_FROM_PAY") for f in snap["fallbacks"])
+
+
+def test_calculate_unknown_employment_classification_still_blocks():
+    """The one employee fact that is never guessed: a classification code outside REGULAR/MINIJOB/MIDIJOB."""
+    with pytest.raises(GermanyInvalidEmploymentClassificationError):
+        germany.calculate(_ctx(germany_statutory_profile=_FakeProfile(de_employment_classification="FOO")))
 
 
 def test_calculate_completes_via_internal_tax_calculator_with_everything_resolved():
@@ -633,9 +644,10 @@ def test_calculate_falls_back_to_internal_tax_when_pap_unavailable():
     assert result_2026["_germany_calculation_snapshot"]["papVersion"] == "INTERNAL_FUNCTIONAL_REFERENCE-ESTG32A-2026"
 
 
-def test_calculate_raises_ceiling_missing_before_pap():
-    with pytest.raises(GermanyCeilingNotAvailableError):
-        germany.calculate(_ctx(germany_ceiling_rv_alv=None))
+def test_calculate_missing_ceiling_uses_the_published_value_with_a_note():
+    snap = germany.calculate(_ctx(germany_ceiling_rv_alv=None))["_germany_calculation_snapshot"]
+    assert snap["calculationStatus"] == "COMPLETE" and snap["ceilingRvAlvId"] is None
+    assert any(f.startswith("DE_STANDARD_CEILING") for f in snap["fallbacks"])
 
 
 def test_calculate_jaeg_warning_surfaces_on_trace_for_private_below_threshold():
@@ -685,14 +697,16 @@ def test_calculate_traces_new_elstam_fields_end_to_end():
     assert snap["zkfUsed"] == "0.5"
 
 
-def test_calculate_raises_health_fund_missing_before_pap():
-    with pytest.raises(GermanyHealthFundNotAvailableError):
-        germany.calculate(_ctx(germany_health_fund=None))
+def test_calculate_missing_health_fund_uses_the_average_supplementary_rate_with_a_note():
+    snap = germany.calculate(_ctx(germany_health_fund=None))["_germany_calculation_snapshot"]
+    assert snap["healthFundIsAverageRate"] is True and snap["healthFundSupplementaryRatePct"] == "2.9"
+    assert any(f.startswith("DE_HEALTH_FUND_AVERAGE_RATE") for f in snap["fallbacks"])
 
 
-def test_calculate_raises_pv_configuration_missing_before_pap():
-    with pytest.raises(GermanyPvConfigurationNotAvailableError):
-        germany.calculate(_ctx(germany_pv_configuration=None))
+def test_calculate_missing_pv_configuration_uses_the_published_rate_with_a_note():
+    snap = germany.calculate(_ctx(germany_pv_configuration=None))["_germany_calculation_snapshot"]
+    assert snap["pvConfigurationId"] is None and snap["calculationStatus"] == "COMPLETE"
+    assert any(f.startswith("DE_STANDARD_PV_RATE") for f in snap["fallbacks"])
 
 
 def test_calculate_skips_gkv_and_pv_for_private_health_insurance():
@@ -715,28 +729,17 @@ def test_calculate_church_tax_land_resolved_before_pap_block():
     assert result["church_tax"] > 0
 
 
-def test_calculate_church_tax_missing_land_is_partial_not_blocked():
-    """Phase 8BU (Part 21 — "remove unnecessary internal blocking"): a
-    church-tax-liable employee whose Land is unresolved must NOT lose their
-    entire payroll calculation over one unresolvable component. RV/ALV/GKV/
-    PV and wage tax/Soli (independent of church tax) all still calculate as
-    real, non-fabricated figures; only church_tax itself is forced to 0 and
-    explicitly flagged as unavailable — never silently presented as "not
-    liable"."""
+def test_calculate_church_tax_missing_land_uses_nine_percent_without_an_employer_state():
+    """Skip-and-continue (2026-12-14): a church-tax-liable employee with no recognised Land is no longer PARTIAL (no net pay) —
+    church tax uses the employer's state rate, else 9% (14 of 16 states), and the snapshot notes it."""
     profile = _FakeProfile(de_church_tax_liable=True, de_church_tax_land=None)
     result = germany.calculate(_ctx(germany_statutory_profile=profile))
     snap = result["_germany_calculation_snapshot"]
-    assert snap["calculationStatus"] == "PARTIALLY_CALCULATED"
-    assert snap["unavailableComponents"] == ["church_tax"]
-    assert result["_germany_unavailable_components"] == ["church_tax"]
-    # Church tax itself is the unavailable component — forced to 0, never
-    # fabricated as a real figure.
-    assert result["church_tax"] == Decimal("0")
-    # Everything independent of church tax is still a real, calculated
-    # figure — not discarded just because church tax couldn't resolve.
-    assert result["employee_pf"] > 0
-    assert result["employee_esi"] > 0
-    assert result["tds"] > 0
+    assert snap["calculationStatus"] == "COMPLETE" and snap["unavailableComponents"] == []
+    assert result["_germany_unavailable_components"] == []
+    assert snap["churchTaxRateUsed"] == "9" and result["church_tax"] > 0
+    assert any(f.startswith("DE_CHURCH_TAX_LAND_DEFAULTED") for f in snap["fallbacks"])
+    assert result["employee_pf"] > 0 and result["employee_esi"] > 0 and result["tds"] > 0
 
 
 def test_calculate_wage_tax_unavailable_is_partial_with_si_preserved():
@@ -940,10 +943,9 @@ def test_preview_germany_calculation_completes_regular_via_internal_tax_with_ful
     assert result["trace"]["papVersion"] == "INTERNAL_FUNCTIONAL_REFERENCE-ESTG32A-2026"
 
 
-def test_preview_germany_calculation_still_blocks_when_ceiling_genuinely_missing(db, organization):
-    """The 'never fabricate' guarantee still holds for a GENUINE block —
-    a missing RV_ALV ceiling has nothing to do with wage tax and must
-    still block, regardless of the internal tax calculator's existence."""
+def test_preview_germany_calculation_uses_the_published_ceiling_when_the_record_is_missing(db, organization):
+    """Skip-and-continue (2026-12-14): a missing RV_ALV ceiling record no longer blocks the preview — the published value
+    for the payroll year is used and the trace says so."""
     emp = _make_employee(db, organization.id)
     _make_full_profile(db, emp, organization.id)
     _publish_ceiling(db, "GKV_PV", Decimal("5812.50"), Decimal("69750.00"))
@@ -951,8 +953,25 @@ def test_preview_germany_calculation_still_blocks_when_ceiling_genuinely_missing
     _publish_pv_configuration(db, "CHILDLESS", False)
 
     result = service.preview_germany_calculation(db, organization.id, emp.id, date(2026, 6, 1))
+    assert result["blocked"] is False
+    assert result["trace"]["ceilingRvAlvMonthly"] == "8450.00"
+    assert any(f.startswith("DE_STANDARD_CEILING") for f in result["trace"]["fallbacks"])
+
+
+def test_preview_germany_calculation_still_blocks_an_unknown_classification(db, organization):
+    """The 'never fabricate' guarantee still holds for the block that remains: an unknown classification code."""
+    emp = _make_employee(db, organization.id)
+    profile = _make_full_profile(db, emp, organization.id)
+    profile.de_employment_classification = "FOO"
+    db.commit()
+    _publish_ceiling(db, "GKV_PV", Decimal("5812.50"), Decimal("69750.00"))
+    _publish_ceiling(db, "RV_ALV", Decimal("8450.00"), Decimal("101400.00"))
+    _publish_health_fund(db, "E2E-FUND")
+    _publish_pv_configuration(db, "CHILDLESS", False)
+
+    result = service.preview_germany_calculation(db, organization.id, emp.id, date(2026, 6, 1))
     assert result["blocked"] is True
-    assert result["blockedReasonCode"] == "GERMANY_CEILING_NOT_AVAILABLE"
+    assert result["blockedReasonCode"] == "GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION"
 
 
 def test_preview_germany_calculation_rejects_non_german_employee(db, organization):
@@ -1032,14 +1051,14 @@ def test_create_payroll_run_completes_regular_employee_via_internal_tax_calculat
     assert remaining_run.employee_count == 1
 
 
-def test_create_payroll_run_still_blocks_on_missing_ceiling(db, organization, monkeypatch):
-    """The 'never fabricate a payslip' guarantee still applies to a
-    genuinely blocked calculation (a missing RV_ALV ceiling has nothing
-    to do with wage tax) — Phase 8BI's FAILED-sentinel-per-employee
-    behavior, re-pinned against a real block that still exists today."""
+def test_create_payroll_run_still_blocks_on_an_unknown_classification(db, organization, monkeypatch):
+    """The 'never fabricate a payslip' guarantee still applies to a genuinely blocked calculation — Phase 8BI's
+    FAILED-sentinel-per-employee behaviour, pinned against the block that remains after skip-and-continue (2026-12-14):
+    an unknown employment classification code. (A missing ceiling record now uses the published value.)"""
     _stub_business_code_generation(monkeypatch)
     emp = _make_employee(db, organization.id)
-    _make_full_profile(db, emp, organization.id)
+    profile = _make_full_profile(db, emp, organization.id)
+    profile.de_employment_classification = "FOO"
     _publish_ceiling(db, "GKV_PV", Decimal("5812.50"), Decimal("69750.00"))
     _publish_health_fund(db, "E2E-FUND")
     _publish_pv_configuration(db, "CHILDLESS", False)
@@ -1064,18 +1083,16 @@ def test_create_payroll_run_still_blocks_on_missing_ceiling(db, organization, mo
     assert item.gross_pay == Decimal("0.00")
     assert item.net_pay == Decimal("0.00")
     trace = item.germany_calculation_snapshot or {}
-    assert trace.get("blockedReasonCode") == "GERMANY_CEILING_NOT_AVAILABLE"
+    assert trace.get("blockedReasonCode") == "GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION"
 
     remaining_run = db.query(PayrollRun).one()
     assert remaining_run.status == "Draft"
     assert remaining_run.employee_count == 0  # FAILED items never counted
 
 
-def test_create_payroll_run_blocks_on_missing_statutory_profile(db, organization, monkeypatch):
-    """No EmployeeStatutoryProfile at all is the FIRST thing that blocks —
-    proves the profile requirement is enforced even before any registry
-    lookup happens. Phase 8BI: recorded as a FAILED sentinel, not a
-    raised exception — see the test above for the rationale."""
+def test_create_payroll_run_calculates_without_a_statutory_profile(db, organization, monkeypatch):
+    """Skip-and-continue (2026-12-14): an employee with NO statutory profile and no published registries at all still gets
+    a real payslip on the stated defaults and built-in published values; the snapshot lists every default used."""
     _stub_business_code_generation(monkeypatch)
     emp = _make_employee(db, organization.id, code="DE-E2E-002")
     db.add(PayrollAttendanceRecord(
@@ -1093,9 +1110,10 @@ def test_create_payroll_run_blocks_on_missing_statutory_profile(db, organization
 
     from app.modules.payroll.models import PayslipItem
     item = db.query(PayslipItem).one()
-    assert item.status == "Failed"
+    assert item.status != "Failed" and item.net_pay > 0
     trace = item.germany_calculation_snapshot or {}
-    assert trace.get("blockedReasonCode") == "GERMANY_STATUTORY_PROFILE_MISSING"
+    codes = [f.split(":", 1)[0] for f in trace.get("fallbacks") or []]
+    assert {"DE_PROFILE_DEFAULTED", "DE_HEALTH_FUND_AVERAGE_RATE", "DE_STANDARD_CEILING"} <= set(codes)
 
 
 # ── Phase 8E: snapshot value capture + manual payslip Germany wiring ────
@@ -1214,11 +1232,12 @@ def test_manual_payslip_germany_path_completes_via_internal_tax_calculator(db, o
 
 
 def test_manual_payslip_germany_path_still_blocks_on_genuine_block(db, organization, monkeypatch):
-    """Same manual path, but with a genuinely missing registry (RV_ALV
-    ceiling) — must still fail closed with the structured 400 and never
-    fabricate a wageslip row, exactly as before this phase."""
+    """Same manual path, but with the block that remains after skip-and-continue (an unknown classification code) — must
+    still fail closed with the structured 400 and never fabricate a payslip row."""
     emp = _make_employee(db, organization.id, code="DE-MANUAL-002")
-    _make_full_profile(db, emp, organization.id)
+    profile = _make_full_profile(db, emp, organization.id)
+    profile.de_employment_classification = "FOO"
+    db.commit()
     _publish_ceiling(db, "GKV_PV", Decimal("5812.50"), Decimal("69750.00"))
     _publish_health_fund(db, "E2E-FUND")
     _publish_pv_configuration(db, "CHILDLESS", False)
@@ -1231,8 +1250,8 @@ def test_manual_payslip_germany_path_still_blocks_on_genuine_block(db, organizat
     with pytest.raises(GermanyCalculationBlockedException) as excinfo:
         service.add_payslip_item(db, run.id, data, organization.id)
 
-    assert excinfo.value.error_code == "GERMANY_CEILING_NOT_AVAILABLE"
-    # The one thing this rule guarantees: no wageslip row was fabricated.
+    assert excinfo.value.error_code == "GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION"
+    # The one thing this rule guarantees: no payslip row was fabricated.
     assert db.query(PayslipItem).count() == 0
 
 

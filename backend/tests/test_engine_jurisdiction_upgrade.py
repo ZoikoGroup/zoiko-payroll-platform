@@ -428,34 +428,17 @@ def test_normalize_uk_sub_jurisdiction_recognizes_all_four_nations():
 DE_SLABS = [Slab(Decimal("0"), None, Decimal("20"))]
 
 
-def test_germany_church_tax_requires_full_statutory_configuration():
-    """Phase 8BY (replaces `test_germany_church_tax_off_by_default` and
-    `test_germany_church_tax_applied_when_liable`): both predated Germany
-    becoming a fail-closed jurisdiction and drove church tax purely from a
-    `church_tax_liable` boolean on a bare context, with no
-    EmployeeStatutoryProfile and no registry.
-
-    Church-tax liability is no longer inferable that way: per
-    ZP-TAX-DE-2026-001 section 8 it is driven by the authoritative ELStAM
-    religious characteristic plus the resolved Land rate (and any sub-Land
-    exception), all of which live on the statutory profile / registries.
-    Without them the engine must refuse rather than return a plausible
-    zero — a silent 0 here would be indistinguishable from "genuinely not
-    liable".
-
-    Real 8%/9% Land behavior, the liable and not-liable paths and the
-    sub-Land exception path are covered by
-    test_germany_functional_payroll_final.py (Bavaria/NRW),
-    test_germany_church_tax_exception_resolution.py and
-    test_germany_payslip_surface.py."""
-    from app.modules.payroll.engine.jurisdictions.germany.pap.core import (
-        GermanyStatutoryProfileMissingError,
-    )
-
-    with pytest.raises(GermanyStatutoryProfileMissingError):
-        calc("DE", 5000, {}, DE_SLABS)
-    with pytest.raises(GermanyStatutoryProfileMissingError):
-        calc("DE", 5000, {}, DE_SLABS, church_tax_liable=True)
+def test_germany_church_tax_is_never_inferred_from_a_bare_context_flag():
+    """Phase 8BY / skip-and-continue (2026-12-14): church-tax liability is driven by the statutory profile (ELStAM religious
+    characteristic + Land), never by a bare `church_tax_liable` flag on the context. With no profile the engine calculates
+    on its default profile, which is not church-tax liable, so church tax is 0 either way and the snapshot says the profile
+    was defaulted. Real 8%/9% Land behaviour is covered by test_germany_functional_payroll_final.py and
+    test_germany_missing_profile_message.py."""
+    for extra in ({}, {"church_tax_liable": True}):
+        result = calc("DE", 5000, {}, DE_SLABS, **extra)
+        assert result.church_tax == Decimal("0")
+        codes = [f.split(":", 1)[0] for f in (result.germany_calculation_snapshot or {}).get("fallbacks") or []]
+        assert "DE_PROFILE_DEFAULTED" in codes
 
 
 # ── Australia: HELP/HECS (ATO Schedule 8 / NAT 3539 coefficient bands,

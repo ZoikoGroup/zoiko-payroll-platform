@@ -155,9 +155,10 @@ def _run_data(employee_ids):
     )
 
 
+# Skip-and-continue (2026-12-14): D now carries an unknown employment classification code (the block that remains; a missing
+# profile is calculated on the default profile), and E (MINIJOB-classified, gross 5,000) is calculated as REGULAR from its pay.
 _BLOCKED_REASONS = {
-    "DE-MIX-D": "GERMANY_STATUTORY_PROFILE_MISSING",
-    "DE-MIX-E": "GERMANY_MINIJOB_THRESHOLD_VIOLATION",
+    "DE-MIX-D": "GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION",
 }
 
 
@@ -190,12 +191,15 @@ def test_mixed_five_regime_batch_exact_run_aggregates_and_idempotent_retry(
     a = _make_employee(db, organization.id, code="DE-MIX-A", gross=520)     # MINIJOB -> CALCULATED
     b = _make_employee(db, organization.id, code="DE-MIX-B", gross=1500)    # MIDIJOB -> CALCULATED (Phase 8BR)
     c = _make_employee(db, organization.id, code="DE-MIX-C", gross=5000)    # REGULAR -> CALCULATED (Phase 8BR)
-    d = _make_employee(db, organization.id, code="DE-MIX-D", gross=3000)    # no profile -> BLOCKED
-    e = _make_employee(db, organization.id, code="DE-MIX-E", gross=5000)    # MINIJOB-classified w/ gross 5000
+    d = _make_employee(db, organization.id, code="DE-MIX-D", gross=3000)    # unknown classification code -> BLOCKED
+    e = _make_employee(db, organization.id, code="DE-MIX-E", gross=5000)    # MINIJOB-classified w/ gross 5000 -> REGULAR from pay
     _make_full_profile(db, a, organization.id, de_employment_classification="MINIJOB")
     _make_full_profile(db, b, organization.id, de_employment_classification="MIDIJOB")
     _make_full_profile(db, c, organization.id, de_employment_classification="REGULAR")
     _make_full_profile(db, e, organization.id, de_employment_classification="MINIJOB")
+    _profile_d = _make_full_profile(db, d, organization.id)
+    _profile_d.de_employment_classification = "FOO"
+    db.commit()
     _publish_all_registries(db)
     for emp in (a, b, c, d, e):
         _add_attendance(db, organization.id, emp.id)
@@ -236,17 +240,20 @@ def test_mixed_five_regime_batch_exact_run_aggregates_and_idempotent_retry(
     assert "midijob_rv" in midi_trace.get("resolved", {})
     assert "employee" in midi_trace.get("resolved", {})["midijob_rv"]
 
-    # D/E remain genuinely blocked, with zero fabricated figures.
-    assert (items[d.id].germany_calculation_snapshot or {}).get("blockedReasonCode") == _BLOCKED_REASONS["DE-MIX-D"]
-    _assert_regime_row(items[e.id], "DE-MIX-E", "Failed", _BLOCKED_REASONS["DE-MIX-E"])
+    # D remains genuinely blocked, with zero fabricated figures.
+    _assert_regime_row(items[d.id], "DE-MIX-D", "Failed", _BLOCKED_REASONS["DE-MIX-D"])
+    # E is calculated as REGULAR from its pay, with a note (the stored profile still says MINIJOB).
+    e_snap = items[e.id].germany_calculation_snapshot or {}
+    assert items[e.id].status == "Pending" and e_snap.get("employmentClassification") == "REGULAR"
+    assert any(f.startswith("DE_CLASSIFICATION_FROM_PAY") for f in e_snap.get("fallbacks") or [])
 
-    # Run aggregates count exactly the 3 real payslips (A, B, C) — no
+    # Run aggregates count exactly the 4 real payslips (A, B, C, E) — no
     # blocked money leaks, and the totals equal the sum of the persisted
     # per-employee figures exactly (never hand-recomputed/approximated).
     db.refresh(run)
-    expected_gross_total = item_a.gross_pay + items[b.id].gross_pay + items[c.id].gross_pay
-    expected_net_total = item_a.net_pay + items[b.id].net_pay + items[c.id].net_pay
-    assert run.employee_count == 3
+    expected_gross_total = item_a.gross_pay + items[b.id].gross_pay + items[c.id].gross_pay + items[e.id].gross_pay
+    expected_net_total = item_a.net_pay + items[b.id].net_pay + items[c.id].net_pay + items[e.id].net_pay
+    assert run.employee_count == 4
     assert run.total_gross == expected_gross_total
     assert run.total_net == expected_net_total
 
@@ -262,12 +269,12 @@ def test_mixed_five_regime_batch_exact_run_aggregates_and_idempotent_retry(
     assert retried[b.id].net_pay == items[b.id].net_pay  # deterministic, byte-identical retry
     assert retried[c.id].status == "Pending"
     assert retried[c.id].net_pay == items[c.id].net_pay
-    for emp_code in ("DE-MIX-D", "DE-MIX-E"):
-        emp = db.query(PayrollEmployee).filter(PayrollEmployee.employee_code == emp_code).one()
-        _assert_regime_row(retried[emp.id], emp_code, "Failed", _BLOCKED_REASONS[emp_code])
+    assert retried[e.id].status == "Pending" and retried[e.id].net_pay == items[e.id].net_pay
+    emp = db.query(PayrollEmployee).filter(PayrollEmployee.employee_code == "DE-MIX-D").one()
+    _assert_regime_row(retried[emp.id], "DE-MIX-D", "Failed", _BLOCKED_REASONS["DE-MIX-D"])
 
     db.refresh(run)
-    assert run.employee_count == 3
+    assert run.employee_count == 4
     assert run.total_net == expected_net_total
 
     # ── Summary report: blocked employees excluded from every aggregate ──
@@ -278,95 +285,59 @@ def test_mixed_five_regime_batch_exact_run_aggregates_and_idempotent_retry(
     # Phase 8BU: byStatus gained a third PARTIAL bucket (real components
     # calculated, at least one other genuinely unavailable) — 0 here since
     # none of this scenario's employees hit that path.
-    assert summary["employeeCounts"]["byStatus"] == {"CALCULATED": 3, "BLOCKED": 2, "PARTIAL": 0}
-    assert summary["employeeCounts"]["byClassification"]["MINIJOB"] == 2
+    assert summary["employeeCounts"]["byStatus"] == {"CALCULATED": 4, "BLOCKED": 1, "PARTIAL": 0}
     assert summary["grossPay"]["status"] == "CALCULATED"
     assert Decimal(summary["grossPay"]["amount"]) == expected_gross_total
     assert summary["netPay"]["status"] == "CALCULATED"
     assert Decimal(summary["netPay"]["amount"]) == expected_net_total
-    assert summary["wageTaxStatus"]["calculated"] == 3
-    assert summary["wageTaxStatus"]["blocked"] == 2
-    assert summary["wageTaxStatus"]["blockedReasonCounts"] == {
-        "GERMANY_STATUTORY_PROFILE_MISSING": 1,
-        "GERMANY_MINIJOB_THRESHOLD_VIOLATION": 1,
-    }
+    assert summary["wageTaxStatus"]["calculated"] == 4
+    assert summary["wageTaxStatus"]["blocked"] == 1
+    assert summary["wageTaxStatus"]["blockedReasonCounts"] == {"GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION": 1}
 
 
-def test_partial_employee_end_to_end_run_aggregates_and_summary(db, organization, monkeypatch):
-    """Phase 8BU (Part 21 — "remove unnecessary internal blocking") — a
-    full service-layer run with one REGULAR employee whose church-tax Land
-    is unresolved (church-tax-liable, no Land) alongside one ordinary
-    REGULAR employee. The partial employee must:
-      - persist as a real PayslipItem with status Partial (never Failed —
-        RV/ALV/GKV/PV and wage tax/Soli all genuinely calculated),
-      - carry a real, nonzero gross/RV/ESI but a forced-zero net_pay/
-        church_tax, both explicitly flagged, never presented as a
-        plausible real figure,
-      - be EXCLUDED from the run's total_net (a real placeholder-zero must
-        never be silently summed as if it were a genuine net pay) while
-        still counting toward employee_count/total_gross,
-      - render a PDF without crashing (the dedicated PARTIAL renderer),
-      - surface correctly in the Germany summary report's PARTIAL bucket.
-    """
+def test_church_tax_land_missing_employee_end_to_end_run_aggregates_and_summary(db, organization, monkeypatch):
+    """Skip-and-continue (2026-12-14; was the Phase 8BU PARTIAL end-to-end test): a church-tax-liable REGULAR employee with
+    no recorded Land is no longer PARTIAL (no net pay). Church tax uses the employer's state rate, else 9%, with a
+    DE_CHURCH_TAX_LAND_DEFAULTED note, so the employee gets a real payslip with net pay that counts in every run total and
+    in the summary report's CALCULATED bucket."""
     _stub_business_code_generation(monkeypatch)
     ok_emp = _make_employee(db, organization.id, code="DE-PART-OK", gross=5000)
-    partial_emp = _make_employee(db, organization.id, code="DE-PART-CT", gross=4000)
+    church_emp = _make_employee(db, organization.id, code="DE-PART-CT", gross=4000)
     _make_full_profile(db, ok_emp, organization.id)
-    _make_full_profile(db, partial_emp, organization.id, de_church_tax_liable=True, de_church_tax_land=None)
+    _make_full_profile(db, church_emp, organization.id, de_church_tax_liable=True, de_church_tax_land=None)
     _publish_all_registries(db)
     _add_attendance(db, organization.id, ok_emp.id)
-    _add_attendance(db, organization.id, partial_emp.id)
+    _add_attendance(db, organization.id, church_emp.id)
 
     run = service.create_payroll_run(
-        db, created_by=1, data=_run_data([ok_emp.id, partial_emp.id]), organization_id=organization.id,
+        db, created_by=1, data=_run_data([ok_emp.id, church_emp.id]), organization_id=organization.id,
     )
     items = {i.employee_id: i for i in db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).all()}
 
     ok_item = items[ok_emp.id]
-    partial_item = items[partial_emp.id]
-
+    church_item = items[church_emp.id]
     assert ok_item.status == "Pending"
-    assert partial_item.status == "Partial"
-    assert (partial_item.notes or "").startswith("[PARTIALLY_CALCULATED]")
-    assert "church_tax" in partial_item.notes
-
-    # Real, calculated figures — never discarded.
-    assert partial_item.gross_pay > Decimal("0.00")
-    assert partial_item.pf > Decimal("0.00")
-    assert partial_item.esi > Decimal("0.00")
-    # Forced-zero, explicitly flagged — never fabricated.
-    assert partial_item.church_tax == Decimal("0.00")
-    assert partial_item.net_pay == Decimal("0.00")
-    snap = partial_item.germany_calculation_snapshot or {}
-    assert snap.get("calculationStatus") == "PARTIALLY_CALCULATED"
-    assert snap.get("unavailableComponents") == ["church_tax"]
+    assert church_item.status == "Pending"
+    assert church_item.church_tax > Decimal("0.00") and church_item.net_pay > Decimal("0.00")
+    snap = church_item.germany_calculation_snapshot or {}
+    assert snap.get("calculationStatus") == "COMPLETE" and snap.get("unavailableComponents") == []
+    assert snap.get("churchTaxRateUsed") in ("8", "9")
+    assert any(f.startswith("DE_CHURCH_TAX_LAND_DEFAULTED") for f in snap.get("fallbacks") or [])
 
     db.refresh(run)
     assert run.employee_count == 2
-    assert run.total_gross == ok_item.gross_pay + partial_item.gross_pay
-    # total_net excludes the PARTIAL employee's forced-zero placeholder —
-    # it is NOT ok_item.net_pay + Decimal("0.00") by coincidence, it is
-    # ok_item.net_pay because the placeholder was never summed at all.
-    assert run.total_net == ok_item.net_pay
+    assert run.total_gross == ok_item.gross_pay + church_item.gross_pay
+    assert run.total_net == ok_item.net_pay + church_item.net_pay
 
-    # PDF rendering must not crash and must route to the dedicated
-    # PARTIAL renderer (never the normal payslip layout, which would show
-    # a fabricated €0.00 net pay with no explanation).
-    pdf_bytes = service.generate_payslip_pdf_bytes(db, partial_item.id, organization.id)
+    pdf_bytes = service.generate_payslip_pdf_bytes(db, church_item.id, organization.id)
     assert pdf_bytes[:4] == b"%PDF"
 
     summary = service.get_germany_payroll_summary_report(
         db, organization.id, period_start=date(2026, 1, 1), period_end=date(2026, 1, 31),
     )
-    assert summary["employeeCounts"]["byStatus"] == {"CALCULATED": 1, "BLOCKED": 0, "PARTIAL": 1}
-    assert summary["netPay"]["status"] == "PARTIAL"
-    assert summary["netPay"]["excludedPartialCount"] == 1
-    assert Decimal(summary["netPay"]["amount"]) == ok_item.net_pay
-    assert summary["statutoryContributions"]["churchTax"]["status"] == "PARTIAL"
-    assert summary["statutoryContributions"]["churchTax"]["excludedPartialCount"] == 1
-    assert len(summary["partialEmployees"]) == 1
-    assert summary["partialEmployees"][0]["employeeId"] == partial_emp.id
-    assert summary["partialEmployees"][0]["unavailableComponents"] == ["church_tax"]
+    assert summary["employeeCounts"]["byStatus"] == {"CALCULATED": 2, "BLOCKED": 0, "PARTIAL": 0}
+    assert Decimal(summary["netPay"]["amount"]) == ok_item.net_pay + church_item.net_pay
+    assert summary["partialEmployees"] == []
 
 @pytest.fixture(autouse=True)
 def _legacy_failed_row_runs(monkeypatch):

@@ -7742,15 +7742,11 @@ def _resolve_germany_calc_inputs(db: Session, organization_id: int, employee, pa
         if getattr(profile, "de_health_insurance_status", None) != "PRIVATE":
             try:
                 category = resolve_pv_child_category(profile)
-                is_saxony = bool(getattr(profile, "de_saxony", False))
-                pv_configuration = resolve_germany_pv_configuration(db, category, is_saxony, as_of=payroll_date, jurisdiction_pack_id=pack_id)
             except GermanyCalculationError:
-                # Category itself can't be determined from this profile —
-                # left None here; germany.py's calculate() re-derives the
-                # category itself and raises the precise
-                # GermanyStatutoryProfileMissingError, rather than this
-                # resolver guessing or swallowing the real reason.
-                pv_configuration = None
+                # Skip-and-continue (2026-12-14): children not recorded -> the engine uses the childless rate and notes it.
+                category = "CHILDLESS"
+            is_saxony = bool(getattr(profile, "de_saxony", False))
+            pv_configuration = resolve_germany_pv_configuration(db, category, is_saxony, as_of=payroll_date, jurisdiction_pack_id=pack_id)
 
         # Phase 8AM — resolve church-tax exception (sub-Land override, e.g.
         # Bad Wimpfen Roman Catholic 9% within Baden-Württemberg's 8%).
@@ -7768,6 +7764,15 @@ def _resolve_germany_calc_inputs(db: Session, organization_id: int, employee, pa
                 db, church_tax_land, church_tax_denomination, church_tax_municipality_postal_code, as_of=payroll_date,
                 jurisdiction_pack_id=pack_id,
             )
+    else:
+        # Skip-and-continue (2026-12-14): no profile -> the engine's default profile is statutory-insured, childless and
+        # outside Saxony, so the published PV record for that category is resolved here (built-in value if none).
+        pv_configuration = resolve_germany_pv_configuration(db, "CHILDLESS", False, as_of=payroll_date, jurisdiction_pack_id=pack_id)
+
+    # The employer's state (free text on the organization) - the engine's church-tax Land default when an employee's
+    # own church-tax state is missing.
+    from app.modules.organizations.models import Organization as _Organization
+    employer_state = db.query(_Organization.state).filter(_Organization.id == organization_id).scalar()
 
     # Phase 8X — resolve the four-dimension earning taxability (spec §15)
     # for the two earning types the current engine actually receives as
@@ -7798,6 +7803,7 @@ def _resolve_germany_calc_inputs(db: Session, organization_id: int, employee, pa
         earning_taxability=earning_taxability,
         church_tax_exception=church_tax_exception,
         minijob_midijob_parameters=minijob_midijob_parameters,
+        employer_state=employer_state,
         # Phase 8DI — audit/debug metadata: which pack version (if any)
         # governed this calculation. Not consumed by germany.py's math,
         # only carried through for traceability (Phase 18's payslip-
@@ -7852,6 +7858,7 @@ def preview_germany_calculation(db: Session, organization_id: int, employee_id: 
         germany_pv_configuration=resolved["pv_configuration"],
         germany_church_tax_exception=resolved["church_tax_exception"],
         germany_minijob_midijob_parameters=resolved["minijob_midijob_parameters"],
+        germany_employer_state=resolved.get("employer_state"),
         germany_employee_id=employee.id,
         germany_organization_id=organization_id,
         germany_payroll_date=payroll_date,
@@ -22063,6 +22070,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                     germany_pv_configuration=resolved_de["pv_configuration"],
                     germany_church_tax_exception=resolved_de["church_tax_exception"],
                     germany_minijob_midijob_parameters=resolved_de["minijob_midijob_parameters"],
+                    germany_employer_state=resolved_de.get("employer_state"),
                     germany_employee_id=emp.id,
                     germany_organization_id=organization_id,
                     germany_payroll_date=period_end or date.today(),
@@ -27909,6 +27917,7 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
             germany_pv_configuration=resolved["pv_configuration"],
             germany_church_tax_exception=resolved["church_tax_exception"],
             germany_minijob_midijob_parameters=resolved["minijob_midijob_parameters"],
+            germany_employer_state=resolved.get("employer_state"),
             germany_employee_id=employee.id,
             germany_organization_id=run.organization_id,
             germany_payroll_date=run.pay_date,
@@ -36037,6 +36046,7 @@ def add_payslip_item(db: Session, run_id: int, data: PayslipItemCreate, organiza
             germany_pv_configuration=resolved_de["pv_configuration"],
             germany_church_tax_exception=resolved_de["church_tax_exception"],
             germany_minijob_midijob_parameters=resolved_de["minijob_midijob_parameters"],
+            germany_employer_state=resolved_de.get("employer_state"),
             germany_employee_id=employee.id,
             germany_organization_id=organization_id,
             germany_payroll_date=run.pay_date,

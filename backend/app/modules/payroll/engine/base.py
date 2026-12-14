@@ -346,6 +346,9 @@ class PayrollContext:
     # hardcoded 2026 constant it always used, so no existing calculation
     # changes just because this field now exists.
     germany_minijob_midijob_parameters: dict = None
+    # Free-text state of the employer organization (Organization.state) - the church-tax Land default when an
+    # employee's own church-tax state is missing (skip-and-continue, 2026-12-14).
+    germany_employer_state: str = None
     # Canada TD1 federal total claim amount. None for every non-CA
     # employee, and for CA employees until explicitly set —
     # engine/countries/canada.py falls back to the dynamic income-tapered

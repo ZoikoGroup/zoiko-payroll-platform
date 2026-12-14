@@ -1225,9 +1225,11 @@ def _za_medical(ctx: Ctx):
     return None
 
 
-@requirement(key="de.employee.statutory_profile", country="DE", level="employee", category="EMP",
+@requirement(key="de.employee.statutory_profile", country="DE", level="employee", category="EMP", severity="warning",
              label="Germany statutory profile", fix=_employee_profile_fix("de_tax_class", "Employees > open the employee > Germany statutory profile (record a version effective on or before the pay date)"),
-             description="GermanyStatutoryProfileMissingError: no effective EmployeeStatutoryProfile exists for the employee on the payroll date (engine's own resolver).")
+             description="No Germany statutory profile on the payroll date. Payroll still runs on stated defaults (tax class I, statutory health "
+                         "insurance at the average supplementary rate, childless, no church tax, classification from the pay) and the payslip "
+                         "notes them; record the profile to use the real values.")
 def _de_statutory_profile(ctx: Ctx):
     return None if _profile_for(ctx, "DE") is not None else "no effective Germany statutory profile exists for this employee on the payroll date"
 
@@ -1244,10 +1246,10 @@ def _de_profile_needing_si(ctx: Ctx):
     return profile
 
 
-@requirement(key="de.employee.health_insurance_status", country="DE", level="employee", category="EMP",
+@requirement(key="de.employee.health_insurance_status", country="DE", level="employee", category="EMP", severity="warning",
              label="Germany health insurance status (statutory or private)",
              fix=_employee_profile_fix("de_health_insurance_status", _DE_PROFILE_WHERE + ": Health insurance status"),
-             description="The health-insurance (GKV) calculation blocks until the profile says PUBLIC or PRIVATE; never assumed.")
+             description="Until the profile says PUBLIC or PRIVATE, payroll uses statutory (PUBLIC) health insurance and the payslip notes it.")
 def _de_health_status(ctx: Ctx):
     profile = _de_profile_needing_si(ctx)
     if profile is None or getattr(profile, "de_health_insurance_status", None) in ("PUBLIC", "PRIVATE"):
@@ -1255,11 +1257,11 @@ def _de_health_status(ctx: Ctx):
     return "the Germany statutory profile does not say whether the employee is in statutory (PUBLIC) or private (PRIVATE) health insurance"
 
 
-@requirement(key="de.employee.health_fund_code", country="DE", level="employee", category="EMP",
+@requirement(key="de.employee.health_fund_code", country="DE", level="employee", category="EMP", severity="warning",
              label="Germany health fund (Krankenkasse) with a published rate",
              fix=_employee_profile_fix("de_health_fund_code", _DE_PROFILE_WHERE + ": Health fund code"),
-             description="A statutory (PUBLIC) health-insurance employee needs a health fund code that has a PUBLISHED supplementary rate on the pay date; "
-                         "the engine never falls back to the 2.9% average.")
+             description="A statutory (PUBLIC) health-insurance employee should have a health fund code with a PUBLISHED supplementary rate on the "
+                         "pay date; until then payroll uses the official average supplementary rate (2.9%) and the payslip notes it.")
 def _de_health_fund(ctx: Ctx):
     from app.modules.payroll import service
 
@@ -1276,10 +1278,11 @@ def _de_health_fund(ctx: Ctx):
     return None
 
 
-@requirement(key="de.employee.pv_children", country="DE", level="employee", category="EMP",
+@requirement(key="de.employee.pv_children", country="DE", level="employee", category="EMP", severity="warning",
              label="Germany children (long-term-care insurance rate)",
              fix=_employee_profile_fix("de_child_count", _DE_PROFILE_WHERE + ": Children / Childless"),
-             description="The long-term-care insurance (PV) rate blocks until the profile records the number of children or childless.")
+             description="Until the profile records the number of children or childless, payroll uses the childless long-term-care (PV) rate "
+                         "and the payslip notes it.")
 def _de_pv_children(ctx: Ctx):
     profile = _de_profile_needing_si(ctx)
     if profile is None or getattr(profile, "de_health_insurance_status", None) == "PRIVATE":
@@ -1289,10 +1292,11 @@ def _de_pv_children(ctx: Ctx):
     return "the Germany statutory profile records neither the number of children nor childless"
 
 
-@requirement(key="de.employee.church_tax_land", country="DE", level="employee", category="EMP",
+@requirement(key="de.employee.church_tax_land", country="DE", level="employee", category="EMP", severity="warning",
              label="Germany church-tax state (Land) for a church-tax-liable employee",
              fix=_employee_profile_fix("de_church_tax_land", _DE_PROFILE_WHERE + ": Church tax state (Land)"),
-             description="An employee marked liable for church tax needs a recognised Land; the rate is never guessed.")
+             description="An employee marked liable for church tax should have a recognised Land; until then payroll uses the employer's "
+                         "state rate (else 9%) and the payslip notes it.")
 def _de_church_land(ctx: Ctx):
     from app.modules.payroll.engine.jurisdictions.germany.pap.core import CHURCH_TAX_LAND_RATES
 

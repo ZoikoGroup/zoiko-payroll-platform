@@ -266,7 +266,7 @@ def _build_scenario(db, organization, monkeypatch):
     emp[12] = _create_employee(db, org_id, seq=12, code="DE-BIZ-12", name="Lukas Bauer (Childless)", gross=5000, steuerklasse="I")
     emp[13] = _create_employee(db, org_id, seq=13, code="DE-BIZ-13", name="Maria Zimmermann (2 Children)", gross=5000, steuerklasse="I")
     emp[14] = _create_employee(db, org_id, seq=14, code="DE-BIZ-14", name="Niklas Vogel (Overtime)", gross=5000, steuerklasse="I")
-    emp[15] = _create_employee(db, org_id, seq=15, code="DE-BIZ-15", name="Olga Krause (Missing Profile)", gross=5000, steuerklasse="I")
+    emp[15] = _create_employee(db, org_id, seq=15, code="DE-BIZ-15", name="Olga Krause (Unknown Classification)", gross=5000, steuerklasse="I")
 
     # ── Statutory profiles — 14 of the 15 (employee 15 gets none). ──
     _make_profile(db, emp[1], org_id, de_tax_class="I")
@@ -283,7 +283,11 @@ def _build_scenario(db, organization, monkeypatch):
     _make_profile(db, emp[12], org_id, de_tax_class="I", de_childless=True, de_child_count=0)
     _make_profile(db, emp[13], org_id, de_tax_class="I", de_childless=False, de_child_count=2)
     _make_profile(db, emp[14], org_id, de_tax_class="I")
-    # emp[15]: deliberately NO EmployeeStatutoryProfile at all.
+    # emp[15]: a profile with an unknown employment classification code - the block that remains after Germany
+    # skip-and-continue (2026-12-14); a missing profile is now calculated on the default profile instead.
+    _profile15 = _make_profile(db, emp[15], org_id, de_tax_class="I")
+    _profile15.de_employment_classification = "FOO"
+    db.commit()
 
     for i in range(1, 15):
         _make_attendance(db, org_id, emp[i].id, day=10 + (i % 15))
@@ -367,12 +371,12 @@ class TestBatchIsolationAndSuccessfulPayslips:
                 f"employee {i}: net_pay != gross_pay - total_deductions"
             )
 
-        # Employee 15: deliberately missing EmployeeStatutoryProfile —
+        # Employee 15: deliberately unknown employment classification code —
         # isolated FAILED sentinel, batch NOT aborted (all 14 others above
         # already proved COMPLETE in the very same run).
         item15 = items[15]
         assert item15.status == PayslipStatus.FAILED
-        assert _block_code(item15) == "GERMANY_STATUTORY_PROFILE_MISSING"
+        assert _block_code(item15) == "GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION"
         assert item15.gross_pay in (None, Decimal("0.00")) or item15.net_pay in (None, Decimal("0.00"))
 
         # The run itself must reflect exactly 15 payslip rows — no
@@ -620,18 +624,12 @@ class TestRetryIdempotency:
         item1_net_before = item1_before.net_pay
         item1_gross_before = item1_before.gross_pay
 
-        # "Fix" employee 15's missing statutory profile.
-        service.create_employee_statutory_profile_version(
-            db, emp[15].id, org_id,
-            EmployeeStatutoryProfileCreate(
-                effective_from=date(2026, 1, 1), de_tax_class="I", de_church_tax_liable=False,
-                de_child_count=0, de_childless=True, de_saxony=False,
-                de_health_insurance_status="PUBLIC", de_health_fund_code="E2E-FUND",
-                de_pension_insurance_exempt=False, de_unemployment_insurance_exempt=False,
-                de_employment_classification="REGULAR",
-            ),
-            actor_id=1,
-        )
+        # "Fix" employee 15's unknown employment classification code.
+        from app.modules.payroll.models import EmployeeStatutoryProfile
+        profile15 = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == emp[15].id,
+                                                              EmployeeStatutoryProfile.de_employment_classification == "FOO").one()
+        profile15.de_employment_classification = "REGULAR"
+        db.commit()
 
         # RETRY: service.generate_payslips_for_run is the documented
         # idempotent retry path (own docstring: "Idempotent: re-running

@@ -118,6 +118,18 @@ def _make_full_profile(db, emp, org_id, **overrides):
     )
 
 
+def _make_blocked_profile(db, emp, org_id):
+    """A profile carrying an unknown employment classification code - the block that remains after Germany
+    skip-and-continue (2026-12-14). A missing profile, fund, ceiling or PV record now uses a stated default instead."""
+    profile = _make_full_profile(db, emp, org_id)
+    profile.de_employment_classification = "FOO"
+    db.commit()
+    return profile
+
+
+_BLOCK_CODE = "GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION"
+
+
 def _publish_all_registries(db):
     _publish_ceiling(db, "GKV_PV", Decimal("5812.50"), Decimal("69750.00"))
     _publish_ceiling(db, "RV_ALV", Decimal("8450.00"), Decimal("101400.00"))
@@ -210,17 +222,16 @@ def test_minijob_succeeds_alongside_blocked_regular(db, organization, monkeypatc
     """The exact scenario the audit flagged: a Minijob employee (who can
     fully complete today, no PAP needed) must get a real payslip even
     though another employee in the SAME batch is a Regular employee that
-    is genuinely blocked (Phase 8BR: REGULAR itself no longer blocks on
-    PAP once the registry is complete — see engine/germany_internal_tax.py
-    — so this test now uses a genuinely missing RV_ALV ceiling, which
-    MINIJOB never consults, to keep exercising the 'one blocked, one
-    complete in the same batch' guarantee)."""
+    is genuinely blocked. Since skip-and-continue (2026-12-14) a missing
+    registry record uses the built-in published value, so the block used
+    here is the one that remains: an unknown employment classification code
+    on the Regular employee's profile."""
     _stub_business_code_generation(monkeypatch)
     minijob_emp = _make_employee(db, organization.id, code="DE-BATCH-MINI", gross=520)
     regular_emp = _make_employee(db, organization.id, code="DE-BATCH-REG", gross=5000)
     _make_full_profile(db, minijob_emp, organization.id, de_employment_classification="MINIJOB")
-    _make_full_profile(db, regular_emp, organization.id, de_employment_classification="REGULAR")
-    _publish_registries_except_rv_alv_ceiling(db)
+    _make_blocked_profile(db, regular_emp, organization.id)
+    _publish_all_registries(db)
     _add_attendance(db, organization.id, minijob_emp.id)
     _add_attendance(db, organization.id, regular_emp.id)
 
@@ -239,19 +250,17 @@ def test_minijob_succeeds_alongside_blocked_regular(db, organization, monkeypatc
     assert regular_item.net_pay == Decimal("0.00")
     assert regular_item.gross_pay == Decimal("0.00")
     trace = regular_item.germany_calculation_snapshot or {}
-    assert trace.get("blockedReasonCode") == "GERMANY_CEILING_NOT_AVAILABLE"
+    assert trace.get("blockedReasonCode") == _BLOCK_CODE
 
     db.refresh(run)
     assert run.employee_count == 1  # only the real Minijob payslip counts
     assert run.total_net == Decimal("501.28")
 
 
-def test_minijob_succeeds_alongside_blocked_midijob(db, organization, monkeypatch):
-    """Same mixed-batch guarantee, with Midijob as the blocked classification.
-    Phase 8BR: Midijob wage tax also completes via the internal functional
-    calculator now, so this uses a genuinely missing Health Fund instead
-    (SI/RV/ALV still compute first, then GKV blocks — same 'SI resolves,
-    then blocks' shape these tests document)."""
+def test_minijob_and_midijob_without_a_published_health_fund_both_complete(db, organization, monkeypatch):
+    """Skip-and-continue (2026-12-14; was "Minijob succeeds alongside a blocked Midijob"): with no published health fund
+    record the Midijob employee is no longer blocked - GKV uses the official average supplementary rate (2.9%) with a
+    DE_HEALTH_FUND_AVERAGE_RATE note - so both employees in the batch get a real payslip."""
     _stub_business_code_generation(monkeypatch)
     minijob_emp = _make_employee(db, organization.id, code="DE-BATCH-MINI2", gross=520)
     midijob_emp = _make_employee(db, organization.id, code="DE-BATCH-MIDI", gross=1500)
@@ -270,14 +279,14 @@ def test_minijob_succeeds_alongside_blocked_midijob(db, organization, monkeypatc
     assert minijob_item.status == "Pending"
 
     midijob_item = db.query(PayslipItem).filter(PayslipItem.employee_id == midijob_emp.id).one()
-    assert midijob_item.status == "Failed"
+    assert midijob_item.status == "Pending" and midijob_item.net_pay > Decimal("0")
     trace = midijob_item.germany_calculation_snapshot or {}
-    assert trace.get("blockedReasonCode") == "GERMANY_HEALTH_FUND_NOT_AVAILABLE"
-    # SI resolution happened before the block (proves no shortcut skipped it)
+    assert trace.get("healthFundSupplementaryRatePct") == "2.9"
+    assert any(f.startswith("DE_HEALTH_FUND_AVERAGE_RATE") for f in trace.get("fallbacks") or [])
     assert "midijob_rv" in trace.get("resolved", {})
 
     db.refresh(run)
-    assert run.employee_count == 1
+    assert run.employee_count == 2
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -285,38 +294,35 @@ def test_minijob_succeeds_alongside_blocked_midijob(db, organization, monkeypatc
 # ══════════════════════════════════════════════════════════════════════════
 
 def test_multiple_blocked_employees_all_recorded_as_failed(db, organization, monkeypatch):
-    """Two independently-blocked employees in the same batch: both must
-    be individually recorded as FAILED, neither should prevent the other
-    from being recorded, and the run itself still succeeds."""
+    """Two independently-blocked employees in the same batch: both must be individually recorded as FAILED, neither
+    should prevent the other from being recorded, and the run itself still succeeds. A third employee with NO statutory
+    profile at all is no longer blocked (skip-and-continue, 2026-12-14): it is calculated on the default profile."""
     _stub_business_code_generation(monkeypatch)
-    regular_emp = _make_employee(db, organization.id, code="DE-BATCH-REG2", gross=4000)
+    blocked_a = _make_employee(db, organization.id, code="DE-BATCH-REG2", gross=4000)
+    blocked_b = _make_employee(db, organization.id, code="DE-BATCH-REG3", gross=3500)
     no_profile_emp = _make_employee(db, organization.id, code="DE-BATCH-NOPROFILE", gross=3000)
-    _make_full_profile(db, regular_emp, organization.id, de_employment_classification="REGULAR")
-    # no_profile_emp deliberately has NO EmployeeStatutoryProfile at all —
-    # a different, earlier blocker (GERMANY_STATUTORY_PROFILE_MISSING).
-    # regular_emp is blocked by a genuinely missing RV_ALV ceiling (Phase
-    # 8BR: REGULAR no longer blocks on PAP alone — see
-    # engine/germany_internal_tax.py) — a different blocker again, proving
-    # two INDEPENDENT block reasons are each individually recorded.
-    _publish_registries_except_rv_alv_ceiling(db)
-    _add_attendance(db, organization.id, regular_emp.id)
-    _add_attendance(db, organization.id, no_profile_emp.id)
+    _make_blocked_profile(db, blocked_a, organization.id)
+    _make_blocked_profile(db, blocked_b, organization.id)
+    _publish_all_registries(db)
+    for emp in (blocked_a, blocked_b, no_profile_emp):
+        _add_attendance(db, organization.id, emp.id)
 
     run = service.create_payroll_run(
-        db, created_by=1, data=_run_data([regular_emp.id, no_profile_emp.id]), organization_id=organization.id,
+        db, created_by=1, data=_run_data([blocked_a.id, blocked_b.id, no_profile_emp.id]), organization_id=organization.id,
     )
     assert run is not None
 
     items = {i.employee_id: i for i in db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).all()}
-    assert len(items) == 2
-    assert items[regular_emp.id].status == "Failed"
-    assert (items[regular_emp.id].germany_calculation_snapshot or {}).get("blockedReasonCode") == "GERMANY_CEILING_NOT_AVAILABLE"
-    assert items[no_profile_emp.id].status == "Failed"
-    assert (items[no_profile_emp.id].germany_calculation_snapshot or {}).get("blockedReasonCode") == "GERMANY_STATUTORY_PROFILE_MISSING"
+    assert len(items) == 3
+    for emp in (blocked_a, blocked_b):
+        assert items[emp.id].status == "Failed"
+        assert (items[emp.id].germany_calculation_snapshot or {}).get("blockedReasonCode") == _BLOCK_CODE
+    assert items[no_profile_emp.id].status == "Pending"
+    assert any(f.startswith("DE_PROFILE_DEFAULTED") for f in (items[no_profile_emp.id].germany_calculation_snapshot or {}).get("fallbacks") or [])
 
     db.refresh(run)
-    assert run.employee_count == 0
-    assert run.total_net == Decimal("0.00")
+    assert run.employee_count == 1
+    assert run.total_net == items[no_profile_emp.id].net_pay
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -358,21 +364,23 @@ def test_unexpected_calculation_failure_still_aborts_batch(db, organization, mon
 
 def test_retry_reprocesses_previously_blocked_employee(db, organization, monkeypatch):
     """A FAILED item must not be treated as 'already generated' —
-    otherwise fixing the underlying blocker (here: adding the missing
-    EmployeeStatutoryProfile) would have no way to ever produce a real
-    payslip for that employee within the same run."""
+    otherwise fixing the underlying blocker (here: correcting an unknown
+    employment classification code) would have no way to ever produce a
+    real payslip for that employee within the same run."""
     _stub_business_code_generation(monkeypatch)
     emp = _make_employee(db, organization.id, code="DE-BATCH-RETRY", gross=520)
     _publish_all_registries(db)
     _add_attendance(db, organization.id, emp.id)
+    profile = _make_blocked_profile(db, emp, organization.id)
 
-    # First attempt: no profile yet -> FAILED.
+    # First attempt: unknown classification code -> FAILED.
     run = service.create_payroll_run(db, created_by=1, data=_run_data([emp.id]), organization_id=organization.id)
     item = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).one()
     assert item.status == "Failed"
 
     # Fix the blocker.
-    _make_full_profile(db, emp, organization.id, de_employment_classification="MINIJOB")
+    profile.de_employment_classification = "MINIJOB"
+    db.commit()
 
     # Retry: re-run generation for the same run/employee.
     run = service.generate_payslips_for_run(db, run, organization.id, employee_ids=[emp.id])
@@ -401,8 +409,8 @@ def test_transaction_behavior_partial_success_persists_durably(db, organization,
     minijob_emp = _make_employee(db, organization.id, code="DE-BATCH-TXN-MINI", gross=520)
     regular_emp = _make_employee(db, organization.id, code="DE-BATCH-TXN-REG", gross=5000)
     _make_full_profile(db, minijob_emp, organization.id, de_employment_classification="MINIJOB")
-    _make_full_profile(db, regular_emp, organization.id, de_employment_classification="REGULAR")
-    _publish_registries_except_rv_alv_ceiling(db)
+    _make_blocked_profile(db, regular_emp, organization.id)
+    _publish_all_registries(db)
     _add_attendance(db, organization.id, minijob_emp.id)
     _add_attendance(db, organization.id, regular_emp.id)
 
@@ -430,8 +438,8 @@ def test_no_false_successful_payroll_records_across_all_failed_items(db, organiz
     that would make it look like a real (if small) payroll result."""
     _stub_business_code_generation(monkeypatch)
     regular_emp = _make_employee(db, organization.id, code="DE-BATCH-NOFAKE", gross=9999)
-    _make_full_profile(db, regular_emp, organization.id, de_employment_classification="REGULAR")
-    _publish_registries_except_rv_alv_ceiling(db)
+    _make_blocked_profile(db, regular_emp, organization.id)
+    _publish_all_registries(db)
     _add_attendance(db, organization.id, regular_emp.id)
 
     service.create_payroll_run(db, created_by=1, data=_run_data([regular_emp.id]), organization_id=organization.id)
