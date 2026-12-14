@@ -356,6 +356,50 @@ function SaveControls({ changes, errorCount, saving, saveError, onSave, onDiscar
 
 // ── Main page ─────────────────────────────────────────────────────────
 
+// Standard working day editor. Hours and minutes are typed into local text state so a field can be emptied while typing (the old controlled-from-total
+// inputs snapped back to the pack default the moment a field was cleared, which made the value look read-only). A valid total (1-1440 min) goes to the
+// draft; "Use default" clears the override (null) so the country default applies again.
+const fmtDay = (minutes) => `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+export function StandardDayEditor({ stored, effective, packDefaultMinutes, countryCodes, error, onChange }) {
+  const [hours, setHours] = useState(String(Math.floor(effective / 60)));
+  const [minutes, setMinutes] = useState(String(effective % 60));
+  const [seen, setSeen] = useState(stored);
+  if (seen !== stored) { // saved / discarded / "Use default" from outside: show that value
+    setSeen(stored);
+    setHours(String(Math.floor(effective / 60)));
+    setMinutes(String(effective % 60));
+  }
+  const commit = (h, m) => {
+    const total = Number(h || 0) * 60 + Number(m || 0);
+    if (Number.isFinite(total) && total >= 1 && total <= 1440) { setSeen(total); onChange(total); }
+  };
+  const typedTotal = Number(hours || 0) * 60 + Number(minutes || 0);
+  const invalid = !(typedTotal >= 1 && typedTotal <= 1440);
+  const codes = (countryCodes || []).filter(Boolean).join(", ");
+  const defaultText = packDefaultMinutes ? `Default from country: ${fmtDay(packDefaultMinutes)}${codes ? ` (${codes})` : ""}` : "Default: 8 h (no country value)";
+  return (
+    <div className="space-y-3" data-testid="standard-day">
+      <p className="text-[13px] text-foreground">1 working day = <strong>{fmtDay(effective)}</strong></p>
+      <div className="flex items-center gap-2">
+        <input type="number" min="0" max="24" step="1" aria-label="Standard day hours" data-testid="standard-day-hours" className={inputClass + " w-24"} value={hours}
+          onChange={(e) => { setHours(e.target.value); commit(e.target.value, minutes); }} />
+        <span className="text-[12px] text-foreground-muted">hours</span>
+        <input type="number" min="0" max="59" step="1" aria-label="Standard day minutes" data-testid="standard-day-minutes" className={inputClass + " w-24"} value={minutes}
+          onChange={(e) => { setMinutes(e.target.value); commit(hours, e.target.value); }} />
+        <span className="text-[12px] text-foreground-muted">minutes</span>
+      </div>
+      {invalid && <p className="text-[11px] font-medium text-error">Enter at least 1 minute (at most 24 hours).</p>}
+      <FieldError message={error} />
+      <p className="text-[11px] text-foreground-muted" data-testid="standard-day-default">
+        {defaultText}. {stored ? "Set by your organisation." : "Using the default."} Attendance, overtime and leave conversions all use this one value.
+      </p>
+      {stored ? (
+        <button type="button" data-testid="standard-day-use-default" className="text-[12px] font-semibold text-primary" onClick={() => onChange(null)}>Use default</button>
+      ) : null}
+    </div>
+  );
+}
+
 export default function PayrollPolicyPage() {
   const { addToast } = useToast();
   const { refresh: refreshPayrollSetup } = usePayrollSetup();
@@ -931,39 +975,14 @@ export default function PayrollPolicyPage() {
               <CalendarClock size={16} className="text-foreground-muted" />
               <p className="text-[14px] font-bold text-foreground">Standard working day</p>
             </div>
-            {(() => {
-              const stored = view.standardDayMinutes;
-              const effective = stored || policy.standardDayEffectiveMinutes || 480;
-              const h = Math.floor(effective / 60);
-              const m = effective % 60;
-              const setDay = (hours, minutes) => {
-                const total = Number(hours || 0) * 60 + Number(minutes || 0);
-                setDraftField("standardDayMinutes", total > 0 ? total : null);
-              };
-              const sourceText = stored
-                ? "Set by your organisation."
-                : policy.standardDaySource === "pack"
-                  ? `From your country's compliance pack (${policy.standardDayPackKey}).`
-                  : "Default (8 hours) — no country pack value.";
-              return (
-                <div className="space-y-3" data-testid="standard-day">
-                  <p className="text-[13px] text-foreground">1 working day = <strong>{h} h{m ? ` ${m} min` : ""}</strong></p>
-                  <div className="flex items-center gap-2">
-                    <input type="number" min="0" max="24" step="1" aria-label="Standard day hours" className={`${inputClass} w-24`} value={h} onChange={(e) => setDay(e.target.value, m)} />
-                    <span className="text-[12px] text-foreground-muted">hours</span>
-                    <input type="number" min="0" max="59" step="1" aria-label="Standard day minutes" className={`${inputClass} w-24`} value={m} onChange={(e) => setDay(h, e.target.value)} />
-                    <span className="text-[12px] text-foreground-muted">minutes</span>
-                  </div>
-                  <FieldError message={errors.standardDay} />
-                  <p className="text-[11px] text-foreground-muted">{sourceText} Attendance, overtime and leave conversions all use this one value.</p>
-                  {stored ? (
-                    <button type="button" className="text-[12px] font-semibold text-primary" onClick={() => setDraftField("standardDayMinutes", null)}>
-                      Use the default
-                    </button>
-                  ) : null}
-                </div>
-              );
-            })()}
+            <StandardDayEditor
+              stored={view.standardDayMinutes ?? null}
+              effective={view.standardDayMinutes || policy.standardDayEffectiveMinutes || 480}
+              packDefaultMinutes={policy.standardDayPackDefaultMinutes}
+              countryCodes={entitled}
+              error={errors.standardDay}
+              onChange={(minutes) => setDraftField("standardDayMinutes", minutes)}
+            />
           </Card>
 
           <Card>
