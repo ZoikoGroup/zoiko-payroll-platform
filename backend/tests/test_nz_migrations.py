@@ -236,7 +236,7 @@ def test_deploy_drift_filter_explains_every_nz_object():
     assert set(NEW_TABLES) <= tables
     for table, names in SHARED.items():
         assert names <= columns[table], table
-    assert columns["users"] == {"auth_provider", "google_id", "avatar_url"}
+    assert columns["users"] == {"auth_provider", "google_id", "avatar_url", "identity_id"}   # + multi-org M1 (9d4b6e2f7a1c)
 
 
 def test_revision_is_a_single_child_of_the_previous_head():

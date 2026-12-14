@@ -103,7 +103,7 @@ def _org_runs_mexico(db: Session, org_id) -> bool:
 def guard(db: Session, employee, run=None) -> None:
     org_id = getattr(employee, "organization_id", None)
     if not mexico_dormancy.onboarding_enabled(db, org_id):
-        raise MXBlock("MX_DORMANT", mexico_dormancy.DORMANT_MESSAGE, org_id)
+        raise MXBlock("MX_DORMANT", mexico_dormancy.closed_message(), org_id)
     # Multi-country orgs: Mexico need not be the org's default country, only
     # one of its countries (billing/jurisdiction_entitlement.py) — each
     # employee is calculated by their own country's engine.

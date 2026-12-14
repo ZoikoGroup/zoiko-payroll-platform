@@ -146,9 +146,8 @@ def test_mx_calculation_blocks_in_every_mode():
         with pytest.raises(MexicoCalculationBlockedError) as exc:
             calculate_payroll(_ctx(), mode)
         assert exc.value.key == "MX_PREFLIGHT_BLOCKED"          # Phase 5: no Mexico facts → every reason listed
-    with pytest.raises(MexicoCalculationBlockedError) as exc:
-        calculate_payroll(_ctx(), "simple")
-    assert exc.value.key == "MX_SIMPLE_MODE_UNSUPPORTED"
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    assert calculate_payroll(_ctx(), "simple").tds == 0
 
 
 def test_mexico_calculator_ignores_other_countries():

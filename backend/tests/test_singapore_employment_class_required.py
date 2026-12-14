@@ -1,8 +1,7 @@
 """Group B Part 4: the Singapore employment class is a REQUIRED employee fact.
 - the employee form / import validator requires it (SG FIELD_SPECS);
-- the preview blocks ONLY that employee (a blocked row naming the reason), the others still calculate;
-- the real run stays all-or-nothing (SG-043: nothing of a failed run is committed; code: service.generate_payslips_for_run and
-  _WHOLE_RUN_BLOCK_COUNTRIES), so one unrecorded class refuses the SG run and lists the employee at create time;
+- skip-and-continue (owner decision 2026-12-13): the preview and the run no longer block an unrecorded class; the engine
+  calculates it as STANDARD and records it (the real run stays all-or-nothing for the blocks that remain, SG-043);
 - readiness has ONE entry with the engine's own words.
 Lazy app.* imports (tests/conftest.py)."""
 from datetime import date
@@ -43,15 +42,13 @@ def test_the_frontend_spec_marks_it_required():
     assert "required: true" in line
 
 
-def test_engine_helper_blocks_an_unrecorded_class_with_the_shared_wording(db, organization):
+def test_engine_helper_no_longer_blocks_an_unrecorded_class(db, organization):
+    """Skip-and-continue (owner decision 2026-12-13): the payroll calculates an unrecorded class as STANDARD (the engine
+    records SG_EMPLOYMENT_CLASS_STANDARD); the form, the import and readiness still ask for it."""
     from app.modules.payroll import service
-    from app.modules.payroll.engine.countries.singapore import (SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON,
-                                                                  SingaporeCalculationBlockedError)
 
     e = _emp(db, organization.id, "S1", {})
-    with pytest.raises(SingaporeCalculationBlockedError) as exc:
-        service._sg_employment_inputs(db, organization.id, e, START, END, [])
-    assert exc.value.key == "employment_class" and exc.value.reason == SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON
+    assert service._sg_employment_inputs(db, organization.id, e, START, END, [])["sgp_employment_facts"]["employmentClass"] is None
     ok = _emp(db, organization.id, "S2", {"employment_class": "STANDARD"})
     assert service._sg_employment_inputs(db, organization.id, ok, START, END, [])["sgp_employment_facts"]["employmentClass"] == "STANDARD"
 
@@ -68,8 +65,9 @@ def test_readiness_has_one_entry_with_the_engines_words(db, organization):
     assert classes[0]["fix"]["kind"] == "employee_form" and classes[0]["fix"]["field"] == "employment_class"
 
 
-def test_the_preview_blocks_only_the_employee_without_a_class(db, organization, monkeypatch):
-    """Another SG employee in the same preview is not blocked BY THIS FACT (the pack gate is a country-level matter, stubbed here)."""
+def test_the_preview_no_longer_blocks_the_employee_without_a_class(db, organization, monkeypatch):
+    """Skip-and-continue (2026-12-13): no SG employee in the preview is blocked BY THIS FACT (the pack gate is a
+    country-level matter)."""
     from app.modules.payroll import service
     from app.modules.payroll.engine.countries.singapore import SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON
 
@@ -81,7 +79,7 @@ def test_the_preview_blocks_only_the_employee_without_a_class(db, organization, 
         assert "pack" in str(exc).lower() or "tax slabs" in str(exc).lower() or "sg_" in str(exc).lower()
         return
     by_id = {r["employeeId"]: r for r in rows}
-    assert by_id[bad.id]["blocked"] is True and by_id[bad.id]["blockedReasonMessage"] == SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON
+    assert not (by_id[bad.id].get("blockedReasonMessage") == SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON)
     assert not (by_id[good.id].get("blockedReasonMessage") == SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON)
 
 

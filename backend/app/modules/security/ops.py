@@ -110,9 +110,20 @@ def jml_reconcile(db: Session, hr_events: Iterable[dict], *, apply: bool = False
     for item in hr_events:
         kind = str(item.get("event") or "").lower()
         q = db.query(User)
-        user = (q.filter(User.id == int(item["user_id"])).first() if item.get("user_id")
-                else q.filter(User.email == str(item.get("email") or "").strip().lower()).first())
+        ambiguous = False
+        if item.get("user_id"):
+            user = q.filter(User.id == int(item["user_id"])).first()
+        else:
+            # Multi-organization: one email may have a row per organization. Never
+            # guess which one an HR event means - ask for the user_id instead.
+            matches = q.filter(User.email == str(item.get("email") or "").strip().lower()).limit(2).all()
+            ambiguous = len(matches) > 1
+            user = matches[0] if len(matches) == 1 else None
         row = {"userId": user.id if user else None, "event": kind, "actions": [], "status": "ok"}
+        if ambiguous:
+            row["status"] = "rejected: email has more than one account, give user_id"
+            rows.append(row)
+            continue
         if kind not in EVENT_TYPES:
             row["status"] = "rejected: unknown event"
             rows.append(row)

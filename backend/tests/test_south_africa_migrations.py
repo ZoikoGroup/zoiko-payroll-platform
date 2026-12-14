@@ -259,6 +259,9 @@ def test_deploy_drift_filter_explains_every_za_object():
     # + Microsoft / Apple sign-in and Company SSO domains (d3f5a7c9e2b1), alongside google_pending.
     google_tables = {"google_pending"} | {"user_oauth_identities", "oauth_pending", "organization_sso_domains"}
     google_columns = {"auth_provider", "google_id", "avatar_url"}
+    # + multi-organization M1 login identities (9d4b6e2f7a1c): login_identities + users.identity_id.
+    google_tables |= {"login_identities"}
+    google_columns |= {"identity_id"}
     assert tables == (set(NEW_TABLES) | set(P8_TABLES) | set(P9_TABLES) | set(P10_TABLES)
                       | mexico_m20 | {"organization_jurisdictions"} | JP_TABLES | NZ_TABLES | google_tables | MX_LIFECYCLE_TABLES | PAYSLIPS_MODULE_TABLES | BILLING_OVERHAUL_TABLES)
     assert columns["users"] == google_columns

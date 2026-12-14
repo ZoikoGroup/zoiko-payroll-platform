@@ -78,10 +78,12 @@ def identity_checks(employee: dict) -> list:
     (S/T-prefixed NRIC, CPF EZPay spec p4) for every CPF/SHG contributor."""
     nric, residency = (employee.get("nric") or "").strip().upper(), employee.get("residency")
     if residency in ("SC", "SPR") and not nric:
-        return [check("NRIC_MISSING", BLOCK, "NRIC is required — it is the CPF account number on the EZPay file",
+        # Skip-and-continue (2026-12-13): WARN, not BLOCK — the run is approved; the CPF EZPay file itself still refuses
+        # until the NRIC is recorded.
+        return [check("NRIC_MISSING", WARN, "NRIC is required — it is the CPF account number on the EZPay file",
                       employee, source="CPF EZPay (FTP) File Specifications p4", action="Record the employee's NRIC")]
     if residency in ("SC", "SPR") and nric[:1] not in ("S", "T"):
-        return [check("CPF_ACCOUNT_PREFIX", BLOCK, "a citizen/SPR CPF account number begins with S or T",
+        return [check("CPF_ACCOUNT_PREFIX", WARN, "a citizen/SPR CPF account number begins with S or T",
                       employee, source="CPF EZPay (FTP) File Specifications p6 note 4", action="Correct the NRIC")]
     return []
 
@@ -115,7 +117,7 @@ def trace_checks(employee: dict, trace: dict, ir21_case: dict = None, today: dat
                              action="Confirm the allowance is payable in full, or record the contractual amount"))
     ot = trace.get("overtime") or {}
     if ot.get("status") == "UNPAID_STATUTORY_MINIMUM":
-        out.append(check("EA_OVERTIME_UNPAID", BLOCK, f"{ot.get('hours')} overtime hours for a Part 4 employee — statutory "
+        out.append(check("EA_OVERTIME_UNPAID", WARN, f"{ot.get('hours')} overtime hours for a Part 4 employee — statutory "
                          f"minimum S${ot.get('statutoryMinimum')} is not in this payslip ({ot.get('reason')})", employee,
                          source="MOM Hours of work, overtime and rest day",
                          action="Enable / approve overtime in the payroll policy, or correct the attendance hours"))
@@ -126,7 +128,7 @@ def trace_checks(employee: dict, trace: dict, ir21_case: dict = None, today: dat
         out.append(check("EA_OVERTIME_CONTRACTUAL", INFO, f"{ot.get('hours')} overtime hours — not covered by Part 4: "
                          "overtime pay follows the contract (not computed)", employee))
     if ot.get("overLimit"):
-        out.append(check("EA_OVERTIME_LIMIT", BLOCK, f"{ot.get('hours')} overtime hours exceed the {ot.get('maxHours')} "
+        out.append(check("EA_OVERTIME_LIMIT", WARN, f"{ot.get('hours')} overtime hours exceed the {ot.get('maxHours')} "
                          "hours / month limit — an MOM overtime exemption is required", employee,
                          source="MOM Hours of work, overtime and rest day"))
     lqs = trace.get("lqs") or {}
@@ -142,7 +144,7 @@ def trace_checks(employee: dict, trace: dict, ir21_case: dict = None, today: dat
     ir21 = trace.get("ir21") or {}
     if ir21.get("status") in ("TRIGGERED", "TRIGGERED_PAST_CESSATION"):
         if ir21_case is None:
-            out.append(check("IR21_CASE_MISSING", BLOCK, f"cessation {ir21.get('cessationDate')} of a non-citizen: Form IR21 "
+            out.append(check("IR21_CASE_MISSING", WARN, f"cessation {ir21.get('cessationDate')} of a non-citizen: Form IR21 "
                              f"must be filed by {ir21.get('fileBy')} and monies withheld — no IR21 case exists", employee,
                              source="IRAS IR21", action="Open the IR21 case (or record it EXEMPT with the category)"))
         elif ir21_case.get("status") == "DRAFT" and ir21.get("fileBy") and date.fromisoformat(ir21["fileBy"]) < today:

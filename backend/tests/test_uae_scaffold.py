@@ -156,7 +156,7 @@ def test_uae_is_registered_and_never_generic():
     assert standard._COUNTRY_CALC["AE"] is not standard._calc_generic
 
 
-def test_simple_mode_is_blocked(monkeypatch):
+def test_simple_mode_runs_without_statutory(monkeypatch):
     from app.modules.payroll.engine import standard
     from app.modules.payroll.engine.base import PayrollContext
     from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
@@ -164,9 +164,9 @@ def test_simple_mode_is_blocked(monkeypatch):
 
     generic_calls = []
     monkeypatch.setattr(standard, "_calc_generic", lambda ctx: generic_calls.append(ctx) or {})
-    with pytest.raises(MissingComplianceConfigurationError) as raised:
-        calculate_payroll(PayrollContext(country="AE", gross=Decimal("10000"), basic=Decimal("6000")), "simple")
-    assert raised.value.key == "AE_SIMPLE_MODE_UNSUPPORTED"
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    result = calculate_payroll(PayrollContext(country="AE", gross=Decimal("10000"), basic=Decimal("6000")), "simple")
+    assert result.net_pay == Decimal("10000")
     assert generic_calls == []
 
 

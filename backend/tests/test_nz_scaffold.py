@@ -75,7 +75,7 @@ def test_nz_registered_with_shared_gates():
     assert "NZ" not in _REGISTRY_ROW_REQUIRED_COUNTRIES                # gate removal 2026-11-25
 
 
-@pytest.mark.parametrize("mode", ["simple", "standard", "enterprise"])
+@pytest.mark.parametrize("mode", ["standard", "enterprise"])  # simple runs everywhere (2026-12-10)
 def test_every_calculation_mode_is_blocked(mode):
     from decimal import Decimal
 
@@ -85,5 +85,5 @@ def test_every_calculation_mode_is_blocked(mode):
 
     with pytest.raises(NZCalculationBlockedError) as raised:
         calculate_payroll(PayrollContext(gross=Decimal("5000"), basic=Decimal("5000"), country="NZ"), mode)
-    expected = "NZ_SIMPLE_MODE_UNSUPPORTED" if mode == "simple" else "NZ_PAY_DATE_MISSING"
+    expected = "NZ_PAY_DATE_MISSING"
     assert raised.value.key == expected

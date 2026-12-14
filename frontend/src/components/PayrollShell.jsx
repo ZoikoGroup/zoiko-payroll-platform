@@ -32,6 +32,7 @@ import AssistLauncher from "../modules/assist/AssistLauncher";
 import TrialBanner from "./TrialBanner";
 import DunningBanner from "./DunningBanner";
 import CountryFlag from "./jurisdiction/CountryFlag";
+import OrganizationSwitcher from "./OrganizationSwitcher";
 import { getCountryNameFromCode, normalizeCountryCode } from "../utils/currency";
 
 // Tenant payroll operators only (ZP-PRIV A05: no platform role here).
@@ -371,6 +372,7 @@ function Header({ onOpenMobileSidebar, onToggleCollapse, collapsed, menuButtonRe
       </div>
 
       <div className="ml-auto flex items-center gap-1.5 sm:gap-3">
+        <OrganizationSwitcher />
         <ThemeToggle />
         <NotificationBell />
         <CurrentDateBadge />

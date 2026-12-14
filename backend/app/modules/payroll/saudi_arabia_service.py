@@ -102,9 +102,8 @@ def _sa_statutory_profile_errors(data) -> list:
     """Validate the Saudi profile fields the engine depends on.
 
     Worker class is the GOSI branch selector and cohort picks the pension
-    system; both are employee-owned FACTS (never inferred), so an out-of-
-    vocabulary value is rejected here rather than blocked at payroll time.
-    A SAUDI/GCC cohort assertion carries its evidence document (SA-003)."""
+    system; an out-of-vocabulary value is rejected here rather than blocked
+    at payroll time. The cohort evidence reference is optional (2026-12-10)."""
     errors = []
     worker_class = (getattr(data, "sa_worker_class", None) or "").strip().upper()
     if worker_class and worker_class not in WORKER_CLASSES:
@@ -112,11 +111,8 @@ def _sa_statutory_profile_errors(data) -> list:
     cohort = (getattr(data, "sa_cohort", None) or "").strip().upper()
     if cohort and cohort not in COHORTS:
         errors.append(f"sa_cohort must be one of {', '.join(COHORTS)}.")
-    if cohort and worker_class in ("SAUDI", "GCC") and not (
-            getattr(data, "sa_cohort_source_document_id", None)
-            or (getattr(data, "sa_cohort_evidence_ref", None) or "").strip()):
-        errors.append("sa_cohort_evidence_ref (or sa_cohort_source_document_id) is required for a "
-                      "SAUDI/GCC cohort — the pension system carries its evidence (SA-003).")
+    # The cohort's evidence reference is optional since 2026-12-10 (skip-and-continue): it is kept when given,
+    # and a missing one never refuses the profile or blocks payroll.
     doc_type = (getattr(data, "sa_identity_document_type", None) or "").strip().upper()
     if doc_type and doc_type not in IDENTITY_DOCUMENT_TYPES:
         errors.append(f"sa_identity_document_type must be one of {', '.join(IDENTITY_DOCUMENT_TYPES)}.")
@@ -201,8 +197,12 @@ def resolve_sa_calc_inputs(db: Session, organization_id: int, employee, as_of: O
     profile = service.resolve_employee_statutory_profile(db, employee.id, organization_id, as_of)
     if profile is None or (profile.country_code or "").upper() != SA:
         profile = None
+    from app.modules.payroll.engine.countries.saudi_arabia import recorded_facts
+
     return {
         "sa_statutory_profile": profile,
+        "sa_recorded_facts": recorded_facts(getattr(employee, "compliance_fields", None),
+                                            getattr(employee, "date_of_joining", None)),
         "sa_organization_id": organization_id,
         "sa_employee_id": employee.id,
         "sa_deduction_orders": _sa_deduction_orders(db, employee),
@@ -812,20 +812,13 @@ def sa_employer_readiness(db: Session, organization_id: int, today: Optional[dat
                      "effectiveFrom": _iso_date(pack.effective_from), "effectiveTo": _iso_date(pack.effective_to)}
         # Parameter completeness (reuse get_sa_readiness logic)
         rate_keys = {r.component_key for r in rates}
-        rule_types = {s.rule_type for s in slabs}
         required = [e["resolverKey"] for e in fallback_registry._ENGINE_CONSTANT_REGISTRY
                     if e["country"] == SA and e.get("required", True)]
         missing = sorted(k for k in required if k not in rate_keys)
         if missing:
             checks.append({"severity": "BLOCK", "message": "Missing scalar parameters: " + ", ".join(missing),
                            "source": "tax_resolver", "action": "Configure the missing parameters in the SA pack"})
-        absent_branches = _missing_gosi_branches(slabs)
-        if absent_branches:
-            checks.append({"severity": "BLOCK", "message": "Missing GOSI branch regimes: " + ", ".join(absent_branches),
-                           "source": "tax_resolver", "action": "Add the missing GOSI branch rows to the SA pack"})
-        if "SA_EARNING_CLASS" not in rule_types:
-            checks.append({"severity": "BLOCK", "message": "No SA_EARNING_CLASS rows configured",
-                           "source": "tax_resolver", "action": "Configure earning classifications in the SA pack"})
+        # Missing GOSI branch rows / earning classes: the built-in official values are used (2026-12-10), no block.
 
     # Workforce & statutory profiles
     employees = [e for e in db.query(PayrollEmployee).filter(
@@ -925,7 +918,6 @@ def sa_run_preflight(db: Session, run) -> list:
     else:
         # 2. Parameter completeness
         rate_keys = {r.component_key for r in rates}
-        rule_types = {s.rule_type for s in slabs}
         required = [e["resolverKey"] for e in fallback_registry._ENGINE_CONSTANT_REGISTRY
                     if e["country"] == SA and e.get("required", True)]
         missing = sorted(k for k in required if k not in rate_keys)
@@ -935,18 +927,9 @@ def sa_run_preflight(db: Session, run) -> list:
                            "severity": "BLOCK", "source": "tax_resolver",
                            "action": "Configure the missing parameters in the SA pack"})
 
-        # 3. GOSI branch completeness
-        absent_branches = _missing_gosi_branches(slabs)
-        if absent_branches:
-            blocks.append({"employeeId": None, "key": "SA_GOSI_BRANCHES_MISSING",
-                           "reason": "Missing GOSI branch regimes: " + ", ".join(absent_branches),
-                           "severity": "BLOCK", "source": "tax_resolver",
-                           "action": "Add the missing GOSI branch rows to the SA pack"})
-        if "SA_EARNING_CLASS" not in rule_types:
-            blocks.append({"employeeId": None, "key": "SA_EARNING_CLASSES_MISSING",
-                           "reason": "No SA_EARNING_CLASS rows configured",
-                           "severity": "BLOCK", "source": "tax_resolver",
-                           "action": "Configure earning classifications in the SA pack"})
+        # 3. GOSI branch rows / earning classes missing from the pack no longer block (owner decision 2026-12-10):
+        #    the calculation uses the built-in official values (saudi_arabia.builtin_gosi_rows /
+        #    _builtin_gosi_classes) and records that in the payslip snapshot.
 
     # 4. Per-payslip checks (reuse engine logic)
     rate_map = {r.component_key: r for r in rates} if pack is not None else {}

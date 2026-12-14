@@ -29,7 +29,7 @@ NOT_EVALUATED and the Compliance Centre shows the gap.
 """
 
 from datetime import date, timedelta
-from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 
 from app.modules.payroll.engine.jurisdictions.singapore.preflight import BLOCK, INFO, WARN, check
 
@@ -395,11 +395,17 @@ def _pct(rates, key):
     return None if row is None or row.employer_rate_pct is None else Decimal(str(row.employer_rate_pct))
 
 
-def evaluate_salary_deductions(orders: list, salary: Decimal, rates: dict, final_payment: bool = False) -> dict:
+def evaluate_salary_deductions(orders: list, salary: Decimal, rates: dict, final_payment: bool = False,
+                               keep_allowed: bool = False) -> dict:
     """orders: [{id, category, amount, rate_pct, evidence_ref, evidence_date,
     start_date, total_to_collect, collected_before}]. Returns {"lines",
     "total", "errors"}; any error means the payroll must not run (the
-    engine BLOCKS) — an invalid deduction never passes silently."""
+    engine BLOCKS) — an invalid deduction never passes silently.
+
+    keep_allowed=True (skip-and-continue, owner decision 2026-12-13): the
+    errors are still returned, but the allowed lines are kept, a line over its
+    category cap is reduced to the cap, and over the overall cap the capped
+    lines are reduced from the last one — the payroll runs on what the law allows."""
     lines, errors = [], []
     group_totals, total_capped = {}, _Z
     for o in orders:
@@ -436,16 +442,37 @@ def evaluate_salary_deductions(orders: list, salary: Decimal, rates: dict, final
             group_totals[key] = group_totals.get(key, _Z) + amount
             if group_totals[key] > salary * cap:
                 errors.append(f"{ref}: exceeds {cap * 100}% of the salary S${salary} for the period (MOM)")
-                continue
+                if not keep_allowed:
+                    continue
+                room = max(salary * cap - (group_totals[key] - amount), _Z).quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+                group_totals[key] -= amount - room
+                amount = room
+                if amount <= _Z:
+                    continue
         if rule.get("in_total_cap"):
             total_capped += amount
         lines.append({"id": o.get("id"), "category": cat, "amount": str(amount), "evidenceRef": o.get("evidence_ref"),
-                      "remainingAfter": str(remaining - amount) if remaining is not None else None})
+                      "remainingAfter": str(remaining - amount) if remaining is not None else None,
+                      **({"_inTotalCap": True} if rule.get("in_total_cap") else {})})
     total_cap = _pct(rates, "ea_deduction_max_pct")
     if lines and total_cap is None:
         errors.append("ea_deduction_max_pct not configured")
     elif total_cap is not None and not final_payment and total_capped > salary * total_cap:
         errors.append(f"authorised deductions S${total_capped} exceed {total_cap * 100}% of the salary S${salary} "
                       "for the period (MOM; excludes absence, advances, loans, overpaid salary, co-operative payments)")
+        if keep_allowed:
+            excess = total_capped - (salary * total_cap).quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+            for line in reversed(lines):
+                if excess <= _Z:
+                    break
+                if line.get("_inTotalCap"):
+                    take = min(Decimal(line["amount"]), excess)
+                    line["amount"] = str(Decimal(line["amount"]) - take)
+                    if line.get("remainingAfter") is not None:
+                        line["remainingAfter"] = str(Decimal(line["remainingAfter"]) + take)
+                    excess -= take
+            lines = [line for line in lines if Decimal(line["amount"]) > _Z]
+    for line in lines:
+        line.pop("_inTotalCap", None)
     total = sum((Decimal(line["amount"]) for line in lines), _Z)
     return {"lines": lines, "total": total, "errors": errors, "capBase": str(salary)}

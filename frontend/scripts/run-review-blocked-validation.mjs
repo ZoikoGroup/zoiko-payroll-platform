@@ -38,7 +38,14 @@ const compliance = read("modules/payroll/Compliances/CompliancePage.jsx");
 check("Compliance ?tab=it opens the Italy Employer Profile (readiness link)", compliance.includes('it: "Italy Employer Profile"'));
 check("Italy Employer Profile tab shows for 'Italy' as well as 'IT'",
   compliance.includes('normalizeCountryCode(companyDetails.jurisdictionCountry) === "IT" && !italyPaused ? [IT_EMPLOYER_TAB]'));
-check("Italy Employer Profile tab is hidden while Italy is paused", compliance.includes('usePausedCountries().includes("Italy")'));
+check("Italy Employer Profile tab is hidden while Italy is paused", compliance.includes('const italyPaused = pausedCountries.includes("Italy")'));
+check("Mexico tabs are hidden while Mexico is paused", compliance.includes('const mexicoPaused = pausedCountries.includes("Mexico")')
+  && compliance.includes("...(isMexico && !mexicoPaused ? [MX_TAB, MX_SS_TAB] : [])"));
+const paused = read("utils/pausedCountries.js");
+check("sign-up hides Italy, Mexico and Brazil before the server answers",
+  paused.includes('DEFAULT_PAUSED_COUNTRIES = ["Italy", "Mexico", "Brazil"]'));
+check("Brazil tab is hidden while Brazil is paused", compliance.includes('const brazilPaused = pausedCountries.includes("Brazil")')
+  && compliance.includes("...(isBrazil && !brazilPaused ? [BR_TAB] : [])"));
 
 const real = rb.describePreviewFailure({ status: 400, errorCode: "MISSING_COMPLIANCE_CONFIGURATION", message: "No statutory configuration found for 'active statutory pack' (FR)", requestId: "req-1" });
 check("a real server error shows its code, message and request id", real.text.includes("[MISSING_COMPLIANCE_CONFIGURATION]") && real.text.includes("active statutory pack") && real.text.includes("Request ID: req-1") && !real.unexpected);

@@ -80,8 +80,10 @@ def compute(pack: BePack, bases: dict, decision: dict, pension_premium, rate_tab
     contribution = rnd(_share(employee_base, employee_rate))
     bonus_rows = pack.table("be_red_social_work_bonus")
     bonus_row = pack.band_for("be_red_social_work_bonus", bonus_rows, employee_base)
+    # wage = the monthly wage at 100 % (never the 108 % base); manual = 1 for a manual worker.
+    bonus_vars = {"wage": raw_employee_base, "manual": Decimal(int(manual))}
     bonus = rnd(max(ZERO, pack.band_value("be_red_social_work_bonus", bonus_row, employee_base,
-                                          contribution=contribution)))
+                                          contribution=contribution, **bonus_vars)))
     exceptions = []
     if bonus > contribution:
         exceptions.append({"code": E.EXC_REDUCTION_CAPPED, "detail": "social work bonus limited to the contribution"})
@@ -141,4 +143,4 @@ def compute(pack: BePack, bases: dict, decision: dict, pension_premium, rate_tab
     return {"employeeBase": employee_base, "employeeContribution": contribution, "socialWorkBonus": bonus,
             "employeeNet": employee_net, "employerBase": employer_base, "employerLines": lines, "funds": funds,
             "pensionSpecial": pension, "employerEsi": employer_esi, "obligationDeltas": obligations,
-            "exceptions": exceptions, "manual": manual, "trace": trace}
+            "exceptions": exceptions, "manual": manual, "bonusVariables": bonus_vars, "trace": trace}

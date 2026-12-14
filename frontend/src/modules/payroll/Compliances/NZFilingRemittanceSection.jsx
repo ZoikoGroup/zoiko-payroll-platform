@@ -12,7 +12,7 @@ import { errorText } from "../../../components/jurisdiction/new_zealand/nzOrgOpt
 // New Zealand payday filing, remittance and the journal account map
 // (ZP-NZ-ENG-001 §9, NZ-018, NZ-019). Filings and remittance lines are built
 // by the server when a run is PAID, from the frozen payslips only; nothing
-// here edits an amount. A filing is approved by a second user and cannot be
+// here edits an amount. A filing is approved (one person may do it) and cannot be
 // submitted until gate G3 certifies the schema (the JSON preview carries the
 // IRD number masked only). A remittance is paid only by settlements a second
 // user has matched — a filing's acceptance never pays anything.
@@ -129,7 +129,7 @@ function RemittanceDetail({ remittanceId, onChanged }) {
     run(async () => {
       await recordNzSettlement(remittanceId, { amount: v.amount, paid_on: v.paidOn, payment_reference: v.reference, reason: v.reason });
       setV({});
-    }, "Settlement recorded — a second user must match it.");
+    }, "Settlement recorded — match it to settle the remittance.");
   };
 
   return (

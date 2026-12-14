@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
-  approveNzRunException, getNzRunJournal, listNzRunExceptions, rejectNzRunException, requestNzRunException,
+  approveNzRunException, getNzRunFilingStatus, getNzRunJournal, listNzRunExceptions, rebuildNzRunFiling,
+  rejectNzRunException, requestNzRunException,
 } from "../../../service/payrollService";
 import { useLoad } from "../../../components/jurisdiction/japan/jpFormat";
 import { Table } from "../../../components/jurisdiction/japan/jpShared";
@@ -8,9 +9,11 @@ import { btn } from "../../../components/jurisdiction/japan/JPRecordSection";
 import { errorText } from "../../../components/jurisdiction/new_zealand/nzOrgOptions";
 
 // New Zealand run exceptions and journal (ZP-NZ-ENG-001 Phase 8, D-P8-1).
-// Only a child-support shortfall can be approved — by a second user, with a
-// reason, and only for the calculation as it stands (a recalculation makes
-// the approval stale). A minimum-wage failure is never approvable: fix the
+// Only a child-support shortfall can be approved, with a reason, and only for
+// the calculation as it stands (a recalculation makes the approval stale).
+// A run marked paid before the employer profile was saved has no IRD filing
+// or remittances yet: "Build filing and remittances" builds them once it is
+// saved (2026-12-10, nothing blocks on the employer profile). A minimum-wage failure is never approvable: fix the
 // payslip. The journal is shown for a PAID run, or why it is blocked.
 
 const APPROVABLE = ["NZ_CS_SHORTFALL"];
@@ -22,6 +25,7 @@ const ask = (message) => {
 export default function NZRunFilingPanel({ runId, items = [], paid = false }) {
   const [rows, loadError, loading, reload] = useLoad(() => listNzRunExceptions(runId));
   const [journal, journalError] = useLoad(() => (paid ? getNzRunJournal(runId) : Promise.resolve(null)));
+  const [filing, , , reloadFiling] = useLoad(() => (paid ? getNzRunFilingStatus(runId) : Promise.resolve(null)));
   const [state, setState] = useState({ busy: false, error: null, notice: null });
 
   const run = async (fn, notice) => {
@@ -30,6 +34,7 @@ export default function NZRunFilingPanel({ runId, items = [], paid = false }) {
       await fn();
       setState({ busy: false, error: null, notice });
       reload();
+      reloadFiling();
     } catch (err) {
       setState({ busy: false, error: errorText(err), notice: null });
     }
@@ -50,7 +55,7 @@ export default function NZRunFilingPanel({ runId, items = [], paid = false }) {
             <li key={`${item.id}-${code}`} className="flex flex-wrap items-center gap-2 text-[12px] text-foreground">
               <span className="font-mono">{code}</span> — {item.employee || `payslip #${item.id}`}
               <button type="button" className={btn} disabled={state.busy} onClick={() => {
-                const reason = ask("Why may this child-support shortfall stand? (a second user approves it)");
+                const reason = ask("Why may this child-support shortfall stand?");
                 if (reason) run(() => requestNzRunException(runId, { code, payslip_item_id: item.id, reason }), "Approval requested.");
               }}>Request approval</button>
             </li>
@@ -74,6 +79,18 @@ export default function NZRunFilingPanel({ runId, items = [], paid = false }) {
                 </div>
               ) : "—") },
             ]} />
+        </div>
+      )}
+      {paid && filing?.missingEmployerProfile && (
+        <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="nz-run-filing-pending">
+          <p className="text-[12px] text-foreground">
+            The IRD payday filing and remittances are not built yet: save the employer profile in
+            Payroll &gt; Compliance Centre &gt; New Zealand, then build them.
+          </p>
+          <button type="button" className={btn} disabled={state.busy}
+            onClick={() => run(() => rebuildNzRunFiling(runId), "Filing and remittances built.")}>
+            Build filing and remittances
+          </button>
         </div>
       )}
       {paid && (

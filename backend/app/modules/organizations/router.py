@@ -558,8 +558,11 @@ def create_organization(
     # reason: an unsupported country should surface this message, not a
     # confusing tax-ID schema error.
     from app.modules.payroll.italy_dormancy import refusal as italy_refusal
+    from app.modules.payroll.mexico_dormancy import pause_refusal as mexico_refusal
+    from app.modules.payroll.brazil_dormancy import pause_refusal as brazil_refusal
 
-    block_reason = italy_refusal(data.country) or get_jurisdiction_onboarding_block_reason(db, data.country)
+    block_reason = (italy_refusal(data.country) or mexico_refusal(data.country) or brazil_refusal(data.country)
+                    or get_jurisdiction_onboarding_block_reason(db, data.country))
     if block_reason:
         raise BadRequestException(block_reason)
 
@@ -935,10 +938,23 @@ def delete_organization(
         text('DELETE FROM "security_action_tokens" WHERE organization_id = :org_id'),
         {"org_id": organization_id},
     )
+    # Multi-organization M1: the login identities of these users are removed with them unless the
+    # person still has a user row in another organization (no email outlives its accounts).
+    identity_ids = [row[0] for row in db.execute(
+        text('SELECT identity_id FROM "users" WHERE organization_id = :org_id AND identity_id IS NOT NULL'),
+        {"org_id": organization_id},
+    )]
+    # Multi-organization: a person's authenticator stored on one of these rows moves to their
+    # account in another organization first, so they keep it there.
+    from app.modules.auth.models import hand_over_person_factor
+    hand_over_person_factor(db.connection(), [row[0] for row in db.execute(
+        text('SELECT id FROM "users" WHERE organization_id = :org_id'), {"org_id": organization_id})])
     db.execute(
         text('DELETE FROM "users" WHERE organization_id = :org_id'),
         {"org_id": organization_id},
     )
+    from app.modules.auth.models import delete_orphan_identities
+    delete_orphan_identities(db, identity_ids)
 
     db.delete(org)
     db.commit()

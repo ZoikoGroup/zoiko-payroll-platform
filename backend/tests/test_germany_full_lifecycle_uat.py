@@ -281,10 +281,10 @@ def test_germany_run_walks_full_lifecycle_to_paid_with_reconciled_totals(db, org
 
 # ══════════════════════════════════════════════════════════════════════════
 # 2. NEGATIVE CASE — a run with one FAILED payslip item (no statutory
-#    profile) can be walked to Authorized, but is REJECTED at Paid.
+#    profile) can go to Review, but is REJECTED at Approval.
 # ══════════════════════════════════════════════════════════════════════════
 
-def test_germany_run_with_failed_payslip_blocked_at_paid_but_not_earlier(db, organization, monkeypatch):
+def test_germany_run_with_failed_payslip_reaches_review_but_is_refused_at_approval(db, organization, monkeypatch):
     """A run with one healthy Germany employee and one employee who has NO
     EmployeeStatutoryProfile at all: batch isolation holds (the healthy
     employee still gets a real payslip), the FAILED item does NOT block
@@ -323,38 +323,23 @@ def test_germany_run_with_failed_payslip_blocked_at_paid_but_not_earlier(db, org
     assert broken_item.net_pay in (None, Decimal("0.00"))
     assert "GERMANY_STATUTORY_PROFILE_MISSING" in (broken_item.notes or "")
 
-    # Review/Approved/Authorized transitions do NOT inspect payslip status
-    # — only the Paid transition does — so all three succeed normally.
+    # Review is allowed; APPROVAL is refused while the FAILED item is unresolved (2026-12-11: it used to be refused only at
+    # Paid, and once past Review the employee can no longer be recalculated, so the run was stuck for good).
     run = _advance(db, run, organization.id)
     assert run.status == PayrollStatus.REVIEW.value
-    run = _advance(db, run, organization.id)
-    assert run.status == PayrollStatus.APPROVED.value
-    run = _advance(db, run, organization.id)
-    assert run.status == PayrollStatus.AUTHORIZED.value
-
-    # The Paid transition is rejected while the FAILED item is unresolved.
     with pytest.raises(HTTPException) as exc_info:
         _advance(db, run, organization.id)
     assert exc_info.value.status_code == 409
-    assert "unresolved statuses" in exc_info.value.detail
+    assert broken_emp.name in exc_info.value.detail and "GERMANY_STATUTORY_PROFILE_MISSING" in exc_info.value.detail
 
     db.refresh(run)
-    assert run.status == PayrollStatus.AUTHORIZED.value  # unchanged
+    assert run.status == PayrollStatus.REVIEW.value  # unchanged
 
     # The items are untouched by the rejected attempt too.
     db.refresh(healthy_item)
     db.refresh(broken_item)
     assert healthy_item.status == PayslipStatus.PENDING.value
     assert broken_item.status == PayslipStatus.FAILED.value
-
-    # A run locked past Review also can't be fixed in place anymore —
-    # regenerate_employee_payslip refuses once the run has moved on.
-    with pytest.raises(HTTPException) as exc_info:
-        service.regenerate_employee_payslip(
-            db, run.id, broken_emp.id, organization.id, actor_id=1,
-        )
-    assert exc_info.value.status_code == 400
-    assert "locked" in exc_info.value.detail.lower()
 
 
 # ══════════════════════════════════════════════════════════════════════════

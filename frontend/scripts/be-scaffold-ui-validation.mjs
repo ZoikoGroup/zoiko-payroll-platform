@@ -81,11 +81,16 @@ check("Belgium flag is registered", () => {
   assert(hasBundledFlag("BE"), "bundled flag-icons flag");
 });
 
-check("Belgian employee fields are IBAN only (NISS is vault-only)", () => {
+check("Belgian employee fields: IBAN + optional be_* facts only (NISS is vault-only)", () => {
   assert(COUNTRIES.some((c) => c.code === "BE" && c.name === "Belgium"), "BE in COUNTRIES");
   const spec = COUNTRY_FIELD_SPECS.BE;
-  assert(Array.isArray(spec) && spec.length === 1 && spec[0].key === "iban", "BE spec is exactly [iban]");
-  assert(spec[0].pattern.test("BE68539007547034") && !spec[0].pattern.test("PL61109010140000071219812874"),
+  // 2026-12-11: the optional Belgian facts (declared_profiles._be) join the IBAN; none is required.
+  const optional = ["be_worker_category", "be_worker_code", "be_joint_committee", "be_contract_type", "be_weekly_hours"];
+  assert(Array.isArray(spec) && spec.filter((f) => f.key === "iban").length === 1, "BE spec has one iban field");
+  assert(spec.every((f) => f.key === "iban" || optional.includes(f.key)), "BE spec is iban + the optional be_* facts only");
+  assert(!spec.some((f) => f.key !== "iban" && f.required), "no Belgian fact is required");
+  const iban = spec.find((f) => f.key === "iban");
+  assert(iban.pattern.test("BE68539007547034") && !iban.pattern.test("PL61109010140000071219812874"),
     "BE IBAN pattern");
   const nissLike = /niss|insz|national/i;
   assert(!spec.some((f) => nissLike.test(f.key)), "no NISS field");

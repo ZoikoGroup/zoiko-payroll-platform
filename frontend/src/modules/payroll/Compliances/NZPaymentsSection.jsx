@@ -127,7 +127,7 @@ function Corrections() {
     run(async () => {
       await createNzCorrection(Number(v.itemId), { inputDelta, reason: v.reason });
       setV({});
-    }, "Correction drafted — a second user must approve it.");
+    }, "Correction drafted — approve it to apply it.");
   };
 
   return (

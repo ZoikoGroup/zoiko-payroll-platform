@@ -15,9 +15,10 @@ import PLParallelCyclesSection from "./PLParallelCyclesSection";
 // registration per legal employer (NIP / REGON / KRS, tax office, ZUS deadline
 // class, accident rate with its contribution year, PPK institution, fund
 // applicability), the ZUS contribution account (NRS, vault), PPK re-enrolment
-// checkpoints and every employee's Poland records. Nothing here calculates:
-// the engine reads only APPROVED versions on the pay date and BLOCKS when a
-// fact or a signed rule is missing.
+// checkpoints and every employee's Poland records. Nothing here calculates.
+// Owner decision 2026-12-10 (run like Sweden / the Netherlands): a saved version
+// is live at once (one person); when nothing is recorded the engine uses the
+// standard values for an ordinary employment contract and notes them.
 
 const input = "rounded-lg border border-border bg-surface px-2 py-1 text-[12px] text-foreground";
 const ask = (message) => {
@@ -31,14 +32,13 @@ function SetupStatus() {
   if (!summary) return null;
   const pack = (summary.packs || [])[0];
   return (
-    <div className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-[12px] text-foreground-secondary" data-testid="pl-setup-status">
-      <p className="font-semibold text-foreground">Polish payroll is not yet certified.</p>
+    <div className="rounded-xl border border-border bg-surface p-3 text-[12px] text-foreground-secondary" data-testid="pl-setup-status">
       <p className="mt-1">
-        Rule pack {pack ? `${pack.packId} ${pack.version} (${pack.status})` : "not seeded"}: {summary.pendingRows ?? 0} row(s)
-        awaiting signature. Until they are signed every Polish payslip is blocked with its reason — never estimated.
+        Rule pack {pack ? `${pack.packId} ${pack.version} (${pack.status})` : "not seeded"}. Records below are optional:
+        without them Polish payroll uses the standard values (employment contract, 1.67% accident rate, no PPK).
       </p>
       <p className="mt-1">
-        Approved here: {summary.activeEmployerRegistrations ?? 0} employer registration(s)
+        Recorded here: {summary.activeEmployerRegistrations ?? 0} employer registration(s)
         ({summary.verifiedEmployerRegistrations ?? 0} verified), {summary.activeWorkerProfiles ?? 0} worker profile(s),{" "}
         {summary.approvedStatements ?? 0} statement(s).
       </p>
@@ -67,7 +67,7 @@ function EmployerNrs({ registrations, onDone }) {
       <select className={input} value={registrationId} required onChange={(e) => setRegistrationId(e.target.value)}
         aria-label="Employer registration">
         <option value="">Employer registration…</option>
-        {(registrations || []).filter((r) => r.status === "DRAFT").map((r) => (
+        {(registrations || []).filter((r) => r.status === "ACTIVE" && !r.nrs_vault_id).map((r) => (
           <option key={r.id} value={r.id}>{r.legal_name} · from {r.effective_from}</option>
         ))}
       </select>
@@ -88,9 +88,9 @@ function EmployerRegistrations() {
       <JPRecordSection
         key={version}
         title="Employer registration (per legal employer, PL-001)" testId="pl-employer-registrations"
-        description="NIP / REGON / KRS, tax office, ZUS deadline class with evidence, the accident rate with its source and contribution year, PPK institution and fund applicability (unknown blocks). Approve (second user), then verify (second user)."
-        load={listPlRegistrations} create={createPlRegistration}
-        empty="No employer registration — Polish payroll is blocked until one is approved and verified."
+        description="NIP / REGON / KRS, tax office, ZUS deadline class with evidence, the accident rate with its source and contribution year, PPK institution and fund applicability. Live when saved; verification is optional."
+        load={listPlRegistrations} create={createPlRegistration} createLabel="Save" createdNotice="Saved — live from its effective date."
+        empty="No employer registration — Polish payroll uses the standard values (1.67% accident rate, Labour Fund and FGŚP apply)."
         columns={[{ label: "In force", render: period }, { label: "Legal name", key: "legal_name" }, { label: "NIP", key: "nip" },
           { label: "ZUS class / accident", render: (r) => `${r.zus_deadline_class} · ${r.accident_rate_pct ?? "—"}%` },
           { label: "NRS", render: (r) => (r.nrs_vault_id ? "On file (masked)" : "Missing") },
@@ -135,7 +135,7 @@ function EmployerRegistrations() {
         ]} />
       <section className={card}>
         <h3 className="text-[14px] font-semibold text-foreground">ZUS contribution account (NRS)</h3>
-        <p className="text-[12px] text-foreground-muted">Stored encrypted on a DRAFT registration version; shown masked.</p>
+        <p className="text-[12px] text-foreground-muted">Stored encrypted on a registration that has no NRS yet; shown masked. To change it, save a new registration version.</p>
         <EmployerNrs registrations={registrations} onDone={() => setVersion((v) => v + 1)} />
       </section>
     </div>

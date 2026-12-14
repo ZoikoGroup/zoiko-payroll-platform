@@ -45,9 +45,24 @@ def _ytd(pack: PlPack, ytd: dict, key: str) -> Decimal:
     return dec(ytd[key])
 
 
-def _relief(pack: PlPack, declarations, pay_date: date):
+def _under_26(date_of_birth, pay_date: date) -> bool:
+    from app.modules.payroll.engine.jurisdictions.poland.pack import as_date
+
+    born = as_date(date_of_birth)
+    if born is None:
+        return False
+    age = pay_date.year - born.year - ((pay_date.month, pay_date.day) < (born.month, born.day))
+    return age < 26
+
+
+def _relief(pack: PlPack, declarations, pay_date: date, date_of_birth=None):
     reliefs = [r for r in content.PIT0_RELIEFS if D.in_force(pack, declarations, r, pay_date) is not None]
     waiver = D.in_force(pack, declarations, "PIT0_WAIVER", pay_date)
+    if not reliefs and waiver is None and _under_26(date_of_birth, pay_date):
+        # Owner decision 2026-12-10: the employer applies the under-26 relief without a statement (the law's
+        # default); a recorded waiver switches it off.
+        pack.fallback("PL_PIT0_UNDER26_AUTOMATIC", "under 26 on the pay date: the PIT-0 relief is applied")
+        return "PIT0_UNDER26", None
     if not reliefs or waiver is not None:
         return None, waiver
     if len(reliefs) > 1:
@@ -57,14 +72,14 @@ def _relief(pack: PlPack, declarations, pay_date: date):
 
 
 def compute(pack: PlPack, bases: dict, declarations, ytd: dict, employee_social: Decimal,
-            ppk_employer_taxable: Decimal, pay_date: date) -> dict:
+            ppk_employer_taxable: Decimal, pay_date: date, date_of_birth=None) -> dict:
     rnd = pack.rounder("pl_rounding_pit")
     social_rule = pack.text("pl_pit_social_deduction_rule", ("EMPLOYEE_SOCIAL_ONLY",))
     if D.in_force(pack, declarations, "HIGHER_RATE_REQUEST", pay_date) is not None:
         pack.block(E.HIGHER_RATE_UNSIGNED, "the higher-rate request is named by the specification but not defined")
 
     revenue = bases["PIT"]["base"] + ppk_employer_taxable
-    relief_code, waiver = _relief(pack, declarations, pay_date)
+    relief_code, waiver = _relief(pack, declarations, pay_date, date_of_birth)
     exempt, relief_trace = ZERO, None
     if relief_code is not None:
         limit = pack.amount("pl_pit0_annual_limit")

@@ -62,9 +62,16 @@ def resolve_approver(db: Session, email: str):
     """The second person who approves the synthetic PAS rates / draft profiles: an existing, active Super Admin."""
     from app.modules.auth.models import User
 
-    user = db.query(User).filter(User.email == (email or "").strip().lower()).first()
-    if user is None:
-        user = db.query(User).filter(User.email == (email or "").strip()).first()
+    # Platform accounts only (organization_id NULL): an email may also have
+    # organization rows when multi-organization sign-in is on.
+    # The platform account is preferred; any other account of that email is
+    # still found so the refusal below can say why it does not qualify.
+    user = None
+    for candidates in (db.query(User).filter(User.organization_id.is_(None)), db.query(User)):
+        user = (candidates.filter(User.email == (email or "").strip().lower()).first()
+                or candidates.filter(User.email == (email or "").strip()).first())
+        if user is not None:
+            break
     if user is None or not user.is_active:
         raise FillRefused(f"No active user with email {email!r}.")
     role = getattr(user.role, "value", user.role)

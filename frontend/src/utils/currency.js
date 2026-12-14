@@ -129,7 +129,7 @@ function groupedNumber(value, code, precision) {
 
 // Currencies shown with their ISO code instead of a symbol: right-to-left Arabic symbols (AED, SAR ...) scramble next to Latin
 // digits in a table or PDF, and one symbol is shared by several currencies (¥: JPY / CNY, kr: DKK / NOK / SEK, ₨: LKR / NPR / PKR).
-export const ISO_CODE_CURRENCIES = new Set(['AED', 'SAR', 'QAR', 'KWD', 'BHD', 'OMR', 'JPY', 'CNY', 'DKK', 'NOK', 'SEK', 'LKR', 'NPR', 'PKR']);
+export const ISO_CODE_CURRENCIES = new Set(['AED', 'SAR', 'QAR', 'KWD', 'BHD', 'OMR', 'JPY', 'CNY', 'DKK', 'NOK', 'SEK', 'LKR', 'NPR', 'PKR', 'KYD']);
 export const displaySymbol = (code) => (ISO_CODE_CURRENCIES.has(code) ? code : (CURRENCY_MASTER[code]?.symbol ?? (code || '')));
 
 export function formatCurrency(amount, code, position = 'before') {
@@ -152,6 +152,39 @@ export function formatCurrency(amount, code, position = 'before') {
   // symbols attach: "₹1,250.00", "A$1,250.00".
   const gap = /[A-Za-z]$/.test(symbol) ? ' ' : '';
   return `${sign}${symbol}${gap}${formatted}`;
+}
+
+// How each country writes money on a payslip and in the run preview (QA bug 11: a Dutch payslip read "1,583.33" on the
+// PDF, "€1.583,33" on screen and "1.583,33 €" in the run preview). Same table as the PDF renderer
+// (backend service.py _COUNTRY_MONEY_STYLE; a test keeps them identical). Countries not listed keep formatCurrency.
+export const COUNTRY_MONEY_STYLE = {
+  NL: { group: ".", decimal: ",", symbolFirst: true, space: true },
+  BE: { group: ".", decimal: ",", symbolFirst: true, space: true },
+  AT: { group: ".", decimal: ",", symbolFirst: true, space: true },
+  DE: { group: ".", decimal: ",", symbolFirst: false, space: true },
+  IT: { group: ".", decimal: ",", symbolFirst: false, space: true },
+  ES: { group: ".", decimal: ",", symbolFirst: false, space: true },
+  PT: { group: ".", decimal: ",", symbolFirst: false, space: true },
+  FR: { group: " ", decimal: ",", symbolFirst: false, space: true },
+  IE: { group: ",", decimal: ".", symbolFirst: true, space: false },
+};
+
+/**
+ * Money in the country's own style when the country is listed and the amount is in its own currency ("€ 1.583,33" for the
+ * Netherlands); otherwise exactly formatCurrency(amount, code).
+ */
+export function formatMoneyForCountry(amount, code, country) {
+  const style = COUNTRY_MONEY_STYLE[String(country || "").toUpperCase()];
+  const own = getCurrencyForJurisdiction(String(country || "").toUpperCase())?.code;
+  if (!style || !code || own !== code) return formatCurrency(amount, code);
+  const n = Number(amount);
+  const value = Number.isFinite(n) ? n : 0;
+  const [whole, cents] = Math.abs(value).toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, style.group);
+  const number = `${value < 0 ? "-" : ""}${grouped}${style.decimal}${cents}`;
+  const symbol = displaySymbol(code);
+  const gap = style.space ? " " : "";
+  return style.symbolFirst ? `${symbol}${gap}${number}` : `${number}${gap}${symbol}`;
 }
 
 // Short axis/tick label in one currency: ₹12.5L / ₹1.2Cr for INR (lakh/crore),
@@ -179,11 +212,14 @@ export function formatCompactCurrency(amount, code) {
 // Locale-aware formatter for one explicit ISO currency code — used where a
 // screen shows several currencies side by side (multi-country runs), so each
 // amount is formatted in its own row's currency rather than the org default.
-export function createCurrencyFormatterForCode(code) {
+export function createCurrencyFormatterForCode(code, country) {
   if (!code) return (n) => (n == null ? "—" : formatCurrency(n));
   const info = CURRENCY_MASTER[code];
+  const styled = COUNTRY_MONEY_STYLE[String(country || "").toUpperCase()];
   return (n) => {
     if (n == null || n === "" || isNaN(n)) return "—";
+    // The country's own style (same as its payslip and PDF) when a country is given and listed.
+    if (styled) return formatMoneyForCountry(n, code, country);
     if (ISO_CODE_CURRENCIES.has(code)) return formatCurrency(n, code);
     try {
       return new Intl.NumberFormat(info?.locale || "en-US", {

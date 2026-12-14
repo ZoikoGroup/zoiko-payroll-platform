@@ -6,7 +6,7 @@ Kinds: **BLOCK** the calculation is refused · **EXCEPTION** the payslip is calc
 
 Logs: every block / refusal / filing state / reveal step is one `zoiko.belgium` log line `be.event {...}` with the code and internal ids only (`app/modules/payroll/belgium_observability.py`).
 
-102 codes. Owners: Authority / mandate holder (2); Engineering (not built — no workaround) (11); Org admin — employee statutory data (19); Org admin — organisation setup (11); Payroll operator (35); Super Admin content (Belgian specialist signs) (24).
+102 codes. Owners: Authority / mandate holder (2); Engineering (not built — no workaround) (11); Org admin — employee statutory data (18); Org admin — organisation setup (11); Payroll operator (35); Super Admin content (Belgian specialist signs) (25).
 
 | Code | Kind | Meaning | Likely cause | Owner | How to fix |
 |------|------|---------|--------------|-------|------------|
@@ -88,7 +88,6 @@ Logs: every block / refusal / filing state / reveal step is one `zoiko.belgium` 
 | `BE_REGISTRATION_MISSING` | BLOCK | No employer registration is in force on the pay date. | The legal employer was never registered, or the registration starts later. | Org admin — organisation setup | Compliance → Belgium → Employer registration: record, second person approves. |
 | `BE_REGISTRATION_NOT_ACTIVE` | BLOCK | The employer registration is Draft / superseded. | The registration was not approved. | Org admin — organisation setup | A second person approves the registration. |
 | `BE_REGISTRATION_UNVERIFIED` | BLOCK | The employer registration is not verified. | Verification against the ONSS / KBO evidence is outstanding. | Org admin — organisation setup | Employer registration → Verify (with the evidence reference). |
-| `BE_RESOLVER_FAILED` | PREFLIGHT | The classification resolver failed for the employee. | Inconsistent Belgian records. | Org admin — employee statutory data | Open the employee's Belgian records; correct. |
 | `BE_ROUNDING_KEY_INVALID` | BLOCK | A rounding rule names an unknown rounding key. | Content typo in a rounding row. | Super Admin content (Belgian specialist signs) | Correct the rounding row and re-sign. |
 | `BE_ROW_MISSING` | BLOCK | A required content row is absent from the active pack. | The pack was seeded before the catalogue gained the key. | Super Admin content (Belgian specialist signs) | Re-seed the Draft (adds missing rows only), fill and sign it. |
 | `BE_SCALE_INPUT_MISSING` | EXCEPTION | A sector-scale input (class, seniority) is missing. | Classification lacks function class / seniority. | Org admin — employee statutory data | Complete the classification; acknowledge if knowingly paid. |
@@ -101,6 +100,7 @@ Logs: every block / refusal / filing state / reveal step is one `zoiko.belgium` 
 | `BE_SOURCE_PERIOD_MISSING` | BLOCK | Arrears / a correction without its source period (BE-009). | Correction or arrears entered without the period. | Payroll operator | Enter the source period on the correction. |
 | `BE_SPECIAL_160_UNKNOWN` | BLOCK | The employer's special contribution (workforce test) status is UNKNOWN. | Registration recorded without the status (G-25). | Org admin — organisation setup | Employer registration: record APPLIES / NOT_APPLICABLE with evidence. |
 | `BE_SPECIAL_STATUS_UNSUPPORTED` | BLOCK | A special worker status (student, flexi-job, …) is not supported. | The profile records a special status. | Engineering (not built — no workaround) | Keep the employee out of Belgian payroll; escalate. |
+| `BE_STANDARD_VALUE` | WARNING | A figure came from the Belgian standard values configured in code (standard_values.py), because the pack has no value for it. | The pack row is empty, PENDING or missing, or an earning class is REVIEW. | Super Admin content (Belgian specialist signs) | Nothing to do; to override, enter the value in the pack (the pack always wins). |
 | `BE_TABLE_EMPTY` | BLOCK | A band / table key has no signed rows. | Slab rows not entered or not signed. | Super Admin content (Belgian specialist signs) | Console → Signing status / slab rows: add rows, a second person signs. |
 | `BE_TRANSMISSION_NOT_CERTIFIED` | REFUSAL | No authority channel is certified (gate G3). | Belgium not activated for transmission. | Authority / mandate holder | Submit through the authority portal; record the reference. |
 | `BE_UNIT_INVALID` | BLOCK | The referenced establishment unit is invalid. | Unit of another registration or closed. | Org admin — organisation setup | Pick a valid establishment unit on the classification. |

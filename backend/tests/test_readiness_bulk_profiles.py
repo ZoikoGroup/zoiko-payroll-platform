@@ -115,7 +115,8 @@ def test_nz_readiness_no_longer_lists_the_main_paye_method_table():
         reason = _empty_tables_check("NZ", NZ_EMPTY_TABLES, "new-zealand")(_Ctx())
     finally:
         r._active_tax_pack, r._pack_rows = original_pack, original_rows
-    assert "paye_main_method" not in reason and "paye_secondary_rates" in reason
+    assert "paye_main_method" not in reason and "paye_secondary_rates" not in reason   # IRD code standard (2026-12-12)
+    assert "cs_variation_codes" in reason
 
 
 # ── 2026-12-07: bulk edit corrects an existing profile with a new version ────

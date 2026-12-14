@@ -321,12 +321,11 @@ def test_dispatch_and_fail_closed_registration():
     assert za.ZA_PARAMETER_KEYS is content.ZA_PARAMETER_KEYS
 
 
-def test_simple_mode_is_refused():
+def test_simple_mode_runs_without_statutory():
     from app.modules.payroll.engine.resolver import calculate_payroll
 
-    with pytest.raises(za.ZACalculationBlockedError) as exc:
-        calculate_payroll(_f1_context(), "simple")
-    assert exc.value.key == "ZA_SIMPLE_MODE_UNSUPPORTED"
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    assert calculate_payroll(_f1_context(), "simple").tds == 0
 
 
 def test_standard_strategy_carries_the_za_result():

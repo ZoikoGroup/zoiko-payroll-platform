@@ -199,8 +199,9 @@ export default function PayrollRunsPage() {
 
   const stats = useMemo(() => {
     const total = runs.length;
+    // A run with no employees has nothing to review (it cannot be approved either).
     const pending = runs.filter(
-      (r) => r.status === "Draft" || r.status === "Review"
+      (r) => (r.status === "Draft" || r.status === "Review") && Number(r.employees) > 0
     ).length;
     const paid = runs.filter((r) => r.status === "Paid").length;
     return { total, pending, paid };

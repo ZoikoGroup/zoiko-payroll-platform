@@ -48,6 +48,29 @@ def mfa_required_for(user) -> bool:
     return enforcement_on() and _role(user) in MFA_REQUIRED_ROLES
 
 
+def factor_user_id(db: Session, user) -> int:
+    """MFA belongs to the PERSON (multi-organization D2): the user row that
+    holds the person's factor. A person with one row - every account while
+    MULTI_ORG_ENABLED is off - is simply that row. With several organization
+    rows, a factor confirmed under any of them serves all of them, so the
+    person sets up one authenticator, not one per organization."""
+    identity_id = getattr(user, "identity_id", None)
+    if identity_id is None:
+        return user.id
+    from app.modules.auth.models import MfaCredential, User
+
+    rows = (db.query(MfaCredential.user_id, MfaCredential.confirmed_at)
+            .join(User, User.id == MfaCredential.user_id)
+            .filter(User.identity_id == identity_id)
+            .order_by(MfaCredential.user_id).all())
+    confirmed = [row.user_id for row in rows if row.confirmed_at is not None]
+    if confirmed:
+        return confirmed[0]
+    if any(row.user_id == user.id for row in rows):
+        return user.id
+    return rows[0].user_id if rows else user.id
+
+
 def _credential(db: Session, user_id: int):
     from app.modules.auth.models import MfaCredential
 
@@ -55,17 +78,17 @@ def _credential(db: Session, user_id: int):
 
 
 def is_enrolled(db: Session, user) -> bool:
-    cred = _credential(db, user.id)
+    cred = _credential(db, factor_user_id(db, user))
     return cred is not None and cred.confirmed_at is not None
 
 
 def status(db: Session, user) -> dict:
     from app.modules.auth.models import MfaRecoveryCode
 
-    cred = _credential(db, user.id)
+    cred = _credential(db, factor_user_id(db, user))
     remaining = (
         db.query(MfaRecoveryCode)
-        .filter(MfaRecoveryCode.user_id == user.id, MfaRecoveryCode.used_at.is_(None))
+        .filter(MfaRecoveryCode.user_id == factor_user_id(db, user), MfaRecoveryCode.used_at.is_(None))
         .count()
     )
     return {
@@ -81,12 +104,12 @@ def begin_enrollment(db: Session, user) -> dict:
     """Create (or replace an unconfirmed) TOTP seed and return it once."""
     from app.modules.auth.models import MfaCredential
 
-    cred = _credential(db, user.id)
+    cred = _credential(db, factor_user_id(db, user))
     if cred is not None and cred.confirmed_at is not None:
         raise ZoikoException(409, "MFA_ALREADY_ENROLLED", "Multi-factor authentication is already set up.")
     secret = pyotp.random_base32()
     if cred is None:
-        cred = MfaCredential(user_id=user.id, type="TOTP")
+        cred = MfaCredential(user_id=factor_user_id(db, user), type="TOTP")
         db.add(cred)
     cred.secret_encrypted = secretbox.encrypt(secret, SECRET_PURPOSE)
     cred.enrolled_at = datetime.utcnow()
@@ -137,7 +160,7 @@ def confirm_enrollment(db: Session, user, code: str, request=None) -> List[str]:
     """Prove possession of the new seed; returns recovery codes (once)."""
     from app.modules.auth import audit as auth_audit
 
-    cred = _credential(db, user.id)
+    cred = _credential(db, factor_user_id(db, user))
     if cred is None or cred.confirmed_at is not None:
         raise BadRequestException("Start multi-factor setup first.")
     if not _verify_totp(db, cred, code):
@@ -145,7 +168,7 @@ def confirm_enrollment(db: Session, user, code: str, request=None) -> List[str]:
         raise BadRequestException("That code is not valid. Check your authenticator app and try again.")
     cred.confirmed_at = datetime.utcnow()
     db.commit()
-    codes = _new_recovery_codes(db, user.id)
+    codes = _new_recovery_codes(db, factor_user_id(db, user))
     auth_audit.record(db, auth_audit.MFA_ENROLLED, user=user, request=request)
     return codes
 
@@ -157,7 +180,7 @@ def verify_second_factor(db: Session, user, *, code: Optional[str] = None,
     from app.modules.auth import audit as auth_audit
     from app.modules.auth.models import MfaRecoveryCode
 
-    cred = _credential(db, user.id)
+    cred = _credential(db, factor_user_id(db, user))
     if cred is None or cred.confirmed_at is None:
         return False
     if code and _verify_totp(db, cred, code):
@@ -165,7 +188,7 @@ def verify_second_factor(db: Session, user, *, code: Optional[str] = None,
     if recovery_code:
         row = (
             db.query(MfaRecoveryCode)
-            .filter(MfaRecoveryCode.user_id == user.id,
+            .filter(MfaRecoveryCode.user_id == factor_user_id(db, user),
                     MfaRecoveryCode.code_hash == _hash_recovery(recovery_code),
                     MfaRecoveryCode.used_at.is_(None))
             .first()
@@ -185,7 +208,7 @@ def regenerate_recovery_codes(db: Session, user, request=None) -> List[str]:
 
     if not is_enrolled(db, user):
         raise BadRequestException("Multi-factor authentication is not set up.")
-    codes = _new_recovery_codes(db, user.id)
+    codes = _new_recovery_codes(db, factor_user_id(db, user))
     auth_audit.record(db, auth_audit.MFA_RECOVERY_CODES_REGENERATED, user=user, request=request)
     return codes
 
@@ -198,7 +221,15 @@ def disable(db: Session, user, request=None) -> None:
 
     if mfa_required_for(user):
         raise ForbiddenException("Multi-factor authentication is mandatory for your role.")
-    db.query(MfaRecoveryCode).filter(MfaRecoveryCode.user_id == user.id).delete(synchronize_session=False)
-    db.query(MfaCredential).filter(MfaCredential.user_id == user.id).delete(synchronize_session=False)
+    # The factor serves every organization of the person: it can only be
+    # removed when no role they hold in any organization requires it.
+    from app.modules.auth.memberships import sibling_rows
+
+    if any(mfa_required_for(row) for row in sibling_rows(db, user)):
+        raise ForbiddenException(
+            "Multi-factor authentication is mandatory for a role you hold in another organization.")
+    owner_id = factor_user_id(db, user)
+    db.query(MfaRecoveryCode).filter(MfaRecoveryCode.user_id == owner_id).delete(synchronize_session=False)
+    db.query(MfaCredential).filter(MfaCredential.user_id == owner_id).delete(synchronize_session=False)
     db.commit()
     auth_audit.record(db, auth_audit.MFA_DISABLED, user=user, request=request)

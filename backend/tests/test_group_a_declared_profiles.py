@@ -164,8 +164,7 @@ def test_an_existing_profile_is_never_overwritten(db, organization, country, fac
 @pytest.mark.parametrize("country,key,message", [
     ("SE", "se.employee.tax_profile", "no withholding profile"),
     ("IT", "it.employee.statutory_profile", "no Italian statutory profile"),
-    ("CH", "ch.employee.statutory_profile", "no CH statutory profile"),
-])
+])     # CH: an employee with no profile is calculated on the record + fallbacks since 2026-12-10 (not listed)
 def test_readiness_names_a_missing_profile_in_the_engines_words(db, organization, country, key, message):
     emp = _employee(db, organization, country, {})
 

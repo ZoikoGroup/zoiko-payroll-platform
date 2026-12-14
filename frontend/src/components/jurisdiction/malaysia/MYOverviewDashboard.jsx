@@ -6,7 +6,6 @@ import {
 import { inputClass, labelClass } from "../constants";
 import { card } from "../japan/jpFormat";
 import { ErrorNote } from "../new_zealand/nzShared";
-import { GROUPS } from "./myContent";
 
 // Malaysia pack overview (ZP-MY-ENG-001 statutory content console): what still
 // blocks activation (straight from the backend signing status), the owner
@@ -165,7 +164,9 @@ export default function MYOverviewDashboard({ pack, onReload }) {
       </div>
       <ErrorNote message={error} />
       <p className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-[12px] text-foreground-secondary">
-        PCB / MTD is blocked until the HASiL 2026 computerised specification is archived — {GROUPS.pcb.description}
+        PCB / MTD is calculated from the LHDN 2026 computerised specification. Until the official EPF / PERKESO / EIS
+        schedules are uploaded, contributions are worked out from the statutory rates with the schedules&apos; band
+        rules and the payslip says so — no employee is blocked.
       </p>
       {status && (
         <div className={`rounded-xl border p-3 text-[12px] ${ready ? "border-success/40 bg-success/10" : "border-warning/40 bg-warning/10"}`}

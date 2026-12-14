@@ -231,7 +231,9 @@ def _scheme_rates(enrollment, registration, pack, as_of, date_of_birth, slabs):
     if health_enabled:
         health_row = _health_rate(registration, enrollment, pack, as_of, slabs)
         health_total = _dec(_field(health_row, "rate_pct"))
-        if insurer_type == "KYOKAI_KENPO":
+        # The bounds check a rate the pack holds; the official published table (standard_values.KYOKAI_HEALTH,
+        # every fiscal year) is not re-checked against one year's bounds.
+        if insurer_type == "KYOKAI_KENPO" and not _field(health_row, "standard_source"):
             low = _total(pack, "jp_kyokai_health_total_min", as_of)
             high = _total(pack, "jp_kyokai_health_total_max", as_of)
             if health_total < low or health_total > high:

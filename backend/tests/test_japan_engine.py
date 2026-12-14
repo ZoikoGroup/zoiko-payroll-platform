@@ -212,49 +212,54 @@ def test_secondary_declaration_uses_the_table_column():
     assert result["jp_result"]["jp_wht_branch"] == "TABLE"
 
 
-@pytest.mark.parametrize("status,key", [
-    ("DRAFT", "jp_worker_tax_profile"),
-    ("SUPERSEDED", "jp_worker_tax_profile"),
-])
-def test_inactive_tax_profile_blocks(status, key):
+@pytest.mark.parametrize("status,recorded", [("DRAFT", True), ("SUPERSEDED", False)])
+def test_unapproved_or_superseded_tax_profile_is_used_and_recorded(status, recorded):
+    # Skip-and-continue (owner decision 2026-12-13): a saved DRAFT is used and recorded; a REJECTED one still blocks.
     ctx = _context(jp_worker_tax_profile=SimpleNamespace(
         status=status, effective_from=date(2026, 1, 1), residency_status="RESIDENT",
         declaration_class="PRIMARY", dependants_count=0))
+    jp = japan.calculate(ctx)["jp_result"]
+    assert jp["jp_wht"] == "5000"
+    assert ("JP_RECORD_NOT_APPROVED" in {f["code"] for f in jp["fallbacks"]}) is recorded
+    rejected = _context(jp_worker_tax_profile=SimpleNamespace(
+        status="REJECTED", effective_from=date(2026, 1, 1), residency_status="RESIDENT",
+        declaration_class="PRIMARY", dependants_count=0))
     with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == key
+        japan.calculate(rejected)
+    assert exc.value.key == "jp_worker_tax_profile"
 
 
-def test_non_resident_blocks():
+def test_non_resident_pays_the_flat_20_42_percent():
     ctx = _context(jp_worker_tax_profile=SimpleNamespace(
         status="ACTIVE", effective_from=date(2026, 1, 1), residency_status="NON_RESIDENT",
         declaration_class="PRIMARY", dependants_count=0))
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == "JP_NON_RESIDENT_UNSUPPORTED"
+    jp = japan.calculate(ctx)["jp_result"]
+    assert jp["jp_wht"] == "61260"                  # 300,000 x 20.42 %, on the pay before social insurance
+    assert jp["jp_wht_branch"] == "NON_RESIDENT_FLAT"
+    assert "JP_NON_RESIDENT_FLAT_RATE" in {f["code"] for f in jp["fallbacks"]}
 
 
-def test_bonus_blocks_while_its_employment_insurance_class_is_review():
-    # Shipped content: EI on BONUS is REVIEW (no signed evidence), so any
-    # bonus BLOCKS. The bonus path itself is covered in test_japan_bonus.py.
+def test_bonus_review_class_takes_the_standard_treatment_but_still_needs_the_nta_bonus_table():
+    # EI on BONUS ships REVIEW: it takes the standard treatment (INCLUDED). The bonus withholding still needs the
+    # NTA bonus-rate table, which this synthetic pack does not hold, so a bonus still blocks - on that table.
     ctx = _context(gross=D(310000), jp_components={"BONUS": D(10000)})
     with pytest.raises(MissingComplianceConfigurationError) as exc:
         japan.calculate(ctx)
-    assert exc.value.key == "jp_earning_class:EI:BONUS"
+    assert not str(exc.value.key).startswith("jp_earning_class")
 
 
-def test_review_component_blocks():
-    ctx = _context(slabs=_slabs(review_si=True))
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == "jp_earning_class:SI:SALARY"
+def test_review_component_takes_the_standard_treatment_and_is_recorded():
+    plain = japan.calculate(_context())["jp_result"]
+    jp = japan.calculate(_context(slabs=_slabs(review_si=True)))["jp_result"]
+    assert jp["jp_si_employee_total"] == plain["jp_si_employee_total"]       # salary INCLUDED for SI
+    notes = [f["detail"] for f in jp["fallbacks"] if f["code"] == "JP_STANDARD_CLASSIFICATION"]
+    assert notes and "SI:SALARY=INCLUDED" in notes[0]
 
 
-def test_missing_resident_tax_notice_blocks():
-    ctx = _context(jp_resident_tax_assessments=[])
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == "JP_RESIDENT_TAX_NOTICE_MISSING"
+def test_missing_resident_tax_notice_deducts_nothing_and_is_recorded():
+    jp = japan.calculate(_context(jp_resident_tax_assessments=[]))["jp_result"]
+    assert jp["jp_resident_tax"] == "0"
+    assert "JP_RESIDENT_TAX_NOT_DEDUCTED" in {f["code"] for f in jp["fallbacks"]}
 
 
 def test_ambiguous_resident_tax_notices_block():
@@ -318,22 +323,13 @@ def test_child_support_starts_in_april():
     assert japan.calculate(april)["jp_result"]["jp_child_support_employee"] == "345"
 
 
-def test_pending_rounding_blocks():
+@pytest.mark.parametrize("key", ["jp_si_employee_share_rounding", "jp_ei_employee_share_rounding"])
+def test_pending_rounding_uses_the_published_content_value(key):
     rate_map = _base_rate_map()
-    rate_map["jp_si_employee_share_rounding"].text_value = "PENDING_G1"
-    ctx = _context(rate_map=rate_map)
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == "jp_si_employee_share_rounding"
-
-
-def test_pending_ei_rounding_blocks():
-    rate_map = _base_rate_map()
-    rate_map["jp_ei_employee_share_rounding"].text_value = "PENDING_G1"
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(_context(rate_map=rate_map))
-    assert exc.value.key == "jp_ei_employee_share_rounding"
-    assert "not yet provided" in str(exc.value)
+    rate_map[key].text_value = "PENDING_G1"
+    jp = japan.calculate(_context(rate_map=rate_map))["jp_result"]
+    notes = [f["detail"] for f in jp["fallbacks"] if f["code"] == "JP_STANDARD_VALUE"]
+    assert notes and key in notes[0]
 
 
 def test_a_pending_g1_label_marker_no_longer_blocks():
@@ -366,13 +362,13 @@ def test_shipped_si_and_ei_rounding_is_half_down():
     assert rate_map["jp_care_split_rule"] == "EQUAL"
 
 
-def test_missing_ei_pair_blocks():
+def test_missing_ei_pair_skips_employment_insurance_and_records_it():
     ctx = _context(jp_employment_insurance_profile=SimpleNamespace(
         status="ACTIVE", effective_from=date(2026, 1, 1), insured=True,
         industry_class="AGRICULTURE_SAKE"))
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == "jp_ei_agriculture_sake"
+    jp = japan.calculate(ctx)["jp_result"]
+    assert (jp["jp_ei_employee"], jp["jp_ei_employer"]) == ("0", "0")
+    assert "JP_EMPLOYMENT_INSURANCE_SKIPPED" in {f["code"] for f in jp["fallbacks"]}
 
 
 def test_employment_insurance_insufficient_blocks_pair():
@@ -423,14 +419,14 @@ def test_pension_uses_its_own_smr_above_the_pension_ceiling():
     assert D(jp["jp_health_employee"]) == D(1000000) * D(10) / 2 / 100       # health on 1,000,000
 
 
-def test_missing_pension_smr_blocks_instead_of_borrowing_the_health_smr():
-    ctx = _context(jp_social_insurance_enrollment=_enrollment(smr_pension_amount=None))
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == "jp_smr_pension"
+def test_missing_pension_smr_comes_from_the_grade_table_never_from_the_health_smr():
+    ctx = _context(jp_social_insurance_enrollment=_enrollment(smr_health_amount=D(500000), smr_pension_amount=None))
+    jp = japan.calculate(ctx)["jp_result"]
+    assert (jp["jp_smr_health"], jp["jp_smr_pension"]) == ("500000", "300000")   # pension grade 19 for 300,000 pay
+    assert "JP_SMR_STANDARD" in {f["code"] for f in jp["fallbacks"]}
 
 
-def test_care_insurance_blocks_for_a_health_insurance_society():
+def test_care_insurance_is_not_charged_for_a_health_insurance_society():
     slabs = _slabs()
     slabs.append(SimpleNamespace(rule_type=content.JP_HEALTH_RATE_RULE, tax_regime="HEALTH_INSURANCE_SOCIETY",
                                  jurisdiction_state="S-001", min_amount=D(0), max_amount=None,
@@ -441,19 +437,20 @@ def test_care_insurance_blocks_for_a_health_insurance_society():
                                    health_insurer_code="S-001", ei_industry_class="GENERAL")
     ctx = _context(slabs=slabs, jp_employer_registration=registration, jp_date_of_birth=date(1976, 1, 1),
                    jp_social_insurance_enrollment=_enrollment(care_state="COVERED"))
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == "jp_kyokai_care_total"
+    jp = japan.calculate(ctx)["jp_result"]
+    assert jp["jp_care_employee"] == "0"                                     # no society care rate: not charged
+    assert D(jp["jp_health_employee"]) == D(300000) * D(9) / 2 / 100       # the society's health rate still is
+    assert "JP_SOCIETY_RATE_MISSING" in {f["code"] for f in jp["fallbacks"]}
 
 
-def test_missing_child_support_row_blocks():
+def test_missing_child_support_row_uses_the_published_content_rate():
     rate_map = _base_rate_map()
     del rate_map["jp_kyokai_child_support_total"]
     ctx = _context(rate_map=rate_map, pay_date=date(2026, 7, 15),
                    jp_social_insurance_enrollment=_enrollment(child_support_state="COVERED"))
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == "jp_kyokai_child_support_total"
+    jp = japan.calculate(ctx)["jp_result"]
+    assert jp["jp_child_support_employee"] == "345"                      # 300,000 x 0.23 % / 2
+    assert "JP_STANDARD_VALUE" in {f["code"] for f in jp["fallbacks"]}
 
 
 def test_not_applicable_resident_tax_withholds_nothing_without_a_notice():
@@ -465,10 +462,9 @@ def test_not_applicable_resident_tax_withholds_nothing_without_a_notice():
     assert jp["trace"]["residentTax"]["status"] == "NOT_APPLICABLE"
 
 
-def test_special_collection_without_a_notice_still_blocks():
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(_context(jp_resident_tax_assessments=[]))
-    assert exc.value.key == "JP_RESIDENT_TAX_NOTICE_MISSING"
+def test_special_collection_without_a_notice_is_traced_as_skipped():
+    jp = japan.calculate(_context(jp_resident_tax_assessments=[]))["jp_result"]
+    assert jp["trace"]["residentTax"] == {"skipped": "no resident-tax notice"}
 
 
 def test_change_notice_never_rewrites_earlier_months():
@@ -493,10 +489,8 @@ def test_rejected_and_imported_notices_never_govern():
             resident_tax.resident_tax_for_month([row], date(2026, 6, 15))
 
 
-def test_shipped_labour_bases_are_review_and_block():
-    # OT_BASE / MIN_WAGE ship REVIEW: the premium base and the minimum-wage
-    # wage are never assumed to be the salary.
-    ctx = _context(slabs=_slabs(signed_labour=False))
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == "jp_earning_class:OT_BASE:SALARY"
+def test_shipped_review_labour_bases_take_the_standard_treatment():
+    # OT_BASE / MIN_WAGE ship REVIEW: the labour checks use the standard bases (salary in, overtime pay out).
+    jp = japan.calculate(_context(slabs=_slabs(signed_labour=False)))["jp_result"]
+    notes = [f["detail"] for f in jp["fallbacks"] if f["code"] == "JP_STANDARD_CLASSIFICATION"]
+    assert notes and "OT_BASE:SALARY=INCLUDED" in notes[0] and "MIN_WAGE:OVERTIME=EXCLUDED" in notes[0]

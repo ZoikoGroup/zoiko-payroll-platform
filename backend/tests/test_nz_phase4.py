@@ -299,12 +299,13 @@ def _verified_employer(db, organization):
     return draft
 
 
-def test_approval_needs_snapshots_a_verified_employer_and_no_exceptions(db, organization, employee, pack_in_force):
+def test_approval_needs_snapshots_and_no_exceptions(db, organization, employee, pack_in_force):
     run, item = _run_with_item(db, organization, employee, None)
     with pytest.raises(HTTPException) as refused:
         nz.before_run_transition(db, run, PayrollStatus.APPROVED, 1)
     assert refused.value.status_code == 409 and "NZ_SNAPSHOT_MISSING" in refused.value.detail
-    assert "NZ_EMPLOYER_PROFILE_MISSING" in refused.value.detail
+    # Owner decision 2026-12-10: a missing employer profile no longer blocks approval (it is needed at PAID).
+    assert "NZ_EMPLOYER_PROFILE_MISSING" not in refused.value.detail
     _verified_employer(db, organization)
     item.nz_calculation_snapshot = _snapshot(exceptions=[{"code": "NZ_MIN_WAGE_FAIL"}])
     db.commit()
@@ -314,6 +315,27 @@ def test_approval_needs_snapshots_a_verified_employer_and_no_exceptions(db, orga
     db.commit()
     nz.before_run_transition(db, run, PayrollStatus.APPROVED, 1)
     assert run.nz_approval_fingerprint
+
+
+def test_no_employer_profile_never_blocks_paid_and_the_filing_is_built_later(db, organization, employee,
+                                                                              pack_in_force):
+    from app.modules.payroll import nz_remittance
+
+    run, _item = _run_with_item(db, organization, employee, _snapshot())
+    nz.before_run_transition(db, run, PayrollStatus.APPROVED, 1)               # approved with no employer profile
+    assert run.nz_approval_fingerprint
+    nz.before_run_transition(db, run, PayrollStatus.PAID, 1)                   # owner decision 2026-12-10: no block
+    run.status = PayrollStatus.PAID.value
+    db.commit()
+    assert nz_remittance.missing_profile_entities(db, run) == [None]
+    with pytest.raises(HTTPException) as refused:                              # building it still needs the profile
+        nz_remittance.rebuild_run(db, organization.id, run.id, 1)
+    assert refused.value.status_code == 409 and "employer profile" in refused.value.detail
+    _verified_employer(db, organization)
+    out = nz_remittance.rebuild_run(db, organization.id, run.id, 1)
+    assert out["runId"] == run.id
+    assert nz_remittance.missing_profile_entities(db, run) == []
+    nz_remittance.rebuild_run(db, organization.id, run.id, 1)                  # safe to repeat
 
 
 def test_fingerprint_guards_later_steps_and_paid_posts_the_ledger_once(db, organization, employee, pack_in_force):
@@ -347,8 +369,9 @@ def test_non_nz_runs_are_untouched(db, organization, employee):
 def test_every_nz_route_is_behind_the_dormancy_guard():
     from app.modules.payroll.nz_org_router import require_nz_tenant, router
 
-    # 32 (P4) + 16 (P5) + 17 (P6) + 2 (P7c) + 1 (P7d) + 16 (P8) + 7 parallel (P9), minus /readiness (gate removal)
-    assert len(router.routes) == 90
+    # 32 (P4) + 16 (P5) + 17 (P6) + 2 (P7c) + 1 (P7d) + 16 (P8) + 7 parallel (P9), minus /readiness (gate removal),
+    # plus the paid run's filing-status / rebuild-filing (2026-12-10)
+    assert len(router.routes) == 92
     assert any(dep.dependency is require_nz_tenant for dep in router.dependencies)
     assert all(route.path.startswith("/new-zealand/") for route in router.routes)
 

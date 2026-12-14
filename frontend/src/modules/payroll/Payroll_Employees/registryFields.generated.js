@@ -2,6 +2,13 @@
 // Regenerate: python backend/scripts/export_declared_fields_js.py
 // Facts declared here become DRAFT statutory profiles (a different user approves) - see declared_profiles.py.
 export const REGISTRY_FIELD_SPECS = {
+  BE: [
+    { key: "be_worker_category", label: "Worker category", type: "select", upper: true, choices: ["EMPLOYEE", "MANUAL"], note: "Optional. Blank = EMPLOYEE (white-collar). MANUAL = blue-collar (ONSS on 108 % of pay)." },
+    { key: "be_worker_code", label: "ONSS worker code", type: "select", upper: true, choices: ["495", "015"], note: "Optional. Blank = 495 for a white-collar worker, 015 for a manual worker." },
+    { key: "be_joint_committee", label: "Joint committee (PC/CP)", type: "text", pattern: /^\d{3}(\.\d{1,2})?$/, error: "Joint committee must be the committee number, such as 200 or 124.01.", note: "Optional. Blank = 200 (auxiliary joint committee for white-collar workers)." },
+    { key: "be_contract_type", label: "Contract type", type: "select", upper: true, choices: ["INDEFINITE", "FIXED_TERM", "SPECIFIC_WORK", "REPLACEMENT"], note: "Optional. Blank = INDEFINITE." },
+    { key: "be_weekly_hours", label: "Weekly hours", type: "text", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "Weekly hours must be a number such as 38 or 19.", note: "Optional. Blank = 38 (full time)." },
+  ],
   CH: [
     { key: "ch_work_canton", label: "Work canton", type: "select", upper: true, choices: ["CH-AG", "CH-AI", "CH-AR", "CH-BE", "CH-BL", "CH-BS", "CH-FR", "CH-GE", "CH-GL", "CH-GR", "CH-JU", "CH-LU", "CH-NE", "CH-NW", "CH-OW", "CH-SG", "CH-SH", "CH-SO", "CH-SZ", "CH-TG", "CH-TI", "CH-UR", "CH-VD", "CH-VS", "CH-ZG", "CH-ZH"] },
     { key: "ch_residence_country", label: "Residence country (ISO code)", type: "text", pattern: /^[A-Za-z]{2}$/, error: "Residence country is a two-letter code (CH, FR, DE, IT, AT ...)." },
@@ -53,6 +60,14 @@ export const REGISTRY_FIELD_SPECS = {
     { key: "mx_pay_frequency_code", label: "Pay frequency code (SAT)", type: "select", upper: true, choices: ["02", "04", "05", "10"], note: "Only mapped codes are listed; 01 Diario is an open decision (D-02)." },
     { key: "mx_salary_type", label: "Salary type", type: "select", upper: true, choices: ["FIXED", "VARIABLE", "MIXED"], note: "Anything other than FIXED also needs an opening balance." },
   ],
+  MY: [
+    { key: "my_citizenship", label: "Citizenship", type: "select", upper: true, choices: ["CITIZEN", "PERMANENT_RESIDENT", "NON_CITIZEN"], note: "Optional. Blank = Malaysian citizen. Decides the EPF, PERKESO and EIS classes with the date of birth." },
+    { key: "my_tax_residence", label: "Tax residence (PCB)", type: "select", upper: true, choices: ["RESIDENT", "NON_RESIDENT"], note: "Optional. Blank = resident. NON_RESIDENT uses the flat non-resident PCB rate." },
+    { key: "my_tax_category", label: "PCB category", type: "select", upper: true, choices: ["1", "2", "3"], note: "Optional. 1 = single; 2 = married, spouse not working; 3 = married, spouse working (or single parent). Blank = 1." },
+    { key: "my_child_units", label: "Child relief units", type: "text", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "Child relief units must be a number such as 2 or 2.5.", note: "Optional. Number of child relief units claimed (categories 2 and 3)." },
+    { key: "my_disabled", label: "Employee is disabled", type: "select", upper: true, choices: ["YES", "NO"], note: "Optional. Blank = NO." },
+    { key: "my_spouse_disabled", label: "Spouse is disabled", type: "select", upper: true, choices: ["YES", "NO"], note: "Optional (category 2). Blank = NO." },
+  ],
   NL: [
     { key: "nl_table_color", label: "Wage-tax table colour", type: "select", upper: true, choices: ["WHITE", "GREEN"], note: "WHITE for ordinary employment income; GREEN (former employment) is not certified in this release." },
     { key: "nl_zvw_path", label: "Zvw path", type: "select", upper: true, choices: ["EMPLOYER_LEVY", "EMPLOYEE_CONTRIBUTION"], note: "EMPLOYER_LEVY for ordinary employees; never assumed." },
@@ -70,6 +85,10 @@ export const REGISTRY_FIELD_SPECS = {
     { key: "nz_pay_frequency", label: "Pay frequency", type: "select", upper: true, choices: ["WEEKLY", "FORTNIGHTLY", "FOUR_WEEKLY", "MONTHLY"] },
     { key: "nz_kiwisaver_state", label: "KiwiSaver membership", type: "select", upper: true, choices: ["NOT_MEMBER", "CONTRIBUTING", "OPTED_OUT", "SAVINGS_SUSPENSION", "NOT_ELIGIBLE"] },
     { key: "nz_kiwisaver_employee_rate", label: "KiwiSaver employee rate (%)", type: "text", pattern: /^\d{1,2}(\.\d{1,2})?$/, error: "KiwiSaver employee rate must be a percentage such as 3.5." },
+  ],
+  PL: [
+    { key: "pl_ppk_state", label: "PPK participation", type: "select", upper: true, choices: ["ENROLLED", "ELIGIBLE_NOT_ENROLLED", "NOT_ELIGIBLE"], note: "Optional. Blank = no PPK contributions. ENROLLED needs the enrolment date; record an opt-out with the employee's statement in the Poland panel." },
+    { key: "pl_ppk_enrolment_date", label: "PPK enrolment date", type: "date", pattern: /^\d{4}-\d{2}-\d{2}$/, error: "pl_ppk_enrolment_date must be YYYY-MM-DD.", note: "Needed when PPK participation is ENROLLED." },
   ],
   SA: [
     { key: "sa_worker_class", label: "Worker class (GOSI)", type: "select", upper: true, choices: ["SAUDI", "NON_SAUDI"], note: "SAUDI or NON_SAUDI; decides the GOSI branches (GCC and domestic workers are not supported)." },

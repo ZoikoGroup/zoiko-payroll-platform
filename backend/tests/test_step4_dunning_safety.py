@@ -134,6 +134,20 @@ _readonly_run = PayrollRun(
     status=PayrollStatus.AUTHORIZED.value,
 )
 _db.add(_readonly_run)
+_db.flush()
+
+def _give_run_one_payslip(run):
+    """Approval now refuses a run with no payslips (2026-12-11), so the in-flight run carries one synthetic pending payslip."""
+    from app.modules.payroll.models import PayrollEmployee, PayslipItem
+    emp = PayrollEmployee(organization_id=run.organization_id, employee_code=f"SYN{run.id}", name="Synthetic Employee",
+                          country_code="IN", status="Active")
+    _db.add(emp)
+    _db.flush()
+    _db.add(PayslipItem(payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
+                        employee_name=emp.name))
+    _db.flush()
+
+_give_run_one_payslip(_readonly_run)
 
 # ── Org 2 — sweep must PAUSE advancement while a run is genuinely in flight ──
 _paused_org = _make_org_with_sub("STEP4PAUSED")

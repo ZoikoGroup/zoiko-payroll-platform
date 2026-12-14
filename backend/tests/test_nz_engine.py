@@ -58,11 +58,9 @@ def test_standard_pipeline_net_equals_nz_result():
     assert result.employer_pension == D("105.00")
 
 
-@pytest.mark.parametrize("mode", ["simple"])
-def test_simple_mode_still_refused(mode):
-    with pytest.raises(NZCalculationBlockedError) as raised:
-        calculate_payroll(_worked_example(), mode)
-    assert raised.value.key == "NZ_SIMPLE_MODE_UNSUPPORTED"
+def test_simple_mode_runs_without_statutory():
+    # Owner decision 2026-12-10: Simple Payroll is available in every country (gross minus unpaid leave).
+    assert calculate_payroll(_worked_example(), "simple").tds == 0
 
 
 # ── guards ──────────────────────────────────────────────────────────────────
@@ -70,8 +68,11 @@ def test_guards():
     _blocked(ctx(pay_date=None), E.PAY_DATE_MISSING)
     _blocked(ctx(pay_frequency="Daily"), E.FREQUENCY_UNSUPPORTED)
     assert engine.calculate(ctx(pay_frequency="FourWeekly"))["nz_result"]["frequency"] == "FOUR_WEEKLY"
-    _blocked(ctx(nz_employer_profile=None), E.EMPLOYER_PROFILE_MISSING)
-    _blocked(ctx(nz_employer_profile=employer(status="DRAFT")), "NZ_PROFILE_NOT_ACTIVE:employer_profile")
+    # Skip-and-continue (2026-12-10): the employer profile is not a calculation input; a missing or draft one no
+    # longer blocks (it is needed when the run is marked PAID).
+    assert engine.calculate(ctx(nz_employer_profile=None))["nz_result"]["frequency"]
+    assert engine.calculate(ctx(nz_employer_profile=employer(status="DRAFT")))["nz_result"]["frequency"]
+    # The engine still needs a tax profile; the service always supplies one (the recorded one, else main code M).
     _blocked(ctx(nz_tax_profile=None), E.TAX_PROFILE_MISSING)
     _blocked(ctx(nz_tax_profile=tax_profile(effective_from=date(2026, 5, 1))), "NZ_PROFILE_NOT_ACTIVE:tax_profile")
     _blocked(ctx(nz_tax_profile=tax_profile(residency_status="NON_RESIDENT")), E.NON_RESIDENT_UNSUPPORTED)
@@ -119,13 +120,17 @@ def test_a_legacy_marked_pack_calculates_when_its_values_are_present():
     assert marked["netPay"] == plain["netPay"] and marked["obligations"] == plain["obligations"]
 
 
-def test_empty_authority_tables_still_block_the_codes_that_need_them():
-    """The documented fallback covers only the main-code annualisation: an ME code still needs the IETC
-    table, which no document gives."""
+def test_empty_authority_tables_use_the_ird_standard_and_block_only_in_strict_mode():
+    """Owner decision 2026-12-12: an empty secondary / ND / IETC table uses the IRD 2026-27 code standard rows
+    (listed on the payslip); with nz_standard_values=False the code that needs the table still blocks."""
     pack = build_pack(drop_tables=("NZ_PAYE_METHOD", "NZ_SECONDARY_RATE", "NZ_ND_RATE", "NZ_IETC",
                                    "NZ_CS_VARIATION"))
     assert engine.calculate(ctx(pack=pack))["nz_warnings"]
-    _blocked(ctx(pack=pack, nz_tax_profile=tax_profile(tax_code="ME")), "NZ_TABLE_EMPTY:ietc_parameters")
+    for code in ("ME", "S", "SH"):
+        warnings = engine.calculate(ctx(pack=pack, nz_tax_profile=tax_profile(tax_code=code)))["nz_warnings"]
+        assert any("NZ_STANDARD_VALUE" in w for w in warnings), code
+    _blocked(ctx(pack=pack, nz_tax_profile=tax_profile(tax_code="ME"), nz_standard_values=False),
+             "NZ_TABLE_EMPTY:ietc_parameters")
 
 
 # ── determinism, trace, privacy, purity ─────────────────────────────────────

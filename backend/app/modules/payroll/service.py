@@ -236,7 +236,7 @@ def get_contribution_rates(
     db: Session, organization_id: int = None, *, country: str, tax_regime: str = None,
     filing_status: str = None, payroll_date=None,
 ) -> List[ContributionRate]:
-    from app.modules.payroll.engine.tax_resolver import _normalize_regime_label
+    from app.modules.payroll.engine.tax_resolver import _normalize_regime_label, rate_applies_to_regime
 
     query = db.query(ContributionRate)
     query = _apply_org_filter(query, ContributionRate, organization_id)
@@ -282,11 +282,9 @@ def get_contribution_rates(
         # wordier label ("New Tax Regime") than the short "New"/"Old" this
         # function is always called with, and an exact-match filter would
         # silently exclude it rather than just fail to prefer it.
-        rows = [
-            r for r in rows
-            if _normalize_regime_label(r.tax_regime) is None
-            or _normalize_regime_label(r.tax_regime) == tax_regime
-        ]
+        # India social-security rows (PF / ESI / PT / LWF / gratuity) apply under both regimes whatever their tag
+        # (owner decision 2026-12-10, tax_resolver.rate_applies_to_regime).
+        rows = [r for r in rows if rate_applies_to_regime(r, tax_regime, country)]
         rows.sort(key=lambda r: _normalize_regime_label(r.tax_regime) is not None)
     if not rows and organization_id:
         if not _seed_org_rates_for_country(db, organization_id, country, payroll_date=payroll_date):
@@ -1600,7 +1598,10 @@ def _check_missing_required_keys(rate_map: dict, slabs: list, country: str) -> L
         if req["side"] is not None:
             configured = row is not None and getattr(row, f"{req['side']}_rate_pct", None) is not None
         else:
-            configured = row is not None and row.flat_amount is not None
+            # A setting stored as a word (text_value, e.g. sa_rounding_mode = HALF_UP) is configured too;
+            # counting only flat_amount made every text setting look missing (Saudi runs, 2026-12-10).
+            configured = row is not None and (
+                row.flat_amount is not None or str(getattr(row, "text_value", None) or "").strip() != "")
         if not configured:
             missing.append({"key": req["key"], "side": req["side"], "label": req["label"]})
     return missing
@@ -18145,7 +18146,10 @@ def sg_pack_golden_check(db: Session, pack: JurisdictionPack) -> dict:
         rate_map, slabs = rows_on[pay_date]
         return {"rate_map": rate_map, "slabs": slabs}
 
-    return run_pack_golden_vectors(db, pack, _GOLDEN_FIXTURES_DIR_BY_COUNTRY["SG"], bind)
+    from app.modules.payroll.engine.countries.singapore import strict_mode
+
+    with strict_mode():         # verifies the PACK: a missing row is reported, never covered by a default (2026-12-13)
+        return run_pack_golden_vectors(db, pack, _GOLDEN_FIXTURES_DIR_BY_COUNTRY["SG"], bind)
 
 
 def _sg_activation_evidence_refusal(db: Session, pack: JurisdictionPack) -> Optional[str]:
@@ -18827,14 +18831,17 @@ def _sg_employee_ir21_case(db: Session, organization_id: int, employee_id: int) 
 
 
 def sg_payroll_preflight(db: Session, organization_id: int, run_id: int, today: Optional[date] = None) -> dict:
-    from app.modules.payroll.engine.countries.singapore import resolve_wage_month, SingaporeCalculationBlockedError
+    from app.modules.payroll.engine.countries.singapore import (
+        resolve_wage_month, SingaporeCalculationBlockedError, skip_and_continue,
+    )
     from app.modules.payroll.engine.jurisdictions.singapore import preflight as pf
 
     run = get_payroll_run_by_id(db, run_id, organization_id)
     today = today or date.today()
     checks = []
     try:
-        month_start, month_end, _late, basis = resolve_wage_month(run.pay_date, run.period_start, run.period_end)
+        with skip_and_continue():          # 2026-12-13: same wage month as the engine (period-end month for a two-month period)
+            month_start, month_end, _late, basis = resolve_wage_month(run.pay_date, run.period_start, run.period_end)
     except SingaporeCalculationBlockedError as exc:
         checks.append(pf.check(f"ENGINE_BLOCK:{exc.key}", pf.BLOCK, exc.reason, source="SG-011 wage month",
                                action="Use a payroll period within one calendar month"))
@@ -18925,9 +18932,9 @@ def _sg_labour_checks(db, run, employee, item, trace, rates, month_start, month_
                          facts, source="MOM Hours of work, overtime and rest day"))
     out.extend(labour.salary_timing_check(facts, run.period_end, run.pay_date, employee.date_of_leaving, rates))
     if not cf.get("employment_class"):
-        out.append(check("SG_EMPLOYMENT_CLASS_NOT_RECORDED", WARN, "employment class not recorded — payroll for this employee is "
-                         "blocked until it is recorded; platform workers, seafarers, overseas-only contracts and employer-of-record "
-                         "arrangements are not supported (SG-002)", facts, source="ZP-SG-ENG-001 SG-002",
+        out.append(check("SG_EMPLOYMENT_CLASS_NOT_RECORDED", WARN, "employment class not recorded — payroll calculates this "
+                         "employee as STANDARD until it is recorded; platform workers, seafarers, overseas-only contracts and "
+                         "employer-of-record arrangements are not supported (SG-002)", facts, source="ZP-SG-ENG-001 SG-002",
                          action="Record the employment class (STANDARD if none of the unsupported classes applies)"))
     if item is not None:
         statutory = Decimal(str(item.employee_pension or 0)) + Decimal(str(item.professional_tax or 0))
@@ -21667,6 +21674,14 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     from app.modules.payroll.italy_dormancy import refusal as _italy_refusal
     if _italy_refusal(country):
         raise BadRequestException(_italy_refusal(country))
+    # Mexico paused (2026-12-10, mexico_dormancy): the same.
+    from app.modules.payroll.mexico_dormancy import pause_refusal as _mexico_refusal
+    if _mexico_refusal(country):
+        raise BadRequestException(_mexico_refusal(country))
+    # Brazil paused (2026-12-10, brazil_dormancy): the same.
+    from app.modules.payroll.brazil_dormancy import pause_refusal as _brazil_refusal
+    if _brazil_refusal(country):
+        raise BadRequestException(_brazil_refusal(country))
     # Pay schedule (venu 2026-12-03): a non-monthly preview pays CTC / periods
     # per year with the frequency passed to the calculator, exactly like a run
     # created with that schedule (see _compute_payslip_values).
@@ -21757,7 +21772,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     # with what generate_payslips_for_run would actually do for the same
     # employee — _resolve_employee_calc_inputs already gets this right;
     # this mirrors it here.
-    _country_rate_cache: dict = {country: (rate_map, slabs, _canonical_rates, _pack)}
+    # Keyed by (country, tax regime) since 2026-12-10: the run resolves each employee's rates WITH their own
+    # tax_regime (_resolve_employee_calc_inputs), so the preview must too - resolving India without it mixed the Old
+    # and New regime rows and showed an Old-regime employee a tax figure that was neither regime.
+    _country_rate_cache: dict = {(country, None): (rate_map, slabs, _canonical_rates, _pack)}
 
     # Policy switch read once for the batch (India CTC convention).
     _ctc_includes_employer = _ctc_includes_employer_contributions(db, organization_id) if country != "MX" else False
@@ -21779,12 +21797,14 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # priced with THIS employee's own country's rates.
                 _ctc_country = _resolve_employee_country(db, organization_id, getattr(emp, "country_code", None)) or country
                 if _ctc_country == "IN":
-                    if _ctc_country not in _country_rate_cache:
-                        _country_rate_cache[_ctc_country] = _resolve_effective_rate_inputs(
+                    _ctc_key = (_ctc_country, getattr(emp, "tax_regime", None))
+                    if _ctc_key not in _country_rate_cache:
+                        _country_rate_cache[_ctc_key] = _resolve_effective_rate_inputs(
                             db, organization_id, _ctc_country, period_end or date.today(), org_opted_in,
+                            tax_regime=_ctc_key[1],
                         )
                     monthly_gross = _monthly_gross_for(
-                        db, organization_id, emp, "IN", _country_rate_cache[_ctc_country][0], allowance_components,
+                        db, organization_id, emp, "IN", _country_rate_cache[_ctc_key][0], allowance_components,
                         as_of=period_end or date.today(), calculation_mode=calculation_mode, includes_employer=True)
 
             # Fixed 30-Day: count unpaid leave days from attendance records
@@ -21824,11 +21844,12 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             # does for every other entry point), not the caller's top-level
             # argument unconditionally — see _country_rate_cache's comment above.
             _emp_rate_date = (pay_date or period_end or date.today()) if emp_country == "JP" else (period_end or date.today())
-            if emp_country not in _country_rate_cache:
-                _country_rate_cache[emp_country] = _resolve_effective_rate_inputs(
-                    db, organization_id, emp_country, _emp_rate_date, org_opted_in,
+            _rate_key = (emp_country, getattr(emp, "tax_regime", None))
+            if _rate_key not in _country_rate_cache:
+                _country_rate_cache[_rate_key] = _resolve_effective_rate_inputs(
+                    db, organization_id, emp_country, _emp_rate_date, org_opted_in, tax_regime=_rate_key[1],
                 )
-            emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[emp_country]
+            emp_rate_map, emp_slabs, _emp_canonical_rates, _emp_pack = _country_rate_cache[_rate_key]
 
             work_state = getattr(emp, "work_state", None)
             # Phase 7 fix (Germany) + Canada filing-status caching (main) both
@@ -21962,8 +21983,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             )
             # Malaysia (ZP-MY-ENG-001 Phase 5): inputs in force on the run's pay date,
             # and the pay period (MY-006) the preview context does not otherwise carry.
+            # No pay date yet (2026-12-11, nobody blocked): the period end, else today.
             my_inputs = (
-                jurisdiction_hooks.call("MY", "calc_inputs", db, None, emp, None, as_of=pay_date,
+                jurisdiction_hooks.call("MY", "calc_inputs", db, None, emp, None,
+                                        as_of=(pay_date or period_end or date.today()),
                                         period=(period_start, period_end) if period_start and period_end else None)
                 if emp_country == "MY" else None
             )
@@ -22258,6 +22281,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 })
                 continue
 
+            # Sweden keeps its preliminary tax in se_preliminary_tax (inside se_employee_total), never in tds:
+            # show it as the income tax, not as part of "Other deductions".
+            income_tax = calc.tds
+            if emp_country == "SE":
+                income_tax += getattr(calc, "se_preliminary_tax", None) or Decimal("0")
             results.append({
                 "employeeId": emp.id,
                 "country": emp_country,
@@ -22271,7 +22299,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "perDaySalary": float(calc.per_day_salary),
                 "monthlyGross": float(calc.gross),
                 "allowanceItems": [{"key": i["key"], "label": i["label"], "amount": float(i["amount"])} for i in allowance_items],
-                "monthlyTax": float(calc.tds),
+                "monthlyTax": float(income_tax),
                 # Canada: the parts of monthlyTax, so the run can show Federal and
                 # Provincial separately (they add up to monthlyTax, less TD1X extra).
                 "federalIncomeTax": float(calc.federal_income_tax),
@@ -22313,7 +22341,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # and "Taxes" are non-overlapping components that add up to the
                 # actual total deduction, matching how the UI displays them side
                 # by side (see get_bank_transfer_summary for the same tds overlap).
-                "monthlyContributions": float(calc.total_deductions - calc.tds),
+                "monthlyContributions": float(calc.total_deductions - income_tax),
                 "monthlyNet": float(calc.net_pay),
                 "employerPf": float(calc.employer_pf),
                 "employerEps": float(calc.employer_eps),
@@ -22343,8 +22371,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "employerQcLabourStandards": float(calc.employer_qc_labour_standards),
                 "taxSlabRate": (
                     _au_payg_basis_label(calc) if emp_country == "AU"
-                    else _get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country, annual_tax=calc.annual_tax,
-                                         taxable_income=calc.taxable_income_annual)
+                    else _rate_badge(_get_slab_label(calc.gross * MONTHS_PER_YEAR, emp_slabs, emp_country,
+                                                     annual_tax=calc.annual_tax, taxable_income=calc.taxable_income_annual),
+                                     calc.tds, calc.gross)
                 ),
             })
             if emp_country == "CH":
@@ -22485,6 +22514,22 @@ def au_deduction_breakdown(trace, tds, mls, stsl, statutory) -> list:
                   "status": "APPLICABLE" if statutory > zero else "NOT_APPLICABLE",
                   "basis": "Active deduction order(s)." if statutory > zero else "No active order."})
     return lines
+
+
+def _rate_badge(label, tax, gross) -> str:
+    """The run grid's small rate badge. A pack whose first table row is a rule, not a tax band (Malaysia: "PCB_NORMAL: Basic
+    salary - ..."), used to print that sentence beside the tax amount (QA bug 9); such a label is replaced by the effective
+    rate this month (tax / gross, whole percent). A real rate label ("12%", "Nil (87A rebate)", "—") is kept as it is."""
+    text = str(label or "—")
+    if text == "—" or "%" in text or text.lower().startswith("nil"):
+        return text
+    try:
+        gross_value = Decimal(str(gross or 0))
+        if gross_value <= 0:
+            return "—"
+        return f"{(Decimal(str(tax or 0)) * 100 / gross_value).quantize(Decimal('1'), rounding=ROUND_HALF_UP)}%"
+    except (ArithmeticError, ValueError, TypeError):
+        return "—"
 
 
 def _get_slab_label(annual_income: Decimal, slabs: List[TaxSlab], country: str,
@@ -24640,10 +24685,13 @@ def _sg_wage_date(run: PayrollRun):
     month-to-date aggregation all key on it. A period the engine will BLOCK
     (two calendar months) falls back to the pay date here — the engine
     itself raises the block."""
-    from app.modules.payroll.engine.countries.singapore import SingaporeCalculationBlockedError, resolve_wage_month
+    from app.modules.payroll.engine.countries.singapore import (
+        SingaporeCalculationBlockedError, resolve_wage_month, skip_and_continue,
+    )
 
     try:
-        return resolve_wage_month(run.pay_date, run.period_start, run.period_end)[1]
+        with skip_and_continue():          # 2026-12-13: a two-month period uses the period-end month, as the engine does
+            return resolve_wage_month(run.pay_date, run.period_start, run.period_end)[1]
     except SingaporeCalculationBlockedError:
         return run.pay_date
 
@@ -24844,14 +24892,10 @@ def _sg_employment_inputs(db: Session, organization_id: int, employee, period_st
     DATE of every unpaid attendance day in the period — the same records
     _count_unpaid_leave_days counts ("absent", or "leave" with leave_type
     unpaid / None), so both paths agree on what is unpaid."""
+    # Skip-and-continue (owner decision 2026-12-13): an unrecorded employment class no longer blocks the employee
+    # (Group B Part 4 had made it a block); the engine calculates it as STANDARD and records SG_EMPLOYMENT_CLASS_STANDARD,
+    # and readiness / the preflight still ask for it.
     cf = employee.compliance_fields or {}
-    if not cf.get("employment_class"):
-        # A required fact, shared by the preview and the real run (the only two callers). Before Group B Part 4 an unrecorded class
-        # was calculated as STANDARD with a preflight warning; it now blocks THIS employee (Singapore's real run stays all-or-nothing, SG-043).
-        from app.modules.payroll.engine.countries.singapore import (
-            SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON, SingaporeCalculationBlockedError)
-
-        raise SingaporeCalculationBlockedError("employment_class", SG_EMPLOYMENT_CLASS_NOT_RECORDED_REASON, getattr(employee, "organization_id", None))
     dates = []
     if period_start and period_end and period_end >= period_start:
         if attendance_records is None:
@@ -29321,7 +29365,7 @@ def generate_payslip_for_employee(
         employee_name = getattr(employee, "name", None) or f"Employee #{employee.id}"
         db.add(PayslipItem(
             payroll_run_id=run.id, employee_id=employee.id, organization_id=run.organization_id,
-            employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+            employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED, department=getattr(employee, "department", None),
             germany_calculation_snapshot=exc.trace,
             notes=f"[{exc.error_code}] {exc.message}",
         ))
@@ -29348,7 +29392,7 @@ def _record_country_not_entitled_item(db: Session, run: PayrollRun, emp: Payroll
     employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
     db.add(PayslipItem(
         payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-        employee_name=employee_name, country_code=emp.country_code, status=PayslipStatus.FAILED,
+        employee_name=employee_name, country_code=emp.country_code, status=PayslipStatus.FAILED, department=getattr(emp, "department", None),
         notes=f"[COUNTRY_NOT_ENTITLED] {reason}"[:2000],
     ))
     db.flush()
@@ -29473,7 +29517,7 @@ def _record_blocked_payslip(db: Session, run: PayrollRun, emp, country: str, exc
     reason = getattr(exc, "reason", None) or str(exc)
     db.add(PayslipItem(
         payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-        employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+        employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED, department=getattr(emp, "department", None),
         notes=f"[{key}] {reason}"[:2000],
     ))
     db.flush()
@@ -29724,7 +29768,7 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
             employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
             blocked_item = PayslipItem(
                 payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-                employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+                employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED, department=getattr(emp, "department", None),
                 mx_calculation_snapshot=_mx_run.blocked_snapshot(exc), notes=f"[{exc.key}] {exc.reason}"[:2000],
             )
             db.add(blocked_item)
@@ -29740,7 +29784,7 @@ def _generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: in
             employee_name = getattr(emp, "name", None) or f"Employee #{emp.id}"
             db.add(PayslipItem(
                 payroll_run_id=run.id, employee_id=emp.id, organization_id=run.organization_id,
-                employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED,
+                employee_name=employee_name, country_code=country, status=PayslipStatus.FAILED, department=getattr(emp, "department", None),
                 germany_calculation_snapshot=exc.trace,
                 # Phase 8BS: `notes` was left NULL on every blocked Germany
                 # payslip — the ONLY place the block reason ever reached
@@ -33054,12 +33098,19 @@ def _split_period_salary(
 ) -> tuple:
     """Split period gross into (basic, hra, special, allowance_items, allowance_total).
 
-    Uses stored basic/hra when both are explicitly set; otherwise Japan puts
+    Uses stored basic/hra when both are explicitly set; otherwise Japan (and Poland and Malaysia, always) put
     the full non-allowance salary into Basic (no India-style HRA/Special split,
     which japan.py treats as unreviewed OTHER_EARNINGS), and other countries
     use the org's Basic/HRA policy percentages.
     """
     allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
+    if (country or "").upper() in ("PL", "MY", "BE", "NZ"):   # BE: owner decision 2026-12-11; NZ: 2026-12-12 (all salary)
+        # Owner decisions 2026-12-10 (Poland, then Malaysia): pay is the monthly salary (SALARY component); the org's
+        # basic/HRA/special split is an India structure with no Polish or Malaysian pay component. Named allowances stay
+        # separate lines; the engine maps them to ALLOWANCE (ordinary remuneration). New Zealand (2026-12-12): the engine
+        # reads SALARY = basic and treats the rest as OTHER_EARNINGS, so a stored 50/20 split blocked every employee.
+        basic = _round2(monthly_gross - allowance_total)
+        return basic, Decimal("0"), Decimal("0"), allowance_items, allowance_total
     stored_basic = getattr(employee, "basic", None)
     stored_hra = getattr(employee, "hra", None)
     if stored_basic is not None and stored_hra is not None:
@@ -33161,7 +33212,7 @@ def _fill_missing_basic_hra(fields: dict, db: Session = None, organization_id: O
     Germany, Japan and South Africa are left blank (2026-12-11): none has an HRA structure (the Japan engine reads the whole monthly salary
     as Basic; the ZA engine refuses an invented "OTHER_EARNINGS" component as REVIEW, which blocked every template-imported employee), so a CTC-only employee must not be stored with an invented 50/20 Basic/Housing split (it then printed "Housing Allowance" and
     "Other Allowances" on the payslip)."""
-    if (fields.get("country_code") or "").upper() in ("DE", "JP", "ZA"):
+    if (fields.get("country_code") or "").upper() in ("DE", "JP", "ZA", "NZ"):
         return
     if fields.get("basic") is None or fields.get("hra") is None:
         default_basic, default_hra = _default_basic_hra_from_ctc(fields.get("ctc"), db, organization_id)
@@ -34460,6 +34511,23 @@ def _record_run_exclusions(db: Session, run: PayrollRun, organization_id: int, r
     db.commit()
 
 
+def _discard_run_if_empty(db: Session, run_id: int) -> bool:
+    """Delete a just-created run that ended up with no payslips at all, so a failed or empty generation never leaves a
+    0-employee run in the list. Returns True when the run was removed. Never raises: a failure here is logged and the
+    caller's own error (if any) is what the user sees."""
+    try:
+        db.rollback()
+        if db.query(PayslipItem.id).filter(PayslipItem.payroll_run_id == run_id).first() is not None:
+            return False
+        db.query(PayrollRun).filter(PayrollRun.id == run_id).delete(synchronize_session=False)
+        db.commit()
+        return True
+    except Exception:                                    # noqa: BLE001 - cleanup must not hide the original error
+        db.rollback()
+        logging.getLogger("zoiko").exception("[payroll-run] could not remove empty run %s after payslip generation", run_id)
+        return False
+
+
 def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, organization_id: int = None) -> PayrollRun:
     # Resolve and store the calculation mode on the run for auditing
     calculation_mode = _resolve_calculation_mode(db, organization_id, data.calculation_mode)
@@ -34508,9 +34576,12 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     existing_run = duplicate_query.first()
 
     if existing_run is not None:
+        # A FAILED row is not "covered": running payroll again for the period retries that employee (the generator
+        # replaces the old FAILED row), the same rule generate_payslips_for_run already applies. It used to count as
+        # covered, so a fixed employee stayed Failed for good while the preview said Ready.
         covered_ids = {
             row.employee_id for row in db.query(PayslipItem.employee_id).filter(
-                PayslipItem.payroll_run_id == existing_run.id,
+                PayslipItem.payroll_run_id == existing_run.id, PayslipItem.status != PayslipStatus.FAILED,
             ).all()
         }
         new_employee_ids = target_employee_ids - covered_ids
@@ -34559,6 +34630,12 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     _left_out: list = []
     if data.auto_generate_payslips:
         _keep, _left_out = _run_candidates(db, organization_id, target_employee_ids, data.period_start)
+        if not _keep:
+            # Nobody in this request can be paid for the period: refuse instead of saving a run with 0 employees.
+            reasons = "; ".join(f"{x['name']}: {x['reason']}" for x in _left_out[:5])
+            raise BadRequestException(
+                "No payroll run was created: none of the selected employees can be paid for this period"
+                + (f" ({reasons})." if reasons else " (no active employees selected)."))
         _refuse_if_selected_employees_blocked(db, organization_id, _keep, data)
         override = enforce_attendance_readiness(
             db, organization_id, data.period_start, data.period_end,
@@ -34601,7 +34678,13 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
         _record_attendance_override(db, run, override, created_by)
 
     if data.auto_generate_payslips:
-        run = generate_payslips_for_run(db, run, organization_id, employee_ids=data.employeeIds)
+        try:
+            run = generate_payslips_for_run(db, run, organization_id, employee_ids=data.employeeIds)
+        except Exception:
+            # The run row is already saved; a generation failure used to leave it behind as an empty Draft
+            # (listed with 0 employees / $0, and approvable). Remove it when it holds no payslips, then re-raise.
+            _discard_run_if_empty(db, run.id)
+            raise
         _record_run_exclusions(db, run, organization_id, data.employeeIds, _left_out)
 
     log_activity(db, organization_id, f"Payroll run '{run.period_label}' created.",
@@ -35191,6 +35274,18 @@ def advance_payroll_run_status(
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail="This run has already reached its final status.")
 
     next_status = PAYROLL_STATUS_ORDER[current_idx + 1]
+    # A run with no payslips has nothing to approve, authorize or pay (it used to pass every step: an Approved
+    # Cayman run with 0 employees / $0 was seen in production). A run whose rows are all FAILED does have employees: the
+    # FAILED-row check below (and each country's own preflight) stops its approval with the reasons instead.
+    has_payslips = db.query(PayslipItem.id).filter(
+        PayslipItem.payroll_run_id == run.id,
+    ).first() is not None
+    if not has_payslips:
+        raise HTTPException(
+            http_status.HTTP_409_CONFLICT,
+            detail="This run has no employees, so it cannot be approved, authorized or paid. "
+                   "Delete it and create the run again with the employees to pay.",
+        )
     if next_status == PayrollStatus.PAID:
         unresolved_statuses = {
             item_status for (item_status,) in db.query(PayslipItem.status).filter(
@@ -35219,6 +35314,19 @@ def advance_payroll_run_status(
     for country in jurisdiction_hooks.countries():
         if _run_has_country_payslips(db, run, country):
             jurisdiction_hooks.call(country, "before_run_transition", db, run, next_status, approver_id)
+    # A FAILED payslip (the employee could not be calculated) stops APPROVAL, not just Paid: approving used to work and the
+    # run then stuck at Paid. Every name and reason is listed; Recalculate that employee (or untick them and run again).
+    if next_status == PayrollStatus.APPROVED:
+        failed = db.query(PayslipItem.employee_name, PayslipItem.notes).filter(
+            PayslipItem.payroll_run_id == run.id, PayslipItem.status == PayslipStatus.FAILED,
+        ).all()
+        if failed:
+            listed = "; ".join(f"{name}: {(notes or 'could not be calculated')[:200]}" for name, notes in failed[:10])
+            raise HTTPException(
+                http_status.HTTP_409_CONFLICT,
+                detail=f"{len(failed)} payslip(s) in this run failed and must be fixed before approval - {listed}. "
+                       "Fix the cause, then Recalculate those employees in the run.",
+            )
     # Approval history (Payslips › Review & Approval): written in the same
     # transaction as the change, so a status and its event never diverge.
     db.add(PayrollRunStatusEvent(
@@ -36720,7 +36828,7 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
     # not just the affected row. Coalesce to 0 so old rows still serialize.
     z = Decimal("0")
     run_status = _status_value(run.status) if run is not None else None
-    return {
+    out = {
         "id": item.id,
         "runId": item.payroll_run_id,
         "runStatus": run_status,
@@ -36923,6 +37031,9 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "nzCalculationSnapshot": (
             {k: v for k, v in (item.nz_calculation_snapshot or {}).items() if k != "frozenContext"}
             if (item.country_code or country) == "NZ" and item.nz_calculation_snapshot else None),
+        # Sweden: the employee deductions kept only in the frozen se_calculation_snapshot (preliminary tax,
+        # occupational pension) so the payslip can itemise them; SE only.
+        "seDeductions": _se_payslip_deductions(item) if (item.country_code or country) == "SE" else None,
         # Poland (ZP-PL-ENG-001): the frozen pl_result; the frozen inputs
         # (frozenContext) stay server-side.
         "plCalculationSnapshot": (
@@ -36943,7 +37054,13 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
         "beCalculationSnapshot": (
             _be_snapshot_view(item.be_calculation_snapshot)
             if (item.country_code or country) == "BE" and item.be_calculation_snapshot else None),
+        # Ireland: USC / PRSI / MyFutureFund / LPT kept only in the frozen ie_calculation_snapshot (PAYE is `tds`); IE only.
+        "ieDeductions": _ie_payslip_deductions(item) if (item.country_code or country) == "IE" else None,
     }
+    # The snapshot-only deduction lines the PDF prints (PL / MY / SE / IE / JP), so the on-screen payslip lists the same lines.
+    out["snapshotDeductionLines"] = _payslip_snapshot_deduction_lines(
+        out, str(item.country_code or country or "").strip().upper())
+    return out
 
 
 def list_payslips(db: Session, organization_id: int = None, search: str = None,
@@ -37492,6 +37609,12 @@ def _ssn_last_four(value) -> Optional[str]:
     return f"XXX-XX-{digits[-4:]}" if len(digits) >= 4 else None
 
 
+def _sin_masked(value) -> Optional[str]:
+    """Canadian SIN as printed on a payslip: XXX-XXX-123 (never the full number)."""
+    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+    return f"XXX-XXX-{digits[-3:]}" if len(digits) >= 3 else None
+
+
 def _payslip_identity_rows(country: str, data: dict) -> list:
     """Country-appropriate identity/bank-routing fields for the payslip's
     three PAN/UAN/IFSC row slots. India uses its own dedicated pan/uan/ifsc
@@ -37512,7 +37635,10 @@ def _payslip_identity_rows(country: str, data: dict) -> list:
         "US": [("SSN", _ssn_last_four(cf.get("ssn"))), ("Filing Status", cf.get("w4_filing_status")), ("ABA Routing No.", cf.get("aba_routing_number"))],
         "UK": [("NINO", cf.get("nino")), ("Tax Code", cf.get("paye_tax_code")), ("Sort Code", cf.get("sort_code"))],
         "AU": [("TFN", cf.get("tfn")), ("Super Fund USI", cf.get("super_fund_usi")), ("BSB Code", cf.get("bsb_code"))],
-        "CA": [("SIN", cf.get("sin")), ("Province", cf.get("province")), ("Transit No.", cf.get("transit_number"))],
+        # Canada: the SIN is masked to its last three digits (it was printed in full), and the third slot is the TD1
+        # claim amount - Transit / Institution are already printed by the bank-details block below (was shown twice).
+        "CA": [("SIN", _sin_masked(cf.get("sin"))), ("Province", cf.get("province")),
+               ("TD1 Claim Amount", cf.get("td1_claim_amount"))],
         "DE": [("Steuer-ID", cf.get("steuer_id")), ("Steuerklasse", cf.get("steuerklasse")), ("IBAN", cf.get("iban"))],
         # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
         # mirrors frontend/src/utils/jurisdictionLabels.js's IDENTITY_FIELD.
@@ -37772,31 +37898,7 @@ def payslip_line_items_coded(data: dict, country: str):
         church_tax_val = float(data.get("churchTax", 0) or 0)
         if church_tax_val > 0:
             deduction_items.append(("church_tax", "Kirchensteuer", church_tax_val))
-    other_labels = {
-        "CA": {"socialSecurity": "Canada Pension Plan (CPP)"},
-        "AU": {"medicare": "Medicare Levy Surcharge (MLS)", "studyLoanDeduction": "Study and Training Support Loan (STSL)"},
-        # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
-        # real terms verified from each country's own engine module
-        # docstring. `employeePension` and `niEmployee` are both reused/
-        # repurposed fields in these countries, NOT a literal pension or UK
-        # National Insurance — see barbados.py/dominican_republic.py/
-        # jamaica.py's own comments on those fields.
-        "BB": {"socialSecurity": "NIS", "employeePension": "Reserve & Retraining (R&R) Levy"},
-        "DO": {"socialSecurity": "SFS (Seguro Familiar de Salud)", "employeePension": "Pension (SVDS)"},
-        "GY": {"socialSecurity": "NIS"},
-        "JM": {"socialSecurity": "NIS", "employeePension": "National Housing Trust (NHT)", "niEmployee": "Education Tax"},
-        "TT": {"socialSecurity": "NIS"},
-        "BS": {"socialSecurity": "NIB"},
-        "KY": {"socialSecurity": "NIB Pension"},
-        # Singapore reuses employee_pension for employee CPF.
-        "SG": {"employeePension": "CPF (Employee)"},
-        # Hong Kong: MPF employee mandatory contribution — never an income
-        # tax line (no `tds` is ever set for HK).
-        "HK": {"employeePension": "MPF Mandatory Contribution (Employee)"},
-        # South Africa: the employee retirement-fund contribution travels in `employee_pension` (south_africa.py); never the UK's
-        # "Workplace Pension". (UIF is `esi`, labelled above; South Africa has no "Social Security" line.)
-        "ZA": {"employeePension": "Retirement Fund Contribution (Employee)"},
-    }.get(country, {})
+    other_labels = _PAYSLIP_OTHER_LABELS.get(country, {})
     for lbl, key in [
         (other_labels.get("socialSecurity", "Social Security"), "socialSecurity"),
         (other_labels.get("medicare", "Medicare"), "medicare"),
@@ -37822,7 +37924,8 @@ def payslip_line_items_coded(data: dict, country: str):
         v = float(data.get("auStatutoryDeductionsTotal", 0) or 0)
         if v > 0:
             deduction_items.append((_LINE_CODES["auStatutoryDeductionsTotal"], "Child Support / Garnishee Orders", v))
-    if country == "US":
+    # Puerto Rico's SINOT (state disability) travels in the same field, so it is listed for PR too.
+    if country in ("US", "PR"):
         for lbl, key in [
             ("State Disability Insurance", "stateDisabilityInsurance"),
             ("State Payroll Programs (e.g. Paid Leave/TDI)", "stateProgramDeductions"),
@@ -37846,6 +37949,68 @@ def payslip_line_items_coded(data: dict, country: str):
     # visible to admins on the Payroll Register / Run Detail views, which
     # are internal cost-review screens, not the payslip document itself.
     return earnings_items, deduction_items
+
+
+# How each country writes money on a payslip: thousands separator, decimal separator, symbol before / after, space between
+# symbol and number. Same table as frontend/src/utils/currency.js COUNTRY_MONEY_STYLE (a test keeps them identical). QA bug 11:
+# a Dutch payslip read "1,583.33" on the PDF, "€1.583,33" on screen and "1.583,33 €" in the run preview.
+_COUNTRY_MONEY_STYLE = {
+    "NL": {"group": ".", "decimal": ",", "symbolFirst": True, "space": True},
+    "BE": {"group": ".", "decimal": ",", "symbolFirst": True, "space": True},
+    "AT": {"group": ".", "decimal": ",", "symbolFirst": True, "space": True},
+    "DE": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
+    "IT": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
+    "ES": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
+    "PT": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
+    "FR": {"group": " ", "decimal": ",", "symbolFirst": False, "space": True},
+    "IE": {"group": ",", "decimal": ".", "symbolFirst": True, "space": False},
+}
+
+
+def _styled_number(value, style) -> str:
+    """2 decimals with the style's separators (1583.33 -> "1.583,33" for the Netherlands)."""
+    text = f"{abs(float(value or 0)):,.2f}"
+    text = text.replace(",", "\x00").replace(".", style["decimal"]).replace("\x00", style["group"])
+    return ("-" if float(value or 0) < 0 else "") + text
+
+
+def _styled_money(value, symbol, style) -> str:
+    number = _styled_number(value, style)
+    gap = " " if style["space"] else ""
+    return f"{symbol}{gap}{number}" if style["symbolFirst"] else f"{number}{gap}{symbol}"
+
+
+# Per-country names of the employee deductions carried on the generic fields (payslip_line_items_coded). The on-screen
+# payslip uses the same names (frontend/src/utils/jurisdictionLabels.js); a test keeps the two identical (QA bug 10).
+_PAYSLIP_OTHER_LABELS = {
+    "CA": {"socialSecurity": "Canada Pension Plan (CPP)"},
+    "AU": {"medicare": "Medicare Levy Surcharge (MLS)", "studyLoanDeduction": "Study and Training Support Loan (STSL)"},
+    # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
+    # real terms verified from each country's own engine module
+    # docstring. `employeePension` and `niEmployee` are both reused/
+    # repurposed fields in these countries, NOT a literal pension or UK
+    # National Insurance — see barbados.py/dominican_republic.py/
+    # jamaica.py's own comments on those fields.
+    "BB": {"socialSecurity": "NIS", "employeePension": "Reserve & Retraining (R&R) Levy"},
+    "DO": {"socialSecurity": "SFS (Seguro Familiar de Salud)", "employeePension": "Pension (SVDS)"},
+    "GY": {"socialSecurity": "NIS"},
+    "JM": {"socialSecurity": "NIS", "employeePension": "National Housing Trust (NHT)", "niEmployee": "Education Tax"},
+    "TT": {"socialSecurity": "NIS"},
+    "BS": {"socialSecurity": "NIB"},
+    "KY": {"socialSecurity": "NIB Pension", "employeePension": "Mandatory Pension (Employee)"},
+    # Singapore reuses employee_pension for employee CPF.
+    "SG": {"employeePension": "CPF (Employee)"},
+    # Hong Kong: MPF employee mandatory contribution — never an income
+    # tax line (no `tds` is ever set for HK).
+    "HK": {"employeePension": "MPF Mandatory Contribution (Employee)"},
+    # South Africa: the employee retirement-fund contribution travels in `employee_pension` (south_africa.py); never the UK's
+    # "Workplace Pension". (UIF is `esi`, labelled above; South Africa has no "Social Security" line.)
+    "ZA": {"employeePension": "Retirement Fund Contribution (Employee)"},
+    # Saudi Arabia (ZP-SA-ENG-001): the employee GOSI branches, as the run preview and on-screen payslip name them.
+    "SA": {"socialSecurity": "GOSI SANED / Unemployment (Employee)", "employeePension": "GOSI Pension (Employee)"},
+    # Brazil: the employee INSS share and the FGTS line, as the on-screen payslip names them.
+    "BR": {"socialSecurity": "INSS", "employeePension": "FGTS"},
+}
 
 
 # Stored payslip field -> stable line code (payslip_line_items_coded).
@@ -37890,6 +38055,50 @@ def _de_social_insurance_split(item) -> Optional[dict]:
     return parts if abs(sum(parts.values()) - stored) < 0.015 else None
 
 
+def _se_payslip_deductions(item) -> Optional[dict]:
+    """{"preliminaryTax", "pensionEmployee"} (floats) read from the frozen Sweden calculation, never recomputed. None without one."""
+    snap = getattr(item, "se_calculation_snapshot", None) or {}
+    if not snap:
+        return None
+
+    def amount(value) -> float:
+        try:
+            return float(value or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    return {"preliminaryTax": amount((snap.get("withholding") or {}).get("amount")),
+            "pensionEmployee": amount((snap.get("pension") or {}).get("employee"))}
+
+
+def _ie_payslip_deductions(item) -> Optional[dict]:
+    """{"usc", "prsiEmployee", "myFutureFundEmployee", "lpt"} (floats) read from the frozen Ireland calculation, never recomputed.
+    PAYE is the `tds` line. None without a snapshot."""
+    snap = getattr(item, "ie_calculation_snapshot", None) or {}
+    if not snap:
+        return None
+
+    def amount(section) -> float:
+        try:
+            return float(section or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    return {"usc": amount((snap.get("usc") or {}).get("amount")),
+            "prsiEmployee": amount((snap.get("prsi") or {}).get("employee")),
+            "myFutureFundEmployee": amount((snap.get("myfuturefund") or {}).get("employee")),
+            "lpt": amount((snap.get("lpt") or {}).get("amount"))}
+
+
+def _payslip_snapshot_deduction_lines(data: dict, country: str) -> list:
+    """[{code, label, amount}] of the employee deductions a payslip keeps only in its frozen calculation (PL / MY / SE / IE / JP),
+    exactly the lines the PDF prints, so the on-screen payslip shows the same lines from one source."""
+    lines = list(_snapshot_deduction_lines(data, country, with_codes=True))
+    if country == "JP":
+        lines.extend(_jp_deduction_lines(data))
+    return [{"code": code, "label": label, "amount": value} for code, label, value in lines]
+
+
 def _jp_deduction_lines(data: dict) -> list:
     """[(code, label, amount)] for the Japan employee deductions kept in the frozen calculation (health, long-term care, employees' pension,
     child support, employment insurance, resident tax; zero lines omitted). Read as stored, never recomputed. Withholding income tax is the
@@ -37909,8 +38118,8 @@ def _jp_deduction_lines(data: dict) -> list:
 
 
 def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False) -> list:
-    """[(label, amount)] of the employee contributions a Poland / Malaysia
-    payslip keeps in its frozen snapshot (zero lines omitted). Read as stored —
+    """[(label, amount)] of the employee contributions a Poland / Malaysia /
+    Sweden payslip keeps in its frozen snapshot (zero lines omitted). Read as stored —
     never recomputed. Empty for every other country or without a snapshot.
     with_codes=True: [(code, label, amount)] (code = snapshot_<key>)."""
     def amount(value) -> float:
@@ -37933,6 +38142,18 @@ def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False
         lines.append(("snapshot_pl_health", "Health contribution (zdrowotna)", amount(snap.get("pl_health"))))
         lines.append(("snapshot_pl_ppk_employee", "PPK (Employee)",
                       sum(amount(v) for v in (snap.get("pl_ppk_employee") or {}).values())))
+    elif country == "SE":
+        # Sweden's preliminary tax is never the `tds` line (tds stays 0), so it is listed here.
+        se = data.get("seDeductions") or {}
+        lines.append(("snapshot_se_preliminary_tax", "Preliminary Tax (Skatteavdrag)", amount(se.get("preliminaryTax"))))
+        lines.append(("snapshot_se_pension_employee", "Occupational Pension (Employee)", amount(se.get("pensionEmployee"))))
+    elif country == "IE":
+        # Ireland: PAYE is the `tds` line; USC / PRSI / MyFutureFund / LPT live only in the frozen calculation.
+        ie = data.get("ieDeductions") or {}
+        lines.append(("snapshot_ie_usc", "USC (Universal Social Charge)", amount(ie.get("usc"))))
+        lines.append(("snapshot_ie_prsi_employee", "PRSI (Employee)", amount(ie.get("prsiEmployee"))))
+        lines.append(("snapshot_ie_mff_employee", "MyFutureFund (Employee)", amount(ie.get("myFutureFundEmployee"))))
+        lines.append(("snapshot_ie_lpt", "Local Property Tax", amount(ie.get("lpt"))))
     if with_codes:
         return [(code, label, value) for code, label, value in lines if value > 0]
     return [(label, value) for _code, label, value in lines if value > 0]
@@ -38161,16 +38382,17 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         if _ae_pdf is not None:
             return _ae_pdf
     sym = _get_currency_symbol(country)
-    _de = (country or "").upper() == "DE"
+    # QA bug 11: the country's own way of writing money (Netherlands "€ 1.583,33", Germany "1.583,33 €", Ireland
+    # "€1,583.33"), the same as the on-screen payslip and the run preview. Countries not listed keep "€ 1,583.33".
+    _style = _COUNTRY_MONEY_STYLE.get((country or "").upper())
 
     def _num(v):
-        s = f"{v:,.2f}"
-        return s.replace(",", "\x00").replace(".", ",").replace("\x00", ".") if _de else s        # Germany: 6.000,00
+        return _styled_number(v, _style) if _style else f"{v:,.2f}"
 
     def fmt(val):
         v = float(val or 0)
-        if _de:
-            return f"{_num(v)} {sym}"
+        if _style:
+            return _styled_money(v, sym, _style)
         if v == 0:
             return f"{sym} 0.00"
         return f"{sym} {v:,.2f}"
@@ -38359,11 +38581,26 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
             lx = col_x[i * 2]
             vx = col_x[i * 2 + 1]
             c.setFillColor(gray_900)
-            c.setFont(FB, 10)
+            # A long label ("Institution number") used to run into its value: shrink it to fit its column.
+            from reportlab.pdfbase.pdfmetrics import stringWidth as _sw
+            lbl_size = 10                      # int, so a label that fits writes exactly what it did before
+            # label starts at lx + 3mm, value at vx + 3mm: shrink only a label that would reach its value
+            while lbl_size > 7 and _sw(str(lbl), FB, lbl_size) > (vx - lx) - 0.5 * mm:
+                lbl_size -= 0.5
+            c.setFont(FB, lbl_size)
             c.drawString(lx + 3 * mm, baseline, lbl)
             c.setFillColor(gray_900)
-            c.setFont(F, 10)
-            c.drawString(vx + 3 * mm, baseline, str(val))
+            # A long masked number (a Polish 26-digit account / IBAN) ran into the next cell: shorten any run of
+            # mask characters (no digit is revealed), then shrink a value that still does not fit its column.
+            val_text = str(val)
+            val_room = (col_x[i * 2 + 2] - vx) - 4 * mm
+            if _sw(val_text, F, 10) > val_room:
+                val_text = re.sub(r"[X*]{5,}", "XXXX", val_text)
+            val_size = 10
+            while val_size > 7 and _sw(val_text, F, val_size) > val_room:
+                val_size -= 0.5
+            c.setFont(F, val_size)
+            c.drawString(vx + 3 * mm, baseline, val_text)
 
     for row in emp_rows:
         draw_detail_row(y, row_h, row)

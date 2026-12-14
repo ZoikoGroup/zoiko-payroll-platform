@@ -13,7 +13,7 @@ MARK = "[PENDING G1]"
 def _pack(rate_map, slabs=(), as_of=date(2026, 7, 15)):
     from app.modules.payroll.engine.jurisdictions.belgium.pack import BePack
 
-    return BePack(rate_map, list(slabs), 1, as_of)
+    return BePack(rate_map, list(slabs), 1, as_of, standard=False)     # the pack reader alone
 
 
 def _row(key, label="signed row", **values):

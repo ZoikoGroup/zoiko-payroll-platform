@@ -103,7 +103,8 @@ def calculate(ctx: PayrollContext) -> dict:
     health = _health.compute(pack, bases, applicability, zus["employeeTotal"])
     ppk = _ppk.compute(pack, bases, applicability, declarations, pay_date, pack.rounder("pl_rounding_ppk"))
     ppk_taxable = ppk["employerTotal"] if ppk["employerPitTreatment"] == "TAXABLE_EMPLOYEE_INCOME" else ZERO
-    pit = _pit.compute(pack, bases, declarations, ytd, zus["employeeTotal"], ppk_taxable, pay_date)
+    pit = _pit.compute(pack, bases, declarations, ytd, zus["employeeTotal"], ppk_taxable, pay_date,
+                       getattr(ctx, "pl_date_of_birth", None))
     ytd_pension = dec(ytd["ZUS_CAP_PENSION_BASE"]) if ytd.get("ZUS_CAP_PENSION_BASE") is not None else None
     funds = _funds.compute(pack, bases, applicability, zus, ytd_pension, zus_round)
 
@@ -161,6 +162,7 @@ def calculate(ctx: PayrollContext) -> dict:
                    "overtime": overtime, "payTiming": {k: v for k, v in pay_timing.items() if k != "exception"}},
         "sickness": {k: (money(v) if k == "amount" else v) for k, v in sickness.items()},
         "rounding": pack.rounding_events, "contentUsed": used, "hashes": hashes,
+        "fallbacks": list(pack.fallbacks),
     }
     result = {
         "pl_pit_advance": money(pit["advance"]),
@@ -178,6 +180,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "obligations": obligations,
         "accumulatorDeltas": {k: money(v) for k, v in sorted(deltas.items())},
         "exceptions": exceptions,
+        "fallbacks": list(pack.fallbacks),
         "hashes": hashes,
         "trace": trace,
     }

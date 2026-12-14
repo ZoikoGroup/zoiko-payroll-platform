@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from app.modules.payroll.engine.countries import japan, japan_content as content
-from app.modules.payroll.engine.countries.shared import MissingComplianceConfigurationError
 from app.modules.payroll.engine.jurisdictions.japan import labour
 
 
@@ -36,11 +35,14 @@ def _ctx(**overrides):
     return _context(**overrides)
 
 
-def _blocks(ctx, key):
-    with pytest.raises(MissingComplianceConfigurationError) as exc:
-        japan.calculate(ctx)
-    assert exc.value.key == key
-    return exc.value
+def _labour_skipped(ctx, key):
+    """Skip-and-continue (owner decision 2026-12-13): a failed working-time / minimum-wage check no longer stops the
+    payslip; the check is skipped, its reason kept in the labour trace and recorded as a fallback."""
+    result = japan.calculate(ctx)["jp_result"]
+    skipped = result["trace"]["labour"]["skipped"]
+    assert f"({key})" in skipped
+    assert "JP_LABOUR_CHECK_SKIPPED" in {f["code"] for f in result["fallbacks"]}
+    return skipped
 
 
 def _signed_overtime(slabs):
@@ -365,24 +367,24 @@ def test_invalid_clock_pair_returns_zero():
 
 # ── engine integration ────────────────────────────────────────────────────
 
-def test_salary_without_work_conditions_blocks():
-    key = _blocks(_ctx(jp_work_conditions=None), "jp_work_conditions")
-    assert "work conditions" in key.args[0]
+def test_salary_without_work_conditions_skips_the_labour_check():
+    skipped = _labour_skipped(_ctx(jp_work_conditions=None), "jp_work_conditions")
+    assert "work conditions" in skipped
 
 
-def test_salary_without_minimum_wage_row_blocks():
+def test_salary_without_minimum_wage_row_skips_the_labour_check():
     slabs = [row for row in _ctx().slabs if row.rule_type != content.JP_MIN_WAGE_RULE]
-    _blocks(_ctx(slabs=slabs), "jp_minimum_wage")
+    _labour_skipped(_ctx(slabs=slabs), "jp_minimum_wage")
 
 
-def test_salary_below_the_minimum_wage_blocks():
+def test_salary_below_the_minimum_wage_is_recorded_not_blocked():
     slabs = []
     for row in _ctx().slabs:
         if row.rule_type == content.JP_MIN_WAGE_RULE:
             row = SimpleNamespace(**vars(row))
             row.flat_amount = D("2000")
         slabs.append(row)
-    _blocks(_ctx(slabs=slabs), "jp_minimum_wage:13")
+    _labour_skipped(_ctx(slabs=slabs), "jp_minimum_wage:13")
 
 
 def _with_class(slabs, obligation, component, treatment):
@@ -397,9 +399,9 @@ def _with_class(slabs, obligation, component, treatment):
 
 
 @pytest.mark.parametrize("obligation", ["OT_BASE", "MIN_WAGE"])
-def test_overtime_pay_can_never_be_in_its_own_base(obligation):
+def test_overtime_pay_in_its_own_base_is_recorded_not_used(obligation):
     slabs = _with_class(_signed_overtime(_ctx().slabs), obligation, "OVERTIME", "INCLUDED")
-    _blocks(_ctx(slabs=slabs), f"jp_earning_class:{obligation}:OVERTIME")
+    _labour_skipped(_ctx(slabs=slabs), f"jp_earning_class:{obligation}:OVERTIME")
 
 
 def test_premium_base_follows_the_signed_ot_base_class():
@@ -415,18 +417,18 @@ def test_premium_base_follows_the_signed_ot_base_class():
     assert D(labour_trace["minimumWageHourly"]) == D(1250)        # 300,000 / 240
 
 
-def test_unapproved_overtime_hours_block():
-    _blocks(_ctx(jp_hours=[_day(600)], jp_hours_approved=False), "jp_hours_approved")
+def test_unapproved_overtime_hours_are_recorded_not_blocked():
+    _labour_skipped(_ctx(jp_hours=[_day(600)], jp_hours_approved=False), "jp_hours_approved")
 
 
-def test_paid_overtime_without_hours_blocks():
-    _blocks(_ctx(gross=D(301000), basic=D(300000), overtime=D(1000),
+def test_paid_overtime_without_hours_is_recorded_not_blocked():
+    _labour_skipped(_ctx(gross=D(301000), basic=D(300000), overtime=D(1000),
                  slabs=_signed_overtime(_ctx().slabs),
                  jp_hours=[], jp_hours_approved=False), "jp_hours_approved")
 
 
-def test_paid_overtime_below_the_floor_blocks():
-    _blocks(_ctx(gross=D(303124), basic=D(300000), overtime=D(3124),
+def test_paid_overtime_below_the_floor_is_recorded_not_blocked():
+    _labour_skipped(_ctx(gross=D(303124), basic=D(300000), overtime=D(3124),
                  slabs=_signed_overtime(_ctx().slabs),
                  jp_hours=[_day(600)], jp_hours_approved=True), "jp_overtime_premium")
 
@@ -443,8 +445,8 @@ def test_approved_overtime_at_the_floor_passes_with_trace():
     assert trace["hoursApproved"] is True
 
 
-def test_statutory_day_off_premium_is_checked():
-    _blocks(_ctx(gross=D(313499), basic=D(300000), overtime=D(13499),
+def test_statutory_day_off_premium_below_the_floor_is_recorded():
+    _labour_skipped(_ctx(gross=D(313499), basic=D(300000), overtime=D(13499),
                  slabs=_signed_overtime(_ctx().slabs),
                  jp_hours=[_day(480, day_off=True)], jp_hours_approved=True),
             "jp_overtime_premium")
@@ -485,17 +487,20 @@ def test_two_premium_categories_combine_additively():
 
 
 @pytest.mark.parametrize("rule", ["PENDING_G1", None, "MULTIPLICATIVE"])
-def test_two_premium_categories_block_without_a_supported_combination_rule(rule):
+def test_two_premium_categories_without_a_supported_combination_rule(rule):
+    # An empty / PENDING rule takes the published ADDITIVE value; an unsupported one skips the check (recorded).
     from tests.test_japan_engine import _base_rate_map
 
     rate_map = _base_rate_map()
     rate_map["jp_premium_combination_rule"].text_value = rule
     day = {"worked_minutes": 600, "scheduled_minutes": 480, "statutory_day_off": False,
            "night_minutes": 120}
-    _blocks(_ctx(gross=D(305000), basic=D(300000), overtime=D(5000), rate_map=rate_map,
-                 slabs=_signed_overtime(_ctx().slabs),
-                 jp_hours=[day], jp_hours_approved=True),
-            "jp_premium_combination_rule")
+    ctx = _ctx(gross=D(305000), basic=D(300000), overtime=D(5000), rate_map=rate_map,
+               slabs=_signed_overtime(_ctx().slabs), jp_hours=[day], jp_hours_approved=True)
+    if rule == "MULTIPLICATIVE":
+        _labour_skipped(ctx, "jp_premium_combination_rule")
+    else:
+        assert D(japan.calculate(ctx)["jp_result"]["trace"]["labour"]["premiumFloor"]) == D(3750)
 
 
 def test_bonus_payment_does_not_need_work_conditions():

@@ -122,9 +122,14 @@ def test_aggregate_over_fifty_percent_cap_blocks():
         ])
 
 
-def test_damage_without_configured_limit_blocks():
-    with pytest.raises(SACalculationBlockedError):
-        _calc(sa_deduction_orders=[{"id": 1, "type": "DAMAGE", "amount": "100", "evidence_ref": "incident-3"}])
+def test_damage_without_configured_limit_is_deducted_and_the_cap_check_skipped():
+    # Skip-and-continue (owner decisions 2026-12-10): a missing cap setting skips the cap check (listed in the
+    # snapshot); the evidenced deduction is still taken. A real breach still blocks (the tests below).
+    result = _calc(sa_deduction_orders=[{"id": 1, "type": "DAMAGE", "amount": "100", "evidence_ref": "incident-3"}])
+    assert result["sa_other_deductions_total"] == Decimal("100")
+    [skip] = result["sa_result"]["skipped"]
+    assert (skip["component"], skip["kind"]) == ("deduction_check", "CHECK")
+    assert "is not configured" in skip["reason"]
 
 
 def test_unauthorised_type_blocks():

@@ -239,10 +239,12 @@ def test_uninsured_employee_has_no_bonus_report():
 
 
 # ── exemptions block (month rules not certified) ───────────────────────────
-def test_exemption_event_in_the_pay_month_blocks():
+def test_exemption_event_in_the_pay_month_waives_social_insurance_and_is_recorded():
     event = SimpleNamespace(event_type="CHILDCARE_EXEMPTION", submission_status="APPROVED",
                             effective_from=date(2026, 5, 1), effective_to=date(2026, 6, 3))
-    assert _blocked(_context(jp_social_insurance_events=[event])) == "JP_SI_EXEMPTION_PENDING"
+    jp = japan.calculate(_context(jp_social_insurance_events=[event]))["jp_result"]
+    assert (jp["jp_si_employee_total"], jp["jp_si_employer_total"]) == ("0", "0")
+    assert "JP_SI_EXEMPTION_WAIVED" in {f["code"] for f in jp["fallbacks"]}
 
 
 def test_rejected_or_earlier_exemptions_do_not_block():

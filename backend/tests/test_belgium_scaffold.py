@@ -115,8 +115,7 @@ def test_swiss_canton_values_never_resolve_as_belgium(canton, monkeypatch):
 # ── fail-closed calculation dispatch ───────────────────────────────────────
 # Block A3: standard / enterprise now run the Belgian engine, which still
 # blocks (here: no pay date / no records) - never the generic calculator.
-@pytest.mark.parametrize("mode, code", [("simple", "BE_SIMPLE_MODE_UNSUPPORTED"),
-                                        ("standard", "BE_"), ("enterprise", "BE_")])
+@pytest.mark.parametrize("mode, code", [("standard", "BE_"), ("enterprise", "BE_")])
 def test_every_calculation_mode_is_blocked_and_never_generic(mode, code, monkeypatch):
     from app.modules.payroll.engine import standard
     from app.modules.payroll.engine.base import PayrollContext
@@ -227,7 +226,10 @@ def test_belgian_employee_has_iban_only(be_strategy):
     spaced = " ".join(BE_IBAN.lower()[i:i + 4] for i in range(0, len(BE_IBAN), 4))
     assert be_strategy.validate({"iban": spaced}) == {"iban": BE_IBAN}
     assert be_strategy.validate({}) == {}
-    assert set(be_strategy.FIELD_SPECS) == {"iban"}
+    # 2026-12-11: plus the optional Belgian facts (declared_profiles._be); never a NISS / INSZ.
+    assert set(be_strategy.FIELD_SPECS) == {"iban", "be_worker_category", "be_worker_code", "be_joint_committee",
+                                            "be_contract_type", "be_weekly_hours"}
+    assert not any(be_strategy.FIELD_SPECS[k]["required"] for k in be_strategy.FIELD_SPECS)
 
 
 @pytest.mark.parametrize("key", ["niss", "INSZ", "national_id", "rijksregisternummer", "tax_number"])

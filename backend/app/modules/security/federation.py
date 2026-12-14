@@ -103,7 +103,10 @@ def exchange(db: Session, token: str, request=None) -> dict:
     org = db.query(Organization).filter(Organization.organization_code == claims["payroll_org"]).first()
     if org is None or not org.is_active:
         refuse("UNKNOWN_OR_INACTIVE_ORGANIZATION")
-    user = db.query(User).filter(User.email == claims["email"]).first()
+    # Multi-organization: an email may have one row per organization; the claim
+    # names the organization, so take that organization's row when there is one.
+    user = (db.query(User).filter(User.email == claims["email"], User.organization_id == org.id).first()
+            or db.query(User).filter(User.email == claims["email"]).order_by(User.id).first())
     if user is None or not user.is_active or temporary_access_ended(user) or user.is_temporary:
         refuse("UNKNOWN_OR_INACTIVE_USER", organization_id=org.id)
     role = user.role.value if hasattr(user.role, "value") else str(user.role)

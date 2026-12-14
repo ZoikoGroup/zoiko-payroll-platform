@@ -49,11 +49,37 @@ PAUSED_MESSAGE = ("New Mexican organisations are paused on this platform (runboo
                   "already Mexican keep running; a new one can be onboarded once the pause is lifted.")
 
 
-def flag_enabled() -> bool:
-    """The deployment kill switch (never sufficient on its own)."""
+JURISDICTION_PAUSED_MESSAGE = ("Mexico is paused on this platform: Mexican payroll, employees and sign-up are "
+                               "disabled until Zoiko re-opens the jurisdiction. Existing Mexican data is kept.")
+
+
+def jurisdiction_enabled() -> bool:
+    """Owner decision 2026-12-10 ("pause Mexico like Italy"): MX_JURISDICTION_ENABLED (default False) pauses Mexico
+    everywhere. While paused the kill switch below reads False too, so every existing Mexico gate closes."""
     from app.config import settings
 
-    return bool(getattr(settings, "MX_TENANT_ONBOARDING_ENABLED", False))
+    return bool(getattr(settings, "MX_JURISDICTION_ENABLED", False))
+
+
+def jurisdiction_paused() -> bool:
+    return not jurisdiction_enabled()
+
+
+def pause_refusal(country: Optional[str]) -> Optional[str]:
+    """The paused message when `country` is Mexico and Mexico is paused; None otherwise."""
+    return JURISDICTION_PAUSED_MESSAGE if jurisdiction_paused() and is_mexico(country) else None
+
+
+def closed_message() -> str:
+    """The message for a closed Mexico gate: paused, or not yet open."""
+    return JURISDICTION_PAUSED_MESSAGE if jurisdiction_paused() else DORMANT_MESSAGE
+
+
+def flag_enabled() -> bool:
+    """The deployment kill switch (never sufficient on its own). Always off while Mexico is paused."""
+    from app.config import settings
+
+    return jurisdiction_enabled() and bool(getattr(settings, "MX_TENANT_ONBOARDING_ENABLED", False))
 
 
 def registry_available(db) -> bool:
@@ -152,6 +178,8 @@ def entering_mexico_refusal(old_country: Optional[str], new_country: Optional[st
     change that does not involve Mexico, and an org that is already Mexican).
     Without a session the change is refused (fail closed)."""
     if is_mexico(new_country) and not is_mexico(old_country):
+        if jurisdiction_paused():
+            return JURISDICTION_PAUSED_MESSAGE
         if not onboarding_enabled(db, org_id):
             return DORMANT_MESSAGE
         if onboarding_paused(db):                     # Phase 10g: no NEW Mexican organisations

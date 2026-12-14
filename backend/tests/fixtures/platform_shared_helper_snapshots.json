@@ -8,6 +8,7 @@
   "hk_preview": "2026-10-15",
   "hk_registry_transition": "2026-10-13",
   "hk_statutory_summary": "2026-10-15",
+  "sg_preview": "2026-12-13",
   "sg_registry_transition": "2026-10-14",
   "sg_statutory_summary": "2026-11-25"
  },
@@ -1685,6 +1686,7 @@
     },
     "effectiveResidency": "SC",
     "engine": "SG-2026.10",
+    "fallbacks": [],
     "fwl": {
      "status": "NOT_APPLICABLE"
     },

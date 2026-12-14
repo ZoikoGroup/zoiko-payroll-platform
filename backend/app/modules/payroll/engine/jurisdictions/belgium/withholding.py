@@ -33,6 +33,7 @@ from app.modules.payroll.engine.jurisdictions.belgium import formula as F
 from app.modules.payroll.engine.jurisdictions.belgium.pack import ZERO, BePack, dec, field
 
 _PERCENT = Decimal("100")
+_MONTHS_PER_YEAR = Decimal("12")      # structural unit (annualising a month), not content
 HOLIDAY_COMPONENTS = ("HOLIDAY_PAY_SIMPLE", "HOLIDAY_PAY_DOUBLE", "DEPARTURE_HOLIDAY_PAY")
 ARREARS_COMPONENTS = ("ARREARS",)
 
@@ -96,7 +97,7 @@ def compute(pack: BePack, pay: dict, built: dict, decision: dict, approved: dict
     if overtime != ZERO and "OVERTIME_PREMIUM" in detail["WITHHOLDING_REGULAR"]:
         tax = max(ZERO, pack.formula("be_wht_overtime_rule", tax=tax, overtime=overtime, taxable=regular_taxable))
     fiscal_bonus = pack.formula("be_wht_fiscal_work_bonus", social_bonus=onss["socialWorkBonus"],
-                                taxable=regular_taxable, tax=tax)
+                                taxable=regular_taxable, tax=tax, **onss.get("bonusVariables", {}))
     fiscal_bonus = rnd(min(tax, max(ZERO, fiscal_bonus)))
     regular = rnd(tax) - fiscal_bonus
     if regular < ZERO:
@@ -104,6 +105,12 @@ def compute(pack: BePack, pay: dict, built: dict, decision: dict, approved: dict
 
     # Stage 6: exceptional remuneration, its own strategy
     exceptional_lines, exceptional_taxable = {}, ZERO
+    if exceptional_reference is None and pack.standard:
+        # Code standard: the annual normal gross is 12 x this month's regular gross (recorded).
+        exceptional_reference = bases["WITHHOLDING_REGULAR"] * _MONTHS_PER_YEAR
+        if detail["WITHHOLDING_EXCEPTIONAL"]:
+            pack._fallback("exceptional_reference", "no annual reference remuneration supplied: 12 x the regular "
+                                                    "gross of this month is used (code standard)")
     exceptional_codes = detail["WITHHOLDING_EXCEPTIONAL"]
     groups = {"HOLIDAY_PAY": [c for c in exceptional_codes if c in HOLIDAY_COMPONENTS],
               "ARREARS": [c for c in exceptional_codes if c in ARREARS_COMPONENTS],
@@ -116,7 +123,8 @@ def compute(pack: BePack, pay: dict, built: dict, decision: dict, approved: dict
         amount = max(ZERO, rnd(gross - onss_share("WITHHOLDING_EXCEPTIONAL", set(codes))))
         exceptional_taxable += amount
         if group == "HOLIDAY_PAY":
-            value = pack.formula("be_wht_holiday_pay_rule", amount=amount)
+            value = pack.formula("be_wht_holiday_pay_rule", amount=amount,
+                                 reference=dec(exceptional_reference) if exceptional_reference is not None else ZERO)
         elif group == "ARREARS":
             value = pack.formula("be_wht_arrears_rule", amount=amount)
         else:
