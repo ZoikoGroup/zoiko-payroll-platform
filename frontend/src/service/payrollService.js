@@ -1121,6 +1121,7 @@ export const getEmployeeRoster = async (params = {}) => {
       name: emp.name,
       department: emp.department,
       designation: emp.designation,
+      employmentType: emp.employment_type || "",
       // Effective country (own, else the organisation's): decides which
       // holidays are days off for this employee — same rule as the payroll
       // run's attendance check.

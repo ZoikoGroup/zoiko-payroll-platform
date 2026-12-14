@@ -48,7 +48,7 @@ check("one filtered list for the page", att.includes("const visibleRecords = use
 check("edits keyed by employee id", att.includes("function updateRecord(employeeId, field, value)")
   && !att.includes("updateRecord(i, "));
 check("save sends only the visible employees", att.includes("const payload = visibleRecords.map((r) => ({"));
-check("bulk targets the visible employees", att.includes("targetEmployees = visibleRecords;"));
+check("bulk targets the visible employees", att.includes("const targetEmployees = visibleRecords.filter((r) => selectedSet.has(Number(r.employeeId)));"));
 check("records/summary send the country", att.includes("country: countryParam,")
   && att.includes("country: countryParam, search, limit: pageSize, offset,"));
 check("history span follows the country", att.includes("country: countryParam };"));

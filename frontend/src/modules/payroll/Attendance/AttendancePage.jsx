@@ -8,6 +8,8 @@ import { useCountryScope } from "../useCountryScope";
 import CountryScopeSelect from "../CountryScopeSelect";
 import * as XLSX from "xlsx";
 import OverwriteDialog from "./OverwriteDialog";
+import EmployeeMultiSelect from "./EmployeeMultiSelect";
+import { selectableEmployees } from "./employeeSelection";
 import { conflictDecision, recalcBanner } from "./overwriteGuard";
 
 function lsKey(orgId) {
@@ -276,8 +278,7 @@ export default function AttendancePage() {
     return toLocalDateStr(d);
   });
 
-  const [bulkMode, setBulkMode] = useState("single");
-  const [bulkEmployeeId, setBulkEmployeeId] = useState("");
+  const [bulkSelectedIds, setBulkSelectedIds] = useState([]);
   const [bulkStartDate, setBulkStartDate] = useState("");
   const [bulkEndDate, setBulkEndDate] = useState("");
   const [bulkClockIn, setBulkClockIn] = useState("");
@@ -885,8 +886,8 @@ export default function AttendancePage() {
       addToast?.("Start date must be before end date.", "error");
       return;
     }
-    if (bulkMode === "single" && !bulkEmployeeId) {
-      addToast?.("Please select an employee.", "error");
+    if (bulkSelectedIds.length === 0) {
+      addToast?.("Select at least one employee.", "error");
       return;
     }
     setBulkGenerating(true);
@@ -897,28 +898,12 @@ export default function AttendancePage() {
       const hrs = calculateDecimalHours(bulkClockIn, bulkClockOut, bulkBreak, bulkClockInPeriod, bulkClockOutPeriod);
 
       // Determine which employees to generate for
-      let targetEmployees = [];
-      if (bulkMode === "single") {
-        const emp = visibleRecords.find((r) => r.employeeId === Number(bulkEmployeeId));
-        if (emp) targetEmployees.push(emp);
-      } else {
-        targetEmployees = visibleRecords;
-      }
-
-      // `records` only contains Active employees (see loadRecords' getEmployeeRoster
-      // call) — an employee set to Inactive/On Leave won't be found here even
-      // though they were selected in the dropdown. Surface that distinctly from
-      // "no working days in range" below, which is a date-range problem, not an
-      // employee problem.
+      // Only the selected employees, and only Active ones: `visibleRecords`
+      // is the active roster, so anyone since set Inactive drops out here.
+      const selectedSet = new Set(bulkSelectedIds.map(Number));
+      const targetEmployees = visibleRecords.filter((r) => selectedSet.has(Number(r.employeeId)));
       if (targetEmployees.length === 0) {
-        addToast?.(
-          bulkMode === "single"
-            ? (records.some((r) => r.employeeId === Number(bulkEmployeeId))
-              ? `The selected employee isn't in ${scope.label || "the selected country"}. Pick the employee again.`
-              : "Selected employee is not Active — attendance can only be recorded for Active employees. Check their status on the Employees page.")
-            : `No Active employees${scope.label ? ` in ${scope.label}` : ""} to generate attendance for.`,
-          "error"
-        );
+        addToast?.("None of the selected employees is Active in the selected country — attendance can only be recorded for Active employees.", "error");
         setBulkGenerating(false);
         return;
       }
@@ -988,6 +973,10 @@ export default function AttendancePage() {
   };
 
   const handleBulkPreview = () => {
+    if (bulkSelectedIds.length === 0) {
+      addToast?.("Select at least one employee.", "error");
+      return;
+    }
     if (!bulkStartDate || !bulkEndDate || !bulkClockIn || !bulkClockOut) {
       addToast?.("Please fill in start date, end date, clock in, and clock out.", "error");
       return;
@@ -1005,9 +994,7 @@ export default function AttendancePage() {
     const decimalHours = calculateDecimalHours(bulkClockIn, bulkClockOut, bulkBreak, bulkClockInPeriod, bulkClockOutPeriod);
     // Countries of the employees being generated for: a date is left out only
     // if it is a day off for all of them (generation itself checks each one).
-    const targets = bulkMode === "single"
-      ? visibleRecords.filter((r) => r.employeeId === Number(bulkEmployeeId))
-      : visibleRecords;
+    const targets = visibleRecords.filter((r) => bulkSelectedIds.map(Number).includes(Number(r.employeeId)));
     const countries = [...new Set(targets.map((r) => r.countryCode || ""))];
     if (countries.length === 0) countries.push("");
     let skipped = 0;
@@ -2346,34 +2333,9 @@ export default function AttendancePage() {
               Create attendance records for a date range with a single clock-in / clock-out / break template.
             </p>
 
-            {/* Mode selection */}
-            <div className="flex gap-4 mb-6">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input type="radio" name="bulkMode" value="single" checked={bulkMode === "single"}
-                  onChange={() => setBulkMode("single")} className="accent-primary" />
-                <span className="text-[13px] font-medium text-foreground">Single Employee</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input type="radio" name="bulkMode" value="all" checked={bulkMode === "all"}
-                  onChange={() => setBulkMode("all")} className="accent-primary" />
-                <span className="text-[13px] font-medium text-foreground">All Employees</span>
-              </label>
-            </div>
+            <EmployeeMultiSelect employees={selectableEmployees(visibleRecords)} value={bulkSelectedIds} onChange={setBulkSelectedIds} />
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
-              {bulkMode === "single" && (
-                <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">Employee</label>
-                  <select value={bulkEmployeeId} onChange={(e) => setBulkEmployeeId(e.target.value)}
-                    className="w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200"
-                  >
-                    <option value="">Select employee...</option>
-                    {visibleRecords.map((r) => (
-                      <option key={r.employeeId} value={r.employeeId}>{r.name}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">Start Date</label>
                 <input type="date" value={bulkStartDate} onChange={(e) => setBulkStartDate(e.target.value)}

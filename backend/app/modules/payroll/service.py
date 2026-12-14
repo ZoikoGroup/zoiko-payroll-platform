@@ -30233,6 +30233,7 @@ def get_employee_roster(db: Session, organization_id: int,
                 PayrollEmployee.designation,
                 PayrollEmployee.country_code,
                 PayrollEmployee.status,
+                PayrollEmployee.employment_type,
             )
         ), organization_id)
     if status:
@@ -30253,6 +30254,7 @@ def get_employee_roster(db: Session, organization_id: int,
             "designation": emp.designation,
             "country_code": (emp.country_code or org_country or "").strip().upper() or None,
             "status": emp.status,
+            "employment_type": emp.employment_type,
         }
         for emp in query.all()
     ]
