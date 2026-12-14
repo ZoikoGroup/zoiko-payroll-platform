@@ -292,6 +292,8 @@ def create_finiquito_run(db: Session, org_id: int, termination_id: int, pay_date
         raise BadRequestException("payDate is required")
     if pay_date < row.termination_date:
         raise BadRequestException("the finiquito is paid on or after the termination date")
+    from app.modules.payroll.service import enforce_run_period_has_started as _started
+    _started(db, org_id, row.termination_date)
     run = m.PayrollRun(organization_id=org_id, period_label=f"Finiquito (termination {row.id})",
                        period_start=row.termination_date, period_end=row.termination_date, pay_date=pay_date,
                        status="Draft", created_by=actor_id, mx_run_type="FINIQUITO")

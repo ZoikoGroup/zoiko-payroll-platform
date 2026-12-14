@@ -396,6 +396,8 @@ def create_ptu_run(db: Session, org_id: int, cycle_id: int, pay_date: date, acto
     payable = _payable(db, row)
     if not payable:
         raise BadRequestException("no eligible worker has an amount to pay")
+    from app.modules.payroll.service import enforce_run_period_has_started as _started
+    _started(db, org_id, date(row.fiscal_year, 1, 1))
     run = m.PayrollRun(organization_id=org_id, period_label=f"PTU {row.fiscal_year} (cycle {row.id})",
                        period_start=date(row.fiscal_year, 1, 1), period_end=date(row.fiscal_year, 12, 31),
                        pay_date=pay_date, status="Draft", created_by=actor_id, mx_run_type="PTU")

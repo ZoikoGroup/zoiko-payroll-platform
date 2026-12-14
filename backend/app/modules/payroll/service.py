@@ -34560,10 +34560,33 @@ def _latest_local_today() -> date:
     return (_dt.now(_tz.utc) + _td(hours=14)).date()
 
 
+def _org_today(db: Session, organization_id: int) -> date:
+    """"Today" for an organization: the date in its own timezone when it has a valid one, else the UTC+14 ceiling (a date after it is the future everywhere)."""
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime as _dt
+        from app.modules.organizations.models import Organization
+        org = db.get(Organization, organization_id) if organization_id else None
+        name = (getattr(org, "timezone", None) or "").strip()
+        if name:
+            return _dt.now(ZoneInfo(name)).date()
+    except Exception:  # unknown/invalid zone name, tzdata missing: fall back to the safe ceiling
+        pass
+    return _latest_local_today()
+
+
+def enforce_run_period_has_started(db: Session, organization_id: int, period_start: date) -> None:
+    """Special/lifecycle runs (Mexico Aguinaldo/PTU/Finiquito, NZ special) are never created for a period that hasn't started, whatever the policy switch says."""
+    today = _org_today(db, organization_id)
+    if period_start > today:
+        raise BadRequestException(
+            f"Payroll can't be run for a period that hasn't started: {period_start.isoformat()} is after today ({today.isoformat()}). Choose a period that has begun.")
+
+
 def enforce_run_period_not_future(db: Session, organization_id: int, period_start: date, period_end: date) -> None:
     """A payroll run can only be created for a period that has ENDED (end date on or before today). With Payroll Policy -> "Allow payroll before the
     period ends" ON the current period (already started, not yet ended) is allowed too. A period that has not started is never allowed."""
-    today = _latest_local_today()
+    today = _org_today(db, organization_id)
     if period_end <= today:
         return
     if period_start > today:
@@ -40260,7 +40283,7 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
     if not attendance_source_enabled(db, organization_id, _source):
         raise ForbiddenException(ATTENDANCE_SOURCE_DISABLED_MESSAGE[_source])
     # Attendance can't be recorded for days that haven't happened (approved future leave belongs to the Leaves module, not here).
-    _latest = _latest_local_today()
+    _latest = _org_today(db, organization_id)
     _future = sorted({r.date for r in data.records if r.date and r.date > _latest})
     if _future:
         raise BadRequestException(
