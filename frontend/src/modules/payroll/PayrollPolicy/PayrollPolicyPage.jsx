@@ -13,6 +13,7 @@ import {
 } from "../../../service/payrollService";
 import { usePayrollSetup } from "../PayrollSetupContext";
 import { useEntitledCountries } from "../EntitledCountriesContext";
+import { installBackGuard } from "./unsavedBackGuard";
 import { policyScope } from "./policyCountryScope";
 
 const tabs = ["General", "Employee Categories", "Leave & Overtime", "Integrations"];
@@ -506,6 +507,12 @@ export default function PayrollPolicyPage() {
     };
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);
+  }, [isDirty]);
+
+  // Browser Back with unsaved edits asks first (popstate guard; see unsavedBackGuard.js).
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    return installBackGuard(window, () => window.confirm("You have unsaved policy changes. Leave this page and discard them?"));
   }, [isDirty]);
 
   const handleToggleIntegration = async (category, providerKey, currentlyEnabled) => {
