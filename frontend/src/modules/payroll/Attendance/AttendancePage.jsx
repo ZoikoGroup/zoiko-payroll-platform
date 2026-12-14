@@ -8,6 +8,8 @@ import { useCountryScope } from "../useCountryScope";
 import CountryScopeSelect from "../CountryScopeSelect";
 import * as XLSX from "xlsx";
 import PeriodSelector from "./PeriodSelector";
+import RecordedAttendanceSection from "./RecordedAttendanceSection";
+import { recordedIdSet, savedEmployeeIds, sortRecordedFirst } from "./recordedAttendance";
 import AttendanceGrid, { MAX_GRID_DAYS } from "./AttendanceGrid";
 import { cellEditRecord, coverageByDay, daysBetween, loadSavedPeriod, savePeriod } from "./periodPresets";
 import OverwriteDialog from "./OverwriteDialog";
@@ -335,6 +337,8 @@ export default function AttendancePage() {
   const [gridRows, setGridRows] = useState([]);
   const [gridLoading, setGridLoading] = useState(false);
   const [gridVersion, setGridVersion] = useState(0);
+  const [justSavedIds, setJustSavedIds] = useState([]);
+  const [recordedScrollKey, setRecordedScrollKey] = useState(0);
   const SUMMARY_PAGE_SIZE = 50;
 
   const loadRecords = useCallback(async () => {
@@ -878,6 +882,11 @@ export default function AttendancePage() {
     }
     const result = await saveAttendanceRecordsInBatches(records, { mode, reason, source });
     setRecalcNotice(recalcBanner(result.recalculateRuns));
+    // Item 6: scroll to / highlight the rows that were just written (the section above the form).
+    setJustSavedIds(savedEmployeeIds(records));
+    setRecordedScrollKey((k) => k + 1);
+    setTimeout(() => setJustSavedIds([]), 8000);
+    setTimeout(() => loadSummary(0, employeeSearch), 300);
     return result;
   }
 
@@ -941,6 +950,9 @@ export default function AttendancePage() {
     }
   }
 
+  const recordedIds = useMemo(() => recordedIdSet(summaryRows), [summaryRows]);
+  const sortedVisibleRecords = useMemo(() => sortRecordedFirst(visibleRecords, recordedIds), [visibleRecords, recordedIds]);
+  const periodLabel = `${formatDisplayDate(periodRange.start)} → ${formatDisplayDate(periodRange.end)}`;
   const bulkTargetIds = resolveBulkTargetIds(bulkMode, bulkSelectedIds, visibleRecords);
 
   const handleBulkGenerate = async () => {
@@ -2226,6 +2238,9 @@ export default function AttendancePage() {
             </div>
           </div>
 
+          <RecordedAttendanceSection rows={summaryRows} periodLabel={periodLabel} loading={summaryLoading} highlightIds={justSavedIds} scrollKey={recordedScrollKey}
+            onShowAll={() => setActiveTab("records")} />
+
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             <h3 className="text-[15px] font-bold text-foreground mb-4">
               Attendance for {formatDisplayDate(date)}
@@ -2255,7 +2270,7 @@ export default function AttendancePage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {visibleRecords.map((r, i) => (
+                    {sortedVisibleRecords.map((r, i) => (
                       <tr key={r.employeeId || i} className="hover:bg-background dark:hover:bg-surface-muted transition-colors">
                         <td className="px-4 py-3 font-medium text-foreground">
                           <div className="flex items-center gap-2.5">
@@ -2372,6 +2387,9 @@ export default function AttendancePage() {
 
       {activeTab === "bulk" && sourceFlags.manual && (
         <div className="space-y-4">
+          <RecordedAttendanceSection rows={summaryRows} periodLabel={periodLabel} loading={summaryLoading} highlightIds={justSavedIds} scrollKey={recordedScrollKey}
+            onShowAll={() => setActiveTab("records")} />
+
           <div className="bg-warning/5 border border-warning/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted">
             Please make sure to add attendance details only for <strong>Active Employees</strong>. Inactive employees are excluded from the list.
           </div>
@@ -2393,7 +2411,7 @@ export default function AttendancePage() {
               ))}
             </div>
             {bulkMode === "single" ? (
-              <EmployeeMultiSelect employees={selectableEmployees(visibleRecords)} value={bulkSelectedIds} onChange={setBulkSelectedIds} />
+              <EmployeeMultiSelect employees={selectableEmployees(sortedVisibleRecords)} value={bulkSelectedIds} onChange={setBulkSelectedIds} />
             ) : (
               <p className="mb-6 rounded-[12px] border border-border bg-background px-4 py-3 text-[13px] text-foreground" data-testid="bulk-all-count">
                 Applies to <strong>every active employee</strong>{scope.label ? ` in ${scope.label}` : ""}: <strong>{bulkTargetIds.length}</strong> employee{bulkTargetIds.length === 1 ? "" : "s"}.
