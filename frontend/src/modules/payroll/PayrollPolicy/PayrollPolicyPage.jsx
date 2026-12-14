@@ -1011,7 +1011,7 @@ export default function PayrollPolicyPage() {
                   <Field label="Overtime base (what the hourly rate is taken from)">
                     <select className={inputClass} disabled={!view.overtimeRule.enabled} value={view.overtimeRule.overtimeBase || ""}
                       onChange={(e) => setOvertime({ overtimeBase: e.target.value || null })} data-testid="overtime-base">
-                      <option value="">Default (India: Basic + DA if you have DA, else Basic · other countries: monthly gross)</option>
+                      <option value="">{scope.hasIndia ? "Default (India: Basic + DA if you have DA, else Basic · other countries: monthly gross)" : "Default (monthly gross)"}</option>
                       <option value="gross">Monthly gross</option>
                       <option value="basic">Basic only</option>
                       <option value="basic_da">Basic + DA</option>

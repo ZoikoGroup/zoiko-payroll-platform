@@ -1,0 +1,23 @@
+// Item 3: the Payroll Policy page is country-aware. India-only items appear only for India orgs; countries whose engine never reads
+// the Basic/HRA split do not see that control.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { policyScope } from "../src/modules/payroll/PayrollPolicy/policyCountryScope.js";
+const pol = readFileSync(new URL("../src/modules/payroll/PayrollPolicy/PayrollPolicyPage.jsx", import.meta.url), "utf8");
+
+const fr = policyScope(["FR"], true);
+assert.equal(fr.hasIndia, false); assert.equal(fr.showIndiaCtc, false); assert.equal(fr.showSalaryStructure, false, "FR engine is gross-only");
+const inn = policyScope(["IN"], true);
+assert.ok(inn.hasIndia && inn.showIndiaCtc && inn.showSalaryStructure, "India unchanged");
+assert.equal(policyScope(["FR", "IN"], true).showSalaryStructure, true);
+assert.equal(policyScope(["DE", "FR", "MX"], true).showSalaryStructure, false);
+assert.equal(policyScope(["AE"], true).showSalaryStructure, true, "UAE engine reads basic/hra");
+const unknown = policyScope([], false);
+assert.ok(!unknown.hasIndia && !unknown.showIndiaCtc && !unknown.showSalaryStructure, "nothing country-specific until loaded");
+
+// India-only copy is behind the India gates; the always-rendered copy never names India deductions.
+assert.ok(pol.includes("scope.showIndiaCtc &&") && pol.includes("scope.hasIndia ?"));
+assert.ok(pol.includes('"Default (monthly gross)"'), "non-India overtime base default text is neutral");
+const simple = pol.match(/Net = Gross − Unpaid Leave\. No statutory deductions\./);
+assert.ok(simple, "non-India Simple text has no PF/ESI/PT/TDS");
+console.log("policy country-aware validation passed");

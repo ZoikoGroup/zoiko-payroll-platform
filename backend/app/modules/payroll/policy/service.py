@@ -318,10 +318,26 @@ def sync_org_policy_from_pack(db: Session, organization_id: int) -> dict:
     return {"synced": True}
 
 
+DEFAULT_POLICY_NAME = "Default Policy"
+
+
+def _org_policy_name(db: Session, organization_id: int) -> str:
+    """"<Organization name> policy" — each organization's own policy is named after it.
+    Falls back to the generic name when the organization has no usable name."""
+    try:
+        from app.modules.organizations.models import Organization
+        org_name = (
+            db.query(Organization.organization_name).filter(Organization.id == organization_id).scalar() or ""
+        ).strip()
+    except Exception:
+        org_name = ""
+    return f"{org_name} policy"[:200] if org_name else DEFAULT_POLICY_NAME
+
+
 def _seed_default_policy(db: Session, organization_id: int) -> PayrollPolicy:
     policy = PayrollPolicy(
         organization_id=organization_id,
-        name="Default Policy",
+        name=_org_policy_name(db, organization_id),
         description="Auto-created default policy — matches pre-policy production behavior.",
         status="active",
         is_default=True,
@@ -536,6 +552,11 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
     # so later edits don't need to touch it again.
     if policy.configured_at is None:
         policy.configured_at = datetime.now(timezone.utc)
+        # Lazy per-organization naming: an existing organization's policy still carrying the generic seeded name
+        # becomes "<Organization name> policy" on its first admin save (no calculation changes; an explicit name
+        # in the request wins, and a custom name is never overwritten).
+        if "name" not in updates and (policy.name or "").strip() == DEFAULT_POLICY_NAME:
+            policy.name = _org_policy_name(db, organization_id)
 
     db.commit()
     db.refresh(policy)

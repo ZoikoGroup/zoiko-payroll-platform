@@ -7,6 +7,12 @@
 //    not (the whole monthly salary is Basic), so an organization with only those countries does not see it;
 //  - while the country list has not loaded (or failed to load, or is empty) NOTHING country-specific is shown: no country is assumed (never India).
 export const NO_SALARY_SPLIT_COUNTRIES = ["DE", "JP", "ZA"];
+// Countries whose payroll engine never reads the Basic / HRA / Special Allowance split (it works from the monthly gross only) —
+// audited against each engine's use of ctx.basic / ctx.hra / ctx.special_allowance. Showing the split there would be a control that
+// changes nothing. Hiding is display-only: no calculation changes. Engines that DO read it (IN, AU, CA, US, HK, NL, SA, SG, ES, AE, UK,
+// CH, NZ ...) keep the section.
+export const GROSS_ONLY_COUNTRIES = ["BS", "BB", "BE", "BR", "KY", "DO", "FR", "GY", "IE", "IT", "JM", "MY", "MX", "PL", "PR", "SE", "TT"];
+const NO_SPLIT = [...NO_SALARY_SPLIT_COUNTRIES, ...GROSS_ONLY_COUNTRIES];
 
 export function policyScope(entitledCodes, loaded) {
   const codes = (entitledCodes || []).map((c) => String(c || "").trim().toUpperCase()).filter(Boolean);
@@ -16,6 +22,6 @@ export function policyScope(entitledCodes, loaded) {
     hasIndia: known && codes.includes("IN"),
     hasSouthAfrica: known && codes.includes("ZA"),
     showIndiaCtc: known && codes.includes("IN"),
-    showSalaryStructure: known && codes.some((c) => !NO_SALARY_SPLIT_COUNTRIES.includes(c)),
+    showSalaryStructure: known && codes.some((c) => !NO_SPLIT.includes(c)),
   };
 }
