@@ -46,6 +46,14 @@ BLOCKS (money-affecting); REVIEW amounts are disclosed, never guessed.
 Fail-closed (HK-020): the calculator is pure; every statutory value comes
 from the pinned pack; every missing row / fact BLOCKS with
 HongKongCalculationBlockedError.
+
+Skip-and-continue (2026-12-14, owner-approved): MISSING data no longer stops a payslip while
+ctx.hk_standard_values is True (the default). No statutory profile -> an in-memory default (MPF covered, no
+exemption; nothing saved); no date of birth -> inside 18-64; an exemption without its evidence / facts -> not
+exempt (MPF deducted); a missing MPF pack row -> the published MPFA value; a pay component with no MPF
+classification row -> relevant income. Each default is listed in trace["fallbacks"]. Still blocking: no joining
+date (the 60-day rule needs it), out-of-scope relationships, unknown codes, contradictions (EXEMPT_AGE inside the
+age range, the 13-month inbound limit passed, the age boundary inside the period).
 """
 
 from datetime import date
@@ -53,6 +61,7 @@ from decimal import Decimal
 
 from app.modules.payroll.engine.base import PayrollContext, _round2
 from app.modules.payroll.engine.jurisdictions.hong_kong import entitlements, minimum_wage, mpf
+from app.modules.payroll.engine.jurisdictions.hong_kong import standard_values as _std
 from app.modules.payroll.engine.jurisdictions.hong_kong.common import (
     HongKongCalculationBlockedError, ZERO, cents, dec, month_end, row_ref, year_of_assessment,
 )
@@ -229,7 +238,7 @@ def _classify_by_code(ctx: PayrollContext, codes: dict, bindings: dict) -> dict:
     return {"obligations": out, "irdFields": {k: cents(v) for k, v in sorted(ird_fields.items())}}
 
 
-def classify(ctx: PayrollContext) -> dict:
+def classify(ctx: PayrollContext, notes: list = None) -> dict:
     """{obligation: {included, excluded, review, lines}} + IRD field totals.
     Uses the earning-code catalogue when the pinned pack carries one; rows
     of the earlier per-component classification (HK_EARNING_CLASS, e.g. in
@@ -247,11 +256,18 @@ def classify(ctx: PayrollContext) -> dict:
         for obligation in OBLIGATIONS:
             row = rows.get((lookup, obligation))
             if row is None:
-                if obligation == "MPF_RI":
+                if obligation == "MPF_RI" and notes is not None:
+                    basis, ref = _std.MPF_RI_DEFAULT_TREATMENT, "standard value"
+                    note = (f"HK_STANDARD_VALUE: earning component {component!r} has no MPF classification row - counted "
+                            "as MPF relevant income")
+                    if note not in notes:
+                        notes.append(note)
+                elif obligation == "MPF_RI":
                     raise HongKongCalculationBlockedError(
                         f"earning_classification:{component}",
                         f"earning component {component!r} has no certified MPF relevant-income classification")
-                basis, ref = "REVIEW", None
+                else:
+                    basis, ref = "REVIEW", None
             else:
                 basis, ref = row.assessment_basis, row_ref(row)
             if basis not in ("INCLUDED", "EXCLUDED", "REVIEW"):
@@ -301,10 +317,16 @@ def _contribution_day_trace(ctx: PayrollContext, period_end: date, params: dict,
 
 
 def calculate(ctx: PayrollContext) -> dict:
+    notes = [] if getattr(ctx, "hk_standard_values", True) is not False else None
     facts = dict(getattr(ctx, "hk_worker_facts", None) or {})
     if not facts.get("profileId"):
-        raise HongKongCalculationBlockedError(
-            "statutory_profile", "no Hong Kong statutory profile version is in force for this payroll date")
+        if notes is None:
+            raise HongKongCalculationBlockedError(
+                "statutory_profile", "no Hong Kong statutory profile version is in force for this payroll date")
+        facts.setdefault("employmentRelationship", "EMPLOYEE")
+        facts.setdefault("mpfExemptionCode", "NONE")
+        notes.append("HK_PROFILE_DEFAULTED: no Hong Kong statutory profile - calculated as an employee covered by MPF "
+                     "with no exemption (nothing saved)")
     if ctx.date_of_birth and not facts.get("dateOfBirth"):
         facts["dateOfBirth"] = ctx.date_of_birth.isoformat()
     for attr, key in (("date_of_joining", "dateOfJoining"), ("date_of_leaving", "terminationDate")):
@@ -313,12 +335,12 @@ def calculate(ctx: PayrollContext) -> dict:
             facts[key] = value.isoformat()
     ps, pe = _period(ctx)
     frequency = ctx.pay_frequency or "Monthly"
-    classification = classify(ctx)
+    classification = classify(ctx, notes)
     ob = classification["obligations"]
     relevant_income = ob["MPF_RI"]["included"]
 
-    params = mpf.mpf_parameters(ctx.rate_map)
-    coverage = mpf.resolve_coverage(facts, ps, pe, params)
+    params = mpf.mpf_parameters(ctx.rate_map, notes)
+    coverage = mpf.resolve_coverage(facts, ps, pe, params, notes)
     start = mpf.employment_start(facts)
     current = _period_contribution(params, frequency, ps, pe, relevant_income, start)
     employer = employee = ZERO
@@ -375,6 +397,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "result": {"gross": str(cents(dec(ctx.gross))), "mpfEmployee": str(cents(employee)),
                    "mpfEmployer": str(cents(employer)), "netPay": str(net_pay),
                    "employerCost": str(_round2(dec(ctx.gross) + employer))},
+        "fallbacks": list(notes or []),
     }
     return dict(
         employee_pension=cents(employee),   # MPF employee mandatory contribution

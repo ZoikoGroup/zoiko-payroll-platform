@@ -1,5 +1,5 @@
 {
-  "description": "No income tax reference number recorded.",
+  "description": "No income tax reference number recorded. Strict mode (za_standard_values false, pack / fact verification); by default the payslip uses the stated default and lists it (skip-and-continue, 2026-12-14).",
   "source": "ZP-ZA-ENG-001 v1.0 (22 Sep 2026) \u00a71, \u00a79, ZA-005.",
   "context": {
     "country": "ZA",
@@ -440,7 +440,8 @@
         "filing_status": "OTHER_EARNINGS",
         "assessment_basis": "REVIEW"
       }
-    ]
+    ],
+    "za_standard_values": false
   },
   "expected_blocked_key": "za_tax_number",
   "expected": {}

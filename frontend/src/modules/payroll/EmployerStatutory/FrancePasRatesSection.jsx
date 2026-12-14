@@ -360,7 +360,7 @@ export default function FrancePasRatesSection({ readOnly }) {
           </div>
         )}
         {rates.length === 0 ? (
-          <EmptyState title="No PAS rates yet" text="France payroll for an employee is blocked until a rate (personalised or neutral) covers the pay date." />
+          <EmptyState title="No PAS rates yet" text="Until a rate covers the pay date, the employee is calculated on the statutory neutral (default) grid and the payslip says so." />
         ) : (
           <DataTable label="France PAS rates" rows={rates} columns={[
             { key: "employeeId", label: "Employee", render: (r) => nameOf(r.employeeId) },

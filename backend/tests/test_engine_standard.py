@@ -3053,32 +3053,20 @@ def test_australia_super_guarantee_calculates():
     assert result.tds == 0
 
 
-def test_germany_requires_a_statutory_profile_and_never_guesses_social_insurance():
-    """Phase 8BY (was `test_germany_pension_and_social_insurance`): this
-    test predated Germany becoming a real, fail-closed jurisdiction. It
-    used to assert that a bare `calc("DE", ...)` with two generic rate rows
-    produced non-zero PF/ESI — i.e. that Germany would happily invent
-    social-insurance figures from a generic cross-country rate map with no
-    EmployeeStatutoryProfile, no contribution ceiling, no health fund and
-    no PV configuration.
-
-    That is exactly the behavior the Germany jurisdiction is now designed
-    to make impossible: missing statutory configuration must fail closed,
-    never silently become a number. The assertion is therefore inverted to
-    lock in the CURRENT contract. Real RV/ALV/GKV/PV amount coverage lives
-    in test_germany_pap_calculation.py and test_germany_minijob_midijob.py,
-    which build the full registry first."""
-    from app.modules.payroll.engine.jurisdictions.germany.pap.core import (
-        GermanyStatutoryProfileMissingError,
-    )
-
+def test_germany_without_a_statutory_profile_calculates_on_stated_defaults_not_the_generic_rate_map():
+    """Skip-and-continue (2026-12-14; was "requires a statutory profile"): a bare `calc("DE", ...)` with no
+    EmployeeStatutoryProfile, ceiling, health fund or PV configuration now calculates on the stated defaults and the
+    published values built into germany/standard_values.py, and the snapshot lists each one. It still never takes figures
+    from the generic cross-country rate rows ("pension" / "social-insurance"): pension is the statutory 9.30%."""
     rates = {
-        "pension": Rate("pension", Decimal("9.30"), Decimal("9.30")),
-        "social-insurance": Rate("social-insurance", Decimal("9.00"), Decimal("9.00")),
+        "pension": Rate("pension", Decimal("1.00"), Decimal("1.00")),
+        "social-insurance": Rate("social-insurance", Decimal("1.00"), Decimal("1.00")),
     }
     slabs = [Slab(Decimal("0"), Decimal("11000"), Decimal("0")), Slab(Decimal("11000"), None, Decimal("14"))]
-    with pytest.raises(GermanyStatutoryProfileMissingError):
-        calc("DE", 4000, rates, slabs)
+    result = calc("DE", 4000, rates, slabs)
+    assert result.employee_pf == Decimal("372.00")                 # 4,000 x 9.30% statutory RV, not the 1% generic row
+    codes = [f.split(":", 1)[0] for f in (result.germany_calculation_snapshot or {}).get("fallbacks") or []]
+    assert "DE_PROFILE_DEFAULTED" in codes and "DE_STANDARD_CEILING" in codes
 
 
 def test_canada_cpp_and_ei():
@@ -4159,25 +4147,17 @@ def test_australia_super_guarantee_capped_at_max_contribution_base():
     assert result.employer_pension == Decimal("2595.45")  # (270830 * 11.5% ) / 12
 
 
-def test_germany_contribution_ceiling_is_never_applied_from_a_stale_engine_constant():
-    """Phase 8BY (was `test_germany_contributions_capped_at_contribution_
-    ceiling`): this asserted a hardcoded EUR 96,600 annual ceiling baked
-    into the engine. No such constant exists any more — the RV/ALV ceiling
-    is an effective-dated, source-evidenced `GermanyContributionCeiling`
-    registry row (EUR 101,400/yr for 2026 per ZP-TAX-DE-2026-001 section
-    9), resolved per payroll period. With no ceiling row resolvable, the
-    engine must refuse rather than fall back to any built-in figure.
-
-    Real capping behavior (at/below/above the ceiling) is covered by
-    test_germany_effective_dating.py and test_germany_pap_calculation.py,
-    which supply an actual registry row."""
-    from app.modules.payroll.engine.jurisdictions.germany.pap.core import (
-        GermanyStatutoryProfileMissingError,
-    )
+def test_germany_contribution_ceiling_without_a_record_is_the_published_value_for_the_year():
+    """Skip-and-continue (2026-12-14): with no ceiling record the RV/ALV ceiling is the published value for the payroll
+    year from germany/standard_values.py (2026: EUR 101,400/yr; 2027: EUR 106,200/yr) - never an old engine constant such
+    as the former EUR 96,600."""
+    from app.modules.payroll.engine.jurisdictions.germany import standard_values as std
 
     rates = {"pension": Rate("pension", employee_rate_pct=Decimal("9.30"), employer_rate_pct=Decimal("9.30"))}
-    with pytest.raises(GermanyStatutoryProfileMissingError):
-        calc("DE", 10000, rates, _FLAT_10_SLAB)
+    result = calc("DE", 10000, rates, _FLAT_10_SLAB)
+    annual = std.ceiling("RV_ALV", None).annual_ceiling
+    assert annual in (Decimal("101400.00"), Decimal("106200.00"))
+    assert result.employee_pf == (annual / 12 * Decimal("0.093")).quantize(Decimal("0.01"))
 
 
 def test_canada_cpp_exempts_basic_amount_and_caps_at_ympe_ei_caps_separately():

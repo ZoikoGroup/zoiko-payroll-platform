@@ -37,7 +37,7 @@ def _employee(db, org_id, country, custom_fields):
     return emp
 
 
-@pytest.mark.parametrize("country", ["FR", "AE", "MX", "NZ", "JP"])
+@pytest.mark.parametrize("country", ["AE", "MX", "NZ", "JP"])
 def test_typical_employee_in_a_bare_org_is_blocked_and_the_block_is_explained(db, organization, country):
     from app.modules.payroll import service
 
@@ -64,14 +64,24 @@ def _record(country, note):
             fh.write(json.dumps(note, default=str) + "\n")
 
 
+def test_typical_france_employee_in_a_bare_org_calculates_on_the_defaults(db, organization):
+    """France skip-and-continue (2026-12-14): the typical employee calculates; nothing is blocked for missing setup."""
+    from app.modules.payroll import service
+
+    emp = _employee(db, organization.id, "FR", FORM_FIELDS["FR"])
+    row = service.preview_payroll_run(db, organization.id, [emp.id], "FR", START, PAY_DATE, pay_date=PAY_DATE)["employees"][0]
+    assert not row.get("blocked")
+
+
 def test_report_script_matches_the_engine_and_writes_nothing(db, organization):
-    """The read-only report must show the engine's own block for the same employee, and leave the row count unchanged."""
+    """The read-only report must show the engine's own block for the same employee, and leave the row count unchanged.
+    The employee is on a social regime France launch does not support (a real remaining stop)."""
     from sqlalchemy import text
 
     from app.modules.payroll import service
     from scripts import report_payroll_readiness as rpt
 
-    emp = _employee(db, organization.id, "FR", FORM_FIELDS["FR"])
+    emp = _employee(db, organization.id, "FR", {**FORM_FIELDS["FR"], "social_coverage": "MSA"})
     engine_row = service.preview_payroll_run(db, organization.id, [emp.id], "FR", START, PAY_DATE, pay_date=PAY_DATE)["employees"][0]
     before = db.execute(text("SELECT count(*) FROM payroll_employees")).scalar()
     bind = db.get_bind()

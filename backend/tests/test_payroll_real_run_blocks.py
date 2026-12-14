@@ -99,6 +99,18 @@ def test_germany_mexico_refuse_a_run_with_a_blocked_employee_like_every_other_co
 
     assert not service._FAILED_ROW_RUN_COUNTRIES
     emp = _emp(db, organization.id, f"{country}1", country)
+    if country == "DE":
+        # A missing German profile no longer blocks (standard default profile); an unknown classification still does.
+        from app.modules.payroll.schemas import EmployeeStatutoryProfileCreate
+
+        profile = service.create_employee_statutory_profile_version(
+            db, emp.id, organization.id,
+            EmployeeStatutoryProfileCreate(effective_from=date(2026, 1, 1), de_tax_class="I", de_child_count=0, de_childless=True,
+                                           de_health_insurance_status="PUBLIC", de_employment_classification="REGULAR"),
+            actor_id=None,
+        )
+        profile.de_employment_classification = "FOO"
+        db.commit()
     with pytest.raises(Exception) as exc:
         service.create_payroll_run(db, None, _create(employeeIds=[emp.id]), organization.id)
     assert getattr(exc.value, "status_code", None) == 400

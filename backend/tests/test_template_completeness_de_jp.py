@@ -168,7 +168,7 @@ def test_france_template_facts_leave_no_employee_level_facts_missing(db, organiz
 def test_france_without_facts_names_the_missing_facts(db, organization):
     emp = _import(db, organization, "FR", {"nir": "123456789012345"})
     reasons = " ".join(f.get("reason", "") for f in _findings(db, organization, "FR", emp))
-    assert "France employee facts missing" in reasons and "cadre" in reasons
+    assert "France employee facts not recorded" in reasons and "cadre" in reasons
 
 
 def _ae_keys(db, organization, emp):

@@ -15,6 +15,15 @@ PERIOD = (date(2026, 11, 1), date(2026, 11, 30))
 
 class _Pack:
     organization_id = 1
+    standard = False          # the strict engine (pack / fact verification); the default engine uses stated defaults
+
+    def __init__(self, standard=False):
+        self.standard = standard
+        self.fallbacks = []
+        self.pay_date = PERIOD[1]
+
+    def note(self, text):
+        self.fallbacks.append(text)
 
     def block(self, key, reason):
         raise eng.ZACalculationBlockedError(key, reason, 1)
@@ -91,8 +100,17 @@ def test_every_applicability_block_has_a_readiness_row(db, organization, setup, 
     db.flush()
     ctx, profile = _ctx(db, organization, emp)
     assert _blocked_key(lambda: eng.resolve_applicability(ctx, profile, _Pack())) == engine_key
-    emp_keys, org_keys = _findings(db, organization, emp.id)
-    assert readiness_key in (org_keys if readiness_key.startswith("za.org.") else emp_keys), (setup, emp_keys, org_keys)
+    out = readiness.payroll_readiness(db, organization.id, "ZA", PERIOD, pay_date=PERIOD[1])
+    rows = [f for f in (*out["org"], *out["employees"]) if f["key"] == readiness_key]
+    assert rows, (setup, out)
+    # Skip-and-continue (2026-12-14): MISSING data is calculated on a stated default, so its row is a warning; scope
+    # (non-resident / non-standard / SEZ) is wrong data and still blocks, in the default engine too.
+    missing = setup in ("no_profile", "no_dob", "no_tax_number", "no_registration")
+    assert all(f.get("severity") == ("warning" if missing else "blocking") for f in rows), (setup, rows)
+    pack = _Pack(standard=True)
+    assert _blocked_key(lambda: eng.resolve_applicability(ctx, profile, pack)) == (None if missing else engine_key)
+    if missing:
+        assert pack.fallbacks
 
 
 def test_a_draft_only_registration_says_awaiting_approval(db, organization):
@@ -110,9 +128,13 @@ def test_uif_and_medical_blocks_have_readiness_rows(db, organization):
     _register(db, organization)
     _ctx_d, prof_d = _ctx(db, organization, director)
     assert _blocked_key(lambda: eng.compute_uif(_ctx_d, prof_d, _Pack(), Decimal("1000"), lambda v: v)) == "za_uif_excluded"
-    assert "za.employee.uif_status" in _findings(db, organization, director.id)[0]
-    assert "za.employee.medical_dependants" in _findings(db, organization, member.id)[0]
-    assert "za.employee.medical_dependants" not in _findings(db, organization, director.id)[0]
+    # Skip-and-continue (2026-12-14): the default engine treats the director as contributing and the member as having no
+    # dependants, so readiness no longer reports either as missing.
+    pack = eng._Pack({}, 1, standard=True, pay_date=PERIOD[1])          # the real reader: published UIF values fill the empty map
+    uif = eng.compute_uif(_ctx_d, prof_d, pack, Decimal("1000"), lambda v: v)
+    assert uif["employee"] == Decimal("10") and any("ZA_DIRECTOR_UIF_DEFAULTED" in f for f in pack.fallbacks)
+    assert "za.employee.uif_status" not in _findings(db, organization, director.id)[0]
+    assert "za.employee.medical_dependants" not in _findings(db, organization, member.id)[0]
 
 
 def test_a_germany_employee_without_a_statutory_profile_is_named_by_readiness(db, organization):

@@ -109,7 +109,10 @@ def test_hk_blocks_without_a_statutory_profile_version(db, packs):
     from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
 
     with pytest.raises(HongKongCalculationBlockedError, match="statutory profile"):
-        _calc(db, facts={"profileId": None})
+        _calc(db, facts={"profileId": None}, hk_standard_values=False)  # strict
+    r = _calc(db, facts={"profileId": None})                            # default profile in memory, nothing saved
+    assert r.employee_pension == D("1000.00") and r.hk_calculation_trace["mpf"]["coverage"]["status"] == "COVERED"
+    assert any("HK_PROFILE_DEFAULTED" in n for n in r.hk_calculation_trace["fallbacks"])
 
 
 # ── MPF (golden cases A–F + coverage) ──────────────────────────────────
@@ -191,8 +194,6 @@ def test_case_f_leaver_before_60_days_records_employment_duration_evidence(db, p
     ({"employmentRelationship": "CASUAL_INDUSTRY"}, "Industry Scheme"),
     ({"employmentRelationship": "CONTRACTOR_REVIEW"}, "contractor"),
     ({"mpfExemptionCode": "INDUSTRY_SCHEME_SPECIAL"}, "Industry Scheme"),
-    ({"mpfExemptionCode": "EXEMPT_ORSO"}, "evidence"),
-    ({"mpfExemptionCode": "EXEMPT_STATUTORY_SCHEME"}, "evidence"),
     ({"mpfExemptionCode": "EXEMPT_AGE"}, "EXEMPT_AGE is recorded"),
 ])
 def test_mpf_exemptions_fail_closed_without_facts_or_out_of_scope(db, packs, facts, match):
@@ -200,6 +201,26 @@ def test_mpf_exemptions_fail_closed_without_facts_or_out_of_scope(db, packs, fac
 
     with pytest.raises(HongKongCalculationBlockedError, match=match):
         _calc(db, facts=facts)
+
+
+@pytest.mark.parametrize("facts", [
+    {"mpfExemptionCode": "EXEMPT_ORSO"},
+    {"mpfExemptionCode": "EXEMPT_STATUTORY_SCHEME"},
+    {"mpfExemptionCode": "EXEMPT_INBOUND"},
+    {"mpfExemptionCode": "EXEMPT_INBOUND", "mpfExemptionEvidenceRef": "VISA-1"},
+    {"mpfExemptionCode": "EXEMPT_INBOUND", "mpfExemptionEvidenceRef": "VISA-1", "enteredForEmployment": True},
+])
+def test_an_exemption_without_its_evidence_is_not_exempt_and_mpf_is_deducted(db, packs, facts):
+    from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
+
+    with pytest.raises(HongKongCalculationBlockedError):
+        _calc(db, facts=facts, hk_standard_values=False)               # strict
+    r = _calc(db, facts=facts)                                         # skip-and-continue (2026-12-14)
+    coverage = r.hk_calculation_trace["mpf"]["coverage"]
+    assert coverage["status"] == "COVERED" and coverage["exemptionCode"] == "NONE"
+    assert coverage["recordedExemptionCode"] == facts["mpfExemptionCode"]
+    assert r.employee_pension == D("1000.00") and r.employer_pension == D("1000.00")
+    assert any("HK_MPF_EXEMPTION_UNPROVEN" in n for n in r.hk_calculation_trace["fallbacks"])
 
 
 def test_mpf_inbound_13_month_rule(db, packs):
@@ -234,7 +255,11 @@ def test_missing_date_of_birth_blocks(db, packs):
     from app.modules.payroll.engine.jurisdictions.hong_kong.common import HongKongCalculationBlockedError
 
     with pytest.raises(HongKongCalculationBlockedError, match="date of birth"):
-        _calc(db, dob=None)
+        _calc(db, dob=None, hk_standard_values=False)                  # strict
+    # Skip-and-continue (2026-12-14): treated as aged 18-64, MPF applies, noted.
+    r = _calc(db, dob=None)
+    assert r.employee_pension == D("1000.00") and r.employer_pension == D("1000.00")
+    assert any("HK_DATE_OF_BIRTH_DEFAULTED" in n for n in r.hk_calculation_trace["fallbacks"])
 
 
 def test_missing_statutory_row_blocks_never_defaults(db, packs):
@@ -244,7 +269,10 @@ def test_missing_statutory_row_blocks_never_defaults(db, packs):
     db.query(ContributionRate).filter(ContributionRate.component_key == "mpf_max_relevant_income_monthly").delete()
     db.commit()
     with pytest.raises(HongKongCalculationBlockedError, match="mpf_max_relevant_income_monthly"):
-        _calc(db)
+        _calc(db, hk_standard_values=False)                            # strict: the pack check never defaults
+    r = _calc(db, "45000")                                             # default: the published HK$30,000 cap
+    assert r.employee_pension == D("1500.00") and r.employer_pension == D("1500.00")
+    assert any("mpf_max_relevant_income_monthly = 30000" in n for n in r.hk_calculation_trace["fallbacks"])
 
 
 def test_unclassified_earning_component_blocks_mpf(db, packs):
@@ -1016,11 +1044,12 @@ def test_preflight_pack_checks_are_empty_for_the_seeded_packs_and_fail_closed_wh
 
     rate_map, _slabs, _pack = _inputs(db, date(2026, 6, 30))
     assert pf.pack_checks(rate_map) == []
-    # MPF parameters are the authority, not a hand-kept key list.
+    # MPF parameters are the authority, not a hand-kept key list. A missing MPF row is calculated on the published MPFA
+    # value (skip-and-continue, 2026-12-14), so it is a review item, not an approval stop.
     without = {k: v for k, v in rate_map.items() if k != "mpf_employer_rate"}
-    codes = [c["code"] for c in pf.pack_checks(without)]
-    assert codes == ["HK_PACK_INCOMPLETE:MPF"]
-    assert all(c["severity"] == pf.BLOCK for c in pf.pack_checks(without))
+    checks = pf.pack_checks(without)
+    assert [c["code"] for c in checks] == ["HK_PACK_DEFAULTED:MPF"]
+    assert all(c["severity"] == pf.WARN for c in checks) and "mpf_employer_rate" in checks[0]["message"]
     # Reporting timing and the wage-payment deadline fail closed the same way.
     assert [c["code"] for c in pf.pack_checks(
         {k: v for k, v in rate_map.items() if k != "eo_wage_payment_days"})] == [

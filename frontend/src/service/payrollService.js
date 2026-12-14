@@ -624,9 +624,36 @@ export const bulkDeleteEmployees = async (employeeIds) => {
   return await api.post("/api/payroll/employees/bulk-delete", { employee_ids: employeeIds });
 };
 
+// Bulk update in batches (2026-12-14). A fill-in sheet for a whole organization (e.g. 449 Germany employees, each also
+// getting a statutory profile) in ONE request can run past the 120 s proxy timeout and reach the browser as "Failed to
+// fetch" - the same failure the run preview had (previewBatches.js). Rows go BULK_UPDATE_BATCH_SIZE at a time, one
+// request after another; the answers are merged into the single-response shape { updated, employees, failed }. Each
+// batch is saved by the server on its own, so when a later batch fails the earlier ones stay saved: the failed batch's
+// rows are listed in "failed" with the reason instead of throwing (which would wrongly say nothing was changed).
+export const BULK_UPDATE_BATCH_SIZE = 100;
+
 export const bulkUpdateEmployees = async (employees) => {
-  // Expected response shape: { employees: [...updated], failed: [{ row, reason }] }
-  return await api.post("/api/payroll/employees/bulk-update", { employees });
+  // Expected response shape: { updated, employees: [...updated], failed: [{ row, reason }] }
+  const list = Array.isArray(employees) ? employees : [];
+  if (list.length <= BULK_UPDATE_BATCH_SIZE) {
+    return await api.post("/api/payroll/employees/bulk-update", { employees: list });
+  }
+  const merged = { message: "", updated: 0, employees: [], failed: [] };
+  for (let i = 0; i < list.length; i += BULK_UPDATE_BATCH_SIZE) {
+    const batch = list.slice(i, i + BULK_UPDATE_BATCH_SIZE);
+    try {
+      const res = await api.post("/api/payroll/employees/bulk-update", { employees: batch });
+      merged.updated += Number(res?.updated ?? (res?.employees || []).length) || 0;
+      merged.employees.push(...(res?.employees || []));
+      merged.failed.push(...(res?.failed || []));
+      merged.message = res?.message || merged.message;
+    } catch (err) {
+      if (i === 0) throw err; // nothing saved yet: the caller's "nothing was changed" message is true
+      const reason = `Not saved: ${err?.message || "the update was not accepted"}`;
+      merged.failed.push(...batch.map((row) => ({ row: { id: row?.id, name: row?.name }, reason })));
+    }
+  }
+  return merged;
 };
 
 // Defined in employeeConstants.js (a plain module, so the employee-import template can be built and tested

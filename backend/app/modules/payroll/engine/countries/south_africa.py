@@ -44,6 +44,13 @@ Scope of v1 (spec §1):
 Every statutory figure is a configured row; a missing row raises
 ZACalculationBlockedError (a MissingComplianceConfigurationError, so the
 existing MISSING_COMPLIANCE_CONFIGURATION 400 handler applies unchanged).
+
+Skip-and-continue (2026-12-14, owner-approved): payroll is never stopped by MISSING data. A missing profile,
+date of birth, tax number, residency / employment type, employer registration, medical dependants count or
+director UIF status, a missing pack row and an OTHER_EARNINGS row still marked REVIEW all use a stated default
+(jurisdictions/south_africa/standard_values.py) and every default is listed in za_result["fallbacks"]. Wrong or
+contradictory data still blocks (negative amounts, unknown components, dependants without membership, directive /
+override / variable-pay checks, labour findings). ctx.za_standard_values = False keeps the strict behaviour.
 """
 
 import calendar
@@ -55,6 +62,8 @@ from app.modules.payroll.engine.countries.shared import MissingComplianceConfigu
 from app.modules.payroll.engine.countries import south_africa_content as _content
 from app.modules.payroll.engine.countries import south_africa_eti as _eti
 from app.modules.payroll.engine.jurisdictions.south_africa import labour as _labour
+from app.modules.payroll.engine.jurisdictions.south_africa import standard_values as _std
+from types import SimpleNamespace
 
 _COUNTRY = "ZA"
 ZERO = Decimal("0")
@@ -150,12 +159,28 @@ class _Pack:
     """Typed, fail-closed reader over ctx.rate_map — a configured row is the
     ONLY source of a value, and a missing row blocks (never a default)."""
 
-    def __init__(self, rate_map: dict, organization_id):
+    def __init__(self, rate_map: dict, organization_id, standard: bool = False, pay_date=None):
         self.rate_map = rate_map or {}
         self.organization_id = organization_id
+        self.standard = standard              # skip-and-continue: published defaults fill missing rows / facts
+        self.pay_date = pay_date
+        self.fallbacks = []                   # every default used, in order (snapshot "fallbacks")
 
     def block(self, key: str, reason: str):
         raise ZACalculationBlockedError(key, reason, self.organization_id)
+
+    def note(self, text: str):
+        if text not in self.fallbacks:
+            self.fallbacks.append(text)
+
+    def _standard(self, key: str, attr: str):
+        if not self.standard:
+            return None
+        value, note = _std.scalar(key, attr, self.pay_date)
+        if value is None:
+            return None
+        self.note(note)
+        return value
 
     def _row(self, key: str):
         row = self.rate_map.get(key)
@@ -163,21 +188,30 @@ class _Pack:
             self.block(key, "no configured parameter row")
         return row
 
+    def _value(self, key: str, attr: str):
+        row = self.rate_map.get(key)
+        value = getattr(row, attr, None) if row is not None else None
+        if value is None or (attr == "text_value" and str(value).strip() == ""):
+            value = self._standard(key, attr)
+        if value is None:
+            self._row(key)                    # no row at all: "no configured parameter row"
+        return value
+
     def require_amount(self, key: str) -> Decimal:
-        value = getattr(self._row(key), "flat_amount", None)
+        value = self._value(key, "flat_amount")
         if value is None:
             self.block(key, "row has no amount configured")
         return Decimal(str(value))
 
     def require_pct(self, key: str, side: str) -> Decimal:
         attr = "employee_rate_pct" if side == "employee" else "employer_rate_pct"
-        value = getattr(self._row(key), attr, None)
+        value = self._value(key, attr)
         if value is None:
             self.block(key, f"row has no {side} rate configured")
         return Decimal(str(value))
 
     def require_text(self, key: str, allowed=None) -> str:
-        value = getattr(self._row(key), "text_value", None)
+        value = self._value(key, "text_value")
         if value is None or str(value).strip() == "":
             self.block(key, "row has no value configured")
         value = str(value).strip().upper()
@@ -242,15 +276,25 @@ def resolve_applicability(ctx: PayrollContext, profile, pack: _Pack) -> dict:
                    f"{ctx.pay_frequency!r} pay is not certified (supported: {', '.join(supported)}); weekly "
                    "and fortnightly payroll wait for their own deduction-table tests (spec §1)")
     if profile is None:
-        pack.block("za_statutory_profile", "no South African statutory profile in force for the pay date")
+        if not pack.standard:
+            pack.block("za_statutory_profile", "no South African statutory profile in force for the pay date")
+        profile = default_profile()
+        pack.note("ZA_PROFILE_DEFAULTED: no South African statutory profile - calculated as a resident, standard "
+                  "employee with no medical scheme, no retirement fund and UIF contributing (nothing saved)")
 
     residency = _upper(_fact(ctx, profile, "za_tax_residency"))
+    if not residency and pack.standard:
+        residency = RESIDENT
+        pack.note("ZA_RESIDENCY_DEFAULTED: tax residency not recorded - resident")
     if not residency:
         pack.block("za_tax_residency", "tax residency is not recorded (ZA-005)")
     if residency != RESIDENT:
         pack.block("za_scope", f"tax residency {residency!r} is deferred scope — non-resident and treaty "
                                "cases are blocked until separately certified (spec §1)")
     employment = _upper(_fact(ctx, profile, "za_employment_type"))
+    if not employment and pack.standard:
+        employment = EMPLOYMENT_STANDARD
+        pack.note("ZA_EMPLOYMENT_TYPE_DEFAULTED: employment type not recorded - standard employment")
     if not employment:
         pack.block("za_employment_type", "standard / non-standard employment is not recorded (ZA-005)")
     if employment not in _content.EMPLOYMENT_TYPES:
@@ -259,20 +303,36 @@ def resolve_applicability(ctx: PayrollContext, profile, pack: _Pack) -> dict:
         pack.block("za_scope", "non-standard employment PAYE is not in the certified rule pack (spec §3)")
 
     born = getattr(ctx, "date_of_birth", None)
-    if born is None:
+    if born is None and pack.standard:
+        pack.note("ZA_DATE_OF_BIRTH_DEFAULTED: date of birth not recorded - under 65, primary rebate only")
+    elif born is None:
         pack.block("date_of_birth", "date of birth is required for the age rebates (spec §2)")
     if not getattr(ctx, "za_has_tax_number", None):
-        pack.block("za_tax_number", "no income tax reference number is recorded — required for a supported "
-                                    "SARS profile and IRP5 acceptance (spec §1, §9)")
+        if not pack.standard:
+            pack.block("za_tax_number", "no income tax reference number is recorded — required for a supported "
+                                        "SARS profile and IRP5 acceptance (spec §1, §9)")
+        pack.note("ZA_TAX_NUMBER_MISSING: no income tax reference number - PAYE calculated; needed for the "
+                  "IRP5 / EMP501 filing")
     if _fact(ctx, profile, "za_sez_employee") is True:
         pack.block("za_scope", "SEZ-specific ETI is deferred scope (spec §1)")
 
     registration = getattr(ctx, "za_employer_registration", None)
     if registration is None:
-        pack.block("za_employer_registration", "no active employer PAYE / UIF / SDL registration for the pay "
-                                               "date (ZA-011: liability is an employer fact, never inferred)")
+        if not pack.standard:
+            pack.block("za_employer_registration", "no active employer PAYE / UIF / SDL registration for the pay "
+                                                   "date (ZA-011: liability is an employer fact, never inferred)")
+        registration = SimpleNamespace(sdl_liable=None, sdl_exemption_reason=None, eti_registered=False)
+        pack.note("ZA_EMPLOYER_REGISTRATION_DEFAULTED: no employer registration - SDL charged, ETI not claimed")
     return {"frequency": frequency, "residency": residency, "employment": employment,
-            "dateOfBirth": born, "registration": registration}
+            "dateOfBirth": born, "registration": registration, "profile": profile}
+
+
+def default_profile():
+    """In-memory profile when none is recorded (skip-and-continue, never saved)."""
+    return SimpleNamespace(za_tax_residency=RESIDENT, za_employment_type=EMPLOYMENT_STANDARD, za_is_director=False,
+                           za_medical_scheme_member=False, za_medical_dependants=0, za_uif_excluded=False,
+                           za_uif_exclusion_reason=None, za_sez_employee=False, za_travel_business_use_80=False,
+                           za_eti_eligible=None, za_voluntary_additional_paye=None)
 
 
 # ── independent bases (spec §4) ─────────────────────────────────────────────
@@ -313,6 +373,11 @@ def obligation_base(obligation: str, components: list, classes: dict, pack: _Pac
     lines = []
     for component, amount in components:
         treatment = classes.get((obligation, component))
+        if (pack.standard and component == COMPONENT_OTHER and treatment in (None, TREATMENT_REVIEW)
+                and obligation in _std.OTHER_EARNINGS_TREATMENT):
+            treatment = _std.OTHER_EARNINGS_TREATMENT[obligation]
+            pack.note(f"ZA_STANDARD_VALUE: OTHER_EARNINGS treated as ordinary remuneration for {obligation} "
+                      "(the pack row is REVIEW or missing)")
         if treatment is None:
             pack.block(f"za_earning_class:{obligation}:{component}",
                        f"pay component {component} ({amount}) has no {obligation} classification row")
@@ -338,6 +403,9 @@ def obligation_base(obligation: str, components: list, classes: dict, pack: _Pac
 # ── PAYE (spec §2, §3) ──────────────────────────────────────────────────────
 def _paye_band(slabs, annual: Decimal, pack: _Pack):
     rows = [r for r in (slabs or []) if (getattr(r, "rule_type", None) or "") == ZA_PAYE_BAND_RULE]
+    if not rows and pack.standard:
+        rows = [SimpleNamespace(**b) for b in _std.PAYE_BANDS]
+        pack.note(_std.paye_bands_note(pack.pay_date))
     if not rows:
         pack.block("za_paye_band", "no PAYE band rows are configured")
     matches = [r for r in rows
@@ -371,11 +439,12 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
     else:
         annual_tax, band_info = ZERO, None
 
-    age = age_on(applicability["dateOfBirth"], tax_year["taxYearEnd"])
+    born = applicability["dateOfBirth"]
+    age = age_on(born, tax_year["taxYearEnd"]) if born is not None else None   # None: defaulted, under 65
     rebates = [("primary", pack.require_amount("za_rebate_primary"))]
-    if age >= pack.require_amount("za_rebate_secondary_age"):
+    if age is not None and age >= pack.require_amount("za_rebate_secondary_age"):
         rebates.append(("secondary", pack.require_amount("za_rebate_secondary")))
-    if age >= pack.require_amount("za_rebate_tertiary_age"):
+    if age is not None and age >= pack.require_amount("za_rebate_tertiary_age"):
         rebates.append(("tertiary", pack.require_amount("za_rebate_tertiary")))
     rebate_total = sum((amount for _n, amount in rebates), ZERO)
     annual_after_rebates = max(annual_tax - rebate_total, ZERO)
@@ -385,6 +454,10 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
     member = _fact(ctx, profile, "za_medical_scheme_member")
     dependants_raw = _fact(ctx, profile, "za_medical_dependants")
     if member is True:
+        if dependants_raw is None and pack.standard:
+            dependants_raw = 0
+            pack.note("ZA_MEDICAL_DEPENDANTS_DEFAULTED: medical scheme member with no dependants count - main "
+                      "member credit only")
         if dependants_raw is None:
             pack.block("za_medical_dependants", "a medical scheme member must record the number of dependants "
                                                 "(0 or more) for the medical tax credit")
@@ -430,7 +503,9 @@ def compute_paye(ctx: PayrollContext, profile, pack: _Pack, remuneration: Decima
 def compute_uif(ctx: PayrollContext, profile, pack: _Pack, base: Decimal, rnd) -> dict:
     excluded = _fact(ctx, profile, "za_uif_excluded")
     director = _fact(ctx, profile, "za_is_director") is True
-    if director and excluded is None:
+    if director and excluded is None and pack.standard:
+        pack.note("ZA_DIRECTOR_UIF_DEFAULTED: a director's UIF status is not recorded - UIF contributing")
+    elif director and excluded is None:
         pack.block("za_uif_excluded", "a director's UIF contributor status must be recorded explicitly "
                                       "(ZA-005) — it is never assumed")
     if excluded is True:
@@ -451,6 +526,10 @@ def compute_uif(ctx: PayrollContext, profile, pack: _Pack, base: Decimal, rnd) -
 
 def compute_sdl(pack: _Pack, base: Decimal, rnd, registration) -> dict:
     liable = getattr(registration, "sdl_liable", None)
+    if liable is None and pack.standard:
+        liable = True
+        pack.note("ZA_SDL_LIABILITY_DEFAULTED: the employer registration does not state SDL liability - SDL charged "
+                  f"(an employer with annual payroll up to R{_std.SDL_EXEMPTION_THRESHOLD:,.0f} is exempt: record it)")
     if liable is None:
         pack.block("za_employer_registration", "the employer registration does not state SDL liability")
     if not liable:
@@ -664,9 +743,11 @@ def apply_overrides(ctx: PayrollContext, pack: _Pack, values: dict) -> list:
 
 def calculate(ctx: PayrollContext) -> dict:
     """South Africa entry point (standard + enterprise dispatch)."""
-    pack = _Pack(ctx.rate_map, getattr(ctx, "za_organization_id", None))
+    pack = _Pack(ctx.rate_map, getattr(ctx, "za_organization_id", None),
+                 standard=getattr(ctx, "za_standard_values", True) is not False, pay_date=ctx.pay_date)
     profile = getattr(ctx, "za_statutory_profile", None)
     applicability = resolve_applicability(ctx, profile, pack)
+    profile = applicability["profile"]
     rnd, mode, precision = _rounding(pack)
     tax_year = resolve_tax_year(ctx, pack)
 
@@ -715,9 +796,16 @@ def calculate(ctx: PayrollContext) -> dict:
         eti = _eti.compute_eti(remuneration=None, **eti_inputs)
     eti_result = {**eti, "amount": str(eti["amount"])}
 
+    labour_rates = dict(ctx.rate_map or {})
+    if pack.standard:                         # the NMW / BCEA floors use the published value when the pack lacks it
+        for key in ("za_nmw_hourly", "za_bcea_earnings_threshold"):
+            if getattr(labour_rates.get(key), "flat_amount", None) is None:
+                value = pack._standard(key, "flat_amount")
+                if value is not None:
+                    labour_rates[key] = SimpleNamespace(flat_amount=value)
     labour = _labour.validate_za_labour(
         hours=getattr(ctx, "za_hours", None), ordinary_pay=_dec(ctx.basic),
-        annual_remuneration=_dec(ctx.gross) * TWELVE, overtime_paid=_dec(ctx.overtime), rate_map=ctx.rate_map)
+        annual_remuneration=_dec(ctx.gross) * TWELVE, overtime_paid=_dec(ctx.overtime), rate_map=labour_rates)
     _block_on(pack, "za_labour", labour)
     net_before = _dec(ctx.gross) - paye_applied - uif["employee"] - retirement
     deductions = _labour.evaluate_za_deductions(getattr(ctx, "za_deduction_orders", None), net_before,
@@ -762,6 +850,7 @@ def calculate(ctx: PayrollContext) -> dict:
         "employeeTotal": str(employee_total),
         "employerTotal": str(employer_total),
         "rateKeys": sorted((ctx.rate_map or {}).keys()),
+        "fallbacks": list(pack.fallbacks),
     }
 
     return {
@@ -791,6 +880,7 @@ def calculate(ctx: PayrollContext) -> dict:
             "za_other_deductions": str(other_deductions),
             "za_labour_status": labour["status"],
             "za_overrides_applied": len(overrides),
+            "fallbacks": list(pack.fallbacks),
             "trace": trace,
         },
     }

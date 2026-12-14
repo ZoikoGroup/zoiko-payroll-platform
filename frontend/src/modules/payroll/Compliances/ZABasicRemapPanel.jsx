@@ -22,7 +22,7 @@ export default function ZABasicRemapPanel() {
     <section className={card} data-testid="za-basic-remap">
       <h3 className="text-[14px] font-semibold text-foreground">Salary structure check (Basic vs other earnings)</h3>
       <p className="mt-1 text-[12px] text-foreground-muted">
-        Finds employees whose Basic is below their salary. The remainder would be an unclassified OTHER_EARNINGS amount, which blocks payroll. Checking changes nothing.
+        Finds employees whose stored Basic is below their salary. Payroll already pays the whole salary as one salary line, so this no longer blocks a run; it only tidies the stored record. Checking changes nothing.
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" className={btn} disabled={busy} onClick={() => run(false)}>Check employees</button>

@@ -268,7 +268,7 @@ export default function FranceEstablishmentsSection({ readOnly }) {
         {rateShown && <RatePackForm period={rateShown.id ? rateShown : null} establishments={active} onCancel={() => { setAutoDone(true); setRateEdit(null); }} onSaved={done} />}
         {closing && <ClosePeriodForm pack={closing} onCancel={() => setClosing(null)} onSaved={done} />}
         {packs.length === 0 ? (
-          <EmptyState title="No employer-rate periods yet" text="Payroll for France stays blocked until each establishment has rates in force." />
+          <EmptyState title="No employer-rate periods yet" text="Until each establishment has rates in force, payroll uses the defaults (FNAL / CFP from the headcount, the national average AT/MP rate) and the payslip says so." />
         ) : (
           <DataTable label="France employer-rate periods" rows={packs} columns={[
             { key: "siret", label: "SIRET", render: (p) => <span className="font-mono">{p.siret}</span> },

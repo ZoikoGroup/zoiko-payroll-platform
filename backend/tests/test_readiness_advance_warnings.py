@@ -23,13 +23,14 @@ def _pack(db, country, pack_id, frm, to, status="Active"):
 
 
 def test_a_pack_ending_within_60_days_with_no_successor_warns_for_any_country(db, organization):
-    _pack(db, "ZA", "ZA-PAYROLL-2027", date(2026, 3, 1), date(2027, 2, 28))
-    _pack(db, "HK", "HK-PAYROLL-2026", date(2026, 4, 1), date(2027, 3, 31))
-    za = _readiness(db, organization, "ZA", pay_date=date(2027, 2, 28))
-    assert "za.pack.successor_needed" in _warn_keys(za)
-    w = [x for x in za["warnings"] if x["key"] == "za.pack.successor_needed"][0]
-    assert w["severity"] == "warning" and "ZA-PAYROLL-2027" in w["reason"] and "2027-02-28" in w["reason"] and "60 days" in w["reason"]
-    assert "hk.pack.successor_needed" in _warn_keys(_readiness(db, organization, "HK", pay_date=date(2027, 3, 20)))   # generic, any country
+    # ES and MX: South Africa and Hong Kong carry an ended pack forward since 2026-12-14, so their tenants get no notice.
+    _pack(db, "ES", "ES-PAYROLL-2027", date(2026, 3, 1), date(2027, 2, 28))
+    _pack(db, "MX", "MX-PAYROLL-2026", date(2026, 4, 1), date(2027, 3, 31))
+    es = _readiness(db, organization, "ES", pay_date=date(2027, 2, 28))
+    assert "es.pack.successor_needed" in _warn_keys(es)
+    w = [x for x in es["warnings"] if x["key"] == "es.pack.successor_needed"][0]
+    assert w["severity"] == "warning" and "ES-PAYROLL-2027" in w["reason"] and "2027-02-28" in w["reason"] and "60 days" in w["reason"]
+    assert "mx.pack.successor_needed" in _warn_keys(_readiness(db, organization, "MX", pay_date=date(2027, 3, 20)))   # generic, any country
 
 
 def test_no_warning_far_from_the_end_or_when_a_successor_starts_the_next_day(db, organization):
@@ -40,8 +41,8 @@ def test_no_warning_far_from_the_end_or_when_a_successor_starts_the_next_day(db,
 
 
 def test_warnings_never_block_and_become_notice_tasks(db, organization):
-    _pack(db, "ZA", "ZA-PAYROLL-2027", date(2026, 3, 1), date(2027, 2, 28))
-    out = _readiness(db, organization, "ZA", pay_date=date(2027, 2, 28))
+    _pack(db, "ES", "ES-PAYROLL-2027", date(2026, 3, 1), date(2027, 2, 28))
+    out = _readiness(db, organization, "ES", pay_date=date(2027, 2, 28))
     assert out["warnings"] and not any(f["key"].endswith("successor_needed") for f in out["pack"] + out["org"] + out["employees"])
     notices = [t for t in out["tasks"] if t["kind"] == "notice"]
     assert notices and all(t["severity"] == "warning" for t in notices)

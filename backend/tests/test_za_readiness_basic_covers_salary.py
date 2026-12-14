@@ -1,22 +1,23 @@
-"""ZA readiness must agree with the engine: a stored Basic below the salary leaves an OTHER_EARNINGS remainder, which the pack classes REVIEW."""
+"""South Africa salary split (2026-12-14): the run ignores a stored Basic / HRA split and pays the whole salary as SALARY, so the old
+za.employee.basic_covers_salary readiness check (an OTHER_EARNINGS remainder the pack classes REVIEW) was removed."""
 from types import SimpleNamespace
 
 
-def _check(basic, ctc):
-    from app.modules.payroll import readiness as r
-
-    return r._za_basic_covers_salary(SimpleNamespace(emp=SimpleNamespace(basic=basic, ctc=ctc)))
-
-
 def test_residual_is_flagged_with_component_and_fix():
-    msg = _check(300000, 600000)
-    assert "ZA_OTHER_EARNINGS" in msg and "R25000.00" in msg and "Basic" in msg
+    # 2026-12-14: a South Africa run pays the whole salary as one SALARY line, whatever Basic / HRA is stored, so the
+    # remainder that used to become an unclassified OTHER_EARNINGS amount (and block every employee) cannot arise.
+    from decimal import Decimal
+    from app.modules.payroll import service
+
+    emp = SimpleNamespace(basic=300000, hra=120000, ctc=600000)
+    basic, hra, special, _items, allowances = service._split_period_salary(None, None, emp, "ZA", Decimal("50000"), Decimal("12"), [])
+    assert (basic, hra, special, allowances) == (Decimal("50000.00"), Decimal("0"), Decimal("0"), Decimal("0"))
 
 
 def test_full_basic_or_no_split_is_ready():
-    assert _check(600000, 600000) is None
-    assert _check(None, 600000) is None
-    assert _check(300000, None) is None
+    from app.modules.payroll import readiness as r
+
+    assert not hasattr(r, "_za_basic_covers_salary")
 
 
 def test_requirement_is_za_only():

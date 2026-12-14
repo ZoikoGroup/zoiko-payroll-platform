@@ -69,5 +69,12 @@ check("a sheet with only row problems gets no diagnosis (the row errors are show
 const panelSrc = read(`${dir}FillInSheetPanel.jsx`);
 check("the panel shows the diagnosis, and the dialog passes it the import country", panelSrc.includes("diagnoseFillIn(parsed, country)") && panelSrc.includes('data-testid="fillin-nothing"') && read(`${dir}EmployeeBulkImportModal.jsx`).includes("country={importCountry}"));
 
+// A whole organization's fill-in sheet (e.g. 449 Germany employees) is sent in batches, so it never runs past the proxy timeout.
+const svc = read("service/payrollService.js");
+const bulkFn = svc.slice(svc.indexOf("export const bulkUpdateEmployees"), svc.indexOf("return merged;", svc.indexOf("export const bulkUpdateEmployees")));
+check("bulk update sends at most BULK_UPDATE_BATCH_SIZE (100) rows per request", /export const BULK_UPDATE_BATCH_SIZE = 100;/.test(svc) && bulkFn.includes("list.slice(i, i + BULK_UPDATE_BATCH_SIZE)"));
+check("bulk update merges the batches into one { updated, employees, failed } answer", bulkFn.includes("merged.updated +=") && bulkFn.includes("merged.employees.push") && bulkFn.includes("merged.failed.push"));
+check("a later batch failing lists its rows as failed (earlier batches stay saved) instead of throwing", bulkFn.includes("if (i === 0) throw err;") && bulkFn.includes("Not saved:"));
+
 if (failures.length) { console.error(`fill-in-sheet validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("fill-in-sheet validation passed");

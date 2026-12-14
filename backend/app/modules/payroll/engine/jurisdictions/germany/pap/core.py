@@ -352,6 +352,9 @@ class GermanyCalculationTrace:
     # a genuinely zero church tax (not liable) is indistinguishable from a
     # forced-zero placeholder by value alone.
     unavailable_components: list = field(default_factory=list)
+    # Skip-and-continue (2026-12-14): every default or built-in standard value this calculation used instead of a
+    # missing/out-of-date record or employee fact, as "CODE: what was missing; what was used".
+    fallbacks: list = field(default_factory=list)
 
     def step(self, message: str) -> None:
         self.steps.append(message)
@@ -424,6 +427,7 @@ class GermanyCalculationTrace:
             "blockedReasonCode": self.blocked_reason_code,
             "blockedReasonMessage": self.blocked_reason_message,
             "unavailableComponents": list(self.unavailable_components),
+            "fallbacks": list(self.fallbacks),
         }
 
 
@@ -504,7 +508,7 @@ class PapInputContract:
         docstring), but available for the authenticated QA/diagnostic
         preview endpoint."""
         return {
-            "stkl": "EmployeeStatutoryProfile.de_tax_class (Class VI when none is recorded, EStG 39c)",
+            "stkl": "EmployeeStatutoryProfile.de_tax_class (Class I when none is recorded)",
             "af": "EmployeeStatutoryProfile.de_factor is not null",
             "f": "EmployeeStatutoryProfile.de_factor",
             "zkf": "EmployeeStatutoryProfile.de_zkf_override if set, else de_child_count",
@@ -534,11 +538,12 @@ class PapInputContract:
         }
 
 
-# A profile with NO tax class is taxed on Class VI (EStG 39c: no usable ELStAM / tax class means Class VI), never silently on Class I. Owner decision
-# 2026-12-10. The run row carries MISSING_TAX_CLASS_WARNING so the employer sees it and records the class.
-MISSING_TAX_CLASS_DEFAULT = "VI"
+# A profile with NO tax class is taxed on Class I (skip-and-continue, 2026-12-14: the user chose Class I over the earlier
+# 2026-12-10 Class VI rule, because Class VI over-withholds heavily for every employee whose ELStAM is not yet entered).
+# The payslip trace carries MISSING_TAX_CLASS_WARNING so the employer sees it and records the real class.
+MISSING_TAX_CLASS_DEFAULT = "I"
 MISSING_TAX_CLASS_WARNING = (
-    "No tax class is recorded for this employee, so wage tax was calculated on Class VI (the statutory default when no tax class is available). "
+    "No tax class is recorded for this employee, so wage tax was calculated on Class I (the standard class used until the real one is recorded). "
     "To move them onto their real class: record the tax class on their Germany statutory profile (Employees > open the employee > Germany statutory profile)."
 )
 

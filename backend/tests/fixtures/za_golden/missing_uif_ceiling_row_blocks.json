@@ -1,5 +1,5 @@
 {
-  "description": "The UIF ceiling row is absent from the pack: no default is used.",
+  "description": "The UIF ceiling row is absent from the pack: no default is used. Strict mode (za_standard_values false, pack / fact verification); by default the payslip uses the stated default and lists it (skip-and-continue, 2026-12-14).",
   "source": "ZP-ZA-ENG-001 v1.0 (22 Sep 2026) ZA-003/004 (content-driven values).",
   "context": {
     "country": "ZA",
@@ -437,7 +437,8 @@
         "filing_status": "OTHER_EARNINGS",
         "assessment_basis": "REVIEW"
       }
-    ]
+    ],
+    "za_standard_values": false
   },
   "expected_blocked_key": "za_uif_monthly_ceiling",
   "expected": {}

@@ -346,6 +346,9 @@ class PayrollContext:
     # hardcoded 2026 constant it always used, so no existing calculation
     # changes just because this field now exists.
     germany_minijob_midijob_parameters: dict = None
+    # Free-text state of the employer organization (Organization.state) - the church-tax Land default when an
+    # employee's own church-tax state is missing (skip-and-continue, 2026-12-14).
+    germany_employer_state: str = None
     # Canada TD1 federal total claim amount. None for every non-CA
     # employee, and for CA employees until explicitly set —
     # engine/countries/canada.py falls back to the dynamic income-tapered
@@ -525,6 +528,7 @@ class PayrollContext:
     #                        hours-record cap): {key: [{from, to, value, ref}]}
     #                        — a period crossing 1 May 2026 sees both rates.
     hk_worker_facts: dict = None
+    hk_standard_values: bool = True     # skip-and-continue (2026-12-14): published defaults fill missing facts / rows; False = strict
     hk_hours: dict = None
     hk_rule_segments: dict = None
     #   hk_earning_sources — the folded pay split by recorded source for the
@@ -992,6 +996,7 @@ class PayrollContext:
     za_hours: dict = None                      # approved {ordinary, overtime, sunday, public_holiday} | None
     za_deduction_orders: list = None           # [{id, order_type, authority_type, amount, evidence_ref}]
     za_overrides: list = None                  # APPROVED [{id, field, before, after, reason_code}]
+    za_standard_values: bool = True            # skip-and-continue (2026-12-14): published defaults fill missing facts / rows; False = strict
 
     # ── Japan (ZP-JP-ENG-001; "JP") ───────────────────────────────────────────
     # Pre-resolved by the service layer; all default to None so non-JP callers unaffected.
