@@ -3053,7 +3053,29 @@
     "payroll_attendance_records",
     "payroll_employees",
     "payroll_leave_allocations",
-    "payroll_leave_requests"
+    "payroll_leave_requests",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/attendance/conflicts",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "conflicts",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_attendance_records",
+    "payroll_employees",
+    "payslip_items"
    ],
    "overridden": false
   },

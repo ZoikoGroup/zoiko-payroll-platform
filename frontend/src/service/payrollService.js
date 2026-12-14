@@ -1147,8 +1147,42 @@ export const getEmployeeRoster = async (params = {}) => {
 export const getAttendanceBase = getEmployeeRoster;
 
 // Save attendance + compensation records for a pay period
-export const saveAttendanceRecords = async (records) => {
-  return await api.post("/api/payroll/attendance/bulk", { records });
+// `mode`: "overwrite" (default) replaces existing days; "fill_empty" keeps
+// days that already have a record. `reason` lands on the audit row.
+export const saveAttendanceRecords = async (records, { mode, reason } = {}) => {
+  return await api.post("/api/payroll/attendance/bulk", {
+    records,
+    ...(mode ? { mode } : {}),
+    ...(reason ? { reason } : {}),
+  });
+};
+
+// Read-only: which of these employees already have attendance in the range
+// and whether an Approved/Authorized/Paid run blocks changing it.
+export const checkAttendanceConflicts = async (employeeIds, startDate, endDate, dates) => {
+  return await api.post("/api/payroll/attendance/conflicts", {
+    employeeIds,
+    startDate,
+    endDate,
+    ...(dates ? { dates } : {}),
+  });
+};
+
+// Distinct employee ids + date span of a record list, for conflict checks.
+export const summariseAttendanceRecords = (records) => {
+  const ids = new Set();
+  let first = null;
+  let last = null;
+  const dates = new Set();
+  for (const r of records || []) {
+    if (r.employeeId != null) ids.add(Number(r.employeeId));
+    if (r.date) {
+      dates.add(r.date);
+      if (!first || r.date < first) first = r.date;
+      if (!last || r.date > last) last = r.date;
+    }
+  }
+  return { employeeIds: [...ids], startDate: first, endDate: last, dates: [...dates].sort() };
 };
 
 // Saves attendance in batches so a large range (employees × days) never hits
@@ -1159,14 +1193,14 @@ export const saveAttendanceRecords = async (records) => {
 // progress honestly.
 export const ATTENDANCE_SAVE_BATCH_SIZE = 500;
 
-export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTENDANCE_SAVE_BATCH_SIZE, onProgress } = {}) => {
+export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTENDANCE_SAVE_BATCH_SIZE, onProgress, mode, reason } = {}) => {
   const total = records.length;
-  const result = { saved: 0, skipped: 0, skippedDetails: [], records: [] };
+  const result = { saved: 0, skipped: 0, skippedDetails: [], records: [], overwritten: 0, skippedExisting: 0, recalculateRuns: [] };
   for (let i = 0; i < total; i += batchSize) {
     const batch = records.slice(i, i + batchSize);
     let res;
     try {
-      res = await saveAttendanceRecords(batch);
+      res = await saveAttendanceRecords(batch, { mode, reason });
     } catch (err) {
       err.savedCount = result.saved;
       err.totalCount = total;
@@ -1174,6 +1208,11 @@ export const saveAttendanceRecordsInBatches = async (records, { batchSize = ATTE
     }
     result.saved += res?.saved ?? 0;
     result.skipped += res?.skipped ?? 0;
+    result.overwritten += res?.overwritten ?? 0;
+    result.skippedExisting += res?.skippedExisting ?? 0;
+    for (const run of res?.recalculateRuns || []) {
+      if (!result.recalculateRuns.some((r) => r.runId === run.runId)) result.recalculateRuns.push(run);
+    }
     if (Array.isArray(res?.skippedDetails)) result.skippedDetails.push(...res.skippedDetails);
     if (Array.isArray(res?.records)) result.records.push(...res.records);
     onProgress?.(Math.min(i + batch.length, total), total);

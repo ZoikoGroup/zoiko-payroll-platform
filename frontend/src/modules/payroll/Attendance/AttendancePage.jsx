@@ -3,10 +3,12 @@ import { CalendarCheck, Clock, Users, FileText, List, CalendarDays, Save, Dollar
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../../context/AuthContext";
 import { useToast } from "../ToastContext";
-import { getEmployeeRoster, saveAttendanceRecordsInBatches, describeAttendanceSaveError, getAttendanceRecords, getAttendanceRecordsPaginated, getAttendanceSummaryByEmployee, getHolidays, getPayrollLeaveRequests, getActivePolicy } from "../../../service/payrollService";
+import { getEmployeeRoster, saveAttendanceRecordsInBatches, checkAttendanceConflicts, summariseAttendanceRecords, describeAttendanceSaveError, getAttendanceRecords, getAttendanceRecordsPaginated, getAttendanceSummaryByEmployee, getHolidays, getPayrollLeaveRequests, getActivePolicy } from "../../../service/payrollService";
 import { useCountryScope } from "../useCountryScope";
 import CountryScopeSelect from "../CountryScopeSelect";
 import * as XLSX from "xlsx";
+import OverwriteDialog from "./OverwriteDialog";
+import { conflictDecision, recalcBanner } from "./overwriteGuard";
 
 function lsKey(orgId) {
   return orgId ? `zoiko_payroll_attendance_${orgId}` : null;
@@ -294,6 +296,8 @@ export default function AttendancePage() {
   const [uploadParseError, setUploadParseError] = useState("");
   const [uploadSaving, setUploadSaving] = useState(false);
   const [uploadResult, setUploadResult] = useState(null);
+  const [overwritePrompt, setOverwritePrompt] = useState(null);
+  const [recalcNotice, setRecalcNotice] = useState("");
   const [pendingOverrideRows, setPendingOverrideRows] = useState(null);
   const [overrideNote, setOverrideNote] = useState("");
   const [checkingExistingAttendance, setCheckingExistingAttendance] = useState(false);
@@ -799,6 +803,34 @@ export default function AttendancePage() {
     addToast?.(`Unsaved edits permanently cleared for ${range ? `${range.start} to ${range.end}` : "all dates"}.`, "success");
   }
 
+  // Saves attendance through the server's overwrite check. Returns the batch
+  // result, or null when the user cancelled / an approved run blocks it.
+  // promptOnOverwrite=false skips the question (the caller already asked, or the
+  // screen is a plain edit of existing days) but still honours the hard block.
+  async function saveWithOverwriteGuard(records, { promptOnOverwrite = true, reason = "bulk overwrite" } = {}) {
+    const { employeeIds, startDate, endDate, dates } = summariseAttendanceRecords(records);
+    let mode = "overwrite";
+    if (employeeIds.length && startDate) {
+      let summary = null;
+      try {
+        summary = await checkAttendanceConflicts(employeeIds, startDate, endDate, dates);
+      } catch {
+        summary = null; // the save itself re-checks on the server
+      }
+      const decision = summary ? conflictDecision(summary) : "none";
+      if (decision === "block" || (decision === "ask" && promptOnOverwrite)) {
+        const choice = await new Promise((resolve) => {
+          setOverwritePrompt({ summary, startDate, endDate, resolve: (c) => { setOverwritePrompt(null); resolve(c); } });
+        });
+        if (choice === "cancel") return null;
+        mode = choice;
+      }
+    }
+    const result = await saveAttendanceRecordsInBatches(records, { mode, reason });
+    setRecalcNotice(recalcBanner(result.recalculateRuns));
+    return result;
+  }
+
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -822,7 +854,8 @@ export default function AttendancePage() {
         otherCompensation: Number(r.otherCompensation) || 0,
         notes: r.notes,
       }));
-      const result = await saveAttendanceRecordsInBatches(payload);
+      const result = await saveWithOverwriteGuard(payload, { promptOnOverwrite: false, reason: "attendance edit" });
+      if (!result) { setSaving(false); return; }
       const savedCount = result.saved;
       const skippedCount = result.skipped;
       const where = scope.label ? ` for ${scope.label}` : "";
@@ -930,7 +963,8 @@ export default function AttendancePage() {
       // size limit. Nothing is written to the browser as a fallback: a row
       // only counts as attendance once the server has it.
       try {
-        const result = await saveAttendanceRecordsInBatches(toSave);
+        const result = await saveWithOverwriteGuard(toSave);
+        if (!result) { setBulkGenerating(false); return; }
         const savedCount = result.saved;
         const skippedCount = result.skipped;
         if (skippedCount > 0) {
@@ -1634,7 +1668,8 @@ export default function AttendancePage() {
         for (const rec of validRows) {
           merged.set(recordKey(rec), rec);
         }
-        backendResult = await saveAttendanceRecordsInBatches([...merged.values()]);
+        backendResult = await saveWithOverwriteGuard([...merged.values()], { promptOnOverwrite: false, reason: "upload sheet overwrite" });
+        if (!backendResult) return;
       } catch (err) {
         // Report the failure as a failure — the old fallback claimed
         // "Imported N record(s)" even when the server had saved none.
@@ -1986,6 +2021,13 @@ export default function AttendancePage() {
 
   return (
     <div className="bg-background min-h-screen p-6 lg:p-8 space-y-6">
+      <OverwriteDialog state={overwritePrompt} />
+      {recalcNotice && (
+        <div role="status" className="rounded-[12px] bg-warning/10 border border-warning/30 px-4 py-3 text-[13px] text-foreground flex items-center justify-between gap-3">
+          <span>{recalcNotice}</span>
+          <button onClick={() => setRecalcNotice("")} className="text-[12px] font-semibold text-primary">Dismiss</button>
+        </div>
+      )}
       <div className="flex items-center justify-between flex-wrap gap-4">
         <div className="flex items-center gap-3">
           <div className="h-10 w-10 rounded-[12px] bg-primary flex items-center justify-center shadow-[0_2px_8px_rgba(25,197,138,0.3)]">

@@ -2295,6 +2295,29 @@ class AttendanceRecordCreate(BaseModel):
 
 class BulkAttendanceRequest(BaseModel):
     records: List[AttendanceRecordCreate]
+    # "overwrite" (default, as before): a day that already has a record is replaced. "fill_empty": only days without a record are written; existing
+    # days are left exactly as they are. `reason` is written to the audit row of every overwritten day (default "bulk overwrite").
+    mode:   str = "overwrite"
+    reason: Optional[str] = Field(None, max_length=500)
+
+    @field_validator("mode")
+    @classmethod
+    def _attendance_mode(cls, v):
+        v = (v or "overwrite").strip().lower()
+        if v not in ("overwrite", "fill_empty"):
+            raise ValueError("mode must be 'overwrite' or 'fill_empty'")
+        return v
+
+
+class AttendanceConflictRequest(BaseModel):
+    """Which employees and which days a save is about to touch. `dates` (optional) narrows the range to the exact days that will be written
+    (weekends / holidays left out); without it every day from startDate to endDate is checked."""
+    employeeIds: List[int] = Field(default_factory=list)
+    startDate:   date
+    endDate:     date
+    dates:       Optional[List[date]] = None
+
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class AttendanceRecordResponse(BaseModel):
@@ -2411,6 +2434,9 @@ class BulkAttendanceResponse(BaseModel):
     skipped:            int = 0
     skippedDetails:     List[SkippedRecordDetail] = Field(default_factory=list, serialization_alias="skippedDetails")
     records:            List[AttendanceRecordResponse] = Field(default_factory=list)
+    overwritten:        int = 0
+    skippedExisting:    int = 0
+    recalculateRuns:    List[Dict[str, Any]] = Field(default_factory=list)
 
     model_config = ConfigDict(populate_by_name=True)
 

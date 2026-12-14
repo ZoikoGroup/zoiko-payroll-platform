@@ -39839,7 +39839,123 @@ def _remove_linked_attendance(
     db.flush()
 
 
-def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_id: int) -> dict:
+# ── Attendance overwrite protection (2026-12-14) ──────────────────────────
+# A payroll run that is Approved / Authorized / Paid / Closed has already used the attendance of its period: changing a day inside it would make the
+# run disagree with its inputs, so a save that would CHANGE such a day is refused (reopen or correct the run first). Draft / Review runs may still be
+# affected; the save then tells the caller which runs to recalculate.
+_ATTENDANCE_LOCKED_RUN_STATUSES = ("Approved", "Authorized", "Paid", "Closed")
+_ATTENDANCE_OPEN_RUN_STATUSES = ("Draft", "Review")
+_ATTENDANCE_COMPARED_FIELDS = ("check_in", "check_out", "status", "leave_type", "is_half_day", "hours", "rewards", "bonus", "other_compensation", "notes")
+
+
+def _attendance_runs_covering(db: Session, organization_id: int, employee_ids, start: date, end: date, statuses) -> list:
+    """[{runId, runCode, status, periodStart, periodEnd, employeeIds}] for the runs in `statuses` whose period overlaps [start, end] and that hold a
+    payslip for at least one of `employee_ids`."""
+    ids = list({int(i) for i in employee_ids})
+    if not ids:
+        return []
+    rows = (
+        db.query(PayrollRun.id, PayrollRun.run_code, PayrollRun.status, PayrollRun.period_start, PayrollRun.period_end, PayslipItem.employee_id)
+        .join(PayslipItem, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(PayrollRun.organization_id == organization_id, PayrollRun.status.in_(list(statuses)),
+                PayrollRun.period_start <= end, PayrollRun.period_end >= start, PayslipItem.employee_id.in_(ids))
+        .all()
+    )
+    by_run: dict = {}
+    for run_id, code, status, ps, pe, emp_id in rows:
+        entry = by_run.setdefault(run_id, {"runId": run_id, "runCode": code, "status": status, "periodStart": ps, "periodEnd": pe, "employeeIds": set()})
+        entry["employeeIds"].add(emp_id)
+    out = []
+    for e in by_run.values():
+        e["employeeIds"] = sorted(e["employeeIds"])
+        out.append(e)
+    return sorted(out, key=lambda e: (e["periodStart"], e["runId"]))
+
+
+def _attendance_value_equal(a, b) -> bool:
+    if a in (None, "") and b in (None, ""):
+        return True
+    try:
+        return Decimal(str(a)) == Decimal(str(b))
+    except (InvalidOperation, ValueError, TypeError):
+        return str(a if a is not None else "").strip() == str(b if b is not None else "").strip()
+
+
+def _attendance_changed(existing, mapped: dict) -> bool:
+    return any(not _attendance_value_equal(getattr(existing, f, None), mapped.get(f)) for f in _ATTENDANCE_COMPARED_FIELDS if f in mapped)
+
+
+def _attendance_snapshot(source) -> dict:
+    get = (lambda f: source.get(f)) if isinstance(source, dict) else (lambda f: getattr(source, f, None))
+    return {f: (None if get(f) is None else str(get(f))) for f in _ATTENDANCE_COMPARED_FIELDS}
+
+
+def _month_label(d: date) -> str:
+    return d.strftime("%b %Y")
+
+
+def _locked_run_message(blocks: list) -> str:
+    """One sentence naming each locked run and the employees it holds."""
+    parts = []
+    for b in blocks:
+        label = _month_label(b["periodStart"]) if b["periodStart"].month == b["periodEnd"].month and b["periodStart"].year == b["periodEnd"].year \
+            else f"{b['periodStart']} to {b['periodEnd']}"
+        parts.append(f"{label} payroll ({b['runCode'] or 'run ' + str(b['runId'])}) is already {b['status']} for {len(b['employeeIds'])} of these employee(s)")
+    return "; ".join(parts) + " — reopen or correct the run first."
+
+
+def check_attendance_conflicts(db: Session, organization_id: int, employee_ids, start_date: date, end_date: date, dates=None) -> dict:
+    """Read-only: what a save of these employees x days would collide with. Per employee the days that already have a record, the locked runs
+    (Approved / Authorized / Paid / Closed) that would refuse the save, and the open runs (Draft / Review) that would need a recalculation."""
+    ids = list({int(i) for i in (employee_ids or [])})
+    employees = {e.id: e for e in db.query(PayrollEmployee).filter(PayrollEmployee.organization_id == organization_id, PayrollEmployee.id.in_(ids)).all()} if ids else {}
+    ids = [i for i in ids if i in employees]
+    wanted = set(dates) if dates else None
+    existing = (
+        db.query(PayrollAttendanceRecord.employee_id, PayrollAttendanceRecord.date)
+        .filter(PayrollAttendanceRecord.organization_id == organization_id, PayrollAttendanceRecord.employee_id.in_(ids or [0]),
+                PayrollAttendanceRecord.date >= start_date, PayrollAttendanceRecord.date <= end_date)
+        .order_by(PayrollAttendanceRecord.employee_id, PayrollAttendanceRecord.date).all()
+    )
+    per_emp: dict = {}
+    for emp_id, d in existing:
+        if wanted is not None and d not in wanted:
+            continue
+        per_emp.setdefault(emp_id, []).append(d)
+    locked = _attendance_runs_covering(db, organization_id, ids, start_date, end_date, _ATTENDANCE_LOCKED_RUN_STATUSES)
+    open_runs = _attendance_runs_covering(db, organization_id, ids, start_date, end_date, _ATTENDANCE_OPEN_RUN_STATUSES)
+
+    def _days_in_run(run_info, emp_id):
+        if emp_id not in run_info["employeeIds"]:
+            return []
+        lo, hi = max(start_date, run_info["periodStart"]), min(end_date, run_info["periodEnd"])
+        span = [lo + timedelta(days=i) for i in range((hi - lo).days + 1)]
+        return [d for d in span if wanted is None or d in wanted]
+
+    blocked_days = {emp_id: sorted({d for r in locked for d in _days_in_run(r, emp_id)}) for emp_id in ids}
+    rows = []
+    for emp_id in ids:
+        days = per_emp.get(emp_id, [])
+        if not days and not blocked_days.get(emp_id):
+            continue
+        e = employees[emp_id]
+        rows.append({"employeeId": emp_id, "name": e.name, "employeeCode": e.employee_code, "existingDays": len(days),
+                     "dates": [d.isoformat() for d in days], "lockedDays": len(blocked_days.get(emp_id) or [])})
+    serial = lambda r: {**r, "periodStart": r["periodStart"].isoformat(), "periodEnd": r["periodEnd"].isoformat()}
+    return {
+        "employeesChecked": len(ids),
+        "employees": rows,
+        "totalEmployeesWithRecords": sum(1 for r in rows if r["existingDays"]),
+        "totalExistingDays": sum(r["existingDays"] for r in rows),
+        "hasConflicts": any(r["existingDays"] for r in rows),
+        "blocked": bool(locked) and any(r["lockedDays"] for r in rows),
+        "blockedRuns": [serial(r) for r in locked],
+        "blockedMessage": _locked_run_message(locked) if locked and any(r["lockedDays"] for r in rows) else None,
+        "recalculateRuns": [serial(r) for r in open_runs],
+    }
+
+
+def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_id: int, actor_id: Optional[int] = None) -> dict:
     """Upsert attendance records for a date. Matches on (employee_id, date)
     to update existing records instead of creating duplicates.
 
@@ -40008,6 +40124,9 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             "skipped": len(skipped_details),
             "skippedDetails": skipped_details,
             "records": [],
+            "overwritten": 0,
+            "skippedExisting": 0,
+            "recalculateRuns": [],
         }
 
     # ── 3. Batch-fetch existing records (single query instead of N) ────
@@ -40023,15 +40142,49 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
         (r.employee_id, r.date): r for r in existing_records
     }
 
-    results = []
-    sync_actions: list[dict] = []
+    mode = getattr(data, "mode", "overwrite") or "overwrite"
+    audit_reason = (getattr(data, "reason", None) or "bulk overwrite").strip() or "bulk overwrite"
+
+    # ── 3b. Plan the save BEFORE touching anything: which days are skipped (fill_empty), unchanged, overwritten or new, and whether any day that
+    #        would change sits inside an Approved / Authorized / Paid run (hard refusal: nothing is written).
+    plan: list = []
+    skipped_existing = 0
     for r in to_upsert:
         key = (r["employee_id"], r["date_val"])
         mapped = {k: v for k, v in r.items() if k not in ("employee_id", "date_val")}
         existing = existing_map.get(key)
+        if existing is not None and mode == "fill_empty":
+            skipped_existing += 1
+            continue
+        action = "create" if existing is None else ("update" if _attendance_changed(existing, mapped) else "same")
+        plan.append((r, key, mapped, existing, action))
+    changing = [(r["employee_id"], r["date_val"]) for r, _k, _m, _e, a in plan if a in ("create", "update")]
+    if changing:
+        lo, hi = min(d for _e, d in changing), max(d for _e, d in changing)
+        locked_runs = _attendance_runs_covering(db, organization_id, {e for e, _d in changing}, lo, hi, _ATTENDANCE_LOCKED_RUN_STATUSES)
+        hit = []
+        for run_info in locked_runs:
+            touched = {e for e, d in changing if e in run_info["employeeIds"] and run_info["periodStart"] <= d <= run_info["periodEnd"]}
+            if touched:
+                hit.append({**run_info, "employeeIds": sorted(touched)})
+        if hit:
+            raise BadRequestException(_locked_run_message(hit))
+
+    results = []
+    sync_actions: list[dict] = []
+    overwritten = 0
+    for r, key, mapped, existing, action in plan:
         if existing:
             prev_status = existing.status
             prev_leave_type = existing.leave_type
+            if action == "update":
+                overwritten += 1
+                record_tax_audit(
+                    db, actor_id=actor_id, action="update", entity_type="attendance_record", entity_id=existing.id,
+                    old_value={"employeeId": existing.employee_id, "date": existing.date.isoformat(), **_attendance_snapshot(existing)},
+                    new_value={"employeeId": existing.employee_id, "date": existing.date.isoformat(), **_attendance_snapshot(mapped)},
+                    reason=audit_reason, auto_commit=False,
+                )
             for field, value in mapped.items():
                 setattr(existing, field, value)
             results.append(existing)
@@ -40124,11 +40277,19 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             "notes": r.notes,
         })
 
+    recalc = []
+    if changing:
+        recalc_runs = _attendance_runs_covering(db, organization_id, {e for e, _d in changing}, min(d for _e, d in changing),
+                                                max(d for _e, d in changing), _ATTENDANCE_OPEN_RUN_STATUSES)
+        recalc = [{**r, "periodStart": r["periodStart"].isoformat(), "periodEnd": r["periodEnd"].isoformat()} for r in recalc_runs]
     return {
         "saved": len(enriched),
         "skipped": len(skipped_details),
         "skippedDetails": skipped_details,
         "records": enriched,
+        "overwritten": overwritten,
+        "skippedExisting": skipped_existing,
+        "recalculateRuns": recalc,
     }
 
 

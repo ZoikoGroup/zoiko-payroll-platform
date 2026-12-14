@@ -108,7 +108,7 @@ from app.modules.payroll.schemas import (
     GermanyElstamChangeListBatchResponse, GermanyElstamImportRequest, GermanyElstamImportAttemptResponse,
     GermanyElsterCertificateConfigSet, GermanyElsterTransmissionCreate,
     GermanyElsterCertificateConfigResponse, GermanyElsterTransmissionResponse,
-    AttendanceRecordCreate, BulkAttendanceRequest, AttendanceRecordResponse,
+    AttendanceRecordCreate, BulkAttendanceRequest, AttendanceConflictRequest, AttendanceRecordResponse,
     AttendancePageResponse, EmployeeAttendanceSummaryPageResponse,
     AttendanceSummaryResponse, BulkAttendanceResponse,
     LeaveAllocationCreate, BulkLeaveRequest, LeaveAllocationResponse,
@@ -3035,7 +3035,22 @@ def bulk_save_attendance(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.bulk_save_attendance(db, data, current_user.organization_id)
+    return service.bulk_save_attendance(db, data, current_user.organization_id, actor_id=getattr(current_user, "id", None))
+
+
+@payroll_router.post(
+    "/attendance/conflicts",
+    summary="Check which attendance days a save would overwrite, and which approved runs would refuse it (read-only)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def attendance_conflicts(
+    data: AttendanceConflictRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if data.endDate < data.startDate:
+        raise BadRequestException("endDate must not be before startDate")
+    return service.check_attendance_conflicts(db, current_user.organization_id, data.employeeIds, data.startDate, data.endDate, data.dates)
 
 
 @payroll_router.post(
