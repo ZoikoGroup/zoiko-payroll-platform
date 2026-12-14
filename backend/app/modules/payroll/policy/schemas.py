@@ -75,6 +75,7 @@ class OvertimeRuleResponse(BaseModel):
     overtime_multiplier: Optional[Decimal] = Field(None, alias="overtimeMultiplier")
     overtime_tier2_multiplier: Optional[Decimal] = Field(None, alias="overtimeTier2Multiplier")
     overtime_tier2_after_weekly_hours: Optional[Decimal] = Field(None, alias="overtimeTier2AfterWeeklyHours")
+    overtime_base: Optional[str] = Field(None, alias="overtimeBase")
 
 
 # ── Integration ───────────────────────────────────────────────────────────
@@ -156,6 +157,18 @@ class OvertimeRuleUpdate(BaseModel):
     overtime_multiplier: Optional[Decimal] = Field(None, alias="overtimeMultiplier", gt=0, le=10)
     overtime_tier2_multiplier: Optional[Decimal] = Field(None, alias="overtimeTier2Multiplier", gt=0, le=10)
     overtime_tier2_after_weekly_hours: Optional[Decimal] = Field(None, alias="overtimeTier2AfterWeeklyHours", gt=0, le=168)
+
+    overtime_base: Optional[str] = Field(None, alias="overtimeBase")
+
+    @field_validator("overtime_base")
+    @classmethod
+    def _base(cls, value):
+        if value in (None, ""):
+            return None
+        v = str(value).lower()
+        if v not in ("gross", "basic", "basic_da"):
+            raise ValueError("overtimeBase must be 'gross', 'basic' or 'basic_da'.")
+        return v
 
     @field_validator("overtime_basis")
     @classmethod

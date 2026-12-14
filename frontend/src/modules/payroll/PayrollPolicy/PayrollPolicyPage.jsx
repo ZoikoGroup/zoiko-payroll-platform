@@ -298,6 +298,7 @@ function draftPayload(draft) {
     payload.overtimeRule = {
       ...payload.overtimeRule, minimumOvertimeMinutes: Number(payload.overtimeRule.minimumOvertimeMinutes),
       overtimeBasis: payload.overtimeRule.overtimeBasis || null,
+      overtimeBase: payload.overtimeRule.overtimeBase || null,
       overtimeMultiplier: toNumberOrNull(payload.overtimeRule.overtimeMultiplier),
       overtimeTier2Multiplier: toNumberOrNull(payload.overtimeRule.overtimeTier2Multiplier),
       overtimeTier2AfterWeeklyHours: toNumberOrNull(payload.overtimeRule.overtimeTier2AfterWeeklyHours),
@@ -1006,6 +1007,16 @@ export default function PayrollPolicyPage() {
                       <option value="weekly">Week (hours above the standard week)</option>
                     </select>
                     <FieldError message={errors.overtimeBasis} />
+                  </Field>
+                  <Field label="Overtime base (what the hourly rate is taken from)">
+                    <select className={inputClass} disabled={!view.overtimeRule.enabled} value={view.overtimeRule.overtimeBase || ""}
+                      onChange={(e) => setOvertime({ overtimeBase: e.target.value || null })} data-testid="overtime-base">
+                      <option value="">Default (India: Basic + DA if you have DA, else Basic · other countries: monthly gross)</option>
+                      <option value="gross">Monthly gross</option>
+                      <option value="basic">Basic only</option>
+                      <option value="basic_da">Basic + DA</option>
+                    </select>
+                    <p className="text-[11px] text-foreground-muted mt-1">Where a country&apos;s rules fix the base (for example UAE: Basic wage), that rule is used instead.</p>
                   </Field>
                   <Field label="Overtime multiplier (e.g. 1.5 = time and a half)">
                     <input type="number" min="0" step="0.01" disabled={!view.overtimeRule.enabled} className={inputClass}

@@ -52,4 +52,4 @@ def country_pack_rate_map(db, country: Optional[str], on_date=None) -> dict:
         rates, _slabs, _pack = resolve_tax_configuration(db, country, payroll_date=on_date or date.today())
     except Exception:
         return {}
-    return {r.component_key: r.total for r in rates}
+    return {r.component_key: (r.flat_amount if getattr(r, "flat_amount", None) is not None else r.total) for r in rates}

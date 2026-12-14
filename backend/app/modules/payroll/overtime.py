@@ -23,6 +23,7 @@ ZERO = Decimal("0")
 
 # Each already has its own overtime handling (own work-record / event path) or is out of scope for this feature.
 COUNTRY_MANAGED = {
+    "SA": "Saudi engine: approved overtime hours input (sa_overtime_hours) priced by spec section 11 and checked against ctx.overtime (saudi labour.overtime_pay)",
     "SG": "attendance-based statutory minimum (singapore labour module)",
     "HK": "contractual rate on verified work-hours records (hong_kong_service.overtime_pay)",
     "MX": "weekly work records, overtime/Sunday premium (mexico_run_service)",
@@ -48,11 +49,62 @@ def _hours_key(rate_map: dict, key: str) -> Optional[Decimal]:
     return v if v is not None and v > 0 else None
 
 
+
+def _row_value(row):
+    """A pack row's numeric value: flat_amount (hours, multipliers, divisors) else total."""
+    v = getattr(row, "flat_amount", None)
+    return v if v is not None else getattr(row, "total", row)
+
+
+def pack_values(rate_map: dict) -> dict:
+    """{key: value string} from engine rate rows (or plain values, for tests)."""
+    return {k: _row_value(v) for k, v in (rate_map or {}).items()}
+
+
+def normalize_pack(country: Optional[str], rate_map: dict) -> tuple:
+    """(values, extras): the generic ot_* view of a country pack. ZA and AE keep their overtime values under their own keys; they are read
+    here (never retyped): ZA za_bcea_overtime / sunday / public_holiday multipliers (flat_amount), AE ae_ot_* premiums (a fraction, so the
+    multiplier is 1 + premium) with Basic hourly = Basic / ae_eos_day_divisor / ae_ot_hours_per_day. extras = {baseLock, sundayMultiplier,
+    publicHolidayMultiplier}."""
+    c = (country or "").upper()
+    rows = rate_map or {}
+    values = pack_values(rows)
+    extras = {"baseLock": None, "sundayMultiplier": None, "publicHolidayMultiplier": None, "restDayScope": None}
+    if c == "ZA":
+        for src, dst in (("za_bcea_overtime_multiplier", "ot_tier1_multiplier"),):
+            v = _dec(_row_value(rows[src])) if src in rows else None
+            if v is not None and v > 0:
+                values[dst] = str(v)
+        for src, key in (("za_bcea_sunday_multiplier", "sundayMultiplier"), ("za_bcea_public_holiday_multiplier", "publicHolidayMultiplier")):
+            v = _dec(_row_value(rows[src])) if src in rows else None
+            extras[key] = v if v is not None and v > 0 else None
+        extras["restDayScope"] = "sunday"        # BCEA: Sunday work (when Sunday is the employee's day off) and public holidays
+    elif c == "AE":
+        def frac(key):
+            row = rows.get(key)
+            v = _dec(getattr(row, "employee_rate_pct", None)) if row is not None else None
+            return v
+        ordinary, rest = frac("ae_ot_ordinary"), frac("ae_ot_rest_day")
+        per_day = _dec(_row_value(rows["ae_ot_hours_per_day"])) if "ae_ot_hours_per_day" in rows else None
+        day_div = _dec(_row_value(rows["ae_eos_day_divisor"])) if "ae_eos_day_divisor" in rows else None
+        if ordinary is not None:
+            values["ot_tier1_multiplier"] = str(1 + ordinary)
+        if rest is not None:
+            extras["sundayMultiplier"] = extras["publicHolidayMultiplier"] = 1 + rest
+        if per_day is not None and per_day > 0:
+            values["ot_daily_threshold_hours"] = str(per_day)
+            if day_div is not None and day_div > 0:
+                values["ot_monthly_hours_divisor"] = str(day_div * per_day)
+        extras["restDayScope"] = "weekly_off"     # rest day = a weekly-off day of the Payroll Policy
+        extras["baseLock"] = "basic"          # UAE overtime is paid on Basic Wage, never total Wage (uae/overtime.py, spec 11 / F6)
+    return values, extras
+
+
 def resolve_rule(country: Optional[str], rate_map: dict, policy_rule, standard_day_minutes: int, weekly_working_days: int = 5) -> dict:
     """The overtime rule for a country: {configured, source, basis, dailyThresholdMin, weeklyThresholdMin, tier1Multiplier, tier2Multiplier,
     tier2AfterWeeklyMin, divisor, divisorSource, reason}. configured=False carries the reason; nothing is guessed."""
     c = (country or "").upper()
-    rm = rate_map or {}
+    rm, extras = normalize_pack(c, rate_map)
     daily = _hours_key(rm, "ot_daily_threshold_hours")
     weekly = _hours_key(rm, "ot_weekly_threshold_hours")
     p_mult = _hours_key(rm, "ot_tier1_multiplier")
@@ -96,14 +148,15 @@ def resolve_rule(country: Optional[str], rate_map: dict, policy_rule, standard_d
         divisor_source = "pack:fr_fulltime_monthly_hours" if divisor is not None else None
     if divisor is None:
         weekly_std = (w_thr if w_thr is not None else std * Decimal(int(weekly_working_days or 5)))
-        divisor = (weekly_std * 52 / 12).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        divisor = weekly_std * 52 / 12          # NOT rounded: 173.333..., so hourly = base x 12 / (weekly hours x 52) exactly
         divisor_source = "policy: weekly standard hours x 52 / 12"
     return {"configured": True, "country": c, "source": "+".join(source_parts), "basis": basis,
             "dailyThresholdMin": int((d_thr * 60).to_integral_value()) if d_thr is not None else None,
             "weeklyThresholdMin": int((w_thr * 60).to_integral_value()) if w_thr is not None else None,
             "tier1Multiplier": mult1, "tier2Multiplier": mult2,
             "tier2AfterWeeklyMin": int((after * 60).to_integral_value()) if after is not None else None,
-            "divisor": divisor, "divisorSource": divisor_source}
+            "divisor": divisor, "divisorSource": divisor_source, "baseLock": extras["baseLock"], "restDayScope": extras["restDayScope"],
+            "sundayMultiplier": extras["sundayMultiplier"], "publicHolidayMultiplier": extras["publicHolidayMultiplier"]}
 
 
 def monday_of(d: date) -> date:
@@ -120,9 +173,12 @@ def worked_minutes(record) -> Optional[int]:
     return int((h * 60).to_integral_value())
 
 
-def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_start: date, period_end: date) -> List[dict]:
+def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_start: date, period_end: date,
+                   weekly_off_days: Optional[Iterable[int]] = None, holidays: Optional[Iterable[date]] = None) -> List[dict]:
     """Overtime per counting unit: [{unit: 'day'|'week', key: ISO date (day, or the week's Monday), workedMinutes, thresholdMinutes,
-    tier1Minutes, tier2Minutes}] — only units at or above the policy minimum. Weekly units belong to the run containing the week's Sunday."""
+    tier1Minutes, tier2Minutes, [multiplier, premium]}] — only units at or above the policy minimum. Weekly units belong to the run containing the
+    week's Sunday. Where the pack defines a rest-day / public-holiday multiplier (ZA, AE) the hours worked on such a day are one premium unit at
+    that multiplier and are left out of the daily / weekly excess, so an hour is never paid twice."""
     if not rule.get("configured"):
         return []
     per_day: Dict[date, int] = {}
@@ -133,6 +189,25 @@ def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_s
             per_day[d] = per_day.get(d, 0) + m
     minimum = int(minimum_minutes or 0)
     units: List[dict] = []
+    off = set(weekly_off_days if weekly_off_days is not None else (5, 6))
+    hol = set(holidays or ())
+    premium_days: Dict[date, tuple] = {}
+    for d, m in per_day.items():
+        mult, kind = None, None
+        if d in hol and rule.get("publicHolidayMultiplier"):
+            mult, kind = rule["publicHolidayMultiplier"], "public_holiday"
+        elif rule.get("sundayMultiplier"):
+            scope = rule.get("restDayScope")
+            if (scope == "sunday" and d.weekday() == 6 and 6 in off) or (scope == "weekly_off" and d.weekday() in off):
+                mult, kind = rule["sundayMultiplier"], "rest_day"
+        if mult is not None:
+            premium_days[d] = (mult, kind)
+    for d in sorted(premium_days):
+        if period_start <= d <= period_end and per_day[d] > 0 and per_day[d] >= minimum:
+            mult, kind = premium_days[d]
+            units.append({"unit": "day", "key": d.isoformat(), "workedMinutes": per_day[d], "thresholdMinutes": 0, "tier1Minutes": per_day[d],
+                          "tier2Minutes": 0, "multiplier": mult, "premium": kind})
+    per_day = {d: m for d, m in per_day.items() if d not in premium_days}
     basis = rule["basis"]
     daily_counted_by_week: Dict[date, int] = {}
     if basis in ("daily", "both"):
@@ -169,15 +244,18 @@ def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_s
 
 
 def price_overtime(units: List[dict], rule: dict, monthly_base: Decimal, approval_required: bool, approved_minutes: Optional[Dict[str, int]] = None) -> dict:
-    """Money for the units. approval_required: only approved minutes are paid (approved_minutes[key] = approved total minutes for that unit,
-    taken from the tier-1 band first); the rest is reported as pending, never silently paid."""
+    """Money for the units. hourly = monthly base / divisor, divided ONCE at full precision; nothing is rounded until the total, which is rounded
+    half-up to 2 dp (the engines' common money rule) once. approval_required: only approved minutes are paid (approved_minutes[unit:key] =
+    approved total minutes, taken from the first band first); the rest is reported as pending, never silently paid."""
     divisor = rule["divisor"]
-    hourly = (Decimal(monthly_base) / divisor)
+    hourly = Decimal(monthly_base) / divisor
     m1, m2 = rule["tier1Multiplier"], rule.get("tier2Multiplier") or rule["tier1Multiplier"]
-    paid1 = paid2 = pend = 0
-    pending_units = []
+    buckets: Dict[tuple, int] = {}                       # (band label, multiplier) -> paid minutes
+    pend = 0
+    pending_units, paid_keys = [], []
     for u in units:
         t1, t2 = u["tier1Minutes"], u["tier2Minutes"]
+        mult1 = u.get("multiplier") or m1
         if approval_required:
             ok = int((approved_minutes or {}).get(f"{u['unit']}:{u['key']}", 0))
             take1 = min(t1, ok)
@@ -187,16 +265,19 @@ def price_overtime(units: List[dict], rule: dict, monthly_base: Decimal, approva
                 pend += lost
                 pending_units.append({**u, "pendingMinutes": lost})
             t1, t2 = take1, take2
-        paid1 += t1
-        paid2 += t2
-    q = lambda x: x.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    lines = []
-    if paid1:
-        h = Decimal(paid1) / 60
-        lines.append({"band": 1, "hours": h, "multiplier": m1, "hourlyRate": hourly, "amount": q(h * hourly * m1)})
-    if paid2:
-        h = Decimal(paid2) / 60
-        lines.append({"band": 2, "hours": h, "multiplier": m2, "hourlyRate": hourly, "amount": q(h * hourly * m2)})
-    total = sum((l["amount"] for l in lines), ZERO)
+        if t1 + t2 > 0:
+            paid_keys.append(f"{u['unit']}:{u['key']}")
+        if t1:
+            buckets[(1, mult1)] = buckets.get((1, mult1), 0) + t1
+        if t2:
+            buckets[(2, m2)] = buckets.get((2, m2), 0) + t2
+    lines, exact = [], ZERO
+    for (band, mult), minutes in sorted(buckets.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        h = Decimal(minutes) / 60
+        raw = h * hourly * mult
+        exact += raw
+        lines.append({"band": band, "hours": h, "multiplier": mult, "hourlyRate": hourly, "amount": raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)})
+    total = exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return {"amount": total, "hours": sum((l["hours"] for l in lines), ZERO), "hourlyRate": hourly, "lines": lines,
-            "pendingMinutes": pend, "pendingUnits": pending_units}
+            "pendingMinutes": pend, "pendingUnits": pending_units, "paidUnitKeys": paid_keys,
+            "rounding": "hourly rate at full precision; total rounded half-up to 2 dp once"}

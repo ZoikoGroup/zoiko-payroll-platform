@@ -9,6 +9,7 @@ const runs = read("../src/modules/payroll/PayRollRuns/RunsTable.jsx");
 const svc = read("../src/service/payrollService.js");
 
 assert.ok(pol.includes('data-testid="overtime-rate"') && pol.includes("overtimeMultiplier") && pol.includes("Set an overtime rate"));
+assert.ok(pol.includes('data-testid="overtime-base"') && pol.includes("overtimeBase: payload.overtimeRule.overtimeBase || null"), "Overtime base selectable, blank = default");
 assert.ok(pol.includes("overtimeBasis: payload.overtimeRule.overtimeBasis || null"), "blank basis clears to null, never a guess");
 assert.ok(att.includes('id: "overtime"') && att.includes("<OvertimeTab"), "Overtime tab present");
 assert.ok(svc.includes('"/api/payroll/overtime/decisions"') && svc.includes('"/api/payroll/overtime"'));

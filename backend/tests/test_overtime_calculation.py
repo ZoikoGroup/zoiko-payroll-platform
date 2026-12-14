@@ -73,12 +73,13 @@ def test_india_daily_policy_rate():
     from app.modules.payroll import overtime as O
     rule = O.resolve_rule("IN", {}, _policy(overtime_basis="daily", overtime_multiplier="2"), 480, 5)
     assert rule["configured"] and rule["basis"] == "daily" and rule["source"] == "policy:overtime_multiplier+policy:basis+standard day"
-    assert rule["divisor"] == D("173.33") and rule["divisorSource"].startswith("policy")
+    assert rule["divisor"] == D(40) * 52 / 12 and rule["divisorSource"].startswith("policy")      # 173.333..., never rounded to 173.33
     recs = [_rec(date(2026, 1, 5), 10), _rec(date(2026, 1, 6), 8), _rec(date(2026, 1, 7), 8.5)]
     units = O.overtime_units(recs, rule, 0, date(2026, 1, 1), date(2026, 1, 31))
     assert [(u["key"], u["tier1Minutes"]) for u in units] == [("2026-01-05", 120), ("2026-01-07", 30)]
     priced = O.price_overtime(units, rule, D("50000"), False)
-    assert priced["hours"] == D("2.5") and priced["amount"] == D("1442.34")   # 2.5 x (50000/173.33) x 2
+    exact = D(2.5) * D(50000) * 12 / (D(40) * 52) * 2          # 2.5 h x (50000 x 12 / (40 x 52)) x 2, rounded once at the end
+    assert priced["hours"] == D("2.5") and priced["amount"] == exact.quantize(D("0.01")) == D("1442.31")
 
 
 def test_minimum_overtime_minutes_filters_small_excess():

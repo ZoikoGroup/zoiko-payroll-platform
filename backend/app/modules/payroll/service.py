@@ -21837,7 +21837,8 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
             _ot_facts = {}
             if is_active and period_start and period_end:
                 from app.modules.payroll.overtime_service import policy_overtime as _policy_overtime
-                _ot_amount, _ot_facts = _policy_overtime(db, organization_id, emp, emp_country, emp_rate_map, period_start, period_end, monthly_gross)
+                _ot_amount, _ot_facts = _policy_overtime(db, organization_id, emp, emp_country, emp_rate_map, period_start, period_end, monthly_gross,
+                                                         basic=basic, allowance_items=allowance_items)
                 if _ot_amount > 0:
                     overtime = _ot_amount
                     gross = gross + _ot_amount
@@ -27701,7 +27702,8 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
     if is_active:
         from app.modules.payroll.overtime_service import policy_overtime as _policy_overtime
         _ot_amount, policy_overtime_facts = _policy_overtime(db, run.organization_id, employee, country, rate_map,
-                                                             run.period_start, run.period_end, monthly_gross)
+                                                             run.period_start, run.period_end, monthly_gross,
+                                                             basic=basic, allowance_items=allowance_items, run_id=run.id)
         if _ot_amount > 0:
             overtime = _ot_amount
     additional_compensation = (

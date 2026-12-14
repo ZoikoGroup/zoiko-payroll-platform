@@ -4,7 +4,7 @@ Revision ID: b9e5c1a7d3f4
 Revises: a8d4b0f2e6c1
 Create Date: 2026-12-14 00:00:00.000000
 
-Adds four nullable columns to payroll_policy_overtime_rules (basis, multiplier, second-band multiplier and threshold; NULL = not set, so
+Adds five nullable columns to payroll_policy_overtime_rules (basis, multiplier, second-band multiplier and threshold, overtime base; NULL = not set, so
 every existing org keeps overtime unpaid until it is configured) and payroll_overtime_approvals (one decision per employee per overtime
 day/week). Purely additive. Downgrade REFUSES while any rate is set or any approval exists, unless OVERTIME_DOWNGRADE_CONFIRMED=1.
 """
@@ -26,6 +26,7 @@ COLUMNS = (
     ('overtime_multiplier', sa.Numeric(6, 3)),
     ('overtime_tier2_multiplier', sa.Numeric(6, 3)),
     ('overtime_tier2_after_weekly_hours', sa.Numeric(6, 2)),
+    ('overtime_base', sa.String(length=10)),
 )
 
 
@@ -66,7 +67,7 @@ def downgrade() -> None:
             approvals = int(bind.execute(sa.text(f"SELECT count(*) FROM {APPROVALS}")).scalar() or 0)
         rates = 0
         if 'overtime_multiplier' in {c['name'] for c in _inspector().get_columns(RULES)}:
-            rates = int(bind.execute(sa.text(f"SELECT count(*) FROM {RULES} WHERE overtime_multiplier IS NOT NULL OR overtime_basis IS NOT NULL")).scalar() or 0)
+            rates = int(bind.execute(sa.text(f"SELECT count(*) FROM {RULES} WHERE overtime_multiplier IS NOT NULL OR overtime_basis IS NOT NULL OR overtime_base IS NOT NULL")).scalar() or 0)
         if approvals or rates:
             raise RuntimeError(
                 f"Refusing to downgrade b9e5c1a7d3f4: {approvals} overtime approval(s) and {rates} configured overtime rate(s) would be lost. "

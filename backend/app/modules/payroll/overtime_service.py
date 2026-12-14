@@ -21,7 +21,7 @@ def _policy_context(db: Session, organization_id: int, country: str, rate_map: d
 
     policy = get_active_policy(db, organization_id)
     rule_row = getattr(policy, "overtime_rule", None)
-    std = resolve_standard_day(getattr(policy, "standard_day_minutes", None), country, {k: str(v) for k, v in (rate_map or {}).items()})
+    std = resolve_standard_day(getattr(policy, "standard_day_minutes", None), country, O.pack_values(rate_map))
     out = {"enabled": bool(rule_row and rule_row.enabled), "minimum": int(getattr(rule_row, "minimum_overtime_minutes", 0) or 0),
            "approvalRequired": bool(rule_row and rule_row.approval_required), "standardDayMinutes": std["minutes"], "categories": {}}
     out["_rule_row"], out["_policy"] = rule_row, policy
@@ -38,24 +38,112 @@ def _weekly_days(ctx: dict, employment_type: Optional[str]) -> int:
 
 
 def rate_map_strings(rate_map: dict) -> dict:
-    """The engine rate_map holds ContributionRate-like rows or plain values; reduce to {key: value string} for the rule reader."""
-    out = {}
-    for k, v in (rate_map or {}).items():
-        val = getattr(v, "total", v)
-        out[k] = val if isinstance(val, (str, int, float, Decimal)) else str(val)
-    return out
+    """Kept for callers: the engine rate rows reduced to {key: value}. resolve_rule reads the rows directly (normalize_pack)."""
+    from app.modules.payroll.overtime import pack_values
+    return pack_values(rate_map)
 
 
 def rule_for(db: Session, organization_id: int, country: str, rate_map: dict, employment_type: Optional[str] = None) -> dict:
     from app.modules.payroll import overtime as O
     ctx = _policy_context(db, organization_id, country, rate_map)
-    return O.resolve_rule(country, rate_map_strings(rate_map), ctx["_rule_row"], ctx["standardDayMinutes"], _weekly_days(ctx, employment_type))
+    return O.resolve_rule(country, rate_map, ctx["_rule_row"], ctx["standardDayMinutes"], _weekly_days(ctx, employment_type))
+
+
+_LOCKED = ("Approved", "Authorized", "Paid", "Closed")
+_CARRY_LOOKBACK_DAYS = 120
+
+
+def _is_da(key: str, label: str) -> bool:
+    k, l = (key or "").strip().lower(), (label or "").strip().lower()
+    return k in ("da", "dearness_allowance", "dearness-allowance") or "dearness" in l
+
+
+def overtime_base(country: str, rule: dict, rule_row, policy, monthly_gross, basic, allowance_items) -> tuple:
+    """(base amount, choice, source). The country engine's fixed base (UAE: Basic Wage) wins; then the policy's 'Overtime base'; the defaults
+    are India = Basic + DA when the pay structure has a DA component else Basic, every other country = monthly gross."""
+    choice, source = None, None
+    if rule.get("baseLock"):
+        choice, source = rule["baseLock"], f"{country} engine: overtime is paid on {rule['baseLock']} wage only"
+    elif getattr(rule_row, "overtime_base", None):
+        choice, source = rule_row.overtime_base, "policy: Overtime base"
+    elif country == "IN":
+        has_da = any(_is_da(getattr(c, "key", ""), getattr(c, "label", "")) for c in (getattr(policy, "allowance_components", None) or []))
+        choice, source = ("basic_da" if has_da else "basic"), "default for India" + (" (pay structure has a DA component)" if has_da else " (no DA component)")
+    else:
+        choice, source = "gross", "default (monthly gross)"
+    gross, basic = Decimal(str(monthly_gross or 0)), Decimal(str(basic if basic is not None else monthly_gross or 0))
+    if choice == "gross":
+        return gross, choice, source
+    if choice == "basic":
+        return basic, choice, source
+    da = sum((Decimal(str(i["amount"])) for i in (allowance_items or []) if _is_da(i.get("key"), i.get("label"))), ZERO)
+    return basic + da, "basic_da", source
+
+
+def _calendar_inputs(db: Session, organization_id: int, country: str, policy, start: date, end: date) -> tuple:
+    from app.modules.payroll.models import PayrollHoliday
+    off = getattr(policy, "attendance_weekly_off_days", None)
+    off = tuple(off) if off is not None else (5, 6)
+    holidays = {h.date for h in db.query(PayrollHoliday).filter(
+        PayrollHoliday.organization_id == organization_id, PayrollHoliday.country == country,
+        PayrollHoliday.date >= start, PayrollHoliday.date <= end)}
+    return off, holidays
+
+
+def _attribution_date(unit: dict) -> date:
+    d = date.fromisoformat(unit["key"])
+    return d + timedelta(days=6) if unit["unit"] == "week" else d
+
+
+def _carried_units(db: Session, organization_id: int, employee, rule: dict, ctx: dict, policy, country: str,
+                   period_start: date, run_id: Optional[int], off, holidays_all) -> list:
+    """Units from BEFORE this period whose owning run (the one containing the day, or the week's Sunday) is already Approved / Authorized / Paid /
+    Closed and holds this employee's payslip, but which that payslip did not pay. They go to this next open run, once: units any other run's
+    payslip already paid are excluded, so nothing is lost and nothing is paid twice."""
+    from app.modules.payroll import overtime as O
+    from app.modules.payroll.models import PayrollAttendanceRecord, PayrollRun, PayslipItem
+
+    lookback_start = period_start - timedelta(days=_CARRY_LOOKBACK_DAYS)
+    fetch_from = O.monday_of(lookback_start)
+    records = db.query(PayrollAttendanceRecord).filter(
+        PayrollAttendanceRecord.organization_id == organization_id, PayrollAttendanceRecord.employee_id == employee.id,
+        PayrollAttendanceRecord.date >= fetch_from, PayrollAttendanceRecord.date < period_start).all()
+    if not records:
+        return []
+    window_end = period_start - timedelta(days=1)
+    units = O.overtime_units(records, rule, ctx["minimum"], lookback_start, window_end, off, holidays_all)
+    units = [u for u in units if _attribution_date(u) < period_start]
+    if not units:
+        return []
+    others = (db.query(PayrollRun.id, PayrollRun.status, PayrollRun.period_start, PayrollRun.period_end, PayslipItem.tax_rule_snapshot)
+              .join(PayslipItem, PayslipItem.payroll_run_id == PayrollRun.id)
+              .filter(PayrollRun.organization_id == organization_id, PayslipItem.employee_id == employee.id,
+                      PayrollRun.period_end >= lookback_start, PayrollRun.status != "Draft")
+              .all())
+    if run_id is not None:
+        others = [o for o in others if o[0] != run_id]
+    paid = set()
+    for _rid, _st, _ps, _pe, snap in others:
+        for k in ((snap or {}).get("overtime_calculation") or {}).get("paidUnits") or []:
+            paid.add(k)
+    out = []
+    for u in units:
+        ukey = f"{u['unit']}:{u['key']}"
+        if ukey in paid:
+            continue
+        owner_day = _attribution_date(u)
+        owners = [o for o in others if o[2] <= owner_day <= o[3]]
+        if owners and all(o[1] in _LOCKED for o in owners):
+            out.append({**u, "carriedFrom": owner_day.isoformat()})
+    return out
 
 
 def policy_overtime(db: Session, organization_id: int, employee, country: str, rate_map: dict, period_start: date, period_end: date,
-                    monthly_base: Decimal) -> tuple:
-    """(amount, facts) of overtime to pay this employee for the period. (0, {}) when the country's engine owns overtime, overtime is
-    switched off, or there is none; (0, {status: RULE_NOT_CONFIGURED, ...}) when it is on but no rate is configured."""
+                    monthly_base: Decimal, basic: Optional[Decimal] = None, allowance_items: Optional[list] = None,
+                    run_id: Optional[int] = None) -> tuple:
+    """(amount, facts) of overtime to pay this employee for the period. monthly_base is the monthly gross; `basic` / `allowance_items` feed the
+    policy's Overtime base. (0, {}) when the country's engine owns overtime, overtime is switched off, or there is none;
+    (0, {status: RULE_NOT_CONFIGURED, ...}) when it is on but no rate is configured."""
     from app.modules.payroll import overtime as O
     from app.modules.payroll.models import PayrollAttendanceRecord
     from app.modules.payroll.policy.models import PayrollOvertimeApproval
@@ -68,29 +156,41 @@ def policy_overtime(db: Session, organization_id: int, employee, country: str, r
     rule = rule_for(db, organization_id, country, rate_map, getattr(employee, "employment_type", None))
     if not rule["configured"]:
         return ZERO, {"status": "RULE_NOT_CONFIGURED", "reason": rule["reason"]}
+    policy = ctx["_policy"]
     fetch_from = O.monday_of(period_start) if rule["basis"] in ("weekly", "both") else period_start
     records = db.query(PayrollAttendanceRecord).filter(
         PayrollAttendanceRecord.organization_id == organization_id, PayrollAttendanceRecord.employee_id == employee.id,
         PayrollAttendanceRecord.date >= fetch_from, PayrollAttendanceRecord.date <= period_end).all()
-    units = O.overtime_units(records, rule, ctx["minimum"], period_start, period_end)
+    carry_from = period_start - timedelta(days=_CARRY_LOOKBACK_DAYS)
+    off, holidays = _calendar_inputs(db, organization_id, country, policy, carry_from, period_end)
+    units = O.overtime_units(records, rule, ctx["minimum"], period_start, period_end, off, holidays)
+    carried = _carried_units(db, organization_id, employee, rule, ctx, policy, country, period_start, run_id, off, holidays)
+    units = carried + units
     if not units:
         return ZERO, {}
     approved = {}
     if ctx["approvalRequired"]:
+        lo = min(O.monday_of(period_start) - timedelta(days=_CARRY_LOOKBACK_DAYS), fetch_from)
         rows = db.query(PayrollOvertimeApproval).filter(
             PayrollOvertimeApproval.organization_id == organization_id, PayrollOvertimeApproval.employee_id == employee.id,
             PayrollOvertimeApproval.status == "approved",
-            PayrollOvertimeApproval.unit_key >= fetch_from, PayrollOvertimeApproval.unit_key <= period_end).all()
+            PayrollOvertimeApproval.unit_key >= lo, PayrollOvertimeApproval.unit_key <= period_end).all()
         approved = {f"{r.unit}:{r.unit_key.isoformat()}": int(r.approved_minutes or 0) for r in rows}
-    priced = O.price_overtime(units, rule, Decimal(str(monthly_base or 0)), ctx["approvalRequired"], approved)
+    base, base_choice, base_source = overtime_base(country, rule, ctx["_rule_row"], policy, monthly_base, basic, allowance_items)
+    priced = O.price_overtime(units, rule, base, ctx["approvalRequired"], approved)
     facts = {
         "status": "PAID" if priced["amount"] > 0 else ("PENDING_APPROVAL" if priced["pendingMinutes"] else "NONE"),
-        "basis": rule["basis"], "source": rule["source"], "divisor": str(rule["divisor"]), "divisorSource": rule["divisorSource"],
-        "monthlyBase": str(monthly_base), "hourlyRate": str(priced["hourlyRate"].quantize(Decimal("0.0001"))),
+        "basis": rule["basis"], "source": rule["source"], "divisor": str(rule["divisor"].quantize(Decimal("0.0001"))), "divisorSource": rule["divisorSource"],
+        "monthlyBase": str(base), "overtimeBase": base_choice, "overtimeBaseSource": base_source,
+        "hourlyRate": str(priced["hourlyRate"].quantize(Decimal("0.0001"))),
         "approvalRequired": ctx["approvalRequired"], "minimumMinutes": ctx["minimum"], "pendingMinutes": priced["pendingMinutes"],
+        "rounding": priced["rounding"],
         "lines": [{"band": l["band"], "hours": str(l["hours"].quantize(Decimal("0.01"))), "multiplier": str(l["multiplier"].normalize()),
                    "amount": str(l["amount"])} for l in priced["lines"]],
-        "units": [{"unit": u["unit"], "key": u["key"], "overtimeMinutes": u["tier1Minutes"] + u["tier2Minutes"]} for u in units],
+        "units": [{"unit": u["unit"], "key": u["key"], "overtimeMinutes": u["tier1Minutes"] + u["tier2Minutes"],
+                   **({"premium": u["premium"]} if u.get("premium") else {}), **({"carriedFrom": u["carriedFrom"]} if u.get("carriedFrom") else {})} for u in units],
+        "paidUnits": priced["paidUnitKeys"],
+        "carriedIn": [f"{u['unit']}:{u['key']}" for u in carried],
     }
     return priced["amount"], facts
 
@@ -143,7 +243,8 @@ def list_overtime(db: Session, organization_id: int, start: date, end: date) -> 
         records = db.query(PayrollAttendanceRecord).filter(
             PayrollAttendanceRecord.organization_id == organization_id, PayrollAttendanceRecord.employee_id == emp.id,
             PayrollAttendanceRecord.date >= fetch_from, PayrollAttendanceRecord.date <= end).all()
-        units = O.overtime_units(records, rule, ctx["minimum"], start, end)
+        off, holidays = _calendar_inputs(db, organization_id, country, ctx["_policy"], fetch_from, end)
+        units = O.overtime_units(records, rule, ctx["minimum"], start, end, off, holidays)
         if not units:
             continue
         decided = {(r.unit, r.unit_key.isoformat()): r for r in db.query(PayrollOvertimeApproval).filter(

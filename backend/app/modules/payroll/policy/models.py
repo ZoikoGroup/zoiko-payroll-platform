@@ -265,6 +265,9 @@ class PolicyOvertimeRule(Base):
     overtime_multiplier               = Column(Numeric(6, 3), nullable=True)
     overtime_tier2_multiplier         = Column(Numeric(6, 3), nullable=True)
     overtime_tier2_after_weekly_hours = Column(Numeric(6, 2), nullable=True)
+    # What the hourly rate is taken from: "gross" | "basic" | "basic_da". NULL = the default (India: Basic + DA when the pay
+    # structure has a DA component, else Basic; every other country: monthly gross). A country engine that fixes the base (UAE: Basic) wins.
+    overtime_base                     = Column(String(10), nullable=True)
 
     policy = relationship("PayrollPolicy", back_populates="overtime_rule")
 
