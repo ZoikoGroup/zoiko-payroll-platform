@@ -110,6 +110,11 @@ class PayrollPolicy(Base):
     attendance_required_employment_types = Column(JSON, nullable=True)
     attendance_weekly_off_days = Column(JSON, nullable=True)
 
+    # Standard working day in minutes (migration f7c3a9e1d5b2): what "1 day" is for
+    # attendance, overtime and leave conversion. NULL = the country pack's day where
+    # it defines one, else 8 h (see payroll/standard_hours.py).
+    standard_day_minutes = Column(Integer, nullable=True)
+
     # India CTC convention (migration 9ffb5ff78e85). False (default, every
     # org unchanged): monthly gross = CTC / 12 and the employer's statutory
     # contributions are on top of CTC. True: the fixed monthly gross is

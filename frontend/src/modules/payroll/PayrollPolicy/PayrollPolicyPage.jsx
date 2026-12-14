@@ -204,13 +204,13 @@ function InheritedDefaultsNote({ hasLock }) {
 const DRAFT_TAB_KEYS = [
   ["name", "description", "status", "effectiveDate", "basicPct", "hraPct", "allowanceComponents"],
   ["employeeCategories"],
-  ["overtimeRule"],
+  ["overtimeRule", "standardDayMinutes"],
   [],
 ];
 const DRAFT_SECTION_LABELS = {
   name: "Policy name", description: "Description", status: "Status", effectiveDate: "Effective date",
   basicPct: "Basic %", hraPct: "HRA %", allowanceComponents: "Allowances",
-  employeeCategories: "Employee categories", overtimeRule: "Overtime rules",
+  employeeCategories: "Employee categories", overtimeRule: "Overtime rules", standardDayMinutes: "Standard working day",
 };
 
 // Comparable form: "40.00" and "40" are the same value, "" is "not set".
@@ -258,6 +258,12 @@ function validateDraft(view, draft, policyLocks) {
     const m = view.overtimeRule.minimumOvertimeMinutes;
     if (!isNumberIn(m, 0, 1440) || !Number.isInteger(Number(m))) errors.overtimeMinutes = "Enter whole minutes from 0 to 1440.";
   }
+  if ("standardDayMinutes" in draft) {
+    const m = view.standardDayMinutes;
+    if (m !== null && m !== "" && m !== undefined && (!Number.isInteger(Number(m)) || Number(m) < 1 || Number(m) > 1440)) {
+      errors.standardDay = "Enter a working day between 1 minute and 24 hours.";
+    }
+  }
   if ("employeeCategories" in draft) {
     for (const c of view.employeeCategories || []) {
       const bad = [
@@ -292,6 +298,7 @@ function draftPayload(draft) {
       minimumHours: Number(c.minimumHours), graceTimeMinutes: Number(c.graceTimeMinutes),
     }));
   }
+  if ("standardDayMinutes" in payload) payload.standardDayMinutes = toNumberOrNull(payload.standardDayMinutes);
   if ("name" in payload) payload.name = String(payload.name).trim();
   return payload;
 }
@@ -888,6 +895,46 @@ export default function PayrollPolicyPage() {
       {/* Leave & Overtime */}
       {activeTab === 2 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+          <Card>
+            <div className="flex items-center gap-2 mb-3">
+              <CalendarClock size={16} className="text-foreground-muted" />
+              <p className="text-[14px] font-bold text-foreground">Standard working day</p>
+            </div>
+            {(() => {
+              const stored = view.standardDayMinutes;
+              const effective = stored || policy.standardDayEffectiveMinutes || 480;
+              const h = Math.floor(effective / 60);
+              const m = effective % 60;
+              const setDay = (hours, minutes) => {
+                const total = Number(hours || 0) * 60 + Number(minutes || 0);
+                setDraftField("standardDayMinutes", total > 0 ? total : null);
+              };
+              const sourceText = stored
+                ? "Set by your organisation."
+                : policy.standardDaySource === "pack"
+                  ? `From your country's compliance pack (${policy.standardDayPackKey}).`
+                  : "Default (8 hours) — no country pack value.";
+              return (
+                <div className="space-y-3" data-testid="standard-day">
+                  <p className="text-[13px] text-foreground">1 working day = <strong>{h} h{m ? ` ${m} min` : ""}</strong></p>
+                  <div className="flex items-center gap-2">
+                    <input type="number" min="0" max="24" step="1" aria-label="Standard day hours" className={`${inputClass} w-24`} value={h} onChange={(e) => setDay(e.target.value, m)} />
+                    <span className="text-[12px] text-foreground-muted">hours</span>
+                    <input type="number" min="0" max="59" step="1" aria-label="Standard day minutes" className={`${inputClass} w-24`} value={m} onChange={(e) => setDay(h, e.target.value)} />
+                    <span className="text-[12px] text-foreground-muted">minutes</span>
+                  </div>
+                  <FieldError message={errors.standardDay} />
+                  <p className="text-[11px] text-foreground-muted">{sourceText} Attendance, overtime and leave conversions all use this one value.</p>
+                  {stored ? (
+                    <button type="button" className="text-[12px] font-semibold text-primary" onClick={() => setDraftField("standardDayMinutes", null)}>
+                      Use the default
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })()}
+          </Card>
+
           <Card>
             <div className="flex items-center gap-2 mb-3">
               <CalendarClock size={16} className="text-foreground-muted" />

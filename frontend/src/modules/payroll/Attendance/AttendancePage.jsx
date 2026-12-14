@@ -12,6 +12,12 @@ import EmployeeMultiSelect from "./EmployeeMultiSelect";
 import { selectableEmployees } from "./employeeSelection";
 import { conflictDecision, recalcBanner } from "./overwriteGuard";
 
+function formatStandardDay(minutes) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
 function lsKey(orgId) {
   return orgId ? `zoiko_payroll_attendance_${orgId}` : null;
 }
@@ -302,7 +308,8 @@ export default function AttendancePage() {
   const [uploadMode, setUploadMode] = useState("day");
   const [uploadMonth, setUploadMonth] = useState(new Date().getMonth());
   const [uploadYear, setUploadYear] = useState(new Date().getFullYear());
-  const [standardHoursPerDay, setStandardHoursPerDay] = useState("8");
+  // The standard working day comes from Payroll Policy only (read-only here).
+  const [standardDayMinutes, setStandardDayMinutes] = useState(480);
   const [holidays, setHolidays] = useState([]);
   const [holidaysLoading, setHolidaysLoading] = useState(false);
   const [showClockChoice, setShowClockChoice] = useState(false);
@@ -381,7 +388,11 @@ export default function AttendancePage() {
   useEffect(() => {
     let cancelled = false;
     getActivePolicy()
-      .then((policy) => { if (!cancelled) setWeeklyOffDays(policyOffDaysToJs(policy?.attendanceWeeklyOffDays)); })
+      .then((policy) => {
+        if (cancelled) return;
+        setWeeklyOffDays(policyOffDaysToJs(policy?.attendanceWeeklyOffDays));
+        if (policy?.standardDayEffectiveMinutes) setStandardDayMinutes(policy.standardDayEffectiveMinutes);
+      })
       .catch(() => { /* keep Sat/Sun, the policy default */ });
     return () => { cancelled = true; };
   }, []);
@@ -2352,9 +2363,11 @@ export default function AttendancePage() {
                 </div>
               </div>
               <div>
-                <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">1 Day = ? Hours</label>
-                <input type="number" min="1" step="0.5" placeholder="8" value={standardHoursPerDay} onChange={(e) => setStandardHoursPerDay(e.target.value)}
-                  className="w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200" />
+                <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">1 Day =</label>
+                <div className="w-full rounded-[12px] border border-border bg-surface-muted px-3.5 py-2.5 text-[13px] font-bold text-foreground" data-testid="standard-day-readonly">
+                  {formatStandardDay(standardDayMinutes)}
+                  <button type="button" onClick={() => navigate("/payroll/policy")} className="ml-3 text-[11px] font-semibold text-primary underline">Change in Policy</button>
+                </div>
               </div>
             </div>
 

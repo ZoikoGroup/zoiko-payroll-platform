@@ -412,7 +412,20 @@ def get_active_policy(db: Session, organization_id: int) -> PayrollPolicy:
     # surface which fields the org's compliance pack has locked, without
     # a second round trip from the frontend.
     policy.policy_locks = _resolve_policy_lock(db, organization_id)
+    _attach_standard_day(db, policy, organization_id)
     return policy
+
+
+def _attach_standard_day(db: Session, policy: PayrollPolicy, organization_id: int) -> None:
+    """In-memory (not mapped) effective standard day for the response and for callers."""
+    from app.modules.payroll.standard_hours import resolve_standard_day, country_pack_rate_map
+    from app.modules.payroll import service as payroll_service
+    country = payroll_service._resolve_org_country(db, organization_id)
+    info = resolve_standard_day(policy.standard_day_minutes, country, country_pack_rate_map(db, country))
+    policy.standard_day_effective_minutes = info["minutes"]
+    policy.standard_day_source = info["source"]
+    policy.standard_day_pack_default_minutes = info["packDefaultMinutes"]
+    policy.standard_day_pack_key = info["packKey"]
 
 
 def get_policy_by_id(db: Session, policy_id: int, organization_id: int) -> PayrollPolicy:
@@ -524,6 +537,7 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
     db.refresh(policy)
     log_activity(db, organization_id, f"Payroll policy '{policy.name}' updated.", ActivityStatus.SUCCESS)
     policy.policy_locks = locks
+    _attach_standard_day(db, policy, organization_id)
     _notify_policy_changed(db, policy, old_scalars, old_overtime, old_allowances, organization_id)
     return policy
 
@@ -566,7 +580,7 @@ def set_integration_enabled(
 _POLICY_CURATED_FIELDS = (
     "name", "description", "status", "effective_date", "calculation_mode",
     "basic_pct", "hra_pct", "bank_export_format", "attendance_required",
-    "ctc_includes_employer_contributions",
+    "ctc_includes_employer_contributions", "standard_day_minutes",
 )
 
 

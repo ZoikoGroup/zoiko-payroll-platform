@@ -114,6 +114,13 @@ class PayrollPolicyResponse(BaseModel):
     attendance_required: bool = Field(True, alias="attendanceRequired")
     attendance_required_employment_types: Optional[List[str]] = Field(None, alias="attendanceRequiredEmploymentTypes")
     attendance_weekly_off_days: Optional[List[int]] = Field(None, alias="attendanceWeeklyOffDays")
+    # Standard working day. standardDayMinutes is what is stored (null = not set);
+    # the effective* fields are what attendance/overtime/leave actually use.
+    standard_day_minutes: Optional[int] = Field(None, alias="standardDayMinutes")
+    standard_day_effective_minutes: int = Field(480, alias="standardDayEffectiveMinutes")
+    standard_day_source: str = Field("default", alias="standardDaySource")
+    standard_day_pack_default_minutes: Optional[int] = Field(None, alias="standardDayPackDefaultMinutes")
+    standard_day_pack_key: Optional[str] = Field(None, alias="standardDayPackKey")
     # India: does CTC include employer PF + ESI + EDLI? (default false)
     ctc_includes_employer_contributions: bool = Field(False, alias="ctcIncludesEmployerContributions")
     enterprise_status: str = Field("not_configured", alias="enterpriseStatus")
@@ -168,6 +175,8 @@ class PayrollPolicyUpdate(BaseModel):
     attendance_required: Optional[bool] = Field(None, alias="attendanceRequired")
     attendance_required_employment_types: Optional[List[str]] = Field(None, alias="attendanceRequiredEmploymentTypes")
     attendance_weekly_off_days: Optional[List[int]] = Field(None, alias="attendanceWeeklyOffDays")
+    # Standard working day in minutes (1..1440); null clears it back to the pack/8 h default.
+    standard_day_minutes: Optional[int] = Field(None, alias="standardDayMinutes", ge=1, le=1440)
     # India CTC convention: true = monthly gross is solved so gross + employer
     # PF + ESI + EDLI = CTC / 12; false (default) = gross = CTC / 12.
     ctc_includes_employer_contributions: Optional[bool] = Field(None, alias="ctcIncludesEmployerContributions")
