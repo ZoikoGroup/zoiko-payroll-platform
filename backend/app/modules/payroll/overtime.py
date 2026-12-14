@@ -250,7 +250,7 @@ def price_overtime(units: List[dict], rule: dict, monthly_base: Decimal, approva
     divisor = rule["divisor"]
     hourly = Decimal(monthly_base) / divisor
     m1, m2 = rule["tier1Multiplier"], rule.get("tier2Multiplier") or rule["tier1Multiplier"]
-    buckets: Dict[tuple, int] = {}                       # (band label, multiplier) -> paid minutes
+    buckets: Dict[tuple, int] = {}                       # (period label or None, band, multiplier) -> paid minutes
     pend = 0
     pending_units, paid_keys = [], []
     for u in units:
@@ -267,16 +267,18 @@ def price_overtime(units: List[dict], rule: dict, monthly_base: Decimal, approva
             t1, t2 = take1, take2
         if t1 + t2 > 0:
             paid_keys.append(f"{u['unit']}:{u['key']}")
+        period = u.get("carriedPeriod")
         if t1:
-            buckets[(1, mult1)] = buckets.get((1, mult1), 0) + t1
+            buckets[(period, 1, mult1)] = buckets.get((period, 1, mult1), 0) + t1
         if t2:
-            buckets[(2, m2)] = buckets.get((2, m2), 0) + t2
+            buckets[(period, 2, m2)] = buckets.get((period, 2, m2), 0) + t2
     lines, exact = [], ZERO
-    for (band, mult), minutes in sorted(buckets.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+    for (period, band, mult), minutes in sorted(buckets.items(), key=lambda kv: (kv[0][0] or "", kv[0][1], kv[0][2])):
         h = Decimal(minutes) / 60
         raw = h * hourly * mult
         exact += raw
-        lines.append({"band": band, "hours": h, "multiplier": mult, "hourlyRate": hourly, "amount": raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)})
+        lines.append({"band": band, "hours": h, "multiplier": mult, "hourlyRate": hourly, "period": period,
+                      "amount": raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)})
     total = exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return {"amount": total, "hours": sum((l["hours"] for l in lines), ZERO), "hourlyRate": hourly, "lines": lines,
             "pendingMinutes": pend, "pendingUnits": pending_units, "paidUnitKeys": paid_keys,

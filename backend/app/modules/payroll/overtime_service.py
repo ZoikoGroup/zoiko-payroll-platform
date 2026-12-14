@@ -126,6 +126,12 @@ def _carried_units(db: Session, organization_id: int, employee, rule: dict, ctx:
     for _rid, _st, _ps, _pe, snap in others:
         for k in ((snap or {}).get("overtime_calculation") or {}).get("paidUnits") or []:
             paid.add(k)
+    earlier_runs = (db.query(PayrollRun.period_end)
+                    .join(PayslipItem, PayslipItem.payroll_run_id == PayrollRun.id)
+                    .filter(PayrollRun.organization_id == organization_id, PayslipItem.employee_id == employee.id,
+                            PayrollRun.status != "Draft", PayrollRun.period_end < period_start)
+                    .all())
+    first_paid_end = min((r[0] for r in earlier_runs), default=None)
     out = []
     for u in units:
         ukey = f"{u['unit']}:{u['key']}"
@@ -133,8 +139,14 @@ def _carried_units(db: Session, organization_id: int, employee, rule: dict, ctx:
             continue
         owner_day = _attribution_date(u)
         owners = [o for o in others if o[2] <= owner_day <= o[3]]
-        if owners and all(o[1] in _LOCKED for o in owners):
-            out.append({**u, "carriedFrom": owner_day.isoformat()})
+        if owners:
+            carry = all(o[1] in _LOCKED for o in owners)          # a run still open will pay its own
+        else:
+            # No run covered that day (a month skipped): carry it, but only for an employee who was already being paid by an earlier run,
+            # so overtime from before payroll started is never back-paid.
+            carry = first_paid_end is not None and owner_day > first_paid_end
+        if carry:
+            out.append({**u, "carriedFrom": owner_day.isoformat(), "carriedPeriod": owner_day.strftime("%b %Y")})
     return out
 
 
@@ -186,7 +198,7 @@ def policy_overtime(db: Session, organization_id: int, employee, country: str, r
         "approvalRequired": ctx["approvalRequired"], "minimumMinutes": ctx["minimum"], "pendingMinutes": priced["pendingMinutes"],
         "rounding": priced["rounding"],
         "lines": [{"band": l["band"], "hours": str(l["hours"].quantize(Decimal("0.01"))), "multiplier": str(l["multiplier"].normalize()),
-                   "amount": str(l["amount"])} for l in priced["lines"]],
+                   "amount": str(l["amount"]), **({"period": l["period"]} if l.get("period") else {})} for l in priced["lines"]],
         "units": [{"unit": u["unit"], "key": u["key"], "overtimeMinutes": u["tier1Minutes"] + u["tier2Minutes"],
                    **({"premium": u["premium"]} if u.get("premium") else {}), **({"carriedFrom": u["carriedFrom"]} if u.get("carriedFrom") else {})} for u in units],
         "paidUnits": priced["paidUnitKeys"],
@@ -196,12 +208,19 @@ def policy_overtime(db: Session, organization_id: int, employee, country: str, r
 
 
 def overtime_line_label(facts: Optional[dict]) -> str:
-    """'Overtime — 4 h × 23.08 × 1.25' for the payslip / run preview; plain 'Overtime' when there is no policy calculation."""
+    """'Overtime — 4 h × 23.08 × 1.25' for the payslip / run preview. Overtime carried in from an earlier period is labelled with that period:
+    'Overtime — 4 h × 23.08 × 1.25; Overtime — Nov 2026 — 4 h × 23.08 × 1.25'. Plain 'Overtime' when there is no policy calculation."""
     lines = (facts or {}).get("lines") or []
     if not lines:
         return "Overtime"
-    parts = [f"{l['hours'].rstrip('0').rstrip('.') if '.' in l['hours'] else l['hours']} h × {Decimal(facts['hourlyRate']).quantize(Decimal('0.01'))} × {l['multiplier']}" for l in lines]
-    return "Overtime — " + " + ".join(parts)
+    rate = Decimal(facts["hourlyRate"]).quantize(Decimal("0.01"))
+    def hours(h):
+        return h.rstrip("0").rstrip(".") if "." in h else h
+    own = [f"{hours(l['hours'])} h × {rate} × {l['multiplier']}" for l in lines if not l.get("period")]
+    out = ["Overtime — " + " + ".join(own)] if own else []
+    for period in dict.fromkeys(l["period"] for l in lines if l.get("period")):
+        out.append(f"Overtime — {period} — " + " + ".join(f"{hours(l['hours'])} h × {rate} × {l['multiplier']}" for l in lines if l.get("period") == period))
+    return "; ".join(out)
 
 
 # ── Approvals (Attendance > Overtime) ────────────────────────────────────

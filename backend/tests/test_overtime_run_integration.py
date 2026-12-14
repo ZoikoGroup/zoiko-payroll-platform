@@ -282,3 +282,30 @@ def test_open_owning_run_keeps_its_own_overtime(db, organization):
     _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
     _locked_run(db, organization, e, "Review", (PS, PE), paid_units=None)                # January still open: it will pay its own
     assert S.policy_overtime(db, organization.id, e, "IN", {}, *FEB, D("50000"), basic=D("25000")) == (D("0"), {})
+
+
+def test_overtime_from_a_period_with_no_run_is_carried_with_its_period_label(db, organization):
+    """Oct run paid, November had NO run, December run is next: November's overtime is paid in December, labelled 'Nov 2026'."""
+    from app.modules.payroll import overtime_service as S
+    e = _employee(db, organization)
+    _attend(db, organization, e, [(date(2026, 11, 12), 12), (date(2026, 12, 8), 9)])     # Nov 4 h over, Dec 1 h over
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
+    _locked_run(db, organization, e, "Paid", (date(2026, 10, 1), date(2026, 10, 31)), paid_units=[], code="R-OCT")
+    amount, facts = S.policy_overtime(db, organization.id, e, "IN", {}, date(2026, 12, 1), date(2026, 12, 31), D("50000"), basic=D("25000"))
+    hourly = D(25000) * 12 / (D(40) * 52)
+    assert facts["carriedIn"] == ["day:2026-11-12"]
+    assert amount == (D(5) * hourly * 2).quantize(D("0.01"))
+    label = S.overtime_line_label(facts)
+    assert label.startswith("Overtime — 1 h × 144.23 × 2") and "Overtime — Nov 2026 — 4 h × 144.23 × 2" in label
+
+
+def test_no_run_carry_never_back_pays_before_payroll_started_and_never_twice(db, organization):
+    from app.modules.payroll import overtime_service as S
+    e = _employee(db, organization)
+    _attend(db, organization, e, [(date(2026, 9, 10), 12)])                              # before this employee was ever paid
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
+    _locked_run(db, organization, e, "Paid", (date(2026, 10, 1), date(2026, 10, 31)), paid_units=[], code="R-OCT")
+    assert S.policy_overtime(db, organization.id, e, "IN", {}, date(2026, 12, 1), date(2026, 12, 31), D("50000"), basic=D("25000")) == (D("0"), {})
+    _attend(db, organization, e, [(date(2026, 11, 12), 12)])
+    _locked_run(db, organization, e, "Paid", (date(2026, 12, 1), date(2026, 12, 31)), paid_units=["day:2026-11-12"], code="R-DEC")
+    assert S.policy_overtime(db, organization.id, e, "IN", {}, date(2027, 1, 1), date(2027, 1, 31), D("50000"), basic=D("25000")) == (D("0"), {})
