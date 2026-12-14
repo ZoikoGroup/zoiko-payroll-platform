@@ -34556,21 +34556,26 @@ def _discard_run_if_empty(db: Session, run_id: int) -> bool:
 
 def _latest_local_today() -> date:
     """The latest calendar date that is "today" anywhere on Earth (UTC+14). A date after this is in the future for every organization."""
-    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-    return (_dt.now(_tz.utc) + _td(hours=14)).date()
+    from datetime import timedelta as _td
+    return (_utc_now() + _td(hours=14)).date()
+
+
+def _utc_now():
+    """Current time, timezone-aware UTC (one seam so tests can freeze the clock)."""
+    from datetime import datetime as _dt, timezone as _tz
+    return _dt.now(_tz.utc)
 
 
 def _org_today(db: Session, organization_id: int) -> date:
-    """"Today" for an organization: the date in its own timezone when it has a valid one, else the UTC+14 ceiling (a date after it is the future everywhere)."""
+    """"Today" for an organization: the date in its own timezone (the one its admin chose, else its registered country's main zone), else the UTC+14 ceiling
+    (a date after it is the future everywhere). See payroll/org_timezone.py."""
     try:
         from zoneinfo import ZoneInfo
-        from datetime import datetime as _dt
-        from app.modules.organizations.models import Organization
-        org = db.get(Organization, organization_id) if organization_id else None
-        name = (getattr(org, "timezone", None) or "").strip()
+        from app.modules.payroll.org_timezone import resolve_org_timezone
+        name = resolve_org_timezone(db, organization_id)
         if name:
-            return _dt.now(ZoneInfo(name)).date()
-    except Exception:  # unknown/invalid zone name, tzdata missing: fall back to the safe ceiling
+            return _utc_now().astimezone(ZoneInfo(name)).date()
+    except Exception:  # tzdata missing, DB hiccup: fall back to the safe ceiling
         pass
     return _latest_local_today()
 

@@ -50,19 +50,89 @@ def test_every_special_run_creator_calls_the_guard_before_building_the_run(modna
     assert "PayrollRun(" in src[guard_at:guard_at + 1500], f"{modname}: guard is not right before the run is built"
 
 
-def test_today_follows_org_timezone_and_falls_back(db, organization):
-    from zoneinfo import ZoneInfo
-    from app.modules.payroll.service import _latest_local_today, _org_today
+def _freeze(monkeypatch, y, mo, d, h, mi=0):
+    from app.modules.payroll import service
 
-    organization.timezone = "Pacific/Kiritimati"             # UTC+14: the earliest "today"
+    monkeypatch.setattr(service, "_utc_now", lambda: datetime(y, mo, d, h, mi, tzinfo=timezone.utc))
+
+
+def _emp(db, org, country):
+    from app.modules.payroll.models import PayrollEmployee
+
+    e = PayrollEmployee(organization_id=org.id, employee_code="T1", name="Emp T1", country_code=country, compliance_fields={}, status="Active")
+    db.add(e)
     db.commit()
-    assert _org_today(db, organization.id) == datetime.now(ZoneInfo("Pacific/Kiritimati")).date()
-    organization.timezone = "Pacific/Pago_Pago"              # UTC-11: the latest "today"
+    db.refresh(e)
+    return e
+
+
+def _save(db, org, emp, d):
+    from app.modules.payroll.schemas import BulkAttendanceRequest
+    from app.modules.payroll.service import bulk_save_attendance
+
+    return bulk_save_attendance(db, BulkAttendanceRequest(records=[{"employeeId": emp.id, "date": d.isoformat(), "status": "present", "hours": "8"}]), org.id, actor_id=1)
+
+
+def test_chosen_timezone_wins_and_utc_default_counts_as_unset():
+    from app.modules.payroll.org_timezone import chosen_timezone, country_timezone
+
+    assert chosen_timezone("Asia/Tokyo") == "Asia/Tokyo"
+    assert chosen_timezone("UTC") is None and chosen_timezone("utc") is None and chosen_timezone(None) is None
+    assert chosen_timezone("Not/AZone") is None
+    assert country_timezone("IN") == "Asia/Kolkata" and country_timezone("FR") == "Europe/Paris"
+    assert country_timezone("AE") == "Asia/Dubai" and country_timezone("JP") == "Asia/Tokyo"
+    assert country_timezone("HK") == "Asia/Hong_Kong" and country_timezone("ZA") == "Africa/Johannesburg"
+    assert country_timezone("US") is None and country_timezone("AU", None) is None            # multi-zone, state unknown -> ceiling
+    assert country_timezone("US", "California") == "America/Los_Angeles"
+    assert country_timezone("AU", "Western Australia") == "Australia/Perth"
+    assert country_timezone("ZZ") is None
+
+
+def test_in_org_at_0030_ist_can_save_todays_attendance(db, organization, monkeypatch):
+    organization.timezone = "UTC"                         # the default, not a choice
+    organization.country = "India"
     db.commit()
-    assert _org_today(db, organization.id) == datetime.now(ZoneInfo("Pacific/Pago_Pago")).date()
-    organization.timezone = "Not/AZone"                      # invalid -> UTC+14 ceiling
+    _freeze(monkeypatch, 2030, 6, 10, 19, 0)              # 2030-06-11 00:30 IST
+    from app.modules.payroll.service import _org_today
+
+    assert _org_today(db, organization.id) == date(2030, 6, 11)
+    emp = _emp(db, organization, "IN")
+    assert _save(db, organization, emp, date(2030, 6, 11))["saved"] == 1
+
+
+def test_fr_and_in_orgs_still_refuse_a_future_date_the_ceiling_would_allow(db, organization, monkeypatch):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.service import _org_today
+
+    _freeze(monkeypatch, 2030, 6, 10, 10, 0)              # UTC+14 ceiling is already 2030-06-11; Paris is 12:00 on the 10th
+    organization.timezone = "UTC"
+    organization.country = "France"
     db.commit()
-    assert _org_today(db, organization.id) == _latest_local_today()
+    assert _org_today(db, organization.id) == date(2030, 6, 10)
+    emp = _emp(db, organization, "FR")
+    with pytest.raises(BadRequestException) as err:
+        _save(db, organization, emp, date(2030, 6, 11))
+    assert "future dates" in str(err.value.detail)
+    assert _save(db, organization, emp, date(2030, 6, 10))["saved"] == 1
+    organization.country = "India"
+    db.commit()
+    assert _org_today(db, organization.id) == date(2030, 6, 10)       # 15:30 IST
+
+
+def test_unset_everything_falls_back_to_the_ceiling(db, organization, monkeypatch):
+    from app.modules.payroll.service import _org_today
+
+    _freeze(monkeypatch, 2030, 6, 10, 10, 0)
     organization.timezone = None
+    organization.country = None
     db.commit()
-    assert _org_today(db, organization.id) == _latest_local_today()
+    assert _org_today(db, organization.id) == date(2030, 6, 11)
+    organization.country = "United States"                # multi-zone, no state -> ceiling
+    db.commit()
+    assert _org_today(db, organization.id) == date(2030, 6, 11)
+    organization.state = "California"                     # state known -> Los Angeles (03:00 on the 10th)
+    db.commit()
+    assert _org_today(db, organization.id) == date(2030, 6, 10)
+    organization.timezone = "Asia/Tokyo"                  # an explicit choice always wins (19:00 on the 10th)
+    db.commit()
+    assert _org_today(db, organization.id) == date(2030, 6, 10)
