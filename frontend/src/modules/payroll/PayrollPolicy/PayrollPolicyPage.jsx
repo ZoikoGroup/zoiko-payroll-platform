@@ -321,51 +321,34 @@ function FieldError({ message }) {
   return <p className="mt-1 text-[11px] font-medium text-error">{message}</p>;
 }
 
-// Always shown on the General / Employee Categories / Leave & Overtime tabs:
-// greyed out with "No changes to save" until something is edited.
-function SaveBar({ changes, errorCount, saving, saveError, onSave, onDiscard }) {
+// Save / Discard live in the policy tab bar (right side, next to Integrations) so they stay in view while scrolling.
+// Greyed out with "No changes" until something is edited; shows the unsaved count and the changed sections.
+function SaveControls({ changes, errorCount, saving, saveError, onSave, onDiscard }) {
   const dirty = changes.length > 0;
   return (
-    <div className="sticky bottom-4 z-20">
-      <div className={`mx-auto flex max-w-4xl flex-wrap items-center gap-3 rounded-[14px] border bg-surface px-4 py-3 ${
-        dirty ? "border-warning/40 shadow-[0_8px_24px_rgba(0,0,0,0.12)]" : "border-border shadow-[0_2px_8px_rgba(0,0,0,0.06)]"}`}>
-        {dirty
-          ? <AlertTriangle size={16} className={errorCount || saveError ? "text-error" : "text-warning"} />
-          : <Save size={16} className="text-foreground-muted" />}
-        <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-semibold text-foreground">
-            {dirty ? (
-              <>
-                {changes.length} unsaved change{changes.length === 1 ? "" : "s"}
-                <span className="font-normal text-foreground-muted"> · {changes.join(", ")}</span>
-              </>
-            ) : (
-              <span className="font-normal text-foreground-muted">No changes to save. Edit a field, then click Save changes.</span>
-            )}
+    <div className="flex flex-wrap items-center gap-2" data-testid="policy-save-controls">
+      <div className="min-w-0 text-right" aria-live="polite">
+        {dirty ? (
+          <p className="text-[12px] font-semibold text-foreground" data-testid="policy-unsaved-count">
+            <AlertTriangle size={13} className={`mr-1 inline ${errorCount || saveError ? "text-error" : "text-warning"}`} />
+            {changes.length} unsaved change{changes.length === 1 ? "" : "s"}
+            <span className="font-normal text-foreground-muted"> · {changes.join(", ")}</span>
           </p>
-          {errorCount > 0 && (
-            <p className="text-[11px] text-error">Fix {errorCount} problem{errorCount === 1 ? "" : "s"} marked in red before saving.</p>
-          )}
-          {saveError && !errorCount && <p className="text-[11px] text-error">Not saved: {saveError}</p>}
-        </div>
-        <button
-          type="button"
-          onClick={onDiscard}
-          disabled={saving || !dirty}
-          className="inline-flex items-center gap-1.5 rounded-[10px] border border-border px-3.5 py-2 text-[13px] font-semibold text-foreground-muted hover:text-foreground disabled:opacity-50"
-        >
-          <RotateCcw size={14} /> Discard
-        </button>
-        <button
-          type="button"
-          onClick={onSave}
-          disabled={saving || !dirty || errorCount > 0}
-          className="inline-flex items-center gap-1.5 rounded-[10px] bg-error px-4 py-2 text-[13px] font-bold text-white shadow-[0_2px_8px_rgba(255,110,134,0.3)] disabled:opacity-50"
-        >
-          {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-          {saving ? "Saving…" : "Save changes"}
-        </button>
+        ) : (
+          <p className="text-[12px] text-foreground-muted">No changes</p>
+        )}
+        {errorCount > 0 && <p className="text-[11px] text-error">Fix {errorCount} problem{errorCount === 1 ? "" : "s"} marked in red before saving.</p>}
+        {saveError && !errorCount && <p className="text-[11px] text-error">Not saved: {saveError}</p>}
       </div>
+      <button type="button" onClick={onDiscard} disabled={saving || !dirty}
+        className="inline-flex items-center gap-1.5 rounded-[10px] border border-border px-3 py-1.5 text-[13px] font-semibold text-foreground-muted hover:text-foreground disabled:opacity-50">
+        <RotateCcw size={14} /> Discard
+      </button>
+      <button type="button" onClick={onSave} disabled={saving || !dirty || errorCount > 0}
+        className="inline-flex items-center gap-1.5 rounded-[10px] bg-error px-3.5 py-1.5 text-[13px] font-bold text-white shadow-[0_2px_8px_rgba(255,110,134,0.3)] disabled:opacity-50">
+        {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+        {saving ? "Saving…" : "Save changes"}
+      </button>
     </div>
   );
 }
@@ -508,6 +491,23 @@ export default function PayrollPolicyPage() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [isDirty]);
 
+  // In-app navigation (sidebar / links) with unsaved edits asks first. BrowserRouter has no route blocker, so internal link clicks are intercepted.
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const onClick = (e) => {
+      const a = e.target?.closest?.("a[href]");
+      if (!a || a.target === "_blank" || e.defaultPrevented || e.metaKey || e.ctrlKey) return;
+      const href = a.getAttribute("href") || "";
+      if (!href.startsWith("/") || href.startsWith("//")) return;
+      if (!window.confirm("You have unsaved policy changes. Leave this page and discard them?")) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [isDirty]);
+
   const handleToggleIntegration = async (category, providerKey, currentlyEnabled) => {
     // Optimistic update so the toggle feels instant, reverted on failure.
     const prevIntegrations = policy.integrations;
@@ -567,6 +567,7 @@ export default function PayrollPolicyPage() {
       </div>
 
       {/* Tabs */}
+      <div className="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-border bg-surface/95 px-2 py-1.5 backdrop-blur" data-testid="policy-tab-bar">
       <div className="flex gap-1 bg-surface-muted rounded-[14px] p-1 w-fit flex-wrap">
         {tabs.map((t, i) => {
           const tabDirty = DRAFT_TAB_KEYS[i].some((k) => k in draft);
@@ -586,6 +587,15 @@ export default function PayrollPolicyPage() {
           );
         })}
       </div>
+      <SaveControls
+        changes={dirtyKeys.map((k) => DRAFT_SECTION_LABELS[k] || k)}
+        errorCount={errorCount}
+        saving={saving}
+        saveError={saveError}
+        onSave={saveDraft}
+        onDiscard={discardDraft}
+      />
+      </div>
 
       {/* General */}
       {activeTab === 0 && (
@@ -594,7 +604,7 @@ export default function PayrollPolicyPage() {
             <Info size={14} className="text-info shrink-0" />
             <span>
               Values below are inherited from the <strong>Super Admin&apos;s</strong> master configuration. You can overwrite any unlocked field — changes apply only to your organization.
-              {" "}Edit the fields, then click <strong>Save changes</strong> at the bottom of the page.
+              {" "}Edit the fields, then click <strong>Save changes</strong> at the top of the page.
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -901,7 +911,7 @@ export default function PayrollPolicyPage() {
           })}
         </div>
           <p className="text-[11px] text-foreground-muted">
-            Changes here are saved together with the other policy changes: click <strong>Save changes</strong> at the bottom of the page.
+            Changes here are saved together with the other policy changes: click <strong>Save changes</strong> at the top of the page.
           </p>
         </div>
       )}
@@ -1044,7 +1054,7 @@ export default function PayrollPolicyPage() {
                     </div>
                   )}
                 </div>
-                <p className="text-[11px] text-foreground-muted">Saved with <strong>Save changes</strong> at the bottom of the page.</p>
+                <p className="text-[11px] text-foreground-muted">Saved with <strong>Save changes</strong> at the top of the page.</p>
               </div>
               );
             })() : (
@@ -1206,17 +1216,6 @@ export default function PayrollPolicyPage() {
             );
           })}
         </div>
-      )}
-
-      {(activeTab !== 3 || isDirty || saveError) && (
-        <SaveBar
-          changes={dirtyKeys.map((k) => DRAFT_SECTION_LABELS[k] || k)}
-          errorCount={errorCount}
-          saving={saving}
-          saveError={saveError}
-          onSave={saveDraft}
-          onDiscard={discardDraft}
-        />
       )}
     </div>
   );
