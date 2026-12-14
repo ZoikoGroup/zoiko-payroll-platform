@@ -15,4 +15,15 @@ assert.equal(
 assert.equal(conflictHeadline({ totalEmployeesWithRecords: 1, totalExistingDays: 1 }, "2026-01-05", "2026-01-05"), "Attendance already exists for 1 employee in Jan 2026 (1 day).");
 assert.equal(recalcBanner([]), "");
 assert.equal(recalcBanner([{ periodStart: "2026-01-01" }, { periodStart: "2026-01-01" }]), "Recalculate the Jan 2026 run — attendance changed after it was prepared.");
+
+// All three save paths share the conflict flow (source checks).
+import { readFileSync } from "node:fs";
+const att = readFileSync(new URL("../src/modules/payroll/Attendance/AttendancePage.jsx", import.meta.url), "utf8");
+assert.ok(att.includes('saveWithOverwriteGuard(toSave)'), "bulk generate guarded");
+assert.ok(att.includes('reason: "records grid overwrite"'), "records grid guarded with its reason");
+assert.ok(att.includes('reason: "upload sheet overwrite"'), "upload sheet guarded with its reason");
+assert.ok(!att.includes("promptOnOverwrite: false"), "no save path skips the dialog");
+assert.ok(!att.includes("pendingOverrideRows"), "generic upload confirm removed");
+const svc = readFileSync(new URL("../src/service/payrollService.js", import.meta.url), "utf8");
+assert.ok(svc.includes('"/api/payroll/attendance/conflicts"') && svc.includes("saveAttendanceRecords(batch, { mode, reason })"), "mode + reason sent");
 console.log("attendance overwrite validation passed");

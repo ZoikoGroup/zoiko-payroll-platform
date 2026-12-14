@@ -299,9 +299,6 @@ export default function AttendancePage() {
   const [uploadResult, setUploadResult] = useState(null);
   const [overwritePrompt, setOverwritePrompt] = useState(null);
   const [recalcNotice, setRecalcNotice] = useState("");
-  const [pendingOverrideRows, setPendingOverrideRows] = useState(null);
-  const [overrideNote, setOverrideNote] = useState("");
-  const [checkingExistingAttendance, setCheckingExistingAttendance] = useState(false);
   const [uploadMode, setUploadMode] = useState("day");
   const [uploadMonth, setUploadMonth] = useState(new Date().getMonth());
   const [uploadYear, setUploadYear] = useState(new Date().getFullYear());
@@ -855,7 +852,7 @@ export default function AttendancePage() {
         otherCompensation: Number(r.otherCompensation) || 0,
         notes: r.notes,
       }));
-      const result = await saveWithOverwriteGuard(payload, { promptOnOverwrite: false, reason: "attendance edit" });
+      const result = await saveWithOverwriteGuard(payload, { reason: "records grid overwrite" });
       if (!result) { setSaving(false); return; }
       const savedCount = result.saved;
       const skippedCount = result.skipped;
@@ -1620,29 +1617,6 @@ export default function AttendancePage() {
       return;
     }
 
-    // Check whether attendance is already saved for these employees' country
-    // (the page's country filter) in the date range this upload covers,
-    // before overwriting it. A failed check asks too, rather than assuming
-    // there is nothing to overwrite.
-    const dates = validRows.map((r) => r.date).filter(Boolean).sort();
-    const startDate = dates[0];
-    const endDate = dates[dates.length - 1];
-    if (startDate && endDate) {
-      setCheckingExistingAttendance(true);
-      try {
-        const existing = await getAttendanceRecordsPaginated({ startDate, endDate, country: countryParam }, 1, 0);
-        if (existing.error || existing.total > 0) {
-          setOverrideNote(existing.error
-            ? "We couldn't check whether attendance already exists for these dates. Saving will overwrite any attendance already saved for these employees on these dates."
-            : `${existing.total} attendance record(s)${scope.label ? ` for ${scope.label}` : ""} already exist between ${formatDisplayDate(startDate)} and ${formatDisplayDate(endDate)}. Saving overwrites the days in this sheet.`);
-          setPendingOverrideRows(validRows);
-          return;
-        }
-      } finally {
-        setCheckingExistingAttendance(false);
-      }
-    }
-
     await performUploadSave(validRows);
   }
 
@@ -1655,7 +1629,7 @@ export default function AttendancePage() {
         for (const rec of validRows) {
           merged.set(recordKey(rec), rec);
         }
-        backendResult = await saveWithOverwriteGuard([...merged.values()], { promptOnOverwrite: false, reason: "upload sheet overwrite" });
+        backendResult = await saveWithOverwriteGuard([...merged.values()], { reason: "upload sheet overwrite" });
         if (!backendResult) return;
       } catch (err) {
         // Report the failure as a failure — the old fallback claimed
@@ -2702,39 +2676,10 @@ export default function AttendancePage() {
                   <button onClick={handleUploadReset}
                     className="border border-border bg-surface-muted rounded-[12px] px-5 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary"
                   >Cancel</button>
-                  <button onClick={handleUploadSave} disabled={uploadParsedRows.filter((r) => r.errors.length === 0).length === 0 || uploadSaving || checkingExistingAttendance}
+                  <button onClick={handleUploadSave} disabled={uploadParsedRows.filter((r) => r.errors.length === 0).length === 0 || uploadSaving}
                     className="bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50 disabled:hover:translate-y-0"
-                  >{checkingExistingAttendance ? "Checking…" : uploadSaving ? "Saving..." : `Save ${uploadParsedRows.filter((r) => r.errors.length === 0).length || ""} Record(s)`}</button>
+                  >{uploadSaving ? "Saving..." : `Save ${uploadParsedRows.filter((r) => r.errors.length === 0).length || ""} Record(s)`}</button>
                 </div>
-
-                {pendingOverrideRows && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-                    <div className="bg-surface-muted rounded-[18px] shadow-xl w-full max-w-md mx-4 p-6">
-                      <h3 className="text-[16px] font-bold text-foreground mb-2">Attendance already exists</h3>
-                      <p className="text-[13px] text-foreground-muted mb-5">
-                        {overrideNote || "Attendance for this payroll period already exists."} Do you want to override the existing attendance?
-                      </p>
-                      <div className="flex justify-end gap-3">
-                        <button
-                          onClick={() => setPendingOverrideRows(null)}
-                          className="border border-border bg-surface-muted rounded-[12px] px-5 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          onClick={() => {
-                            const rows = pendingOverrideRows;
-                            setPendingOverrideRows(null);
-                            performUploadSave(rows);
-                          }}
-                          className="bg-error rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-error shadow-[0_2px_8px_rgba(255,110,134,0.3)]"
-                        >
-                          Override
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
               </>
             )}
           </div>

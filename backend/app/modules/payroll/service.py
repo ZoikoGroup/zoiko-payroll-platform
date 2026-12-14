@@ -39909,8 +39909,9 @@ def _locked_run_message(blocks: list) -> str:
 def check_attendance_conflicts(db: Session, organization_id: int, employee_ids, start_date: date, end_date: date, dates=None) -> dict:
     """Read-only: what a save of these employees x days would collide with. Per employee the days that already have a record, the locked runs
     (Approved / Authorized / Paid / Closed) that would refuse the save, and the open runs (Draft / Review) that would need a recalculation."""
+    from app.core.authz.scopes import organization_scoped
     ids = list({int(i) for i in (employee_ids or [])})
-    employees = {e.id: e for e in db.query(PayrollEmployee).filter(PayrollEmployee.organization_id == organization_id, PayrollEmployee.id.in_(ids)).all()} if ids else {}
+    employees = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.id.in_(ids)).all()} if ids else {}
     ids = [i for i in ids if i in employees]
     wanted = set(dates) if dates else None
     existing = (
