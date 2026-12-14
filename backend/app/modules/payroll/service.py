@@ -34586,7 +34586,31 @@ def _discard_run_if_empty(db: Session, run_id: int) -> bool:
         return False
 
 
+def _latest_local_today() -> date:
+    """The latest calendar date that is "today" anywhere on Earth (UTC+14). A date after this is in the future for every organization."""
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    return (_dt.now(_tz.utc) + _td(hours=14)).date()
+
+
+def enforce_run_period_not_future(db: Session, organization_id: int, period_start: date, period_end: date) -> None:
+    """A payroll run can only be created for a period that has ENDED (end date on or before today). With Payroll Policy -> "Allow payroll before the
+    period ends" ON the current period (already started, not yet ended) is allowed too. A period that has not started is never allowed."""
+    today = _latest_local_today()
+    if period_end <= today:
+        return
+    if period_start > today:
+        raise BadRequestException(
+            f"Payroll can't be run for a period that hasn't started: {period_start.isoformat()} is after today ({today.isoformat()}). Choose a period that has begun.")
+    from app.modules.payroll.policy.service import allow_payroll_before_period_end
+    if allow_payroll_before_period_end(db, organization_id):
+        return
+    raise BadRequestException(
+        f"This period ends on {period_end.isoformat()}, which is after today ({today.isoformat()}). Payroll can only be run for periods that have ended. "
+        "To run the current period early, turn on 'Allow payroll before the period ends' in Payroll Policy.")
+
+
 def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, organization_id: int = None) -> PayrollRun:
+    enforce_run_period_not_future(db, organization_id, data.period_start, data.period_end)
     # Resolve and store the calculation mode on the run for auditing
     calculation_mode = _resolve_calculation_mode(db, organization_id, data.calculation_mode)
 
@@ -40262,6 +40286,19 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
 
     Returns a dict with saved records and skipped-row details so the frontend
     can surface exactly what succeeded and what didn't."""
+    # Policy -> Integrations -> Attendance: the switch for this source must be ON (server-enforced; the UI hides the same entry points).
+    from app.core.exceptions import ForbiddenException
+    from app.modules.payroll.policy.service import attendance_source_enabled, ATTENDANCE_SOURCE_DISABLED_MESSAGE
+    _source = getattr(data, "source", "manual") or "manual"
+    if not attendance_source_enabled(db, organization_id, _source):
+        raise ForbiddenException(ATTENDANCE_SOURCE_DISABLED_MESSAGE[_source])
+    # Attendance can't be recorded for days that haven't happened (approved future leave belongs to the Leaves module, not here).
+    _latest = _latest_local_today()
+    _future = sorted({r.date for r in data.records if r.date and r.date > _latest})
+    if _future:
+        raise BadRequestException(
+            f"Attendance can't be recorded for future dates ({_future[0].isoformat()}"
+            + (f" and {len(_future) - 1} more" if len(_future) > 1 else "") + "). Choose a date on or before today.")
     # ── 1. Single query: fetch all payroll employees for this org ──────
     emp_rows = db.query(
         PayrollEmployee.id,

@@ -8,12 +8,15 @@ import { useCountryScope } from "../useCountryScope";
 import CountryScopeSelect from "../CountryScopeSelect";
 import * as XLSX from "xlsx";
 import PeriodSelector from "./PeriodSelector";
+import RecordedAttendanceSection from "./RecordedAttendanceSection";
+import { recordedIdSet, savedEmployeeIds, sortRecordedFirst } from "./recordedAttendance";
 import AttendanceGrid, { MAX_GRID_DAYS } from "./AttendanceGrid";
 import { cellEditRecord, coverageByDay, daysBetween, loadSavedPeriod, savePeriod } from "./periodPresets";
 import OverwriteDialog from "./OverwriteDialog";
 import EmployeeMultiSelect from "./EmployeeMultiSelect";
 import OvertimeTab from "./OvertimeTab";
-import { selectableEmployees } from "./employeeSelection";
+import { attendanceSourceFlags, noAttendanceSource, visibleAttendanceTabs, NO_SOURCE_BANNER, MANUAL_OFF_NOTE } from "./attendanceSources";
+import { resolveBulkTargetIds, selectableEmployees } from "./employeeSelection";
 import { conflictDecision, recalcBanner } from "./overwriteGuard";
 
 function formatStandardDay(minutes) {
@@ -281,6 +284,7 @@ export default function AttendancePage() {
   });
 
   const [bulkSelectedIds, setBulkSelectedIds] = useState([]);
+  const [bulkMode, setBulkMode] = useState("single"); // "single" (checklist) | "all" (every active employee)
   const [bulkStartDate, setBulkStartDate] = useState("");
   const [bulkEndDate, setBulkEndDate] = useState("");
   const [bulkClockIn, setBulkClockIn] = useState("");
@@ -306,6 +310,7 @@ export default function AttendancePage() {
   const [uploadYear, setUploadYear] = useState(new Date().getFullYear());
   // The standard working day comes from Payroll Policy only (read-only here).
   const [standardDayMinutes, setStandardDayMinutes] = useState(480);
+  const [sourceFlags, setSourceFlags] = useState({ manual: true, csvImport: true });
   const [holidays, setHolidays] = useState([]);
   const [holidaysLoading, setHolidaysLoading] = useState(false);
   const [showClockChoice, setShowClockChoice] = useState(false);
@@ -332,6 +337,8 @@ export default function AttendancePage() {
   const [gridRows, setGridRows] = useState([]);
   const [gridLoading, setGridLoading] = useState(false);
   const [gridVersion, setGridVersion] = useState(0);
+  const [justSavedIds, setJustSavedIds] = useState([]);
+  const [recordedScrollKey, setRecordedScrollKey] = useState(0);
   const SUMMARY_PAGE_SIZE = 50;
 
   const loadRecords = useCallback(async () => {
@@ -409,6 +416,7 @@ export default function AttendancePage() {
         if (cancelled) return;
         setWeeklyOffDays(policyOffDaysToJs(policy?.attendanceWeeklyOffDays));
         if (policy?.standardDayEffectiveMinutes) setStandardDayMinutes(policy.standardDayEffectiveMinutes);
+        setSourceFlags(attendanceSourceFlags(policy?.integrations));
       })
       .catch(() => { /* keep Sat/Sun, the policy default */ });
     return () => { cancelled = true; };
@@ -418,10 +426,8 @@ export default function AttendancePage() {
   function todayStr() {
     return toLocalDateStr(new Date());
   }
-
-  function isFutureDate(dateStr) {
-    return !!dateStr && dateStr > todayStr();
-  }
+  // No future attendance: a date after today is replaced by today (the server refuses future dates as well).
+  const clampToToday = (v) => (v && v > todayStr() ? todayStr() : v);
 
   const recordsRequestIdRef = useRef(0);
   const historyRequestIdRef = useRef(0);
@@ -853,7 +859,7 @@ export default function AttendancePage() {
   // result, or null when the user cancelled / an approved run blocks it.
   // promptOnOverwrite=false skips the question (the caller already asked, or the
   // screen is a plain edit of existing days) but still honours the hard block.
-  async function saveWithOverwriteGuard(records, { promptOnOverwrite = true, reason = "bulk overwrite" } = {}) {
+  async function saveWithOverwriteGuard(records, { promptOnOverwrite = true, reason = "bulk overwrite", source = "manual" } = {}) {
     const { employeeIds, startDate, endDate, dates } = summariseAttendanceRecords(records);
     let mode = "overwrite";
     if (employeeIds.length && startDate) {
@@ -872,12 +878,21 @@ export default function AttendancePage() {
         mode = choice;
       }
     }
-    const result = await saveAttendanceRecordsInBatches(records, { mode, reason });
+    const result = await saveAttendanceRecordsInBatches(records, { mode, reason, source });
     setRecalcNotice(recalcBanner(result.recalculateRuns));
+    // Item 6: scroll to / highlight the rows that were just written (the section above the form).
+    setJustSavedIds(savedEmployeeIds(records));
+    setRecordedScrollKey((k) => k + 1);
+    setTimeout(() => setJustSavedIds([]), 8000);
+    setTimeout(() => loadSummary(0, employeeSearch), 300);
     return result;
   }
 
   const handleSave = async () => {
+    if (date > todayStr()) {
+      addToast?.("Attendance can't be recorded for future dates. Choose a date on or before today.", "error");
+      return;
+    }
     setSaving(true);
     try {
       // Only the employees on screen (the selected country): never write
@@ -937,6 +952,11 @@ export default function AttendancePage() {
     }
   }
 
+  const recordedIds = useMemo(() => recordedIdSet(summaryRows), [summaryRows]);
+  const sortedVisibleRecords = useMemo(() => sortRecordedFirst(visibleRecords, recordedIds), [visibleRecords, recordedIds]);
+  const periodLabel = `${formatDisplayDate(periodRange.start)} → ${formatDisplayDate(periodRange.end)}`;
+  const bulkTargetIds = resolveBulkTargetIds(bulkMode, bulkSelectedIds, visibleRecords);
+
   const handleBulkGenerate = async () => {
     if (!bulkStartDate || !bulkEndDate || !bulkClockIn || !bulkClockOut) {
       addToast?.("Please fill in start date, end date, clock in, and clock out.", "error");
@@ -946,8 +966,8 @@ export default function AttendancePage() {
       addToast?.("Start date must be before end date.", "error");
       return;
     }
-    if (bulkSelectedIds.length === 0) {
-      addToast?.("Select at least one employee.", "error");
+    if (bulkTargetIds.length === 0) {
+      addToast?.(bulkMode === "all" ? "There are no active employees." : "Select at least one employee.", "error");
       return;
     }
     setBulkGenerating(true);
@@ -960,7 +980,7 @@ export default function AttendancePage() {
       // Determine which employees to generate for
       // Only the selected employees, and only Active ones: `visibleRecords`
       // is the active roster, so anyone since set Inactive drops out here.
-      const selectedSet = new Set(bulkSelectedIds.map(Number));
+      const selectedSet = new Set(bulkTargetIds);
       const targetEmployees = visibleRecords.filter((r) => selectedSet.has(Number(r.employeeId)));
       if (targetEmployees.length === 0) {
         addToast?.("None of the selected employees is Active in the selected country — attendance can only be recorded for Active employees.", "error");
@@ -1033,8 +1053,8 @@ export default function AttendancePage() {
   };
 
   const handleBulkPreview = () => {
-    if (bulkSelectedIds.length === 0) {
-      addToast?.("Select at least one employee.", "error");
+    if (bulkTargetIds.length === 0) {
+      addToast?.(bulkMode === "all" ? "There are no active employees." : "Select at least one employee.", "error");
       return;
     }
     if (!bulkStartDate || !bulkEndDate || !bulkClockIn || !bulkClockOut) {
@@ -1054,7 +1074,7 @@ export default function AttendancePage() {
     const decimalHours = calculateDecimalHours(bulkClockIn, bulkClockOut, bulkBreak, bulkClockInPeriod, bulkClockOutPeriod);
     // Countries of the employees being generated for: a date is left out only
     // if it is a day off for all of them (generation itself checks each one).
-    const targets = visibleRecords.filter((r) => bulkSelectedIds.map(Number).includes(Number(r.employeeId)));
+    const targets = visibleRecords.filter((r) => bulkTargetIds.includes(Number(r.employeeId)));
     const countries = [...new Set(targets.map((r) => r.countryCode || ""))];
     if (countries.length === 0) countries.push("");
     let skipped = 0;
@@ -1692,7 +1712,7 @@ export default function AttendancePage() {
         for (const rec of validRows) {
           merged.set(recordKey(rec), rec);
         }
-        backendResult = await saveWithOverwriteGuard([...merged.values()], { reason: "upload sheet overwrite" });
+        backendResult = await saveWithOverwriteGuard([...merged.values()], { reason: "upload sheet overwrite", source: "csv_import" });
         if (!backendResult) return;
       } catch (err) {
         // Report the failure as a failure — the old fallback claimed
@@ -2065,11 +2085,6 @@ export default function AttendancePage() {
         <div className="flex items-center gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <span className="rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] font-semibold text-foreground" data-testid="overview-date-label">{formatDisplayDate(date)}</span>
-            {isFutureDate(date) && (
-              <span className="text-[10px] font-bold uppercase tracking-widest text-warning bg-warning/10 rounded-full px-3 py-1">
-                Scheduled — upcoming day
-              </span>
-            )}
           </div>
           <div className="flex items-center gap-1 bg-surface border border-border rounded-[12px] p-1">
             <button
@@ -2077,22 +2092,6 @@ export default function AttendancePage() {
               onClick={() => setDate(todayStr())}
               className="px-3 py-1.5 rounded-[10px] text-[13px] font-semibold text-foreground-muted hover:bg-background dark:hover:bg-surface-muted hover:text-foreground transition-all"
             >Today</button>
-            <button
-              type="button"
-              onClick={() => {
-                const d = new Date(); d.setDate(d.getDate() + 1);
-                setDate(toLocalDateStr(d));
-              }}
-              className="px-3 py-1.5 rounded-[10px] text-[13px] font-semibold text-foreground-muted hover:bg-background dark:hover:bg-surface-muted hover:text-foreground transition-all"
-            >+ Tomorrow</button>
-            <button
-              type="button"
-              onClick={() => {
-                const d = new Date(); d.setDate(d.getDate() + 7);
-                setDate(toLocalDateStr(d));
-              }}
-              className="px-3 py-1.5 rounded-[10px] text-[13px] font-semibold text-foreground-muted hover:bg-background dark:hover:bg-surface-muted hover:text-foreground transition-all"
-            >+ Next Week</button>
           </div>
           <CountryScopeSelect scope={scope} testId="attendance-country-filter" className="sm:w-56" />
           <button
@@ -2104,7 +2103,9 @@ export default function AttendancePage() {
           </button>
           <button
             onClick={handleSave}
-            disabled={saving}
+            disabled={saving || !sourceFlags.manual}
+            title={sourceFlags.manual ? undefined : MANUAL_OFF_NOTE}
+            data-testid="overview-save"
             className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50"
           >
             <Save size={15} />
@@ -2112,9 +2113,6 @@ export default function AttendancePage() {
           </button>
         </div>
       </div>
-      <p className="text-[11px] font-medium text-foreground-muted -mt-3">
-        Tip: pick a future date above (or use the shortcuts) to pre-schedule attendance for upcoming days — it saves the same way, and won&apos;t count toward &quot;Working Days&quot; until that day actually arrives.
-      </p>
 
       {localOnly && localOnly.records.length > 0 && (
         <div className="rounded-[14px] border border-warning/30 bg-warning/10 px-4 py-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -2148,8 +2146,17 @@ export default function AttendancePage() {
         </p>
       )}
 
+      {noAttendanceSource(sourceFlags) && (
+        <div role="alert" data-testid="no-attendance-source-banner" className="rounded-[14px] border border-warning/30 bg-warning/10 px-4 py-3 text-[13px] font-semibold text-foreground">
+          {NO_SOURCE_BANNER}
+        </div>
+      )}
+      {!sourceFlags.manual && sourceFlags.csvImport && (
+        <p className="text-[12px] font-medium text-foreground-muted" data-testid="manual-off-note">{MANUAL_OFF_NOTE} Use Upload Sheet, or turn Manual Attendance back on.</p>
+      )}
+
       <div className="bg-surface-muted rounded-[14px] p-1 w-fit flex flex-wrap">
-        {tabs.map((t) => (
+        {visibleAttendanceTabs(tabs, sourceFlags).map((t) => (
           <button
             key={t.id}
             onClick={() => setActiveTab(t.id)}
@@ -2165,7 +2172,7 @@ export default function AttendancePage() {
 
       {activeTab === "overview" && (
         <div className="space-y-6">
-          <PeriodSelector mode="day" showChips={false} showSummary={false} testId="overview-day-picker" range={{ start: date, end: date }}
+          <PeriodSelector mode="day" maxDate={todayStr()} showChips={false} showSummary={false} testId="overview-day-picker" range={{ start: date, end: date }}
             onChange={(r) => setDate(r.start)} coverage={coverage} totalEmployees={summaryTotal} />
           <div className="bg-primary/5 border border-primary/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted">
             Only <strong>Active</strong> employees are shown. Inactive employees are excluded from attendance tracking.
@@ -2209,6 +2216,9 @@ export default function AttendancePage() {
             </div>
           </div>
 
+          <RecordedAttendanceSection rows={summaryRows} periodLabel={periodLabel} loading={summaryLoading} highlightIds={justSavedIds} scrollKey={recordedScrollKey}
+            onShowAll={() => setActiveTab("records")} />
+
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             <h3 className="text-[15px] font-bold text-foreground mb-4">
               Attendance for {formatDisplayDate(date)}
@@ -2238,7 +2248,7 @@ export default function AttendancePage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {visibleRecords.map((r, i) => (
+                    {sortedVisibleRecords.map((r, i) => (
                       <tr key={r.employeeId || i} className="hover:bg-background dark:hover:bg-surface-muted transition-colors">
                         <td className="px-4 py-3 font-medium text-foreground">
                           <div className="flex items-center gap-2.5">
@@ -2353,8 +2363,11 @@ export default function AttendancePage() {
         </div>
       )}
 
-      {activeTab === "bulk" && (
+      {activeTab === "bulk" && sourceFlags.manual && (
         <div className="space-y-4">
+          <RecordedAttendanceSection rows={summaryRows} periodLabel={periodLabel} loading={summaryLoading} highlightIds={justSavedIds} scrollKey={recordedScrollKey}
+            onShowAll={() => setActiveTab("records")} />
+
           <div className="bg-warning/5 border border-warning/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted">
             Please make sure to add attendance details only for <strong>Active Employees</strong>. Inactive employees are excluded from the list.
           </div>
@@ -2367,22 +2380,31 @@ export default function AttendancePage() {
               Create attendance records for a date range with a single clock-in / clock-out / break template.
             </p>
 
-            <EmployeeMultiSelect employees={selectableEmployees(visibleRecords)} value={bulkSelectedIds} onChange={setBulkSelectedIds} />
+            <div className="mb-4 inline-flex gap-1 rounded-[12px] bg-surface-muted p-1" role="radiogroup" aria-label="Bulk scope" data-testid="bulk-mode">
+              {[["single", "Single Employee"], ["all", "All Employees"]].map(([value, label]) => (
+                <button key={value} type="button" role="radio" aria-checked={bulkMode === value} data-testid={`bulk-mode-${value}`} onClick={() => setBulkMode(value)}
+                  className={`rounded-[10px] px-4 py-1.5 text-[13px] font-semibold ${bulkMode === value ? "bg-surface text-primary shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-foreground-muted hover:text-foreground"}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            {bulkMode === "single" ? (
+              <EmployeeMultiSelect employees={selectableEmployees(sortedVisibleRecords)} value={bulkSelectedIds} onChange={setBulkSelectedIds} />
+            ) : (
+              <p className="mb-6 rounded-[12px] border border-border bg-background px-4 py-3 text-[13px] text-foreground" data-testid="bulk-all-count">
+                Applies to <strong>every active employee</strong>{scope.label ? ` in ${scope.label}` : ""}: <strong>{bulkTargetIds.length}</strong> employee{bulkTargetIds.length === 1 ? "" : "s"}.
+              </p>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
-              <div className="md:col-span-2 lg:col-span-4" data-testid="bulk-calendar">
-                <PeriodSelector mode="range" showChips={false} showSummary={false} testId="bulk-period-picker"
-                  range={{ start: bulkStartDate, end: bulkEndDate || bulkStartDate }}
-                  onChange={(r) => { setBulkStartDate(r.start); setBulkEndDate(r.end); }} coverage={{}} />
-              </div>
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">Start Date</label>
-                <input type="date" value={bulkStartDate} onChange={(e) => setBulkStartDate(e.target.value)}
+                <input type="date" max={todayStr()} value={bulkStartDate} onChange={(e) => setBulkStartDate(clampToToday(e.target.value))}
                   className="w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200" />
               </div>
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">End Date</label>
-                <input type="date" value={bulkEndDate} onChange={(e) => setBulkEndDate(e.target.value)}
+                <input type="date" max={todayStr()} value={bulkEndDate} onChange={(e) => setBulkEndDate(clampToToday(e.target.value))}
                   className="w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200" />
               </div>
               <div>
@@ -2481,7 +2503,7 @@ export default function AttendancePage() {
         </div>
       )}
 
-      {activeTab === "upload" && (
+      {activeTab === "upload" && sourceFlags.csvImport && (
         <div className="space-y-4">
           <div className="bg-info/5 border border-info/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted">
             Please make sure to add attendance details only for <strong>Active Employees</strong>. Inactive employees present in the upload will be skipped by the system.
@@ -2779,13 +2801,14 @@ export default function AttendancePage() {
           </div>
 
           <PeriodSelector
+            maxDate={todayStr()}
             range={periodRange}
             onChange={applyPeriod}
             coverage={coverage}
             totalEmployees={summaryTotal}
             summary={{ employees: summaryTotal, present: rangePresent, absent: rangeAbsent, leave: summaryTotals.leave || 0 }}
           />
-          <AttendanceGrid rows={gridRows} range={periodRange} loading={gridLoading} onEditCell={handleGridCellEdit} />
+          <AttendanceGrid rows={gridRows} range={periodRange} loading={gridLoading} onEditCell={sourceFlags.manual ? handleGridCellEdit : undefined} />
 
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             {/* Employee Search */}
@@ -2924,7 +2947,7 @@ export default function AttendancePage() {
 
       {activeTab === "summary" && (
         <div className="space-y-6">
-          <PeriodSelector testId="summary-period-selector" range={periodRange} onChange={applyPeriod} coverage={coverage} totalEmployees={summaryTotal}
+          <PeriodSelector testId="summary-period-selector" maxDate={todayStr()} range={periodRange} onChange={applyPeriod} coverage={coverage} totalEmployees={summaryTotal}
             summary={{ employees: summaryTotal, present: rangePresent, absent: rangeAbsent, leave: rangeOnLeave }} />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">

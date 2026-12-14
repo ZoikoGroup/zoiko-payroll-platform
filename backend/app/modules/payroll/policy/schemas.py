@@ -122,6 +122,9 @@ class PayrollPolicyResponse(BaseModel):
     attendance_weekly_off_days: Optional[List[int]] = Field(None, alias="attendanceWeeklyOffDays")
     # Standard working day. standardDayMinutes is what is stored (null = not set);
     # the effective* fields are what attendance/overtime/leave actually use.
+    # "<Organization name> policy" shown in the page badge (the stored name may still be the legacy generic "Default Policy").
+    display_name: Optional[str] = Field(None, alias="displayName")
+    allow_payroll_before_period_end: bool = Field(False, alias="allowPayrollBeforePeriodEnd")
     standard_day_minutes: Optional[int] = Field(None, alias="standardDayMinutes")
     standard_day_effective_minutes: int = Field(480, alias="standardDayEffectiveMinutes")
     standard_day_source: str = Field("default", alias="standardDaySource")
@@ -209,6 +212,7 @@ class PayrollPolicyUpdate(BaseModel):
     attendance_weekly_off_days: Optional[List[int]] = Field(None, alias="attendanceWeeklyOffDays")
     # Standard working day in minutes (1..1440); null clears it back to the pack/8 h default.
     standard_day_minutes: Optional[int] = Field(None, alias="standardDayMinutes", ge=1, le=1440)
+    allow_payroll_before_period_end: Optional[bool] = Field(None, alias="allowPayrollBeforePeriodEnd")
     # India CTC convention: true = monthly gross is solved so gross + employer
     # PF + ESI + EDLI = CTC / 12; false (default) = gross = CTC / 12.
     ctc_includes_employer_contributions: Optional[bool] = Field(None, alias="ctcIncludesEmployerContributions")

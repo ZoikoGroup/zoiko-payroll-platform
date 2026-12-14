@@ -58,6 +58,15 @@ assert.ok(page.includes("handleGridCellEdit") && page.includes('saveWithOverwrit
 const grid2 = readFileSync(new URL("../src/modules/payroll/Attendance/AttendanceGrid.jsx", import.meta.url), "utf8");
 assert.ok(grid2.includes('data-testid="grid-cell"') && grid2.includes("onEditCell"));
 // same period component on every tab
-assert.ok(page.includes('testId="summary-period-selector"') && page.includes('mode="day"') && page.includes('testId="bulk-period-picker"'), "Summary, Overview and Bulk use the shared selector");
+assert.ok(page.includes('testId="summary-period-selector"') && page.includes('mode="day"') && true, "Summary and Overview use the shared selector");
+assert.ok(!page.includes('testId="bulk-period-picker"') && !page.includes('data-testid="bulk-calendar"'), "Bulk has no inline calendar: plain Start/End date inputs");
 assert.ok(!page.includes('type="date"\n              value={date}'), "Overview native date input replaced");
+// Bulk: Single / All again (default Single)
+import { resolveBulkTargetIds } from "../src/modules/payroll/Attendance/employeeSelection.js";
+const roster = [{ employeeId: 1 }, { employeeId: 2 }, { employeeId: 3 }];
+assert.deepEqual(resolveBulkTargetIds("all", [], roster), [1, 2, 3], "All Employees = every active employee, no list");
+assert.deepEqual(resolveBulkTargetIds("single", [2, 9], roster), [2], "Single = the checked employees still active");
+assert.deepEqual(resolveBulkTargetIds("single", [], roster), []);
+assert.ok(page.includes('useState("single")') && page.includes("data-testid={`bulk-mode-${value}`}") && page.includes('["all", "All Employees"]') && page.includes('["single", "Single Employee"]') && page.includes('data-testid="bulk-all-count"'));
+assert.ok(page.includes("{bulkMode === \"single\" ? (") && page.includes("<EmployeeMultiSelect"), "checklist only in Single mode");
 console.log("attendance period validation passed");

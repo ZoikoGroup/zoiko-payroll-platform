@@ -2305,6 +2305,17 @@ class BulkAttendanceRequest(BaseModel):
     # days are left exactly as they are. `reason` is written to the audit row of every overwritten day (default "bulk overwrite").
     mode:   str = "overwrite"
     reason: Optional[str] = Field(None, max_length=500)
+    # Where the rows come from: "manual" (Bulk Generate, records grid, single-day add) or "csv_import" (Upload Sheet). Each is gated by its own
+    # Payroll Policy -> Integrations -> Attendance switch.
+    source: str = "manual"
+
+    @field_validator("source")
+    @classmethod
+    def _attendance_source(cls, v):
+        v = (v or "manual").strip().lower()
+        if v not in ("manual", "csv_import"):
+            raise ValueError("source must be 'manual' or 'csv_import'")
+        return v
 
     @field_validator("mode")
     @classmethod

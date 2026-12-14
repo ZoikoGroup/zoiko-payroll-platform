@@ -114,6 +114,8 @@ class PayrollPolicy(Base):
     # attendance, overtime and leave conversion. NULL = the country pack's day where
     # it defines one, else 8 h (see payroll/standard_hours.py).
     standard_day_minutes = Column(Integer, nullable=True)
+    # OFF (default): runs only for periods that have ENDED. ON: the current (started, not yet ended) period is allowed too; never a future period.
+    allow_payroll_before_period_end = Column(Boolean, nullable=False, default=False, server_default="false")
 
     # India CTC convention (migration 9ffb5ff78e85). False (default, every
     # org unchanged): monthly gross = CTC / 12 and the employer's statutory

@@ -40,3 +40,9 @@ export function toggleSelected(selectedIds, id) {
 }
 
 export const selectedLabel = (count) => `${count} selected`;
+
+// Bulk targets: "all" = every active employee on screen (no list); "single" = the checked employees only.
+export function resolveBulkTargetIds(mode, selectedIds, activeEmployees) {
+  if (mode === "all") return (activeEmployees || []).map((e) => Number(e.employeeId));
+  return pruneSelection(selectedIds || [], activeEmployees || []);
+}
