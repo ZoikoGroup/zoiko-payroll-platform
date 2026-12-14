@@ -458,6 +458,16 @@ def attendance_source_enabled(db: Session, organization_id: int, source: str) ->
     return next((enabled for cat, k, enabled in DEFAULT_INTEGRATIONS if cat == "attendance" and k == key), True)
 
 
+def allow_payroll_before_period_end(db: Session, organization_id: int) -> bool:
+    """Policy switch "Allow payroll before the period ends" (default OFF; an organization with no policy row is OFF)."""
+    row = (
+        db.query(PayrollPolicy.allow_payroll_before_period_end)
+        .filter(PayrollPolicy.organization_id == organization_id, PayrollPolicy.is_default == True)  # noqa: E712
+        .first()
+    )
+    return bool(row[0]) if row else False
+
+
 def _attach_standard_day(db: Session, policy: PayrollPolicy, organization_id: int) -> None:
     """In-memory (not mapped) effective standard day for the response and for callers."""
     from app.modules.payroll.standard_hours import resolve_standard_day, country_pack_rate_map

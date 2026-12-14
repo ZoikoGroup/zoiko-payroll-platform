@@ -41,11 +41,12 @@ export function presetRange(id, today = new Date(), payPeriods = []) {
 }
 
 // Which chip (if any) a range matches, so the highlighted chip always reflects the real range.
-export function chipForRange(range, today = new Date(), payPeriods = []) {
+export function chipForRange(range, today = new Date(), payPeriods = [], maxDate = null) {
   if (!range) return "custom";
   for (const c of PERIOD_CHIPS) {
     if (c.id === "custom") continue;
-    const r = presetRange(c.id, today, payPeriods);
+    let r = presetRange(c.id, today, payPeriods);
+    if (r && maxDate && r.end > maxDate) r = { start: r.start > maxDate ? maxDate : r.start, end: maxDate };
     if (r && r.start === range.start && r.end === range.end) return c.id;
   }
   return "custom";

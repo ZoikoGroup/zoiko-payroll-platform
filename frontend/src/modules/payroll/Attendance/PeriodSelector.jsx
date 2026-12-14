@@ -8,19 +8,21 @@ const HEAT = ["bg-surface-muted", "bg-primary/10", "bg-primary/25", "bg-primary/
 // Chips + month calendar (range selection) + coverage heatmap tint + live summary. Controlled: `range` {start,end}; onChange(range).
 // mode "range" (default): chips + two-click range. mode "day": a single date (Overview). showChips / showSummary hide those parts (Bulk keeps its own
 // start/end fields but uses this same calendar).
-export default function PeriodSelector({ range, onChange, coverage = {}, totalEmployees = 0, payPeriods = [], summary, mode = "range", showChips = true, showSummary = true, testId = "period-selector" }) {
+export default function PeriodSelector({ range, onChange, coverage = {}, totalEmployees = 0, payPeriods = [], summary, maxDate = null, mode = "range", showChips = true, showSummary = true, testId = "period-selector" }) {
   const [view, setView] = useState(() => { const d = range.start ? parseYmd(range.start) : new Date(); return { y: d.getFullYear(), m: d.getMonth() }; });
   const [selecting, setSelecting] = useState(null);
-  const active = range.start && range.end ? chipForRange(range, new Date(), payPeriods) : "custom";
+  const active = range.start && range.end ? chipForRange(range, new Date(), payPeriods, maxDate) : "custom";
   const weeks = useMemo(() => monthGrid(view.y, view.m), [view]);
   const shown = selecting && !selecting.end ? { start: selecting.start, end: selecting.start } : range;
 
   const pick = (id) => {
     if (id === "custom") { setSelecting({ start: range.start, end: null }); return; }
-    const r = presetRange(id, new Date(), payPeriods);
+    const r0 = presetRange(id, new Date(), payPeriods);
+    const r = r0 && maxDate && r0.end > maxDate ? { start: r0.start > maxDate ? maxDate : r0.start, end: maxDate } : r0;
     if (r) { setSelecting(null); onChange(r); const d = parseYmd(r.start); setView({ y: d.getFullYear(), m: d.getMonth() }); }
   };
   const click = (date) => {
+    if (maxDate && date > maxDate) return;
     if (mode === "day") { onChange({ start: date, end: date }); return; }
     const sel = nextSelection(selecting, date);
     setSelecting(sel);
@@ -54,9 +56,9 @@ export default function PeriodSelector({ range, onChange, coverage = {}, totalEm
               const edge = c.date === shown.start || c.date === shown.end;
               const cov = coverage[c.date];
               return (
-                <button key={c.date} type="button" onClick={() => click(c.date)} data-date={c.date}
+                <button key={c.date} type="button" disabled={Boolean(maxDate && c.date > maxDate)} onClick={() => click(c.date)} data-date={c.date}
                   title={cov ? `${cov.count} of ${totalEmployees} employees recorded` : "No attendance recorded"}
-                  className={`h-8 w-8 rounded-[8px] text-[12px] font-medium ${HEAT[cov?.level || 0]} ${c.inMonth ? "text-foreground" : "opacity-40"} ${inRange ? "ring-1 ring-primary" : ""} ${edge ? "!bg-primary !text-white" : ""}`}>
+                  className={`h-8 w-8 rounded-[8px] text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-30 ${HEAT[cov?.level || 0]} ${c.inMonth ? "text-foreground" : "opacity-40"} ${inRange ? "ring-1 ring-primary" : ""} ${edge ? "!bg-primary !text-white" : ""}`}>
                   {Number(c.date.slice(8))}
                 </button>
               );

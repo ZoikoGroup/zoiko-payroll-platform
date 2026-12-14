@@ -426,10 +426,8 @@ export default function AttendancePage() {
   function todayStr() {
     return toLocalDateStr(new Date());
   }
-
-  function isFutureDate(dateStr) {
-    return !!dateStr && dateStr > todayStr();
-  }
+  // No future attendance: a date after today is replaced by today (the server refuses future dates as well).
+  const clampToToday = (v) => (v && v > todayStr() ? todayStr() : v);
 
   const recordsRequestIdRef = useRef(0);
   const historyRequestIdRef = useRef(0);
@@ -891,6 +889,10 @@ export default function AttendancePage() {
   }
 
   const handleSave = async () => {
+    if (date > todayStr()) {
+      addToast?.("Attendance can't be recorded for future dates. Choose a date on or before today.", "error");
+      return;
+    }
     setSaving(true);
     try {
       // Only the employees on screen (the selected country): never write
@@ -2083,11 +2085,6 @@ export default function AttendancePage() {
         <div className="flex items-center gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <span className="rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] font-semibold text-foreground" data-testid="overview-date-label">{formatDisplayDate(date)}</span>
-            {isFutureDate(date) && (
-              <span className="text-[10px] font-bold uppercase tracking-widest text-warning bg-warning/10 rounded-full px-3 py-1">
-                Scheduled — upcoming day
-              </span>
-            )}
           </div>
           <div className="flex items-center gap-1 bg-surface border border-border rounded-[12px] p-1">
             <button
@@ -2095,22 +2092,6 @@ export default function AttendancePage() {
               onClick={() => setDate(todayStr())}
               className="px-3 py-1.5 rounded-[10px] text-[13px] font-semibold text-foreground-muted hover:bg-background dark:hover:bg-surface-muted hover:text-foreground transition-all"
             >Today</button>
-            <button
-              type="button"
-              onClick={() => {
-                const d = new Date(); d.setDate(d.getDate() + 1);
-                setDate(toLocalDateStr(d));
-              }}
-              className="px-3 py-1.5 rounded-[10px] text-[13px] font-semibold text-foreground-muted hover:bg-background dark:hover:bg-surface-muted hover:text-foreground transition-all"
-            >+ Tomorrow</button>
-            <button
-              type="button"
-              onClick={() => {
-                const d = new Date(); d.setDate(d.getDate() + 7);
-                setDate(toLocalDateStr(d));
-              }}
-              className="px-3 py-1.5 rounded-[10px] text-[13px] font-semibold text-foreground-muted hover:bg-background dark:hover:bg-surface-muted hover:text-foreground transition-all"
-            >+ Next Week</button>
           </div>
           <CountryScopeSelect scope={scope} testId="attendance-country-filter" className="sm:w-56" />
           <button
@@ -2132,9 +2113,6 @@ export default function AttendancePage() {
           </button>
         </div>
       </div>
-      <p className="text-[11px] font-medium text-foreground-muted -mt-3">
-        Tip: pick a future date above (or use the shortcuts) to pre-schedule attendance for upcoming days — it saves the same way, and won&apos;t count toward &quot;Working Days&quot; until that day actually arrives.
-      </p>
 
       {localOnly && localOnly.records.length > 0 && (
         <div className="rounded-[14px] border border-warning/30 bg-warning/10 px-4 py-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -2194,7 +2172,7 @@ export default function AttendancePage() {
 
       {activeTab === "overview" && (
         <div className="space-y-6">
-          <PeriodSelector mode="day" showChips={false} showSummary={false} testId="overview-day-picker" range={{ start: date, end: date }}
+          <PeriodSelector mode="day" maxDate={todayStr()} showChips={false} showSummary={false} testId="overview-day-picker" range={{ start: date, end: date }}
             onChange={(r) => setDate(r.start)} coverage={coverage} totalEmployees={summaryTotal} />
           <div className="bg-primary/5 border border-primary/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted">
             Only <strong>Active</strong> employees are shown. Inactive employees are excluded from attendance tracking.
@@ -2421,12 +2399,12 @@ export default function AttendancePage() {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">Start Date</label>
-                <input type="date" value={bulkStartDate} onChange={(e) => setBulkStartDate(e.target.value)}
+                <input type="date" max={todayStr()} value={bulkStartDate} onChange={(e) => setBulkStartDate(clampToToday(e.target.value))}
                   className="w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200" />
               </div>
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">End Date</label>
-                <input type="date" value={bulkEndDate} onChange={(e) => setBulkEndDate(e.target.value)}
+                <input type="date" max={todayStr()} value={bulkEndDate} onChange={(e) => setBulkEndDate(clampToToday(e.target.value))}
                   className="w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200" />
               </div>
               <div>
@@ -2823,6 +2801,7 @@ export default function AttendancePage() {
           </div>
 
           <PeriodSelector
+            maxDate={todayStr()}
             range={periodRange}
             onChange={applyPeriod}
             coverage={coverage}
@@ -2968,7 +2947,7 @@ export default function AttendancePage() {
 
       {activeTab === "summary" && (
         <div className="space-y-6">
-          <PeriodSelector testId="summary-period-selector" range={periodRange} onChange={applyPeriod} coverage={coverage} totalEmployees={summaryTotal}
+          <PeriodSelector testId="summary-period-selector" maxDate={todayStr()} range={periodRange} onChange={applyPeriod} coverage={coverage} totalEmployees={summaryTotal}
             summary={{ employees: summaryTotal, present: rangePresent, absent: rangeAbsent, leave: rangeOnLeave }} />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">

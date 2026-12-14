@@ -1178,6 +1178,19 @@ export default function PayrollPolicyPage() {
                         onChange={() => handleSaveGeneral({ attendanceRequired: policy.attendanceRequired === false })}
                       />
                     </div>
+                    <div className="flex items-center justify-between gap-3" data-testid="allow-before-period-end">
+                      <div className="min-w-0">
+                        <p className="text-[13px] font-semibold text-foreground">Allow payroll before the period ends</p>
+                        <p className="text-[11px] text-foreground-muted mt-0.5">
+                          Off (default): a payroll run can only be created for a period that has already ended. On: the current period (started, not yet ended) can also be run. A period that has not started is never allowed.
+                        </p>
+                      </div>
+                      <Toggle
+                        checked={policy.allowPayrollBeforePeriodEnd === true}
+                        disabled={saving}
+                        onChange={() => handleSaveGeneral({ allowPayrollBeforePeriodEnd: policy.allowPayrollBeforePeriodEnd !== true })}
+                      />
+                    </div>
                     <Field label="Applies to">
                       <div className="flex flex-wrap gap-3">
                         {ATTENDANCE_EMPLOYMENT_TYPES.map((t) => {
