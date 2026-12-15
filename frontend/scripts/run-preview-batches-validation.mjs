@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(__dirname, "..", "src");
 const load = (p) => import(pathToFileURL(resolve(SRC, p)).href);
-const read = (p) => readFileSync(resolve(SRC, p), "utf-8");
+const read = (p) => readFileSync(resolve(SRC, p), "utf-8").replace(/\r\n/g, "\n");
 
 const b = await load("modules/payroll/PayRollRuns/previewBatches.js");
 const tax = await load("utils/jurisdictionTax.js");
