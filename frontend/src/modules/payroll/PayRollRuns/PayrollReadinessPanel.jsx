@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock, Loader2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock, Loader2, RefreshCw } from "lucide-react";
 import { getPayrollReadiness } from "../../../service/payrollService";
 
 // What is still missing before payroll can run for this country and pay period (GET /api/payroll/readiness, read only), grouped by TASK:
@@ -79,20 +79,28 @@ function TaskCard({ task, onAction, navigate }) {
   );
 }
 
-export default function PayrollReadinessPanel({ country, periodStart, periodEnd, payDate, employeeIds, onAction, refreshKey = 0 }) {
+export default function PayrollReadinessPanel({ country, periodStart, periodEnd, payDate, employeeIds, onAction, refreshKey = 0, onStatus }) {
   const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const idsKey = (employeeIds || []).join(",");
 
   useEffect(() => {
     if (!country || !periodStart || !periodEnd) return undefined;
     let cancelled = false;
     getPayrollReadiness({ country, periodStart, periodEnd, payDate })
-      .then((d) => { if (!cancelled) { setData(d); setError(""); } })
-      .catch((e) => { if (!cancelled) setError(e?.message || "the server did not respond"); });
+      .then((d) => { if (!cancelled) { setData(d); setError(""); onStatus?.("ready"); } })
+      .catch((e) => { if (!cancelled) { setError(e?.message || "the server did not respond"); onStatus?.("error"); } });
     return () => { cancelled = true; };
-  }, [country, periodStart, periodEnd, payDate, refreshKey]);
+  }, [country, periodStart, periodEnd, payDate, refreshKey, attempt, onStatus]);
+
+  function tryAgain() {
+    setData(null);
+    setError("");
+    onStatus?.("checking");
+    setAttempt((n) => n + 1);
+  }
 
   if (!data && !error) {
     return (
@@ -101,7 +109,16 @@ export default function PayrollReadinessPanel({ country, periodStart, periodEnd,
       </div>
     );
   }
-  if (error) return <p className="text-[12px] text-error">Could not check payroll readiness: {error}</p>;
+  if (error) {
+    return (
+      <div role="alert" data-testid="readiness-error" className="flex flex-col gap-2 rounded-[14px] border border-error/30 bg-error/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-[13px] text-error">Could not check payroll readiness: {error}</p>
+        <button type="button" onClick={tryAgain} className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-error">
+          <RefreshCw size={13} aria-hidden="true" /> Try again
+        </button>
+      </div>
+    );
+  }
   if (!data) return null;
 
   const selected = new Set((employeeIds || []).map(String));

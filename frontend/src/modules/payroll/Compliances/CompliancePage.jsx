@@ -6,7 +6,6 @@ import ComplianceForm from "./ComplianceForm";
 import PackMetadataPanel from "./PackMetadataPanel";
 import ContributionRatesTable from "./ContributionRatesTable";
 import TaxConfigurationTab from "./TaxConfigurationTab";
-import ComplianceDocumentUpload from "./ComplianceDocuments";
 import CountriesTab from "./CountriesTab";
 import SGComplianceCentreTab from "./SGComplianceCentreTab";
 import ITEmployerProfileTab from "./ITEmployerProfileTab";
@@ -36,11 +35,11 @@ import { usePayrollSetup } from "../PayrollSetupContext";
 import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
 import { usePausedCountries } from "../../../utils/pausedCountries";
 
-const BASE_TABS = ["Overview", "Company Details", "Contribution Rates", "Tax Configuration", "Documents"];
+const BASE_TABS = ["Overview", "Company Details", "Contribution Rates", "Tax Configuration"];
 // Tabs whose content is per country: a multi-country org picks which of its
 // countries to view (each employee is calculated with their own country's
 // rates and slabs). Company Details stays the organization's own record.
-const PER_COUNTRY_TABS = ["Overview", "Contribution Rates", "Tax Configuration", "Documents"];
+const PER_COUNTRY_TABS = ["Overview", "Contribution Rates", "Tax Configuration"];
 
 const defaultCompany = {
   name: "",
@@ -88,7 +87,6 @@ export default function CompliancePage() {
   // until another tab is clicked. Tracked by name, since its index shifts
   // once the country-specific tabs load.
   const [countriesRequested, setCountriesRequested] = useState(() => location.state?.tab === "Countries");
-  const [documents, setDocuments] = useState([]);
   const [calcMode, setCalcMode] = useState("standard");
   // Latest payroll run's resolved regions, per country (each payslip carries
   // its own country) — so a US employee's state never shows under India.
@@ -157,8 +155,8 @@ export default function CompliancePage() {
   const HK_TAB = "Hong Kong Compliance Centre";
   // Switzerland's org-level statutory facts live in one CH-only tab (QST daily
   // rate cards/tariff files are platform data managed by Super Admin, not per
-  // organization), so the US-centric "Tax Configuration" and generic "Documents"
-  // base tabs are omitted for CH rather than left hitting the US fallback.
+  // organization), so the US-centric "Tax Configuration" base tab is omitted
+  // for CH rather than left hitting the US fallback.
   const CH_EMPLOYER_TAB = "Swiss Employer Profile";
   // Saudi Arabia-only tab (Compliance Centre, with GOSI inside), same pattern.
   const SA_TAB = "Saudi Arabia Compliance Centre";
@@ -208,11 +206,9 @@ export default function CompliancePage() {
   // the applicability resolver; generic Tax Configuration tab omitted like PL.
   const BE_TAB = "Belgium Compliance Centre";
   const isBelgium = normalizeCountryCode(companyDetails.jurisdictionCountry) === "BE";
-  const baseTabs = isSwitzerland
-    ? BASE_TABS.filter((t) => t !== "Tax Configuration" && t !== "Documents")
-    : isNetherlands || isMexico || isSouthAfrica || isJapan || isNewZealand || isPoland || isMalaysia || isBelgium
-      ? BASE_TABS.filter((t) => t !== "Tax Configuration")
-      : BASE_TABS;
+  const baseTabs = isSwitzerland || isNetherlands || isMexico || isSouthAfrica || isJapan || isNewZealand || isPoland || isMalaysia || isBelgium
+    ? BASE_TABS.filter((t) => t !== "Tax Configuration")
+    : BASE_TABS;
   // Plan country entitlements — every org, every calculation mode.
   const COUNTRIES_TAB = "Countries";
   const tabs = [
@@ -298,13 +294,13 @@ export default function CompliancePage() {
       {calcMode === "simple" && (
         <div className="bg-warning/5 border border-warning/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted flex items-center gap-2">
           <Lock size={14} className="text-warning" />
-          <span>Statutory compliance tabs are locked in <strong>Simple Payroll</strong> mode. Switch to <strong>Standard</strong> in Payroll Policy to enable Contribution Rates, Tax Slabs and Documents.</span>
+          <span>Statutory compliance tabs are locked in <strong>Simple Payroll</strong> mode. Switch to <strong>Standard</strong> in Payroll Policy to enable Contribution Rates and Tax Slabs.</span>
         </div>
       )}
 
       <div className="flex gap-1 bg-surface-muted rounded-[14px] p-1 w-fit flex-wrap">
         {tabs.map((t, i) => {
-          const disabled = (calcMode === "simple" && (t === "Contribution Rates" || t === "Tax Configuration" || t === "Documents" || t === "Jurisdiction Hierarchy"));
+          const disabled = (calcMode === "simple" && (t === "Contribution Rates" || t === "Tax Configuration" || t === "Jurisdiction Hierarchy"));
           return (
             <button
               key={t}
@@ -423,7 +419,7 @@ export default function CompliancePage() {
       )}
 
       {currentTab === "Contribution Rates" && calcMode !== "simple" && (
-        <ContributionRatesTable documents={documents} country={viewedCountry} />
+        <ContributionRatesTable country={viewedCountry} />
       )}
       {currentTab === "Contribution Rates" && calcMode === "simple" && (
         <div className="bg-surface border border-border rounded-[18px] p-12 shadow-[0_1px_3px_rgba(0,0,0,0.04)] text-center">
@@ -438,7 +434,6 @@ export default function CompliancePage() {
       {currentTab === "Tax Configuration" && calcMode !== "simple" && (
         <TaxConfigurationTab
           key={viewedCountry}
-          documents={documents}
           country={viewedCountry}
           jurisdictionState={viewingDefault ? companyDetails.jurisdictionState : ""}
         />
@@ -450,24 +445,6 @@ export default function CompliancePage() {
           </div>
           <h3 className="text-[17px] font-bold text-foreground mb-2">Tax Configuration</h3>
           <p className="text-[13px] text-foreground-muted max-w-md mx-auto">Tax configuration is not available in Simple Payroll mode.</p>
-        </div>
-      )}
-
-      {currentTab === "Documents" && calcMode !== "simple" && (
-        <ComplianceDocumentUpload
-          country={viewedCountry}
-          addToast={addToast}
-          documents={documents}
-          setDocuments={setDocuments}
-        />
-      )}
-      {currentTab === "Documents" && calcMode === "simple" && (
-        <div className="bg-surface border border-border rounded-[18px] p-12 shadow-[0_1px_3px_rgba(0,0,0,0.04)] text-center">
-          <div className="mx-auto mb-4 h-14 w-14 rounded-full bg-foreground-muted/10 flex items-center justify-center">
-            <Lock size={24} className="text-foreground-muted" />
-          </div>
-          <h3 className="text-[17px] font-bold text-foreground mb-2">Compliance Documents</h3>
-          <p className="text-[13px] text-foreground-muted max-w-md mx-auto">Compliance documents are not available in Simple Payroll mode.</p>
         </div>
       )}
 

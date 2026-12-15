@@ -98,8 +98,53 @@ def test_weekly_period_must_be_seven_days():
     _validate_run_schedule_period("SemiMonthly", date(2026, 2, 16), date(2026, 2, 28))
     with pytest.raises(BadRequestException):
         _validate_run_schedule_period("SemiMonthly", date(2026, 2, 10), date(2026, 2, 24))
-    # Monthly is never checked (unchanged behaviour).
-    _validate_run_schedule_period("Monthly", date(2026, 3, 1), date(2026, 3, 8))
+
+
+@pytest.mark.parametrize("start,end", [
+    (date(2026, 3, 1), date(2026, 3, 31)),      # 31 days
+    (date(2026, 4, 1), date(2026, 4, 30)),      # 30 days
+    (date(2026, 2, 1), date(2026, 2, 28)),      # February
+    (date(2028, 2, 1), date(2028, 2, 29)),      # February, leap year
+])
+def test_monthly_period_is_one_whole_calendar_month(start, end):
+    from app.modules.payroll.service import _validate_run_schedule_period
+
+    _validate_run_schedule_period("Monthly", start, end)
+
+
+@pytest.mark.parametrize("schedule,start,end,message", [
+    ("Monthly", date(2026, 12, 2), date(2026, 12, 1), "cannot be before the start date"),
+    ("Weekly", date(2026, 3, 7), date(2026, 3, 1), "cannot be before the start date"),
+    ("Monthly", date(2026, 11, 1), date(2026, 12, 31), "not one calendar month"),       # two different periods
+    ("Monthly", date(2026, 10, 26), date(2026, 11, 25), "not one calendar month"),      # crosses two months
+    ("Monthly", date(2026, 3, 1), date(2026, 3, 8), "not one calendar month"),
+    ("Monthly", date(2028, 2, 1), date(2028, 2, 28), "not one calendar month"),         # leap year: ends on the 29th
+    ("Monthly", date(2026, 3, 1), None, "Give both"),
+    ("Monthly", None, date(2026, 3, 31), "Give both"),
+])
+def test_period_that_is_not_one_pay_period_is_refused(schedule, start, end, message):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.service import _validate_run_schedule_period
+
+    with pytest.raises(BadRequestException, match=message):
+        _validate_run_schedule_period(schedule, start, end)
+
+
+def test_weekly_and_biweekly_periods_may_cross_two_months():
+    from app.modules.payroll.service import _validate_run_schedule_period
+
+    _validate_run_schedule_period("Weekly", date(2026, 11, 28), date(2026, 12, 4))
+    _validate_run_schedule_period("Fortnightly", date(2026, 11, 28), date(2026, 12, 11))
+
+
+def test_mexican_quincena_is_one_period_only_when_everyone_is_mexican():
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.service import _validate_run_schedule_period
+
+    _validate_run_schedule_period("Monthly", date(2026, 6, 1), date(2026, 6, 15), {"MX"})
+    for start, end, countries in ((date(2026, 6, 1), date(2026, 6, 15), {"MX", "US"}), (date(2026, 6, 1), date(2026, 6, 14), {"MX"})):
+        with pytest.raises(BadRequestException):
+            _validate_run_schedule_period("Monthly", start, end, countries)
 
 
 def test_monthly_only_countries_are_refused_for_weekly():

@@ -3,10 +3,9 @@ import { useNavigate } from "react-router-dom";
 import { Search, CornerDownLeft, Command } from "lucide-react";
 import { navGroupsFor } from "./superAdminNav";
 import { getStoredUser } from "../api/client";
+import { normalizeSearch, searchWords } from "../utils/search";
 
-function normalize(value) {
-  return value.toLowerCase().replace(/_/g, " ").trim();
-}
+const normalize = (value) => normalizeSearch(value.replace(/_/g, " "));
 
 function fuzzyScore(queryTokens, haystack) {
   const target = normalize(haystack);
@@ -40,16 +39,15 @@ export default function CommandPalette() {
     []
   );
 
-  const queryTokens = normalize(query).split(/\s+/).filter(Boolean);
-
   const results = useMemo(() => {
+    const queryTokens = searchWords(query.replace(/_/g, " "));
     if (queryTokens.length === 0) return flatEntries;
     return flatEntries
       .map((entry) => ({ entry, score: fuzzyScore(queryTokens, `${entry.label} ${entry.group} ${entry.href}`) }))
       .filter((r) => r.score >= 0)
       .sort((a, b) => b.score - a.score)
       .map((r) => r.entry);
-  }, [flatEntries, queryTokens]);
+  }, [flatEntries, query]);
 
   useEffect(() => {
     function onKeyDown(e) {

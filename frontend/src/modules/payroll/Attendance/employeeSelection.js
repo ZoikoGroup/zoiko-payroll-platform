@@ -1,4 +1,5 @@
 // Pure helpers behind the Bulk Attendance employee multi-select.
+import { employeeSearchFields, matchesSearch } from "../../../utils/search.js";
 
 // Active employees only: attendance can't be recorded for anyone else.
 export function selectableEmployees(roster) {
@@ -6,13 +7,11 @@ export function selectableEmployees(roster) {
 }
 
 export function filterEmployees(list, { query = "", department = "", country = "", employmentType = "" } = {}) {
-  const q = String(query).trim().toLowerCase();
   return (list || []).filter((e) => {
     if (department && (e.department || "") !== department) return false;
     if (country && (e.countryCode || "") !== country) return false;
     if (employmentType && (e.employmentType || "") !== employmentType) return false;
-    if (!q) return true;
-    return String(e.name || "").toLowerCase().includes(q) || String(e.employeeCode || "").toLowerCase().includes(q);
+    return matchesSearch(query, employeeSearchFields(e));
   });
 }
 

@@ -10,6 +10,7 @@ import { formatCurrency, getCountryNameFromCode } from "../../../../utils/curren
 import { useToast } from "../../ToastContext";
 import { LIFECYCLE, LIFECYCLE_ORDER, LIFECYCLE_STYLE } from "../payslipLifecycle";
 import { cardCls, EmptyRow, selectCls } from "../PayslipsUi";
+import { useSearchInput } from "../../../../utils/useSearchInput";
 
 const PAGE_SIZES = [25, 50, 100];
 
@@ -36,8 +37,6 @@ export default function PayslipTable({
   emptyTitle = "No payslips match your filters", emptyText,
 }) {
   const { addToast } = useToast();
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
   const [period, setPeriod] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [department, setDepartment] = useState("");
@@ -45,17 +44,12 @@ export default function PayslipTable({
   const [status, setStatus] = useState("");
   const [sort, setSort] = useState({ key: "payDate", dir: "desc" });
   const [page, setPage] = useState(1);
+  const [searchInput, setSearchInput, search] = useSearchInput("", () => setPage(1));
   const [pageSize, setPageSize] = useState(25);
   const [selected, setSelected] = useState(() => new Set());
   const [busy, setBusy] = useState(null);
   const [result, setResult] = useState({ key: null, items: [], total: 0, error: null });
   const [retry, setRetry] = useState(0);
-
-  // Debounced search: the request goes out once typing pauses.
-  useEffect(() => {
-    const id = setTimeout(() => { setSearch(searchInput.trim()); setPage(1); }, 350);
-    return () => clearTimeout(id);
-  }, [searchInput]);
 
   // A string, not the array: callers pass a new array on every render.
   const fixedKey = fixedStatuses ? fixedStatuses.join(",") : "";

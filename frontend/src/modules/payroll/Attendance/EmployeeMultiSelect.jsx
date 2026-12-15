@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react";
 import { X } from "lucide-react";
 import { filterEmployees, distinctValues, selectAllFiltered, toggleSelected, selectedLabel } from "./employeeSelection";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 const field = "rounded-[12px] border border-border bg-background px-3 py-2 text-[13px] text-foreground focus:outline-none focus:border-primary";
 
 // Searchable, filterable multi-select of active employees. `employees` must
 // already be the active roster; `value` is an array of employeeIds.
 export default function EmployeeMultiSelect({ employees, value, onChange }) {
-  const [query, setQuery] = useState("");
+  const [typed, setTyped, query] = useSearchInput();
   const [department, setDepartment] = useState("");
   const [country, setCountry] = useState("");
   const [employmentType, setEmploymentType] = useState("");
@@ -26,7 +27,7 @@ export default function EmployeeMultiSelect({ employees, value, onChange }) {
   return (
     <div className="mb-6 space-y-3" data-testid="employee-multiselect">
       <div className="flex flex-wrap gap-2 items-center">
-        <input aria-label="Search employees" placeholder="Search name or code…" value={query} onChange={(e) => setQuery(e.target.value)} className={`${field} min-w-[220px]`} />
+        <input aria-label="Search employees" placeholder="Search name or code…" value={typed} onChange={(e) => setTyped(e.target.value)} className={`${field} min-w-[220px]`} />
         {select("Department", department, setDepartment, distinctValues(employees, "department"))}
         {select("Country", country, setCountry, distinctValues(employees, "countryCode"))}
         {select("Type", employmentType, setEmploymentType, distinctValues(employees, "employmentType"))}

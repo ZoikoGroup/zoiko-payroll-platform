@@ -23,10 +23,10 @@ from decimal import Decimal
 from typing import List, Optional
 
 from fastapi import HTTPException, status as http_status
-from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestException, NotFoundException
+from app.core.search import search_filter
 from app.modules.payroll.models import PayrollRun, PayslipItem, PayslipRevision
 
 REASON_MIN = 10
@@ -225,9 +225,7 @@ def list_revisions(db: Session, organization_id: int, *, page: int = 1, page_siz
     if employee_id:
         query = query.filter(PayslipItem.employee_id == employee_id)
     if search:
-        like = f"%{search.strip()}%"
-        query = query.filter(or_(PayslipItem.employee_name.ilike(like), PayslipItem.payslip_number.ilike(like),
-                                 PayslipRevision.reason.ilike(like)))
+        query = query.filter(search_filter(search, PayslipItem.employee_name, PayslipItem.payslip_number, PayslipRevision.reason))
     total = query.order_by(None).count()
     rows = (query.order_by(PayslipRevision.created_at.desc(), PayslipRevision.id.desc())
             .offset((page - 1) * page_size).limit(page_size).all())

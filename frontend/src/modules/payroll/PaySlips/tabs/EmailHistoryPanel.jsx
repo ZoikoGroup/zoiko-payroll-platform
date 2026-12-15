@@ -4,6 +4,7 @@ import { LoadError } from "../../../../components/LoadState";
 import { getPayslipDistributions, retryPayslipDistribution } from "../../../../service/payrollService";
 import { useToast } from "../../ToastContext";
 import { cardCls, EmptyRow, SectionHeader, selectCls } from "../PayslipsUi";
+import { useSearchInput } from "../../../../utils/useSearchInput";
 
 // Email History: every attempt to deliver a payslip (automatic on Paid,
 // manual, bulk, retry). The status is read by the server from the central
@@ -23,19 +24,13 @@ const when = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle
 
 export default function EmailHistoryPanel({ initialStatus = "", onView }) {
   const { addToast } = useToast();
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
   const [status, setStatus] = useState(STATUS_LABEL[initialStatus] ? initialStatus : "");
   const [trigger, setTrigger] = useState("");
   const [page, setPage] = useState(1);
+  const [searchInput, setSearchInput, search] = useSearchInput("", () => setPage(1));
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(null);
   const [result, setResult] = useState({ key: null, items: [], total: 0, error: null });
-
-  useEffect(() => {
-    const id = setTimeout(() => { setSearch(searchInput.trim()); setPage(1); }, 350);
-    return () => clearTimeout(id);
-  }, [searchInput]);
 
   const params = useMemo(() => ({
     page, pageSize: PAGE_SIZE, status: status || undefined, trigger: trigger || undefined, search: search || undefined,

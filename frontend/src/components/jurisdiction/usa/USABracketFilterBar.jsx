@@ -1,6 +1,7 @@
 import { Search, RotateCcw } from "lucide-react";
 import { inputClass, labelClass } from "../constants";
 import { US_FILING_STATUSES } from "./usaComponentConfig";
+import { matchesSearch } from "../../../utils/search";
 
 // USA-only filter bar for the Income Tax Brackets section. Operates purely
 // on the already-fetched `slabs` array passed down from JurisdictionLayout
@@ -54,11 +55,8 @@ export function collectFilingStatuses(slabs) {
 }
 
 export function filterSlabs(slabs, { filingStatus, search }) {
-  const q = search.trim().toLowerCase();
   return slabs.filter((s) => {
     if (filingStatus && s.filingStatus !== filingStatus) return false;
-    if (!q) return true;
-    const haystack = `${s.rateLabel || ""} ${s.ratePct || ""} ${s.minAmount || ""} ${s.maxAmount || ""}`.toLowerCase();
-    return haystack.includes(q);
+    return matchesSearch(search, [s.rateLabel, s.ratePct, s.minAmount, s.maxAmount]);
   });
 }

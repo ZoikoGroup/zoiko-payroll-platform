@@ -3,6 +3,8 @@ import { Search, X, Check, Ban, Mail, UserPlus, CalendarDays, Download } from "l
 import * as XLSX from "xlsx";
 import { useToast } from "../ToastContext";
 import { NZ_LEAVE_LABELS } from "../../../components/jurisdiction/new_zealand/nzOrgOptions";
+import { employeeSearchFields, matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 const STATUS_COLORS = {
   pending:  "bg-warning/10 text-warning border-warning/20",
@@ -57,7 +59,7 @@ export default function LeaveRequestsTab({ requests = [], onApprove, onReject })
   const { addToast } = useToast();
   const [statusFilter, setStatusFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
 
@@ -67,15 +69,9 @@ export default function LeaveRequestsTab({ requests = [], onApprove, onReject })
       if (typeFilter !== "all" && r.leaveType !== typeFilter) return false;
       if (fromDate && (r.endDate || r.startDate) < fromDate) return false;
       if (toDate && (r.startDate || r.endDate) > toDate) return false;
-      if (search) {
-        const q = search.toLowerCase();
-        const name = (r.employeeName || "").toLowerCase();
-        const reason = (r.reason || "").toLowerCase();
-        if (!name.includes(q) && !reason.includes(q)) return false;
-      }
-      return true;
+      return matchesSearch(query, [...employeeSearchFields(r), r.reason]);
     });
-  }, [requests, statusFilter, typeFilter, fromDate, toDate, search]);
+  }, [requests, statusFilter, typeFilter, fromDate, toDate, query]);
 
   function exportLeaveRequests() {
     if (filtered.length === 0) {

@@ -13,6 +13,8 @@ import LeaveRequestsTab from "./LeaveRequestsTab";
 import HolidaysTab from "./HolidaysTab";
 import LeaveBalancesTab from "./LeaveBalancesTab";
 import { NZ_FAMILY_VIOLENCE, NZ_LEAVE_REQUEST_TYPES } from "../../../components/jurisdiction/new_zealand/nzOrgOptions";
+import { employeeSearchFields, matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 const TYPE_PILL = {
   paid:    "bg-info/10 text-info border-info/20",
@@ -36,21 +38,15 @@ function formatDateShort(d) {
 
 function LeaveTypeTab({ typeKey, typeInfo, requests, allocations, employees, onApprove, onReject }) {
   const [statusFilter, setStatusFilter] = useState("all");
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
 
   const typeRequests = useMemo(() => {
     return requests.filter((r) => {
       if (r.leaveType !== typeKey) return false;
       if (statusFilter !== "all" && r.status !== statusFilter) return false;
-      if (search) {
-        const q = search.toLowerCase();
-        const name = (r.employeeName || "").toLowerCase();
-        const reason = (r.reason || "").toLowerCase();
-        if (!name.includes(q) && !reason.includes(q)) return false;
-      }
-      return true;
+      return matchesSearch(query, [...employeeSearchFields(r), r.reason]);
     });
-  }, [requests, typeKey, statusFilter, search]);
+  }, [requests, typeKey, statusFilter, query]);
 
   const typeStats = useMemo(() => {
     const approved = typeRequests.filter((r) => r.status === "approved");

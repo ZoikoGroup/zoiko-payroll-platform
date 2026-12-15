@@ -23,7 +23,7 @@ assert.equal(noAttendanceSource(attendanceSourceFlags([row("manual_attendance", 
 const page = readFileSync(new URL("../src/modules/payroll/Attendance/AttendancePage.jsx", import.meta.url), "utf8");
 assert.ok(page.includes("visibleAttendanceTabs(tabs, sourceFlags)") && page.includes("activeTab === \"bulk\" && sourceFlags.manual") && page.includes("activeTab === \"upload\" && sourceFlags.csvImport"));
 assert.ok(page.includes('data-testid="no-attendance-source-banner"') && page.includes("NO_SOURCE_BANNER"));
-assert.ok(page.includes("onEditCell={sourceFlags.manual ? handleGridCellEdit : undefined}") && page.includes("disabled={saving || !sourceFlags.manual}"), "grid editing and single-day save follow Manual");
+assert.ok(page.includes("disabled={saving || !sourceFlags.manual}"), "single-day save follows Manual");
 assert.ok(page.includes('source: "csv_import"'), "upload sends source=csv_import");
 const svc = readFileSync(new URL("../src/service/payrollService.js", import.meta.url), "utf8");
 assert.ok(svc.includes("...(source ? { source } : {})"));

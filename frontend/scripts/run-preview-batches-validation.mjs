@@ -184,6 +184,41 @@ check("Compliance form pre-fills the primary field only from a matching legacy t
   check("country facts are saved as compliance fields", panel.includes("patch.complianceFields"));
 }
 
+// ── One pay period at a time (2026-12-15) ──
+{
+  const { periodProblem, periodFrom, periodOptions, lastCompletedPeriod, organizationToday } =
+    await import("../src/modules/payroll/PayRollRuns/payPeriods.js");
+  const problem = (schedule, periodStart, periodEnd, today, rules) => periodProblem({ schedule, periodStart, periodEnd }, today, rules);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const D15 = "2026-12-15";
+  check("end before start", problem("Monthly", "2026-12-02", "2026-12-01", D15) === "Pay period end date cannot be before the start date.");
+  check("dates from two periods", problem("Monthly", "2026-10-01", "2026-11-30", D15).includes("not one pay period"));
+  check("a month crossing two calendar months", problem("Monthly", "2026-10-26", "2026-11-25", D15).includes("not one pay period"));
+  check("current month refused", problem("Monthly", "2026-12-01", "2026-12-31", D15).includes("has not ended yet"));
+  check("last completed month allowed", problem("Monthly", "2026-11-01", "2026-11-30", D15) === "");
+  check("end = today refused", problem("Monthly", "2026-12-01", "2026-12-31", "2026-12-31").includes("2027-01-01"));
+  check("the day after is allowed", problem("Monthly", "2026-12-01", "2026-12-31", "2027-01-01") === "");
+  check("blank period refused", problem("Monthly", "", "", D15) === "Choose a pay period.");
+  check("policy switch allows the current period, never a future one",
+    problem("Monthly", "2026-12-01", "2026-12-31", D15, { allowUnfinished: true }) === ""
+    && problem("Monthly", "2027-01-01", "2027-01-31", D15, { allowUnfinished: true }) !== "");
+  check("31 / 30 / 28 / 29 day months", ["2026-01-01", "2026-04-01", "2026-02-01", "2028-02-01"].map((d) => periodFrom("Monthly", d).periodEnd.slice(8)).join() === "31,30,28,29");
+  check("weekly and bi-weekly may cross two months", periodFrom("Weekly", "2026-11-28").periodEnd === "2026-12-04" && periodFrom("Bi-Weekly", "2026-12-25").periodEnd === "2027-01-07");
+  check("semi-monthly halves", periodFrom("Semi-Monthly", "2028-02-16").periodEnd === "2028-02-29" && periodFrom("Semi-Monthly", "2026-02-10").periodEnd === "");
+  check("default is the last completed period", same(lastCompletedPeriod("Monthly", "2027-01-01"), { periodStart: "2026-12-01", periodEnd: "2026-12-31" })
+    && same(lastCompletedPeriod("Semi-Monthly", "2026-12-16"), { periodStart: "2026-12-01", periodEnd: "2026-12-15" })
+    && lastCompletedPeriod("Weekly", D15).periodEnd === "2026-12-14");
+  check("every listed period is a whole period", ["Monthly", "Semi-Monthly"].every((s) => periodOptions(s, D15).every((o) => periodFrom(s, o.periodStart).periodEnd === o.periodEnd && o.ended === (o.periodEnd < D15))));
+  check("Mexican quincena only where allowed", problem("Monthly", "2026-06-01", "2026-06-15", D15, { halves: true }) === "" && problem("Monthly", "2026-06-01", "2026-06-15", D15) !== "");
+  const late = new Date("2026-12-31T20:00:00Z");
+  check("today is the organization's own day", organizationToday("Asia/Tokyo", late) === "2027-01-01" && organizationToday(null, late) === "2026-12-31" && organizationToday("Not/AZone", late) === "2026-12-31");
+  const wizard = read("modules/payroll/PayRollRuns/RunDetailPage.jsx");
+  check("Calculate is disabled for a bad period", wizard.includes("disabled={Boolean(period.error) || selectedEmployees.length === 0"));
+  check("figures wait for both checks", wizard.includes('readinessStatus === "ready" && (!attendance || Boolean(attendance.readiness))') && wizard.split("{checksDone && (<>").length === 3);
+  check("Approve & Continue waits for both checks", wizard.includes("selectedBlockedCount > 0 || !checksDone ||"));
+  check("changing the period drops the old figures", page.includes("setWizardConfig((c) => ({ ...c, ...changes }));\n    resetCalculation();"));
+}
+
 if (failures.length) {
   console.error(`run-preview-batches validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

@@ -5,6 +5,8 @@ import { collectFilingStatuses } from "./USABracketFilterBar";
 import { inputClass } from "../constants";
 import StatusPill from "../../StatusPill";
 import { STATUS_PILL_MAP } from "../constants";
+import { matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 // USA-only Income Tax Brackets tab — a flat, filterable bracket table
 // (one row per TaxSlab) with Filing Status / search / status / effective
@@ -14,27 +16,22 @@ export default function USIncomeTaxBracketsTab({ pack, slabs, onReload, onDelete
   const [addingSlab, setAddingSlab] = useState(false);
   const [editingSlab, setEditingSlab] = useState(null);
   const [filingStatus, setFilingStatus] = useState("");
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
 
   const availableFilingStatuses = useMemo(() => collectFilingStatuses(slabs || []), [slabs]);
 
   const filteredSlabs = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return (slabs || [])
       .filter((s) => {
         if (filingStatus && s.filingStatus !== filingStatus) return false;
-        if (q) {
-          const hay = `${s.rateLabel || ""} ${s.ratePct || ""} ${s.minAmount || ""} ${s.maxAmount || ""} ${s.filingStatus || ""}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
+        return matchesSearch(query, [s.rateLabel, s.ratePct, s.minAmount, s.maxAmount, s.filingStatus]);
       })
       .sort((a, b) => {
         const fs = (a.filingStatus || "").localeCompare(b.filingStatus || "");
         if (fs !== 0) return fs;
         return Number(a.minAmount) - Number(b.minAmount);
       });
-  }, [slabs, filingStatus, search]);
+  }, [slabs, filingStatus, query]);
 
   const hasFilter = filingStatus !== "" || search !== "";
 

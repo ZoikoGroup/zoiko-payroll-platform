@@ -478,6 +478,8 @@ def _attach_standard_day(db: Session, policy: PayrollPolicy, organization_id: in
     policy.standard_day_source = info["source"]
     policy.standard_day_pack_default_minutes = info["packDefaultMinutes"]
     policy.standard_day_pack_key = info["packKey"]
+    from app.modules.payroll.pay_period_rules import organization_timezone
+    policy.organization_timezone = organization_timezone(db, organization_id).key
     name = (policy.name or "").strip()
     policy.display_name = _org_policy_name(db, organization_id) if name in ("", DEFAULT_POLICY_NAME) else name
 

@@ -5,6 +5,8 @@ import useConfiguredUSStates from "../../../../pages/JurisdictionCompliance/comp
 import USANewPackModal from "../USANewPackModal";
 import USAStateTaxBulkImportModal from "../USAStateTaxBulkImportModal";
 import USStateAccordionRow from "./USStateAccordionRow";
+import { matchesSearch } from "../../../../utils/search";
+import { useSearchInput } from "../../../../utils/useSearchInput";
 
 // Replaces the old two-panel (state sidebar + JurisdictionLayout) State/
 // District UI with one unified list — each state's row expands inline to
@@ -15,7 +17,7 @@ import USStateAccordionRow from "./USStateAccordionRow";
 // per row. See valiant-pondering-gizmo.md for the full plan.
 export default function USStateAccordionWorkspace({ initialSelectedState = "", onActiveScopeChange }) {
   const { states, loading: statesLoading, refresh: refreshConfiguredStates } = useConfiguredUSStates();
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [expanded, setExpanded] = useState(initialSelectedState || null);
   const [byState, setByState] = useState({}); // { [state]: { packs, pack, rates, slabs } }
   const [loadingDetail, setLoadingDetail] = useState(true);
@@ -121,7 +123,7 @@ export default function USStateAccordionWorkspace({ initialSelectedState = "", o
     onActiveScopeChange?.(created.jurisdictionState);
   }
 
-  const filteredStates = knownStates.filter((s) => s.toLowerCase().includes(search.trim().toLowerCase()));
+  const filteredStates = knownStates.filter((s) => matchesSearch(query, s));
 
   return (
     <div>

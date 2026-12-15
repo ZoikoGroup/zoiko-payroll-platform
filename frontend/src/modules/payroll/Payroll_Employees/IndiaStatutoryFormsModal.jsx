@@ -5,7 +5,7 @@ import {
   listIndiaSalaryTdsDeclarations, createIndiaSalaryTdsDeclaration, submitIndiaSalaryTdsDeclaration, approveIndiaSalaryTdsDeclaration,
   listIndiaSalaryTdsClaims, createIndiaSalaryTdsClaim, submitIndiaSalaryTdsClaim, approveIndiaSalaryTdsClaim, rejectIndiaSalaryTdsClaim,
   listIndiaEmployeeBenefitValuations, createIndiaEmployeeBenefitValuation, issueIndiaEmployeeBenefitValuation,
-  getApplicableReportTemplate, generateIndiaForm130, generateIndiaForm123,
+  getApplicableReportTemplate, generateIndiaForm130, generateIndiaForm122, generateIndiaForm123, generateIndiaForm124,
 } from "../../../service/payrollService";
 
 // India Forms 122/123/124 + Gratuity (ZP-TAX-IN-2026-27-001 §6.2/§11,
@@ -343,6 +343,11 @@ function DeclarationSection({ employee, taxYear }) {
         hint={`Form 130 salary TDS certificate for ${taxYear}, as of FY-end (${fyEndDateFor(taxYear)}).`}
         onGenerate={(templateId) => generateIndiaForm130({ reportTemplateId: templateId, employeeId: employee.id, asOfDate: fyEndDateFor(taxYear) })}
       />
+      <GenerateCertificateBlock
+        reportType="FORM_122" taxYear={taxYear} buttonLabel="Generate Form 122 Statement"
+        hint={`Form 122 salary TDS particulars for ${taxYear}, from the Approved declaration above.`}
+        onGenerate={(templateId) => generateIndiaForm122({ reportTemplateId: templateId, employeeId: employee.id, taxYear })}
+      />
     </div>
   );
 }
@@ -506,6 +511,12 @@ function ClaimsSection({ employee, taxYear }) {
           </div>
         </div>
       )}
+
+      <GenerateCertificateBlock
+        reportType="FORM_124" taxYear={taxYear} buttonLabel="Generate Form 124 Statement"
+        hint={`Form 124 claims and evidence statement for ${taxYear}, listing every claim above with its status.`}
+        onGenerate={(templateId) => generateIndiaForm124({ reportTemplateId: templateId, employeeId: employee.id, taxYear })}
+      />
     </div>
   );
 }

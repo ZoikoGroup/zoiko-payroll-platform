@@ -314,3 +314,103 @@ def test_generate_gy_form_7b_sums_ytd_via_generic_mapper(db, organization):
     assert values["employee_name"] == "Amara Singh"
     assert values["gross_pay_ytd"] == 200000.0
     assert values["tds_ytd"] == 28000.0
+
+# ── GRA Form 2 (annual employer return) ─────────────────────────────────
+
+def _build_gy_form_2_template(db, creator, approver, key="GY-FORM-2-TEST"):
+    template = service.upsert_report_template(
+        db, ReportTemplateUpsert(
+            templateKey=key, name="GRA Form 2", reportType="GY_FORM_2",
+            jurisdictionCountry="GY", reportingYear="2026", documentScope="AGGREGATE",
+        ), actor_id=creator.id,
+    )
+    employer_info = service.upsert_report_component(
+        db, template.id, ReportTemplateComponentUpsert(componentKey="employer_info", label="Employer Information"),
+        actor_id=creator.id,
+    )
+    service.upsert_report_field(
+        db, employer_info.id, ReportTemplateFieldUpsert(
+            fieldKey="employer_name", label="Employer Name", fieldType="text",
+            dataSourceKind="EMPLOYER_PROFILE", sourceColumn="name",
+        ), actor_id=creator.id,
+    )
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_generate_gy_form_2_sums_the_finalized_year_per_employee(db, organization):
+    creator = _make_user(db, "creator_gy_f2a@test.example.com")
+    approver = _make_user(db, "approver_gy_f2a@test.example.com")
+    _make_company(db, organization.id, country="GY")
+    alice = _make_gy_employee(db, organization.id, "GA", name="Alice")
+    bob = _make_gy_employee(db, organization.id, "GB", name="Bob")
+    _make_gy_run_with_payslip(db, organization.id, alice.id, date(2026, 1, 31), employee_name="Alice")
+    _make_gy_run_with_payslip(db, organization.id, alice.id, date(2026, 12, 31), employee_name="Alice")
+    _make_gy_run_with_payslip(db, organization.id, bob.id, date(2026, 6, 30), employee_name="Bob")
+    # Excluded: another year, and a run that is not finalized.
+    _make_gy_run_with_payslip(db, organization.id, bob.id, date(2025, 12, 31), employee_name="Bob")
+    _make_gy_run_with_payslip(db, organization.id, bob.id, date(2026, 7, 31), status="Draft", employee_name="Bob")
+
+    template = _build_gy_form_2_template(db, creator, approver)
+    report = service.generate_gy_form_2(db, organization.id, template.id, 2026, actor_id=creator.id)
+
+    assert report.report_type == "GY_FORM_2"
+    assert report.scope_key == "YEAR:2026"
+    rows = {r["employeeName"]: r for r in report.rendered_data["employeeRows"]}
+    assert rows["Alice"]["salaryWages"] == 200000.0 and rows["Alice"]["payeTaxDeducted"] == 30000.0
+    assert rows["Bob"]["salaryWages"] == 100000.0
+    totals = report.rendered_data["employerTotals"]
+    assert totals["total_employee_count"] == 2
+    assert totals["total_paye_tax_deducted"] == 45000.0
+    assert totals["total_nis_employer"] == 25200.0
+
+
+def test_generate_gy_form_2_checks_against_monthly_form_5(db, organization):
+    creator = _make_user(db, "creator_gy_f2b@test.example.com")
+    approver = _make_user(db, "approver_gy_f2b@test.example.com")
+    _make_company(db, organization.id, country="GY")
+    employee = _make_gy_employee(db, organization.id, "GC")
+    _make_gy_run_with_payslip(db, organization.id, employee.id, date(2026, 1, 31))
+    _make_gy_run_with_payslip(db, organization.id, employee.id, date(2026, 2, 28))
+
+    form_5 = _build_gy_form_5_template(db, creator, approver)
+    service.generate_gy_form_5(db, organization.id, form_5.id, 2026, 1)  # January filed; February not
+
+    form_2 = _build_gy_form_2_template(db, creator, approver)
+    report = service.generate_gy_form_2(db, organization.id, form_2.id, 2026)
+    months = {m["month"]: m["status"] for m in report.rendered_data["form5Reconciliation"]["months"]}
+    assert months[1] == "MATCHED"
+    assert months[2] == "FORM_5_MISSING"
+    assert months[3] == "NO_PAYROLL"
+    assert report.reconciliation["status"] == "ATTENTION"
+
+
+def test_generate_gy_form_2_regenerating_supersedes_and_rejects_wrong_type(db, organization):
+    creator = _make_user(db, "creator_gy_f2c@test.example.com")
+    approver = _make_user(db, "approver_gy_f2c@test.example.com")
+    _make_company(db, organization.id, country="GY")
+    template = _build_gy_form_2_template(db, creator, approver)
+    first = service.generate_gy_form_2(db, organization.id, template.id, 2026)
+    second = service.generate_gy_form_2(db, organization.id, template.id, 2026)
+    db.refresh(first)
+    assert first.status == "Superseded" and second.status == "Generated"
+    assert first.reconciliation["status"] == "OK"  # no payroll at all: nothing to flag
+
+    form_5 = _build_gy_form_5_template(db, creator, approver, key="GY-FORM-5-WRONG")
+    with pytest.raises(BadRequestException):
+        service.generate_gy_form_2(db, organization.id, form_5.id, 2026)
+
+
+def test_gy_2026_filing_calendar_due_dates():
+    from scripts.seed_statutory_report_templates import gy_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in gy_filing_calendar_2026()}
+    assert len(rows) == 26
+    assert rows[("GY_FORM_5", "2026-01")] == date(2026, 2, 14)   # 14 days after month end
+    assert rows[("GY_FORM_5", "2026-12")] == date(2027, 1, 14)
+    assert rows[("GY_NIS_SCHEDULE", "2026-01")] == date(2026, 2, 15)
+    assert rows[("GY_NIS_SCHEDULE", "2026-12")] == date(2027, 1, 15)
+    assert rows[("GY_FORM_2", "ANNUAL")] == date(2027, 2, 28)
+    assert rows[("FORM_7B", "ANNUAL")] == date(2027, 2, 28)

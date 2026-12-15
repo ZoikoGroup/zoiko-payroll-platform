@@ -30,6 +30,7 @@ from app.core.dependencies import (
     require_recent_mfa,
 )
 from app.core.exceptions import NotFoundException, UnauthorizedException
+from app.core.search import search_filter
 from app.database import get_db
 from app.modules.support_access import models as M
 from app.modules.support_access import service
@@ -238,8 +239,6 @@ def support_access_ticket_number(current_user=Depends(get_current_support_reques
 @operator_router.get("/tenants", summary="Tenant picker over registry metadata only")
 def search_tenants(q: str = Query("", max_length=80), limit: int = Query(20, ge=1, le=50),
                    current_user=Depends(get_current_support_requester), db: Session = Depends(get_db)):
-    from sqlalchemy import or_
-
     from app.modules.organizations.models import Organization
     from app.modules.payroll.models import CompanyComplianceDetails
 
@@ -247,9 +246,7 @@ def search_tenants(q: str = Query("", max_length=80), limit: int = Query(20, ge=
                       Organization.is_active, CompanyComplianceDetails.jurisdiction_country)
              .outerjoin(CompanyComplianceDetails, CompanyComplianceDetails.organization_id == Organization.id))
     if q.strip():
-        like = f"%{q.strip()}%"
-        query = query.filter(or_(Organization.organization_name.ilike(like),
-                                 Organization.organization_code.ilike(like)))
+        query = query.filter(search_filter(q, Organization.organization_name, Organization.organization_code))
     rows = query.order_by(Organization.organization_name).limit(limit).all()
     return [{"id": i, "name": n, "code": c, "isActive": a, "jurisdiction": j} for i, n, c, a, j in rows]
 

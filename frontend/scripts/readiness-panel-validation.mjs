@@ -20,5 +20,12 @@ check("link actions navigate, tool actions call the host", panel.includes('a.kin
 check("advance warnings are listed separately and never counted as a task left", panel.includes('data-testid="readiness-warnings"') && panel.includes('t.kind === "notice"') && panel.includes('t.kind !== "notice"'));
 check("the excluded list is kept", panel.includes("Not in this run ("));
 
+check("a failed check is reported to the run wizard and can be tried again", panel.includes('onStatus?.("error")') && panel.includes("onClick={tryAgain}"));
+
+// Compliance › Documents was removed (2026-12-15); an old link to it opens Overview.
+const compliance = readFileSync(resolve(SRC, "modules/payroll/Compliances/CompliancePage.jsx"), "utf-8");
+check("no Documents tab", !/Documents/.test(compliance));
+check("an unknown ?tab= falls back to the first tab, Overview", compliance.includes('const BASE_TABS = ["Overview",') && compliance.includes("linkedIndex >= 0 ? linkedIndex : activeTab") && !/^\s*documents:/m.test(compliance));
+
 if (failures.length) { console.error(`readiness-panel validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("readiness-panel validation passed");

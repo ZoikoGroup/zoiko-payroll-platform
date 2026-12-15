@@ -159,3 +159,123 @@ def test_generate_bs_c10_regenerating_supersedes_prior(db, organization):
     db.refresh(first)
     assert first.status == "Superseded"
     assert second.status == "Generated"
+
+
+# ── ZP-BS-ENG-001 §1 items 3-7: payslip, wage register, NIB payment
+# evidence, bank payment statement, payroll journal (2026-12-15) ────────
+
+def _build_bs_nib_evidence_template(db, creator, approver, key="BS-NIB-EVIDENCE-TEST"):
+    template = service.upsert_report_template(
+        db, ReportTemplateUpsert(
+            templateKey=key, name="NIB Contribution Payment Evidence", reportType="BS_NIB_PAYMENT_EVIDENCE",
+            jurisdictionCountry="BS", reportingYear="2026", documentScope="AGGREGATE",
+        ), actor_id=creator.id,
+    )
+    totals = service.upsert_report_component(
+        db, template.id, ReportTemplateComponentUpsert(componentKey="totals", label="NIB Due for the Month"),
+        actor_id=creator.id,
+    )
+    for field_key, source_column in (("total_nib_employee", "social_security"), ("total_nib_due", "social_security")):
+        service.upsert_report_field(
+            db, totals.id, ReportTemplateFieldUpsert(
+                fieldKey=field_key, label=field_key, fieldType="currency",
+                dataSourceKind="PAYSLIP_ITEM", sourceColumn=source_column,
+            ), actor_id=creator.id,
+        )
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_bs_nib_payment_evidence_amounts_due_date_and_c10_link(db, organization):
+    creator = _make_user(db, "creator_bsnib1@test.example.com")
+    approver = _make_user(db, "approver_bsnib1@test.example.com")
+    _make_company(db, organization.id, country="BS")
+    emp1 = _make_bs_employee(db, organization.id, code="BSNIB1", name="Latoya Pinder")
+    emp2 = _make_bs_employee(db, organization.id, code="BSNIB2", name="Anton Rolle")
+    _make_bs_run_with_payslip(db, organization.id, emp1.id, date(2026, 12, 7), social_security=2325, employer_social_security=3325)
+    _make_bs_run_with_payslip(db, organization.id, emp2.id, date(2026, 12, 21), social_security=5580, employer_social_security=7980)
+    _make_bs_run_with_payslip(db, organization.id, emp2.id, date(2026, 12, 28), social_security=9999, status="Draft")
+
+    template = _build_bs_nib_evidence_template(db, creator, approver)
+    first = service.generate_bs_nib_payment_evidence(db, organization.id, template.id, 2026, 12, actor_id=creator.id)
+    data = first.rendered_data
+    assert data["amountDue"] == {"nibEmployee": 7905.0, "nibEmployer": 11305.0, "total": 19210.0, "employeeCount": 2}
+    assert data["dueDate"] == "2027-01-15"                      # 15th of the following month, across the year end
+    assert data["employer"]["total_nib_due"] == 19210.0
+    assert data["payment"] == {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None}
+    assert data["c10"] is None and any("No C10" in n for n in data["notes"])
+    assert first.reporting_period == "2026-12"
+
+    c10_template = _build_bs_c10_template(db, creator, approver, key="BS-C10-EVIDENCE-LINK")
+    c10 = service.generate_bs_c10(db, organization.id, c10_template.id, 2026, 12, actor_id=creator.id)
+    second = service.generate_bs_nib_payment_evidence(db, organization.id, template.id, 2026, 12, actor_id=creator.id)
+    db.refresh(first)
+    assert first.status == "Superseded" and second.status == "Generated"
+    assert second.rendered_data["c10"]["reportId"] == c10.id
+    assert second.rendered_data["c10"]["total"]["total_nib_employee"] == 7905.0
+
+
+def test_bs_nib_payment_evidence_rejects_other_template_types(db, organization):
+    creator = _make_user(db, "creator_bsnib2@test.example.com")
+    approver = _make_user(db, "approver_bsnib2@test.example.com")
+    _make_company(db, organization.id, country="BS")
+    c10_template = _build_bs_c10_template(db, creator, approver, key="BS-C10-NOT-EVIDENCE")
+    with pytest.raises(BadRequestException):
+        service.generate_bs_nib_payment_evidence(db, organization.id, c10_template.id, 2026, 8)
+
+
+def test_bs_filing_calendar_2026_c10_due_15th_of_next_month():
+    from scripts.seed_statutory_report_templates import bs_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in bs_filing_calendar_2026()}
+    assert len(rows) == 12
+    assert {r[0] for r in rows} == {"BS_C10"}
+    assert rows[("BS_C10", "2026-01")] == date(2026, 2, 15)
+    assert rows[("BS_C10", "2026-12")] == date(2027, 1, 15)
+    assert service.bs_nib_payment_due_date(2026, 6) == date(2026, 7, 15)
+
+
+def _seed_bs_template(db, report_type, creator, approver):
+    from scripts.seed_statutory_report_templates import _bs_templates, _seed_template
+
+    (definition,) = [t for t in _bs_templates() if t["report_type"] == report_type]
+    template = _seed_template(db, country="BS", reporting_year="2026", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_bs_seeded_record_templates_pass_the_component_and_field_allow_lists(db, organization):
+    from scripts.seed_statutory_report_templates import _bs_templates
+
+    creator = _make_user(db, "creator_bsseed@test.example.com")
+    approver = _make_user(db, "approver_bsseed@test.example.com")
+    types = [t["report_type"] for t in _bs_templates()]
+    assert types == ["BS_PAYSLIP", "BS_WAGE_REGISTER", "BS_BANK_PAYMENT", "BS_PAYROLL_JOURNAL", "BS_NIB_PAYMENT_EVIDENCE"]
+    for report_type in types:
+        template = _seed_bs_template(db, report_type, creator, approver)
+        assert template.status == "Active" and template.jurisdiction_country == "BS"
+
+
+def test_bs_bank_payment_statement_masks_the_account_number(db, organization):
+    creator = _make_user(db, "creator_bsbank@test.example.com")
+    approver = _make_user(db, "approver_bsbank@test.example.com")
+    _make_company(db, organization.id, country="BS")
+    employee = _make_bs_employee(db, organization.id, code="BSBANK1", name="Latoya Pinder")
+    run, _item = _make_bs_run_with_payslip(
+        db, organization.id, employee.id, date(2026, 8, 28), employee_name="Latoya Pinder",
+        bank_name="Bank of The Bahamas", bank_account="0012345678", net_pay=95350,
+    )
+    template = _seed_bs_template(db, "BS_BANK_PAYMENT", creator, approver)
+    generated = service.generate_report_from_template(
+        db, organization.id, template.id, run.id, reporting_period=run.period_label, actor_id=creator.id,
+    )
+    (row,) = generated.rendered_data["employees"]
+    assert row["values"]["bank_account"] == "******5678"
+    assert row["values"]["bank_name"] == "Bank of The Bahamas"
+    assert row["values"]["net_pay"] == 95350.0
+    assert generated.rendered_data["employer"]["total_net_pay"] == 95350.0
+    assert "0012345678" not in str(generated.rendered_data)

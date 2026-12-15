@@ -221,6 +221,7 @@ def test_applied_in_a_later_run_as_its_own_section_never_editing_the_year(db, mo
     before = _snapshots(db, w)
     (row,) = _approved(db, w)["rows"]
     _extend_content_to(db)
+    monkeypatch.setattr("app.modules.payroll.pay_period_rules.organization_today", lambda *a: date(2027, 2, 1))  # both periods have ended
     jan = _jan_run(db, w)
     with pytest.raises(Exception, match="already committed"):
         _S().apply_to_run(db, w.org.id, {**_key(w), "run_id": w.run.id}, w.users[0].id)

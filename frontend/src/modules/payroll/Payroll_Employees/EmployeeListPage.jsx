@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { Users, UserPlus, Upload, Download, RefreshCw, List, Search, Filter, X, Send, Inbox } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { useToast } from "../ToastContext";
@@ -17,6 +17,7 @@ import EmployeeBulkEditPanel from "./EmployeeBulkEditPanel";
 import PlanLimitMessage, { isPlanLimitError } from "../../../components/PlanLimitMessage";
 import SendTemplateBuilder from "./SendTemplateBuilder";
 import SubmissionsReviewPanel from "./SubmissionsReviewPanel";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 const tabs = [
   { id: "list",        label: "Employee List", icon: List },
@@ -38,7 +39,7 @@ export default function EmployeeListPage() {
   const [loadError, setLoadError] = useState("");
   // No plan yet (or a cancelled one): shown with a "Choose a plan" link.
   const [planError, setPlanError] = useState(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [department, setDepartment] = useState("");
   const [status, setStatus] = useState("");
   // "" = all of the org's chosen jurisdictions. The employees API has no
@@ -148,25 +149,27 @@ export default function EmployeeListPage() {
     if (match) setSelectedEmployee((cur) => (cur?.id === match.id ? cur : match));
   }, [deepLinkedId, employees]);
 
+  const requestRef = useRef(0);   // ignore a slower, older response
   const loadEmployees = useCallback(async () => {
+    const requestId = ++requestRef.current;
+    const latest = () => requestId === requestRef.current;
     setLoading(true);
     setLoadError("");
     setPlanError(null);
     try {
-      const data = await getEmployees({ search, department, status }, { throwOnError: true });
-      setEmployees(data?.items || data || []);
+      const data = await getEmployees({ search: query, department, status }, { throwOnError: true });
+      if (latest()) setEmployees(data?.items || data || []);
     } catch (err) {
+      if (!latest()) return;
       if (isPlanLimitError(err)) setPlanError(err);
       else setLoadError(err.message || "Could not load employees. Please try again.");
     } finally {
-      setLoading(false);
+      if (latest()) setLoading(false);
     }
-  }, [search, department, status]);
+  }, [query, department, status]);
 
-  useEffect(() => {
-    const timeout = setTimeout(loadEmployees, 300);
-    return () => clearTimeout(timeout);
-  }, [loadEmployees]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- loads on open and on every filter change
+  useEffect(() => { loadEmployees(); }, [loadEmployees]);
 
   useEffect(() => {
     // Refetch on tab focus too — this page has no polling, so an employee

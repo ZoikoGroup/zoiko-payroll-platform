@@ -1,5 +1,7 @@
 import { useState, useMemo } from "react";
 import { Search, X, ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react";
+import { employeeSearchFields, matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 const COLORS = [
   "bg-primary", "bg-info", "bg-category-teal",
@@ -49,7 +51,7 @@ function UtilBar({ used, total }) {
 }
 
 export default function LeaveBalancesTab({ employees = [], allocations = [] }) {
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [sortKey, setSortKey] = useState("name");
   const [sortOrder, setSortOrder] = useState("asc");
 
@@ -82,12 +84,7 @@ export default function LeaveBalancesTab({ employees = [], allocations = [] }) {
   }, [allocations, employees]);
 
   const filtered = useMemo(() => {
-    let list = rows;
-    if (search) {
-      const q = search.toLowerCase();
-      list = list.filter((r) => r.name?.toLowerCase().includes(q) || r.department?.toLowerCase().includes(q));
-    }
-    return [...list].sort((a, b) => {
+    return rows.filter((r) => matchesSearch(query, employeeSearchFields(r))).sort((a, b) => {
       let av, bv;
       switch (sortKey) {
         case "name":       av = a.name || ""; bv = b.name || ""; break;
@@ -103,7 +100,7 @@ export default function LeaveBalancesTab({ employees = [], allocations = [] }) {
       if (typeof av === "string") return sortOrder === "asc" ? av.localeCompare(bv) : bv.localeCompare(av);
       return sortOrder === "asc" ? av - bv : bv - av;
     });
-  }, [rows, search, sortKey, sortOrder]);
+  }, [rows, query, sortKey, sortOrder]);
 
   const thCls = "px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted select-none whitespace-nowrap";
   const thCenterCls = "px-4 py-3 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted select-none whitespace-nowrap cursor-pointer hover:bg-surface-muted transition-all duration-150";

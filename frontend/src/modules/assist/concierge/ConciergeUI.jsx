@@ -31,6 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { CAPABILITY_LABELS, COPY, isExternalLink, isSafeLink, liveCountFromFeed, matchesCountry } from "./content";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 // Shared building blocks for the Global Payroll AI Concierge panel, used by
 // both the public (login page) widget and the signed-in AssistLauncher.
@@ -62,15 +63,6 @@ const TONES = {
   rose: "bg-rose-500/10 text-rose-600 dark:text-rose-400",
   sky: "bg-blue-500/10 text-blue-600 dark:text-blue-400",
 };
-
-function useDebouncedValue(value, delay) {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const id = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(id);
-  }, [value, delay]);
-  return debounced;
-}
 
 function useDismiss(open, onDismiss, refs) {
   useEffect(() => {
@@ -544,11 +536,10 @@ export const CountryCheck = forwardRef(function CountryCheck(
 ) {
   const baseId = useId();
   const listId = `${baseId}-list`;
-  const [query, setQuery] = useState("");
+  const [query, setQuery, debouncedQuery] = useSearchInput();
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [selected, setSelected] = useState(null);
-  const debouncedQuery = useDebouncedValue(query, 300);
   const wrapRef = useRef(null);
   const refs = useMemo(() => [wrapRef], []);
   useDismiss(open, () => setOpen(false), refs);

@@ -322,13 +322,13 @@ def test_n_bad_wimpfen_uses_general_land_rate_absent_authoritative_exception(db,
 @pytest.mark.parametrize("pay_date", [date(2024, 6, 1), date(2026, 6, 1), date(2028, 6, 1)])
 def test_o_p_q_regular_employee_calculates_at_historical_current_and_future_dates(db, organization, monkeypatch, pay_date):
     from app.modules.payroll import service as _svc
-    monkeypatch.setattr(_svc, "_latest_local_today", lambda: date(2030, 1, 1))  # no future payroll: pin the clock past the fixture period
+    monkeypatch.setattr("app.modules.payroll.pay_period_rules.organization_today", lambda *a: date(2030, 1, 1))  # no future payroll: pin the clock past the fixture period
     _stub_business_code_generation(monkeypatch)
     emp = _make_employee(db, organization.id, code=f"DE-DATE-{pay_date.isoformat()}", gross=4500)
     _make_full_profile(db, emp, organization.id, effective_from=date(2020, 1, 1))
     _publish_all_registries(db, effective_from=date(2020, 1, 1))
     period_start = date(pay_date.year, pay_date.month, 1)
-    period_end = date(pay_date.year, pay_date.month, 28)
+    period_end = date(pay_date.year, pay_date.month, 30)
     db.add(PayrollAttendanceRecord(
         organization_id=organization.id, employee_id=emp.id, date=date(pay_date.year, pay_date.month, 15),
         status="present", check_in="09:00", check_out="18:00",

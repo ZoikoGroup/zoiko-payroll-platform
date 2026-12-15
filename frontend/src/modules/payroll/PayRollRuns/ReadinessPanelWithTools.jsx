@@ -25,7 +25,7 @@ function downloadFillInSheet(country, task) {
   XLSX.writeFile(wb, `fill_in_sheet_${country}_${(task.key || "facts").replace(/[^a-z0-9]+/gi, "_")}.xlsx`);
 }
 
-export default function ReadinessPanelWithTools({ country, periodStart, periodEnd, payDate, employeeIds, onChanged }) {
+export default function ReadinessPanelWithTools({ country, periodStart, periodEnd, payDate, employeeIds, onChanged, onStatus }) {
   const navigate = useNavigate();
   const [bulkTask, setBulkTask] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -55,7 +55,7 @@ export default function ReadinessPanelWithTools({ country, periodStart, periodEn
   return (
     <div className="space-y-2">
       <PayrollReadinessPanel country={country} periodStart={periodStart} periodEnd={periodEnd} payDate={payDate}
-        employeeIds={employeeIds} onAction={onAction} refreshKey={refreshKey} />
+        employeeIds={employeeIds} onAction={onAction} refreshKey={refreshKey} onStatus={onStatus} />
       {downloaded && (
         <div className="flex flex-wrap items-center gap-2 rounded-[12px] border border-border bg-surface-muted px-3 py-2 text-[12px]" data-testid="fillin-next-step">
           <span>Fill in the downloaded sheet, then upload it here. Only the columns in the sheet change, only for the employees it names.</span>

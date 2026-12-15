@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.core.google_oauth import AUTHORIZATION_ENDPOINT
+from app.core.search import search_filter
 from app.core.dependencies import get_current_org_admin, get_current_user, oauth2_scheme, require_recent_mfa
 from app.core.exceptions import BadRequestException, NotFoundException, UnauthorizedException
 from app.core.rate_limiter import limiter
@@ -811,10 +812,7 @@ def list_users(
     # not in the Team list (ZP-PRIV D.3).
     query = db.query(User).filter(User.organization_id == org_id, User.is_temporary.is_(False))
     if search:
-        like = f"%{search}%"
-        query = query.filter(
-            (User.email.ilike(like)) | (User.first_name.ilike(like)) | (User.last_name.ilike(like))
-        )
+        query = query.filter(search_filter(search, User.email, User.first_name, User.last_name))
     total = query.count()
     users = query.order_by(User.created_at.desc()).offset(skip).limit(limit).all()
     return UserListResponse(users=users, total=total)

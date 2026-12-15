@@ -3,6 +3,8 @@ import { Search, ChevronRight, CornerDownRight } from "lucide-react";
 import Modal from "../../Modal";
 import { inputClass } from "../constants";
 import { PAYROLL_COMPONENT_CATALOG, PAYROLL_COMPONENT_CATEGORIES, classifyContributionRate } from "./usaComponentConfig";
+import { matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 // Step 1 of "+ Add Component" — the admin picks a PAYROLL component by
 // business name (Social Security, FUTA, ...), never a technical UI type.
@@ -12,17 +14,16 @@ import { PAYROLL_COMPONENT_CATALOG, PAYROLL_COMPONENT_CATEGORIES, classifyContri
 // this pack (no new API calls) to know which entries are already
 // configured, so clicking one opens Edit instead of creating a duplicate.
 export default function USAComponentPickerModal({ pack, rates, onEditExisting, onAddNew, onNavigateIncomeTax, onCustom, onClose }) {
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [pendingMulti, setPendingMulti] = useState(null); // catalog entry with 2+ existing rows to disambiguate
 
   const scopeLabel = pack.jurisdictionState || "Federal";
-  const q = search.trim().toLowerCase();
 
   const entries = useMemo(() => {
     return PAYROLL_COMPONENT_CATALOG
       .map((entry) => ({ entry, rows: rates.filter((r) => r.componentKey === entry.componentKey) }))
-      .filter(({ entry }) => !q || entry.displayName.toLowerCase().includes(q) || entry.description.toLowerCase().includes(q));
-  }, [rates, q]);
+      .filter(({ entry }) => matchesSearch(query, [entry.displayName, entry.description]));
+  }, [rates, query]);
 
   const grouped = useMemo(() => {
     const map = new Map();

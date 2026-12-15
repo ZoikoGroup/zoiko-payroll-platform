@@ -183,7 +183,9 @@ def _make_attendance(db, org_id, emp_id, day=15, month=1, year=2026, bonus=Decim
 def _run_payroll(db, emp, org_id, period=date(2026, 1, 1), label="Jan 2026"):
     """Create a run for the employee and auto-generate payslips through
     the real production pipeline (service.create_payroll_run)."""
-    period_end = date(period.year, period.month, 28) if period.month == 2 else date(period.year, period.month, 28)
+    from app.modules.payroll.pay_period_rules import month_end
+
+    period_end = month_end(period)
     run_data = PayrollRunCreate(
         periodStart=period, periodEnd=period_end, payDate=date(period.year, period.month, 28),
         employeeIds=[emp.id], auto_generate_payslips=True,

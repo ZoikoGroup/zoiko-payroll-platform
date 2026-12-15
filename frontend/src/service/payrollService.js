@@ -78,164 +78,6 @@ export function getFieldPack(country) {
   ];
 }
 
-const RATES_BY_COUNTRY = {
-  IN: {
-    rows: [
-      { id: "pf", label: "Provident Fund", employee: "12%", employer: "12%", total: "24%" },
-      { id: "esi", label: "ESI", employee: "0.75%", employer: "3.25%", total: "4%" },
-      { id: "pt", label: "Professional Tax", employee: "₹200", employer: "—", total: "₹200" },
-      { id: "gratuity", label: "Gratuity", employee: "—", employer: "4.81%", total: "4.81%" },
-    ],
-  },
-  US: {
-    rows: [
-      { id: "social-security", label: "Social Security", employee: "6.2%", employer: "6.2%", total: "12.4%" },
-      { id: "medicare", label: "Medicare", employee: "1.45%", employer: "1.45%", total: "2.9%" },
-      { id: "federal-unemployment", label: "Federal Unemployment (FUTA)", employee: "—", employer: "6%", total: "6%" },
-    ],
-  },
-  UK: {
-    rows: [
-      { id: "national-insurance", label: "National Insurance", employee: "8% (primary) / 2% (upper)", employer: "13.8%", total: "21.8% (employee) + 13.8%" },
-      { id: "employer-pension", label: "Workplace Pension (Employer)", employee: "—", employer: "3% minimum", total: "3%" },
-    ],
-  },
-  // Explicit DE entry so a Germany org never inherits India's PF/ESI/PT
-  // rows via the DEFAULT_COUNTRY fallback below. Only the flat, non-
-  // conditional statutory rates already certified in the backend engine
-  // (backend/app/modules/payroll/hardcoded_defaults.py — RV/ALV/GKV general
-  // rate, backend/.../engine/germany_pap/core.py — church tax per Land) are
-  // shown here. PV and the GKV supplementary rate are genuinely registry-
-  // driven (vary by Land/Saxony/dependents/fund) — honestly labeled as
-  // varying rather than flattened into one invented number (Phase 8E-2 F1).
-  // Display-only duplicates of the backend engine's certified flat rates —
-  // NOT authoritative for computation. If a registry/DB override is later added
-  // for RV/ALV/GKV these labels must be sourced from the contribution-rates API
-  // instead. (2026-09-15 registry-readiness audit marker.)
-  DE: {
-    rows: [
-      { id: "rv", label: "Pension Insurance (Rentenversicherung)", employee: "9.30%", employer: "9.30%", total: "18.60%" },
-      { id: "alv", label: "Unemployment Insurance (Arbeitslosenversicherung)", employee: "1.30%", employer: "1.30%", total: "2.60%" },
-      { id: "gkv", label: "Health Insurance (Krankenversicherung, general rate)", employee: "7.30% + ½ fund supplement", employer: "7.30% + ½ fund supplement", total: "14.60% + fund supplement (registry-driven)" },
-      { id: "pv", label: "Long-Term Care Insurance (Pflegeversicherung)", employee: "Varies — Saxony & dependents", employer: "Varies — Saxony & dependents", total: "Registry-driven — see Germany calculation preview" },
-      { id: "church-tax", label: "Church Tax (Kirchensteuer)", employee: "8% (Bavaria, Baden-Württemberg) or 9% (other Länder) of income tax, if liable", employer: "—", total: "8–9% of income tax, if liable" },
-    ],
-  },
-};
-
-export function getComplianceRates(country) {
-  // Unknown / blank country: nothing — never India's table.
-  return RATES_BY_COUNTRY[country] || { rows: [] };
-}
-
-const SLABS_BY_COUNTRY = {
-  IN: {
-    slabs: [
-      { id: "in-1", min: "₹0", max: "₹4,00,000", rate: "Nil", tax: "No tax (up to ₹4L)" },
-      { id: "in-2", min: "₹4,00,001", max: "₹8,00,000", rate: "5%", tax: "5% of income over ₹4L" },
-      { id: "in-3", min: "₹8,00,001", max: "₹12,00,000", rate: "10%", tax: "₹20,000 + 10% over ₹8L" },
-      { id: "in-4", min: "₹12,00,001", max: "₹16,00,000", rate: "15%", tax: "₹60,000 + 15% over ₹12L" },
-      { id: "in-5", min: "₹16,00,001", max: "₹20,00,000", rate: "20%", tax: "₹1,20,000 + 20% over ₹16L" },
-      { id: "in-6", min: "₹20,00,001", max: "₹24,00,000", rate: "25%", tax: "₹2,00,000 + 25% over ₹20L" },
-      { id: "in-7", min: "₹24,00,001", max: "Above", rate: "30%", tax: "₹3,00,000 + 30% over ₹24L" },
-    ],
-  },
-  US: {
-    slabs: [
-      { id: "us-1", min: "$0", max: "$11,925", rate: "10%", tax: "10% of income" },
-      { id: "us-2", min: "$11,926", max: "$48,475", rate: "12%", tax: "$1,192.50 + 12% over $11,925" },
-      { id: "us-3", min: "$48,476", max: "$103,350", rate: "22%", tax: "$5,570.50 + 22% over $48,475" },
-      { id: "us-4", min: "$103,351", max: "$197,300", rate: "24%", tax: "$17,645 + 24% over $103,350" },
-      { id: "us-5", min: "$197,301", max: "$250,525", rate: "32%", tax: "$40,199 + 32% over $197,300" },
-      { id: "us-6", min: "$250,526", max: "$626,350", rate: "35%", tax: "$57,131 + 35% over $250,525" },
-      { id: "us-7", min: "$626,351", max: "Above", rate: "37%", tax: "$188,364.75 + 37% over $626,350" },
-    ],
-  },
-  UK: {
-    slabs: [
-      { id: "uk-1", min: "£0", max: "£12,570", rate: "0%", tax: "Personal allowance" },
-      { id: "uk-2", min: "£12,571", max: "£50,270", rate: "20%", tax: "20% over £12,570" },
-      { id: "uk-3", min: "£50,271", max: "£125,140", rate: "40%", tax: "£7,540 + 40% over £50,270" },
-      { id: "uk-4", min: "£125,141", max: "Above", rate: "45%", tax: "£37,488 + 45% over £125,140" },
-    ],
-  },
-  // Explicit DE entry (Phase 8E-2 F1) so Germany never inherits India's
-  // slab table via the DEFAULT_COUNTRY fallback below. Unlike IN/US/UK,
-  // German wage tax (Lohnsteuer) is not a published bracket table in this
-  // system — it is computed by the BMF Programmablaufplan (PAP) formula,
-  // and PAP execution is intentionally blocked (PAP_SOURCE_FINALITY=OPEN;
-  // see docs/PHASE_8D_GERMANY_PAP_PRODUCTION_GATE_ASSESSMENT_REPORT.md).
-  // No bracket values are invented here.
-  DE: {
-    slabs: [
-      {
-        id: "de-1",
-        min: "—",
-        max: "—",
-        rate: "Not specified",
-        tax: "NOT SPECIFIED IN PROVIDED GERMANY DOCUMENTATION — Lohnsteuer is computed via the BMF Programmablaufplan (PAP) formula, not published brackets; PAP execution is intentionally not yet active.",
-      },
-    ],
-  },
-};
-
-export function getTaxSlabs(country) {
-  return SLABS_BY_COUNTRY[country] || { slabs: [] };
-}
-
-export function getPolicyBasedExtraction(countryCode) {
-  const contributionRates = (getComplianceRates(countryCode).rows || []).map((row) => ({
-    id: row.id,
-    label: row.label,
-    employee: row.employee,
-    employer: row.employer,
-    total: row.total,
-  }));
-
-  const taxSlabs = (getTaxSlabs(countryCode).slabs || []).map((row) => ({
-    id: row.id,
-    min: row.min,
-    max: row.max,
-    rate: row.rate,
-    tax: row.tax,
-  }));
-
-  return {
-    contributionRates,
-    taxSlabs,
-    requirements: [
-      {
-        label: "Company policy pack",
-        note: `Using the configured ${getCountryMeta(countryCode).name} compliance policy defaults.`,
-      },
-    ],
-  };
-}
-
-export function normalizeComplianceDocument(doc, countryCode) {
-  const normalized = { ...doc };
-  const hasExtractedData = Boolean(
-    normalized?.extracted &&
-      ((normalized.extracted.contributionRates && normalized.extracted.contributionRates.length > 0) ||
-        (normalized.extracted.taxSlabs && normalized.extracted.taxSlabs.length > 0) ||
-        (normalized.extracted.requirements && normalized.extracted.requirements.length > 0))
-  );
-
-  if ((normalized.status === "parsed" || normalized.status === "failed") && !hasExtractedData) {
-    normalized.extracted = getPolicyBasedExtraction(countryCode);
-    normalized.extractionSource = "policy";
-    // Preserve the backend's actual error message so the UI can show it
-    normalized.extractionError = normalized.errorMessage || normalized.error || null;
-  } else if (normalized.status === "processing" && !hasExtractedData) {
-    normalized.extracted = null;
-    normalized.extractionSource = null;
-  } else if (hasExtractedData) {
-    normalized.extractionSource = "backend";
-  }
-
-  return normalized;
-}
-
 // ── Dashboard ──────────────────────────────────────────
 export const getDashboardSummary = async ({ year, month } = {}) => {
   try {
@@ -988,18 +830,8 @@ export const upsertJurisdictionPack = async (payload) => {
 //
 // fetchContributionRates / fetchTaxSlabs return exactly what the backend
 // has — including an empty array when nothing is configured yet — and
-// REJECT on a real fetch failure. Every current caller (ContributionRatesTable,
-// TaxSlabTable, TaxConfigurationTab) already has its own loading/error/
-// empty-state handling built for this; previously this function intercepted
-// both cases and silently substituted the hardcoded RATES_BY_COUNTRY/
-// SLABS_BY_COUNTRY tables instead, so an org with real rate-fetch failures
-// (or a genuinely unconfigured jurisdiction) still saw a "Live from payroll
-// engine" badge over fabricated numbers, with no way to tell the difference.
-// RATES_BY_COUNTRY/SLABS_BY_COUNTRY themselves are NOT removed — they're
-// still the correct, honestly-labeled source for getPolicyBasedExtraction's
-// "policy-based preview" (ComplianceDocuments.jsx explicitly flags that
-// path as a fallback to the reader); only this silent, unlabeled use of
-// them as a stand-in for live configuration is removed.
+// REJECT on a real fetch failure, so the screens can say which of the two it
+// is. Never substitute built-in rates here: they would look live.
 
 export const fetchComplianceData = async (params) => {
   try {
@@ -1053,77 +885,6 @@ export const fetchOrgLocalityRates = async (countryCode) => {
 
 export const updateCompanyDetails = async (payload) => {
   return await api.put("/api/payroll/compliance/company-details", payload);
-};
-
-// ── Compliance Documents (upload → extraction) ─────────
-//
-// This endpoint doesn't exist on the backend yet. Contract it should
-// follow, so the frontend (ComplianceDocumentUpload.jsx) already works
-// once it's built — no component changes needed, just implement this:
-//
-// POST /api/payroll/compliance/documents   (multipart/form-data)
-//   fields: file, country  (ISO-ish code, e.g. "IN" / "US" / "UK")
-//   response 201:
-//   {
-//     id: string,
-//     fileName: string,
-//     uploadedAt: string (ISO timestamp),
-//     country: string,
-//     status: "processing" | "parsed" | "failed",
-//     extracted: {
-//       contributionRates: [{ id, label, employee, employer, total }] | null,
-//       taxSlabs: [{ id, min, max, rate, tax }] | null,
-//       requirements: [{ label, note }] | null
-//     } | null,
-//     error: string | null
-//   }
-//
-// GET /api/payroll/compliance/documents?country=XX
-//   response 200: array of the same document shape as above
-//
-// DELETE /api/payroll/compliance/documents/:id
-//   response 204
-//
-// Until this exists, uploadComplianceDocument() rejects and the UI marks
-// the file "unavailable" (queued, not lost) rather than failing silently.
-
-export const uploadComplianceDocument = async (file, countryCode) => {
-  if (!countryCode) throw new Error("Set the organization's country before uploading compliance documents.");
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("country", countryCode);
-  return await api.post("/api/payroll/compliance/documents", formData);
-};
-
-export const fetchComplianceDocuments = async (countryCode) => {
-  if (!countryCode) return [];
-  try {
-    const res = await api.get("/api/payroll/compliance/documents", { params: { country: countryCode } });
-    return Array.isArray(res) ? res : res?.data || res?.items || [];
-  } catch {
-    return [];
-  }
-};
-
-export const deleteComplianceDocument = async (id) => {
-  return await api.delete(`/api/payroll/compliance/documents/${id}`);
-};
-
-// Promote a single extracted rate/slab row (from an uploaded document) into
-// the org's active configuration. NOTE: there is no backend endpoint for
-// this yet — /api/payroll/compliance/apply-extracted-rate does not exist
-// in router.py today. This is wired on the frontend ahead of the backend
-// intentionally, so the UI action exists and is ready the moment the
-// corresponding endpoint is built. Until then this will reject, and the
-// caller (ComplianceDocumentUpload) shows that as a toast rather than
-// silently pretending it worked.
-export const applyExtractedRate = async ({ documentId, kind, row, countryCode }) => {
-  return api.post(`/api/payroll/compliance/apply-extracted-rate`, {
-    documentId,
-    kind, // "contributionRate" | "taxSlab"
-    row,
-    countryCode,
-  });
 };
 
 // ──────────────────────────────────────────────
@@ -1930,6 +1691,112 @@ export const generateIndiaForm138 = async (payload) => {
 
 export const generateIndiaForm123 = async (payload) => {
   return await api.post("/api/payroll/india/reports/form123", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+    tax_year: payload.taxYear,
+  });
+};
+
+export const generateGyForm2 = async (payload) => {
+  return await api.post("/api/payroll/guyana/reports/form2", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generatePr499r1b = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/499r1b", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generatePr941 = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/941", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generatePrDtrhQuarterly = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/dtrh-quarterly", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generatePr940 = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/940", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generatePr499r3 = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/499r3", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generatePrW3pr = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/w3pr", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generatePrW2pr = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/w2pr", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+    tax_year: payload.taxYear,
+  });
+};
+
+export const generatePrWithholdingCertificate = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/withholding-certificate", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
+export const generateBsC10 = async (payload) => {
+  return await api.post("/api/payroll/bahamas/reports/c10", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateBsNibPaymentEvidence = async (payload) => {
+  return await api.post("/api/payroll/bahamas/reports/nib-payment-evidence", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateCaEmployeeForm = async (payload) => {
+  return await api.post("/api/payroll/canada/reports/employee-form", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
+export const generateIndiaForm122 = async (payload) => {
+  return await api.post("/api/payroll/india/reports/form122", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+    tax_year: payload.taxYear,
+  });
+};
+
+export const generateIndiaForm124 = async (payload) => {
+  return await api.post("/api/payroll/india/reports/form124", {
     report_template_id: payload.reportTemplateId,
     employee_id: payload.employeeId,
     tax_year: payload.taxYear,

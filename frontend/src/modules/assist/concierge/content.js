@@ -3,6 +3,7 @@
 // (ZP-PUB-AI-UX-001). The mock-up governs labels; the spec governs behavior.
 // Anything that is "truth" (country readiness, counts, CTA destinations)
 // comes from the server or deploy-time config — never from this file.
+import { matchesSearch, normalizeSearch } from "../../../utils/search.js";
 
 export const COPY = {
   title: "Global Payroll AI Concierge",
@@ -206,11 +207,10 @@ export function containsSensitiveData(text) {
 export const PUBLIC_ANSWER_INTENTS = new Set(["kb.answer", "explain.field", "chat.greeting", "chat.acknowledgment"]);
 
 export function matchesCountry(country, query) {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  if ((country.code || "").toLowerCase() === q) return true;
-  if ((country.name || "").toLowerCase().includes(q)) return true;
-  return (country.aliases || []).some((a) => String(a).toLowerCase().includes(q));
+  const q = normalizeSearch(query);
+  // A code only counts when typed in full ("in" must not list every country).
+  if (q && normalizeSearch(country.code) === q) return true;
+  return matchesSearch(q, [country.name, ...(country.aliases || [])]);
 }
 
 export function liveCountFromFeed(feed) {

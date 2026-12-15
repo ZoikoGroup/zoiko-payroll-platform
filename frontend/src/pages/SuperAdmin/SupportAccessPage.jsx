@@ -7,6 +7,7 @@ import Modal from "../../components/Modal";
 import { SCOPE_LABELS, supportAccessOperator as svc } from "../../service/supportAccessService";
 import { formatCountdown, formatDateTime, msUntil } from "../../utils/time";
 import useNow from "../../utils/useNow";
+import { SEARCH_DEBOUNCE_MS } from "../../utils/useSearchInput";
 
 // JIT Support Access - operator / Platform Security page (ZP-PRIV Part D.6).
 // Tabs are role-aware; a role never calls an endpoint it cannot use.
@@ -84,7 +85,7 @@ function TenantPicker({ value, onChange, initialCode }) {
       } catch {
         if (mine === seq.current) setOptions([]);
       }
-    }, 250);
+    }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [query, initialCode, value, onChange]);
 
