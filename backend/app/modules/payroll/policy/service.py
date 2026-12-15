@@ -318,10 +318,26 @@ def sync_org_policy_from_pack(db: Session, organization_id: int) -> dict:
     return {"synced": True}
 
 
+DEFAULT_POLICY_NAME = "Default Policy"
+
+
+def _org_policy_name(db: Session, organization_id: int) -> str:
+    """"<Organization name> policy" — each organization's own policy is named after it.
+    Falls back to the generic name when the organization has no usable name."""
+    try:
+        from app.modules.organizations.models import Organization
+        org_name = (
+            db.query(Organization.organization_name).filter(Organization.id == organization_id).scalar() or ""
+        ).strip()
+    except Exception:
+        org_name = ""
+    return f"{org_name} policy"[:200] if org_name else DEFAULT_POLICY_NAME
+
+
 def _seed_default_policy(db: Session, organization_id: int) -> PayrollPolicy:
     policy = PayrollPolicy(
         organization_id=organization_id,
-        name="Default Policy",
+        name=_org_policy_name(db, organization_id),
         description="Auto-created default policy — matches pre-policy production behavior.",
         status="active",
         is_default=True,
@@ -412,7 +428,58 @@ def get_active_policy(db: Session, organization_id: int) -> PayrollPolicy:
     # surface which fields the org's compliance pack has locked, without
     # a second round trip from the frontend.
     policy.policy_locks = _resolve_policy_lock(db, organization_id)
+    _attach_standard_day(db, policy, organization_id)
     return policy
+
+
+# Attendance sources that actually gate manual / sheet-based writes. Zoiko Time and Biometric are not live yet and never enable anything.
+ATTENDANCE_SOURCE_KEYS = {"manual": "manual_attendance", "csv_import": "csv_import"}
+ATTENDANCE_SOURCE_DISABLED_MESSAGE = {
+    "manual": "Manual attendance is disabled in Payroll Policy → Integrations.",
+    "csv_import": "CSV import of attendance is disabled in Payroll Policy → Integrations.",
+}
+
+
+def attendance_source_enabled(db: Session, organization_id: int, source: str) -> bool:
+    """Is the Policy → Integrations → Attendance switch for `source` ("manual" | "csv_import") ON? An organization with no policy row, or a policy
+    without that integration row, gets the shipped default (ON) - nothing changes for organizations that never touched the switch."""
+    key = ATTENDANCE_SOURCE_KEYS.get(source)
+    if key is None:
+        return True
+    row = (
+        db.query(PolicyIntegration.enabled)
+        .join(PayrollPolicy, PayrollPolicy.id == PolicyIntegration.policy_id)
+        .filter(PayrollPolicy.organization_id == organization_id, PayrollPolicy.is_default == True,  # noqa: E712
+                PolicyIntegration.category == "attendance", PolicyIntegration.provider_key == key)
+        .first()
+    )
+    if row is not None:
+        return bool(row[0])
+    return next((enabled for cat, k, enabled in DEFAULT_INTEGRATIONS if cat == "attendance" and k == key), True)
+
+
+def allow_payroll_before_period_end(db: Session, organization_id: int) -> bool:
+    """Policy switch "Allow payroll before the period ends" (default OFF; an organization with no policy row is OFF)."""
+    row = (
+        db.query(PayrollPolicy.allow_payroll_before_period_end)
+        .filter(PayrollPolicy.organization_id == organization_id, PayrollPolicy.is_default == True)  # noqa: E712
+        .first()
+    )
+    return bool(row[0]) if row else False
+
+
+def _attach_standard_day(db: Session, policy: PayrollPolicy, organization_id: int) -> None:
+    """In-memory (not mapped) effective standard day for the response and for callers."""
+    from app.modules.payroll.standard_hours import resolve_standard_day, country_pack_rate_map
+    from app.modules.payroll import service as payroll_service
+    country = payroll_service._resolve_org_country(db, organization_id)
+    info = resolve_standard_day(policy.standard_day_minutes, country, country_pack_rate_map(db, country))
+    policy.standard_day_effective_minutes = info["minutes"]
+    policy.standard_day_source = info["source"]
+    policy.standard_day_pack_default_minutes = info["packDefaultMinutes"]
+    policy.standard_day_pack_key = info["packKey"]
+    name = (policy.name or "").strip()
+    policy.display_name = _org_policy_name(db, organization_id) if name in ("", DEFAULT_POLICY_NAME) else name
 
 
 def get_policy_by_id(db: Session, policy_id: int, organization_id: int) -> PayrollPolicy:
@@ -424,6 +491,9 @@ def get_policy_by_id(db: Session, policy_id: int, organization_id: int) -> Payro
     if not policy:
         raise NotFoundException("PayrollPolicy", policy_id)
     return policy
+
+
+_OVERTIME_RATE_FIELDS = ("overtime_base", "overtime_basis", "overtime_multiplier", "overtime_tier2_multiplier", "overtime_tier2_after_weekly_hours")
 
 
 def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organization_id: int) -> PayrollPolicy:
@@ -484,7 +554,8 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
         ot = policy.overtime_rule
         if ot:
             for field, value in overtime_update.items():
-                if value is not None and hasattr(ot, field):
+                # The explicit-rate fields may be cleared back to "not set" (None); the switches may not.
+                if (value is not None or field in _OVERTIME_RATE_FIELDS) and hasattr(ot, field):
                     setattr(ot, field, value)
         else:
             db.add(PolicyOvertimeRule(policy_id=policy.id, **{k: v for k, v in overtime_update.items() if v is not None}))
@@ -519,11 +590,19 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
     # so later edits don't need to touch it again.
     if policy.configured_at is None:
         policy.configured_at = datetime.now(timezone.utc)
+        # Lazy per-organization naming: an existing organization's policy still carrying the generic seeded name
+        # becomes "<Organization name> policy" on its first admin save (no calculation changes; an explicit name
+        # in the request wins, and a custom name is never overwritten).
+        if "name" not in updates and (policy.name or "").strip() == DEFAULT_POLICY_NAME:
+            policy.name = _org_policy_name(db, organization_id)
+            if "name" in old_scalars:
+                old_scalars["name"] = policy.name  # a system rename is not an admin change: no "policy changed" email
 
     db.commit()
     db.refresh(policy)
     log_activity(db, organization_id, f"Payroll policy '{policy.name}' updated.", ActivityStatus.SUCCESS)
     policy.policy_locks = locks
+    _attach_standard_day(db, policy, organization_id)
     _notify_policy_changed(db, policy, old_scalars, old_overtime, old_allowances, organization_id)
     return policy
 
@@ -566,7 +645,7 @@ def set_integration_enabled(
 _POLICY_CURATED_FIELDS = (
     "name", "description", "status", "effective_date", "calculation_mode",
     "basic_pct", "hra_pct", "bank_export_format", "attendance_required",
-    "ctc_includes_employer_contributions",
+    "ctc_includes_employer_contributions", "standard_day_minutes",
 )
 
 
@@ -582,6 +661,11 @@ def _policy_overtime_snapshot(policy: PayrollPolicy) -> dict:
         "enabled": bool(ot.enabled),
         "minimum_overtime_minutes": ot.minimum_overtime_minutes,
         "approval_required": bool(ot.approval_required),
+        "overtime_basis": ot.overtime_basis,
+        "overtime_base": ot.overtime_base,
+        "overtime_multiplier": str(ot.overtime_multiplier) if ot.overtime_multiplier is not None else None,
+        "overtime_tier2_multiplier": str(ot.overtime_tier2_multiplier) if ot.overtime_tier2_multiplier is not None else None,
+        "overtime_tier2_after_weekly_hours": str(ot.overtime_tier2_after_weekly_hours) if ot.overtime_tier2_after_weekly_hours is not None else None,
     }
 
 

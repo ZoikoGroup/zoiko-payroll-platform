@@ -100,3 +100,18 @@ body {
 .scrollbar-hide::-webkit-scrollbar {
   display: none; /* Chrome, Safari, Chromium Edge */
 }
+
+/* Native date / time pickers draw their calendar and clock icons with the browser's own control theme. In the dark theme that theme must be
+   "dark" or the icons are drawn dark-on-dark and vanish. Applies app-wide (Attendance, Policy, Payroll Runs, Employees, Compliance ...). */
+:root { color-scheme: light; }
+.dark,
+.dark input,
+.dark select,
+.dark textarea,
+.dark input[type="date"],
+.dark input[type="time"],
+.dark input[type="datetime-local"],
+.dark input[type="month"],
+.dark input[type="week"] {
+  color-scheme: dark;
+}

@@ -52,6 +52,7 @@ export default function HKStatutoryProfilePanel({ employee, onClose, focusField 
   const [history, setHistory] = useState([]);
   const [changes, setChanges] = useState({});
   const [effectiveFrom, setEffectiveFrom] = useState(new Date().toISOString().slice(0, 10));
+  const [effectiveTouched, setEffectiveTouched] = useState(false);
   const [reason, setReason] = useState("");
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -66,6 +67,14 @@ export default function HKStatutoryProfilePanel({ employee, onClose, focusField 
       .catch((err) => { if (alive) setError(err?.message || "Could not load the statutory profile history."); });
     return () => { alive = false; };
   }, [employee.id, version]);
+
+  // The FIRST profile of an existing employee must start when employment did, or every payroll for an earlier period stays blocked ("no version in
+  // force on the pay date"). Until the person picks a date, default to the date of joining when no version exists yet; later versions default to today.
+  useEffect(() => {
+    if (effectiveTouched || history.length > 0) return;
+    const joined = String(employee.dateOfJoining || employee.date_of_joining || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(joined)) setEffectiveFrom(joined);  // eslint-disable-line react-hooks/set-state-in-effect
+  }, [history, effectiveTouched, employee.dateOfJoining, employee.date_of_joining]);
 
   // Deep link from a readiness card: scroll to and focus the named field once the form is on screen.
   useEffect(() => {
@@ -150,7 +159,7 @@ export default function HKStatutoryProfilePanel({ employee, onClose, focusField 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className={labelCls} htmlFor="hkp-eff">Effective from</label>
-                <input id="hkp-eff" type="date" className={input} value={effectiveFrom} onChange={(e) => setEffectiveFrom(e.target.value)} required />
+                <input id="hkp-eff" type="date" className={input} value={effectiveFrom} onChange={(e) => { setEffectiveTouched(true); setEffectiveFrom(e.target.value); }} required />
               </div>
               <div>
                 <label className={labelCls} htmlFor="hkp-reason">Reason / source of the change</label>

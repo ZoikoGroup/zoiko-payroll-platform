@@ -3153,7 +3153,29 @@
     "payroll_attendance_records",
     "payroll_employees",
     "payroll_leave_allocations",
-    "payroll_leave_requests"
+    "payroll_leave_requests",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/attendance/conflicts",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "conflicts",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_attendance_records",
+    "payroll_employees",
+    "payslip_items"
    ],
    "overridden": false
   },
@@ -8191,6 +8213,7 @@
     "payroll_mx_cfdi_documents",
     "payroll_mx_payment_items",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -8716,6 +8739,7 @@
     "payroll_leave_requests",
     "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -8984,6 +9008,7 @@
     "payroll_leave_requests",
     "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -12763,6 +12788,7 @@
     "payroll_mx_ptu_allocations",
     "payroll_mx_terminations",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -14977,6 +15003,7 @@
     "payroll_mx_ptu_allocations",
     "payroll_mx_terminations",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -15196,6 +15223,7 @@
     "payroll_mx_terminations",
     "payroll_ni_relief_facts",
     "payroll_nz_corrections",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -15460,6 +15488,7 @@
     "payroll_mx_ptu_allocations",
     "payroll_mx_terminations",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -16529,6 +16558,7 @@
     "payroll_mx_payment_items",
     "payroll_ni_relief_facts",
     "payroll_nz_corrections",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -17727,6 +17757,7 @@
     "payroll_mx_terminations",
     "payroll_ni_relief_facts",
     "payroll_nz_corrections",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -17986,6 +18017,7 @@
     "payroll_mx_terminations",
     "payroll_ni_relief_facts",
     "payroll_nz_final_pay_cases",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -18227,6 +18259,47 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_nz_work_pattern_versions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/overtime",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "overtime",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_attendance_records",
+    "payroll_employees",
+    "payroll_overtime_approvals"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/overtime/decisions",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "decisions",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_overtime_approvals"
    ],
    "overridden": false
   },
@@ -20754,6 +20827,7 @@
     "payroll_mx_ptu_allocations",
     "payroll_mx_terminations",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -20795,6 +20869,7 @@
     "payroll_mx_annual_isr_adjustments",
     "payroll_mx_run_corrections",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -20895,6 +20970,7 @@
     "payroll_mx_cfdi_documents",
     "payroll_mx_payment_items",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -21014,6 +21090,7 @@
     "payroll_mx_annual_isr_adjustments",
     "payroll_mx_run_corrections",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -21056,6 +21133,7 @@
     "payroll_mx_ptu_allocations",
     "payroll_mx_terminations",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -21756,6 +21834,7 @@
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -22000,6 +22079,7 @@
     "payroll_leave_requests",
     "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
@@ -22345,6 +22425,7 @@
     "payroll_leave_requests",
     "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
+    "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",

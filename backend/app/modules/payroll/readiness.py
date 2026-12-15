@@ -1633,6 +1633,42 @@ REQUIREMENTS.append(Requirement(
 
 # ═════════════════════════════════ SERVICE ═════════════════════════════════
 
+# ═════════════════════════════ OVERTIME RULE (every country without its own overtime path) ═════════════════════════════
+
+_OVERTIME_FIX = Fix(ORG_SCREEN, "Policy > Leave & Overtime > Overtime rate: choose per day / per week and set the multiplier "
+                    "(or a Zoiko Super Admin adds the country pack's overtime keys from its spec)",
+                    path="/payroll/policy", who="org admin / payroll admin")
+
+
+def _overtime_rule_check(ctx: Ctx):
+    """Overtime is switched on but no rate exists anywhere: the run still calculates, with no overtime, so this is a warning."""
+    from app.modules.payroll.overtime_service import rule_for, _policy_context
+
+    st = _engine_state(ctx)
+    rate_map = {r.component_key: r for r in (st.get("rates") or [])}
+    if not _policy_context(ctx.db, ctx.org_id, ctx.country, rate_map)["enabled"]:
+        return None
+    rule = rule_for(ctx.db, ctx.org_id, ctx.country, rate_map)
+    return None if rule["configured"] else rule["reason"]
+
+
+def _register_overtime_rule_rows() -> None:
+    from app.modules.payroll.overtime import COUNTRY_MANAGED
+
+    for code in ("IN", "FR", "ZA", "AE", "UK", "US", "CA", "AU", "IE", "IT", "NL", "ES", "CH", "SE", "SA", "JM", "BS", "BB", "KY", "DO", "GY", "PR", "TT"):
+        if code in COUNTRY_MANAGED:
+            continue
+        REQUIREMENTS.append(Requirement(
+            key=f"{code.lower()}.org.overtime_rule", country=code, level="org", category="ORG",
+            label="Overtime rule (basis and multiplier) when overtime is enabled", fix=_OVERTIME_FIX, check=_overtime_rule_check,
+            severity="warning",
+            description="Overtime is on in the Payroll Policy but neither the country pack nor the policy gives an overtime multiplier, so no overtime is paid. "
+                        "Nothing is assumed."))
+
+
+_register_overtime_rule_rows()
+
+
 def requirements_for(country: str, level: Optional[str] = None) -> List[Requirement]:
     country = (country or "").upper()
     return [r for r in REQUIREMENTS if r.country == country and (level is None or r.level == level)]

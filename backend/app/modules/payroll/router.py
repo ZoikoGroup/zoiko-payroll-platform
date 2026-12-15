@@ -108,7 +108,7 @@ from app.modules.payroll.schemas import (
     GermanyElstamChangeListBatchResponse, GermanyElstamImportRequest, GermanyElstamImportAttemptResponse,
     GermanyElsterCertificateConfigSet, GermanyElsterTransmissionCreate,
     GermanyElsterCertificateConfigResponse, GermanyElsterTransmissionResponse,
-    AttendanceRecordCreate, BulkAttendanceRequest, AttendanceRecordResponse,
+    AttendanceRecordCreate, BulkAttendanceRequest, AttendanceConflictRequest, OvertimeDecisionRequest, AttendanceRecordResponse,
     AttendancePageResponse, EmployeeAttendanceSummaryPageResponse,
     AttendanceSummaryResponse, BulkAttendanceResponse,
     LeaveAllocationCreate, BulkLeaveRequest, LeaveAllocationResponse,
@@ -3035,7 +3035,55 @@ def bulk_save_attendance(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.bulk_save_attendance(db, data, current_user.organization_id)
+    return service.bulk_save_attendance(db, data, current_user.organization_id, actor_id=getattr(current_user, "id", None))
+
+
+@payroll_router.post(
+    "/attendance/conflicts",
+    summary="Check which attendance days a save would overwrite, and which approved runs would refuse it (read-only)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def attendance_conflicts(
+    data: AttendanceConflictRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if data.endDate < data.startDate:
+        raise BadRequestException("endDate must not be before startDate")
+    return service.check_attendance_conflicts(db, current_user.organization_id, data.employeeIds, data.startDate, data.endDate, data.dates)
+
+
+@payroll_router.get(
+    "/overtime",
+    summary="Overtime the attendance shows for a date range, with its approval state (read-only)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def list_overtime(
+    startDate: date = Query(...),
+    endDate: date = Query(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if endDate < startDate:
+        raise BadRequestException("endDate must not be before startDate")
+    from app.modules.payroll import overtime_service
+    return overtime_service.list_overtime(db, current_user.organization_id, startDate, endDate)
+
+
+@payroll_router.post(
+    "/overtime/decisions",
+    summary="Approve or reject overtime days/weeks (bulk)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def decide_overtime(
+    data: OvertimeDecisionRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import overtime_service
+    return overtime_service.decide_overtime(
+        db, current_user.organization_id, getattr(current_user, "id", None),
+        [d.model_dump(mode="json") for d in data.decisions], data.note)
 
 
 @payroll_router.post(
