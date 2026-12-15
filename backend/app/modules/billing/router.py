@@ -43,6 +43,7 @@ from app.modules.billing.models import (
     BillingCommercialAuditEvent,
     BillingPlan,
     BillingPlanVersion,
+    BillingStripeEvent,
     BillingSubscription,
     PlanVersionStatus,
     SubscriptionStatus,
@@ -1495,7 +1496,10 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
     event_id = event_dict.get("id")
     event_type = event_dict.get("type")
 
-    # Idempotency — reject replays we already processed
+    if not event_id or not event_type:
+        raise BadRequestException("Malformed Stripe event")
+
+    # Legacy dedupe (events processed before the ledger existed).
     if (
         db.query(BillingCommercialAuditEvent)
         .filter(BillingCommercialAuditEvent.stripe_event_id == event_id)
@@ -1503,6 +1507,99 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
     ):
         return {"status": "already processed"}
 
+    livemode = event_dict.get("livemode")
+
+    # Insert-first claim: the UNIQUE event_id makes exactly one delivery win.
+    claim = _claim_stripe_event(db, event_id, event_type, livemode)
+    if claim is not None:
+        return claim
+
+    # Key-mode vs event-mode: a live event reaching a test-keyed deployment
+    # (or the reverse) is a mis-wired endpoint. Acknowledge (200 — a 4xx makes
+    # Stripe retry for days) but do nothing except record the rejection.
+    mismatch = _livemode_mismatch(livemode)
+    if mismatch:
+        logger.error("[stripe-webhook] event %s rejected: %s", event_id, mismatch)
+        _finish_stripe_event(db, event_id, "rejected", error=mismatch)
+        db.add(BillingCommercialAuditEvent(
+            event_type="STRIPE_EVENT_REJECTED_LIVEMODE",
+            payload={"event_type": event_type, "livemode": livemode, "reason": mismatch},
+            stripe_event_id=event_id,
+        ))
+        db.commit()
+        return {"status": "rejected", "reason": "livemode_mismatch"}
+
+    try:
+        result = _process_stripe_event(db, event_dict, event_id, event_type)
+    except Exception as exc:  # noqa: BLE001 — recorded, then re-raised so Stripe retries
+        db.rollback()
+        _finish_stripe_event(db, event_id, "failed", error=f"{type(exc).__name__}: {exc}"[:1000])
+        raise
+
+    # Every branch leaves an audit row: if the branch wrote none (e.g. an
+    # unknown subscription, a foreign checkout) record that it was seen.
+    if not db.query(BillingCommercialAuditEvent).filter(
+            BillingCommercialAuditEvent.stripe_event_id == event_id).first():
+        db.add(BillingCommercialAuditEvent(
+            event_type="STRIPE_EVENT_NO_ACTION",
+            payload={"event_type": event_type, "reason": "no matching local record"},
+            stripe_event_id=event_id,
+        ))
+    _finish_stripe_event(db, event_id, "processed")
+    return result
+
+
+_STALE_CLAIM = timedelta(minutes=5)
+
+
+def _claim_stripe_event(db: Session, event_id: str, event_type: str, livemode) -> Optional[dict]:
+    """Insert the ledger row. Returns a response dict if this delivery must NOT
+    be processed (duplicate / in flight), or None if the caller now owns it."""
+    from sqlalchemy.exc import IntegrityError
+    try:
+        db.add(BillingStripeEvent(event_id=event_id, event_type=event_type, livemode=livemode,
+                                  status="processing", received_at=datetime.utcnow()))
+        db.commit()
+        return None
+    except IntegrityError:
+        db.rollback()
+    row = db.query(BillingStripeEvent).filter(BillingStripeEvent.event_id == event_id).first()
+    if row is None:
+        return {"status": "already processed"}
+    if row.status in ("processed", "rejected"):
+        return {"status": "already processed"}
+    stale = row.status == "processing" and (datetime.utcnow() - row.received_at) > _STALE_CLAIM
+    if row.status == "failed" or stale:
+        # Reclaim atomically: only one retry flips the row back to processing.
+        updated = (
+            db.query(BillingStripeEvent)
+            .filter(BillingStripeEvent.id == row.id, BillingStripeEvent.status == row.status)
+            .update({"status": "processing", "received_at": datetime.utcnow(), "error": None})
+        )
+        db.commit()
+        return None if updated else {"status": "in progress"}
+    return {"status": "in progress"}
+
+
+def _finish_stripe_event(db: Session, event_id: str, status: str, *, error: Optional[str] = None) -> None:
+    db.query(BillingStripeEvent).filter(BillingStripeEvent.event_id == event_id).update(
+        {"status": status, "error": error, "completed_at": datetime.utcnow()})
+    db.commit()
+
+
+def _livemode_mismatch(livemode) -> Optional[str]:
+    key = settings.STRIPE_SECRET_KEY or ""
+    if not key:
+        return None  # nothing configured to compare against
+    key_is_live = key.startswith(("sk_live_", "rk_live_"))
+    if key_is_live and livemode is not True:
+        return "test-mode (or unmarked) event received by a live-keyed deployment"
+    if not key_is_live and livemode is True:
+        return "live-mode event received by a test-keyed deployment"
+    return None
+
+
+def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_type: str) -> dict:
     data_object = (event_dict.get("data") or {}).get("object") or {}
 
     # Stripe emits async_payment_succeeded for delayed payment methods (e.g.

@@ -570,6 +570,26 @@ class BillingCommercialAuditEvent(Base):
         return f"<BillingCommercialAuditEvent id={self.id} event_type={self.event_type} org_id={self.organization_id}>"
 
 
+class BillingStripeEvent(Base):
+    """Insert-first ledger of every Stripe webhook delivery (Batch A item 2).
+
+    ``event_id`` is UNIQUE: the first delivery claims the row *before* any
+    work, so concurrent/duplicate deliveries cannot both process. A delivery
+    that failed mid-way is marked ``failed`` and may be reclaimed by Stripe's
+    retry; ``processed``/``rejected`` are terminal.
+    """
+    __tablename__ = "billing_stripe_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_id = Column(String(100), nullable=False, unique=True, index=True)
+    event_type = Column(String(100), nullable=False, index=True)
+    livemode = Column(Boolean, nullable=True)
+    status = Column(String(20), nullable=False, default="processing", index=True)
+    error = Column(Text, nullable=True)
+    received_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+
+
 # ── Billing documents (billing overhaul P4) ──────────────────────────────
 
 class BillingDocumentKind(str, enum.Enum):

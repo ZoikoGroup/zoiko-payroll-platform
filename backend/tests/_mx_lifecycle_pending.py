@@ -46,4 +46,4 @@ SOCIAL_SIGN_IN_TABLES = {"user_oauth_identities", "oauth_pending", "organization
 
 # Billing overhaul P4 (d304f3ca7228): billing document center tables, pending
 # on top of every earlier stamp.
-BILLING_OVERHAUL_TABLES = {"billing_documents", "billing_document_sequences"}
+BILLING_OVERHAUL_TABLES = {"billing_documents", "billing_document_sequences", "billing_stripe_events"}  # + Batch A item 2 webhook ledger d1a7c3e9b5f2
