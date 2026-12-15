@@ -18,6 +18,9 @@ export const listAllSubscriptions = (params) =>
 
 export const listPublishedPlans = () => apiFetch("/api/billing/plans");
 
+// Every plan and version in any status, plus Enterprise as an order-form column.
+export const getEntitlementMatrix = () => apiFetch("/api/super-admin/billing/entitlement-matrix");
+
 export const createBillingPlan = (payload) =>
   apiFetch("/api/super-admin/billing/plans", { method: "POST", body: payload });
 

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Layers, RefreshCcw, Plus, Check } from "lucide-react";
+import { Layers, RefreshCcw, Plus, Check, X } from "lucide-react";
 import StatusPill from "../../components/StatusPill";
 import CountryLimitOverrideDialog from "../../components/superAdmin/CountryLimitOverrideDialog";
 import { isDowngradeBlockedError } from "../../utils/planLimits";
 import { useToast } from "../../context/ToastContext";
 import {
-  listPublishedPlans,
+  getEntitlementMatrix,
   createBillingPlan,
   createBillingPlanVersion,
   transitionPlanVersionStatus,
@@ -28,10 +28,39 @@ function SectionCard({ title, children }) {
   );
 }
 
-// Same feature_key -> label convention as PlanSelectionPage.jsx's
-// self-service plan cards, reused here rather than inventing a second one.
-function humanizeFeatureKey(key) {
-  return key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+const STATUS_FILTERS = [
+  { value: "PUBLISHED", label: "Published" },
+  { value: "APPROVED", label: "Approved" },
+  { value: "DRAFT", label: "Draft" },
+  { value: "RETIRED", label: "Retired" },
+  { value: "ORDER_FORM", label: "Order-form plans" },
+];
+const STATUS_PILL = {
+  PUBLISHED: { pill: "active", label: "Published" },
+  APPROVED: { pill: "pending", label: "Approved" },
+  DRAFT: { pill: "inactive", label: "Draft" },
+  RETIRED: { pill: "deactivated", label: "Retired" },
+  ORDER_FORM: { pill: "pending", label: "Order form" },
+};
+
+// One cell of the plan catalog. Always text or an icon with a text
+// alternative, never colour alone: "no" is a cross, "yes" a tick, a cap is its
+// number, "unlimited" says so, and "—" appears only where the question does
+// not apply (Enterprise limits are set per customer in the order form).
+function MatrixCell({ cell }) {
+  if (!cell || cell.state === "na") {
+    return <span className="text-foreground-disabled" title="Set per customer in the order form">—</span>;
+  }
+  if (cell.state === "yes") {
+    return <Check size={15} className="text-success" aria-label="Included" role="img" />;
+  }
+  if (cell.state === "no") {
+    return <X size={15} className="text-foreground-muted" aria-label="Not included" role="img" />;
+  }
+  if (cell.state === "unlimited") {
+    return <span className="font-medium text-foreground">Unlimited</span>;
+  }
+  return <span className="font-medium text-foreground">{cell.value}</span>;
 }
 
 const inputCls = "rounded-lg border border-border bg-surface py-2 px-3 text-sm text-foreground";
@@ -39,7 +68,8 @@ const btnCls = "flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text
 
 export default function PlansEntitlementsPage() {
   const { addToast } = useToast() || {};
-  const [plans, setPlans] = useState([]);
+  const [matrix, setMatrix] = useState({ keys: [], columns: [] });
+  const [shownStatuses, setShownStatuses] = useState(["PUBLISHED", "APPROVED", "DRAFT", "RETIRED", "ORDER_FORM"]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -52,17 +82,16 @@ export default function PlansEntitlementsPage() {
   const [overrides, setOverrides] = useState([]);
   const [newOverride, setNewOverride] = useState({ featureKey: "", limitValue: "", reason: "", expiresAt: "" });
 
-  const featureKeys = useMemo(() => {
-    const keys = new Set();
-    plans.forEach((p) => Object.keys(p.entitlement_flags || {}).forEach((k) => keys.add(k)));
-    return Array.from(keys).sort();
-  }, [plans]);
+  const visibleColumns = useMemo(
+    () => matrix.columns.filter((c) => shownStatuses.includes(c.status)),
+    [matrix, shownStatuses],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listPublishedPlans();
-      setPlans(res || []);
+      const mx = await getEntitlementMatrix();
+      setMatrix(mx || { keys: [], columns: [] });
     } catch (err) {
       addToast?.(err.message, "error");
     } finally {
@@ -197,63 +226,87 @@ export default function PlansEntitlementsPage() {
         </button>
       </div>
 
-      <SectionCard title="Published Plans">
-        {plans.length === 0 && !loading ? (
-          <p className="text-sm text-foreground-disabled">No published plans yet.</p>
+      <SectionCard title="Plan catalog">
+        <div className="mb-3 flex flex-wrap items-center gap-3 text-xs text-foreground-muted" role="group" aria-label="Show plan versions with status">
+          {STATUS_FILTERS.map(({ value, label }) => (
+            <label key={value} className="inline-flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={shownStatuses.includes(value)}
+                onChange={(e) =>
+                  setShownStatuses((cur) => (e.target.checked ? [...cur, value] : cur.filter((v) => v !== value)))
+                }
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        {visibleColumns.length === 0 && !loading ? (
+          <p className="text-sm text-foreground-disabled">No plans match the selected statuses.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm min-w-[560px]">
               <thead>
                 <tr>
-                  <th className="w-48 px-3 py-3 text-left align-bottom text-xs font-semibold uppercase tracking-wider text-foreground-muted">
+                  <th className="w-56 px-3 py-3 text-left align-bottom text-xs font-semibold uppercase tracking-wider text-foreground-muted">
                     Entitlement
                   </th>
-                  {plans.map((p) => (
-                    <th key={p.plan_version_id} className="border-l border-border-light px-3 py-3 text-left align-bottom">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className="text-sm font-semibold text-foreground"
-                          title={`plan_id=${p.plan_id} · plan_version_id=${p.plan_version_id}`}
-                        >
-                          {p.name}
-                        </span>
-                        <StatusPill status="active" label="Published" />
-                      </div>
-                      <p className="mt-1 text-xs text-foreground-muted">{p.code} · v{p.version}</p>
-                      <p className="mt-1.5 text-lg font-bold text-foreground">
-                        ${p.monthly_price_usd}
-                        <span className="text-xs font-normal text-foreground-muted">/mo</span>
-                      </p>
-                    </th>
-                  ))}
+                  {visibleColumns.map((c) => {
+                    const meta = STATUS_PILL[c.status] || STATUS_PILL.DRAFT;
+                    const muted = c.status !== "PUBLISHED" && c.status !== "ORDER_FORM";
+                    return (
+                      <th
+                        key={`${c.plan_code}-${c.version ?? "of"}`}
+                        className={`border-l border-border-light px-3 py-3 text-left align-bottom ${muted ? "opacity-60" : ""}`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-foreground">{c.plan_name}</span>
+                          <StatusPill status={meta.pill} label={meta.label} />
+                          {c.is_current && <span className="text-xs font-medium text-success">Current</span>}
+                        </div>
+                        <p className="mt-1 text-xs text-foreground-muted">
+                          {c.plan_code}{c.version != null ? ` · v${c.version}` : ""}
+                        </p>
+                        {c.monthly_price_usd != null && (
+                          <p className="mt-1.5 text-lg font-bold text-foreground">
+                            ${c.monthly_price_usd}
+                            <span className="text-xs font-normal text-foreground-muted">/mo</span>
+                          </p>
+                        )}
+                        {c.note && <p className="mt-1 text-xs text-foreground-muted">{c.note}</p>}
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
-                {featureKeys.map((key) => (
-                  <tr key={key} className="border-t border-border-light">
-                    <td className="px-3 py-2.5 text-foreground-secondary">{humanizeFeatureKey(key)}</td>
-                    {plans.map((p) => {
-                      const flags = p.entitlement_flags || {};
-                      const has = Object.prototype.hasOwnProperty.call(flags, key);
-                      const val = flags[key];
+                {matrix.keys.map((k) => (
+                  <tr key={k.key} className="border-t border-border-light">
+                    <td className="px-3 py-2.5 text-foreground-secondary" title={k.help || undefined}>
+                      {k.label}
+                      {k.enforced === false && (
+                        <span className="ml-2 rounded bg-surface-muted px-1.5 py-0.5 text-[10px] text-foreground-muted">
+                          not enforced yet
+                        </span>
+                      )}
+                    </td>
+                    {visibleColumns.map((c) => {
+                      const muted = c.status !== "PUBLISHED" && c.status !== "ORDER_FORM";
                       return (
-                        <td key={p.plan_version_id} className="border-l border-border-light px-3 py-2.5">
-                          {!has ? (
-                            <span className="text-foreground-disabled">—</span>
-                          ) : val == null ? (
-                            <Check size={15} className="text-success" />
-                          ) : (
-                            <span className="font-medium text-foreground">{val}</span>
-                          )}
+                        <td
+                          key={`${c.plan_code}-${c.version ?? "of"}`}
+                          className={`border-l border-border-light px-3 py-2.5 ${muted ? "opacity-60" : ""}`}
+                        >
+                          <MatrixCell cell={c.cells[k.key]} />
                         </td>
                       );
                     })}
                   </tr>
                 ))}
-                {featureKeys.length === 0 && (
+                {matrix.keys.length === 0 && (
                   <tr className="border-t border-border-light">
-                    <td colSpan={plans.length + 1} className="px-3 py-4 text-foreground-disabled">
-                      No entitlement flags on any published plan.
+                    <td colSpan={visibleColumns.length + 1} className="px-3 py-4 text-foreground-disabled">
+                      No entitlements are defined yet.
                     </td>
                   </tr>
                 )}

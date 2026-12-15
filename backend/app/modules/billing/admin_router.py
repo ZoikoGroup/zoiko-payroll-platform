@@ -111,6 +111,15 @@ def _price_item_view(i) -> dict:
             "published_by_user_id": i.published_by_user_id, "replaces_item_id": i.replaces_item_id}
 
 
+@router.get("/entitlement-matrix")
+def get_entitlement_matrix(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Every plan and version (draft, approved, published, retired), plus
+    Enterprise as an order-form column when it has no versions."""
+    from app.modules.billing.entitlement_matrix import build_entitlement_matrix
+
+    return build_entitlement_matrix(db)
+
+
 @router.get("/price-catalog")
 def list_price_catalog(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
     return {"items": [_price_item_view(i) for i in plan_catalog.list_price_items(db)]}
