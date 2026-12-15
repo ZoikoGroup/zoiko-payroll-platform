@@ -187,3 +187,16 @@ def test_edit_makes_a_new_draft_copy_and_what_changed_lists_only_the_differences
     got = {c["key"]: (c["from"], c["to"]) for c in diff["changes"]}
     assert got == {"max_entities": (2, 5), "assist": ("absent", None)}         # nothing else changed
     assert all(c["label"] for c in diff["changes"])
+
+
+def test_create_plan_is_all_or_nothing_a_failing_price_leaves_no_plan_or_version(client, headers):
+    from app.modules.billing.models import BillingPlan as _P, BillingPlanVersion as _V
+    r = _create(client, headers, code="ATOMIC_X", monthly_price="-5")
+    assert r.status_code == 400, r.text
+    s = SessionLocal()
+    try:
+        assert s.query(_P).filter_by(code="ATOMIC_X").count() == 0
+        assert s.query(BillingPriceCatalogItem).filter_by(component_type="ATOMIC_X").count() == 0
+    finally:
+        s.close()
+    assert _create(client, headers, code="ATOMIC_X").status_code == 200        # the code is still free

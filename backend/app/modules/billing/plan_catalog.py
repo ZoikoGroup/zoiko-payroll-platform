@@ -566,14 +566,25 @@ def create_plan_with_draft(db: Session, *, code: str, name: str, flags: Optional
     price is given) a DRAFT price for a second admin to approve. Nothing is live until a different Super Admin
     approves and publishes the version and the price."""
     clean = _clean_flags(flags)
-    plan = create_plan(db=db, code=code, name=name, actor_user_id=actor_user_id)
-    version = create_plan_version(db, plan.id, {}, {}, actor_user_id)
-    for key, value in clean.items():
-        add_entitlement_flag(db, version.id, key, value, actor_user_id)
-    price = None
-    if monthly_price not in (None, ""):
-        price = propose_price_item(db, component_type=plan.code, currency=currency or "USD", unit_amount=monthly_price,
-                                   actor_user_id=actor_user_id, reason=f"Initial price for new plan {plan.code}")
+    # ONE transaction: the helpers below each commit, so for this call a commit only flushes; the single real commit
+    # is at the end, and any failure rolls the plan, version, limits and price back together.
+    real_commit = db.commit
+    db.commit = db.flush
+    try:
+        plan = create_plan(db=db, code=code, name=name, actor_user_id=actor_user_id)
+        version = create_plan_version(db, plan.id, {}, {}, actor_user_id)
+        for key, value in clean.items():
+            add_entitlement_flag(db, version.id, key, value, actor_user_id)
+        price = None
+        if monthly_price not in (None, ""):
+            price = propose_price_item(db, component_type=plan.code, currency=currency or "USD", unit_amount=monthly_price,
+                                       actor_user_id=actor_user_id, reason=f"Initial price for new plan {plan.code}")
+    except BaseException:
+        db.commit = real_commit
+        db.rollback()
+        raise
+    db.commit = real_commit
+    db.commit()
     db.refresh(version)
     return {"plan": plan, "version": version, "price": price}
 
