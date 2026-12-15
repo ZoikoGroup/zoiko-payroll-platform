@@ -182,11 +182,13 @@ def issue_document(
     tax_amount=Decimal("0"), issued_at: Optional[datetime] = None, reference: Optional[str] = None,
     note: Optional[str] = None, billing_invoice_id: Optional[int] = None, credit_note_id: Optional[int] = None,
     order_form_id: Optional[int] = None, actor_user_id: Optional[int] = None,
-    stripe_object_id: Optional[str] = None,
+    stripe_object_id: Optional[str] = None, commit: bool = True,
 ) -> BillingDocument:
     """Issue a Zoiko document: allocate its number, render and store its PDF,
     audit BILLING_DOCUMENT_ISSUED. Commits (number + document + audit in one
-    transaction)."""
+    transaction). With ``commit=False`` the caller owns the transaction: the
+    work is only flushed, and on failure nothing is rolled back here - the
+    caller's rollback releases the number, keeping numbering gap-free."""
     from app.modules.organizations.models import Organization
 
     org = db.query(Organization).filter(Organization.id == organization_id).first()
@@ -214,11 +216,14 @@ def issue_document(
             payload={"document_id": document.id, "number": number, "kind": kind, "currency": currency,
                      "total": str(total)},
         ))
-        db.commit()
+        if commit:
+            db.commit()
     except Exception:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise
-    db.refresh(document)
+    if commit:
+        db.refresh(document)
     return document
 
 
@@ -314,7 +319,7 @@ def issue_order_form_document(db: Session, order_form, *, actor_user_id: Optiona
 
 
 def issue_credit_note_document(db: Session, credit_note, invoice, *, actor_user_id: Optional[int] = None,
-                               stripe_object_id: Optional[str] = None) -> BillingDocument:
+                               stripe_object_id: Optional[str] = None, commit: bool = True) -> BillingDocument:
     reference_doc = (
         db.query(BillingDocument).filter(BillingDocument.billing_invoice_id == invoice.id).first()
         if invoice is not None else None
@@ -326,7 +331,7 @@ def issue_credit_note_document(db: Session, credit_note, invoice, *, actor_user_
         currency=invoice.currency, lines=[{"description": credit_note.reason or "Credit", "quantity": 1,
                                            "amount": Decimal(str(credit_note.amount or 0))}],
         reference=reference, billing_invoice_id=invoice.id, credit_note_id=credit_note.id,
-        actor_user_id=actor_user_id, stripe_object_id=stripe_object_id,
+        actor_user_id=actor_user_id, stripe_object_id=stripe_object_id, commit=commit,
     )
 
 

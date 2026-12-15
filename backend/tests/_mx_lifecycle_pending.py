@@ -33,8 +33,18 @@ LOGIN_IDENTITY_TABLES = {"login_identities"}
 LOGIN_IDENTITY_COLUMNS = {"users": {"identity_id"}}
 
 
+# Batch A item 4 (f3c9e5a7b1d4): credit-note integrity columns on existing billing tables, pending on every earlier stamp.
+BILLING_CREDIT_NOTE_COLUMNS = {"billing_invoices": {"amount_credited"}, "billing_credit_notes": {"stripe_credit_note_id"}}
+
+
 def pop_login_identity_columns(columns: dict) -> bool:
-    """Remove users.identity_id (multi-org M1) from a pending-columns map; other pending users columns stay."""
+    """Remove users.identity_id (multi-org M1) from a pending-columns map; other pending users columns stay.
+    Also drops the Batch A billing credit-note columns, which every caller of this helper has pending too."""
+    for table, cols in BILLING_CREDIT_NOTE_COLUMNS.items():
+        if table in columns:
+            columns[table] -= cols
+            if not columns[table]:
+                del columns[table]
     users = columns.get("users")
     if not users or "identity_id" not in users:
         return False

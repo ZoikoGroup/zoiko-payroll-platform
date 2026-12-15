@@ -48,6 +48,7 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -362,9 +363,16 @@ class BillingInvoice(Base):
     tax_amount = Column(Numeric(12, 2), default=0, nullable=False)
     currency = Column(String(3), nullable=False)
     issued_at = Column(DateTime, nullable=True)
+    # Sum of credit notes issued against this invoice (Batch A item 4). The
+    # check constraint is the DB-level guarantee that credits never exceed it.
+    amount_credited = Column(Numeric(12, 2), default=0, server_default="0", nullable=False)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("amount_credited >= 0 AND amount_credited <= total", name="ck_billing_invoice_credited_range"),
+    )
 
     def __repr__(self):
         return f"<BillingInvoice id={self.id} org_id={self.organization_id} status={self.status} total={self.total}>"
@@ -395,6 +403,8 @@ class BillingCreditNote(Base):
     reason = Column(Text, nullable=False)
     amount = Column(Numeric(12, 2), nullable=False)
     approved_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    # Stripe's credit note id: one local note per Stripe note, never two.
+    stripe_credit_note_id = Column(String(100), nullable=True, unique=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
