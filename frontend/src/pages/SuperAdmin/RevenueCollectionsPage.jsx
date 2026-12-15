@@ -557,7 +557,7 @@ export default function RevenueCollectionsPage() {
               detail={[
                 pastDue.length ? `${pastDue.length} organization(s) past due` : "Nobody is past due.",
                 overdueRows.length ? `Overdue (past due date): ${overdueRows.map((r) => money(r.overdue, r.currency)).join(", ")}` : null,
-              ].filter(Boolean).join(" · ")}
+              ].filter(Boolean).join(" Â· ")}
             >
               <Amounts rows={totals.filter((r) => Number(r.outstanding) > 0)} field="outstanding" empty="Nothing owed" />
             </Kpi>
