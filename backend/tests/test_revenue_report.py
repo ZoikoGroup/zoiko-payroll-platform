@@ -233,7 +233,7 @@ def test_collected_and_outstanding_by_invoice_status():
     _invoice(org, sub, "VOID", "50.00")
     r = _report(jurisdiction="Testland Invoices")
     assert r["invoice_totals_by_currency"] == [
-        {"currency": "USD", "billed": "200.00", "paid": "100.00", "outstanding": "50.00"}
+        {"currency": "USD", "billed": "200.00", "paid": "100.00", "outstanding": "50.00", "overdue": "0"}
     ]
     [row] = r["paying_subscriptions"]
     assert row["invoices_in_period"] == 5 and row["collected_in_period"] == [{"currency": "USD", "total": "100.00"}]
@@ -275,3 +275,33 @@ def test_past_due_without_a_dunning_row_is_still_listed():
     [row] = r["past_due"]
     assert row["organization_id"] == org.id and row["dunning_stage"] is None
     assert row["billing_currency"] == "USD" and row["organization_code"] == org.organization_code
+
+
+def test_overdue_is_outstanding_and_past_its_due_date():
+    from datetime import date
+    org = _org("Testland Overdue")
+    sub = _sub(org, _pro, stripe_id="sub_OD")
+    late = _invoice(org, sub, "OPEN", "30.00")
+    late.due_date = date.today() - timedelta(days=3)
+    soon = _invoice(org, sub, "OPEN", "20.00")
+    soon.due_date = date.today() + timedelta(days=3)
+    paid = _invoice(org, sub, "PAID", "10.00")
+    paid.due_date = date.today() - timedelta(days=9)
+    _db.commit()
+    r = _report(jurisdiction="Testland Overdue")
+    [t] = r["invoice_totals_by_currency"]
+    assert (t["outstanding"], t["overdue"], t["paid"]) == ("50.00", "30.00", "10.00")
+    assert {i["due_date"] for i in r["invoices"]} >= {late.due_date.isoformat()}
+
+
+def test_organization_filter_limits_every_number_to_one_org():
+    a, b = _org("Testland OrgFilter"), _org("Testland OrgFilter")
+    sa, sb = _sub(a, _pro, stripe_id="sub_OFA"), _sub(b, _pro, stripe_id="sub_OFB")
+    _invoice(a, sa, "PAID", "40.00")
+    _invoice(b, sb, "PAID", "70.00")
+    both = _report(jurisdiction="Testland OrgFilter")
+    only_a = _report(jurisdiction="Testland OrgFilter", organization_id=a.id)
+    assert both["invoice_totals_by_currency"][0]["paid"] == "110.00"
+    assert only_a["invoice_totals_by_currency"][0]["paid"] == "40.00"
+    assert {r["organization_id"] for r in only_a["paying_subscriptions"]} == {a.id}
+    assert {"id": a.id, "name": a.organization_name} in only_a["filter_options"]["organizations"]

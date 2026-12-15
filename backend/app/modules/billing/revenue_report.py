@@ -135,6 +135,7 @@ def build_revenue_report(
     status: Optional[str] = None,
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
+    organization_id: Optional[int] = None,
 ) -> dict:
     from app.modules.organizations.models import Organization
 
@@ -149,7 +150,8 @@ def build_revenue_report(
     # ── Batched reads ────────────────────────────────────────────────────
     orgs = db.query(Organization).order_by(Organization.organization_name.asc()).all()
     subs = {s.organization_id: s for s in db.query(BillingSubscription).all()}
-    order_form_by_org = {f.organization_id: f for f in db.query(EnterpriseOrderForm).all()}
+    order_form_by_org = {f.organization_id: f for f in db.query(EnterpriseOrderForm)
+                         .filter(EnterpriseOrderForm.acceptance_status == "ACCEPTED").all()}   # drafts/sent are not revenue
     order_form_orgs = set(order_form_by_org)
     plan_by_version = {
         v.id: (p.code, p.name)
@@ -195,6 +197,8 @@ def build_revenue_report(
     org_billing_currency: dict[int, Optional[str]] = {}
 
     for org in orgs:
+        if organization_id is not None and org.id != organization_id:
+            continue
         if jurisdiction and org.country != jurisdiction:
             continue
         sub = subs.get(org.id)
@@ -374,10 +378,14 @@ def build_revenue_report(
             "currency": inv_currency,
             "issued_at": _z(inv.issued_at),
             "stripe_invoice_id": inv.stripe_invoice_id,
+            "number": inv.number,
+            "due_date": inv.due_date.isoformat() if inv.due_date else None,
+            "paid_at": _z(inv.paid_at),
         })
         if inv.status in NOT_BILLED_STATUSES or not inv_currency:
             continue
-        t = totals.setdefault(inv_currency, {"billed": Decimal("0"), "paid": Decimal("0"), "outstanding": Decimal("0")})
+        t = totals.setdefault(inv_currency, {"billed": Decimal("0"), "paid": Decimal("0"), "outstanding": Decimal("0"),
+                                             "overdue": Decimal("0")})
         crow = country_rows.setdefault((org.country or UNASSIGNED_COUNTRY, inv_currency), {
             "organization_ids": set(), "paying": 0, "in_trial": 0, "mrr": Decimal("0"),
             "billed": Decimal("0"), "paid": Decimal("0"), "outstanding": Decimal("0"),
@@ -393,6 +401,9 @@ def build_revenue_report(
         elif inv.status in OUTSTANDING_STATUSES:
             t["outstanding"] += amount
             crow["outstanding"] += amount
+            # Overdue = outstanding AND past its due date (an invoice with no due date counts only when its status says so).
+            if (inv.due_date < date.today()) if inv.due_date else inv.status in ("PAST_DUE", "OVERDUE"):
+                t["overdue"] += amount
     invoice_list.sort(key=lambda i: i["issued_at"] or datetime.min, reverse=True)
 
     # ── Past due (PAST_DUE subscriptions, with or without a dunning row) ─
@@ -469,6 +480,7 @@ def build_revenue_report(
         "invoices": invoice_list,
         "filter_options": {
             "jurisdictions": sorted({o.country for o in orgs if o.country}),
+            "organizations": [{"id": o.id, "name": o.organization_name} for o in orgs],
             "currencies": sorted(
                 {c for c in org_billing_currency.values() if c}
                 | {(i.currency or "").upper() for i in all_invoices if i.currency}
