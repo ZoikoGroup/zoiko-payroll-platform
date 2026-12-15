@@ -252,6 +252,8 @@ def create_special_run(db: Session, organization_id: int, payload: dict, actor_i
     end = nzs._as_date(payload.get("periodEnd") or pay_date, "periodEnd")
     if end < start:
         raise BadRequestException("periodEnd cannot be before periodStart.")
+    from app.modules.payroll.service import enforce_run_period_has_started as _started
+    _started(db, organization_id, start)
     employee_ids = [int(e) for e in payload.get("employeeIds") or []]
     if not employee_ids:
         raise BadRequestException("A special run names its employees.")

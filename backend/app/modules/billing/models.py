@@ -45,9 +45,11 @@ super_admin models — it only references their primary keys via ForeignKey.
 import enum
 from datetime import datetime
 
+from sqlalchemy import event
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -103,6 +105,7 @@ class CatalogItemStatus(str, enum.Enum):
     DRAFT = "DRAFT"
     APPROVED = "APPROVED"
     PUBLISHED = "PUBLISHED"
+    RETIRED = "RETIRED"   # replaced by a newer published price
 
 
 class DunningStage(str, enum.Enum):
@@ -147,12 +150,23 @@ class BillingPlanVersion(Base):
     feature_set = Column(JSON, nullable=True)
     scale_limits = Column(JSON, nullable=True)
     stripe_price_id = Column(String(100), nullable=True, index=True)
+    # Maker-checker (Batch A item 5). created_by is always recorded; approver /
+    # publisher are recorded when the human (HTTP) path ran with enforcement.
+    # NULL = legacy or system-seeded, never a person who authored the version.
+    created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    published_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     __table_args__ = (
         UniqueConstraint("plan_id", "version", name="uq_billing_plan_version_plan_version"),
+        CheckConstraint(
+            "(approved_by_user_id IS NULL OR created_by_user_id IS NULL OR approved_by_user_id <> created_by_user_id)"
+            " AND (published_by_user_id IS NULL OR created_by_user_id IS NULL OR published_by_user_id <> created_by_user_id)",
+            name="ck_plan_version_maker_checker"),
     )
 
     def __repr__(self):
@@ -298,9 +312,24 @@ class BillingPriceCatalogItem(Base):
     currency = Column(String(3), nullable=False)
     unit_amount = Column(Numeric(12, 2), nullable=False)
     status = Column(String(20), default=CatalogItemStatus.DRAFT.value, nullable=False)
+    # Maker-checker for price changes (Batch A item 5). NULL = seeded/legacy.
+    created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    published_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    # Published rows of one component are SUMMED by the resolver, so a price
+    # change must retire the row it replaces in the same step.
+    replaces_item_id = Column(Integer, ForeignKey("billing_price_catalog_items.id"), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "(approved_by_user_id IS NULL OR created_by_user_id IS NULL OR approved_by_user_id <> created_by_user_id)"
+            " AND (published_by_user_id IS NULL OR created_by_user_id IS NULL OR published_by_user_id <> created_by_user_id)",
+            name="ck_price_item_maker_checker"),
+    )
 
     def __repr__(self):
         return f"<BillingPriceCatalogItem id={self.id} catalog_version={self.catalog_version} component_type={self.component_type}>"
@@ -362,9 +391,21 @@ class BillingInvoice(Base):
     tax_amount = Column(Numeric(12, 2), default=0, nullable=False)
     currency = Column(String(3), nullable=False)
     issued_at = Column(DateTime, nullable=True)
+    # Sum of credit notes / refunds issued against this invoice (Batch A item 4
+    # and follow-up). The check constraint is the DB-level guarantee that
+    # credits + refunds never exceed the invoice total.
+    amount_credited = Column(Numeric(12, 2), default=0, server_default="0", nullable=False)
+    amount_refunded = Column(Numeric(12, 2), default=0, server_default="0", nullable=False)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "amount_credited >= 0 AND amount_refunded >= 0 AND "
+            "amount_credited + amount_refunded <= CASE WHEN total > 0 THEN total ELSE 0 END",
+            name="ck_billing_invoice_credited_range"),
+    )
 
     def __repr__(self):
         return f"<BillingInvoice id={self.id} org_id={self.organization_id} status={self.status} total={self.total}>"
@@ -395,6 +436,8 @@ class BillingCreditNote(Base):
     reason = Column(Text, nullable=False)
     amount = Column(Numeric(12, 2), nullable=False)
     approved_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    # Stripe's credit note id: one local note per Stripe note, never two.
+    stripe_credit_note_id = Column(String(100), nullable=True, unique=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -423,6 +466,32 @@ class BillingDunningState(Base):
 
     def __repr__(self):
         return f"<BillingDunningState id={self.id} org_id={self.organization_id} stage={self.stage}>"
+
+
+class BillingDunningNotice(Base):
+    """One row per dunning email decision, per dunning cycle (Batch A item 3).
+
+    The sweep refuses to advance a restriction unless a ``sent`` warning for
+    that stage is on record here. ``cycle_started_at`` is the dunning state's
+    ``entered_at`` so a recovered-then-relapsed org starts a fresh set.
+    ``sent``/``superseded`` are terminal; ``failed``/``no_recipient``/``queued``
+    are retried by the next sweep.
+    """
+    __tablename__ = "billing_dunning_notices"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "cycle_started_at", "kind", name="uq_dunning_notice_cycle_kind"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    cycle_started_at = Column(DateTime, nullable=False)
+    # reminder:<day> | warning:<STAGE> | restricted:<STAGE>
+    kind = Column(String(60), nullable=False)
+    status = Column(String(20), nullable=False)
+    recipients = Column(Integer, nullable=False, default=0)
+    sent_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
 # ── Audit ────────────────────────────────────────────────────────────────
@@ -568,6 +637,44 @@ class BillingCommercialAuditEvent(Base):
 
     def __repr__(self):
         return f"<BillingCommercialAuditEvent id={self.id} event_type={self.event_type} org_id={self.organization_id}>"
+
+
+class BillingStripeEvent(Base):
+    """Insert-first ledger of every Stripe webhook delivery (Batch A item 2).
+
+    ``event_id`` is UNIQUE: the first delivery claims the row *before* any
+    work, so concurrent/duplicate deliveries cannot both process. A delivery
+    that failed mid-way is marked ``failed`` and may be reclaimed by Stripe's
+    retry; ``processed``/``rejected`` are terminal.
+    """
+    __tablename__ = "billing_stripe_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_id = Column(String(100), nullable=False, unique=True, index=True)
+    event_type = Column(String(100), nullable=False, index=True)
+    livemode = Column(Boolean, nullable=True)
+    status = Column(String(20), nullable=False, default="processing", index=True)
+    error = Column(Text, nullable=True)
+    received_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+
+
+@event.listens_for(BillingPlan, "before_update")
+def _plan_code_is_immutable_once_published(mapper, connection, target):
+    """A plan's code appears in prices, subscriptions and invoices; once any of
+    its versions has been published (or retired) it can never change."""
+    from sqlalchemy import inspect as _inspect, select, func
+
+    if not _inspect(target).attrs.code.history.has_changes():
+        return
+    published = connection.execute(
+        select(func.count()).select_from(BillingPlanVersion.__table__).where(
+            BillingPlanVersion.__table__.c.plan_id == target.id,
+            BillingPlanVersion.__table__.c.status.in_(
+                [PlanVersionStatus.PUBLISHED.value, PlanVersionStatus.RETIRED.value]))
+    ).scalar()
+    if published:
+        raise ValueError("A plan code cannot be changed once a version has been published.")
 
 
 # ── Billing documents (billing overhaul P4) ──────────────────────────────

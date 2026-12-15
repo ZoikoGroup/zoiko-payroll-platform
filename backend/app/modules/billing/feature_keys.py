@@ -22,3 +22,29 @@ MULTI_CURRENCY = "multi_currency"
 API_ACCESS = "api_access"
 ASSIST = "assist"
 PAYROLL_RUNS = "payroll_runs"
+
+
+# Display metadata for the Super Admin entitlement matrix. `kind` decides how a
+# stored limit_value reads: boolean keys show a tick/cross, limit keys show a
+# number or "Unlimited". `enforced` is honest: False means no code checks the
+# key today (Batch B decides enforce-or-remove).
+ENTITLEMENT_REGISTRY = {
+    MAX_ENTITIES: {"label": "Legal entities (max)", "kind": "limit", "enforced": True,
+                   "help": "How many legal entities an organization can create."},
+    MAX_JURISDICTIONS: {"label": "Countries / jurisdictions (max)", "kind": "limit", "enforced": True,
+                        "help": "How many countries an organization can run payroll in."},
+    MAX_SCHEDULES: {"label": "Pay schedules (max)", "kind": "limit", "enforced": False,
+                    "help": "Pay schedules per organization. Not enforced yet."},
+    MAX_BWM: {"label": "Billable workers per month (max)", "kind": "limit", "enforced": True,
+              "help": "Employees paid in a month, used for plan limits and usage billing."},
+    MULTI_ENTITY: {"label": "Multiple legal entities", "kind": "boolean", "enforced": True,
+                   "help": "Allows a second legal entity and beyond."},
+    MULTI_CURRENCY: {"label": "Multi-currency", "kind": "boolean", "enforced": True,
+                     "help": "Allows an organization to work in more than one currency."},
+    API_ACCESS: {"label": "API access", "kind": "boolean", "enforced": False,
+                 "help": "Programmatic API access. Not enforced yet."},
+    ASSIST: {"label": "Zoiko Assist", "kind": "boolean", "enforced": True,
+             "help": "Assisted-access support tooling."},
+    PAYROLL_RUNS: {"label": "Payroll runs", "kind": "boolean", "enforced": False,
+                   "help": "Running payroll. Not enforced yet."},
+}

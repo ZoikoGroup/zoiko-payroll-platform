@@ -33,8 +33,20 @@ LOGIN_IDENTITY_TABLES = {"login_identities"}
 LOGIN_IDENTITY_COLUMNS = {"users": {"identity_id"}}
 
 
+# Batch A item 4 (f3c9e5a7b1d4): credit-note integrity columns on existing billing tables, pending on every earlier stamp.
+_MC = {"created_by_user_id", "approved_by_user_id", "approved_at", "published_by_user_id"}   # maker-checker a5d1f7c3e9b2
+BILLING_CREDIT_NOTE_COLUMNS = {"billing_invoices": {"amount_credited", "amount_refunded"}, "billing_credit_notes": {"stripe_credit_note_id"},
+                               "billing_plan_versions": set(_MC), "billing_price_catalog_items": _MC | {"replaces_item_id"}}
+
+
 def pop_login_identity_columns(columns: dict) -> bool:
-    """Remove users.identity_id (multi-org M1) from a pending-columns map; other pending users columns stay."""
+    """Remove users.identity_id (multi-org M1) from a pending-columns map; other pending users columns stay.
+    Also drops the Batch A billing credit-note columns, which every caller of this helper has pending too."""
+    for table, cols in BILLING_CREDIT_NOTE_COLUMNS.items():
+        if table in columns:
+            columns[table] -= cols
+            if not columns[table]:
+                del columns[table]
     users = columns.get("users")
     if not users or "identity_id" not in users:
         return False
@@ -46,4 +58,4 @@ SOCIAL_SIGN_IN_TABLES = {"user_oauth_identities", "oauth_pending", "organization
 
 # Billing overhaul P4 (d304f3ca7228): billing document center tables, pending
 # on top of every earlier stamp.
-BILLING_OVERHAUL_TABLES = {"billing_documents", "billing_document_sequences"}
+BILLING_OVERHAUL_TABLES = {"billing_documents", "billing_document_sequences", "billing_stripe_events", "billing_dunning_notices"}  # + Batch A item 2 webhook ledger d1a7c3e9b5f2

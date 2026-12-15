@@ -37,11 +37,13 @@ from app.core.exceptions import BadRequestException, ForbiddenException, NotFoun
 from app.database import get_db
 from app.modules.billing import entitlements, jurisdiction_entitlement, plan_catalog, plan_resolver
 from app.modules.billing import notifications as billing_notifications
+from app.modules.billing.stripe_idempotency import idem_key, time_bucket
 from app.modules.billing.models import (
     BillingAuthority,
     BillingCommercialAuditEvent,
     BillingPlan,
     BillingPlanVersion,
+    BillingStripeEvent,
     BillingSubscription,
     PlanVersionStatus,
     SubscriptionStatus,
@@ -319,6 +321,7 @@ def create_billing_portal_session(
         portal_session = stripe.billing_portal.Session.create(
             customer=stripe_sub.customer,
             return_url=f"{settings.FRONTEND_URL}/organization-admin/subscription",
+            idempotency_key=idem_key("portal", subscription.stripe_subscription_id, time_bucket(2)),
         )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe billing portal error: {str(e)}")
@@ -348,12 +351,18 @@ def _ensure_stripe_price(db: Session, version: BillingPlanVersion, plan: Billing
 
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
-        product = stripe.Product.create(name=product_name)
+        # Deterministic per (version, amount): a retry or concurrent checkout
+        # gets the SAME Product/Price back instead of minting duplicates.
+        product = stripe.Product.create(
+            name=product_name,
+            idempotency_key=idem_key("product", version.id, product_name),
+        )
         price = stripe.Price.create(
             product=product.id,
             unit_amount=amount,
             currency="usd",
             recurring={"interval": "month"},
+            idempotency_key=idem_key("price", version.id, amount, "usd", "month"),
         )
         version.stripe_price_id = price.id
         db.commit()
@@ -513,7 +522,10 @@ def create_checkout_session(
                                              actor_user_id=current_user.id, impact=impact)
 
     # Nonce prevents duplicate Checkout Sessions from double-clicks
-    idempotency_key = f"checkout:{organization_id}:{version.id}:{uuid.uuid4()}"
+    # Deterministic (was uuid4 per call, which made the key useless): a
+    # double-click within the window returns the same Checkout Session.
+    idempotency_key = idem_key("checkout", organization_id, version.id, stripe_price_id,
+                               time_bucket(5))
 
     # Part 2 — Service Commencement Date is the ONLY trigger for recurring
     # charges, never "checkout completed". Carried through Stripe metadata so
@@ -744,7 +756,7 @@ def start_trial(
 
     # Scheduled plan: the one chosen (published), else Professional (the
     # trial's historical product).
-    professional_version = plan_catalog.get_published_plan_version(db, "PROFESSIONAL")
+    professional_version = plan_catalog.get_published_plan_version(db, settings.TRIAL_TARGET_PLAN_CODE)
     scheduled_version = (
         plan_catalog.get_published_plan_version(db, intended_plan_code) if intended_plan_code else None
     ) or professional_version
@@ -864,6 +876,8 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
             proration_behavior="none" if pre_charge else "create_prorations",
             metadata={"organization_id": str(org.id), "organization_code": org.organization_code or "",
                       "zp_environment": _billing_environment(), "plan_version_id": str(version.id)},
+            idempotency_key=idem_key("subchange", sub.stripe_subscription_id, items[0]["id"],
+                                     stripe_price_id, pre_charge, time_bucket(2)),
         )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe could not change the plan: {str(e)}")
@@ -1482,7 +1496,10 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
     event_id = event_dict.get("id")
     event_type = event_dict.get("type")
 
-    # Idempotency — reject replays we already processed
+    if not event_id or not event_type:
+        raise BadRequestException("Malformed Stripe event")
+
+    # Legacy dedupe (events processed before the ledger existed).
     if (
         db.query(BillingCommercialAuditEvent)
         .filter(BillingCommercialAuditEvent.stripe_event_id == event_id)
@@ -1490,6 +1507,99 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
     ):
         return {"status": "already processed"}
 
+    livemode = event_dict.get("livemode")
+
+    # Insert-first claim: the UNIQUE event_id makes exactly one delivery win.
+    claim = _claim_stripe_event(db, event_id, event_type, livemode)
+    if claim is not None:
+        return claim
+
+    # Key-mode vs event-mode: a live event reaching a test-keyed deployment
+    # (or the reverse) is a mis-wired endpoint. Acknowledge (200 — a 4xx makes
+    # Stripe retry for days) but do nothing except record the rejection.
+    mismatch = _livemode_mismatch(livemode)
+    if mismatch:
+        logger.error("[stripe-webhook] event %s rejected: %s", event_id, mismatch)
+        _finish_stripe_event(db, event_id, "rejected", error=mismatch)
+        db.add(BillingCommercialAuditEvent(
+            event_type="STRIPE_EVENT_REJECTED_LIVEMODE",
+            payload={"event_type": event_type, "livemode": livemode, "reason": mismatch},
+            stripe_event_id=event_id,
+        ))
+        db.commit()
+        return {"status": "rejected", "reason": "livemode_mismatch"}
+
+    try:
+        result = _process_stripe_event(db, event_dict, event_id, event_type)
+    except Exception as exc:  # noqa: BLE001 — recorded, then re-raised so Stripe retries
+        db.rollback()
+        _finish_stripe_event(db, event_id, "failed", error=f"{type(exc).__name__}: {exc}"[:1000])
+        raise
+
+    # Every branch leaves an audit row: if the branch wrote none (e.g. an
+    # unknown subscription, a foreign checkout) record that it was seen.
+    if not db.query(BillingCommercialAuditEvent).filter(
+            BillingCommercialAuditEvent.stripe_event_id == event_id).first():
+        db.add(BillingCommercialAuditEvent(
+            event_type="STRIPE_EVENT_NO_ACTION",
+            payload={"event_type": event_type, "reason": "no matching local record"},
+            stripe_event_id=event_id,
+        ))
+    _finish_stripe_event(db, event_id, "processed")
+    return result
+
+
+_STALE_CLAIM = timedelta(minutes=5)
+
+
+def _claim_stripe_event(db: Session, event_id: str, event_type: str, livemode) -> Optional[dict]:
+    """Insert the ledger row. Returns a response dict if this delivery must NOT
+    be processed (duplicate / in flight), or None if the caller now owns it."""
+    from sqlalchemy.exc import IntegrityError
+    try:
+        db.add(BillingStripeEvent(event_id=event_id, event_type=event_type, livemode=livemode,
+                                  status="processing", received_at=datetime.utcnow()))
+        db.commit()
+        return None
+    except IntegrityError:
+        db.rollback()
+    row = db.query(BillingStripeEvent).filter(BillingStripeEvent.event_id == event_id).first()
+    if row is None:
+        return {"status": "already processed"}
+    if row.status in ("processed", "rejected"):
+        return {"status": "already processed"}
+    stale = row.status == "processing" and (datetime.utcnow() - row.received_at) > _STALE_CLAIM
+    if row.status == "failed" or stale:
+        # Reclaim atomically: only one retry flips the row back to processing.
+        updated = (
+            db.query(BillingStripeEvent)
+            .filter(BillingStripeEvent.id == row.id, BillingStripeEvent.status == row.status)
+            .update({"status": "processing", "received_at": datetime.utcnow(), "error": None})
+        )
+        db.commit()
+        return None if updated else {"status": "in progress"}
+    return {"status": "in progress"}
+
+
+def _finish_stripe_event(db: Session, event_id: str, status: str, *, error: Optional[str] = None) -> None:
+    db.query(BillingStripeEvent).filter(BillingStripeEvent.event_id == event_id).update(
+        {"status": status, "error": error, "completed_at": datetime.utcnow()})
+    db.commit()
+
+
+def _livemode_mismatch(livemode) -> Optional[str]:
+    key = settings.STRIPE_SECRET_KEY or ""
+    if not key:
+        return None  # nothing configured to compare against
+    key_is_live = key.startswith(("sk_live_", "rk_live_"))
+    if key_is_live and livemode is not True:
+        return "test-mode (or unmarked) event received by a live-keyed deployment"
+    if not key_is_live and livemode is True:
+        return "live-mode event received by a test-keyed deployment"
+    return None
+
+
+def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_type: str) -> dict:
     data_object = (event_dict.get("data") or {}).get("object") or {}
 
     # Stripe emits async_payment_succeeded for delayed payment methods (e.g.
@@ -1819,7 +1929,10 @@ def cancel_my_subscription(
 
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
-        stripe.Subscription.modify(sub.stripe_subscription_id, cancel_at_period_end=True)
+        stripe.Subscription.modify(
+            sub.stripe_subscription_id, cancel_at_period_end=True,
+            idempotency_key=idem_key("cancel", sub.stripe_subscription_id, time_bucket(2)),
+        )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe cancellation error: {str(e)}")
 

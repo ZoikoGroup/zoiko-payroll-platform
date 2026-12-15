@@ -41,6 +41,6 @@ const roster = [{ employeeId: 1 }, { employeeId: 2 }, { employeeId: 3 }];
 assert.deepEqual(resolveBulkTargetIds("all", [], roster), [1, 2, 3], "All Employees = every active employee, no list");
 assert.deepEqual(resolveBulkTargetIds("single", [2, 9], roster), [2], "Single = the checked employees still active");
 assert.deepEqual(resolveBulkTargetIds("single", [], roster), []);
-assert.ok(page.includes('useState("single")') && page.includes("data-testid={`bulk-mode-${value}`}") && page.includes('["all", "All Employees"]') && page.includes('["single", "Single Employee"]') && page.includes('data-testid="bulk-all-count"'));
+assert.ok(page.includes('useState("single")') && page.includes("data-testid={`bulk-mode-${value}`}") && page.includes('["all", "All Employees"]') && page.includes('["single", "Selected Employees"]') && page.includes('data-testid="bulk-all-count"'));
 assert.ok(page.includes("{bulkMode === \"single\" ? (") && page.includes("<EmployeeMultiSelect"), "checklist only in Single mode");
 console.log("attendance period validation passed");

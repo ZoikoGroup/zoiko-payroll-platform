@@ -1,0 +1,17 @@
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 12px 0;">Hello,</p>
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 16px 0;">
+  {{intro}} <span style="color:#0b1f3a; font-weight:bold;">{{organization_name}}</span>
+  ({{plan_name}} plan).
+</p>
+{{#if consequence}}
+<p style="color:#33455e; font-size:14px; line-height:1.6; margin:0 0 16px 0;">{{consequence}}</p>
+{{/if}}
+<div style="background:#eaf2ff; border:1px solid #d6e4f7; border-radius:8px; padding:14px 16px; margin:0;">
+  <p style="color:#5b7290; font-size:12px; line-height:1.6; margin:0;">
+    Paying the outstanding balance or updating your payment method restores full access immediately.
+    No payroll data is ever deleted, and payroll runs that are already approved can still be completed.
+  </p>
+</div>
+{{#if draft_footer}}
+<p style="color:#b42318; font-size:11px; line-height:1.5; margin:12px 0 0 0;">{{draft_footer}}</p>
+{{/if}}

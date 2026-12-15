@@ -25019,6 +25019,38 @@
   },
   {
    "method": "GET",
+   "path": "/api/super-admin/billing/dunning-policy",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "dunning-policy",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/super-admin/billing/dunning-policy",
+   "data_class": "platform",
+   "action": "update",
+   "resource": "dunning-policy",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/super-admin/billing/email-log",
    "data_class": "platform",
    "action": "read",
@@ -25039,6 +25071,54 @@
    "data_class": "platform",
    "action": "read",
    "resource": "email-preview",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/entitlement-matrix",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "entitlement-matrix",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/issuing-entity",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "issuing-entity",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/super-admin/billing/issuing-entity",
+   "data_class": "platform",
+   "action": "update",
+   "resource": "issuing-entity",
    "principals": [
     "super_admin"
    ],
@@ -25423,6 +25503,54 @@
    "data_class": "platform",
    "action": "create",
    "resource": "versions",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/price-catalog",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "price-catalog",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/price-catalog/items",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "items",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/super-admin/billing/price-catalog/items/{item_id}/status",
+   "data_class": "platform",
+   "action": "update",
+   "resource": "status",
    "principals": [
     "super_admin"
    ],

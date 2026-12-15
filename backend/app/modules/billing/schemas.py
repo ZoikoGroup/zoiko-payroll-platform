@@ -16,13 +16,12 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.billing.models import (
     BillingAuthority,
     CatalogItemStatus,
     DunningStage,
-    PlanCode,
     PlanVersionStatus,
     SubscriptionStatus,
 )
@@ -31,8 +30,19 @@ from app.modules.billing.models import (
 # ── Plan catalog ─────────────────────────────────────────────────────────
 
 class BillingPlanCreate(BaseModel):
-    code: PlanCode
+    """Any code matching ^[A-Z0-9_]{2,30}$ (the four legacy codes still do).
+    Uniqueness is checked by the service; the code never changes once a
+    version has been published."""
+    code: str
     name: str = Field(..., min_length=1, max_length=100)
+
+    @field_validator("code")
+    @classmethod
+    def _valid_code(cls, v: str) -> str:
+        from app.modules.billing.plan_catalog import PLAN_CODE_MESSAGE, PLAN_CODE_RE
+        if not PLAN_CODE_RE.match(v or ""):
+            raise ValueError(PLAN_CODE_MESSAGE)
+        return v
 
 
 class BillingPlanUpdate(BaseModel):
@@ -711,6 +721,9 @@ class BillingRefundRequest(BaseModel):
     stripe_invoice_id: str = Field(..., min_length=1)
     amount_cents: Optional[int] = Field(None, gt=0, description="Omit for a full refund")
     reason: str = Field(..., min_length=1)
+    # One per dialog open (UI generates it). Same id => Stripe returns the
+    # first result instead of creating a second refund.
+    request_id: Optional[str] = Field(None, min_length=8, max_length=64)
 
 
 class BillingCreditNoteIssueRequest(BaseModel):
@@ -723,3 +736,4 @@ class BillingCreditNoteIssueRequest(BaseModel):
     stripe_invoice_id: str = Field(..., min_length=1)
     amount_cents: int = Field(..., gt=0)
     reason: str = Field(..., min_length=1)
+    request_id: Optional[str] = Field(None, min_length=8, max_length=64)

@@ -15,7 +15,7 @@ docs/SINGAPORE_FINAL_IMPLEMENTATION_STATUS.md §17). No database is touched.
 import re
 from pathlib import Path
 from tests._mx_lifecycle_pending import (  # noqa: E402
-    BILLING_OVERHAUL_TABLES, CERT_RUN_PACK_COLUMNS, MX_LIFECYCLE_COLUMNS, MX_LIFECYCLE_TABLES, PAYSLIPS_MODULE_TABLES,
+    BILLING_CREDIT_NOTE_COLUMNS, BILLING_OVERHAUL_TABLES, CERT_RUN_PACK_COLUMNS, MX_LIFECYCLE_COLUMNS, MX_LIFECYCLE_TABLES, PAYSLIPS_MODULE_TABLES,
     pop_login_identity_columns,
 )
 
@@ -103,7 +103,8 @@ def test_pending_objects_are_read_from_the_real_migration_chain():
         # e4b7c2a9d1f3 (certification runs tied to a pack) is pending on top of every stamp checked here.
         assert {table: columns.get(table) for table in CERT_RUN_PACK_COLUMNS} == CERT_RUN_PACK_COLUMNS
         return tables - MX_LIFECYCLE_TABLES - PAYSLIPS_MODULE_TABLES - BILLING_OVERHAUL_TABLES, {table: value for table, value in columns.items()
-                                               if table not in MX_LIFECYCLE_COLUMNS and table not in CERT_RUN_PACK_COLUMNS}
+                                               if table not in MX_LIFECYCLE_COLUMNS and table not in CERT_RUN_PACK_COLUMNS
+                                               and table not in BILLING_CREDIT_NOTE_COLUMNS}
 
     here = os.getcwd()
     os.chdir(Path(__file__).resolve().parents[1])

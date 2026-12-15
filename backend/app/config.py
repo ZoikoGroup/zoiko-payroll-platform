@@ -333,6 +333,10 @@ class Settings(BaseSettings):
     # the sweep stamps grace_period_ends_at = current_period_end + this many
     # days the first time it observes an expired trial.
     TRIAL_GRACE_PERIOD_DAYS: int = 7
+    # Which plans the free trial uses. Configured here (not hardcoded in the
+    # billing code) so adding custom plan codes never changes trial behaviour.
+    TRIAL_EFFECTIVE_PLAN_CODE: str = "CORE"          # entitlements a trial runs on
+    TRIAL_TARGET_PLAN_CODE: str = "PROFESSIONAL"     # plan scheduled at trial end by default
     # Background sweep of expired trials (ACTIVE → GRACE_READONLY → CLOSED),
     # mirroring the manual admin endpoint (POST /super-admin/billing/
     # trial-expiry-run) on a timer — same pattern as ASSIST_SWEEP_ENABLED.
@@ -377,6 +381,8 @@ class Settings(BaseSettings):
     # this was built from is explicit: "confirm exact timing with Finance,
     # don't invent silently." Named settings, not a hardcoded number, so
     # approving the real cadence is a config change, not a code change.
+    # DEPRECATED and ignored: dunning days are now a Super Admin setting
+    # (billing/dunning_policy.py). Kept only so an old .env still loads.
     DUNNING_WARN_AFTER_DAYS: int = 1
     DUNNING_RESTRICT_AFTER_DAYS: int = 7
     DUNNING_SUSPEND_AFTER_DAYS: int = 21

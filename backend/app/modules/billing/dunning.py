@@ -52,11 +52,16 @@ Design rules (mirroring trial_lifecycle.py's discipline):
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Optional
 
-from app.config import settings
+from app.modules.billing import dunning_notice_copy as copy
+from app.modules.billing.dunning_policy import get_policy, parse_enabled_at
 from app.modules.billing.entitlements import has_in_flight_authorized_run
-from app.modules.billing.models import BillingCommercialAuditEvent, BillingDunningState, BillingSubscription, DunningStage, SubscriptionStatus
+from app.modules.billing.models import (
+    BillingCommercialAuditEvent, BillingDunningNotice, BillingDunningState, BillingSubscription, DunningStage,
+    SubscriptionStatus,
+)
 
 logger = logging.getLogger("zoiko_payroll.billing.dunning")
 
@@ -72,16 +77,75 @@ def _now() -> datetime:
     return datetime.utcnow()
 
 
-def _target_stage_for_elapsed(days_elapsed: float) -> str:
+def _target_stage_for_elapsed(days_elapsed: float, policy: dict) -> str:
     """Pure function: which stage a PAST_DUE subscription should be at,
-    given how many days it's been PAST_DUE."""
-    if days_elapsed >= settings.DUNNING_SUSPEND_AFTER_DAYS:
+    given days past due and the (Super Admin editable) dunning policy."""
+    if days_elapsed >= policy["read_only_day"]:
         return DunningStage.READ_ONLY.value
-    if days_elapsed >= settings.DUNNING_RESTRICT_AFTER_DAYS:
+    if days_elapsed >= policy["restrict_new_runs_day"]:
         return DunningStage.RESTRICT_NEW_RUN.value
-    if days_elapsed >= settings.DUNNING_WARN_AFTER_DAYS:
+    if days_elapsed >= policy["restrict_expansion_day"]:
         return DunningStage.RESTRICT_EXPANSION.value
     return DunningStage.RETRY.value
+
+
+# stage -> (policy day key, policy warning-day key, what the customer loses)
+_STAGE_RULES = {
+    DunningStage.RESTRICT_EXPANSION.value: (
+        "restrict_expansion_day", "restrict_expansion_warning_day",
+        copy.LOSS_BY_STAGE["RESTRICT_EXPANSION"]),
+    DunningStage.RESTRICT_NEW_RUN.value: (
+        "restrict_new_runs_day", "restrict_new_runs_warning_day",
+        copy.LOSS_BY_STAGE["RESTRICT_NEW_RUN"]),
+    DunningStage.READ_ONLY.value: (
+        "read_only_day", "read_only_warning_day",
+        copy.LOSS_BY_STAGE["READ_ONLY"]),
+}
+_TERMINAL_NOTICE = ("sent", "superseded")
+
+
+def _notice(db, org_id, cycle, kind):
+    return (db.query(BillingDunningNotice)
+            .filter(BillingDunningNotice.organization_id == org_id,
+                    BillingDunningNotice.cycle_started_at == cycle,
+                    BillingDunningNotice.kind == kind).first())
+
+
+def has_sent_notice(db, org_id, cycle, kind) -> Optional[BillingDunningNotice]:
+    n = _notice(db, org_id, cycle, kind)
+    return n if n is not None and n.status == "sent" and n.sent_at is not None else None
+
+
+def _record(db, org_id, cycle, kind, status, *, recipients=0, sent_at=None) -> None:
+    n = _notice(db, org_id, cycle, kind)
+    if n is None:
+        n = BillingDunningNotice(organization_id=org_id, cycle_started_at=cycle, kind=kind)
+        db.add(n)
+    n.status, n.recipients, n.sent_at = status, recipients, sent_at
+    db.flush()
+
+
+def _send_notice(db, org_id, cycle, kind, *, subject, heading, intro, consequence="") -> bool:
+    """Send + record one notice. True only if an email really went out."""
+    from app.modules.billing import notifications as billing_notifications
+
+    day_bucket = int(_now().timestamp() // 86400)        # at most one attempt per day
+    try:
+        outcome = billing_notifications.notify_dunning(
+            db, org_id, notice_key=f"{cycle.isoformat()}:{kind}:{day_bucket}",
+            subject=subject, heading=heading, intro=intro, consequence=consequence)
+    except Exception:  # noqa: BLE001
+        logger.exception("[dunning] notice %s failed for org %s", kind, org_id)
+        outcome = False
+    if outcome is True:
+        _record(db, org_id, cycle, kind, "sent", recipients=1, sent_at=_now())
+        return True
+    _record(db, org_id, cycle, kind, "queued" if outcome is None else "failed")
+    return False
+
+
+def _date_text(cycle: datetime, day: int) -> str:
+    return (cycle + timedelta(days=day)).strftime("%d %b %Y")
 
 
 def _audit(db, organization_id, event_type: str, payload: dict) -> None:
@@ -104,29 +168,96 @@ def get_or_create_dunning_state(db, organization_id: int) -> BillingDunningState
     return state
 
 
+def _send_due_notices(db, org_id, state, days_elapsed, policy, *, legacy_cycle=False) -> None:
+    """Warnings first, then reminders. At most one *reminder* goes out when a
+    warning is sent in the same sweep (the warning already carries the CTA)."""
+    cycle = state.entered_at
+    sent_other = False
+    for stage, (day_key, warn_key, loss) in _STAGE_RULES.items():
+        warn_day, day = policy[warn_key], policy[day_key]
+        kind = f"warning:{stage}"
+        # Not upper-bounded by the restriction day: a warning missed (sweep
+        # down) is sent late, and the notice-period wait then delays the
+        # restriction - an org is never restricted without one.
+        stage_index = _STAGE_ORDER.index(stage)
+        if (stage_index > _STAGE_ORDER.index(state.stage if state.stage in _STAGE_ORDER else _STAGE_ORDER[0])
+                and days_elapsed >= warn_day and not has_sent_notice(db, org_id, cycle, kind)):
+            if _send_notice(
+                db, org_id, cycle, kind,
+                subject=copy.WARNING["subject"], heading=copy.WARNING["heading"],
+                intro=copy.WARNING["intro"],
+                consequence=copy.WARNING["consequence"].format(date=_date_text(cycle, day), loss=loss),
+            ):
+                sent_other = True
+    # A cycle that was already running when notices were switched ON gets no
+    # catch-up reminder for days that were "missed" while notices were off.
+    due = [o for o in policy["reminder_offsets_days"] if (1 if legacy_cycle else 0) <= o <= days_elapsed]
+    for offset in due:
+        kind = f"reminder:{offset}"
+        existing = _notice(db, org_id, cycle, kind)
+        if existing is not None and existing.status in _TERMINAL_NOTICE:
+            continue
+        if offset != due[-1] or sent_other:
+            _record(db, org_id, cycle, kind, "superseded")          # missed or covered by another email
+            continue
+        _send_notice(db, org_id, cycle, kind, subject=copy.REMINDER["subject"], heading=copy.REMINDER["heading"],
+                     intro=copy.REMINDER["intro"], consequence=copy.REMINDER["consequence"])
+
+
+def _audit_paused_once_a_day(db, org_ids) -> None:
+    since = _now() - timedelta(days=1)
+    recent = (db.query(BillingCommercialAuditEvent.id)
+              .filter(BillingCommercialAuditEvent.event_type == "DUNNING_PAUSED_NOTICES_DISABLED",
+                      BillingCommercialAuditEvent.created_at >= since).first())
+    if recent is None:
+        _audit(db, None, "DUNNING_PAUSED_NOTICES_DISABLED",
+               {"organization_ids": org_ids, "note": "Send dunning notices is OFF; no emails sent, no stage moved."})
+        db.commit()
+
+
 def run_dunning_sweep(db) -> dict:
     """Advance every PAST_DUE subscription's dunning state by at most one
-    step per run, per-org fresh transaction, log-and-continue on failure —
-    same discipline as trial_lifecycle.run_trial_expiry_sweep. Never
-    changes BillingSubscription.status."""
+    step per run (per-org transaction, log-and-continue). Never changes
+    BillingSubscription.status.
+
+    Notice rule: a restriction is applied only if the warning email for that
+    stage is on record as SENT, and was sent at least (restriction day -
+    warning day) days ago. No sent notice => the org is NOT restricted and a
+    DUNNING_ADVANCE_BLOCKED_NO_NOTICE audit row says why."""
     now = _now()
+    policy = get_policy(db)
     scanned = []
     advanced = []
 
     subs = db.query(BillingSubscription).filter(BillingSubscription.status == SubscriptionStatus.PAST_DUE.value).all()
 
+    if not policy.get("notices_enabled"):
+        # Master switch OFF: no emails, and no stage moves forward (a
+        # restriction without a notice is never allowed). Existing stages are
+        # left exactly as they are - nothing is lifted or tightened.
+        if subs:
+            logger.warning("DUNNING_PAUSED_NOTICES_DISABLED: %d past-due subscription(s) left untouched "
+                           "(Send dunning notices is OFF)", len(subs))
+            _audit_paused_once_a_day(db, [s_.organization_id for s_ in subs])
+        return {"scanned": [s_.organization_id for s_ in subs], "advanced": [], "paused": True}
+
+    enabled_at = parse_enabled_at(policy.get("notices_enabled_at"))
+
     for sub in subs:
         scanned.append(sub.organization_id)
         try:
             state = get_or_create_dunning_state(db, sub.organization_id)
-
-            # Re-checked every sweep, so this reflects current reality even
-            # if the guard condition has since cleared.
             in_flight = has_in_flight_authorized_run(db, sub.organization_id)
             state.in_flight_run_guard = in_flight
 
-            days_elapsed = (now - state.entered_at).total_seconds() / 86400
-            target_stage = _target_stage_for_elapsed(days_elapsed)
+            # A cycle that started before notices were switched ON restarts its
+            # clock at the switch-ON moment (stage kept, never lifted).
+            legacy_cycle = enabled_at is not None and state.entered_at < enabled_at
+            clock_start = enabled_at if legacy_cycle else state.entered_at
+            days_elapsed = (now - clock_start).total_seconds() / 86400
+            _send_due_notices(db, sub.organization_id, state, days_elapsed, policy, legacy_cycle=legacy_cycle)
+
+            target_stage = _target_stage_for_elapsed(days_elapsed, policy)
             current_index = _STAGE_ORDER.index(state.stage) if state.stage in _STAGE_ORDER else 0
             target_index = _STAGE_ORDER.index(target_stage)
 
@@ -134,13 +265,6 @@ def run_dunning_sweep(db) -> dict:
             would_pass_restrict_expansion = next_stage_index >= _STAGE_ORDER.index(DunningStage.RESTRICT_NEW_RUN.value)
 
             if target_index > current_index and in_flight and would_pass_restrict_expansion:
-                # Blocker #17's critical guard: never advance an org past
-                # RESTRICT_EXPANSION while it has a PayrollRun already
-                # APPROVED/AUTHORIZED with a pay_date that hasn't passed —
-                # advancing further would put a real, in-flight pay cycle at
-                # risk of write restrictions, even though completing it is
-                # separately never blocked (see module docstring). Frozen
-                # here, not silently dropped: audited so it's visible.
                 _audit(
                     db, sub.organization_id, "DUNNING_STAGE_ADVANCE_PAUSED_IN_FLIGHT_RUN",
                     {"subscription_id": sub.id, "stage": state.stage, "days_past_due": round(days_elapsed, 2)},
@@ -148,18 +272,36 @@ def run_dunning_sweep(db) -> dict:
                 db.add(state)
                 db.commit()
             elif target_index > current_index:
-                # Advance exactly one stage at a time — never leap past an
-                # intermediate stage even if elapsed time would justify it.
                 next_stage = _STAGE_ORDER[current_index + 1]
+                day_key, warn_key, loss = _STAGE_RULES[next_stage]
+                warning = has_sent_notice(db, sub.organization_id, state.entered_at, f"warning:{next_stage}")
+                notice_days = policy[day_key] - policy[warn_key]
+                if warning is None or (now - warning.sent_at) < timedelta(days=notice_days):
+                    _audit(
+                        db, sub.organization_id, "DUNNING_ADVANCE_BLOCKED_NO_NOTICE",
+                        {"subscription_id": sub.id, "stage": state.stage, "would_advance_to": next_stage,
+                         "required_notice_days": notice_days,
+                         "warning_sent_at": warning.sent_at.isoformat() if warning else None},
+                    )
+                    db.add(state)
+                    db.commit()
+                    continue
                 previous_stage = state.stage
                 state.stage = next_stage
                 db.add(state)
                 _audit(
                     db, sub.organization_id, "DUNNING_STAGE_ADVANCED",
-                    {"subscription_id": sub.id, "from_stage": previous_stage, "to_stage": next_stage, "days_past_due": round(days_elapsed, 2)},
+                    {"subscription_id": sub.id, "from_stage": previous_stage, "to_stage": next_stage,
+                     "days_past_due": round(days_elapsed, 2), "warning_sent_at": warning.sent_at.isoformat()},
                 )
                 db.commit()
                 advanced.append({"organization_id": sub.organization_id, "stage": next_stage})
+                # Courtesy confirmation that the restriction is now active.
+                _send_notice(db, sub.organization_id, state.entered_at, f"restricted:{next_stage}",
+                             subject=copy.RESTRICTED["subject"], heading=copy.RESTRICTED["heading"],
+                             intro=copy.RESTRICTED["intro"],
+                             consequence=copy.RESTRICTED["consequence"].format(loss=loss))
+                db.commit()
             else:
                 db.add(state)
                 db.commit()

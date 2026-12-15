@@ -32,6 +32,7 @@ from typing import Iterable, Optional
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.modules.billing import issuing_entity
 from app.modules.billing.models import (
     BillingCommercialAuditEvent,
     BillingDocument,
@@ -61,8 +62,11 @@ KIND_TITLE = {
     "signed_contract": "Signed contract",
 }
 
-SELLER_LINES = ("Zoiko Payroll", "Subscription billing")
 FOOTER = "Zoiko subscription document - not a payroll document."
+
+
+def _xml(text: str) -> str:
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 # ── Numbering ────────────────────────────────────────────────────────────
@@ -110,8 +114,10 @@ def _money(amount, currency: str) -> str:
 
 def render_pdf(*, kind: str, number: str, issued_at: datetime, currency: str, organization,
                lines: list[dict], subtotal, tax_amount, total, reference: Optional[str] = None,
-               note: Optional[str] = None) -> bytes:
-    """A one-page A4 document. `lines` = [{"description", "quantity", "amount"}]."""
+               note: Optional[str] = None, issuer: Optional[dict] = None) -> bytes:
+    """A one-page A4 document. `lines` = [{"description", "quantity", "amount"}].
+    `issuer` is the configured issuing entity (issuing_entity.get_entity); None
+    prints the generic seller and a visible warning, never an invented entity."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import getSampleStyleSheet
@@ -137,7 +143,7 @@ def render_pdf(*, kind: str, number: str, issued_at: datetime, currency: str, or
     ]
     parties = Table(
         [[Paragraph("<b>From</b>", styles["Normal"]), Paragraph("<b>Billed to</b>", styles["Normal"])],
-         [Paragraph("<br/>".join(SELLER_LINES), styles["Normal"]),
+         [Paragraph("<br/>".join(_xml(x) for x in issuing_entity.seller_lines(issuer)), styles["Normal"]),
           Paragraph("<br/>".join(x for x in customer if x), styles["Normal"])]],
         colWidths=[87 * mm, 87 * mm],
     )
@@ -154,8 +160,11 @@ def render_pdf(*, kind: str, number: str, issued_at: datetime, currency: str, or
     for line in lines:
         rows.append([Paragraph(str(line.get("description") or "-"), styles["Normal"]),
                      str(line.get("quantity") or 1), _money(line.get("amount"), currency)])
+    # Zoiko-issued documents carry no tax until tax rules are configured; say so
+    # instead of printing a bare 0.00 that reads as "tax is zero".
+    tax_label = "Tax (not configured)" if Decimal(str(tax_amount or 0)) == 0 else "Tax"
     rows += [["", "Subtotal", _money(subtotal, currency)],
-             ["", "Tax", _money(tax_amount, currency)],
+             ["", tax_label, _money(tax_amount, currency)],
              ["", "Total", _money(total, currency)]]
     table = Table(rows, colWidths=[110 * mm, 24 * mm, 40 * mm])
     table.setStyle(TableStyle([
@@ -170,6 +179,10 @@ def render_pdf(*, kind: str, number: str, issued_at: datetime, currency: str, or
     story.append(table)
     if note:
         story += [Spacer(1, 6 * mm), Paragraph(note, styles["Normal"])]
+    if not issuer:
+        story += [Spacer(1, 6 * mm), Paragraph(
+            f"<font size=9 color='#b91c1c'><b>Warning: {issuing_entity.NOT_CONFIGURED_WARNING}.</b> "
+            "The legal name, address and tax ID of the issuing company have not been set.</font>", styles["Normal"])]
     story += [Spacer(1, 10 * mm), Paragraph(f"<font size=8 color='#6b7a90'>{FOOTER}</font>", styles["Normal"])]
     doc.build(story)
     return buf.getvalue()
@@ -182,11 +195,13 @@ def issue_document(
     tax_amount=Decimal("0"), issued_at: Optional[datetime] = None, reference: Optional[str] = None,
     note: Optional[str] = None, billing_invoice_id: Optional[int] = None, credit_note_id: Optional[int] = None,
     order_form_id: Optional[int] = None, actor_user_id: Optional[int] = None,
-    stripe_object_id: Optional[str] = None,
+    stripe_object_id: Optional[str] = None, commit: bool = True,
 ) -> BillingDocument:
     """Issue a Zoiko document: allocate its number, render and store its PDF,
     audit BILLING_DOCUMENT_ISSUED. Commits (number + document + audit in one
-    transaction)."""
+    transaction). With ``commit=False`` the caller owns the transaction: the
+    work is only flushed, and on failure nothing is rolled back here - the
+    caller's rollback releases the number, keeping numbering gap-free."""
     from app.modules.organizations.models import Organization
 
     org = db.query(Organization).filter(Organization.id == organization_id).first()
@@ -198,7 +213,8 @@ def issue_document(
     try:
         number = next_document_number(db, kind, issued_at.year)
         pdf = render_pdf(kind=kind, number=number, issued_at=issued_at, currency=currency, organization=org,
-                         lines=lines, subtotal=subtotal, tax_amount=tax, total=total, reference=reference, note=note)
+                         lines=lines, subtotal=subtotal, tax_amount=tax, total=total, reference=reference, note=note,
+                         issuer=issuing_entity.get_entity(db))
         document = BillingDocument(
             organization_id=organization_id, kind=kind, number=number, source=SOURCE_ZOIKO,
             billing_invoice_id=billing_invoice_id, credit_note_id=credit_note_id, order_form_id=order_form_id,
@@ -214,11 +230,14 @@ def issue_document(
             payload={"document_id": document.id, "number": number, "kind": kind, "currency": currency,
                      "total": str(total)},
         ))
-        db.commit()
+        if commit:
+            db.commit()
     except Exception:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise
-    db.refresh(document)
+    if commit:
+        db.refresh(document)
     return document
 
 
@@ -314,7 +333,7 @@ def issue_order_form_document(db: Session, order_form, *, actor_user_id: Optiona
 
 
 def issue_credit_note_document(db: Session, credit_note, invoice, *, actor_user_id: Optional[int] = None,
-                               stripe_object_id: Optional[str] = None) -> BillingDocument:
+                               stripe_object_id: Optional[str] = None, commit: bool = True) -> BillingDocument:
     reference_doc = (
         db.query(BillingDocument).filter(BillingDocument.billing_invoice_id == invoice.id).first()
         if invoice is not None else None
@@ -326,7 +345,7 @@ def issue_credit_note_document(db: Session, credit_note, invoice, *, actor_user_
         currency=invoice.currency, lines=[{"description": credit_note.reason or "Credit", "quantity": 1,
                                            "amount": Decimal(str(credit_note.amount or 0))}],
         reference=reference, billing_invoice_id=invoice.id, credit_note_id=credit_note.id,
-        actor_user_id=actor_user_id, stripe_object_id=stripe_object_id,
+        actor_user_id=actor_user_id, stripe_object_id=stripe_object_id, commit=commit,
     )
 
 

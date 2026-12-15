@@ -16,10 +16,12 @@ check to any OTHER module's router — that wiring is a separate, later task.
 import logging
 from typing import List, Optional
 
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy.orm import Session
 
 import stripe
+from decimal import Decimal
 
 from app.config import settings
 from app.core.dependencies import get_current_super_admin
@@ -27,6 +29,7 @@ from app.core.exceptions import BadRequestException, NotFoundException
 from app.database import get_db
 from app.modules.billing import entitlements, plan_catalog, trial_lifecycle
 from app.modules.billing import notifications as billing_notifications
+from app.modules.billing.stripe_idempotency import idem_key
 from app.modules.billing.enterprise_order_form import list_order_form_eligibility, record_order_form
 from app.modules.billing.models import (
     BillingCommercialAuditEvent,
@@ -89,6 +92,84 @@ def create_plan_version(
     )
 
 
+class PriceItemProposal(BaseModel):
+    component_type: str
+    currency: str
+    unit_amount: Decimal
+    reason: str
+    replaces_item_id: Optional[int] = None
+
+
+class PriceItemTransition(BaseModel):
+    status: str   # APPROVED | PUBLISHED
+
+
+def _price_item_view(i) -> dict:
+    return {"id": i.id, "component_type": i.component_type, "currency": i.currency,
+            "unit_amount": str(i.unit_amount), "status": i.status, "catalog_version": i.catalog_version,
+            "created_by_user_id": i.created_by_user_id, "approved_by_user_id": i.approved_by_user_id,
+            "published_by_user_id": i.published_by_user_id, "replaces_item_id": i.replaces_item_id}
+
+
+class IssuingEntityUpdate(BaseModel):
+    entity: dict
+    reason: str
+
+
+@router.get("/issuing-entity")
+def get_issuing_entity(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.billing import issuing_entity
+
+    entity = issuing_entity.get_entity(db)
+    return {"entity": entity, "configured": entity is not None,
+            "warning": None if entity else issuing_entity.NOT_CONFIGURED_WARNING}
+
+
+@router.put("/issuing-entity")
+def update_issuing_entity(body: IssuingEntityUpdate, current_user=Depends(get_current_super_admin),
+                          db: Session = Depends(get_db)):
+    """Validated and audited (ISSUING_ENTITY_UPDATED). Documents already issued are never changed."""
+    from app.modules.billing import issuing_entity
+
+    return {"entity": issuing_entity.save_entity(db, body.entity, actor_user_id=current_user.id, reason=body.reason),
+            "configured": True, "warning": None}
+
+
+@router.get("/entitlement-matrix")
+def get_entitlement_matrix(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Every plan and version (draft, approved, published, retired), plus
+    Enterprise as an order-form column when it has no versions."""
+    from app.modules.billing.entitlement_matrix import build_entitlement_matrix
+
+    return build_entitlement_matrix(db)
+
+
+@router.get("/price-catalog")
+def list_price_catalog(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    return {"items": [_price_item_view(i) for i in plan_catalog.list_price_items(db)]}
+
+
+@router.post("/price-catalog/items")
+def propose_price_change(body: PriceItemProposal, current_user=Depends(get_current_super_admin),
+                         db: Session = Depends(get_db)):
+    """Maker step: creates a DRAFT price. It changes nothing until a different Super Admin approves and publishes."""
+    return _price_item_view(plan_catalog.propose_price_item(
+        db, component_type=body.component_type, currency=body.currency, unit_amount=body.unit_amount,
+        actor_user_id=current_user.id, reason=body.reason, replaces_item_id=body.replaces_item_id))
+
+
+@router.put("/price-catalog/items/{item_id}/status")
+def transition_price_item(item_id: int, body: PriceItemTransition, current_user=Depends(get_current_super_admin),
+                          db: Session = Depends(get_db)):
+    """Checker steps: DRAFT->APPROVED, APPROVED->PUBLISHED; never by the proposer."""
+    target = (body.status or "").upper()
+    if target == "APPROVED":
+        return _price_item_view(plan_catalog.approve_price_item(db, item_id, current_user.id))
+    if target == "PUBLISHED":
+        return _price_item_view(plan_catalog.publish_price_item(db, item_id, current_user.id))
+    raise BadRequestException("Only APPROVED and PUBLISHED transitions are allowed.")
+
+
 @router.put("/plan-versions/{plan_version_id}/status", response_model=BillingPlanVersionResponse)
 def transition_plan_version_status(
     plan_version_id: int,
@@ -110,10 +191,10 @@ def transition_plan_version_status(
     target = data.status.value if hasattr(data.status, "value") else data.status
 
     if target == PlanVersionStatus.APPROVED.value:
-        return plan_catalog.approve_plan_version(db, plan_version_id, actor_user_id=current_user.id)
+        return plan_catalog.approve_plan_version(db, plan_version_id, actor_user_id=current_user.id, maker_checker=True)
 
     if target == PlanVersionStatus.PUBLISHED.value:
-        return plan_catalog.publish_plan_version(db, plan_version_id, published_by_user_id=current_user.id)
+        return plan_catalog.publish_plan_version(db, plan_version_id, published_by_user_id=current_user.id, maker_checker=True)
 
     if target == PlanVersionStatus.RETIRED.value:
         return plan_catalog.retire_plan_version(db, plan_version_id, actor_user_id=current_user.id)
@@ -794,6 +875,38 @@ def get_enterprise_order_form(
 
 # ── Refunds & credit notes (Part 8) ──────────────────────────────────────
 
+class DunningPolicyUpdate(BaseModel):
+    policy: dict
+    reason: str
+
+
+@router.get("/dunning-policy")
+def get_dunning_policy(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.billing import dunning_policy
+
+    return {"policy": dunning_policy.get_policy(db), "defaults": dunning_policy.DEFAULT_POLICY}
+
+
+@router.put("/dunning-policy")
+def update_dunning_policy(body: DunningPolicyUpdate, current_user=Depends(get_current_super_admin),
+                          db: Session = Depends(get_db)):
+    """Validated and audited (DUNNING_POLICY_UPDATED with before/after/reason)."""
+    from app.modules.billing import dunning_policy
+
+    return {"policy": dunning_policy.save_policy(db, body.policy, actor_user_id=current_user.id, reason=body.reason)}
+
+
+def _prior_event_count(db: Session, organization_id: int, event_type: str, stripe_invoice_id: str) -> int:
+    """How many audit events of this type already exist for this invoice."""
+    rows = (
+        db.query(BillingCommercialAuditEvent)
+        .filter(BillingCommercialAuditEvent.organization_id == organization_id,
+                BillingCommercialAuditEvent.event_type == event_type)
+        .all()
+    )
+    return sum(1 for r in rows if (r.payload or {}).get("stripe_invoice_id") == stripe_invoice_id)
+
+
 @router.post("/organizations/{organization_id}/refund")
 def issue_refund(
     organization_id: int,
@@ -807,10 +920,25 @@ def issue_refund(
     invoice = (
         db.query(BillingInvoice)
         .filter(BillingInvoice.organization_id == organization_id, BillingInvoice.stripe_invoice_id == data.stripe_invoice_id)
+        .with_for_update()
         .first()
     )
     if invoice is None:
         raise NotFoundException("Invoice", data.stripe_invoice_id)
+    if (invoice.status or "").upper() in {"VOID", "REFUNDED", "CREDITED"}:
+        raise BadRequestException(f"A refund cannot be issued against an invoice that is {invoice.status}.")
+
+    # The cap is checked BEFORE Stripe is called: total - credited - refunded
+    # (the same rule as credit notes). An omitted amount means "refund what is
+    # left", not "refund the whole payment".
+    remaining = credit_note_remaining_cents(db, invoice)
+    if remaining <= 0:
+        raise BadRequestException("Nothing is left to refund on this invoice (credits and refunds already cover it).")
+    amount_cents = data.amount_cents if data.amount_cents is not None else remaining
+    if amount_cents > remaining:
+        raise BadRequestException(
+            f"The refund ({amount_cents / 100:.2f}) is more than what is left on this invoice "
+            f"({remaining / 100:.2f} {invoice.currency}) after credit notes and earlier refunds.")
 
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
@@ -820,27 +948,52 @@ def issue_refund(
             raise BadRequestException("This invoice has no associated payment to refund.")
         refund = stripe.Refund.create(
             payment_intent=payment_intent,
-            amount=data.amount_cents,
+            amount=amount_cents,
             reason="requested_by_customer",
+            # prior-refund count makes a LATER legitimate refund a new request
+            # while a double-click before commit collapses into one.
+            idempotency_key=idem_key(
+                "refund", invoice.id, amount_cents, _prior_event_count(
+                    db, organization_id, "REFUND_ISSUED", data.stripe_invoice_id),
+                request_id=data.request_id),
         )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe refund error: {str(e)}")
 
-    refund_amount = data.amount_cents or refund.amount
-    invoice.status = "REFUNDED" if refund_amount >= int(invoice.total * 100) else "PARTIALLY_REFUNDED"
-    db.add(BillingCommercialAuditEvent(
-        organization_id=organization_id,
-        actor_user_id=current_user.id,
-        event_type="REFUND_ISSUED",
-        payload={
-            "stripe_invoice_id": data.stripe_invoice_id,
-            "stripe_refund_id": refund.id,
-            "amount_cents": refund_amount,
-            "reason": data.reason,
-        },
-    ))
-    db.commit()
+    try:
+        invoice.amount_refunded = Decimal(_cents(invoice.amount_refunded) + amount_cents) / 100
+        invoice.status = "REFUNDED" if _cents(invoice.amount_refunded) >= _cents(invoice.total) else "PARTIALLY_REFUNDED"
+        db.add(BillingCommercialAuditEvent(
+            organization_id=organization_id,
+            actor_user_id=current_user.id,
+            event_type="REFUND_ISSUED",
+            payload={
+                "stripe_invoice_id": data.stripe_invoice_id,
+                "stripe_refund_id": refund.id,
+                "amount_cents": amount_cents,
+                "reason": data.reason,
+            },
+        ))
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("[refund] local write failed for organization_id=%s (Stripe refund %s)", organization_id, refund.id)
+        raise BadRequestException("The refund was made in Stripe but could not be saved here. "
+                                  "Submit the same request again to finish it.")
     return {"success": True, "stripe_refund_id": refund.id}
+
+
+def _cents(amount) -> int:
+    return int((Decimal(str(amount or 0)) * 100).to_integral_value())
+
+
+def credit_note_remaining_cents(db: Session, invoice: BillingInvoice) -> int:
+    """What can still be credited OR refunded: total - credited - refunded.
+    One rule for both, so credits and refunds can never add up past the total."""
+    return max(_cents(invoice.total), 0) - _cents(invoice.amount_credited) - _cents(invoice.amount_refunded)
+
+
+_UNPAID_STATUSES = {"OPEN", "PAST_DUE", "OVERDUE", "FAILED"}
 
 
 @router.post("/organizations/{organization_id}/credit-note", response_model=BillingCreditNoteResponse)
@@ -850,54 +1003,74 @@ def issue_credit_note(
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
-    """Calls the real Stripe credit-note API and records our own
-    BillingCreditNote row (invoice_id keyed to our internal BillingInvoice,
-    not the Stripe invoice id the request body carries)."""
+    """Atomic credit note (Batch A item 4).
+
+    1. Lock the invoice and validate the amount against what is still
+       creditable (total - credited - refunded).
+    2. Create the Stripe credit note with an idempotency key (a retry after a
+       failure later in this function returns the SAME Stripe note).
+    3. In ONE transaction: local note + ZP-CN number + stored PDF + invoice
+       credited amount/status + audit. Any failure rolls the lot back, so no
+       number is consumed and no note exists without its document.
+    The customer email is sent after commit (best effort, logged)."""
     invoice = (
         db.query(BillingInvoice)
         .filter(BillingInvoice.organization_id == organization_id, BillingInvoice.stripe_invoice_id == data.stripe_invoice_id)
+        .with_for_update()
         .first()
     )
     if invoice is None:
         raise NotFoundException("Invoice", data.stripe_invoice_id)
+    if (invoice.status or "").upper() in {"VOID", "REFUNDED", "CREDITED"}:
+        raise BadRequestException(f"A credit note cannot be issued against an invoice that is {invoice.status}.")
+    remaining = credit_note_remaining_cents(db, invoice)
+    if data.amount_cents > remaining:
+        raise BadRequestException(
+            f"The credit ({data.amount_cents / 100:.2f}) is more than what is left to credit on this invoice "
+            f"({max(remaining, 0) / 100:.2f} {invoice.currency}).")
 
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
         credit_note = stripe.CreditNote.create(
             invoice=data.stripe_invoice_id,
             lines=[{"type": "custom_line_item", "description": data.reason, "unit_amount": data.amount_cents, "quantity": 1}],
+            idempotency_key=idem_key(
+                "creditnote", invoice.id, data.amount_cents, _prior_event_count(
+                    db, organization_id, "CREDIT_NOTE_ISSUED", data.stripe_invoice_id),
+                request_id=data.request_id),
         )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe credit note error: {str(e)}")
 
-    note = BillingCreditNote(
-        invoice_id=invoice.id,
-        reason=data.reason,
-        amount=data.amount_cents / 100,
-        approved_by_user_id=current_user.id,
-    )
-    db.add(note)
-    db.add(BillingCommercialAuditEvent(
-        organization_id=organization_id,
-        actor_user_id=current_user.id,
-        event_type="CREDIT_NOTE_ISSUED",
-        payload={"stripe_invoice_id": data.stripe_invoice_id, "stripe_credit_note_id": credit_note.id, "amount_cents": data.amount_cents},
-    ))
-    db.commit()
-    db.refresh(note)
+    from app.modules.billing import documents
 
-    # P4 - the credit note document (ZP-CN number + stored PDF, cross-referenced
-    # to Stripe's credit note) and its email (BIL-007). The credit itself is
-    # already committed; a document/email failure is logged, never raised.
     try:
-        from app.modules.billing import documents
-
-        document = documents.issue_credit_note_document(db, note, invoice, actor_user_id=current_user.id,
-                                                        stripe_object_id=credit_note.id)
-        billing_notifications.safe_notify(billing_notifications.notify_credit_note_issued, db, document, note,
-                                          actor_user_id=current_user.id)
-    except Exception:  # noqa: BLE001
+        note = BillingCreditNote(
+            invoice_id=invoice.id, reason=data.reason, amount=Decimal(data.amount_cents) / 100,
+            approved_by_user_id=current_user.id, stripe_credit_note_id=credit_note.id,
+        )
+        db.add(note)
+        db.flush()
+        document = documents.issue_credit_note_document(
+            db, note, invoice, actor_user_id=current_user.id, stripe_object_id=credit_note.id, commit=False)
+        invoice.amount_credited = Decimal(_cents(invoice.amount_credited) + data.amount_cents) / 100
+        if _cents(invoice.amount_credited) >= _cents(invoice.total) and (invoice.status or "").upper() in _UNPAID_STATUSES:
+            invoice.status = "CREDITED"
+        db.add(BillingCommercialAuditEvent(
+            organization_id=organization_id, actor_user_id=current_user.id, event_type="CREDIT_NOTE_ISSUED",
+            payload={"stripe_invoice_id": data.stripe_invoice_id, "stripe_credit_note_id": credit_note.id,
+                     "amount_cents": data.amount_cents, "document_number": document.number},
+        ))
+        db.commit()
+    except Exception:
         db.rollback()
-        logger.exception("[credit-note] document/email failed for organization_id=%s", organization_id)
+        logger.exception("[credit-note] local write failed for organization_id=%s (Stripe note %s); "
+                         "retrying the same request reuses it", organization_id, credit_note.id)
+        raise BadRequestException(
+            "The credit note was created in Stripe but could not be saved here. Nothing was numbered. "
+            "Submit the same request again to finish it.")
     db.refresh(note)
+    db.refresh(document)
+    billing_notifications.safe_notify(billing_notifications.notify_credit_note_issued, db, document, note,
+                                      actor_user_id=current_user.id)
     return note

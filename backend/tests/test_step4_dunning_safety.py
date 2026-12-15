@@ -62,7 +62,7 @@ from app.modules.billing import plan_catalog  # noqa: E402
 from app.modules.billing.dunning import run_dunning_sweep  # noqa: E402
 from app.modules.billing.entitlements import has_in_flight_authorized_run  # noqa: E402
 from app.modules.billing.models import (  # noqa: E402
-    BillingAuthority, BillingCommercialAuditEvent, BillingDunningState, BillingSubscription, DunningStage, SubscriptionStatus,
+    BillingAuthority, BillingCommercialAuditEvent, BillingDunningNotice, BillingDunningState, BillingSubscription, DunningStage, SubscriptionStatus,
 )
 from app.modules.organizations.models import Organization  # noqa: E402
 from app.modules.payroll.models import PayrollRun, PayrollStatus  # noqa: E402
@@ -78,6 +78,14 @@ Base.metadata.create_all(bind=engine)
 initialize_database()
 
 _db = SessionLocal()
+
+# Dunning notices ship switched OFF; this module tests the sweep with them ON
+# (enabled_at unset = on since before the release, so no legacy clock restart).
+import json as _json  # noqa: E402
+from app.modules.billing.dunning_policy import DEFAULT_POLICY as _DP, SETTING_KEY as _DP_KEY  # noqa: E402
+from app.modules.super_admin.models import PlatformSetting as _PS  # noqa: E402
+_db.add(_PS(key=_DP_KEY, value=_json.dumps(dict(_DP, notices_enabled=True)), description="t", is_public=False))
+_db.commit()
 
 _super = User(
     email="step4-super-admin@example.com",
@@ -149,11 +157,13 @@ def _give_run_one_payslip(run):
 
 _give_run_one_payslip(_readonly_run)
 
+_CYCLE_START = datetime.utcnow() - timedelta(days=16)
+
 # ── Org 2 — sweep must PAUSE advancement while a run is genuinely in flight ──
 _paused_org = _make_org_with_sub("STEP4PAUSED")
 _db.add(BillingDunningState(
     organization_id=_paused_org.id, stage=DunningStage.RESTRICT_EXPANSION.value,
-    entered_at=datetime.utcnow() - timedelta(days=10),  # -> would target RESTRICT_NEW_RUN
+    entered_at=_CYCLE_START,  # 16 days past due -> would target RESTRICT_NEW_RUN (default policy: day 14)
 ))
 _paused_run = PayrollRun(
     organization_id=_paused_org.id,
@@ -169,8 +179,15 @@ _db.add(_paused_run)
 _advance_org = _make_org_with_sub("STEP4ADVANCE")
 _db.add(BillingDunningState(
     organization_id=_advance_org.id, stage=DunningStage.RESTRICT_EXPANSION.value,
-    entered_at=datetime.utcnow() - timedelta(days=10),
+    entered_at=_CYCLE_START,
 ))
+# Batch A item 3: a restriction needs a SENT warning on record, sent >= 3 days
+# earlier (default policy: warning day 11, restriction day 14).
+for _o in (_paused_org, _advance_org):
+    _db.add(BillingDunningNotice(
+        organization_id=_o.id, cycle_started_at=_CYCLE_START, kind="warning:RESTRICT_NEW_RUN",
+        status="sent", recipients=1, sent_at=datetime.utcnow() - timedelta(days=5),
+    ))
 
 # ── Org 4 — no dunning row at all, for the dunning-status endpoint's null case ──
 _clean_org = _make_org_with_sub("STEP4CLEAN", status=SubscriptionStatus.ACTIVE.value)

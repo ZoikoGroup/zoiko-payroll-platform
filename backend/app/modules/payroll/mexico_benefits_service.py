@@ -363,6 +363,8 @@ def create_aguinaldo_run(db: Session, org_id: int, year: int, pay_date: date, em
                  and (e.date_of_leaving is None or e.date_of_leaving >= date(year, 1, 1))]
     if not employees:
         raise BadRequestException(f"no Mexican employee was employed in {year}")
+    from app.modules.payroll.service import enforce_run_period_has_started as _started
+    _started(db, org_id, date(year, 1, 1))
     run = m.PayrollRun(organization_id=org_id, period_label=f"Aguinaldo {year}", period_start=date(year, 1, 1),
                        period_end=date(year, 12, 31), pay_date=pay_date, status="Draft", created_by=actor_id,
                        mx_run_type="AGUINALDO")
