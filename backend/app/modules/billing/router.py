@@ -37,6 +37,7 @@ from app.core.exceptions import BadRequestException, ForbiddenException, NotFoun
 from app.database import get_db
 from app.modules.billing import entitlements, jurisdiction_entitlement, plan_catalog, plan_resolver
 from app.modules.billing import notifications as billing_notifications
+from app.modules.billing.stripe_idempotency import idem_key, time_bucket
 from app.modules.billing.models import (
     BillingAuthority,
     BillingCommercialAuditEvent,
@@ -319,6 +320,7 @@ def create_billing_portal_session(
         portal_session = stripe.billing_portal.Session.create(
             customer=stripe_sub.customer,
             return_url=f"{settings.FRONTEND_URL}/organization-admin/subscription",
+            idempotency_key=idem_key("portal", subscription.stripe_subscription_id, time_bucket(2)),
         )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe billing portal error: {str(e)}")
@@ -348,12 +350,18 @@ def _ensure_stripe_price(db: Session, version: BillingPlanVersion, plan: Billing
 
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
-        product = stripe.Product.create(name=product_name)
+        # Deterministic per (version, amount): a retry or concurrent checkout
+        # gets the SAME Product/Price back instead of minting duplicates.
+        product = stripe.Product.create(
+            name=product_name,
+            idempotency_key=idem_key("product", version.id, product_name),
+        )
         price = stripe.Price.create(
             product=product.id,
             unit_amount=amount,
             currency="usd",
             recurring={"interval": "month"},
+            idempotency_key=idem_key("price", version.id, amount, "usd", "month"),
         )
         version.stripe_price_id = price.id
         db.commit()
@@ -513,7 +521,10 @@ def create_checkout_session(
                                              actor_user_id=current_user.id, impact=impact)
 
     # Nonce prevents duplicate Checkout Sessions from double-clicks
-    idempotency_key = f"checkout:{organization_id}:{version.id}:{uuid.uuid4()}"
+    # Deterministic (was uuid4 per call, which made the key useless): a
+    # double-click within the window returns the same Checkout Session.
+    idempotency_key = idem_key("checkout", organization_id, version.id, stripe_price_id,
+                               time_bucket(5))
 
     # Part 2 — Service Commencement Date is the ONLY trigger for recurring
     # charges, never "checkout completed". Carried through Stripe metadata so
@@ -864,6 +875,8 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
             proration_behavior="none" if pre_charge else "create_prorations",
             metadata={"organization_id": str(org.id), "organization_code": org.organization_code or "",
                       "zp_environment": _billing_environment(), "plan_version_id": str(version.id)},
+            idempotency_key=idem_key("subchange", sub.stripe_subscription_id, items[0]["id"],
+                                     stripe_price_id, pre_charge, time_bucket(2)),
         )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe could not change the plan: {str(e)}")
@@ -1819,7 +1832,10 @@ def cancel_my_subscription(
 
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
-        stripe.Subscription.modify(sub.stripe_subscription_id, cancel_at_period_end=True)
+        stripe.Subscription.modify(
+            sub.stripe_subscription_id, cancel_at_period_end=True,
+            idempotency_key=idem_key("cancel", sub.stripe_subscription_id, time_bucket(2)),
+        )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe cancellation error: {str(e)}")
 

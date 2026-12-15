@@ -27,6 +27,7 @@ from app.core.exceptions import BadRequestException, NotFoundException
 from app.database import get_db
 from app.modules.billing import entitlements, plan_catalog, trial_lifecycle
 from app.modules.billing import notifications as billing_notifications
+from app.modules.billing.stripe_idempotency import idem_key
 from app.modules.billing.enterprise_order_form import list_order_form_eligibility, record_order_form
 from app.modules.billing.models import (
     BillingCommercialAuditEvent,
@@ -794,6 +795,17 @@ def get_enterprise_order_form(
 
 # ── Refunds & credit notes (Part 8) ──────────────────────────────────────
 
+def _prior_event_count(db: Session, organization_id: int, event_type: str, stripe_invoice_id: str) -> int:
+    """How many audit events of this type already exist for this invoice."""
+    rows = (
+        db.query(BillingCommercialAuditEvent)
+        .filter(BillingCommercialAuditEvent.organization_id == organization_id,
+                BillingCommercialAuditEvent.event_type == event_type)
+        .all()
+    )
+    return sum(1 for r in rows if (r.payload or {}).get("stripe_invoice_id") == stripe_invoice_id)
+
+
 @router.post("/organizations/{organization_id}/refund")
 def issue_refund(
     organization_id: int,
@@ -822,6 +834,12 @@ def issue_refund(
             payment_intent=payment_intent,
             amount=data.amount_cents,
             reason="requested_by_customer",
+            # prior-refund count makes a LATER legitimate refund a new request
+            # while a double-click before commit collapses into one.
+            idempotency_key=idem_key(
+                "refund", invoice.id, data.amount_cents, _prior_event_count(
+                    db, organization_id, "REFUND_ISSUED", data.stripe_invoice_id),
+                request_id=data.request_id),
         )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe refund error: {str(e)}")
@@ -866,6 +884,10 @@ def issue_credit_note(
         credit_note = stripe.CreditNote.create(
             invoice=data.stripe_invoice_id,
             lines=[{"type": "custom_line_item", "description": data.reason, "unit_amount": data.amount_cents, "quantity": 1}],
+            idempotency_key=idem_key(
+                "creditnote", invoice.id, data.amount_cents, _prior_event_count(
+                    db, organization_id, "CREDIT_NOTE_ISSUED", data.stripe_invoice_id),
+                request_id=data.request_id),
         )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe credit note error: {str(e)}")

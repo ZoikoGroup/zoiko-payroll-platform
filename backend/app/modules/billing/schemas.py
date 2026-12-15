@@ -711,6 +711,9 @@ class BillingRefundRequest(BaseModel):
     stripe_invoice_id: str = Field(..., min_length=1)
     amount_cents: Optional[int] = Field(None, gt=0, description="Omit for a full refund")
     reason: str = Field(..., min_length=1)
+    # One per dialog open (UI generates it). Same id => Stripe returns the
+    # first result instead of creating a second refund.
+    request_id: Optional[str] = Field(None, min_length=8, max_length=64)
 
 
 class BillingCreditNoteIssueRequest(BaseModel):
@@ -723,3 +726,4 @@ class BillingCreditNoteIssueRequest(BaseModel):
     stripe_invoice_id: str = Field(..., min_length=1)
     amount_cents: int = Field(..., gt=0)
     reason: str = Field(..., min_length=1)
+    request_id: Optional[str] = Field(None, min_length=8, max_length=64)
