@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { CalendarCheck, Clock, Users, FileText, List, CalendarDays, Save, DollarSign, Gift, Plus, X, Search, CalendarRange, UserRoundCheck, BadgePlus, Trash2, Upload, FileSpreadsheet, Download, CheckCircle } from "lucide-react";
+import { CalendarCheck, Clock, Users, FileText, List, CalendarDays, Save, DollarSign, Gift, Plus, X, Search, CalendarRange, UserRoundCheck, BadgePlus, Trash2, Download } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../../context/AuthContext";
 import { useToast } from "../ToastContext";
-import { getEmployeeRoster, saveAttendanceRecordsInBatches, checkAttendanceConflicts, summariseAttendanceRecords, describeAttendanceSaveError, getAttendanceRecords, getAttendanceRecordsPaginated, getAttendanceSummaryByEmployee, getHolidays, getPayrollLeaveRequests, getActivePolicy } from "../../../service/payrollService";
+import { getEmployeeRoster, saveAttendanceRecordsInBatches, checkAttendanceConflicts, summariseAttendanceRecords, describeAttendanceSaveError, getAttendanceRecords, getAttendanceRecordsPaginated, getAttendanceSummaryByEmployee, getAttendanceGrid, getHolidays, getPayrollLeaveRequests, getActivePolicy, previewAttendance } from "../../../service/payrollService";
 import { useCountryScope } from "../useCountryScope";
 import CountryScopeSelect from "../CountryScopeSelect";
 import * as XLSX from "xlsx";
@@ -13,17 +13,19 @@ import { recordedIdSet, savedEmployeeIds, sortRecordedFirst } from "./recordedAt
 import { daysBetween, loadSavedPeriod, savePeriod } from "./periodPresets";
 import OverwriteDialog from "./OverwriteDialog";
 import EmployeeMultiSelect from "./EmployeeMultiSelect";
-import OvertimeTab from "./OvertimeTab";
-import { attendanceSourceFlags, noAttendanceSource, visibleAttendanceTabs, NO_SOURCE_BANNER, MANUAL_OFF_NOTE } from "./attendanceSources";
+import UploadSheet from "./UploadSheet";
+import OvertimeCard from "./OvertimeCard";
+import OvertimeReview from "./OvertimeReview";
+import BulkPreview, { BulkTotals } from "./BulkPreview";
+import SummaryTab from "./Summary/SummaryTab";
+import { overtimeCardView, overtimeOverride, previewInBatches, waitingMinutes } from "./attendancePreview";
+import { useOvertimeRules } from "./useOvertimeRules";
+import { formatMinutes } from "./overtimeView";
+import { calculateDecimalHours, calculateHours, formatHours, formatStandardDay, safeSheetName, to24h, toLocalDateStr } from "./attendanceTime";
+import { attendanceSourceFlags, noAttendanceSource, visibleAttendanceTabs, NO_SOURCE_BANNER, MANUAL_OFF_NOTE, CSV_OFF_NOTE } from "./attendanceSources";
 import { resolveBulkTargetIds, selectableEmployees } from "./employeeSelection";
 import { conflictDecision, recalcBanner } from "./overwriteGuard";
 import { useSearchInput } from "../../../utils/useSearchInput";
-
-function formatStandardDay(minutes) {
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return m ? `${h} h ${m} min` : `${h} h`;
-}
 
 function lsKey(orgId) {
   return orgId ? `zoiko_payroll_attendance_${orgId}` : null;
@@ -73,79 +75,14 @@ function recordKey(rec) {
   return `${idPart}-${rec.date}`;
 }
 
-function to24h(time, period) {
-  if (!time) return "";
-  const [h, m] = time.split(":").map(Number);
-  if (isNaN(h) || isNaN(m)) return time;
-  // If hour is already >= 13, it's likely already 24h format — skip AM/PM conversion
-  if (h >= 13 || (h === 0 && period !== "AM")) {
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-  }
-  let h24 = h;
-  if (period === "PM" && h < 12) h24 = h + 12;
-  if (period === "AM" && h === 12) h24 = 0;
-  return `${String(h24).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-}
-
-function calculateHours(checkIn, checkOut, breakMinutes, inPeriod, outPeriod) {
-  const ci = inPeriod ? to24h(checkIn, inPeriod) : checkIn;
-  const co = outPeriod ? to24h(checkOut, outPeriod) : checkOut;
-  if (!ci || !co) return "";
-  const [inH, inM] = ci.split(":").map(Number);
-  const [outH, outM] = co.split(":").map(Number);
-  if (isNaN(inH) || isNaN(inM) || isNaN(outH) || isNaN(outM)) return "";
-  const inTotal = inH * 60 + inM;
-  const outTotal = outH * 60 + outM;
-  let diff = outTotal - inTotal;
-  if (diff < 0) diff += 1440;
-  const mins = Math.max(0, diff - (Number(breakMinutes) || 0));
-  const hrs = Math.floor(mins / 60);
-  const rem = mins % 60;
-  return `${hrs}h ${rem}m`;
-}
-
-function calculateDecimalHours(checkIn, checkOut, breakMinutes, inPeriod, outPeriod) {
-  const ci = inPeriod ? to24h(checkIn, inPeriod) : checkIn;
-  const co = outPeriod ? to24h(checkOut, outPeriod) : checkOut;
-  if (!ci || !co) return 0;
-  const [inH, inM] = ci.split(":").map(Number);
-  const [outH, outM] = co.split(":").map(Number);
-  if (isNaN(inH) || isNaN(inM) || isNaN(outH) || isNaN(outM)) return 0;
-  const inTotal = inH * 60 + inM;
-  const outTotal = outH * 60 + outM;
-  let diff = outTotal - inTotal;
-  if (diff < 0) diff += 1440;
-  const mins = Math.max(0, diff - (Number(breakMinutes) || 0));
-  return Math.round((mins / 60) * 100) / 100;
-}
-
-function formatHours(hours) {
-  if (!hours && hours !== 0) return "-";
-  const h = Math.floor(Number(hours));
-  const m = Math.round((Number(hours) - h) * 60);
-  return `${h}h ${m}m`;
-}
-
 const tabs = [
   { id: "overview",      label: "Overview",      icon: CalendarCheck },
   { id: "bulk",          label: "Bulk Attendance", icon: BadgePlus },
-  { id: "upload",        label: "Upload Sheet",   icon: Upload },
   { id: "records",       label: "Records",        icon: List },
   { id: "summary",       label: "Summary",        icon: FileText },
-  { id: "overtime",      label: "Overtime",       icon: Clock },
 ];
 
 const STATUS_OPTIONS = ["present", "absent", "leave"];
-
-function toLocalDateStr(d) {
-  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-}
-
-// Excel worksheet names are limited to 31 characters.
-function safeSheetName(name) {
-  const cleaned = name.replace(/[\\/?*[\]:]/g, "-");
-  return cleaned.slice(0, 31);
-}
 
 // Single source of truth for how dates are *displayed* to the user (as plain text,
 // e.g. next to <input type="date"> fields, which render in the browser's own
@@ -224,19 +161,26 @@ function policyOffDaysToJs(days) {
   return [...new Set(days.map((d) => (d + 1) % 7))].sort();
 }
 
-function countBusinessDays(start, end, excludeWknds, holidaySet, offDays = DEFAULT_WEEKLY_OFF_JS_DAYS) {
-  let count = 0;
-  const d = new Date(start + "T00:00:00");
-  const endD = new Date(end + "T00:00:00");
-  while (d <= endD) {
-    const day = d.getDay();
-    const ds = toLocalDateStr(d);
-    if (excludeWknds && offDays.includes(day)) { d.setDate(d.getDate() + 1); continue; }
-    if (holidaySet && holidaySet.has(ds)) { d.setDate(d.getDate() + 1); continue; }
-    count++;
-    d.setDate(d.getDate() + 1);
+const MAX_OVERTIME_DAYS = 92;
+
+// employeeId -> { minutes, waiting } for the period.
+async function fetchOvertimeByEmployee(startDate, endDate, employeeIds) {
+  const byId = new Map();
+  const size = 200;
+  for (let i = 0; i < employeeIds.length; i += size) {
+    const grid = await getAttendanceGrid({ startDate, endDate, employeeIds: employeeIds.slice(i, i + size), pageSize: size });
+    grid.items.forEach((e) => byId.set(Number(e.employeeId), { minutes: e.totals.overtimeMinutes, waiting: waitingMinutes(e.cells) }));
   }
-  return count;
+  return byId;
+}
+
+function SourceOff({ note, testId, onOpen }) {
+  return (
+    <div data-testid={testId} className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-warning/30 bg-warning/10 px-4 py-3 text-[13px] text-foreground">
+      <span>{note}</span>
+      <button type="button" onClick={onOpen} className="text-[12px] font-semibold text-primary underline">Open Integrations</button>
+    </div>
+  );
 }
 
 export default function AttendancePage() {
@@ -258,14 +202,7 @@ export default function AttendancePage() {
   const [date, setDate] = useState(toLocalDateStr(new Date()));
   const [timeRange, setTimeRange] = useState(30);
   const [monthRange, setMonthRange] = useState(false);
-  // Span of the saved attendance in the selected range, which drives "Total
-  // Working Days" for the ALL view. The tables themselves come from the
-  // server-side aggregates below, so raw rows are no longer held in the
-  // browser at all.
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyFirstDate, setHistoryFirstDate] = useState(null);
-  const [historyLastDate, setHistoryLastDate] = useState(null);
-  // Server-computed per-employee aggregates for the Summary tab. These used to
+  // Server-computed per-employee aggregates for the Records tab. These used to
   // be counted in the browser from the full history fetch.
   const [summaryRows, setSummaryRows] = useState([]);
   const [summaryTotal, setSummaryTotal] = useState(0);
@@ -283,7 +220,7 @@ export default function AttendancePage() {
   });
 
   const [bulkSelectedIds, setBulkSelectedIds] = useState([]);
-  const [bulkMode, setBulkMode] = useState("single"); // "single" (checklist) | "all" (every active employee)
+  const [bulkMode, setBulkMode] = useState("single"); // "single" (checklist) | "all" (every active employee) | "upload" (Upload Sheet)
   const [bulkStartDate, setBulkStartDate] = useState("");
   const [bulkEndDate, setBulkEndDate] = useState("");
   const [bulkClockIn, setBulkClockIn] = useState("");
@@ -292,27 +229,24 @@ export default function AttendancePage() {
   const [bulkClockOutPeriod, setBulkClockOutPeriod] = useState("PM");
   const [bulkBreak, setBulkBreak] = useState("");
   const [bulkGenerating, setBulkGenerating] = useState(false);
-  const [bulkPreview, setBulkPreview] = useState([]);
+  // { key, records, data }: the server's preview, shown only while `key` still describes the form.
+  const [bulkPreview, setBulkPreview] = useState(null);
+  const [bulkPreviewing, setBulkPreviewing] = useState(false);
+  const [bulkOvertimeOn, setBulkOvertimeOn] = useState(true);
+  const [bulkOvertimeMinutes, setBulkOvertimeMinutes] = useState(null); // null = the suggested minutes
+  const [overtimeReviewMonth, setOvertimeReviewMonth] = useState(null); // "YYYY-MM" while the review list is open
+  const [overtimeTick, setOvertimeTick] = useState(0); // decisions may have changed what Records shows
+  const closeOvertimeReview = useCallback(() => { setOvertimeReviewMonth(null); setOvertimeTick((n) => n + 1); }, []);
   const [excludeWeekends, setExcludeWeekends] = useState(true);
   const [excludeHolidays, setExcludeHolidays] = useState(true);
 
-  const uploadFileInputRef = useRef(null);
-  const [uploadFileName, setUploadFileName] = useState("");
-  const [uploadParsedRows, setUploadParsedRows] = useState([]);
-  const [uploadParseError, setUploadParseError] = useState("");
-  const [uploadSaving, setUploadSaving] = useState(false);
-  const [uploadResult, setUploadResult] = useState(null);
   const [overwritePrompt, setOverwritePrompt] = useState(null);
   const [recalcNotice, setRecalcNotice] = useState("");
-  const [uploadMode, setUploadMode] = useState("day");
-  const [uploadMonth, setUploadMonth] = useState(new Date().getMonth());
-  const [uploadYear, setUploadYear] = useState(new Date().getFullYear());
   // The standard working day comes from Payroll Policy only (read-only here).
   const [standardDayMinutes, setStandardDayMinutes] = useState(480);
   const [sourceFlags, setSourceFlags] = useState({ manual: true, csvImport: true });
   const [holidays, setHolidays] = useState([]);
   const [holidaysLoading, setHolidaysLoading] = useState(false);
-  const [showClockChoice, setShowClockChoice] = useState(false);
   // Summary tab pagination
   const [summaryPage, setSummaryPage] = useState(0);
   // Item 7: period selection. The period is stored as (filterStartDate, timeRange = days) so every existing loader is unchanged.
@@ -412,7 +346,9 @@ export default function AttendancePage() {
         if (cancelled) return;
         setWeeklyOffDays(policyOffDaysToJs(policy?.attendanceWeeklyOffDays));
         if (policy?.standardDayEffectiveMinutes) setStandardDayMinutes(policy.standardDayEffectiveMinutes);
-        setSourceFlags(attendanceSourceFlags(policy?.integrations));
+        const flags = attendanceSourceFlags(policy?.integrations);
+        setSourceFlags(flags);
+        if (!flags.manual && flags.csvImport) setBulkMode("upload");
       })
       .catch(() => { /* keep Sat/Sun, the policy default */ });
     return () => { cancelled = true; };
@@ -422,43 +358,18 @@ export default function AttendancePage() {
   function todayStr() {
     return toLocalDateStr(new Date());
   }
+  function yesterdayStr() {
+    const d = new Date();
+    d.setDate(d.getDate() - 1);
+    return toLocalDateStr(d);
+  }
   // No future attendance: a date after today is replaced by today (the server refuses future dates as well).
   const clampToToday = (v) => (v && v > todayStr() ? todayStr() : v);
 
   const recordsRequestIdRef = useRef(0);
-  const historyRequestIdRef = useRef(0);
   const summaryRequestIdRef = useRef(0);
 
-  // The History and Summary tabs both render per-employee aggregates, which the
-  // server now computes. So the raw attendance rows are no longer needed to
-  // build a table at all -- the only thing still needed from them is the span
-  // of saved attendance in the selected range, which drives "Total Working
-  // Days" for the ALL view. That is a single row fetch, not a full download.
-  const loadHistory = useCallback(async (days) => {
-    const requestId = ++historyRequestIdRef.current;
-    setHistoryLoading(true);
-    const range = days === 0 ? null : getDateRange(days, filterStartDate, monthRange);
-    const params = { ...(range ? { startDate: range.start, endDate: range.end } : {}), country: countryParam };
-
-    try {
-      // limit=1: only the span is read from this response.
-      const page = await getAttendanceRecordsPaginated(params, 1, 0);
-      if (requestId !== historyRequestIdRef.current) return;
-      if (page.error) {
-        setHistoryFirstDate(null);
-        setHistoryLastDate(null);
-        return;
-      }
-      setHistoryFirstDate(page.firstDate || null);
-      setHistoryLastDate(page.lastDate || null);
-    } catch {
-      // keep whatever span is already shown
-    } finally {
-      if (requestId === historyRequestIdRef.current) setHistoryLoading(false);
-    }
-  }, [filterStartDate, monthRange, countryParam]);
-
-  // Per-employee aggregates for the Summary tab, computed by the server.
+  // Per-employee aggregates for the Records tab, computed by the server.
   // `summaryPage` is server-side, and `employeeSearch` is sent to the server so
   // it matches every employee rather than only the page that happens to be
   // loaded.
@@ -486,7 +397,8 @@ export default function AttendancePage() {
         return;
       }
       setSummaryError(false);
-      setSummaryRows(res.items);
+      setSummaryRows((prev) => (page > 0 ? [...prev, ...res.items] : res.items));
+      setSummaryPage(page);
       setSummaryTotal(res.total);
       setSummaryTotals(res.totals || {
         totalDays: 0, present: 0, absent: 0, leave: 0, unpaidLeaves: 0, paidLeaves: 0,
@@ -498,11 +410,6 @@ export default function AttendancePage() {
       if (requestId === summaryRequestIdRef.current) setSummaryLoading(false);
     }
   }, [timeRange, filterStartDate, monthRange, countryParam]);
-
-  useEffect(() => {
-    loadHistory(timeRange);
-    resetSummaryPagination();
-  }, [timeRange, loadHistory]);
 
   // Clean up old unscoped localStorage keys from prior sessions
   useEffect(() => {
@@ -581,7 +488,6 @@ export default function AttendancePage() {
         result.skipped > 0 ? "warning" : "success"
       );
       await loadRecords();
-      await loadHistory(timeRange);
       await loadSummary(0, employeeQuery);
     } catch (err) {
       const partial = err?.savedCount ? ` ${err.savedCount} of ${err.totalCount} were synced before the error.` : "";
@@ -662,24 +568,6 @@ export default function AttendancePage() {
       return !c || wanted.has(c);
     });
   }, [holidays, scopeCountries]);
-  const scopeHolidayDates = useMemo(() => new Set(scopeHolidays.map((h) => h.date).filter(Boolean)), [scopeHolidays]);
-
-  // Real working days in the selected period (weekly off days and the
-  // country's holidays left out). null = depends on the country.
-  const totalBusinessDaysInRange = useMemo(() => {
-    if (!scopeCountries) return null;
-    const holidaySet = excludeHolidays ? scopeHolidayDates : null;
-    if (timeRange === 0) {
-      // Span comes from the server, not from the loaded rows. With paged
-      // history only one page is in memory, so min/max over what is loaded
-      // would shrink the reported range to whichever page happens to be held.
-      if (!historyFirstDate) return 0;
-      return countBusinessDays(historyFirstDate, historyLastDate || todayStr(), excludeWeekends, holidaySet, weeklyOffDays);
-    }
-    const { start, end } = getDateRange(timeRange, filterStartDate, monthRange);
-    return countBusinessDays(start, end, excludeWeekends, holidaySet, weeklyOffDays);
-  }, [scopeCountries, timeRange, filterStartDate, historyFirstDate, historyLastDate, excludeWeekends, excludeHolidays, scopeHolidayDates, weeklyOffDays, monthRange]);
-
   // Per-employee attendance aggregates. These now come from the server
   // (/attendance/summary/by-employee), which counts in SQL. The previous
   // implementation aggregated the full history fetch in the browser, so every
@@ -759,13 +647,7 @@ export default function AttendancePage() {
   const hasMoreSummary = summaryHasMore;
 
   function loadMoreSummary() {
-    const next = summaryPage + 1;
-    setSummaryPage(next);
-    loadSummary(next, employeeQuery);
-  }
-
-  function resetSummaryPagination() {
-    setSummaryPage(0);
+    loadSummary(summaryPage + 1, employeeQuery);
   }
 
   // By employee id: the table shows a filtered list, so a row position
@@ -821,7 +703,6 @@ export default function AttendancePage() {
     // Re-fetch from the backend, so the UI shows exactly what's actually saved
     // (with unsaved edits now gone) instead of blanking state that may still
     // hold real saved data.
-    loadHistory(timeRange);
     loadSummary(0, employeeQuery);
     if (!range || (date >= range.start && date <= range.end)) {
       loadRecords();
@@ -862,6 +743,24 @@ export default function AttendancePage() {
     return result;
   }
 
+  // One day edited from the Summary: the same save, overwrite question and approved-run block as everywhere else. True = saved.
+  async function saveSummaryDay(record) {
+    try {
+      const result = await saveWithOverwriteGuard([record], { reason: "summary day edit" });
+      if (!result) return false;
+      if (!result.saved) {
+        addToast?.(result.skippedDetails?.[0]?.reason || "The day already had attendance, so nothing was changed.", "warning");
+        return false;
+      }
+      addToast?.(`Attendance saved for ${record.name}, ${formatDisplayDate(record.date)}.`, "success");
+      if (record.date === date) loadRecords();
+      return true;
+    } catch (err) {
+      addToast?.(`Attendance was NOT saved: ${describeAttendanceSaveError(err)}`, "error");
+      return false;
+    }
+  }
+
   const handleSave = async () => {
     if (date > todayStr()) {
       addToast?.("Attendance can't be recorded for future dates. Choose a date on or before today.", "error");
@@ -899,7 +798,6 @@ export default function AttendancePage() {
       } else {
         addToast?.(`Attendance records saved${where}.`, "success");
       }
-      await loadHistory(timeRange);
     } catch (err) {
       // Nothing is kept in the browser as a fallback — the edits stay on
       // screen so the user can retry, but they are NOT saved until the server
@@ -914,73 +812,91 @@ export default function AttendancePage() {
   const recordedIds = useMemo(() => recordedIdSet(summaryRows), [summaryRows]);
   const sortedVisibleRecords = useMemo(() => sortRecordedFirst(visibleRecords, recordedIds), [visibleRecords, recordedIds]);
   const periodLabel = `${formatDisplayDate(periodRange.start)} → ${formatDisplayDate(periodRange.end)}`;
-  const bulkTargetIds = resolveBulkTargetIds(bulkMode, bulkSelectedIds, visibleRecords);
+  const bulkTargetIds = resolveBulkTargetIds(bulkMode === "all" ? "all" : "single", bulkSelectedIds, visibleRecords);
+  const bulkTargetKey = bulkTargetIds.join(",");
+  const bulkTargets = useMemo(() => {
+    const selected = new Set(bulkTargetKey.split(","));
+    return visibleRecords.filter((r) => selected.has(String(Number(r.employeeId))));
+  }, [bulkTargetKey, visibleRecords]);
+
+  // ── Overtime for this run: the rule comes from the server, the minutes from the clock times above ──
+  const overtimeRules = useOvertimeRules(bulkTargets, bulkStartDate || yesterdayStr(), activeTab === "bulk" && bulkMode !== "upload" && sourceFlags.manual);
+  const bulkWorkedMinutes = bulkClockIn && bulkClockOut
+    ? Math.round(calculateDecimalHours(bulkClockIn, bulkClockOut, bulkBreak, bulkClockInPeriod, bulkClockOutPeriod) * 60) : null;
+  const overtimeView = overtimeCardView({ groups: overtimeRules.groups, workedMinutes: bulkWorkedMinutes, minutes: bulkOvertimeMinutes });
+  const bulkOverride = overtimeOverride(overtimeView, bulkOvertimeOn);
+
+  // Working days of the chosen period per country, for the totals shown before anything is saved.
+  const bulkDayGroups = [];
+  if (bulkStartDate && bulkEndDate && bulkStartDate <= bulkEndDate) {
+    const byCountry = new Map();
+    bulkTargets.forEach((r) => byCountry.set(r.countryCode || "", (byCountry.get(r.countryCode || "") || 0) + 1));
+    byCountry.forEach((employees, country) => {
+      let days = 0;
+      for (const d = new Date(bulkStartDate + "T00:00:00"); toLocalDateStr(d) <= bulkEndDate; d.setDate(d.getDate() + 1)) {
+        if (isWorkingDay(toLocalDateStr(d), country)) days += 1;
+      }
+      bulkDayGroups.push({ country, employees, days });
+    });
+  }
+
+  // Why the form can't be used yet, or "".
+  function bulkFormProblem() {
+    if (!bulkStartDate || !bulkEndDate || !bulkClockIn || !bulkClockOut) return "Please fill in start date, end date, clock in, and clock out.";
+    if (bulkStartDate > bulkEndDate) return "Start date must be before end date.";
+    if (bulkTargetIds.length === 0) return bulkMode === "all" ? "There are no active employees." : "Select at least one employee.";
+    if (overtimeRules.loading) return "The overtime rule is still loading. Try again in a moment.";
+    return "";
+  }
+
+  // One record per employee and working day. Preview and Generate both use this, so what is shown is what is saved.
+  function buildBulkRecords() {
+    const ci24 = to24h(bulkClockIn, bulkClockInPeriod);
+    const co24 = to24h(bulkClockOut, bulkClockOutPeriod);
+    const breakMins = Number(bulkBreak) || 0;
+    const hrs = calculateDecimalHours(bulkClockIn, bulkClockOut, bulkBreak, bulkClockInPeriod, bulkClockOutPeriod);
+    // Only the selected employees, and only Active ones: `visibleRecords`
+    // is the active roster, so anyone since set Inactive drops out here.
+    const selectedSet = new Set(bulkTargetIds);
+    const targetEmployees = visibleRecords.filter((r) => selectedSet.has(Number(r.employeeId)));
+    const toSave = [];
+    const end = new Date(bulkEndDate + "T00:00:00");
+    for (let d = new Date(bulkStartDate + "T00:00:00"); d <= end; d.setDate(d.getDate() + 1)) {
+      const dateStr = toLocalDateStr(d);
+      targetEmployees.forEach((emp) => {
+        // Per employee: another country's holiday is a working day here.
+        if (!isWorkingDay(dateStr, emp.countryCode)) return;
+        toSave.push({
+          employeeId: emp.employeeId,
+          name: emp.name,
+          date: dateStr,
+          checkIn: ci24,
+          checkOut: co24,
+          checkInPeriod: bulkClockInPeriod,
+          checkOutPeriod: bulkClockOutPeriod,
+          breakMinutes: breakMins,
+          hours: String(hrs),
+          status: "present",
+          rewards: 0,
+          bonus: 0,
+          otherCompensation: 0,
+          notes: "",
+          ...(bulkOverride === undefined ? {} : { overtimeMinutes: bulkOverride }),
+        });
+      });
+    }
+    return toSave;
+  }
+  const bulkKey = [bulkTargetKey, bulkStartDate, bulkEndDate, bulkClockIn, bulkClockInPeriod, bulkClockOut, bulkClockOutPeriod, bulkBreak,
+    excludeWeekends, excludeHolidays, bulkOverride].join("|");
 
   const handleBulkGenerate = async () => {
-    if (!bulkStartDate || !bulkEndDate || !bulkClockIn || !bulkClockOut) {
-      addToast?.("Please fill in start date, end date, clock in, and clock out.", "error");
-      return;
-    }
-    if (bulkStartDate > bulkEndDate) {
-      addToast?.("Start date must be before end date.", "error");
-      return;
-    }
-    if (bulkTargetIds.length === 0) {
-      addToast?.(bulkMode === "all" ? "There are no active employees." : "Select at least one employee.", "error");
-      return;
-    }
+    const problem = bulkFormProblem();
+    if (problem) { addToast?.(problem, "error"); return; }
+    const toSave = buildBulkRecords();
+    if (toSave.length === 0) { addToast?.("No working days found in the selected range.", "info"); return; }
     setBulkGenerating(true);
     try {
-      const ci24 = to24h(bulkClockIn, bulkClockInPeriod);
-      const co24 = to24h(bulkClockOut, bulkClockOutPeriod);
-      const breakMins = Number(bulkBreak) || 0;
-      const hrs = calculateDecimalHours(bulkClockIn, bulkClockOut, bulkBreak, bulkClockInPeriod, bulkClockOutPeriod);
-
-      // Determine which employees to generate for
-      // Only the selected employees, and only Active ones: `visibleRecords`
-      // is the active roster, so anyone since set Inactive drops out here.
-      const selectedSet = new Set(bulkTargetIds);
-      const targetEmployees = visibleRecords.filter((r) => selectedSet.has(Number(r.employeeId)));
-      if (targetEmployees.length === 0) {
-        addToast?.("None of the selected employees is Active in the selected country — attendance can only be recorded for Active employees.", "error");
-        setBulkGenerating(false);
-        return;
-      }
-
-      // Generate records for each working day
-      const toSave = [];
-      const start = new Date(bulkStartDate + "T00:00:00");
-      const end = new Date(bulkEndDate + "T00:00:00");
-      for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-        const dateStr = toLocalDateStr(d);
-        targetEmployees.forEach((emp) => {
-          // Per employee: another country's holiday is a working day here.
-          if (!isWorkingDay(dateStr, emp.countryCode)) return;
-          toSave.push({
-            employeeId: emp.employeeId,
-            name: emp.name,
-            date: dateStr,
-            checkIn: ci24,
-            checkOut: co24,
-            checkInPeriod: bulkClockInPeriod,
-            checkOutPeriod: bulkClockOutPeriod,
-            breakMinutes: breakMins,
-            hours: String(hrs),
-            status: "present",
-            rewards: 0,
-            bonus: 0,
-            otherCompensation: 0,
-            notes: "",
-          });
-        });
-      }
-
-      if (toSave.length === 0) {
-        addToast?.("No working days found in the selected range.", "info");
-        setBulkGenerating(false);
-        return;
-      }
-
       // Server only, in batches. The backend upserts on (employee, date), so
       // only the generated rows are sent — re-sending the range's existing
       // rows (as this used to) just inflated the request past the proxy's
@@ -988,22 +904,19 @@ export default function AttendancePage() {
       // only counts as attendance once the server has it.
       try {
         const result = await saveWithOverwriteGuard(toSave);
-        if (!result) { setBulkGenerating(false); return; }
-        const savedCount = result.saved;
-        const skippedCount = result.skipped;
-        if (skippedCount > 0) {
-          addToast?.(`Created ${savedCount} attendance record(s). ${skippedCount} skipped.`, "warning");
+        if (!result) return;
+        if (result.skipped > 0) {
+          addToast?.(`Created ${result.saved} attendance record(s). ${result.skipped} skipped.`, "warning");
         } else {
-          addToast?.(`Created ${savedCount} attendance record(s).`, "success");
+          addToast?.(`Created ${result.saved} attendance record(s).`, "success");
         }
+        setBulkPreview(null);
       } catch (err) {
         const partial = err?.savedCount ? ` ${err.savedCount} of ${err.totalCount} were saved before the error.` : " Nothing was saved.";
         addToast?.(`Bulk attendance failed: ${describeAttendanceSaveError(err)}${partial}`, "error");
       }
-      setBulkPreview([]);
       await loadRecords();
-      await loadHistory(timeRange);
-      await loadSummary(0, employeeQuery);
+      await refreshAggregates();
     } catch {
       addToast?.("Failed to generate bulk attendance.", "error");
     } finally {
@@ -1011,888 +924,52 @@ export default function AttendancePage() {
     }
   };
 
-  const handleBulkPreview = () => {
-    if (bulkTargetIds.length === 0) {
-      addToast?.(bulkMode === "all" ? "There are no active employees." : "Select at least one employee.", "error");
-      return;
-    }
-    if (!bulkStartDate || !bulkEndDate || !bulkClockIn || !bulkClockOut) {
-      addToast?.("Please fill in start date, end date, clock in, and clock out.", "error");
-      return;
-    }
-    if (bulkStartDate > bulkEndDate) {
-      addToast?.("Start date must be before end date.", "error");
-      return;
-    }
-    const preview = [];
-    const start = new Date(bulkStartDate + "T00:00:00");
-    const end = new Date(bulkEndDate + "T00:00:00");
-    const ci24 = to24h(bulkClockIn, bulkClockInPeriod);
-    const co24 = to24h(bulkClockOut, bulkClockOutPeriod);
-    const totalHours = calculateHours(bulkClockIn, bulkClockOut, bulkBreak, bulkClockInPeriod, bulkClockOutPeriod);
-    const decimalHours = calculateDecimalHours(bulkClockIn, bulkClockOut, bulkBreak, bulkClockInPeriod, bulkClockOutPeriod);
-    // Countries of the employees being generated for: a date is left out only
-    // if it is a day off for all of them (generation itself checks each one).
-    const targets = visibleRecords.filter((r) => bulkTargetIds.includes(Number(r.employeeId)));
-    const countries = [...new Set(targets.map((r) => r.countryCode || ""))];
-    if (countries.length === 0) countries.push("");
-    let skipped = 0;
-    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-      const dateStr = toLocalDateStr(d);
-      if (countries.every((c) => !isWorkingDay(dateStr, c))) { skipped++; continue; }
-      preview.push({ date: dateStr, clockIn: ci24, clockOut: co24, break: bulkBreak || "0", hours: totalHours, decimalHours });
-    }
-    setBulkPreview(preview);
-    if (skipped > 0) {
-      addToast?.(`${skipped} non-working day(s) excluded (weekends/holidays).`, "info");
-    }
-  };
-
-  const ATTENDANCE_HEADER_MAP = {
-    "employee": "employeeId",
-    "employee id": "employeeId",
-    "emp id": "employeeId",
-    "emp no": "employeeId",
-    "emp #": "employeeId",
-    "id": "employeeId",
-    "name": "name",
-    "employee name": "name",
-    "emp name": "name",
-    "department": "department",
-    "dept": "department",
-    "date": "date",
-    "date (yyyy-mm-dd)": "date",
-    "attendance date": "date",
-    "attendance date (yyyy-mm-dd)": "date",
-    "date of attendance": "date",
-    "check in": "checkIn",
-    "checkin": "checkIn",
-    "clock in": "checkIn",
-    "clockin": "checkIn",
-    "in time": "checkIn",
-    "intime": "checkIn",
-    "check out": "checkOut",
-    "checkout": "checkOut",
-    "clock out": "checkOut",
-    "clockout": "checkOut",
-    "out time": "checkOut",
-    "outtime": "checkOut",
-    "status": "status",
-    "attendance": "status",
-    "leave type": "leaveType",
-    "leave_type": "leaveType",
-    "leavetype": "leaveType",
-    "leavecategory": "leaveType",
-    "leave category": "leaveType",
-    "notes": "notes",
-    "remarks": "notes",
-    "comment": "notes",
-    "comments": "notes",
-    "rewards": "rewards",
-    "reward": "rewards",
-    "incentive": "rewards",
-    "bonus": "bonus",
-    "performance bonus": "bonus",
-    "other compensation": "otherCompensation",
-    "other_compensation": "otherCompensation",
-    "additional compensation": "otherCompensation",
-    "extras": "otherCompensation",
-    "break": "breakMinutes",
-    "break (min)": "breakMinutes",
-    "break minutes": "breakMinutes",
-    "break min": "breakMinutes",
-    "fixed break (min)": "breakMinutes",
-    "fixed break": "breakMinutes",
-    "lunch break": "breakMinutes",
-    "hours": "hours",
-    "total hours": "hours",
-    "total working hours": "hours",
-    "work hours": "hours",
-    "worked hours": "hours",
-    "duration": "hours",
-    "total working days": "totalWorkingDays",
-    "present days": "presentDays",
-    "leave days": "leaveDays",
-    "absent days": "absentDays",
-  };
-
-  function normalizeAttHeader(h) {
-    return String(h || "").trim().toLowerCase().replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
-  }
-
-  // The map's own keys go through the same normalization as uploaded
-  // headers — "Date (YYYY-MM-DD)" normalizes to "date (yyyy mm dd)", so the
-  // raw key "date (yyyy-mm-dd)" never matched and the template's own Date
-  // column was silently ignored ("Date is required" on every row). A header
-  // with a bracketed hint ("Break (min)") also matches by its plain name.
-  const ATTENDANCE_HEADER_LOOKUP = Object.fromEntries(
-    Object.entries(ATTENDANCE_HEADER_MAP).map(([k, v]) => [normalizeAttHeader(k), v])
-  );
-  function attHeaderKey(h) {
-    const n = normalizeAttHeader(h);
-    return ATTENDANCE_HEADER_LOOKUP[n] || ATTENDANCE_HEADER_LOOKUP[n.replace(/\s*\(.*?\)\s*/g, " ").trim()];
-  }
-
-  function normalizeAttTime(val) {
-    if (!val && val !== 0) return "";
-    const s = String(val).trim();
-    if (!s || s === "\u2014" || s === "-" || s === "--") return ""; // em-dash / blank punch placeholder
-    if (/^\d{1,2}:\d{2}$/.test(s)) return s;
-    // 12-hour with seconds and am/pm, e.g. "09:37:38 am" — not parseable by bare `new Date()`
-    // since it has no date component.
-    const twelveHourMatch = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]m)$/i);
-    if (twelveHourMatch) {
-      let h = Number(twelveHourMatch[1]);
-      const m = twelveHourMatch[2];
-      const period = twelveHourMatch[3].toLowerCase();
-      if (period === "pm" && h < 12) h += 12;
-      if (period === "am" && h === 12) h = 0;
-      return `${String(h).padStart(2, "0")}:${m}`;
-    }
-    const dateVal = val instanceof Date ? val : new Date(s);
-    if (!isNaN(dateVal.getTime())) {
-      const h = dateVal.getHours();
-      const m = dateVal.getMinutes();
-      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-    }
-    return "";
-  }
-
-  function normalizeAttDate(val) {
-    if (!val) return "";
-    if (val instanceof Date && !isNaN(val)) return toLocalDateStr(val);
-    const s = String(val).trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-    const d = new Date(s);
-    if (!isNaN(d.getTime()) && /\d{4}/.test(s)) return toLocalDateStr(d);
-    return s;
-  }
-
-  function normalizeAttStatus(val) {
-    const s = String(val || "").trim().toLowerCase();
-    if (s === "present" || s === "p" || s === "1" || s === "yes" || s === "y" || s === "true") return "present";
-    if (s === "absent" || s === "a" || s === "0" || s === "no" || s === "n" || s === "false") return "absent";
-    if (s === "leave" || s === "l" || s === "pl" || s === "cl" || s === "sl" || s === "ul" || s === "lop" || s === "half day") return "leave";
-    if (s) return "present";
-    return "present";
-  }
-
-  // Month / Year sheet cells: blank, "off", weekend and holiday markers mean
-  // "no attendance that day" and are skipped, never saved as present.
-  const MATRIX_OFF_VALUES = new Set(["", "off", "o", "wo", "w/o", "weekend", "weekly off", "h", "hol", "holiday", "-"]);
-  const KNOWN_ATT_STATUS_VALUES = new Set([
-    "present", "p", "1", "yes", "y", "true",
-    "absent", "a", "0", "no", "n", "false",
-    "leave", "l", "pl", "cl", "sl", "ul", "lop", "half day",
-  ]);
-
-  function normalizeAttLeaveType(val) {
-    const s = String(val || "").trim().toLowerCase();
-    if (s === "paid" || s === "pl" || s === "paid leave") return "paid";
-    if (s === "unpaid" || s === "ul" || s === "unpaid leave" || s === "lop") return "unpaid";
-    if (s === "sick" || s === "sl" || s === "sick leave" || s === "medical") return "sick";
-    if (s === "casual" || s === "cl" || s === "casual leave") return "casual";
-    if (s === "compoff" || s === "comp off" || s === "comp-off" || s === "compensatory") return "compOff";
-    return null;
-  }
-
-  async function parseAttendanceFile(e) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadFileName(file.name);
-    setUploadParseError("");
-    setUploadParsedRows([]);
-    setUploadResult(null);
-
-    const MONTH_MAP = {
-      "jan": 0, "january": 0, "feb": 1, "february": 1, "mar": 2, "march": 2,
-      "apr": 3, "april": 3, "may": 4, "jun": 5, "june": 5,
-      "jul": 6, "july": 6, "aug": 7, "august": 7, "sep": 8, "september": 8,
-      "oct": 9, "october": 9, "nov": 10, "november": 10, "dec": 11, "december": 11,
-    };
-
-    function detectMonthFromSheetName(name) {
-      const lower = String(name).trim().toLowerCase();
-      for (const [key, val] of Object.entries(MONTH_MAP)) {
-        if (lower.includes(key)) return val;
-      }
-      return null;
-    }
-
-    // Every status, so a row for an Inactive employee or one in another
-    // country gets a clear reason instead of "not found". The roster gives
-    // each employee's effective country (own, else the organisation's).
-    let payrollEmpList = [];
+  const handleBulkPreview = async () => {
+    const problem = bulkFormProblem();
+    if (problem) { addToast?.(problem, "error"); return; }
+    const rows = buildBulkRecords();
+    if (rows.length === 0) { addToast?.("No working days found in the selected range.", "info"); return; }
+    setBulkPreviewing(true);
     try {
-      payrollEmpList = await getEmployeeRoster();
-    } catch { payrollEmpList = []; }
-    const employeeLookup = payrollEmpList.map((e) => ({
-      id: e.employeeId,
-      code: e.employeeCode || "",
-      name: (e.name || "").trim().toLowerCase(),
-      displayName: e.name || "",
-      department: e.department || "",
-      country: e.countryCode || "",
-      countryCode: e.countryCode || "",
-      employeeStatus: e.employeeStatus || "",
-    }));
-
-    function isMatrixSheet(headers) {
-      const dayCount = headers.filter((h) => /^\d{1,2}$/.test(String(h).trim()) && Number(h) >= 1 && Number(h) <= 31).length;
-      return dayCount >= 15;
-    }
-
-    // Locates the real header row inside a report-style sheet that has title/period
-    // rows above it (e.g. "Monthly Attendance Report — July 2026", "Total Employees: ...").
-    // Returns { headerRowIdx, colIdx } or null if this sheet isn't that format.
-    function findSummaryHeaderRow(sheet) {
-      const grid = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
-      for (let r = 0; r < Math.min(grid.length, 10); r++) {
-        const row = grid[r].map((c) => normalizeAttHeader(c));
-        const nameIdx = row.findIndex((c) => c === "employee name" || c === "employee" || c === "name");
-        const workingIdx = row.findIndex((c) => c.includes("total working days") || c.includes("working days"));
-        const presentIdx = row.findIndex((c) => c.includes("present days") || c === "present");
-        if (nameIdx !== -1 && (workingIdx !== -1 || presentIdx !== -1)) {
-          const leaveIdx = row.findIndex((c) => c.includes("leave days") || c === "leave");
-          const absentIdx = row.findIndex((c) => c.includes("absent days") || c === "absent");
-          const idIdx = row.findIndex((c) => c === "employee id" || c === "emp id" || c === "emp no" || c === "id");
-          const deptIdx = row.findIndex((c) => c === "department" || c === "dept");
-          const checkInIdx = row.findIndex((c) => c.includes("check in") || c.includes("clock in") || c.includes("in time"));
-          const checkOutIdx = row.findIndex((c) => c.includes("check out") || c.includes("clock out") || c.includes("out time"));
-          const breakIdx = row.findIndex((c) => c.includes("break"));
-          const hoursIdx = row.findIndex((c) => c.includes("total hours") || c.includes("total working hours") || c.includes("worked hours") || c === "hours");
-          return {
-            grid, headerRowIdx: r, nameIdx, workingIdx, presentIdx, leaveIdx, absentIdx,
-            idIdx, deptIdx, checkInIdx, checkOutIdx, breakIdx, hoursIdx,
-          };
-        }
-      }
-      return null;
-    }
-
-    // Parses the aggregate report format (Employee Name / Total Working Days / Present
-    // Days / Leave Days / Absent Days). Two template variants are supported:
-    //   1. With clock data: includes Check In, Check Out, Break (min)
-    //   2. Without clock data: includes Total Hours, Fixed Break (min)
-    // Employee ID and Department columns are used when present.
-    // Synthesizes per-day records across the month's actual working days.
-    function parseSummarySheet(headerInfo, sheetName, monthFromSheet) {
-      const { grid, headerRowIdx, nameIdx, workingIdx, presentIdx, leaveIdx, absentIdx,
-              idIdx, deptIdx, checkInIdx, checkOutIdx, breakIdx, hoursIdx } = headerInfo;
-      const daysInMonth = new Date(uploadYear, monthFromSheet + 1, 0).getDate();
-      // The month's working days for one country: weekends and that country's
-      // holidays (or holidays with no country) left out — so an AU holiday is
-      // still a working day for an India employee.
-      const workingDatesByCountry = new Map();
-      const workingDatesFor = (country) => {
-        const key = String(country || "").trim().toUpperCase();
-        if (!workingDatesByCountry.has(key)) {
-          const dates = [];
-          for (let day = 1; day <= daysInMonth; day++) {
-            const d = new Date(uploadYear, monthFromSheet, day);
-            const dow = d.getDay();
-            // Weekly off days from Payroll Policy (Sat/Sun unless changed).
-            if (weeklyOffDays.includes(dow)) continue;
-            if (isHolidayFor(toLocalDateStr(d), key)) continue;
-            dates.push(toLocalDateStr(d));
-          }
-          workingDatesByCountry.set(key, dates);
-        }
-        return workingDatesByCountry.get(key);
-      };
-
-      const hasClockData = checkInIdx !== -1 && checkOutIdx !== -1;
-      const hasFixedBreak = breakIdx !== -1 && hoursIdx !== -1;
-
-      const results = [];
-      for (let r = headerRowIdx + 1; r < grid.length; r++) {
-        const row = grid[r];
-        const empName = String(row[nameIdx] || "").trim();
-        if (!empName) continue;
-        const absentCount = Math.max(0, Number(row[absentIdx]) || 0);
-        const leaveCount = Math.max(0, Number(row[leaveIdx]) || 0);
-        const presentCount = Math.max(0, Number(row[presentIdx]) || 0);
-
-        const empNameLower = empName.toLowerCase();
-        const empNameParts = empNameLower.split(/\s+/).filter(Boolean);
-        const empNameReversed = empNameParts.length > 1 ? [...empNameParts].reverse().join(" ") : empNameLower;
-        const matched = employeeLookup.find((emp) => {
-          if (emp.name === empNameLower) return true;
-          if (emp.name === empNameReversed) return true;
-          const nameParts = emp.name.split(/\s+/).filter(Boolean);
-          if (nameParts.length > 1 && empNameLower.includes(nameParts[0]) && empNameLower.includes(nameParts[nameParts.length - 1])) return true;
-          return false;
-        }) || records.find((rec) => {
-          const recName = String(rec.name || "").trim().toLowerCase();
-          if (recName === empNameLower) return true;
-          if (recName === empNameReversed) return true;
-          const recNameParts = recName.split(/\s+/).filter(Boolean);
-          if (recNameParts.length > 1 && empNameLower.includes(recNameParts[0]) && empNameLower.includes(recNameParts[recNameParts.length - 1])) return true;
-          return false;
-        });
-        const empIdFromSheet = idIdx !== -1 ? Number(row[idIdx]) || null : null;
-        let empIdCode = null;
-        let empIdFromCode = null;
-        if (!empIdFromSheet && idIdx !== -1) {
-          const rawIdVal = String(row[idIdx] || "").trim();
-          if (rawIdVal) {
-            const codeMatch = employeeLookup.find((e) => e.code && e.code.toLowerCase() === rawIdVal.toLowerCase());
-            if (codeMatch) { empIdFromCode = codeMatch.id; empIdCode = codeMatch.code; }
-          }
-        }
-        const empId = empIdFromSheet || empIdFromCode || (matched ? matched.employeeId || matched.id : null);
-        const empIdCodeFinal = empIdCode || (matched ? employeeLookup.find((e) => e.id === (matched.employeeId || matched.id))?.code || null : null);
-        const matchedEmpName = matched ? matched.name : "";
-        const deptFromSheet = deptIdx !== -1 ? String(row[deptIdx] || "").trim() : "";
-        const dept = deptFromSheet || (matched ? matched.department : "");
-
-        let templateCheckIn = "";
-        let templateCheckOut = "";
-        let templateBreak = 60;
-        let templateHours = "";
-
-        if (hasClockData) {
-          templateCheckIn = checkInIdx !== -1 ? normalizeAttTime(row[checkInIdx]) : "";
-          templateCheckOut = checkOutIdx !== -1 ? normalizeAttTime(row[checkOutIdx]) : "";
-          templateBreak = breakIdx !== -1 ? (Number(row[breakIdx]) || 60) : 60;
-          if (templateCheckIn && templateCheckOut) {
-            let ciPeriod = "AM";
-            let coPeriod = "PM";
-            const ciH = templateCheckIn.split(":").map(Number)[0];
-            const coH = templateCheckOut.split(":").map(Number)[0];
-            if (ciH >= 12) ciPeriod = "PM";
-            if (coH >= 12) coPeriod = "PM";
-            templateHours = String(calculateDecimalHours(templateCheckIn, templateCheckOut, templateBreak, ciPeriod, coPeriod));
-          }
-        } else if (hasFixedBreak) {
-          templateBreak = breakIdx !== -1 ? (Number(row[breakIdx]) || 60) : 60;
-          templateHours = hoursIdx !== -1 ? String(Number(row[hoursIdx]) || "") : "";
-        }
-
-        const empCountry = empId
-          ? (records.find((rec) => String(rec.employeeId) === String(empId))?.countryCode
-             || employeeLookup.find((e) => String(e.id) === String(empId))?.country)
-          : null;
-        const workingDates = workingDatesFor(empCountry);
-        let cursor = 0;
-        const assign = (count, status) => {
-          for (let i = 0; i < count && cursor < workingDates.length; i++, cursor++) {
-            const record = {
-              employeeId: empId,
-              name: empName,
-              department: dept,
-              date: workingDates[cursor],
-              checkIn: templateCheckIn,
-              checkOut: templateCheckOut,
-              status,
-              breakMinutes: templateBreak,
-              checkInPeriod: templateCheckIn ? (Number(templateCheckIn.split(":")[0]) >= 12 ? "PM" : "AM") : "AM",
-              checkOutPeriod: templateCheckOut ? (Number(templateCheckOut.split(":")[0]) >= 12 ? "PM" : "PM") : "PM",
-              hours: templateHours,
-              rewards: 0,
-              bonus: 0,
-              otherCompensation: 0,
-              notes: "",
-            };
-            const errors = [];
-            if (!record.name && !record.employeeId) errors.push("Employee name or ID is required");
-            if (!record.date) errors.push("Date is required");
-            if (empIdFromSheet && empId && matchedEmpName) {
-              const idFromSheet = employeeLookup.find((e) => e.id === empId);
-              if (idFromSheet && idFromSheet.name !== matchedEmpName) {
-                const idName = idFromSheet.name;
-                const uploadedWords = matchedEmpName.split(/\s+/);
-                const expectedWords = idName.split(/\s+/);
-                const nameMismatch = !uploadedWords.some((w) => w.length >= 3 && expectedWords.includes(w));
-                if (nameMismatch) errors.push(`ID ${empId} belongs to "${idName}" but name on sheet is "${empName}"`);
-              }
-            }
-            results.push({ record, errors, rowNum: r + 1, matchedExisting: existingEmpIds.has(String(empId)) || (empIdCodeFinal && existingEmpIds.has(empIdCodeFinal)) });
-          }
-        };
-        assign(absentCount, "absent");
-        assign(leaveCount, "leave");
-        assign(presentCount, "present");
-      }
-      return results;
-    }
-
-    // Declared here (outer scope of parseAttendanceFile) rather than inside reader.onload,
-    // so it's in scope for parseMatrixSheet too — parseMatrixSheet is a sibling function
-    // defined at this level, and JS closures resolve based on where a function is
-    // *defined*, not where it's called from.
-    const existingEmpIds = new Set([
-      ...records.map((r) => String(r.employeeId)),
-      ...employeeLookup.map((e) => String(e.id)),
-      ...employeeLookup.filter((e) => e.code).map((e) => e.code),
-    ]);
-
-    function parseMatrixSheet(rawRows, sheetName, monthFromSheet) {
-      const headers = Object.keys(rawRows[0] || {});
-      const nameKey = headers.find((h) => attHeaderKey(h) === "name");
-      const idKey = headers.find((h) => attHeaderKey(h) === "employeeId");
-      const deptKey = headers.find((h) => attHeaderKey(h) === "department");
-      const dayHeaders = headers.filter((h) => /^\d{1,2}$/.test(String(h).trim()) && Number(h) >= 1 && Number(h) <= 31);
-
-      const results = [];
-      rawRows.forEach((rawRow, idx) => {
-        const empName = String(rawRow[nameKey] || "").trim();
-        const rawIdVal = rawRow[idKey];
-        let empId = rawIdVal ? Number(rawIdVal) : null;
-        let empIdCode = null;
-        let matchedEmpName = "";
-        if (!empId && rawIdVal && String(rawIdVal).trim()) {
-          const rawStr = String(rawIdVal).trim();
-          const codeMatch = employeeLookup.find((e) => e.code && e.code.toLowerCase() === rawStr.toLowerCase());
-          if (codeMatch) { empId = codeMatch.id; empIdCode = codeMatch.code; matchedEmpName = codeMatch.name; }
-        } else if (empId) {
-          const idMatch = employeeLookup.find((e) => e.id === empId);
-          if (idMatch) { empIdCode = idMatch.code; matchedEmpName = idMatch.name; }
-        }
-        const dept = deptKey ? String(rawRow[deptKey] || "").trim() : "";
-        dayHeaders.forEach((dh) => {
-          const dayNum = Number(dh);
-          const rawVal = String(rawRow[dh] ?? "").trim().toLowerCase();
-          if (MATRIX_OFF_VALUES.has(rawVal)) return;
-          const isHalfDay = rawVal === "half day";
-          const statusVal = normalizeAttStatus(rawRow[dh]);
-          const dateStr = toLocalDateStr(new Date(uploadYear, monthFromSheet, dayNum));
-          const record = {
-            employeeId: empId,
-            name: empName,
-            department: dept,
-            date: dateStr,
-            checkIn: "",
-            checkOut: "",
-            status: statusVal,
-            isHalfDay,
-            breakMinutes: 60,
-            checkInPeriod: "AM",
-            checkOutPeriod: "PM",
-            hours: "",
-            rewards: 0,
-            bonus: 0,
-            otherCompensation: 0,
-            notes: "",
-          };
-          const errors = [];
-          if (!record.name && !record.employeeId) errors.push("Employee name or ID is required");
-          if (!record.date) errors.push("Date is required");
-          if (!KNOWN_ATT_STATUS_VALUES.has(rawVal)) {
-            errors.push(`Day ${dayNum}: "${String(rawRow[dh]).trim()}" is not a status. Use present, absent, leave, half day or off`);
-          }
-          if (record.employeeId && record.name && matchedEmpName) {
-            const uploadedName = record.name.toLowerCase().trim();
-            if (!uploadedName.includes(matchedEmpName) && !matchedEmpName.includes(uploadedName)) {
-              const uploadedWords = uploadedName.split(/\s+/);
-              const expectedWords = matchedEmpName.split(/\s+/);
-              const nameMismatch = !uploadedWords.some((w) => w.length >= 3 && expectedWords.includes(w));
-              if (nameMismatch) errors.push(`Name mismatch: code ${empIdCode || record.employeeId} belongs to "${matchedEmpName}", not "${record.name}"`);
-            }
-          }
-          results.push({ record, errors, rowNum: idx + 2, matchedExisting: existingEmpIds.has(String(record.employeeId)) || (empIdCode && existingEmpIds.has(empIdCode)) });
-        });
-      });
-      return results;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const data = new Uint8Array(evt.target.result);
-        const workbook = XLSX.read(data, { type: "array", cellDates: true });
-        if (workbook.SheetNames.length === 0) throw new Error("No sheets found in the file.");
-
-        let allParsed = [];
-
-        workbook.SheetNames.forEach((sName) => {
-          const sheet = workbook.Sheets[sName];
-
-          const summaryInfo = findSummaryHeaderRow(sheet);
-          if (summaryInfo) {
-            const monthFromSheet = detectMonthFromSheetName(sName);
-            const month = monthFromSheet !== null ? monthFromSheet : uploadMonth;
-            allParsed = allParsed.concat(parseSummarySheet(summaryInfo, sName, month));
-            return;
-          }
-
-          const rawRows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
-          if (rawRows.length === 0) return;
-
-          const headers = Object.keys(rawRows[0] || {});
-          if (isMatrixSheet(headers)) {
-            const monthFromSheet = detectMonthFromSheetName(sName);
-            const month = monthFromSheet !== null ? monthFromSheet : uploadMonth;
-            allParsed = allParsed.concat(parseMatrixSheet(rawRows, sName, month));
-          } else {
-            const seenEmpDatePairs = new Set();
-            rawRows.forEach((rawRow, idx) => {
-              const mapped = {};
-              for (const [rawHeader, rawValue] of Object.entries(rawRow)) {
-                const key = attHeaderKey(rawHeader);
-                if (key) mapped[key] = rawValue;
-              }
-              const rawEmployeeVal = mapped.employeeId;
-              const employeeIdNum = rawEmployeeVal ? Number(rawEmployeeVal) : null;
-              let resolvedEmpId = !isNaN(employeeIdNum) && employeeIdNum ? employeeIdNum : null;
-              let empCodeVal = null;
-              let matchedEmpName = "";
-              if (!resolvedEmpId && rawEmployeeVal && String(rawEmployeeVal).trim()) {
-                const rawStr = String(rawEmployeeVal).trim();
-                const codeMatch = employeeLookup.find((e) => e.code && e.code.toLowerCase() === rawStr.toLowerCase());
-                if (codeMatch) {
-                  resolvedEmpId = codeMatch.id;
-                  empCodeVal = codeMatch.code;
-                  matchedEmpName = codeMatch.name;
-                }
-              } else if (resolvedEmpId) {
-                const idMatch = employeeLookup.find((e) => e.id === resolvedEmpId);
-                if (idMatch) { empCodeVal = idMatch.code; matchedEmpName = idMatch.name; }
-              }
-              const rawStatus = String(mapped.status || "").trim().toLowerCase();
-              const isHalfDay = rawStatus === "half day";
-              const looksLikeName = rawEmployeeVal && !resolvedEmpId && !mapped.name;
-              const record = {
-                employeeId: looksLikeName ? null : resolvedEmpId,
-                employeeCode: empCodeVal || (!isNaN(employeeIdNum) ? null : (resolvedEmpId ? null : String(rawEmployeeVal || "").trim())),
-                name: looksLikeName ? String(rawEmployeeVal).trim() : String(mapped.name || "").trim(),
-                department: String(mapped.department || "").trim(),
-                date: normalizeAttDate(mapped.date),
-                checkIn: normalizeAttTime(mapped.checkIn),
-                checkOut: normalizeAttTime(mapped.checkOut),
-                status: normalizeAttStatus(mapped.status),
-                isHalfDay,
-                // Prefer an explicit "Leave Type" column, but most sheets encode the
-                // sub-type directly in the Status cell instead (e.g. "PL"/"CL"/"SL"/"UL")
-                // with no separate column at all — fall back to inferring it from
-                // Status so that data isn't silently dropped.
-                leaveType: normalizeAttLeaveType(mapped.leaveType) || normalizeAttLeaveType(mapped.status),
-                breakMinutes: mapped.breakMinutes !== "" && mapped.breakMinutes != null ? Number(mapped.breakMinutes) || 60 : 60,
-                checkInPeriod: "AM",
-                checkOutPeriod: "PM",
-                hours: mapped.hours !== "" && mapped.hours != null ? String(mapped.hours) : "",
-                rewards: Number(mapped.rewards) || 0,
-                bonus: Number(mapped.bonus) || 0,
-                otherCompensation: Number(mapped.otherCompensation) || 0,
-                notes: String(mapped.notes || "").trim(),
-              };
-              if (record.checkIn) {
-                const [h] = record.checkIn.split(":").map(Number);
-                record.checkInPeriod = h >= 12 ? "PM" : "AM";
-              }
-              if (record.checkOut) {
-                const [h] = record.checkOut.split(":").map(Number);
-                record.checkOutPeriod = h >= 12 ? "PM" : "AM";
-              }
-              if (record.checkIn && record.checkOut) {
-                record.hours = String(calculateDecimalHours(record.checkIn, record.checkOut, record.breakMinutes, record.checkInPeriod, record.checkOutPeriod));
-              }
-              if (record.status !== "leave") {
-                record.leaveType = null;
-              }
-              const errors = [];
-              if (!record.name && !record.employeeId) errors.push("Employee name or ID is required");
-              if (!record.date) errors.push("Date is required");
-              if (record.employeeId && record.name && matchedEmpName) {
-                const uploadedName = record.name.toLowerCase().trim();
-                if (matchedEmpName && uploadedName && !uploadedName.includes(matchedEmpName) && !matchedEmpName.includes(uploadedName)) {
-                  const uploadedWords = uploadedName.split(/\s+/);
-                  const expectedWords = matchedEmpName.split(/\s+/);
-                  const nameMismatch = !uploadedWords.some((w) => w.length >= 3 && expectedWords.includes(w));
-                  if (nameMismatch) errors.push(`Name mismatch: code ${record.employeeCode || record.employeeId} belongs to "${matchedEmpName}", not "${record.name}"`);
-                }
-              }
-              const empDateKey = `${record.employeeId || record.name}|${record.date}`;
-              if (record.employeeId && record.date && seenEmpDatePairs.has(empDateKey)) {
-                errors.push("Duplicate entry for this employee on this date");
-              }
-              if (record.employeeId && record.date) seenEmpDatePairs.add(empDateKey);
-              allParsed.push({ record, errors, rowNum: idx + 2, matchedExisting: existingEmpIds.has(String(record.employeeId)) || (record.employeeCode && existingEmpIds.has(record.employeeCode)) });
-            });
-          }
-        });
-
-        if (allParsed.length === 0) {
-          setUploadParseError("No data rows found. Make sure the first row has headers and there's at least one data row below it.");
-          return;
-        }
-        // Attendance is only recorded for Active employees, and only for the
-        // country selected at the top of the page — flag the rest here, before
-        // saving, instead of letting the server skip them silently.
-        const lookupById = new Map(employeeLookup.map((e) => [String(e.id), e]));
-        allParsed.forEach((row) => {
-          const emp = row.record.employeeId ? lookupById.get(String(row.record.employeeId)) : null;
-          if (!emp) return;
-          const who = emp.displayName || row.record.name || `Employee ${emp.code || emp.id}`;
-          if (emp.employeeStatus && emp.employeeStatus !== "Active") {
-            row.errors.push(`${who} is ${emp.employeeStatus} — attendance is only recorded for Active employees`);
-          }
-          if (scope.country && !scope.matches(emp)) {
-            row.errors.push(`${who} is in ${emp.countryCode || "another country"}, not ${scope.label} — choose "All countries" at the top to upload them`);
-          }
-        });
-        setUploadParsedRows(allParsed);
-      } catch (err) {
-        setUploadParseError(err.message || "Could not read this file. Please ensure it's a valid .xlsx file.");
-      }
-    };
-    reader.onerror = () => setUploadParseError("Failed to read the file. Please try again.");
-    reader.readAsArrayBuffer(file);
-  }
-
-  function handleUploadDragOver(e) { e.preventDefault(); e.stopPropagation(); }
-  function handleUploadDrop(e) {
-    e.preventDefault(); e.stopPropagation();
-    const file = e.dataTransfer?.files?.[0];
-    if (file && uploadFileInputRef.current) {
-      const dt = new DataTransfer();
-      dt.items.add(file);
-      uploadFileInputRef.current.files = dt.files;
-      parseAttendanceFile({ target: { files: [file] } });
-    }
-  }
-
-  async function handleUploadSave() {
-    const validRows = uploadParsedRows.filter((r) => r.errors.length === 0).map((r) => r.record);
-    if (validRows.length === 0) {
-      addToast?.("No valid rows to save.", "error");
-      return;
-    }
-
-    await performUploadSave(validRows);
-  }
-
-  async function performUploadSave(validRows) {
-    setUploadSaving(true);
-    try {
-      let backendResult;
-      try {
-        const merged = new Map();
-        for (const rec of validRows) {
-          merged.set(recordKey(rec), rec);
-        }
-        backendResult = await saveWithOverwriteGuard([...merged.values()], { reason: "upload sheet overwrite", source: "csv_import" });
-        if (!backendResult) return;
-      } catch (err) {
-        // Report the failure as a failure — the old fallback claimed
-        // "Imported N record(s)" even when the server had saved none.
-        const partial = err?.savedCount ? ` ${err.savedCount} of ${err.totalCount} were saved before the error.` : " Nothing was saved.";
-        addToast?.(`Upload failed: ${describeAttendanceSaveError(err)}${partial}`, "error");
-        if (err?.savedCount) {
-          await loadHistory(timeRange);
-          await loadSummary(0, employeeQuery);
-        }
-        return;
-      }
-
-      const savedCount = backendResult.saved;
-      const skippedCount = backendResult.skipped;
-      const skippedDetails = backendResult.skippedDetails;
-
-      if (skippedCount > 0) {
-        const reasons = skippedDetails.slice(0, 5).map((s) => {
-          const label = s.rowName || s.rowId || "Unknown";
-          return `${label}: ${s.reason}`;
-        }).join("; ");
-        const suffix = skippedCount > 5 ? ` …and ${skippedCount - 5} more` : "";
-        addToast?.(
-          `Imported ${savedCount} record(s). Skipped ${skippedCount}: ${reasons}${suffix}`,
-          savedCount > 0 ? "warning" : "error"
-        );
-      } else {
-        addToast?.(`Imported ${savedCount} attendance record(s) from sheet.`, "success");
-      }
-
-      setUploadResult({ savedCount, skippedCount, skippedDetails });
-
-      // Merge the bulk-save API's own returned records directly into state
-      // instead of an unconditional refetch — mirrors the pattern already
-      // used by EmployeeBulkImportModal/EmployeeListPage. The endpoint
-      // already returns everything needed (id, status, hours, etc.) for
-      // every saved row, so a second round trip to re-fetch the same data
-      // back from the server is pure waste, especially on large sheets.
-      const savedRecords = backendResult?.records || [];
-      if (savedRecords.length) {
-        const savedByKey = new Map(savedRecords.map((r) => [recordKey(r), r]));
-        setRecords((prev) => {
-          const existingKeys = new Set(prev.map(recordKey));
-          const merged = prev.map((r) => {
-            const saved = savedByKey.get(recordKey(r));
-            return saved
-              ? { ...r, ...saved, breakMinutes: r.breakMinutes ?? 60, checkInPeriod: r.checkInPeriod || "AM", checkOutPeriod: r.checkOutPeriod || "PM" }
-              : r;
-          });
-          savedRecords
-            .filter((r) => r.date === date && !existingKeys.has(recordKey(r)))
-            .forEach((r) => merged.push({ ...r, breakMinutes: 60, checkInPeriod: "AM", checkOutPeriod: "PM" }));
-          return merged;
-        });
-
-        // Re-fetch history and the summary aggregates after a save. The old
-        // 60s "ALL" full-dataset cache is gone, so there is nothing to patch in
-        // place; the server now owns both the rows and the per-employee totals,
-        // and a stale local patch could drift from them.
-        await loadHistory(timeRange);
-        await loadSummary(0, employeeQuery);
-      } else {
-        await loadRecords();
-        await loadHistory(timeRange);
-      }
-    } catch {
-      addToast?.("Failed to save uploaded attendance.", "error");
-    } finally {
-      setUploadSaving(false);
-    }
-  }
-
-  function handleUploadReset() {
-    setUploadFileName("");
-    setUploadParsedRows([]);
-    setUploadParseError("");
-    setUploadResult(null);
-    if (uploadFileInputRef.current) uploadFileInputRef.current.value = "";
-  }
-
-  async function downloadAttendanceTemplate(hasClockData) {
-    if (uploadMode !== "day" && hasClockData === undefined) {
-      setShowClockChoice(true);
-      return;
-    }
-    setShowClockChoice(false);
-
-    // Active employees only — the upload skips inactive ones anyway.
-    // (getEmployees was used here without being imported from 2026-08-17
-    // until 2026-10-06; the ReferenceError was swallowed by this catch and
-    // surfaced as "No employees found", so the template never downloaded.)
-    let templateEmployees = [];
-    try {
-      const list = await getEmployeeRoster({ status: "Active" });
-      templateEmployees = (Array.isArray(list) ? list : []).filter(scope.matches).map((e) => ({
-        name: e.name || `Employee ${e.employeeCode || e.employeeId}`,
-        id: e.employeeId,
-        code: e.employeeCode || "",
-        dept: e.department || "",
-      }));
+      const data = await previewInBatches(previewAttendance, rows, { source: "manual", periodStart: bulkStartDate, periodEnd: bulkEndDate });
+      setBulkPreview({ key: bulkKey, records: rows, data });
     } catch (err) {
-      addToast?.(`Couldn't build the template: ${err?.message || "the employee list failed to load"}.`, "error");
-      return;
+      addToast?.(`Couldn't build the preview: ${describeAttendanceSaveError(err)}`, "error");
+    } finally {
+      setBulkPreviewing(false);
     }
-    if (templateEmployees.length === 0) {
-      addToast?.(`No active employees${scope.label ? ` in ${scope.label}` : ""} found (or the employee list couldn't be loaded). Add active employees before downloading the template.`, "error");
-      return;
-    }
+  };
 
-    const wb = XLSX.utils.book_new();
+  async function refreshAggregates() {
+    await loadSummary(0, employeeQuery);
+  }
 
-    if (uploadMode === "day") {
-      const headers = [
-        "Employee Name", "Employee ID", "Department", "Date (YYYY-MM-DD)",
-        "Check In", "Check Out", "Status", "Leave Type", "Break (min)",
-        "Total Hours", "Rewards", "Bonus", "Other Compensation", "Notes",
-      ];
-      const today = new Date();
-      const dateStr = toLocalDateStr(today);
-      const rows = templateEmployees.map((emp) => ({
-        "Employee Name": emp.name,
-        "Employee ID": emp.code,
-        "Department": emp.dept,
-        "Date (YYYY-MM-DD)": dateStr,
-        "Check In": "",
-        "Check Out": "",
-        "Status": "",
-        "Leave Type": "",
-        "Break (min)": "",
-        "Total Hours": "",
-        "Rewards": "",
-        "Bonus": "",
-        "Other Compensation": "",
-        "Notes": "",
-      }));
-      const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
-      ws["!cols"] = headers.map((h) => ({ wch: Math.max(h.length, 18) }));
-      XLSX.utils.book_append_sheet(wb, ws, "Attendance");
-      XLSX.writeFile(wb, `attendance_upload_template${countrySuffix}.xlsx`);
-      return;
-    }
+  async function handleUploadSaved() {
+    await loadRecords();
+    await refreshAggregates();
+  }
 
-    const monthNames = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-    const monthNamesFull = ["January","February","March","April","May","June","July","August","September","October","November","December"];
-    const months = uploadMode === "month" ? [uploadMonth] : [0,1,2,3,4,5,6,7,8,9,10,11];
+  // Overtime for the employees listed in Records, from the same grid the Summary uses. The grid covers at most 92 days.
+  const overtimeInRange = daysBetween(periodRange.start, periodRange.end) <= MAX_OVERTIME_DAYS;
+  const listedIds = summaryRows.map((r) => r.employeeId).filter(Boolean).join(",");
+  const recordsOvertimeKey = activeTab === "records" && listedIds && overtimeInRange ? `${periodRange.start}|${periodRange.end}|${listedIds}|${recordedScrollKey}|${overtimeTick}` : "";
+  const [recordsOvertime, setRecordsOvertime] = useState({ key: "", byId: null });
+  useEffect(() => {
+    if (!recordsOvertimeKey) return undefined;
+    let cancelled = false;
+    fetchOvertimeByEmployee(periodRange.start, periodRange.end, listedIds.split(","))
+      .then((byId) => { if (!cancelled) setRecordsOvertime({ key: recordsOvertimeKey, byId }); })
+      .catch(() => { if (!cancelled) setRecordsOvertime({ key: recordsOvertimeKey, byId: null }); });
+    return () => { cancelled = true; };
+  }, [recordsOvertimeKey, periodRange.start, periodRange.end, listedIds]);
 
-    months.forEach((month) => {
-      const daysInMonth = new Date(uploadYear, month + 1, 0).getDate();
-      const periodLabel = `01 ${monthNames[month]} ${uploadYear} \u2013 ${daysInMonth} ${monthNames[month]} ${uploadYear}`;
-
-      if (hasClockData) {
-        const headers = [
-          "Employee Name", "Employee ID", "Department", "Date",
-          "Check In", "Check Out", "Break (min)", "Total Hours",
-          "Status", "Leave Type", "Rewards", "Bonus", "Other Compensation", "Notes",
-        ];
-        const dateList = [];
-        for (let day = 1; day <= daysInMonth; day++) {
-          dateList.push(toLocalDateStr(new Date(uploadYear, month, day)));
-        }
-        const rows = [];
-        for (const emp of templateEmployees) {
-          for (const d of dateList) {
-            rows.push({
-              "Employee Name": emp.name,
-              "Employee ID": emp.code,
-              "Department": emp.dept,
-              "Date": d,
-              "Check In": "",
-              "Check Out": "",
-              "Break (min)": "",
-              "Total Hours": "",
-              "Status": "",
-              "Leave Type": "",
-              "Rewards": "",
-              "Bonus": "",
-              "Other Compensation": "",
-              "Notes": "",
-            });
-          }
-        }
-        const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
-        ws["!cols"] = headers.map((h) => ({ wch: Math.max(h.length, 18) }));
-        XLSX.utils.book_append_sheet(wb, ws, monthNames[month]);
-      } else {
-        const headers = ["Employee Name", "Employee ID", "Department", "Total Working Days", "Present Days", "Paid Leave", "Unpaid Leave", "Leave", "Absent", "Total Hours", "Fixed Break (min)"];
-        const mergeCols = headers.length - 1;
-        const blankRow = (fillIndex0) => {
-          const row = new Array(headers.length).fill("");
-          if (fillIndex0 !== undefined) row[0] = fillIndex0;
-          return row;
-        };
-        const aoa = [
-          blankRow(`Monthly Attendance Report \u2014 ${monthNamesFull[month]} ${uploadYear}`),
-          blankRow(`Total Employees: ${templateEmployees.length} | Report Period: ${periodLabel}`),
-          blankRow(),
-          headers,
-          ...templateEmployees.map((emp) => {
-            const row = blankRow();
-            row[0] = emp.name;
-            row[1] = emp.code;
-            row[2] = emp.dept;
-            return row;
-          }),
-        ];
-        const ws = XLSX.utils.aoa_to_sheet(aoa);
-        ws["!merges"] = [
-          { s: { r: 0, c: 0 }, e: { r: 0, c: mergeCols } },
-          { s: { r: 1, c: 0 }, e: { r: 1, c: mergeCols } },
-        ];
-        ws["!cols"] = headers.map((h) => ({ wch: Math.max(h.length, 18) }));
-        XLSX.utils.book_append_sheet(wb, ws, monthNames[month]);
-      }
-    });
-
-    const clockTag = hasClockData ? "_with_clock" : "_summary";
-    const fileName = uploadMode === "month"
-      ? `attendance_template_${monthNames[uploadMonth].toLowerCase()}_${uploadYear}${clockTag}${countrySuffix}.xlsx`
-      : `attendance_template_${uploadYear}${clockTag}${countrySuffix}.xlsx`;
-    XLSX.writeFile(wb, fileName);
+  function overtimeCell(employeeId) {
+    if (!overtimeInRange) return { text: "-", title: `Choose ${MAX_OVERTIME_DAYS} days or fewer to see overtime` };
+    if (recordsOvertime.key !== recordsOvertimeKey) return { text: "…" };
+    if (!recordsOvertime.byId) return { text: "-", title: "Overtime could not be loaded" };
+    const own = recordsOvertime.byId.get(Number(employeeId));
+    if (!own?.minutes) return { text: "0 h" };
+    return { text: formatMinutes(own.minutes), note: own.waiting ? `${formatMinutes(own.waiting)} needs approval` : "" };
   }
 
   // Exports must contain EVERY matching employee, not just the page the table
@@ -1948,6 +1025,14 @@ export default function AttendancePage() {
       const rangeLabel = timeRange === 0 ? "all" : `${timeRange}d`;
       const { start, end } = timeRange > 0 ? getDateRange(timeRange, filterStartDate, monthRange) : { start: "all", end: "all" };
       const allRows = await fetchAllSummaryRows();
+      let overtime = null;
+      if (overtimeInRange && allRows.length) {
+        try {
+          overtime = await fetchOvertimeByEmployee(periodRange.start, periodRange.end, allRows.map((e) => e.employeeId).filter(Boolean));
+        } catch {
+          addToast?.("Overtime could not be loaded, so that column is blank in the export.", "warning");
+        }
+      }
       const rows = allRows.map((emp) => ({
         "Employee ID": emp.employeeId || "",
         "Employee Name": emp.name || "",
@@ -1960,6 +1045,7 @@ export default function AttendancePage() {
         "Unpaid Leave": Number(emp.unpaidLeaves) || 0,
         "Leave": emp.leave,
         "Absent": emp.absent,
+        "Overtime Hours": overtime ? Math.round(((overtime.get(Number(emp.employeeId))?.minutes || 0) / 60) * 100) / 100 : "",
       }));
       const headers = Object.keys(rows[0] || {});
       const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ "Employee ID": "" }], { header: headers });
@@ -1970,43 +1056,11 @@ export default function AttendancePage() {
       return;
     }
 
-    if (activeTab === "summary") {
-      const summaryRows = [
-        ...(scope.label ? [{ Metric: "Country", Value: scope.label }] : []),
-        { Metric: "Total Employees", Value: visibleEmployeeCount },
-        { Metric: "Active Employees", Value: visibleRecords.length },
-        { Metric: "Present Days", Value: rangePresent },
-        { Metric: "Absent Days", Value: rangeAbsent },
-        { Metric: "Leave Days", Value: rangeOnLeave },
-        { Metric: "Days Recorded", Value: daysRecorded },
-        { Metric: "Working Days in Period", Value: totalBusinessDaysInRange ?? "Varies by country" },
-      ];
-      const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
-      wsSummary["!cols"] = [{ wch: 28 }, { wch: 14 }];
-      XLSX.utils.book_append_sheet(wb, wsSummary, "Summary");
-
-      const detailRows = (await fetchAllSummaryRows()).map((emp) => ({
-        "Employee ID": emp.employeeId || "",
-        "Employee Name": emp.name || "",
-        "Department": emp.department || "",
-        "Days Recorded": emp.totalDays || 0,
-        "Present Days": emp.present || 0,
-        "Absent Days": emp.absent || 0,
-        "Leave Days": emp.leave || 0,
-        "Total Hours": emp.totalHours || 0,
-      }));
-      const detailHeaders = Object.keys(detailRows[0] || {});
-      const wsDetail = XLSX.utils.json_to_sheet(detailRows.length ? detailRows : [{ "Employee ID": "" }], { header: detailHeaders });
-      wsDetail["!cols"] = detailHeaders.map((h) => ({ wch: Math.max(h.length, 16) }));
-      XLSX.utils.book_append_sheet(wb, wsDetail, "Detail");
-      XLSX.writeFile(wb, `attendance_summary${countrySuffix}_${dateStamp}.xlsx`);
-      addToast?.("Exported attendance summary", "success");
-      return;
-    }
-
     addToast?.("No data to export for this tab", "error");
   }
 
+  const currentMonth = todayStr().slice(0, 7);
+  const openIntegrations = () => navigate("/payroll/policy?tab=integrations");
   const present = visibleRecords.filter((r) => r.status === "present").length;
   const absent = visibleRecords.filter((r) => r.status === "absent").length;
   const onLeave = visibleRecords.filter((r) => r.status === "leave").length;
@@ -2015,16 +1069,15 @@ export default function AttendancePage() {
   // across EVERY employee, not sums over the loaded page — the table is paged,
   // so summing filteredSummary would under-report as soon as a second page
   // exists.
-  // Recorded attendance days (every status) — not calendar working days,
-  // which is totalBusinessDaysInRange.
+  // Recorded attendance days (every status), not calendar working days.
   const daysRecorded = summaryTotals.totalDays || 0;
   const rangePresent = summaryTotals.present || 0;
   const rangeAbsent = summaryTotals.absent || 0;
-  const rangeOnLeave = summaryTotals.leave || 0;
 
   return (
     <div className="bg-background min-h-screen p-6 lg:p-8 space-y-6">
       <OverwriteDialog state={overwritePrompt} />
+      {overtimeReviewMonth && <OvertimeReview addToast={addToast} startMonth={overtimeReviewMonth} onClose={closeOvertimeReview} />}
       {recalcNotice && (
         <div role="status" className="rounded-[12px] bg-warning/10 border border-warning/30 px-4 py-3 text-[13px] text-foreground flex items-center justify-between gap-3">
           <span>{recalcNotice}</span>
@@ -2053,13 +1106,13 @@ export default function AttendancePage() {
             >Today</button>
           </div>
           <CountryScopeSelect scope={scope} testId="attendance-country-filter" className="sm:w-56" />
-          <button
+          {activeTab !== "summary" && <button
             onClick={exportAttendance}
             className="flex items-center gap-2 bg-surface border border-border rounded-[12px] px-4 py-2.5 text-[13px] font-bold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary hover:shadow-[0_2px_8px_rgba(25,197,138,0.15)] hover:-translate-y-[1px]"
           >
             <Download size={15} />
             Export
-          </button>
+          </button>}
           <button
             onClick={handleSave}
             disabled={saving || !sourceFlags.manual}
@@ -2111,7 +1164,7 @@ export default function AttendancePage() {
         </div>
       )}
       {!sourceFlags.manual && sourceFlags.csvImport && (
-        <p className="text-[12px] font-medium text-foreground-muted" data-testid="manual-off-note">{MANUAL_OFF_NOTE} Use Upload Sheet, or turn Manual Attendance back on.</p>
+        <p className="text-[12px] font-medium text-foreground-muted" data-testid="manual-off-note">{MANUAL_OFF_NOTE} Use Bulk Attendance → Upload Sheet, or turn Manual Attendance back on.</p>
       )}
 
       <div className="bg-surface-muted rounded-[14px] p-1 w-fit flex flex-wrap">
@@ -2320,7 +1373,7 @@ export default function AttendancePage() {
         </div>
       )}
 
-      {activeTab === "bulk" && sourceFlags.manual && (
+      {activeTab === "bulk" && !noAttendanceSource(sourceFlags) && (
         <div className="space-y-4">
           <div className="bg-warning/5 border border-warning/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted">
             Please make sure to add attendance details only for <strong>Active Employees</strong>. Inactive employees are excluded from the list.
@@ -2328,20 +1381,28 @@ export default function AttendancePage() {
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             <h3 className="text-base font-bold text-foreground mb-4 flex items-center gap-2">
               <BadgePlus size={18} className="text-warning" />
-              Bulk Attendance Generation
+              {bulkMode === "upload" ? "Upload Attendance Sheet" : "Bulk Attendance Generation"}
             </h3>
             <p className="text-[13px] text-foreground-muted mb-6">
-              Create attendance records for a date range with a single clock-in / clock-out / break template.
+              Create attendance for a date range with one clock-in, clock-out and break, or upload a filled sheet. Both follow Payroll Policy.
             </p>
 
             <div className="mb-4 inline-flex gap-1 rounded-[12px] bg-surface-muted p-1" role="radiogroup" aria-label="Bulk scope" data-testid="bulk-mode">
-              {[["single", "Selected Employees"], ["all", "All Employees"]].map(([value, label]) => (
+              {[["single", "Selected Employees"], ["all", "All Employees"], ["upload", "Upload Sheet"]].map(([value, label]) => (
                 <button key={value} type="button" role="radio" aria-checked={bulkMode === value} data-testid={`bulk-mode-${value}`} onClick={() => setBulkMode(value)}
                   className={`rounded-[10px] px-4 py-1.5 text-[13px] font-semibold ${bulkMode === value ? "bg-surface text-primary shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-foreground-muted hover:text-foreground"}`}>
                   {label}
                 </button>
               ))}
             </div>
+            {bulkMode === "upload" && (sourceFlags.csvImport ? (
+              <UploadSheet addToast={addToast} scope={scope} countrySuffix={countrySuffix} records={records} weeklyOffDays={weeklyOffDays} isHolidayFor={isHolidayFor}
+                saveRecords={saveWithOverwriteGuard} onSaved={handleUploadSaved} onReviewOvertime={() => setOvertimeReviewMonth(currentMonth)} />
+            ) : (
+              <SourceOff note={CSV_OFF_NOTE} testId="csv-import-off" onOpen={openIntegrations} />
+            ))}
+            {bulkMode !== "upload" && !sourceFlags.manual && <SourceOff note={MANUAL_OFF_NOTE} testId="bulk-manual-off" onOpen={openIntegrations} />}
+            {bulkMode !== "upload" && sourceFlags.manual && (<>
             {bulkMode === "single" ? (
               <EmployeeMultiSelect employees={selectableEmployees(sortedVisibleRecords)} value={bulkSelectedIds} onChange={setBulkSelectedIds} />
             ) : (
@@ -2396,10 +1457,14 @@ export default function AttendancePage() {
                 <label className="block text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1.5">1 Day =</label>
                 <div className="w-full rounded-[12px] border border-border bg-surface-muted px-3.5 py-2.5 text-[13px] font-bold text-foreground" data-testid="standard-day-readonly">
                   {formatStandardDay(standardDayMinutes)}
-                  <button type="button" onClick={() => navigate("/payroll/policy")} className="ml-3 text-[11px] font-semibold text-primary underline">Change in Policy</button>
+                  <button type="button" onClick={() => navigate("/payroll/policy?tab=leave-overtime")} className="ml-3 text-[11px] font-semibold text-primary underline">Change in Policy</button>
                 </div>
               </div>
             </div>
+
+            <OvertimeCard view={overtimeView} loading={overtimeRules.loading} failed={overtimeRules.failed} asked={overtimeRules.asked} hasTimes={bulkWorkedMinutes !== null}
+              enabled={bulkOvertimeOn} onEnabled={setBulkOvertimeOn} minutes={bulkOvertimeMinutes} onMinutes={setBulkOvertimeMinutes}
+              onReview={() => setOvertimeReviewMonth((bulkStartDate || currentMonth).slice(0, 7))} onOpenPolicy={() => navigate("/payroll/policy?tab=leave-overtime")} />
 
             <div className="flex flex-wrap items-center gap-4 mb-4 p-3 bg-background rounded-[12px] border border-border">
               <label className="flex items-center gap-2 cursor-pointer">
@@ -2412,329 +1477,19 @@ export default function AttendancePage() {
               </label>
             </div>
 
+            <BulkTotals groups={bulkDayGroups} minutesPerDay={bulkWorkedMinutes || 0} standardDay={formatStandardDay(standardDayMinutes)} />
+
             <div className="flex items-center gap-3 pt-2 border-t border-border">
-              <button onClick={handleBulkPreview}
+              <button onClick={handleBulkPreview} disabled={bulkPreviewing}
                 className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-5 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary"
-              ><CalendarRange size={15} />Preview</button>
+              ><CalendarRange size={15} />{bulkPreviewing ? "Checking..." : "Preview"}</button>
               <button onClick={handleBulkGenerate} disabled={bulkGenerating}
                 className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50"
               ><BadgePlus size={15} />{bulkGenerating ? "Generating..." : "Generate & Save"}</button>
             </div>
 
-            {/* Preview table */}
-            {bulkPreview.length > 0 && (
-              <div className="mt-6">
-                <h4 className="text-[13px] font-semibold text-foreground mb-2">Preview — {bulkPreview.length} working day(s) to be created</h4>
-                <div className="overflow-x-auto max-h-60 overflow-y-auto border border-border rounded-[12px]">
-                  <table className="w-full text-[13px]">
-                    <thead className="bg-background sticky top-0">
-                      <tr>
-                        <th className="px-3 py-2 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Date</th>
-                        <th className="px-3 py-2 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Day</th>
-                        <th className="px-3 py-2 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">In</th>
-                        <th className="px-3 py-2 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Out</th>
-                        <th className="px-3 py-2 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Break</th>
-                        <th className="px-3 py-2 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Hours</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {bulkPreview.map((p, i) => (
-                        <tr key={i} className="hover:bg-background dark:hover:bg-surface-muted transition-colors">
-                          <td className="px-3 py-2 text-[12px] text-foreground-muted">{p.date}</td>
-                          <td className="px-3 py-2 text-[12px] text-foreground-muted">{["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][new Date(p.date+"T00:00:00").getDay()]}</td>
-                          <td className="px-3 py-2 text-[12px] text-foreground-muted">{p.clockIn}</td>
-                          <td className="px-3 py-2 text-[12px] text-foreground-muted">{p.clockOut}</td>
-                          <td className="px-3 py-2 text-[12px] text-foreground-muted">{p.break} min</td>
-                          <td className="px-3 py-2 text-[12px] font-bold text-foreground">{p.hours}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {activeTab === "upload" && sourceFlags.csvImport && (
-        <div className="space-y-4">
-          <div className="bg-info/5 border border-info/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted">
-            Please make sure to add attendance details only for <strong>Active Employees</strong>. Inactive employees present in the upload will be skipped by the system.
-          </div>
-          <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between mb-5">
-              <div className="min-w-0">
-                <h3 className="text-base font-bold text-foreground mb-2 flex items-center gap-2">
-                  <Upload size={18} className="text-info" />
-                  Upload Attendance Sheet
-                </h3>
-                <p className="text-[13px] text-foreground-muted">
-                  Step 1: download the template for the period below. Step 2: fill it in and upload it here. Columns are auto-mapped by header name — matching records merge with existing data.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => downloadAttendanceTemplate()}
-                className="inline-flex flex-shrink-0 items-center justify-center gap-2 rounded-[12px] bg-info px-4 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:opacity-90"
-              >
-                <Download size={15} />Download template
-              </button>
-            </div>
-
-            <div className="flex items-center gap-3 flex-wrap mb-5">
-              <div className="flex gap-1 bg-surface-muted rounded-[12px] p-1">
-                {[{ id: "day", label: "Day" }, { id: "month", label: "Month" }, { id: "year", label: "Year" }].map((m) => (
-                  <button
-                    key={m.id}
-                    onClick={() => { setUploadMode(m.id); handleUploadReset(); }}
-                    className={`px-4 py-1.5 rounded-[10px] text-[12px] font-semibold transition-all ${
-                      uploadMode === m.id
-                        ? "bg-surface text-primary shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
-                        : "text-foreground-muted hover:text-foreground-muted"
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-              {uploadMode === "month" && (
-                <div className="flex items-center gap-2">
-                  <select
-                    value={uploadMonth}
-                    onChange={(e) => { setUploadMonth(Number(e.target.value)); handleUploadReset(); }}
-                    className="rounded-[10px] border border-border bg-background px-3 py-1.5 text-[12px] font-semibold text-foreground-muted focus:outline-none focus:border-primary"
-                  >
-                    {["January","February","March","April","May","June","July","August","September","October","November","December"].map((name, i) => (
-                      <option key={i} value={i}>{name}</option>
-                    ))}
-                  </select>
-                  <select
-                    value={uploadYear}
-                    onChange={(e) => { setUploadYear(Number(e.target.value)); handleUploadReset(); }}
-                    className="rounded-[10px] border border-border bg-background px-3 py-1.5 text-[12px] font-semibold text-foreground-muted focus:outline-none focus:border-primary"
-                  >
-                    {[2024, 2025, 2026, 2027, 2028].map((y) => (
-                      <option key={y} value={y}>{y}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-              {uploadMode === "year" && (
-                <select
-                  value={uploadYear}
-                  onChange={(e) => { setUploadYear(Number(e.target.value)); handleUploadReset(); }}
-                  className="rounded-[10px] border border-border bg-background px-3 py-1.5 text-[12px] font-semibold text-foreground-muted focus:outline-none focus:border-primary"
-                >
-                  {[2024, 2025, 2026, 2027, 2028].map((y) => (
-                    <option key={y} value={y}>{y}</option>
-                  ))}
-                </select>
-              )}
-              <span className="text-[11px] text-foreground-muted">
-                {uploadMode === "day" && "Template for a single day"}
-                {uploadMode === "month" && `Template for all days in ${["January","February","March","April","May","June","July","August","September","October","November","December"][uploadMonth]} ${uploadYear}`}
-                {uploadMode === "year" && `Template for all days in ${uploadYear}`}
-              </span>
-            </div>
-
-            {uploadResult ? (
-              <div className="space-y-4">
-                <div className={`flex items-center gap-3 rounded-[12px] px-4 py-3.5 text-[13px] font-semibold border ${
-                  uploadResult.skippedCount > 0
-                    ? "bg-warning/10 text-warning border-warning/20"
-                    : "bg-primary/10 text-primary border-primary/20"
-                }`}>
-                  <CheckCircle size={18} className={uploadResult.skippedCount > 0 ? "text-warning" : "text-primary"} />
-                  <span>
-                    Imported {uploadResult.savedCount} attendance record(s).
-                    {uploadResult.skippedCount > 0 && (
-                      <span className="font-bold"> Skipped {uploadResult.skippedCount} — employee not matched.</span>
-                    )}
-                  </span>
-                </div>
-                {uploadResult.skippedDetails?.length > 0 && (
-                  <div className="rounded-[12px] bg-error/5 border border-error/15 p-3">
-                    <p className="text-[11px] font-bold uppercase tracking-widest text-error mb-2">Skipped Rows</p>
-                    <div className="max-h-32 overflow-y-auto space-y-1">
-                      {uploadResult.skippedDetails.map((s, i) => (
-                        <div key={i} className="flex items-center justify-between text-[12px] text-foreground-muted">
-                          <span className="font-medium">{s.rowName || s.rowId || `Row ${i + 1}`}{s.date ? ` (${s.date})` : ""}</span>
-                          <span className="text-error">{s.reason}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <div className="flex justify-end gap-3">
-                  <button onClick={handleUploadReset}
-                    className="border border-border bg-surface-muted rounded-[12px] px-5 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary"
-                  >Upload another file</button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <div
-                  className="border-2 border-dashed border-border rounded-[18px] p-8 text-center transition-all duration-200 hover:border-info hover:bg-info/5"
-                  onDragOver={handleUploadDragOver}
-                  onDrop={handleUploadDrop}
-                >
-                  <Upload size={36} className="mx-auto mb-3 text-info" />
-                  <p className="text-[13px] text-foreground-muted mb-4">
-                    Drag &amp; drop your attendance sheet here, or browse to upload.
-                  </p>
-                  <div className="flex flex-col items-center gap-3 sm:flex-row sm:justify-center">
-                    <input
-                      ref={uploadFileInputRef}
-                      type="file"
-                      accept=".xlsx,.xls,.csv"
-                      onChange={parseAttendanceFile}
-                      className="block w-full text-[13px] text-foreground-muted file:mr-3 file:rounded-[12px] file:border-0 file:bg-info file:px-4 file:py-2 file:text-[13px] file:font-bold file:text-white file:cursor-pointer file:transition-all duration-200 hover:file:bg-info sm:w-auto"
-                    />
-                  </div>
-                  {uploadFileName && (
-                    <div className="mt-3 inline-flex items-center gap-2 rounded-[10px] bg-surface-muted px-3.5 py-2">
-                      <FileSpreadsheet size={14} className="text-info" />
-                      <span className="text-[13px] text-foreground">{uploadFileName}</span>
-                    </div>
-                  )}
-                  <div className="mt-4 pt-4 border-t border-border">
-                    <button type="button" onClick={() => downloadAttendanceTemplate()}
-                      className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-info hover:text-info transition-colors duration-200"
-                    ><Download size={14} />{"Don't have the template? Download it"}</button>
-                  </div>
-                </div>
-
-                {showClockChoice && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-                    <div className="bg-surface-muted rounded-[18px] shadow-xl w-full max-w-md mx-4 p-6">
-                      <h3 className="text-[16px] font-bold text-foreground mb-2">Do you have Clock In &amp; Clock Out data?</h3>
-                      <p className="text-[13px] text-foreground-muted mb-5">
-                        Choose the template type based on the data you have for
-                        {" "}{uploadMode === "month" ? ["January","February","March","April","May","June","July","August","September","October","November","December"][uploadMonth] : ""} {uploadYear}.
-                      </p>
-                      <div className="flex flex-col gap-3">
-                        <button
-                          onClick={() => downloadAttendanceTemplate(true)}
-                          className="w-full rounded-[12px] border-2 border-primary bg-primary/5 px-4 py-3 text-left transition-all hover:bg-primary/10"
-                        >
-                          <span className="text-[13px] font-bold text-primary">Yes, I have Clock In &amp; Clock Out</span>
-                          <p className="text-[12px] text-foreground-muted mt-1">
-                            Template with Check In, Check Out, Break (min), Total Hours, Status, Leave Type, Notes columns
-                          </p>
-                        </button>
-                        <button
-                          onClick={() => downloadAttendanceTemplate(false)}
-                          className="w-full rounded-[12px] border-2 border-info bg-info/5 px-4 py-3 text-left transition-all hover:bg-info/10"
-                        >
-                          <span className="text-[13px] font-bold text-info">No, I only have summary data</span>
-                          <p className="text-[12px] text-foreground-muted mt-1">
-                            Template with Total Hours &amp; Fixed Break (min) columns
-                          </p>
-                        </button>
-                        <button
-                          onClick={() => setShowClockChoice(false)}
-                          className="w-full rounded-[12px] border border-border px-4 py-2.5 text-[13px] font-semibold text-foreground-muted hover:border-border transition-all"
-                        >Cancel</button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {uploadParseError && (
-                  <div className="mt-4 rounded-[12px] bg-error/10 px-4 py-3 text-[13px] text-error border border-error/20">
-                    {uploadParseError}
-                  </div>
-                )}
-
-                {uploadParsedRows.length > 0 && (
-                  <div className="mt-5">
-                    <div className="mb-3 flex items-center justify-between">
-                      <p className="text-[13px] text-foreground">
-                        <span className="font-bold text-primary">{uploadParsedRows.filter((r) => r.errors.length === 0).length} ready to import</span>
-                        {uploadParsedRows.filter((r) => r.errors.length > 0).length > 0 && (
-                          <span className="ml-2 text-error">· {uploadParsedRows.filter((r) => r.errors.length > 0).length} with errors</span>
-                        )}
-                      </p>
-                      <button type="button" onClick={() => { handleUploadReset(); if (uploadFileInputRef.current) uploadFileInputRef.current.click(); }}
-                        className="text-[13px] font-semibold text-info hover:text-info transition-colors duration-200"
-                      >Re-upload</button>
-                    </div>
-
-                    <div className="max-h-80 overflow-auto rounded-[14px] border border-border">
-                      <table className="min-w-full text-[13px]">
-                        <thead className="bg-background sticky top-0">
-                          <tr>
-                            <th className="px-3 py-2.5 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Row</th>
-                            <th className="px-3 py-2.5 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Employee</th>
-                            <th className="px-3 py-2.5 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Date</th>
-                            <th className="px-3 py-2.5 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">In</th>
-                            <th className="px-3 py-2.5 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Out</th>
-                            <th className="px-3 py-2.5 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Status</th>
-                            <th className="px-3 py-2.5 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Errors</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-border">
-                          {uploadParsedRows.map((item, i) => (
-                            <tr key={i} className={item.errors.length > 0 ? "bg-error/5" : "hover:bg-background dark:hover:bg-surface-muted transition-colors"}>
-                              <td className="px-3 py-2 text-[12px] text-foreground-muted">{item.rowNum}</td>
-                              <td className="px-3 py-2 font-medium text-foreground">
-                                <div className="flex flex-col">
-                                  <span>{item.record.name || `ID: ${item.record.employeeId || "?"}`}</span>
-                                  {item.record.employeeCode && <span className="text-[10px] text-foreground-muted font-normal">{item.record.employeeCode}</span>}
-                                </div>
-                                {item.matchedExisting && <span className="ml-1.5 text-[10px] font-bold text-primary bg-primary/10 rounded-full px-2 py-0.5">matched</span>}
-                              </td>
-                              <td className="px-3 py-2 text-[12px] text-foreground-muted">{item.record.date || "-"}</td>
-                              <td className="px-3 py-2 text-[12px] text-foreground-muted">{item.record.checkIn || "-"}</td>
-                              <td className="px-3 py-2 text-[12px] text-foreground-muted">{item.record.checkOut || "-"}</td>
-                              <td className="px-3 py-2">
-                                <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                                  item.record.status === "present" ? "bg-primary/10 text-primary"
-                                  : item.record.status === "absent" ? "bg-error/10 text-error"
-                                  : "bg-info/10 text-info"
-                                }`}>{item.record.status}</span>
-                                {item.record.isHalfDay && (
-                                  <span className="ml-1 inline-flex items-center rounded-full px-1.5 py-0.5 text-[8px] font-bold bg-warning/10 text-warning border border-warning/20">Half</span>
-                                )}
-                              </td>
-                              <td className="px-3 py-2">
-                                {item.errors.length > 0 && (
-                                  <ul className="space-y-0.5">
-                                    {item.errors.map((err, j) => (
-                                      <li key={j} className="text-[11px] text-error">· {err}</li>
-                                    ))}
-                                  </ul>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-
-                <div className="mt-6 flex justify-end gap-3 border-t border-border pt-5">
-                  <button onClick={handleUploadReset}
-                    className="border border-border bg-surface-muted rounded-[12px] px-5 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary"
-                  >Cancel</button>
-                  <button onClick={handleUploadSave} disabled={uploadParsedRows.filter((r) => r.errors.length === 0).length === 0 || uploadSaving}
-                    className="bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50 disabled:hover:translate-y-0"
-                  >{uploadSaving ? "Saving..." : `Save ${uploadParsedRows.filter((r) => r.errors.length === 0).length || ""} Record(s)`}</button>
-                </div>
-              </>
-            )}
-          </div>
-
-          <div className="rounded-[12px] bg-info/10 border border-info/20 p-4">
-            <p className="text-[11px] font-bold text-info mb-1 uppercase tracking-widest">How it works</p>
-            <p className="text-[13px] text-foreground-muted">
-              <strong>Day mode:</strong> One row per employee — fill in Date, Check In, Check Out, Status, Leave Type, and Notes.<br />
-              <strong>Month / Year mode:</strong> One row per employee, columns are day numbers (1, 2, 3…). Fill each cell with a status: <strong>present</strong>, <strong>absent</strong>, <strong>leave</strong>, or <strong>off</strong>. Weekends and holidays are pre-filled as <strong>off</strong>.<br />
-              <strong>Clock data (monthly):</strong> One row per employee per day — fill in Check In, Check Out, Break, Status, Leave Type, Rewards, Bonus, and Notes. Total Hours is auto-calculated when both Check In and Check Out are filled; you can also enter it manually for rows without clock times.<br />
-              All formats are auto-detected on upload. Headers are matched case-insensitively.
-            </p>
+            {bulkPreview?.key === bulkKey && <BulkPreview preview={bulkPreview.data} records={bulkPreview.records} />}
+            </>)}
           </div>
         </div>
       )}
@@ -2774,7 +1529,7 @@ export default function AttendancePage() {
               />
             </div>
 
-            {historyLoading || summaryLoading ? (
+            {summaryLoading ? (
               <div className="text-center py-8 text-foreground-muted text-[13px]">Loading records...</div>
             ) : summaryError ? (
               <div className="text-center py-8 text-foreground-muted text-[13px]">
@@ -2819,6 +1574,7 @@ export default function AttendancePage() {
                         <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Leave</th>
                         <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Absent</th>
                         <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Total Working Hours</th>
+                        <th className="px-4 py-3 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Overtime</th>
                       </tr>
                     </thead>
 <tbody className="divide-y divide-border">
@@ -2866,6 +1622,10 @@ export default function AttendancePage() {
                           <td className="px-4 py-3 text-center font-semibold text-foreground">
                             {formatHours(emp.totalHours)}
                           </td>
+                          <td className="px-4 py-3 text-center text-foreground" data-testid="records-overtime" title={overtimeCell(emp.employeeId).title}>
+                            <span className="font-semibold">{overtimeCell(emp.employeeId).text}</span>
+                            {overtimeCell(emp.employeeId).note && <span className="block text-[11px] text-warning">{overtimeCell(emp.employeeId).note}</span>}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -2892,64 +1652,12 @@ export default function AttendancePage() {
         </div>
       )}
 
-      {activeTab === "overtime" && (
-        <OvertimeTab addToast={addToast} />
-      )}
-
       {activeTab === "summary" && (
-        <div className="space-y-6">
-          <PeriodSelector testId="summary-period-selector" maxDate={todayStr()} range={periodRange} onChange={applyPeriod}
-            summary={{ employees: summaryTotal, present: rangePresent, absent: rangeAbsent, leave: rangeOnLeave }} />
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
-            <h3 className="text-[15px] font-bold text-foreground mb-4">Attendance Summary</h3>
-            <div className="space-y-4">
-              <div className="flex items-center justify-between py-2 border-b border-border">
-                <span className="text-[13px] text-foreground-muted">Total Employees</span>
-                <span className="text-[18px] font-bold text-foreground">{visibleEmployeeCount}</span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-border">
-                <span className="text-[13px] text-category-teal font-medium">Active Employees</span>
-                <span className="text-[18px] font-bold text-category-teal">{visibleRecords.length}</span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-border">
-                <span className="text-[13px] text-primary font-medium">Present Days</span>
-                <span className="text-[18px] font-bold text-primary">{rangePresent}</span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-border">
-                <span className="text-[13px] text-error font-medium">Absent Days</span>
-                <span className="text-[18px] font-bold text-error">{rangeAbsent}</span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-border">
-                <span className="text-[13px] text-info font-medium">Leave Days</span>
-                <span className="text-[18px] font-bold text-info">{rangeOnLeave}</span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-border">
-                <span className="text-[13px] text-foreground-muted font-medium">Days Recorded (all statuses)</span>
-                <span className="text-[18px] font-bold text-foreground">{daysRecorded}</span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-border">
-                <span className="text-[13px] text-warning font-medium">
-                  Working Days in Period
-                  <span className="block text-[11px] text-foreground-muted font-normal">
-                    {totalBusinessDaysInRange == null
-                      ? "Differs by country — choose a country at the top to see it"
-                      : `Calendar days minus weekly off days (${weeklyOffLabel})${excludeHolidays ? " and holidays" : ""}`}
-                  </span>
-                </span>
-                <span className="text-[18px] font-bold text-warning">{totalBusinessDaysInRange ?? "—"}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="md:col-span-2 rounded-[12px] bg-warning/10 border border-warning/20 p-4">
-            <p className="text-[11px] font-bold text-warning mb-1 uppercase tracking-widest">Payroll Impact</p>
-            <p className="text-[13px] text-foreground-muted">
-              Attendance status and working hours are used to calculate accurate payroll.
-              Absences and leaves affect gross pay. Save records before creating a payroll run to include this data.
-            </p>
-          </div>
-        </div>
+        <div className="space-y-4">
+          <PeriodSelector testId="summary-period-selector" maxDate={todayStr()} range={periodRange} onChange={applyPeriod} summary={null} />
+          <SummaryTab range={periodRange} employees={visibleRecords} country={countryParam} countryLabel={scope.label} countrySuffix={countrySuffix} manualOn={sourceFlags.manual}
+            refreshKey={`${recordedScrollKey}|${overtimeTick}`} saveRecord={saveSummaryDay} addToast={addToast}
+            onReviewOvertime={(day) => setOvertimeReviewMonth(day.slice(0, 7))} onOpenBulk={() => setActiveTab("bulk")} />
         </div>
       )}
     </div>

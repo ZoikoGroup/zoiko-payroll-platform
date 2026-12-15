@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { policyScope } from "../src/modules/payroll/PayrollPolicy/policyCountryScope.js";
-const pol = readFileSync(new URL("../src/modules/payroll/PayrollPolicy/PayrollPolicyPage.jsx", import.meta.url), "utf8");
+const pol = ["PayrollPolicyPage", "LeaveOvertimeTab"].map((f) => readFileSync(new URL(`../src/modules/payroll/PayrollPolicy/${f}.jsx`, import.meta.url), "utf8")).join("\n");
 
 const fr = policyScope(["FR"], true);
 assert.equal(fr.hasIndia, false); assert.equal(fr.showIndiaCtc, false); assert.equal(fr.showSalaryStructure, false, "FR engine is gross-only");

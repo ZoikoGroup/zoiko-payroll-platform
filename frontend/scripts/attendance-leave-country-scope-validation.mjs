@@ -22,7 +22,7 @@ const check = (name, ok) => (ok ? (passed += 1) : failures.push(name));
 
 const hook = read("modules/payroll/useCountryScope.js");
 const select = read("modules/payroll/CountryScopeSelect.jsx");
-const att = read("modules/payroll/Attendance/AttendancePage.jsx");
+const att = ["AttendancePage.jsx", "UploadSheet.jsx", "uploadParser.js"].map((f) => read(`modules/payroll/Attendance/${f}`)).join("\n");
 const leave = read("modules/payroll/Attendance/Payroll_Leaves.jsx");
 const service = read("service/payrollService.js");
 const employees = read("modules/payroll/Payroll_Employees/EmployeeListPage.jsx");
@@ -51,7 +51,7 @@ check("save sends only the visible employees", att.includes("const payload = vis
 check("bulk targets the visible employees", att.includes("const targetEmployees = visibleRecords.filter((r) => selectedSet.has(Number(r.employeeId)));"));
 check("records/summary send the country", att.includes("country: countryParam,")
   && att.includes("country: countryParam, search, limit: pageSize, offset,"));
-check("history span follows the country", att.includes("country: countryParam };"));
+check("Summary grid follows the country", att.includes("country={countryParam} countryLabel={scope.label}"));
 check("overview export uses the visible rows", att.includes("const rows = visibleRecords.map((r) => ({"));
 check("upload flags other-country rows", att.includes('choose "All countries" at the top to upload them'));
 check("upload flags non-Active employees", att.includes("attendance is only recorded for Active employees`"));

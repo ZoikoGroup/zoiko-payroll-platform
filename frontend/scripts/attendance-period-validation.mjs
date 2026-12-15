@@ -28,11 +28,12 @@ const page = readFileSync(new URL("../src/modules/payroll/Attendance/AttendanceP
 assert.ok(page.includes("<PeriodSelector") && page.includes("savePeriod(") && page.includes("loadSavedPeriod("));
 assert.ok(!page.includes("TIME_RANGES.map"), "old 1W/1M/4M chips replaced");
 
-// Records + Summary: chips, From / To inputs for Custom only. No calendar, coverage legend or day-by-day grid on any tab.
+// Records + Summary: chips, From / To inputs for Custom only. The day-by-day grid lives in Summary only.
 const selector = readFileSync(new URL("../src/modules/payroll/Attendance/PeriodSelector.jsx", import.meta.url), "utf8");
 assert.ok(page.includes('testId="summary-period-selector"') && page.split("<PeriodSelector").length - 1 === 2, "only Records and Summary use the selector");
 assert.ok(selector.includes('{active === "custom" && <CustomRangeInputs'), "From / To inputs only for Custom");
-assert.ok(!/coverage|calendar/i.test(selector) && !page.includes("AttendanceGrid") && !page.includes("coverageByDay"), "calendar, coverage and day-by-day grid removed");
+assert.ok(!/coverage|calendar/i.test(selector) && !page.includes("<AttendanceGrid") && page.split("<SummaryTab").length - 1 === 1 && !page.includes("coverageByDay"), "one grid, in the Summary tab");
+assert.ok(selector.includes("{summary !== null && <div") && page.includes("onChange={applyPeriod} summary={null} />"), "Summary shows its own cards, not a second set of figures");
 assert.ok(!page.includes('testId="bulk-period-picker"') && !page.includes('data-testid="bulk-calendar"'), "Bulk has no inline calendar: plain Start/End date inputs");
 assert.ok(!page.includes('type="date"\n              value={date}'), "Overview native date input replaced");
 // Bulk: Single / All again (default Single)
@@ -43,4 +44,64 @@ assert.deepEqual(resolveBulkTargetIds("single", [2, 9], roster), [2], "Single = 
 assert.deepEqual(resolveBulkTargetIds("single", [], roster), []);
 assert.ok(page.includes('useState("single")') && page.includes("data-testid={`bulk-mode-${value}`}") && page.includes('["all", "All Employees"]') && page.includes('["single", "Selected Employees"]') && page.includes('data-testid="bulk-all-count"'));
 assert.ok(page.includes("{bulkMode === \"single\" ? (") && page.includes("<EmployeeMultiSelect"), "checklist only in Single mode");
+
+// ── Summary grid ──
+import * as V from "../src/modules/payroll/Attendance/Summary/summaryView.js";
+const mk = (code, extra = {}) => ({ code, workedMinutes: 0, shortMinutes: 0, halfDay: false, leaveType: null, onHoliday: false, onWeeklyOff: false, overtimeMinutes: 0, notRecorded: false, ...extra });
+const dates = ["2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"]; // Sat Sun Mon Tue Wed Thu
+const rowsOf = [
+  [mk("WO"), mk("WO"), mk("P", { workedMinutes: 570, overtimeMinutes: 90 }), mk("HD", { workedMinutes: 120 }), mk("A"), mk("H")],
+  [mk("P", { workedMinutes: 480 }), mk("WO"), mk("L", { leaveType: "paid" }), mk("UL", { leaveType: "unpaid" }), mk("", { notRecorded: true }), mk("")],
+];
+const items = rowsOf.map((cells, i) => ({ employeeId: i + 1, employeeCode: `E${i + 1}`, name: i ? "=cmd, \"x\"" : "Asha", department: "Ops", country: i ? "AU" : "IN", rule: {}, cells, totals: V.sumCells(cells) }));
+const days = dates.map((d, i) => ({ date: d, weeklyOff: i < 2, future: false, holidays: i === 5 ? [{ name: "Founders", country: "IN" }, { name: "Elsewhere", country: "AU" }] : [], totals: V.sumCells(rowsOf.map((r) => r[i])) }));
+const all = { ...V.sumCells(rowsOf.flat()), workingDays: 7, expectedMinutes: 3360 };
+const grid = { days, items, totals: all, total: 2, page: 1, hasMore: false };
+
+// every figure comes from the same cells: cards = list = rows = days = weeks = months = export
+const cards = Object.fromEntries(V.kpiCards({ totals: all, total: 2, chosen: 1, active: 74, periodDays: 6, start: dates[0], end: dates[5] }).map((c) => [c.id, c]));
+assert.deepEqual([cards.present.value, cards.absent.value, cards.leave.value, cards.overtime.value], [3, 1, 2, "1 h 30 min"]);
+assert.equal(cards.employees.note, "Selected employees: 1 of 74"); assert.equal(cards.present.note, "50% of recorded days"); assert.equal(cards.leave.note, "1 unpaid");
+assert.equal(V.kpiCards({ totals: V.sumCells([]), total: 0, chosen: 0, active: 3, periodDays: 1, start: dates[0], end: dates[0] })[2].note, "No days recorded", "no division by zero");
+const listed = Object.fromEntries(V.summaryList(all));
+for (const count of [V.presentDays, (t) => t.A, V.leaveDays]) {
+  const sum = (parts) => parts.reduce((n, t) => n + count(t), 0);
+  assert.equal(count(all), sum(items.map((e) => e.totals))); assert.equal(count(all), sum(days.map((d) => d.totals)));
+  for (const group of [V.weeksOf, V.monthsOf]) assert.equal(count(all), sum(items.flatMap((e) => group(days).map((g) => V.sumCells(g.indexes.map((i) => e.cells[i]))))));
+}
+assert.deepEqual([listed.Present, listed.Absent, listed["Leave (not deducted)"] + listed["Unpaid leave"], listed["Not recorded"]], [3, 1, 2, 1]);
+assert.deepEqual(V.weeksOf(days).map((w) => [w.key, w.indexes.length]), [["2026-11-23", 2], ["2026-11-30", 4]], "weeks start on Monday");
+assert.deepEqual(V.monthsOf(days).map((m) => [m.label, m.indexes.length]), [["November 2026", 3], ["December 2026", 3]]); assert.equal(V.leadingBlanks("2026-12-01"), 1);
+assert.equal(V.holidayNames(days[5], "IN"), "Founders", "another country's holiday is not shown");
+assert.deepEqual(["PRESENT", "LEAVE", "NR", "OT", ""].map((f) => rowsOf.flat().filter((c) => V.matchesFilter(c, f)).length), [3, 2, 1, 1, 12]);
+
+// exports: whole grid, page by page, text that can't run as a formula
+const asked = [];
+const whole = await V.fetchWholeGrid(async (p) => { asked.push(p); return { ...grid, items: [items[p.page - 1]], hasMore: p.page < 2 }; }, { startDate: "a", status: "A" });
+assert.ok(whole.items.length === 2 && asked.every((p) => p.status === "A" && p.pageSize === 200) && asked[1].page === 2);
+const table = V.gridExportRows(whole);
+assert.ok(table.slice(0, 4).every((r) => r.length === table[0].length) && table[0][4] === "2026-11-28");
+assert.equal(table[1][6], "P+"); assert.equal(table[2][8], "NR"); assert.equal(table[1].at(-1), 1.5);
+assert.deepEqual(table[3].slice(4, 10), [1, 0, 1, 1, 0, 0], "present that day");
+const csv = V.csvText(table); assert.ok(csv.startsWith("\uFEFF") && csv.includes(`"'=cmd, ""x"""`) && !csv.includes(",=cmd"));
+
+// editing one day keeps everything else on it
+const worked = mk("P", { workedMinutes: 525, halfDay: false, record: { id: 5, status: "present", checkIn: "09:00", checkOut: "18:15", hours: "8.75", overtimeMinutes: 30, notes: "late bus", bonus: "25.00" } });
+let form = V.editForm(worked); assert.equal(form.breakMinutes, 30, "break worked out from the saved hours");
+assert.equal(V.changeForm(form, "notes", "x").hours, "8.75", "hours stay until a time is changed");
+form = V.changeForm(form, "checkOut", "17:15"); assert.equal(form.hours, "7.75");
+const sent = V.editedRecord(items[0], "2026-12-01", worked, form);
+assert.ok(sent.bonus === 25 && sent.rewards === 0 && sent.notes === "late bus" && sent.hours === "7.75" && sent.breakMinutes === 30 && !("overtimeMinutes" in sent));
+assert.equal(V.editForm(mk("P", { record: { status: "present", checkIn: "09:00", checkOut: "06:00", hours: "8" } })).breakMinutes, 60, "times that don't fit the hours: usual break");
+const leave = V.editedRecord(items[0], "2026-12-01", worked, { ...form, status: "leave", leaveType: "sick", isHalfDay: true });
+assert.deepEqual([leave.leaveType, leave.isHalfDay, leave.hours, leave.checkIn], ["sick", false, "0", null]);
+const gone = mk("A", { record: { status: "absent", checkIn: "09:00", checkOut: "18:00", hours: "0" } });
+assert.equal(V.changeForm({ ...V.editForm(gone) }, "status", "present").hours, "8");
+assert.ok(V.formProblem({ status: "present", checkIn: "09:00", checkOut: "", hours: "8" }, mk("")) && V.formProblem({ status: "present", hours: "" }, mk("")) && V.formProblem({ status: "present", hours: "25" }, mk("")));
+assert.equal(V.formProblem({ status: "absent", hours: "" }, mk("")), ""); assert.equal(V.formProblem(V.editForm(worked), worked), "");
+assert.ok(V.editBlocked({ date: "2026-12-20", future: true }, mk(""), true, "2026-12-15").includes("future") && V.editBlocked(days[3], worked, false, "2026-12-15").includes("switched off") && V.editBlocked(days[5], mk(""), true, "2026-12-15").includes("not employed"));
+assert.equal(V.editBlocked(days[3], worked, true, "2026-12-15"), "");
+assert.ok(page.includes("saveRecord={saveSummaryDay}") && page.includes('saveWithOverwriteGuard([record], { reason: "summary day edit" })'), "an edit goes through the overwrite and approved-run checks");
+const parts = ["SummaryTab", "AttendanceGrid", "EmployeeCalendar", "CellDetails"].map((n) => readFileSync(new URL(`../src/modules/payroll/Attendance/Summary/${n}.jsx`, import.meta.url), "utf8")).join("");
+assert.ok(!/\blate\b/i.test(parts) && parts.split("getAttendanceGrid(").length - 1 === 1, "no late label; one request feeds everything");
 console.log("attendance period validation passed");

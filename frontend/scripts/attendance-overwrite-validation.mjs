@@ -18,7 +18,7 @@ assert.equal(recalcBanner([{ periodStart: "2026-01-01" }, { periodStart: "2026-0
 
 // All three save paths share the conflict flow (source checks).
 import { readFileSync } from "node:fs";
-const att = readFileSync(new URL("../src/modules/payroll/Attendance/AttendancePage.jsx", import.meta.url), "utf8");
+const att = ["AttendancePage.jsx", "UploadSheet.jsx"].map((f) => readFileSync(new URL(`../src/modules/payroll/Attendance/${f}`, import.meta.url), "utf8")).join("\n");
 assert.ok(att.includes('saveWithOverwriteGuard(toSave)'), "bulk generate guarded");
 assert.ok(att.includes('reason: "records grid overwrite"'), "records grid guarded with its reason");
 assert.ok(att.includes('reason: "upload sheet overwrite"'), "upload sheet guarded with its reason");

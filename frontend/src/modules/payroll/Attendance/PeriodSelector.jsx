@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { PERIOD_CHIPS, chipForRange, daysBetween, presetRange } from "./periodPresets";
 
-// Period chips + live summary (Records, Summary). Controlled: `range` {start,end}; onChange(range). From / To inputs show only while Custom is selected.
+// Period chips + live summary (summary={null} leaves the figures out). Controlled: `range` {start,end}; onChange(range). From / To inputs show only while Custom is selected.
 export default function PeriodSelector({ range, onChange, payPeriods = [], summary, maxDate = null, testId = "period-selector" }) {
   const [customOpen, setCustomOpen] = useState(false); // Custom clicked: stays selected even while the range still equals a preset
   const matched = range.start && range.end ? chipForRange(range, new Date(), payPeriods, maxDate) : "custom";
@@ -26,12 +26,12 @@ export default function PeriodSelector({ range, onChange, payPeriods = [], summa
         ))}
       </div>
       {active === "custom" && <CustomRangeInputs range={range} maxDate={maxDate} onChange={(r) => { setCustomOpen(true); onChange(r); }} />}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="period-summary">
+      {summary !== null && <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="period-summary">
         <Stat label="Period" value={range.start && range.end ? `${daysBetween(range.start, range.end)} days` : "–"} sub={`${range.start} → ${range.end}`} />
         <Stat label="Employees" value={summary?.employees ?? "–"} />
         <Stat label="Present days" value={summary?.present ?? "–"} />
         <Stat label="Absent / leave days" value={summary ? `${summary.absent} / ${summary.leave}` : "–"} />
-      </div>
+      </div>}
     </div>
   );
 }

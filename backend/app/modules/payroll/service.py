@@ -35171,6 +35171,16 @@ def _attendance_policy_settings(db: Session, organization_id: int) -> dict:
     }
 
 
+def _holiday_countries(db: Session, organization_id: int, start: date, end: date) -> Dict[date, set]:
+    """{holiday date: {country codes it applies to; "" = everyone}} for the organization's holidays in the range."""
+    out: Dict[date, set] = {}
+    for h_date, h_country in db.query(PayrollHoliday.date, PayrollHoliday.country).filter(
+        PayrollHoliday.organization_id == organization_id, PayrollHoliday.date >= start, PayrollHoliday.date <= end,
+    ).all():
+        out.setdefault(h_date, set()).add((h_country or "").strip().upper())
+    return out
+
+
 def check_attendance_readiness(db: Session, organization_id: int, period_start, period_end,
                                employee_ids: Optional[List[int]] = None) -> dict:
     """Read-only per-employee attendance coverage report for a pay period.
@@ -35180,6 +35190,7 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
     least one in-scope employee is missing an expected day. The report is
     JSON-safe (dates as ISO strings) — it doubles as the
     AttendanceIncompleteException trace."""
+    from app.modules.payroll import attendance_calc
     settings = _attendance_policy_settings(db, organization_id)
     report = {
         "required": settings["required"],
@@ -35213,13 +35224,7 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
     if not employees:
         return report
 
-    holiday_countries: Dict[date, set] = {}
-    for h_date, h_country in db.query(PayrollHoliday.date, PayrollHoliday.country).filter(
-        PayrollHoliday.organization_id == organization_id,
-        PayrollHoliday.date >= period_start,
-        PayrollHoliday.date <= period_end,
-    ).all():
-        holiday_countries.setdefault(h_date, set()).add((h_country or "").strip().upper())
+    holiday_countries = _holiday_countries(db, organization_id, period_start, period_end)
 
     recorded: Dict[int, set] = {}
     for emp_id, rec_date in db.query(PayrollAttendanceRecord.employee_id, PayrollAttendanceRecord.date).filter(
@@ -35242,15 +35247,7 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
         start = max(period_start, emp.date_of_joining) if emp.date_of_joining else period_start
         end = min(period_end, emp.date_of_leaving) if emp.date_of_leaving else period_end
         emp_country = (emp.country_code or org_country or "").strip().upper()
-        expected = []
-        day = start
-        while day <= end:
-            if day.weekday() not in weekly_off:
-                countries = holiday_countries.get(day)
-                is_holiday = bool(countries) and ("" in countries or not emp_country or emp_country in countries)
-                if not is_holiday:
-                    expected.append(day)
-            day += timedelta(days=1)
+        expected = attendance_calc.working_days(start, end, weekly_off, emp_country, holiday_countries)
         have = recorded.get(emp.id, set())
         missing = [d for d in expected if d not in have]
         if not missing:
@@ -40944,22 +40941,8 @@ def _leave_dates(db: Session, organization_id: int, employee_id: int, leave_type
         emp_country = (_resolve_employee_country(db, organization_id, employee.country_code) or "").strip().upper()
     except Exception:
         emp_country = ""
-    holiday_countries: Dict[date, set] = {}
-    for h_date, h_country in db.query(PayrollHoliday.date, PayrollHoliday.country).filter(
-        PayrollHoliday.organization_id == organization_id,
-        PayrollHoliday.date >= start,
-        PayrollHoliday.date <= end,
-    ).all():
-        holiday_countries.setdefault(h_date, set()).add((h_country or "").strip().upper())
-    working = []
-    for day in all_days:
-        if day.weekday() in weekly_off:
-            continue
-        countries = holiday_countries.get(day)
-        if countries and ("" in countries or not emp_country or emp_country in countries):
-            continue
-        working.append(day)
-    return working
+    from app.modules.payroll import attendance_calc
+    return attendance_calc.working_days(start, end, weekly_off, emp_country, _holiday_countries(db, organization_id, start, end))
 
 
 def _sync_leave_to_attendance(
@@ -41039,7 +41022,8 @@ def _remove_linked_attendance(
 # affected; the save then tells the caller which runs to recalculate.
 _ATTENDANCE_LOCKED_RUN_STATUSES = ("Approved", "Authorized", "Paid", "Closed")
 _ATTENDANCE_OPEN_RUN_STATUSES = ("Draft", "Review")
-_ATTENDANCE_COMPARED_FIELDS = ("check_in", "check_out", "status", "leave_type", "is_half_day", "hours", "rewards", "bonus", "other_compensation", "notes")
+_ATTENDANCE_COMPARED_FIELDS = ("check_in", "check_out", "status", "leave_type", "is_half_day", "hours", "rewards", "bonus", "other_compensation", "notes",
+                               "overtime_minutes")
 
 
 def _attendance_runs_covering(db: Session, organization_id: int, employee_ids, start: date, end: date, statuses) -> list:
@@ -41081,7 +41065,7 @@ def _attendance_changed(existing, mapped: dict) -> bool:
 
 def _attendance_snapshot(source) -> dict:
     get = (lambda f: source.get(f)) if isinstance(source, dict) else (lambda f: getattr(source, f, None))
-    return {f: (None if get(f) is None else str(get(f))) for f in _ATTENDANCE_COMPARED_FIELDS}
+    return {f: (None if get(f) is None else str(get(f))) for f in _ATTENDANCE_COMPARED_FIELDS if not isinstance(source, dict) or f in source}
 
 
 def _month_label(d: date) -> str:
@@ -41150,25 +41134,9 @@ def check_attendance_conflicts(db: Session, organization_id: int, employee_ids, 
     }
 
 
-def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_id: int, actor_id: Optional[int] = None) -> dict:
-    """Upsert attendance records for a date. Matches on (employee_id, date)
-    to update existing records instead of creating duplicates.
-
-    Returns a dict with saved records and skipped-row details so the frontend
-    can surface exactly what succeeded and what didn't."""
-    # Policy -> Integrations -> Attendance: the switch for this source must be ON (server-enforced; the UI hides the same entry points).
-    from app.core.exceptions import ForbiddenException
-    from app.modules.payroll.policy.service import attendance_source_enabled, ATTENDANCE_SOURCE_DISABLED_MESSAGE
-    _source = getattr(data, "source", "manual") or "manual"
-    if not attendance_source_enabled(db, organization_id, _source):
-        raise ForbiddenException(ATTENDANCE_SOURCE_DISABLED_MESSAGE[_source])
-    # Attendance can't be recorded for days that haven't happened (approved future leave belongs to the Leaves module, not here).
-    _latest = _org_today(db, organization_id)
-    _future = sorted({r.date for r in data.records if r.date and r.date > _latest})
-    if _future:
-        raise BadRequestException(
-            f"Attendance can't be recorded for future dates ({_future[0].isoformat()}"
-            + (f" and {len(_future) - 1} more" if len(_future) > 1 else "") + "). Choose a date on or before today.")
+def _resolve_attendance_rows(db: Session, records, organization_id: int):
+    """Match each row to an active employee of the organization (by id, code or name). Yields (row index, values to save, None) or
+    (row index, None, why it is skipped). The save and the preview both use this, so they can never match a row differently."""
     # ── 1. Single query: fetch all payroll employees for this org ──────
     emp_rows = db.query(
         PayrollEmployee.id,
@@ -41222,10 +41190,7 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             last_name_to_ids[ln.lower()] = [row.id]
 
     # ── 2. Resolve employee IDs & build upsert payloads ────────────────
-    to_upsert: list[dict] = []          # dicts with employee_id, date_val, mapped fields
-    skipped_details: list[dict] = []
-
-    for item in data.records:
+    for index, item in enumerate(records):
         payload = item.model_dump()
         employee_id = payload.pop("employeeId")
         record_name = (payload.pop("name", None) or "").strip()
@@ -41273,22 +41238,22 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
                             resolved = True
 
         if not resolved:
-            skipped_details.append({
+            yield index, None, {
                 "rowName": record_name or None,
                 "rowId": employee_id if employee_id else None,
                 "reason": "No matching employee found",
                 "date": date_val,
-            })
+            }
             continue
 
         # ── Check: is the employee active? ──
         if employee_id and employee_id in inactive_emp_ids:
-            skipped_details.append({
+            yield index, None, {
                 "rowName": record_name or None,
                 "rowId": employee_id,
                 "reason": "Employee is not active",
                 "date": date_val,
-            })
+            }
             continue
 
         # ── Cross-validate: does the uploaded name match the resolved employee? ──
@@ -41302,16 +41267,16 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
                 # flag when NO meaningful word (≥3 chars) overlaps.
                 overlap = [w for w in uploaded_words if len(w) >= 3 and w in resolved_words]
                 if not overlap:
-                    skipped_details.append({
+                    yield index, None, {
                         "rowName": record_name or None,
                         "rowId": employee_id,
                         "reason": f"Name mismatch: employee {employee_id} is \"{resolved_name_n}\", not \"{record_name}\"",
                         "date": date_val,
-                    })
+                    }
                     continue
 
         is_half_day = payload.pop("isHalfDay", False)
-        to_upsert.append({
+        yield index, {
             "employee_id": employee_id,
             "date_val": date_val,
             "check_in": payload.pop("checkIn", None),
@@ -41324,7 +41289,44 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             "bonus": payload.pop("bonus", Decimal("0")),
             "other_compensation": payload.pop("otherCompensation", Decimal("0")),
             "notes": payload.pop("notes", None),
-        })
+            # Not sent = the saved override is left as it is.
+            **({"overtime_minutes": item.overtimeMinutes} if "overtimeMinutes" in item.model_fields_set else {}),
+        }, None
+
+
+def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_id: int, actor_id: Optional[int] = None) -> dict:
+    """Upsert attendance records for a date. Matches on (employee_id, date)
+    to update existing records instead of creating duplicates.
+
+    Returns a dict with saved records and skipped-row details so the frontend
+    can surface exactly what succeeded and what didn't."""
+    # Policy -> Integrations -> Attendance: the switch for this source must be ON (server-enforced; the UI hides the same entry points).
+    from app.core.exceptions import ForbiddenException
+    from app.modules.payroll.policy.service import attendance_source_enabled, ATTENDANCE_SOURCE_DISABLED_MESSAGE
+    _source = getattr(data, "source", "manual") or "manual"
+    if not attendance_source_enabled(db, organization_id, _source):
+        raise ForbiddenException(ATTENDANCE_SOURCE_DISABLED_MESSAGE[_source])
+    # Attendance can't be recorded for days that haven't happened (approved future leave belongs to the Leaves module, not here).
+    _latest = _org_today(db, organization_id)
+    _future = sorted({r.date for r in data.records if r.date and r.date > _latest})
+    if _future:
+        raise BadRequestException(
+            f"Attendance can't be recorded for future dates ({_future[0].isoformat()}"
+            + (f" and {len(_future) - 1} more" if len(_future) > 1 else "") + "). Choose a date on or before today.")
+    # ── 1-2. Resolve employee IDs & build upsert payloads ──────────────
+    to_upsert: list[dict] = []          # dicts with employee_id, date_val, mapped fields
+    skipped_details: list[dict] = []
+    seen: set = set()
+    for index, row, skipped in _resolve_attendance_rows(db, data.records, organization_id):
+        if skipped is None and (row["employee_id"], row["date_val"]) in seen:
+            # Two records for one day would count its hours twice, so the first row is kept and a repeated one is reported.
+            skipped = {"rowName": data.records[index].name, "rowId": row["employee_id"], "date": row["date_val"],
+                       "reason": f"This employee already has a row for {row['date_val'].isoformat()}"}
+        if skipped is None:
+            seen.add((row["employee_id"], row["date_val"]))
+            to_upsert.append(row)
+        else:
+            skipped_details.append(skipped)
 
     if not to_upsert:
         return {
@@ -41477,6 +41479,7 @@ def bulk_save_attendance(db: Session, data: BulkAttendanceRequest, organization_
             "status": r.status,
             "leave_type": r.leave_type,
             "is_half_day": r.is_half_day,
+            "overtime_minutes": r.overtime_minutes,
             "leave_request_id": r.leave_request_id,
             "hours": r.hours,
             "rewards": r.rewards,
