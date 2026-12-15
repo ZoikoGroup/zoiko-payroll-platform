@@ -651,6 +651,9 @@ class EnterpriseOrderFormResponse(BaseModel):
     term_start: date
     term_end: Optional[date] = None
     signed_by: Optional[int] = None
+    acceptance_status: str = "ACCEPTED"
+    sent_at: Optional[datetime] = None
+    accepted_at: Optional[datetime] = None
     created_at: datetime
 
 
@@ -708,6 +711,7 @@ class ContractInvoiceCreate(BaseModel):
     amount: Optional[Decimal] = Field(None, gt=0)
     currency: Optional[str] = Field(None, min_length=3, max_length=3)
     note: Optional[str] = Field(None, max_length=300)
+    due_date: Optional[date] = None      # default: due on the day it is issued (no payment term is configured)
 
 
 class InvoiceMarkPaid(BaseModel):

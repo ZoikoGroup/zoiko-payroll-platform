@@ -263,3 +263,88 @@ def test_enterprise_contract_counts_in_mrr(db, contract):
     report = build_revenue_report(db)
     text = repr(report)
     assert "10000" in text, "the contract's monthly fee (120000 / 12) should be in MRR"
+
+
+# ── Invoice number / due date / paid date + the bell (billing back office) ─
+
+def test_contract_invoice_carries_number_due_date_paid_date_and_rings_the_bell(db, contract, actor):
+    from app.core.security import hash_password
+    from app.modules.auth.models import User, UserRole
+    from app.modules.billing.models import InAppNotification
+
+    admin = User(email="bell-admin@example.com", hashed_password=hash_password("a-strong-password-1"),
+                 role=UserRole.ORG_ADMIN, first_name="Bell", last_name="Admin", phone="", is_active=True,
+                 is_verified=True, organization_id=contract.organization_id)
+    db.add(admin)
+    db.commit()
+    due = date.today() + timedelta(days=30)
+    invoice, document = eof.issue_contract_invoice(
+        db, contract.organization_id, actor_user_id=actor.id, period_start=contract.term_start,
+        period_end=contract.term_end, due_date=due)
+    assert invoice.number == document.number and invoice.number.startswith("ZP-INV-")
+    assert invoice.due_date == due and invoice.subtotal == invoice.total and invoice.paid_at is None
+    bell = db.query(InAppNotification).filter_by(user_id=admin.id).all()
+    assert len(bell) == 1 and bell[0].kind == "invoice_issued" and invoice.number in bell[0].title
+    eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id, paid_on=date(2026, 12, 2))
+    assert invoice.paid_at.date() == date(2026, 12, 2)
+    with pytest.raises(ValueError, match="credit note"):          # issued invoices are credited, never edited
+        invoice.total = Decimal("1")
+        db.commit()
+    db.rollback()
+
+
+def test_the_bell_endpoints_are_per_user_and_idempotent(db, organization):
+    from app.core.security import hash_password
+    from app.modules.auth.models import User, UserRole
+    from app.modules.billing import inapp
+
+    def _user(email):
+        u = User(email=email, hashed_password=hash_password("a-strong-password-1"), role=UserRole.ORG_ADMIN,
+                 first_name="A", last_name="B", phone="", is_active=True, is_verified=True,
+                 organization_id=organization.id)
+        db.add(u)
+        db.commit()
+        return u
+
+    a, b = _user("bell-a@example.com"), _user("bell-b@example.com")
+    assert inapp.notify_org_admins(db, organization.id, kind="invoice_issued", title="t", dedupe_key="invoice:7") == 2
+    assert inapp.notify_org_admins(db, organization.id, kind="invoice_issued", title="t", dedupe_key="invoice:7") == 0
+    db.commit()
+    assert inapp.list_for_user(db, a.id)["unread"] == 1
+    inapp.mark_read(db, a.id)
+    assert inapp.list_for_user(db, a.id)["unread"] == 0 and inapp.list_for_user(db, b.id)["unread"] == 1
+
+
+# ── Draft -> send -> accept ──────────────────────────────────────────────
+
+def test_order_form_draft_send_accept_activates_only_on_acceptance(db, organization, actor):
+    from app.modules.billing.models import InAppNotification  # noqa: F401  (table exists)
+    form = eof.create_draft_order_form(db, organization.id, "OF-DRAFT-1", LIMITS, PRICE, date.today(), None, actor.id)
+    assert form.acceptance_status == "DRAFT" and form.signed_by is None
+    assert db.query(BillingSubscription).filter_by(organization_id=organization.id).first() is None   # nothing active yet
+    db.refresh(organization)
+    assert organization.billing_classification != "COMMERCIAL_ACTIVE" or not organization.charge_enabled
+    with pytest.raises(AppException, match="Send the order form first"):
+        eof.accept_order_form(db, organization.id, actor_user_id=actor.id)
+    with pytest.raises(AppException, match="not been accepted"):         # no invoices / changes before acceptance
+        eof.issue_contract_invoice(db, organization.id, actor_user_id=actor.id,
+                                   period_start=date.today(), period_end=date.today())
+    sent = eof.send_order_form(db, organization.id, actor_user_id=actor.id)
+    assert sent.acceptance_status == "SENT" and sent.sent_at is not None
+    assert db.query(BillingSubscription).filter_by(organization_id=organization.id).first() is None
+    docs = db.query(BillingDocument).filter(BillingDocument.organization_id == organization.id,
+                                            BillingDocument.kind == "order_form").all()
+    assert len(docs) == 1 and docs[0].number.startswith("ZP-OF-")           # it shows in the org's Documents
+    accepted = eof.accept_order_form(db, organization.id, actor_user_id=actor.id)
+    assert accepted.acceptance_status == "ACCEPTED" and accepted.signed_by == actor.id and accepted.accepted_at
+    assert _sub(db, organization.id).status == SubscriptionStatus.ACTIVE.value
+    db.refresh(organization)
+    assert organization.billing_classification == "COMMERCIAL_ACTIVE" and organization.charge_enabled is True
+    with pytest.raises(AppException, match="already accepted"):
+        eof.send_order_form(db, organization.id, actor_user_id=actor.id)
+
+
+def test_a_form_recorded_directly_is_accepted_and_a_draft_is_not_revenue(db, contract, actor):
+    assert contract.acceptance_status == "ACCEPTED" and contract.accepted_at is not None
+    (row,) = eof.order_form_summaries(db)
+    assert row["acceptance_status"] == "ACCEPTED" and row["status"] == "active"

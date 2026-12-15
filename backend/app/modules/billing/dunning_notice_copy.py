@@ -18,6 +18,13 @@ REMINDER = {
     "consequence": "Please pay or update your payment method to avoid restrictions.",
 }
 
+PRE_DUE_REMINDER = {
+    "subject": "Payment due soon",
+    "heading": "Payment due soon",
+    "intro": "A payment is due soon for",
+    "consequence": "Invoice {number} is due on {date}. Please pay it on or before that day to avoid restrictions.",
+}
+
 WARNING = {
     "subject": "Action needed: payment overdue",
     "heading": "Your payment is overdue",
