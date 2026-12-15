@@ -4,6 +4,8 @@ import { getStoredUser } from "../../api/client";
 import { Badge, Banner, NotAvailable, card, input, subtle } from "../../components/SecurityUi";
 import { isUnavailable, securityPlatform as svc } from "../../service/securityService";
 import { formatDateTime } from "../../utils/time";
+import { matchesSearch } from "../../utils/search";
+import { useSearchInput } from "../../utils/useSearchInput";
 
 // Machine client inventory (ZP-PRIV D06): metadata only - no secrets and no
 // scope details. Organizations create, rotate and revoke their own clients.
@@ -20,7 +22,7 @@ export default function MachineClientsPage() {
   const [error, setError] = useState(null);
   const [unavailable, setUnavailable] = useState(false);
   const [status, setStatus] = useState("");
-  const [org, setOrg] = useState("");
+  const [org, setOrg, orgQuery] = useSearchInput();
 
   const load = useCallback(async () => {
     try {
@@ -42,9 +44,7 @@ export default function MachineClientsPage() {
     return <div className="p-4 sm:p-6"><NotAvailable what="The machine client inventory" /></div>;
   }
 
-  const needle = org.trim().toLowerCase();
-  const shown = (rows || []).filter((c) => (!status || c.status === status) &&
-    (!needle || (c.organizationCode || "").toLowerCase().includes(needle)));
+  const shown = (rows || []).filter((c) => (!status || c.status === status) && matchesSearch(orgQuery, c.organizationCode));
 
   return (
     <div className="space-y-5 p-4 sm:p-6">

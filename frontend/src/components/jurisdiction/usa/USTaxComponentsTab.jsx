@@ -6,6 +6,8 @@ import USAAddComponentModal from "./USAAddComponentModal";
 import USAComponentFormModal from "./USAComponentFormModal";
 import { inputClass } from "../constants";
 import { classifyContributionRate } from "./usaComponentConfig";
+import { matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 // USA-only "Tax Components" tab. Wired into usaComplianceConfig's extraTabs,
 // fed the exact same `rates`/`onReload`/`onDeleteRate` props JurisdictionLayout
@@ -15,13 +17,12 @@ import { classifyContributionRate } from "./usaComponentConfig";
 export default function USTaxComponentsTab({ pack, rates, slabs, onReload, onDeleteRate, onNavigateTab }) {
   const [showWizard, setShowWizard] = useState(false);
   const [editingRate, setEditingRate] = useState(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [typeFilter, setTypeFilter] = useState("");
   const [appliesFilter, setAppliesFilter] = useState("");
 
   const rows = useMemo(() => {
     const arr = (rates || []).slice();
-    const q = search.trim().toLowerCase();
     return arr
       .filter((r) => {
         if (typeFilter) {
@@ -32,14 +33,10 @@ export default function USTaxComponentsTab({ pack, rates, slabs, onReload, onDel
           const applies = r.filingStatus || r.jurisdictionState || "Any";
           if (applies !== appliesFilter) return false;
         }
-        if (q) {
-          const hay = `${r.label || ""} ${r.componentKey || ""} ${r.filingStatus || ""} ${r.jurisdictionState || ""}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
+        return matchesSearch(query, [r.label, r.componentKey, r.filingStatus, r.jurisdictionState]);
       })
       .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (a.label || "").localeCompare(b.label || ""));
-  }, [rates, search, typeFilter, appliesFilter]);
+  }, [rates, query, typeFilter, appliesFilter]);
 
   const hasFilter = search !== "" || typeFilter !== "" || appliesFilter !== "";
 

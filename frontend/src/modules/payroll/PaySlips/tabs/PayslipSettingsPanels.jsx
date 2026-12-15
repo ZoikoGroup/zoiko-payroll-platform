@@ -7,6 +7,7 @@ import {
 } from "../../../../service/payrollService";
 import { useToast } from "../../ToastContext";
 import { btnGhost, btnPrimary, cardCls, EmptyRow, SectionHeader, selectCls } from "../PayslipsUi";
+import { useSearchInput } from "../../../../utils/useSearchInput";
 
 // Reports, History & Settings › General / Generation & Distribution / Audit
 // Logs / Security & Access (Payslips phase 8). Every value shown comes from
@@ -150,16 +151,10 @@ const PAGE_SIZE = 25;
 
 export function AuditLogPanel() {
   const [source, setSource] = useState("");
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [searchInput, setSearchInput, search] = useSearchInput("", () => setPage(1));
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState({ key: null, items: [], hasMore: false, error: null });
-
-  useEffect(() => {
-    const id = setTimeout(() => { setSearch(searchInput.trim()); setPage(1); }, 350);
-    return () => clearTimeout(id);
-  }, [searchInput]);
 
   const params = useMemo(() => ({ page, pageSize: PAGE_SIZE, source: source || undefined, search: search || undefined }),
     [page, source, search]);

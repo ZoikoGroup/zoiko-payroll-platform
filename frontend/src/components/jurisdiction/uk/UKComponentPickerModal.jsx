@@ -1,8 +1,10 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Search, ChevronRight, CornerDownRight } from "lucide-react";
 import Modal from "../../Modal";
 import { inputClass } from "../constants";
 import { PAYROLL_COMPONENT_CATALOG, PAYROLL_COMPONENT_CATEGORIES } from "./ukComponentConfig";
+import { matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 // UK-specific Step 1 of "+ Add Component" — the admin picks a payroll
 // component by business name (National Insurance, Workplace Pension, ...),
@@ -10,10 +12,9 @@ import { PAYROLL_COMPONENT_CATALOG, PAYROLL_COMPONENT_CATEGORIES } from "./ukCom
 // india/INComponentPickerModal.jsx. Reuses `rates`/`slabs` already fetched
 // for this pack to know which entries are already configured.
 export default function UKComponentPickerModal({ pack, rates, slabs, onEditExisting, onAddNew, onNavigate, onCustom, onClose }) {
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
 
   const scopeLabel = pack.jurisdictionState || "United Kingdom";
-  const q = search.trim().toLowerCase();
 
   const configuredKeys = useMemo(() => {
     const keySet = new Set((rates || []).map((r) => r.componentKey));
@@ -25,8 +26,8 @@ export default function UKComponentPickerModal({ pack, rates, slabs, onEditExist
   const entries = useMemo(() => {
     return PAYROLL_COMPONENT_CATALOG
       .map((entry) => ({ entry, configured: entry.synthetic ? configuredKeys.has(entry.componentKey) : configuredKeys.has(entry.componentKey) }))
-      .filter(({ entry }) => !q || entry.displayName.toLowerCase().includes(q) || entry.description.toLowerCase().includes(q));
-  }, [configuredKeys, q]);
+      .filter(({ entry }) => matchesSearch(query, [entry.displayName, entry.description]));
+  }, [configuredKeys, query]);
 
   const grouped = useMemo(() => {
     const map = new Map();

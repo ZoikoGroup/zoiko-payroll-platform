@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useRef, useState, useEffect, useCallback } from "react";
 import {
   FileBarChart, Building2, Users, Wallet, ShieldCheck, Download, FileSpreadsheet, FileText, RefreshCcw, Info, Clock,
 } from "lucide-react";
@@ -14,6 +14,7 @@ import {
   listAllOrganizationsBrief, getComplianceJurisdictions, downloadReportCsv,
   isSuppressed, SUPPRESSED, SUPPRESSED_EXPLANATION, aggregateRefusalMessage,
 } from "../service/superAdminService";
+import { useSearchInput } from "../utils/useSearchInput";
 
 // Muted chip for a k-suppressed cell — the explanation lives in the tooltip
 // and in the banner above the table.
@@ -115,7 +116,7 @@ export default function ReportsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [organizationId, setOrganizationId] = useState("");
   const [country, setCountry] = useState("");
   const [dateRange, setDateRange] = useState({ preset: "thisMonth", ...resolveDateRange("thisMonth") });
@@ -139,35 +140,41 @@ export default function ReportsPage() {
     else setError(err.message);
   }, []);
 
+  const requestRef = useRef(0);   // ignore a slower, older response
   const load = useCallback(async () => {
+    const requestId = ++requestRef.current;
+    const show = (items, count) => {
+      if (requestId !== requestRef.current) return;
+      setRows(items); setTotal(count);
+    };
     setLoading(true);
     setError("");
     setNotice("");
     try {
       if (activeCategory === "organizations") {
-        const res = await getReportsOrganizations({ search: search || undefined, country: country || undefined, limit: 100 });
-        setRows(res.items); setTotal(res.total);
+        const res = await getReportsOrganizations({ search: query || undefined, country: country || undefined, limit: 100 });
+        show(res.items, res.total);
       } else if (activeCategory === "employees") {
         const res = await getReportsEmployees({ organization_id: organizationId || undefined, country: country || undefined, limit: 100 });
-        setRows(res.items); setTotal(res.total);
+        show(res.items, res.total);
       } else if (activeCategory === "payroll") {
         const res = await getFinanceOverview({
           country: country || undefined,
           start_date: dateRange.startDate || undefined, end_date: dateRange.endDate || undefined, limit: 100,
         });
-        setRows(res.items); setTotal(res.total);
+        show(res.items, res.total);
       } else {
-        const res = await getCompliancePolicies({ country: country || undefined, search: search || undefined });
-        setRows(res); setTotal(res.length);
+        const res = await getCompliancePolicies({ country: country || undefined, search: query || undefined });
+        show(res, res.length);
       }
     } catch (err) {
+      if (requestId !== requestRef.current) return;
       handleFailure(err);
-      setRows([]);
-      setTotal(0);
+      show([], 0);
     } finally {
-      setLoading(false);
+      if (requestId === requestRef.current) setLoading(false);
     }
-  }, [activeCategory, search, organizationId, country, dateRange, handleFailure]);
+  }, [activeCategory, query, organizationId, country, dateRange, handleFailure]);
 
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { load(); }, [load]);
@@ -176,7 +183,7 @@ export default function ReportsPage() {
     return {
       organization_id: category.orgFilter ? organizationId || undefined : undefined,
       country: country || undefined,
-      search: category.searchable ? search || undefined : undefined,
+      search: category.searchable ? query || undefined : undefined,
       start_date: category.dated ? dateRange.startDate || undefined : undefined,
       end_date: category.dated ? dateRange.endDate || undefined : undefined,
     };

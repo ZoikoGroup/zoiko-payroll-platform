@@ -24,7 +24,7 @@ from datetime import date, timedelta
 from typing import Optional, List
 
 from sqlalchemy.orm import Session
-from sqlalchemy import func as sa_func, or_
+from sqlalchemy import func as sa_func
 
 from app.modules.payroll.models import (
     PayrollRun, PayrollEmployee, PayslipItem, CompanyComplianceDetails, JurisdictionPack, ContributionRate, TaxSlab,
@@ -32,6 +32,7 @@ from app.modules.payroll.models import (
 )
 from app.modules.organizations.models import Organization
 from app.core.exceptions import NotFoundException
+from app.core.search import search_filter
 from app.modules.super_admin import aggregates
 
 def _employee_counts_by_org(db: Session, org_ids: List[int]) -> dict:
@@ -417,9 +418,8 @@ def list_compliance_configurations(db: Session, country: Optional[str] = None, s
     if country:
         query = query.filter(CompanyComplianceDetails.jurisdiction_country == country)
     if search:
-        like = f"%{search}%"
         query = query.filter(
-            or_(Organization.organization_name.ilike(like), CompanyComplianceDetails.compliance_pack.ilike(like))
+            search_filter(search, Organization.organization_name, CompanyComplianceDetails.compliance_pack)
         )
     rows = query.order_by(Organization.organization_name).all()
 
@@ -506,9 +506,8 @@ def reports_organizations(
 ) -> dict:
     query = db.query(Organization)
     if search:
-        like = f"%{search}%"
         query = query.filter(
-            or_(Organization.organization_name.ilike(like), Organization.organization_code.ilike(like))
+            search_filter(search, Organization.organization_name, Organization.organization_code)
         )
     if country:
         query = query.filter(Organization.country.ilike(country))

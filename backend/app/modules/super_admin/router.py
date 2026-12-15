@@ -20,6 +20,7 @@ from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core import object_storage
+from app.core.search import search_filter
 from app.core.dependencies import get_current_super_admin
 from app.database import get_db
 from app.modules.auth.models import User
@@ -179,13 +180,7 @@ def list_platform_users(
         Organization, Organization.id == User.organization_id
     )
     if search:
-        like = f"%{search}%"
-        query = query.filter(
-            (User.email.ilike(like))
-            | (User.first_name.ilike(like))
-            | (User.last_name.ilike(like))
-            | (Organization.organization_name.ilike(like))
-        )
+        query = query.filter(search_filter(search, User.email, User.first_name, User.last_name, Organization.organization_name))
     if role:
         query = query.filter(User.role == role)
     if organization_id:

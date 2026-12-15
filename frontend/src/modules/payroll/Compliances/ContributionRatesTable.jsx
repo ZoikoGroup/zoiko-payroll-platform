@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
 import { fetchContributionRates } from "../../../service/payrollService";
 
-export default function ContributionRatesTable({ documents = [], country }) {
+export default function ContributionRatesTable({ country }) {
   const [activeRates, setActiveRates] = useState([]);
   const [loadState, setLoadState] = useState("loading");
 
@@ -20,13 +20,6 @@ export default function ContributionRatesTable({ documents = [], country }) {
       });
     return () => { cancelled = true; };
   }, [country]);
-
-  const extractedRows = [];
-  documents.forEach((doc) => {
-    if (doc.extracted?.contributionRates?.length > 0) {
-      extractedRows.push(...doc.extracted.contributionRates);
-    }
-  });
 
   return (
     <div className="space-y-6">
@@ -51,7 +44,7 @@ export default function ContributionRatesTable({ documents = [], country }) {
             <AlertCircle size={16} className="text-error shrink-0 mt-0.5" />
             <p className="text-[13px] text-error">
               Couldn&apos;t load the org&apos;s active contribution rates. This is the data payroll runs are actually
-              calculated against — try refreshing before relying on the extracted-document values below.
+              calculated against — try refreshing the page.
             </p>
           </div>
         )}
@@ -67,23 +60,6 @@ export default function ContributionRatesTable({ documents = [], country }) {
 
         {loadState === "ready" && activeRates.length > 0 && (
           <RatesTable rows={activeRates} caption="Currently applied to every payslip in this jurisdiction." />
-        )}
-      </div>
-
-      <div>
-          <h3 className="text-[15px] font-bold text-foreground mb-2">Extracted From Documents</h3>
-        {extractedRows.length === 0 ? (
-          <div className="bg-surface border border-border rounded-[18px] p-4 flex items-start gap-3 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
-            <AlertCircle size={16} className="text-foreground-muted shrink-0 mt-0.5" />
-            <p className="text-[13px] text-foreground-muted">
-              No contribution rates extracted yet. Upload a compliance document to see rates here.
-            </p>
-          </div>
-        ) : (
-          <RatesTable
-            rows={extractedRows}
-            caption="Reference only — nothing here is applied to payroll until you promote a row on the Documents tab."
-          />
         )}
       </div>
     </div>

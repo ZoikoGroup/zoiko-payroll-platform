@@ -24,7 +24,7 @@ def test_filler_then_preview_calculates_all_19_with_a_pas_line_and_reconciling_t
     _shim_lock(db)
     monkeypatch.setattr(service, "enforce_attendance_readiness", lambda *a, **k: None)
     # The run period must have ended (no future payroll): pin the clock past this fixed period.
-    monkeypatch.setattr(service, "_latest_local_today", lambda: date(2030, 1, 1))
+    monkeypatch.setattr("app.modules.payroll.pay_period_rules.organization_today", lambda *a: date(2030, 1, 1))
     pack, rows = _fr_test_org(db, organization, n=19)
     approver = _super_admin(db)
     before = sf.preview_counts_for_test_org(db, organization.id, "FR", PAY_DATE)

@@ -54,7 +54,9 @@ export default function AttendanceReadinessPanel({
       <div className="rounded-[14px] border border-primary/20 bg-primary/5 px-4 py-3 flex items-start gap-2">
         <CheckCircle2 size={16} className="text-primary mt-0.5 flex-shrink-0" />
         <p className="text-[13px] text-foreground">
-          Attendance is complete for {readiness.completeEmployees} of {inScope} employee(s) in this pay period.
+          {inScope > 0
+            ? `Attendance is complete for ${readiness.completeEmployees} of ${inScope} employee(s) in this pay period.`
+            : "None of the selected employees needs attendance recorded for this pay period."}
           <span className="text-foreground-muted"> Weekly off: {offDays}; company holidays excluded.</span>
         </p>
       </div>

@@ -22,29 +22,10 @@ import { CALCULATION_MODE_LABELS, getContributionColumns } from "../../../servic
 import CountryTotalsTable from "../../../components/payroll/CountryTotalsTable";
 import { getCurrencyForJurisdiction } from "../../../utils/currency";
 import CountryFlag from "../../../components/jurisdiction/CountryFlag";
+import { PERIOD_NOT_ENDED, addDays, lastCompletedPeriod, periodFrom, periodOptions, startsOnAnyDay } from "./payPeriods";
+import { employeeSearchFields, matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
-// Pay period end for a non-monthly schedule, from the period start
-// ("YYYY-MM-DD"): Weekly 7 days, Bi-Weekly 14, Semi-Monthly the 15th or the
-// last day of the month. The backend refuses any other length, because a
-// Weekly run pays CTC / 52 for exactly one week. Monthly is left as typed.
-const pad2 = (n) => String(n).padStart(2, "0");
-const isoDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-function scheduleEndFor(schedule, periodStart) {
-  if (!periodStart) return null;
-  const [y, m, d] = periodStart.split("-").map(Number);
-  if (!y || !m || !d) return null;
-  if (schedule === "Weekly" || schedule === "Bi-Weekly") {
-    return isoDate(new Date(y, m - 1, d + (schedule === "Weekly" ? 6 : 13)));
-  }
-  if (schedule === "Semi-Monthly") {
-    return d <= 15 ? isoDate(new Date(y, m - 1, 15)) : isoDate(new Date(y, m, 0));
-  }
-  return null;
-}
-function withScheduleEnd(config) {
-  const end = scheduleEndFor(config.schedule, config.periodStart);
-  return end ? { ...config, periodEnd: end } : config;
-}
 const SCHEDULE_HINTS = {
   Weekly: "Pays CTC ÷ 52 for one 7-day period.",
   "Bi-Weekly": "Pays CTC ÷ 26 for one 14-day period.",
@@ -182,7 +163,97 @@ function JurisdictionPicker({ jurisdiction, employeeFilterMode }) {
   );
 }
 
-function Step1Configure({ config, setConfig, onNext, calculationMode, employees, jurisdiction, jurisdictionCountry, selectedEmployees, toggleEmployee, setSelectedEmployees }) {
+const SCHEDULES = ["Monthly", "Bi-Weekly", "Weekly", "Semi-Monthly"];
+const FIELD_LABEL = "text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1 block";
+const FIELD_INPUT = "w-full rounded-[12px] border border-border bg-background pl-9 pr-3 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200";
+
+function FieldIcon({ icon: Icon }) {
+  return <Icon size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted" aria-hidden="true" />;
+}
+
+function SelectField({ id, label, icon, value, onChange, children, hint }) {
+  return (
+    <div>
+      <label htmlFor={id} className={FIELD_LABEL}>{label}</label>
+      <div className="relative">
+        <FieldIcon icon={icon} />
+        <select id={id} value={value} onChange={onChange} className={`${FIELD_INPUT} appearance-none pr-8`}>{children}</select>
+        <ChevronDown size={13} className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-foreground-muted" aria-hidden="true" />
+      </div>
+      {hint && <p className="mt-1 text-[11px] text-foreground-muted">{hint}</p>}
+    </div>
+  );
+}
+
+// Schedule + ONE pay period. Both dates always come from the selected period
+// (payPeriods.js); periods that have not ended can be seen but not chosen.
+function PayPeriodFields({ config, onConfigChange, period }) {
+  const { today, error, allowUnfinished, halves } = period;
+  const anyDay = startsOnAnyDay(config.schedule);
+  const options = useMemo(
+    () => (anyDay ? [] : periodOptions(config.schedule, today, { halves })),
+    [anyDay, config.schedule, today, halves],
+  );
+  const periodDays = config.schedule === "Weekly" ? 7 : 14;
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <SelectField id="run-schedule" label="Pay schedule" icon={Clock} value={config.schedule}
+          onChange={(e) => onConfigChange({ schedule: e.target.value, ...lastCompletedPeriod(e.target.value, today) })}
+          hint={SCHEDULE_HINTS[config.schedule] && `${SCHEDULE_HINTS[config.schedule]} Not available for India, Canada and other monthly-only countries.`}>
+          {SCHEDULES.map((s) => <option key={s} value={s}>{s}</option>)}
+        </SelectField>
+        {anyDay ? (
+          <div>
+            <label htmlFor="run-period-start" className={FIELD_LABEL}>Pay period start</label>
+            <div className="relative">
+              <FieldIcon icon={Calendar} />
+              <input id="run-period-start" type="date" value={config.periodStart} max={allowUnfinished ? today : addDays(today, -periodDays)}
+                onChange={(e) => onConfigChange(periodFrom(config.schedule, e.target.value))}
+                aria-invalid={Boolean(error)} aria-describedby={error ? "run-period-error" : undefined} className={FIELD_INPUT} />
+            </div>
+          </div>
+        ) : (
+          <SelectField id="run-period" label="Pay period" icon={Calendar} value={`${config.periodStart}|${config.periodEnd}`}
+            onChange={(e) => {
+              const [periodStart, periodEnd] = e.target.value.split("|");
+              onConfigChange({ periodStart, periodEnd });
+            }}>
+            {options.map((o) => {
+              const disabled = !o.ended && !(allowUnfinished && o.periodStart <= today);
+              return (
+                <option key={`${o.periodStart}|${o.periodEnd}`} value={`${o.periodStart}|${o.periodEnd}`} disabled={disabled}
+                  title={disabled ? PERIOD_NOT_ENDED : undefined}>
+                  {o.label}{disabled ? ` — ${PERIOD_NOT_ENDED.toLowerCase()}` : ""}
+                </option>
+              );
+            })}
+          </SelectField>
+        )}
+        <div>
+          <label htmlFor="run-pay-date" className={FIELD_LABEL}>Pay date</label>
+          <div className="relative">
+            <FieldIcon icon={Calendar} />
+            <input id="run-pay-date" type="date" value={config.payDate} onChange={(e) => onConfigChange({ payDate: e.target.value })} className={FIELD_INPUT} />
+          </div>
+        </div>
+        <div>
+          <p className={FIELD_LABEL}>Period dates</p>
+          <p className="py-2.5 text-[13px] font-semibold text-foreground" data-testid="run-period-dates">
+            {config.periodStart && config.periodEnd ? `${fmtDay(config.periodStart)} – ${fmtDay(config.periodEnd)}` : "—"}
+          </p>
+        </div>
+      </div>
+      {error && (
+        <p id="run-period-error" role="alert" data-testid="run-period-error" className="flex items-center gap-2 rounded-[12px] border border-error/30 bg-error/5 px-3 py-2 text-[12px] font-semibold text-error">
+          <AlertTriangle size={14} className="flex-shrink-0" aria-hidden="true" /> {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Step1Configure({ config, onConfigChange, period, onNext, calculationMode, employees, jurisdiction, jurisdictionCountry, selectedEmployees, toggleEmployee, setSelectedEmployees }) {
   const isSimple = calculationMode === "simple";
   const joiners = useMemo(
     () => lateJoiners(employees, selectedEmployees, config.periodStart, jurisdictionCountry),
@@ -191,7 +262,7 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
   const nobodyPayable = selectedEmployees.length > 0 && joiners.length === selectedEmployees.length;
   const allSelected = employees.length > 0 && selectedEmployees.length === employees.length;
   const [employeeFilterMode, setEmployeeFilterMode] = useState(() => (allSelected ? "all" : "individual"));
-  const [employeeSearch, setEmployeeSearch] = useState("");
+  const [employeeSearch, setEmployeeSearch, employeeQuery] = useSearchInput();
 
   const handleFilterModeChange = (mode) => {
     setEmployeeFilterMode(mode);
@@ -203,16 +274,10 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
     }
   };
 
-  const filteredEmployees = useMemo(() => {
-    const q = employeeSearch.trim().toLowerCase();
-    if (!q) return employees;
-    return employees.filter(
-      (e) =>
-        e.name?.toLowerCase().includes(q) ||
-        e.employeeCode?.toLowerCase().includes(q) ||
-        e.department?.toLowerCase().includes(q)
-    );
-  }, [employees, employeeSearch]);
+  const filteredEmployees = useMemo(
+    () => employees.filter((e) => matchesSearch(employeeQuery, employeeSearchFields(e))),
+    [employees, employeeQuery],
+  );
 
   return (
     <div className="space-y-4">
@@ -226,39 +291,7 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
         <span className={`h-1.5 w-1.5 rounded-full ${isSimple ? "bg-warning" : "bg-primary"}`} />
         Active: {CALCULATION_MODE_LABELS[calculationMode] || "Standard Payroll"}
       </div>
-      <div className="grid grid-cols-2 gap-3">
-        {[
-          { label: "PAY PERIOD START", value: config.periodStart, key: "periodStart", icon: Calendar, type: "date" },
-          { label: "PAY PERIOD END", value: config.periodEnd, key: "periodEnd", icon: Calendar, type: "date" },
-          { label: "PAY DATE", value: config.payDate, key: "payDate", icon: Calendar, type: "date" },
-          { label: "PAY SCHEDULE", value: config.schedule, key: "schedule", icon: Clock, type: "select", options: ["Monthly", "Bi-Weekly", "Weekly", "Semi-Monthly"] },
-        ].map((field) => {
-          const Icon = field.icon;
-          return (
-            <div key={field.key}>
-              <label className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-1 block">{field.label}</label>
-              <div className="relative">
-                <Icon size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted" />
-                {field.type === "select" ? (
-                  <div className="relative">
-                    <select value={field.value} onChange={(e) => setConfig((c) => withScheduleEnd({ ...c, [field.key]: e.target.value }))} className="w-full rounded-[12px] border border-border bg-background pl-9 pr-8 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200 appearance-none cursor-pointer">
-                      {field.options.map((opt) => (<option key={opt} value={opt}>{opt}</option>))}
-                    </select>
-                    <ChevronDown size={13} className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-foreground-muted" />
-                  </div>
-                ) : (
-                  <input type="date" value={field.value} onChange={(e) => setConfig((c) => (field.key === "periodStart" ? withScheduleEnd({ ...c, periodStart: e.target.value }) : { ...c, [field.key]: e.target.value }))} className="w-full rounded-[12px] border border-border bg-background pl-9 pr-3 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200" />
-                )}
-              </div>
-              {field.key === "schedule" && SCHEDULE_HINTS[field.value] && (
-                <p className="mt-1 text-[11px] text-foreground-muted">
-                  {SCHEDULE_HINTS[field.value]} Not available for India, Canada and other monthly-only countries.
-                </p>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      <PayPeriodFields config={config} onConfigChange={onConfigChange} period={period} />
       <JurisdictionPicker jurisdiction={jurisdiction} employeeFilterMode={employeeFilterMode} />
       <div className="rounded-[12px] border border-border p-3">
         <label className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted mb-2 block">Employee Filter</label>
@@ -335,13 +368,13 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
             </p>
           </div>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-3 py-0.5 text-[10px] font-bold text-primary">✓ Ready</span>
+        <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-[10px] font-bold ${period.error ? "bg-error/10 text-error" : "bg-primary/10 text-primary"}`}>{period.error ? "Not ready" : "✓ Ready"}</span>
       </div>
       <div className="flex justify-end">
         <button
           onClick={onNext}
-          disabled={selectedEmployees.length === 0 || nobodyPayable}
-          title={nobodyPayable ? "Every selected employee joined after the Pay Period Start" : undefined}
+          disabled={Boolean(period.error) || selectedEmployees.length === 0 || nobodyPayable}
+          title={period.error || (nobodyPayable ? "Every selected employee joined after the Pay Period Start" : undefined)}
           className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50 disabled:pointer-events-none"
         >
           Calculate Payroll <ArrowRight size={14} />
@@ -351,8 +384,13 @@ function Step1Configure({ config, setConfig, onNext, calculationMode, employees,
   );
 }
 
-function Step2Review({ config, employees, selectedEmployees, toggleEmployee, toggleAllEmployees, previewData, previewError, totals, loading, previewProgress, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, calculationMode, jurisdictionCountry, attendance }) {
+function Step2Review({ config, periodError, employees, selectedEmployees, toggleEmployee, toggleAllEmployees, previewData, previewError, totals, loading, previewProgress, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, calculationMode, jurisdictionCountry, attendance }) {
   const isSimple = calculationMode === "simple";
+  // The figures are shown only when both checks for this period actually ran:
+  // totals next to a failed check look approved when they are not.
+  const [readinessStatus, setReadinessStatus] = useState("checking");
+  const checksFailed = Boolean(periodError) || readinessStatus === "error" || Boolean(attendance?.error);
+  const checksDone = !checksFailed && readinessStatus === "ready" && (!attendance || Boolean(attendance.readiness));
   // Selected employees the server preview came back without, each with the
   // reason when the wizard can tell (a joining date after the period start).
   const missingFromPreview = useMemo(() => {
@@ -466,6 +504,11 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
         {loading && <div className="flex items-center gap-2 text-[13px] text-foreground-muted"><Loader2 size={13} className="animate-spin text-info" /> {previewProgress ? `Calculating ${previewProgress.done} of ${previewProgress.total} employees…` : "Loading..."}</div>}
       </div>
 
+      {periodError && (
+        <p role="alert" className="rounded-[14px] border border-error/30 bg-error/10 px-4 py-3 text-[13px] font-semibold text-error">{periodError}</p>
+      )}
+
+      {checksDone && (<>
       {(() => {
         const testBanner = (previewData?.employees || []).map((e) => e.testPackBanner).find(Boolean);
         return testBanner ? (
@@ -529,9 +572,10 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
           {" "}Use Recalculate; do not approve this run.
         </div>
       )}
+      </>)}
 
       <ReadinessPanelWithTools country={jurisdictionCountry} periodStart={config?.periodStart} periodEnd={config?.periodEnd}
-        payDate={config?.payDate} employeeIds={selectedEmployees} />
+        payDate={config?.payDate} employeeIds={selectedEmployees} onStatus={setReadinessStatus} />
 
       {attendance && (
         <AttendanceReadinessPanel
@@ -546,6 +590,13 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
         />
       )}
 
+      {checksFailed && (
+        <p role="alert" data-testid="results-held-back" className="rounded-[14px] border border-error/30 bg-error/10 px-4 py-3 text-[13px] text-error">
+          No payroll figures are shown because the checks for this pay period did not complete. Fix the problem above or try the check again.
+        </p>
+      )}
+
+      {checksDone && (<>
       {enrichedEmployees.some((e) => e.prorated) && (
         <div className="rounded-[14px] bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 px-4 py-3 flex items-start gap-2">
           <span className="text-amber-500 text-[13px] mt-0.5">⚠</span>
@@ -559,6 +610,7 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
       <div className="bg-surface border border-border rounded-[18px] overflow-hidden shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
         <RunsTable employees={enrichedEmployees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} isWizardMode={true} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} />
       </div>
+      </>)}
 
       <div className="flex items-center justify-between pt-1">
         <button onClick={onBack} className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary">
@@ -568,7 +620,7 @@ function Step2Review({ config, employees, selectedEmployees, toggleEmployee, tog
           <button onClick={onRecalculate} disabled={loading} className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2.5 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-primary hover:text-primary disabled:opacity-50">
             <RefreshCw size={14} /> {loading ? "Refreshing…" : "Recalculate"}
           </button>
-          <button onClick={onNext} disabled={loading || totals.count === 0 || selectedBlockedCount > 0 || (attendance && !attendance.canProceed)} title={selectedBlockedCount > 0 ? `${selectedBlockedCount} selected employee(s) are blocked. Untick them (or fix the cause and Recalculate) to continue.` : attendance && !attendance.canProceed ? "Attendance must be complete (or overridden with a reason) before payroll can run" : undefined} className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50">
+          <button onClick={onNext} disabled={loading || totals.count === 0 || selectedBlockedCount > 0 || !checksDone || (attendance && !attendance.canProceed)} title={selectedBlockedCount > 0 ? `${selectedBlockedCount} selected employee(s) are blocked. Untick them (or fix the cause and Recalculate) to continue.` : attendance && !attendance.canProceed ? "Attendance must be complete (or overridden with a reason) before payroll can run" : undefined} className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50">
             Approve & Continue <ArrowRight size={14} />
           </button>
         </div>
@@ -633,7 +685,7 @@ function Step3Approve({ config, totals, totalsByCountry = [], onBack, onNext, fm
   );
 }
 
-export default function RunDetailPage({ step, config, setConfig, employees, jurisdiction, selectedEmployees, toggleEmployee, toggleAllEmployees, setSelectedEmployees, previewData, previewError, totals, loading, previewProgress, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, runId, calculationMode = "standard", jurisdictionCountry = "IN", attendance }) {
+export default function RunDetailPage({ step, config, onConfigChange, period, employees, jurisdiction, selectedEmployees, toggleEmployee, toggleAllEmployees, setSelectedEmployees, previewData, previewError, totals, loading, previewProgress, onNext, onBack, onRecalculate, onLoadPreview, fmtCurrency, runId, calculationMode = "standard", jurisdictionCountry = "IN", attendance }) {
   const previewAttemptedRef = useRef(false);
   const readinessAttemptedRef = useRef(false);
   // Attendance check runs once when the Calculate step opens (Re-check /
@@ -660,7 +712,8 @@ export default function RunDetailPage({ step, config, setConfig, employees, juri
       {step === 1 && (
         <Step1Configure
           config={config}
-          setConfig={setConfig}
+          onConfigChange={onConfigChange}
+          period={period}
           onNext={onNext}
           calculationMode={calculationMode}
           employees={employees}
@@ -671,7 +724,7 @@ export default function RunDetailPage({ step, config, setConfig, employees, juri
           setSelectedEmployees={setSelectedEmployees}
         />
       )}
-      {step === 2 && <Step2Review config={config} employees={employees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} previewData={previewData} previewError={previewError} totals={totals} loading={loading} previewProgress={previewProgress} onNext={onNext} onBack={onBack} onRecalculate={onRecalculate} onLoadPreview={onLoadPreview} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} attendance={attendance} />}
+      {step === 2 && <Step2Review config={config} periodError={period.error} employees={employees} selectedEmployees={selectedEmployees} toggleEmployee={toggleEmployee} toggleAllEmployees={toggleAllEmployees} previewData={previewData} previewError={previewError} totals={totals} loading={loading} previewProgress={previewProgress} onNext={onNext} onBack={onBack} onRecalculate={onRecalculate} onLoadPreview={onLoadPreview} fmtCurrency={fmtCurrency} calculationMode={calculationMode} jurisdictionCountry={jurisdictionCountry} attendance={attendance} />}
       {step === 3 && <Step3Approve config={config} totals={totals} totalsByCountry={previewData?.totalsByCountry || []} onBack={onBack} onNext={onNext} fmtCurrency={fmtCurrency} runId={runId} calculationMode={calculationMode} />}
       {step === 4 && (
         <div className="flex flex-col items-center justify-center py-12 text-center">

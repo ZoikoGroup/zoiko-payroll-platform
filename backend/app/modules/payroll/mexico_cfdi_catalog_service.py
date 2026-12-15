@@ -22,6 +22,7 @@ from sqlalchemy import func, insert
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestException, NotFoundException
+from app.core.search import search_filter
 from app.modules.payroll import mexico_cfdi_schema
 
 # Engine-produced amounts that need a SAT code (§4.3). The key names the engine
@@ -175,8 +176,7 @@ def list_entries(db: Session, release_id: int, catalog: Optional[str] = None, q:
     if catalog:
         query = query.filter(E.catalog_name == catalog)
     if q:
-        like = f"%{q.strip()}%"
-        query = query.filter((E.code.ilike(like)) | (E.description.ilike(like)))
+        query = query.filter(search_filter(q, E.code, E.description))
     total = query.count()
     rows = query.order_by(E.catalog_name, E.code, E.valid_from).limit(limit).all()
     return {"total": total, "limit": limit, "counts": catalog_counts(db, release_id),

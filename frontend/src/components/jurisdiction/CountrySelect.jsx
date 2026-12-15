@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Check, ChevronDown, Globe2, Search } from "lucide-react";
 
 import CountryFlag from "./CountryFlag";
+import { matchesSearch } from "../../utils/search";
 
 // A country picker that shows each country's flag — a native <select> can't
 // draw images in its options. Used by the registration country field, the
@@ -91,9 +92,7 @@ export default function CountrySelect({
   const canSearch = searchable ?? options.length > 8;
   const selected = options.find((o) => o.value === value) || null;
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return options;
-    return options.filter((o) => `${o.label} ${o.hint || ""} ${o.code || ""}`.toLowerCase().includes(q));
+    return options.filter((o) => matchesSearch(query, [o.label, o.hint, o.code]));
   }, [options, query]);
 
   function openList() {

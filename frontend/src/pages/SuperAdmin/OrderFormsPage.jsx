@@ -17,6 +17,8 @@ import { isDowngradeBlockedError } from "../../utils/planLimits";
 import {
   createOrderForm, listOrderFormEligibleOrgs, listOrderForms, uploadSignedContract,
 } from "../../service/commandCenterService";
+import { matchesSearch } from "../../utils/search";
+import { useSearchInput } from "../../utils/useSearchInput";
 
 const STATUS_FILTERS = [
   { key: "all", label: "All" },
@@ -58,7 +60,7 @@ function Kpi({ icon: Icon, label, children, tone = "primary", onClick, active })
 function RecordOrderFormDialog({ onClose, onRecorded }) {
   const { addToast } = useToast() || {};
   const [orgs, setOrgs] = useState(null);
-  const [orgQuery, setOrgQuery] = useState("");
+  const [orgSearch, setOrgSearch, orgQuery] = useSearchInput();
   const [orgId, setOrgId] = useState("");
   const [terms, setTerms] = useState(() => emptyTerms());
   const [file, setFile] = useState(null);
@@ -75,8 +77,7 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
   const { errors, warnings } = validateTerms(terms, { countriesInUse: org?.countries_in_use });
   const allErrors = { ...errors, ...(org ? {} : { organization: "Choose the organization." }) };
   const filteredOrgs = useMemo(() => {
-    const q = orgQuery.trim().toLowerCase();
-    const list = (orgs || []).filter((o) => !q || `${o.organization_name} ${o.organization_code || ""}`.toLowerCase().includes(q));
+    const list = (orgs || []).filter((o) => matchesSearch(orgQuery, [o.organization_name, o.organization_code]));
     return [...list].sort((a, b) => Number(b.eligible) - Number(a.eligible));
   }, [orgs, orgQuery]);
 
@@ -143,8 +144,8 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
               <div className="relative mt-3">
                 <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted" />
                 <input
-                  value={orgQuery}
-                  onChange={(e) => setOrgQuery(e.target.value)}
+                  value={orgSearch}
+                  onChange={(e) => setOrgSearch(e.target.value)}
                   placeholder="Search by name or code…"
                   className="w-full rounded-lg border border-border bg-surface py-2 pl-8 pr-3 text-sm text-foreground"
                 />
@@ -244,7 +245,7 @@ export default function OrderFormsPage() {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
-  const [keyword, setKeyword] = useState("");
+  const [keyword, setKeyword, keywordQuery] = useSearchInput();
   const [statusFilter, setStatusFilter] = useState("all");
   const [recording, setRecording] = useState(false);
   const [openOrgId, setOpenOrgId] = useState(null);
@@ -285,10 +286,9 @@ export default function OrderFormsPage() {
   }, [rows]);
 
   const filtered = useMemo(() => {
-    const k = keyword.trim().toLowerCase();
     return rows.filter((r) => matchesStatus(r)
-      && (!k || `${r.organization_name} ${r.organization_code || ""} ${r.contract_reference}`.toLowerCase().includes(k)));
-  }, [rows, keyword, statusFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+      && matchesSearch(keywordQuery, [r.organization_name, r.organization_code, r.contract_reference]));
+  }, [rows, keywordQuery, statusFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openRow = rows.find((r) => r.organization_id === openOrgId) || null;
   const moneyLines = (byCurrency) => {

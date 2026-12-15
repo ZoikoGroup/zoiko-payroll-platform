@@ -2,6 +2,8 @@ import React, { useMemo, useState } from "react";
 import { Check, CheckSquare, Search, Square, X } from "lucide-react";
 import { DEPARTMENTS, EMPLOYEE_STATUSES } from "../../../service/payrollService";
 import EmployeeTable from "./EmployeeTable";
+import { employeeSearchFields, matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 // Shared building blocks for the step-by-step employee workflows (Update
 // Employees, Send Template): select employees -> choose fields -> review ->
@@ -58,19 +60,17 @@ const filterSelectClass =
 // narrows what is shown: employees selected earlier stay selected while
 // hidden, and the table's own header/row checkboxes only affect visible rows.
 export function EmployeePicker({ employees, selectedIds, onSelectionChange, currencyInfo, orgCountryCode, showEmail = false }) {
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [department, setDepartment] = useState("");
   const [status, setStatus] = useState("");
 
   const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return (employees || []).filter((e) => {
       if (department && e.department !== department) return false;
       if (status && e.status !== status) return false;
-      if (!q) return true;
-      return [e.name, e.employeeCode, e.email].some((v) => String(v || "").toLowerCase().includes(q));
+      return matchesSearch(query, employeeSearchFields(e));
     });
-  }, [employees, search, department, status]);
+  }, [employees, query, department, status]);
 
   const visibleIds = useMemo(() => new Set(visible.map((e) => e.id)), [visible]);
   const filtered = Boolean(search || department || status);

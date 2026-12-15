@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import { Eye, KeyRound, RefreshCw, Users as UsersIcon } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
@@ -7,6 +7,7 @@ import { useToast } from "../context/ToastContext";
 import SearchInput from "../components/SearchInput";
 import StatusPill from "../components/StatusPill";
 import UserDetailDrawer, { formatDateTime } from "../components/superAdmin/UserDetailDrawer";
+import { useSearchInput } from "../utils/useSearchInput";
 
 const ROLES = ["org_admin", "payroll_admin", "employee"];
 
@@ -45,7 +46,7 @@ export default function UsersPage() {
   const navigate = useNavigate();
   const [users, setUsers] = useState([]);
   const [total, setTotal] = useState(0);
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [role, setRole] = useState("");
   const [me, setMe] = useState(null);
   const [error, setError] = useState("");
@@ -53,13 +54,17 @@ export default function UsersPage() {
   const [busyId, setBusyId] = useState(null);
   const [detailId, setDetailId] = useState(null);
 
+  const requestRef = useRef(0);   // ignore a slower, older response
   const load = useCallback(() => {
+    const requestId = ++requestRef.current;
+    const latest = () => requestId === requestRef.current;
     setLoading(true);
     setError("");
     apiFetch("/api/super-admin/users", {
-      params: { search, role, limit: 200 },
+      params: { search: query, role, limit: 200 },
     })
       .then((data) => {
+        if (!latest()) return;
         setUsers(data.users);
         setTotal(data.total);
       })
@@ -71,10 +76,10 @@ export default function UsersPage() {
           navigate("/login", { replace: true });
           return;
         }
-        setError(err.message);
+        if (latest()) setError(err.message);
       })
-      .finally(() => setLoading(false));
-  }, [search, role, navigate]);
+      .finally(() => { if (latest()) setLoading(false); });
+  }, [query, role, navigate]);
 
   useEffect(() => {
     load();

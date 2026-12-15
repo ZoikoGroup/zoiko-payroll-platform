@@ -23,6 +23,7 @@ pytestmark = pytest.mark.attendance_gate
 WEEK_START = date(2026, 9, 7)
 WEEK_END = date(2026, 9, 13)
 WEEKDAYS = [date(2026, 9, d) for d in range(7, 12)]
+MONTH_WEEKDAYS = [date(2026, 9, d) for d in range(1, 31) if date(2026, 9, d).weekday() < 5]   # runs cover a whole month
 
 
 def _employee(db, org, code, **kwargs):
@@ -57,7 +58,7 @@ def _policy(db, org, **fields):
 def _run_create(**kwargs):
     from app.modules.payroll.schemas import PayrollRunCreate
 
-    payload = {"periodStart": WEEK_START, "periodEnd": WEEK_END, "payDate": WEEK_END}
+    payload = {"periodStart": date(2026, 9, 1), "periodEnd": date(2026, 9, 30), "payDate": date(2026, 9, 30)}
     payload.update(kwargs)
     return PayrollRunCreate(**payload)
 
@@ -243,7 +244,7 @@ def test_create_run_passes_with_complete_attendance(db, organization, stub_gener
     from app.modules.payroll.service import create_payroll_run
 
     emp = _employee(db, organization, "E1")
-    _attendance(db, organization, emp, WEEKDAYS)
+    _attendance(db, organization, emp, MONTH_WEEKDAYS)
     run = create_payroll_run(db, None, _run_create(employeeIds=[emp.id]), organization.id)
 
     assert run.id is not None
@@ -288,7 +289,7 @@ def test_extending_an_existing_run_gates_the_new_employees(db, organization, stu
     from app.modules.payroll.service import create_payroll_run
 
     first = _employee(db, organization, "E1")
-    _attendance(db, organization, first, WEEKDAYS)
+    _attendance(db, organization, first, MONTH_WEEKDAYS)
     create_payroll_run(db, None, _run_create(employeeIds=[first.id]), organization.id)
 
     second = _employee(db, organization, "E2")

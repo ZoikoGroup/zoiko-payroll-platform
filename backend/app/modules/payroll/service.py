@@ -97,6 +97,7 @@ from app.modules.payroll.schemas import (
     FrancePASRateUpsert, FranceDsnSubmissionCreate, FranceDsnStatusUpdate,
     FranceDsnOutboxCreate,
 )
+from app.core.search import employee_search_columns, search_filter
 from app.core.exceptions import (
     NotFoundException, BadRequestException, GermanyPapGateBlockedException, FranceCalculationBlockedException,
 )
@@ -8921,14 +8922,8 @@ def list_all_jurisdiction_packs(
     if pack_type:
         query = query.filter(JurisdictionPack.pack_type == pack_type)
     if search:
-        like = f"%{search}%"
         query = query.filter(
-            or_(
-                JurisdictionPack.pack_id.ilike(like),
-                JurisdictionPack.jurisdiction_country.ilike(like),
-                JurisdictionPack.compliance_category.ilike(like),
-                JurisdictionPack.regulatory_authority.ilike(like),
-            )
+            search_filter(search, JurisdictionPack.pack_id, JurisdictionPack.jurisdiction_country, JurisdictionPack.compliance_category, JurisdictionPack.regulatory_authority)
         )
     rows = query.order_by(JurisdictionPack.pack_id, JurisdictionPack.created_at.desc()).all()
 
@@ -11988,8 +11983,7 @@ def list_report_templates(
     if status:
         query = query.filter(ReportTemplate.status == status)
     if search:
-        like = f"%{search}%"
-        query = query.filter(or_(ReportTemplate.name.ilike(like), ReportTemplate.template_key.ilike(like)))
+        query = query.filter(search_filter(search, ReportTemplate.name, ReportTemplate.template_key))
     # id breaks a created_at tie (whole seconds on SQLite), so two versions
     # saved in the same second never swap which one is "latest".
     rows = query.order_by(ReportTemplate.template_key, ReportTemplate.created_at.desc(), ReportTemplate.id.desc()).all()
@@ -18856,8 +18850,7 @@ def list_sg_pwm_schedules(
     if status:
         query = query.filter(Pwm.status == status)
     if search:
-        like = f"%{search}%"
-        query = query.filter(or_(Pwm.role_label.ilike(like), Pwm.job_level.ilike(like)))
+        query = query.filter(search_filter(search, Pwm.role_label, Pwm.job_level))
 
     total = query.order_by(None).count()
     rows = (query.order_by(Pwm.sector, Pwm.occupation_group, Pwm.job_level, Pwm.effective_from,
@@ -22087,7 +22080,8 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     # per year with the frequency passed to the calculator, exactly like a run
     # created with that schedule (see _compute_payslip_values).
     _schedule = _normalize_run_schedule(schedule)
-    _validate_run_schedule_period(_schedule, period_start, period_end)
+    _validate_run_schedule_period(_schedule, period_start, period_end,
+                                  _run_employee_countries(db, organization_id, employee_ids) if country == "MX" else ())
     pay_frequency = None if _schedule == "Monthly" else _schedule
     period_divisor = _period_divisor(pay_frequency)
     if country == "MX":
@@ -23370,11 +23364,40 @@ def _run_pay_frequency(run) -> Optional[str]:
     return schedule if schedule and schedule != "Monthly" else None
 
 
-def _validate_run_schedule_period(frequency: str, period_start, period_end) -> None:
-    """A non-monthly schedule must cover exactly one pay period of that
-    length, otherwise CTC / periods-per-year would pay the wrong amount for
-    the days in the run. Monthly runs are not checked (unchanged)."""
-    if frequency == "Monthly" or not period_start or not period_end:
+def _run_employee_countries(db: Session, organization_id: int, employee_ids) -> set:
+    from app.core.authz.scopes import organization_scoped
+
+    if not employee_ids:
+        return set()
+    rows = (organization_scoped(db, PayrollEmployee, organization_id).with_entities(PayrollEmployee.country_code)
+            .filter(PayrollEmployee.id.in_(list(employee_ids))).distinct().all())
+    return {_resolve_employee_country(db, organization_id, row.country_code) for row in rows}
+
+
+def _validate_run_schedule_period(frequency: str, period_start, period_end, countries=()) -> None:
+    """Start and end must be ONE pay period of the schedule, otherwise the run
+    would pay a month (or CTC / periods-per-year) for the wrong days. Both
+    blank = a preview without a period (Italy's, and callers that have none)."""
+    if not period_start and not period_end:
+        return
+    if not period_start or not period_end:
+        raise BadRequestException("Give both the pay period start date and the pay period end date.")
+    if period_end < period_start:
+        raise BadRequestException(
+            f"Pay period end date ({period_end:%d-%m-%Y}) cannot be before the start date ({period_start:%d-%m-%Y}).")
+    if frequency == "Monthly":
+        from app.modules.payroll.pay_period_rules import month_end as _month_end
+        if set(countries) == {"MX"}:
+            # Mexico has no schedule of its own in the wizard: its calculator reads week / 10 days / quincena / month
+            # from the dates themselves, so any of those is one whole pay period.
+            from app.modules.payroll.mexico_run_service import run_period_kind
+            if run_period_kind(period_start, period_end):
+                return
+        if period_start.day != 1 or period_end != _month_end(period_start):
+            raise BadRequestException(
+                f"A Monthly pay period runs from the 1st to the last day of the same month. {period_start:%d-%m-%Y} to "
+                f"{period_end:%d-%m-%Y} is not one calendar month; for {period_start:%B %Y} use "
+                f"{period_start.replace(day=1):%d-%m-%Y} to {_month_end(period_start):%d-%m-%Y}.")
         return
     days = (period_end - period_start).days + 1
     label = _RUN_SCHEDULE_LABELS[frequency]
@@ -30288,6 +30311,7 @@ def regenerate_employee_payslip(db: Session, run_id: int, employee_id: int, orga
             detail="This employee doesn't have a payslip in this run yet — add them to the run instead of recalculating.",
         )
 
+    enforce_existing_run_period(db, run, organization_id)
     # Same attendance gate as run creation — skipped when the run was
     # created under a recorded override.
     enforce_attendance_readiness(db, organization_id, run.period_start, run.period_end, [employee.id], run=run)
@@ -30665,11 +30689,7 @@ def get_employees(db: Session, organization_id: int,
     if status:
         query = query.filter(PayrollEmployee.status == status)
     if search:
-        like = f"%{search}%"
-        query = query.filter(
-            (PayrollEmployee.name.ilike(like)) |
-            (PayrollEmployee.employee_code.ilike(like))
-        )
+        query = query.filter(search_filter(search, *employee_search_columns(PayrollEmployee)))
     query = query.order_by(PayrollEmployee.name)
     # limit/offset are optional — omitting them preserves the exact prior
     # "return everything" behavior for existing callers; pass them to bound
@@ -34740,7 +34760,10 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
         "missing": [],
         "missingTruncated": False,
     }
-    if not period_start or not period_end or period_end < period_start:
+    if period_start and period_end and period_end < period_start:
+        raise BadRequestException(
+            f"Pay period end date ({period_end:%d-%m-%Y}) cannot be before the start date ({period_start:%d-%m-%Y}).")
+    if not period_start or not period_end:
         return report
 
     query = db.query(PayrollEmployee).filter(PayrollEmployee.organization_id == organization_id)
@@ -34966,20 +34989,35 @@ def _latest_local_today() -> date:
 
 
 def enforce_run_period_not_future(db: Session, organization_id: int, period_start: date, period_end: date) -> None:
-    """A payroll run can only be created for a period that has ENDED (end date on or before today). With Payroll Policy -> "Allow payroll before the
-    period ends" ON the current period (already started, not yet ended) is allowed too. A period that has not started is never allowed."""
-    today = _latest_local_today()
-    if period_end <= today:
+    """Payroll is calculated, approved and paid only for a period that has fully ENDED: today, in the organization's own
+    timezone, must be AFTER the end date. With Payroll Policy -> "Allow payroll before the period ends" ON the current period
+    (already started) is allowed too. A period that has not started is never allowed."""
+    from app.modules.payroll.pay_period_rules import organization_today
+    today = organization_today(db, organization_id)
+    if period_end < today:
         return
     if period_start > today:
         raise BadRequestException(
-            f"Payroll can't be run for a period that hasn't started: {period_start.isoformat()} is after today ({today.isoformat()}). Choose a period that has begun.")
+            f"Payroll can't be run for a period that hasn't started: {period_start.isoformat()} is after today ({today.isoformat()}). Choose a period that has ended.")
     from app.modules.payroll.policy.service import allow_payroll_before_period_end
     if allow_payroll_before_period_end(db, organization_id):
         return
     raise BadRequestException(
-        f"This period ends on {period_end.isoformat()}, which is after today ({today.isoformat()}). Payroll can only be run for periods that have ended. "
-        "To run the current period early, turn on 'Allow payroll before the period ends' in Payroll Policy.")
+        f"This pay period has not ended yet: it ends on {period_end.isoformat()} and today is {today.isoformat()}. Payroll can be run from "
+        f"{(period_end + timedelta(days=1)).isoformat()}. To run the current period early, turn on 'Allow payroll before the period ends' in Payroll Policy.")
+
+
+def enforce_existing_run_period(db: Session, run: PayrollRun, organization_id: int) -> None:
+    """The same rule for a run that already exists (generate, recalculate, approve, authorize, pay). Off-cycle runs (aguinaldo,
+    PTU, final pay, holiday advance, corrections) are legally paid inside or before their period, so they are exempt."""
+    from app.modules.payroll.pay_period_rules import is_off_cycle_run
+    if is_off_cycle_run(run):
+        return
+    if run.period_end < run.period_start:
+        raise BadRequestException(
+            f"Pay period end date ({run.period_end:%d-%m-%Y}) cannot be before the start date ({run.period_start:%d-%m-%Y}). "
+            "Delete this run and create it again with the right period.")
+    enforce_run_period_not_future(db, organization_id, run.period_start, run.period_end)
 
 
 def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, organization_id: int = None) -> PayrollRun:
@@ -35004,18 +35042,9 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
     # A non-monthly schedule must match its period length and may only
     # include employees whose country calculator supports that frequency.
     pay_schedule = _normalize_run_schedule(data.schedule)
-    _validate_run_schedule_period(pay_schedule, data.period_start, data.period_end)
-    if pay_schedule != "Monthly" and target_employee_ids:
-        from app.core.authz.scopes import organization_scoped
-
-        country_codes = {
-            row.country_code for row in organization_scoped(db, PayrollEmployee, organization_id)
-            .with_entities(PayrollEmployee.country_code)
-            .filter(PayrollEmployee.id.in_(list(target_employee_ids))).all()
-        }
-        _check_run_schedule_countries(
-            pay_schedule, {_resolve_employee_country(db, organization_id, code) for code in country_codes},
-        )
+    run_countries = _run_employee_countries(db, organization_id, target_employee_ids)
+    _validate_run_schedule_period(pay_schedule, data.period_start, data.period_end, run_countries)
+    _check_run_schedule_countries(pay_schedule, run_countries)
 
     # ── Existing-run guard: only one PayrollRun per org+period. If one
     # already exists, extend it with whichever requested employees aren't
@@ -35217,7 +35246,13 @@ def update_payroll_run(db: Session, run_id: int, data: PayrollRunUpdate, organiz
     run = get_payroll_run_by_id(db, run_id, organization_id)
     if run.status in (PayrollStatus.PAID, PayrollStatus.CLOSED):
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail=f"Cannot edit a run that is already {run.status.value}.")
-    for field, value in data.model_dump(exclude_unset=True).items():
+    changes = data.model_dump(exclude_unset=True)
+    if changes.get("period_start") or changes.get("period_end"):
+        start, end = changes.get("period_start") or run.period_start, changes.get("period_end") or run.period_end
+        _validate_run_schedule_period(run.pay_schedule or "Monthly", start, end, _run_employee_countries(
+            db, organization_id, [i.employee_id for i in db.query(PayslipItem.employee_id).filter(PayslipItem.payroll_run_id == run.id)]))
+        enforce_run_period_not_future(db, organization_id, start, end)
+    for field, value in changes.items():
         setattr(run, field, value)
     db.commit()
     db.refresh(run)
@@ -35729,6 +35764,8 @@ def advance_payroll_run_status(
         raise HTTPException(http_status.HTTP_409_CONFLICT, detail="This run has already reached its final status.")
 
     next_status = PAYROLL_STATUS_ORDER[current_idx + 1]
+    if next_status != PayrollStatus.CLOSED:                # a Paid run is only being closed: nothing left to calculate or pay
+        enforce_existing_run_period(db, run, organization_id)
     # A run with no payslips has nothing to approve, authorize or pay (it used to pass every step: an Approved
     # Cayman run with 0 employees / $0 was seen in production). A run whose rows are all FAILED does have employees: the
     # FAILED-row check below (and each country's own preflight) stops its approval with the reasons instead.
@@ -36136,9 +36173,7 @@ def list_payslip_distributions(db: Session, organization_id: int, *, page: int =
             raise BadRequestException("trigger must be auto, manual, bulk or retry.")
         query = query.filter(PayslipDistribution.trigger == trigger)
     if search:
-        like = f"%{search.strip()}%"
-        query = query.filter(or_(PayslipItem.employee_name.ilike(like), PayslipItem.payslip_number.ilike(like),
-                                 PayslipDistribution.recipient_email.ilike(like)))
+        query = query.filter(search_filter(search, PayslipItem.employee_name, PayslipItem.payslip_number, PayslipDistribution.recipient_email))
     if status:
         wanted = {"queued": CE.id.is_(None), "sending": CE.outcome == "pending", "sent": CE.outcome == "sent",
                   "failed": CE.outcome == "failed", "skipped": CE.outcome == "skipped_duplicate"}
@@ -37533,7 +37568,7 @@ def list_payslips(db: Session, organization_id: int = None, search: str = None,
     if employee_id:
         query = query.filter(PayslipItem.employee_id == employee_id)
     if search:
-        query = query.filter(PayslipItem.employee_name.ilike(f"%{search}%"))
+        query = query.filter(search_filter(search, PayslipItem.employee_name, PayslipItem.payslip_number, PayslipItem.department))
 
     rows = query.order_by(PayrollRun.pay_date.desc()).all()
     # Each payslip's own snapshotted country_code (its employee's jurisdiction
@@ -37589,9 +37624,8 @@ def _filtered_payslip_query(db: Session, organization_id: int, *, search=None, p
              .outerjoin(PayslipRevision, PayslipRevision.payslip_id == PayslipItem.id)
              .filter(PayslipItem.organization_id == organization_id))
     if search:
-        like = f"%{search.strip()}%"
-        query = query.filter(or_(PayslipItem.employee_name.ilike(like), PayslipItem.payslip_number.ilike(like),
-                                 PayrollEmployee.employee_code.ilike(like)))
+        query = query.filter(search_filter(
+            search, PayslipItem.employee_name, PayslipItem.payslip_number, PayslipItem.department, *employee_search_columns(PayrollEmployee)))
     if period:
         query = query.filter(PayrollRun.period_label == period)
     if employee_id:
@@ -41305,16 +41339,12 @@ def get_attendance_summary_by_employee(
     # would only ever match the page that happens to be loaded.
     search = (search or "").strip()
     if search:
-        like = f"%{search}%"
         matching_ids = [
             e.id
             for e in db.query(PayrollEmployee.id)
             .filter(
                 PayrollEmployee.organization_id == organization_id,
-                or_(
-                    PayrollEmployee.name.ilike(like),
-                    PayrollEmployee.department.ilike(like),
-                ),
+                search_filter(search, *employee_search_columns(PayrollEmployee)),
             )
             .all()
         ]

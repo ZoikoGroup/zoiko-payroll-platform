@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.core.authz.scopes import organization_scoped
+from app.core.search import search_filter
 from app.core.exceptions import BadRequestException, NotFoundException, ForbiddenException, ZoikoException
 from app.modules.auth.schemas import SuccessResponse
 from app.modules.billing.entitlements import require_writeable_workspace, require_entitlement, require_scope_limit, require_not_dunning_restricted
@@ -436,11 +437,7 @@ def list_organizations(
         names = {name for name, c in ALL_COUNTRY_NAME_TO_CODE.items() if c == code} | {code.lower()}
         query = query.filter(func.lower(func.trim(Organization.country)).in_(names))
     if search:
-        like = f"%{search}%"
-        query = query.filter(
-            (Organization.organization_name.ilike(like))
-            | (Organization.organization_code.ilike(like))
-        )
+        query = query.filter(search_filter(search, Organization.organization_name, Organization.organization_code))
     if not include_inactive:
         query = query.filter(Organization.is_active == True)
     total = query.count()

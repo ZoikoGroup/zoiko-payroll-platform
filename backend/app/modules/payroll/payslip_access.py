@@ -31,10 +31,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import HTTPException, status as http_status
-from sqlalchemy import func as sa_func, or_
+from sqlalchemy import func as sa_func
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestException, NotFoundException
+from app.core.search import employee_search_columns, search_filter
 from app.modules.payroll.models import (
     PayrollEmployee, PayrollRun, PayslipAccessEvent, PayslipAccessLink, PayslipItem, PayslipRequest, PayslipRevision,
 )
@@ -325,8 +326,7 @@ def list_links(db: Session, organization_id: int, *, page: int = 1, page_size: i
              .join(PayrollEmployee, PayrollEmployee.id == PayslipAccessLink.employee_id)
              .filter(PayslipAccessLink.organization_id == organization_id))
     if search:
-        like = f"%{search.strip()}%"
-        query = query.filter(or_(PayrollEmployee.name.ilike(like), PayrollEmployee.employee_code.ilike(like)))
+        query = query.filter(search_filter(search, *employee_search_columns(PayrollEmployee)))
     if status:
         wanted = {"active": (PayslipAccessLink.revoked_at.is_(None)) & (PayslipAccessLink.expires_at > now),
                   "expired": (PayslipAccessLink.revoked_at.is_(None)) & (PayslipAccessLink.expires_at <= now),
@@ -416,8 +416,7 @@ def list_requests(db: Session, organization_id: int, *, page: int = 1, page_size
             raise BadRequestException(f"type must be one of {sorted(REQUEST_TYPES)}.")
         query = query.filter(PayslipRequest.request_type == request_type)
     if search:
-        like = f"%{search.strip()}%"
-        query = query.filter(or_(PayrollEmployee.name.ilike(like), PayrollEmployee.employee_code.ilike(like)))
+        query = query.filter(search_filter(search, *employee_search_columns(PayrollEmployee)))
     total = query.order_by(None).count()
     rows = (query.order_by(PayslipRequest.created_at.desc(), PayslipRequest.id.desc())
             .offset((page - 1) * page_size).limit(page_size).all())
@@ -492,8 +491,7 @@ def list_acknowledgements(db: Session, organization_id: int, *, page: int = 1, p
     if period:
         query = query.filter(PayrollRun.period_label == period)
     if search:
-        like = f"%{search.strip()}%"
-        query = query.filter(or_(PayslipItem.employee_name.ilike(like), PayslipItem.payslip_number.ilike(like)))
+        query = query.filter(search_filter(search, PayslipItem.employee_name, PayslipItem.payslip_number))
     if state:
         wanted = {"acknowledged": acked.c.acknowledged_at.isnot(None),
                   "viewed": (viewed.c.first_viewed.isnot(None)) & (acked.c.acknowledged_at.is_(None)),

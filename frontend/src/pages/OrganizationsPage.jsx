@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import { Plus, Trash2, Power, RefreshCw, Pencil, Building2, Receipt, Eye } from "lucide-react";
 
 import { apiFetch } from "../api/client";
@@ -9,6 +9,7 @@ import Modal from "../components/Modal";
 import SearchInput from "../components/SearchInput";
 import StatusPill from "../components/StatusPill";
 import OrganizationDetailDrawer from "../components/superAdmin/OrganizationDetailDrawer";
+import { useSearchInput } from "../utils/useSearchInput";
 
 const BILLING_CLASSIFICATIONS = ["COMMERCIAL_ACTIVE", "NON_CHARGEABLE", "LEGACY", "INTERNAL", "DEMO", "QA"];
 
@@ -60,7 +61,7 @@ function initialsFor(name) {
 export default function OrganizationsPage() {
   const { addToast } = useToast();
   const [orgs, setOrgs] = useState([]);
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(null);
@@ -73,14 +74,17 @@ export default function OrganizationsPage() {
   const [billingReason, setBillingReason] = useState("");
   const [detailId, setDetailId] = useState(null);
 
+  const requestRef = useRef(0);   // ignore a slower, older response
   const load = useCallback(() => {
+    const requestId = ++requestRef.current;
+    const latest = () => requestId === requestRef.current;
     setLoading(true);
     setError("");
-    apiFetch("/api/organizations", { params: { search, limit: 200 } })
-      .then((data) => setOrgs(data.organizations))
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-  }, [search]);
+    apiFetch("/api/organizations", { params: { search: query, limit: 200 } })
+      .then((data) => { if (latest()) setOrgs(data.organizations); })
+      .catch((err) => { if (latest()) setError(err.message); })
+      .finally(() => { if (latest()) setLoading(false); });
+  }, [query]);
 
   useEffect(() => {
     load();

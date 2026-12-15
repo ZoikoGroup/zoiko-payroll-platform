@@ -10,14 +10,14 @@ import * as XLSX from "xlsx";
 import PeriodSelector from "./PeriodSelector";
 import RecordedAttendanceSection from "./RecordedAttendanceSection";
 import { recordedIdSet, savedEmployeeIds, sortRecordedFirst } from "./recordedAttendance";
-import AttendanceGrid, { MAX_GRID_DAYS } from "./AttendanceGrid";
-import { cellEditRecord, coverageByDay, daysBetween, loadSavedPeriod, savePeriod } from "./periodPresets";
+import { daysBetween, loadSavedPeriod, savePeriod } from "./periodPresets";
 import OverwriteDialog from "./OverwriteDialog";
 import EmployeeMultiSelect from "./EmployeeMultiSelect";
 import OvertimeTab from "./OvertimeTab";
 import { attendanceSourceFlags, noAttendanceSource, visibleAttendanceTabs, NO_SOURCE_BANNER, MANUAL_OFF_NOTE } from "./attendanceSources";
 import { resolveBulkTargetIds, selectableEmployees } from "./employeeSelection";
 import { conflictDecision, recalcBanner } from "./overwriteGuard";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 function formatStandardDay(minutes) {
   const h = Math.floor(minutes / 60);
@@ -262,7 +262,6 @@ export default function AttendancePage() {
   // Working Days" for the ALL view. The tables themselves come from the
   // server-side aggregates below, so raw rows are no longer held in the
   // browser at all.
-  const [historyTotal, setHistoryTotal] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyFirstDate, setHistoryFirstDate] = useState(null);
   const [historyLastDate, setHistoryLastDate] = useState(null);
@@ -276,7 +275,7 @@ export default function AttendancePage() {
   const [summaryHasMore, setSummaryHasMore] = useState(false);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState(false);
-  const [employeeSearch, setEmployeeSearch] = useState("");
+  const [employeeSearch, setEmployeeSearch, employeeQuery] = useSearchInput();
   const [filterStartDate, setFilterStartDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() - 29); // default 1M range, ending today
@@ -334,9 +333,6 @@ export default function AttendancePage() {
     const saved = loadSavedPeriod(orgId ? `${orgId}_${user?.id ?? user?.email ?? ""}` : "");
     if (saved) { setMonthRange(false); setTimeRange(daysBetween(saved.start, saved.end)); setFilterStartDate(saved.start); }
   }, [user, orgId]);
-  const [gridRows, setGridRows] = useState([]);
-  const [gridLoading, setGridLoading] = useState(false);
-  const [gridVersion, setGridVersion] = useState(0);
   const [justSavedIds, setJustSavedIds] = useState([]);
   const [recordedScrollKey, setRecordedScrollKey] = useState(0);
   const SUMMARY_PAGE_SIZE = 50;
@@ -445,16 +441,14 @@ export default function AttendancePage() {
     const params = { ...(range ? { startDate: range.start, endDate: range.end } : {}), country: countryParam };
 
     try {
-      // limit=1: only the span and total are read from this response.
+      // limit=1: only the span is read from this response.
       const page = await getAttendanceRecordsPaginated(params, 1, 0);
       if (requestId !== historyRequestIdRef.current) return;
       if (page.error) {
-        setHistoryTotal(0);
         setHistoryFirstDate(null);
         setHistoryLastDate(null);
         return;
       }
-      setHistoryTotal(page.total);
       setHistoryFirstDate(page.firstDate || null);
       setHistoryLastDate(page.lastDate || null);
     } catch {
@@ -504,26 +498,6 @@ export default function AttendancePage() {
       if (requestId === summaryRequestIdRef.current) setSummaryLoading(false);
     }
   }, [timeRange, filterStartDate, monthRange, countryParam]);
-
-  // Day-by-day rows for the period grid + coverage heatmap (capped: long periods are not drawn).
-  useEffect(() => {
-    if (activeTab !== "records") return undefined;
-    if (daysBetween(periodRange.start, periodRange.end) > MAX_GRID_DAYS) { setGridRows([]); return undefined; }
-    let cancelled = false;
-    setGridLoading(true);
-    (async () => {
-      const out = [];
-      for (let offset = 0; offset < 5000; offset += 500) {
-        const page = await getAttendanceRecordsPaginated({ startDate: periodRange.start, endDate: periodRange.end, country: countryParam }, 500, offset);
-        if (page.error) break;
-        out.push(...page.items);
-        if (!page.hasMore || !page.items.length) break;
-      }
-      if (!cancelled) { setGridRows(out); setGridLoading(false); }
-    })();
-    return () => { cancelled = true; };
-  }, [activeTab, periodRange, countryParam, historyTotal, gridVersion]);
-  const coverage = useMemo(() => coverageByDay(gridRows, summaryTotal), [gridRows, summaryTotal]);
 
   useEffect(() => {
     loadHistory(timeRange);
@@ -608,7 +582,7 @@ export default function AttendancePage() {
       );
       await loadRecords();
       await loadHistory(timeRange);
-      await loadSummary(0, employeeSearch);
+      await loadSummary(0, employeeQuery);
     } catch (err) {
       const partial = err?.savedCount ? ` ${err.savedCount} of ${err.totalCount} were synced before the error.` : "";
       addToast?.(`Sync failed: ${describeAttendanceSaveError(err)}${partial}`, "error");
@@ -778,8 +752,8 @@ export default function AttendancePage() {
 
   // Paging is server-side, so a range or search change has to re-fetch page 0.
   useEffect(() => {
-    loadSummary(0, employeeSearch);
-  }, [loadSummary, employeeSearch]);
+    loadSummary(0, employeeQuery);
+  }, [loadSummary, employeeQuery]);
 
   const paginatedSummary = filteredSummary;
   const hasMoreSummary = summaryHasMore;
@@ -787,7 +761,7 @@ export default function AttendancePage() {
   function loadMoreSummary() {
     const next = summaryPage + 1;
     setSummaryPage(next);
-    loadSummary(next, employeeSearch);
+    loadSummary(next, employeeQuery);
   }
 
   function resetSummaryPagination() {
@@ -848,7 +822,7 @@ export default function AttendancePage() {
     // (with unsaved edits now gone) instead of blanking state that may still
     // hold real saved data.
     loadHistory(timeRange);
-    loadSummary(0, employeeSearch);
+    loadSummary(0, employeeQuery);
     if (!range || (date >= range.start && date <= range.end)) {
       loadRecords();
     }
@@ -884,7 +858,7 @@ export default function AttendancePage() {
     setJustSavedIds(savedEmployeeIds(records));
     setRecordedScrollKey((k) => k + 1);
     setTimeout(() => setJustSavedIds([]), 8000);
-    setTimeout(() => loadSummary(0, employeeSearch), 300);
+    setTimeout(() => loadSummary(0, employeeQuery), 300);
     return result;
   }
 
@@ -936,21 +910,6 @@ export default function AttendancePage() {
       setSaving(false);
     }
   };
-
-  // Clicking a grid cell changes that employee's status for that day through the SAME conflict / overwrite / audit path as every other save.
-  async function handleGridCellEdit(employee, cellDate, status, existing) {
-    try {
-      const record = cellEditRecord(employee, cellDate, status, existing, standardDayMinutes);
-      const result = await saveWithOverwriteGuard([record], { reason: "records grid cell edit" });
-      if (!result) return; // cancelled in the dialog
-      addToast?.(`${employee.name}: ${cellDate} set to ${status}.`, "success");
-      setGridVersion((v) => v + 1);
-      await loadHistory(timeRange);
-      loadSummary(summaryPage, employeeSearch);
-    } catch (err) {
-      addToast?.(`Not saved: ${describeAttendanceSaveError(err)}`, "error");
-    }
-  }
 
   const recordedIds = useMemo(() => recordedIdSet(summaryRows), [summaryRows]);
   const sortedVisibleRecords = useMemo(() => sortRecordedFirst(visibleRecords, recordedIds), [visibleRecords, recordedIds]);
@@ -1044,7 +1003,7 @@ export default function AttendancePage() {
       setBulkPreview([]);
       await loadRecords();
       await loadHistory(timeRange);
-      await loadSummary(0, employeeSearch);
+      await loadSummary(0, employeeQuery);
     } catch {
       addToast?.("Failed to generate bulk attendance.", "error");
     } finally {
@@ -1721,7 +1680,7 @@ export default function AttendancePage() {
         addToast?.(`Upload failed: ${describeAttendanceSaveError(err)}${partial}`, "error");
         if (err?.savedCount) {
           await loadHistory(timeRange);
-          await loadSummary(0, employeeSearch);
+          await loadSummary(0, employeeQuery);
         }
         return;
       }
@@ -1774,7 +1733,7 @@ export default function AttendancePage() {
         // place; the server now owns both the rows and the per-employee totals,
         // and a stale local patch could drift from them.
         await loadHistory(timeRange);
-        await loadSummary(0, employeeSearch);
+        await loadSummary(0, employeeQuery);
       } else {
         await loadRecords();
         await loadHistory(timeRange);
@@ -1942,7 +1901,7 @@ export default function AttendancePage() {
   async function fetchAllSummaryRows() {
     const days = timeRange;
     const range = days === 0 ? null : getDateRange(days, filterStartDate, monthRange);
-    const search = employeeSearch?.trim() || undefined;
+    const search = employeeQuery || undefined;
     const out = [];
     const pageSize = 200;
     for (let offset = 0; ; offset += pageSize) {
@@ -2172,8 +2131,6 @@ export default function AttendancePage() {
 
       {activeTab === "overview" && (
         <div className="space-y-6">
-          <PeriodSelector mode="day" maxDate={todayStr()} showChips={false} showSummary={false} testId="overview-day-picker" range={{ start: date, end: date }}
-            onChange={(r) => setDate(r.start)} coverage={coverage} totalEmployees={summaryTotal} />
           <div className="bg-primary/5 border border-primary/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted">
             Only <strong>Active</strong> employees are shown. Inactive employees are excluded from attendance tracking.
           </div>
@@ -2365,9 +2322,6 @@ export default function AttendancePage() {
 
       {activeTab === "bulk" && sourceFlags.manual && (
         <div className="space-y-4">
-          <RecordedAttendanceSection rows={summaryRows} periodLabel={periodLabel} loading={summaryLoading} highlightIds={justSavedIds} scrollKey={recordedScrollKey}
-            onShowAll={() => setActiveTab("records")} />
-
           <div className="bg-warning/5 border border-warning/15 rounded-[14px] px-4 py-3 text-[13px] text-foreground-muted">
             Please make sure to add attendance details only for <strong>Active Employees</strong>. Inactive employees are excluded from the list.
           </div>
@@ -2804,11 +2758,8 @@ export default function AttendancePage() {
             maxDate={todayStr()}
             range={periodRange}
             onChange={applyPeriod}
-            coverage={coverage}
-            totalEmployees={summaryTotal}
             summary={{ employees: summaryTotal, present: rangePresent, absent: rangeAbsent, leave: summaryTotals.leave || 0 }}
           />
-          <AttendanceGrid rows={gridRows} range={periodRange} loading={gridLoading} onEditCell={sourceFlags.manual ? handleGridCellEdit : undefined} />
 
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             {/* Employee Search */}
@@ -2947,7 +2898,7 @@ export default function AttendancePage() {
 
       {activeTab === "summary" && (
         <div className="space-y-6">
-          <PeriodSelector testId="summary-period-selector" maxDate={todayStr()} range={periodRange} onChange={applyPeriod} coverage={coverage} totalEmployees={summaryTotal}
+          <PeriodSelector testId="summary-period-selector" maxDate={todayStr()} range={periodRange} onChange={applyPeriod}
             summary={{ employees: summaryTotal, present: rangePresent, absent: rangeAbsent, leave: rangeOnLeave }} />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">

@@ -20,4 +20,18 @@ sel = toggleSelected(sel, 1);
 assert.deepEqual(sel, [2]);
 assert.equal(selectedLabel(sel.length), "1 selected");
 assert.deepEqual(pruneSelection([1, 2, 3], active), [1, 2], "inactive id dropped");
+
+// ── The one search rule every search box uses (src/utils/search.js) ──
+const { matchesSearch, employeeSearchFields } = await import("../src/utils/search.js");
+const aoi = { name: "Aoi Takahashi", employeeCode: "JP-001", email: "aoi@example.test", department: "Engineering", designation: "Analyst" };
+const finds = (q, person = aoi) => matchesSearch(q, employeeSearchFields(person));
+for (const q of ["AOI TAKAHASHI", "aoi takahashi", "aOi tAKAhashi", "kahas", "takahashi aoi", "hashi ao", "  aoi    takahashi ",
+  "jp-001", "AOI@EXAMPLE", "engineer aoi", "analyst", "\uff21\uff4f\uff49\u3000\uff34\uff41\uff4b\uff41", "", "   "]) {
+  assert.equal(finds(q), true, `"${q}" finds Aoi Takahashi`);
+}
+for (const q of ["zzz", "takahashi nobody", "%", "_", "a.*i", "(", "\\", "["]) assert.equal(finds(q), false, `"${q}" finds nobody`);
+assert.equal(finds("\u9ad8\u6a4b", { name: "\u9ad8\u6a4b \u8475" }), true, "Japanese name");
+assert.equal(finds("100%_s", { name: "Ann 100%_Sure" }), true, "special characters are plain text");
+assert.equal(finds("x", {}), false, "empty record");
+
 console.log("attendance employee-select validation passed");

@@ -1,8 +1,10 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Search, ChevronRight, CornerDownRight } from "lucide-react";
 import Modal from "../../Modal";
 import { inputClass } from "../constants";
 import { PAYROLL_COMPONENT_CATALOG, PAYROLL_COMPONENT_CATEGORIES } from "./inComponentConfig";
+import { matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 // Step 1 of "+ Add Component" — the admin picks a payroll component by
 // business name (Employee Provident Fund, ESI, ...), never a technical UI
@@ -11,16 +13,15 @@ import { PAYROLL_COMPONENT_CATALOG, PAYROLL_COMPONENT_CATEGORIES } from "./inCom
 // which entries are already configured, so clicking one opens Edit instead
 // of creating a duplicate.
 export default function INComponentPickerModal({ pack, rates, onEditExisting, onAddNew, onNavigate, onCustom, onClose }) {
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
 
   const scopeLabel = pack.jurisdictionState || "India";
-  const q = search.trim().toLowerCase();
 
   const entries = useMemo(() => {
     return PAYROLL_COMPONENT_CATALOG
       .map((entry) => ({ entry, rows: entry.synthetic ? [] : rates.filter((r) => r.componentKey === entry.componentKey) }))
-      .filter(({ entry }) => !q || entry.displayName.toLowerCase().includes(q) || entry.description.toLowerCase().includes(q));
-  }, [rates, q]);
+      .filter(({ entry }) => matchesSearch(query, [entry.displayName, entry.description]));
+  }, [rates, query]);
 
   const grouped = useMemo(() => {
     const map = new Map();

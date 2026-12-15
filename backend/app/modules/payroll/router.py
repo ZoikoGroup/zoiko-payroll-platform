@@ -1185,6 +1185,9 @@ def preview_run(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    if not data.period_start or not data.period_end:
+        raise BadRequestException("Choose the pay period (start and end date) before calculating payroll.")
+    service.enforce_run_period_not_future(db, current_user.organization_id, data.period_start, data.period_end)
     return service.preview_payroll_run(
         db, current_user.organization_id, data.employee_ids, data.country,
         data.period_start, data.period_end, data.calculation_mode, pay_date=data.pay_date,
@@ -1341,6 +1344,7 @@ def generate_run_payslips(
     if run.status != PayrollStatus.DRAFT.value:
         raise BadRequestException(f"Payslips can only be generated for DRAFT runs (current status: {run.status})")
 
+    service.enforce_existing_run_period(db, run, current_user.organization_id)
     # Attendance gate — before either dispatch path, so the Celery route is
     # covered too. Generation targets every Active employee (employee_ids None).
     override = service.enforce_attendance_readiness(
