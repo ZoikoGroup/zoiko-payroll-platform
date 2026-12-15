@@ -245,6 +245,8 @@ export function describeLimits(limits = {}) {
 }
 
 export const STATUS_META = {
+  draft: { label: "Draft", pill: "inactive" },
+  sent: { label: "Sent, awaiting signature", pill: "pending" },
   active: { label: "Active", pill: "active" },
   expiring: { label: "Ending soon", pill: "pending" },
   expired: { label: "Term ended", pill: "rejected" },

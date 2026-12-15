@@ -69,6 +69,19 @@ export const listOrderForms = () => apiFetch("/api/super-admin/billing/order-for
 export const listOrderFormEligibleOrgs = () =>
   apiFetch("/api/super-admin/billing/order-form-eligible-orgs").then((data) => data.organizations || []);
 
+// Draft -> send -> accept. Nothing is activated until accept.
+export const draftOrderForm = (organizationId, payload) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/draft`, {
+    method: "POST",
+    body: payload,
+  });
+
+export const sendOrderForm = (organizationId) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/send`, { method: "POST" });
+
+export const acceptOrderForm = (organizationId) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/accept`, { method: "POST" });
+
 export const getOrderForm = (organizationId) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form`);
 
@@ -106,6 +119,11 @@ export const markInvoicePaid = (organizationId, invoiceId, payload = {}) =>
     method: "POST",
     body: payload,
   });
+
+// Credit note against one invoice (Stripe invoices also create the Stripe credit note; contract invoices are Zoiko-only).
+// payload: { invoice_id, amount_cents, reason, request_id }
+export const issueCreditNote = (organizationId, payload) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/credit-note`, { method: "POST", body: payload });
 
 // Multipart upload (apiFetch only sends JSON).
 export async function uploadSignedContract(organizationId, file) {

@@ -15,7 +15,7 @@ import StatusPill from "../../components/StatusPill";
 import { useToast } from "../../context/ToastContext";
 import { isDowngradeBlockedError } from "../../utils/planLimits";
 import {
-  createOrderForm, listOrderFormEligibleOrgs, listOrderForms, uploadSignedContract,
+  createOrderForm, draftOrderForm, listOrderFormEligibleOrgs, listOrderForms, sendOrderForm, uploadSignedContract,
 } from "../../service/commandCenterService";
 import { matchesSearch } from "../../utils/search";
 import { useSearchInput } from "../../utils/useSearchInput";
@@ -99,6 +99,23 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
     setShowErrors(true);
     if (Object.keys(allErrors).length) return;
     setStep("review");
+  }
+
+  async function saveDraft(sendNow) {
+    const payload = payloadFromTerms(terms);
+    setBusy(true);
+    try {
+      await draftOrderForm(org.organization_id, payload);
+      if (sendNow) await sendOrderForm(org.organization_id);
+      addToast?.(sendNow
+        ? `Order form ${payload.contract_reference} sent to ${org.organization_name}. Record it as signed once they accept.`
+        : `Order form ${payload.contract_reference} saved as a draft. Nothing is active yet.`, "success");
+      onRecorded(org.organization_id);
+    } catch (err) {
+      addToast?.(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submit(override = null) {
@@ -224,11 +241,13 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
             {warnings.length > 0 && (
               <ul className="space-y-1 text-xs text-warning">{warnings.map((w) => <li key={w}>• {w}</li>)}</ul>
             )}
-            <p className="text-xs text-foreground-muted">On confirm: the order form document (ZP-OF) is issued and emailed to the organization&apos;s billing contacts.</p>
+            <p className="text-xs text-foreground-muted">Draft and Send do not activate anything. Recording as signed issues the order form document (ZP-OF), emails it to the billing contacts and activates the subscription.</p>
             <div className="flex justify-end gap-3">
               <button type="button" onClick={() => setStep("edit")} disabled={busy} className={ghostBtn}>Back</button>
+              <button type="button" onClick={() => saveDraft(false)} disabled={busy} className={ghostBtn}>Save as draft</button>
+              <button type="button" onClick={() => saveDraft(true)} disabled={busy} className={ghostBtn}>Save and send</button>
               <button type="button" onClick={() => submit()} disabled={busy} className={primaryBtn}>
-                {busy && <Loader2 size={15} className="animate-spin" />} Confirm and record
+                {busy && <Loader2 size={15} className="animate-spin" />} Record as signed (activate)
               </button>
             </div>
           </div>
