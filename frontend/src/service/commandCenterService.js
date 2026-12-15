@@ -24,6 +24,20 @@ export const getEntitlementMatrix = () => apiFetch("/api/super-admin/billing/ent
 export const createBillingPlan = (payload) =>
   apiFetch("/api/super-admin/billing/plans", { method: "POST", body: payload });
 
+// "Create plan" form: plan + first DRAFT version (limits/features) + DRAFT price, awaiting a second admin.
+export const createPlanWithDraft = (payload) =>
+  apiFetch("/api/super-admin/billing/plans/with-draft", { method: "POST", body: payload });
+
+// "Edit" = a new DRAFT version copied from this one with the changes applied.
+export const clonePlanVersion = (planVersionId, changes) =>
+  apiFetch(`/api/super-admin/billing/plan-versions/${planVersionId}/clone`, { method: "POST", body: { changes } });
+
+export const getPlanVersionChanges = (planVersionId) =>
+  apiFetch(`/api/super-admin/billing/plan-versions/${planVersionId}/changes`);
+
+export const transitionPriceItem = (itemId, status) =>
+  apiFetch(`/api/super-admin/billing/price-catalog/items/${itemId}/status`, { method: "PUT", body: { status } });
+
 export const createBillingPlanVersion = (planId, payload) =>
   apiFetch(`/api/super-admin/billing/plans/${planId}/versions`, { method: "POST", body: payload });
 
