@@ -425,6 +425,32 @@ class BillingDunningState(Base):
         return f"<BillingDunningState id={self.id} org_id={self.organization_id} stage={self.stage}>"
 
 
+class BillingDunningNotice(Base):
+    """One row per dunning email decision, per dunning cycle (Batch A item 3).
+
+    The sweep refuses to advance a restriction unless a ``sent`` warning for
+    that stage is on record here. ``cycle_started_at`` is the dunning state's
+    ``entered_at`` so a recovered-then-relapsed org starts a fresh set.
+    ``sent``/``superseded`` are terminal; ``failed``/``no_recipient``/``queued``
+    are retried by the next sweep.
+    """
+    __tablename__ = "billing_dunning_notices"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "cycle_started_at", "kind", name="uq_dunning_notice_cycle_kind"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    cycle_started_at = Column(DateTime, nullable=False)
+    # reminder:<day> | warning:<STAGE> | restricted:<STAGE>
+    kind = Column(String(60), nullable=False)
+    status = Column(String(20), nullable=False)
+    recipients = Column(Integer, nullable=False, default=0)
+    sent_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 # ── Audit ────────────────────────────────────────────────────────────────
 
 class JurisdictionAvailability(str, enum.Enum):

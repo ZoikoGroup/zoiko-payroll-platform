@@ -16,6 +16,7 @@ check to any OTHER module's router — that wiring is a separate, later task.
 import logging
 from typing import List, Optional
 
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy.orm import Session
 
@@ -794,6 +795,27 @@ def get_enterprise_order_form(
 
 
 # ── Refunds & credit notes (Part 8) ──────────────────────────────────────
+
+class DunningPolicyUpdate(BaseModel):
+    policy: dict
+    reason: str
+
+
+@router.get("/dunning-policy")
+def get_dunning_policy(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.billing import dunning_policy
+
+    return {"policy": dunning_policy.get_policy(db), "defaults": dunning_policy.DEFAULT_POLICY}
+
+
+@router.put("/dunning-policy")
+def update_dunning_policy(body: DunningPolicyUpdate, current_user=Depends(get_current_super_admin),
+                          db: Session = Depends(get_db)):
+    """Validated and audited (DUNNING_POLICY_UPDATED with before/after/reason)."""
+    from app.modules.billing import dunning_policy
+
+    return {"policy": dunning_policy.save_policy(db, body.policy, actor_user_id=current_user.id, reason=body.reason)}
+
 
 def _prior_event_count(db: Session, organization_id: int, event_type: str, stripe_invoice_id: str) -> int:
     """How many audit events of this type already exist for this invoice."""

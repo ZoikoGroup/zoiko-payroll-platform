@@ -2296,6 +2296,25 @@ def send_payment_failed_email(
     }, organization_id=organization_id, db=db, accent=PALETTE["error"])
 
 
+def send_dunning_notice_email(
+    email: str, organization_name: str, plan_name: str, subject: str, heading: str, intro: str,
+    consequence: str = "", organization_id=None, db=None,
+) -> bool:
+    """BIL-010: dunning reminder / pre-restriction warning / restriction notice."""
+    return _billing_send(email, "dunning_notice.html", {
+        "subject": f"{subject} — {organization_name} | Zoiko Payroll",
+        "preheader": intro[:120],
+        "heading": heading,
+        "organization_name": organization_name,
+        "plan_name": plan_name,
+        "intro": intro,
+        "consequence": consequence,
+        "cta_url": _subscription_url(),
+        "cta_label": "Pay or update payment method",
+        "details_panel": _details_rows([("Organization", organization_name), ("Plan", plan_name)]),
+    }, organization_id=organization_id, db=db, accent=PALETTE["error"])
+
+
 def send_subscription_renewal_reminder_email(
     email: str, organization_name: str, plan_name: str, amount_display: str, renewal_date: str,
     organization_id=None, db=None,

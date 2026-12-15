@@ -214,3 +214,8 @@ export const previewBillingEmail = (params) =>
 // -> { mode, smtp_host_set, from_address, from_domain_valid, sandbox_enabled,
 //   sandbox_target, emails_leave_this_server, delivered_status_available, problems }
 export const getEmailHealth = () => apiFetch("/api/super-admin/platform/email-health");
+
+// ── Dunning policy (billing/dunning_policy.py) ──────────────────────────
+export const getDunningPolicy = () => apiFetch("/api/super-admin/billing/dunning-policy");
+export const updateDunningPolicy = (policy, reason) =>
+  apiFetch("/api/super-admin/billing/dunning-policy", { method: "PUT", body: { policy, reason } });

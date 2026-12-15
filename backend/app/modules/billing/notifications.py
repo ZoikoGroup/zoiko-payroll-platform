@@ -43,13 +43,14 @@ EVENT_ORDER_FORM_ISSUED, TPL_ORDER_FORM_ISSUED = "billing.order_form_issued", "B
 EVENT_CREDIT_NOTE_ISSUED, TPL_CREDIT_NOTE_ISSUED = "billing.credit_note_issued", "BIL-007"
 EVENT_CONTRACT_INVOICE, TPL_CONTRACT_INVOICE = "billing.contract_invoice_issued", "BIL-008"
 EVENT_CONTRACT_EXPIRING, TPL_CONTRACT_EXPIRING = "billing.contract_expiring", "BIL-009"
+EVENT_DUNNING_NOTICE, TPL_DUNNING_NOTICE = "billing.dunning_notice", "BIL-010"
 
 # Events shown in the billing email log (org admin + Super Admin), with the
 # organization-created welcome emails the same customer expects to see.
 BILLING_LOG_EVENTS = (
     EVENT_PAYMENT_SUCCEEDED, EVENT_INVOICE_ISSUED, EVENT_PAYMENT_FAILED, EVENT_RENEWAL_UPCOMING,
     EVENT_TRIAL_ENDING, EVENT_ORDER_FORM_ISSUED, EVENT_CREDIT_NOTE_ISSUED,
-    EVENT_CONTRACT_INVOICE, EVENT_CONTRACT_EXPIRING,
+    EVENT_CONTRACT_INVOICE, EVENT_CONTRACT_EXPIRING, EVENT_DUNNING_NOTICE,
     "commercial.organization_created", "commercial.evaluation_created",
 )
 
@@ -340,6 +341,35 @@ def notify_upcoming_renewal(db: Session, organization_id: int, invoice, *, plan_
             organization_id=organization_id, db=db,
         )
     return len(to)
+
+
+def notify_dunning(db: Session, organization_id: int, *, notice_key: str, subject: str, heading: str,
+                   intro: str, consequence: str = "") -> Optional[bool]:
+    """BIL-010. Returns True only when at least one recipient's email was
+    actually sent (the sweep runs outside a request, so dispatch is inline and
+    its bool is real); False when nothing was sent (no recipient / failure);
+    None when it was only queued (never counted as proof of notice)."""
+    from app.services.email_service import send_dunning_notice_email
+
+    to = billing_recipients(db, organization_id)
+    if not to:
+        return False
+    org_name = organization_name(db, organization_id)
+    plan = plan_name_for_org(db, organization_id)
+    results = []
+    for rcpt in to:
+        results.append(queue_email(
+            MODULE, EVENT_DUNNING_NOTICE, TPL_DUNNING_NOTICE, rcpt,
+            _key(organization_id, EVENT_DUNNING_NOTICE, rcpt, TPL_DUNNING_NOTICE, notice_key),
+            send_dunning_notice_email,
+            send_kwargs=dict(email=rcpt, organization_name=org_name, plan_name=plan, subject=subject,
+                             heading=heading, intro=intro, consequence=consequence,
+                             organization_id=organization_id),
+            organization_id=organization_id, db=db,
+        ))
+    if any(r is True for r in results):
+        return True
+    return None if any(r is None for r in results) else False
 
 
 def safe_notify(fn, *args, **kwargs) -> int:

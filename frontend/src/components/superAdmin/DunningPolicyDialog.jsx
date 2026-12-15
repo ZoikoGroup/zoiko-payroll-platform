@@ -1,0 +1,123 @@
+import { useEffect, useState } from "react";
+import Modal from "../Modal";
+import { getDunningPolicy, updateDunningPolicy } from "../../service/commandCenterService";
+
+// Days are counted from the first failed payment (the start of the dunning
+// cycle). Negative reminder days (before the due date) only fire where an
+// invoice has a due date.
+const STAGES = [
+  { day: "restrict_expansion_day", warn: "restrict_expansion_warning_day", label: "Pause new entities & jurisdictions" },
+  { day: "restrict_new_runs_day", warn: "restrict_new_runs_warning_day", label: "Pause new payroll runs" },
+  { day: "read_only_day", warn: "read_only_warning_day", label: "Make workspace read-only" },
+];
+
+const parseOffsets = (text) =>
+  text.split(",").map((s) => s.trim()).filter(Boolean).map(Number);
+
+export default function DunningPolicyDialog({ onClose, onSaved }) {
+  const [policy, setPolicy] = useState(null);
+  const [defaults, setDefaults] = useState(null);
+  const [offsets, setOffsets] = useState("");
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    getDunningPolicy()
+      .then((res) => {
+        if (!live) return;
+        setPolicy(res.policy);
+        setDefaults(res.defaults);
+        setOffsets(res.policy.reminder_offsets_days.join(", "));
+      })
+      .catch((e) => live && setError(e?.message || "Could not load the dunning policy."));
+    return () => { live = false; };
+  }, []);
+
+  const setNum = (key, value) => setPolicy((p) => ({ ...p, [key]: value === "" ? "" : Number(value) }));
+
+  const save = async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    const list = parseOffsets(offsets);
+    if (!list.length || list.some((n) => !Number.isInteger(n))) {
+      setError("Reminder days must be whole numbers separated by commas, e.g. -3, 0, 3, 7.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const res = await updateDunningPolicy({ ...policy, reminder_offsets_days: list }, reason);
+      onSaved?.(res.policy);
+      onClose();
+    } catch (err) {
+      setError(err?.message || "Could not save the dunning policy.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const input = "w-24 rounded-lg border border-border bg-surface px-2 py-1.5 text-sm text-foreground";
+
+  return (
+    <Modal title="Dunning policy" onClose={onClose} maxWidth="max-w-2xl">
+      {!policy && !error && <p className="text-sm text-foreground-muted">Loading…</p>}
+      {policy && (
+        <form onSubmit={save} className="space-y-5">
+          <p className="text-sm text-foreground-muted">
+            When a payment is overdue, customers get reminders and a warning email before each
+            restriction. An organization is never restricted until its warning email has been sent
+            and the notice period has passed. Days count from the first failed payment.
+          </p>
+          <div>
+            <label htmlFor="dp-offsets" className="block text-sm font-medium text-foreground">Reminder emails (days from due)</label>
+            <input id="dp-offsets" value={offsets} onChange={(e) => setOffsets(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground" />
+            <p className="mt-1 text-xs text-foreground-muted">
+              Default: {defaults?.reminder_offsets_days.join(", ")}. Negative = before due (needs an invoice due date).
+            </p>
+          </div>
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-foreground-muted">
+                <th className="py-1 font-medium">Restriction</th>
+                <th className="py-1 font-medium">Warning email (day)</th>
+                <th className="py-1 font-medium">Applies (day)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {STAGES.map((s) => (
+                <tr key={s.day} className="border-t border-border">
+                  <td className="py-2 text-foreground">{s.label}</td>
+                  <td className="py-2">
+                    <input type="number" min="1" max="365" aria-label={`${s.label}: warning day`} className={input}
+                      value={policy[s.warn]} onChange={(e) => setNum(s.warn, e.target.value)} />
+                  </td>
+                  <td className="py-2">
+                    <input type="number" min="1" max="365" aria-label={`${s.label}: restriction day`} className={input}
+                      value={policy[s.day]} onChange={(e) => setNum(s.day, e.target.value)} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div>
+            <label htmlFor="dp-reason" className="block text-sm font-medium text-foreground">Reason for change</label>
+            <input id="dp-reason" required minLength={5} value={reason} onChange={(e) => setReason(e.target.value)}
+              placeholder="Recorded in the audit trail"
+              className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground" />
+          </div>
+          {error && <p role="alert" className="text-sm text-error">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={onClose} className="rounded-lg border border-border px-4 py-2 text-sm text-foreground-secondary hover:bg-surface-muted">Cancel</button>
+            <button type="submit" disabled={saving} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60">
+              {saving ? "Saving…" : "Save policy"}
+            </button>
+          </div>
+        </form>
+      )}
+      {!policy && error && <p role="alert" className="text-sm text-error">{error}</p>}
+    </Modal>
+  );
+}

@@ -17,11 +17,13 @@ import {
   RefreshCcw,
   RotateCcw,
   Search,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
   X,
 } from "lucide-react";
 import BillingEmailsDrawer from "../../components/superAdmin/BillingEmailsDrawer";
+import DunningPolicyDialog from "../../components/superAdmin/DunningPolicyDialog";
 import Modal from "../../components/Modal";
 import StatusPill from "../../components/StatusPill";
 import { useToast } from "../../context/ToastContext";
@@ -231,6 +233,7 @@ const FILTER_KEYS = ["segment", "search", "status", "plan", "jurisdiction", "wor
 export default function SubscriptionsBillingPage() {
   const { addToast } = useToast() || {};
   const [searchParams, setSearchParams] = useSearchParams();
+  const [policyOpen, setPolicyOpen] = useState(false);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -417,6 +420,9 @@ export default function SubscriptionsBillingPage() {
           <Link to="/super-admin/order-forms" className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
             <FileText size={15} /> Order forms
           </Link>
+          <button type="button" onClick={() => setPolicyOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
+            <Settings size={15} /> Dunning policy
+          </button>
           <button type="button" onClick={() => setEmailsDrawer({ org: null })} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
             <Mail size={15} /> Email log
           </button>
@@ -684,6 +690,12 @@ export default function SubscriptionsBillingPage() {
         </div>
       </section>
 
+      {policyOpen && (
+        <DunningPolicyDialog
+          onClose={() => setPolicyOpen(false)}
+          onSaved={() => addToast?.("Dunning policy saved.", "success")}
+        />
+      )}
       {emailsDrawer && <BillingEmailsDrawer organization={emailsDrawer.org} onClose={() => setEmailsDrawer(null)} />}
       {/* Modal has no `open` prop: it is shown only while rendered. */}
       {syncTarget && (

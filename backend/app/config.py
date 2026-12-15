@@ -377,6 +377,8 @@ class Settings(BaseSettings):
     # this was built from is explicit: "confirm exact timing with Finance,
     # don't invent silently." Named settings, not a hardcoded number, so
     # approving the real cadence is a config change, not a code change.
+    # DEPRECATED and ignored: dunning days are now a Super Admin setting
+    # (billing/dunning_policy.py). Kept only so an old .env still loads.
     DUNNING_WARN_AFTER_DAYS: int = 1
     DUNNING_RESTRICT_AFTER_DAYS: int = 7
     DUNNING_SUSPEND_AFTER_DAYS: int = 21
