@@ -35,7 +35,7 @@ LOGIN_IDENTITY_COLUMNS = {"users": {"identity_id"}}
 
 # Batch A item 4 (f3c9e5a7b1d4): credit-note integrity columns on existing billing tables, pending on every earlier stamp.
 _MC = {"created_by_user_id", "approved_by_user_id", "approved_at", "published_by_user_id"}   # maker-checker a5d1f7c3e9b2
-BILLING_CREDIT_NOTE_COLUMNS = {"billing_invoices": {"amount_credited"}, "billing_credit_notes": {"stripe_credit_note_id"},
+BILLING_CREDIT_NOTE_COLUMNS = {"billing_invoices": {"amount_credited", "amount_refunded"}, "billing_credit_notes": {"stripe_credit_note_id"},
                                "billing_plan_versions": set(_MC), "billing_price_catalog_items": _MC | {"replaces_item_id"}}
 
 

@@ -920,10 +920,25 @@ def issue_refund(
     invoice = (
         db.query(BillingInvoice)
         .filter(BillingInvoice.organization_id == organization_id, BillingInvoice.stripe_invoice_id == data.stripe_invoice_id)
+        .with_for_update()
         .first()
     )
     if invoice is None:
         raise NotFoundException("Invoice", data.stripe_invoice_id)
+    if (invoice.status or "").upper() in {"VOID", "REFUNDED", "CREDITED"}:
+        raise BadRequestException(f"A refund cannot be issued against an invoice that is {invoice.status}.")
+
+    # The cap is checked BEFORE Stripe is called: total - credited - refunded
+    # (the same rule as credit notes). An omitted amount means "refund what is
+    # left", not "refund the whole payment".
+    remaining = credit_note_remaining_cents(db, invoice)
+    if remaining <= 0:
+        raise BadRequestException("Nothing is left to refund on this invoice (credits and refunds already cover it).")
+    amount_cents = data.amount_cents if data.amount_cents is not None else remaining
+    if amount_cents > remaining:
+        raise BadRequestException(
+            f"The refund ({amount_cents / 100:.2f}) is more than what is left on this invoice "
+            f"({remaining / 100:.2f} {invoice.currency}) after credit notes and earlier refunds.")
 
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
@@ -933,32 +948,38 @@ def issue_refund(
             raise BadRequestException("This invoice has no associated payment to refund.")
         refund = stripe.Refund.create(
             payment_intent=payment_intent,
-            amount=data.amount_cents,
+            amount=amount_cents,
             reason="requested_by_customer",
             # prior-refund count makes a LATER legitimate refund a new request
             # while a double-click before commit collapses into one.
             idempotency_key=idem_key(
-                "refund", invoice.id, data.amount_cents, _prior_event_count(
+                "refund", invoice.id, amount_cents, _prior_event_count(
                     db, organization_id, "REFUND_ISSUED", data.stripe_invoice_id),
                 request_id=data.request_id),
         )
     except stripe.error.StripeError as e:
         raise BadRequestException(f"Stripe refund error: {str(e)}")
 
-    refund_amount = data.amount_cents or refund.amount
-    invoice.status = "REFUNDED" if refund_amount >= int(invoice.total * 100) else "PARTIALLY_REFUNDED"
-    db.add(BillingCommercialAuditEvent(
-        organization_id=organization_id,
-        actor_user_id=current_user.id,
-        event_type="REFUND_ISSUED",
-        payload={
-            "stripe_invoice_id": data.stripe_invoice_id,
-            "stripe_refund_id": refund.id,
-            "amount_cents": refund_amount,
-            "reason": data.reason,
-        },
-    ))
-    db.commit()
+    try:
+        invoice.amount_refunded = Decimal(_cents(invoice.amount_refunded) + amount_cents) / 100
+        invoice.status = "REFUNDED" if _cents(invoice.amount_refunded) >= _cents(invoice.total) else "PARTIALLY_REFUNDED"
+        db.add(BillingCommercialAuditEvent(
+            organization_id=organization_id,
+            actor_user_id=current_user.id,
+            event_type="REFUND_ISSUED",
+            payload={
+                "stripe_invoice_id": data.stripe_invoice_id,
+                "stripe_refund_id": refund.id,
+                "amount_cents": amount_cents,
+                "reason": data.reason,
+            },
+        ))
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("[refund] local write failed for organization_id=%s (Stripe refund %s)", organization_id, refund.id)
+        raise BadRequestException("The refund was made in Stripe but could not be saved here. "
+                                  "Submit the same request again to finish it.")
     return {"success": True, "stripe_refund_id": refund.id}
 
 
@@ -967,19 +988,9 @@ def _cents(amount) -> int:
 
 
 def credit_note_remaining_cents(db: Session, invoice: BillingInvoice) -> int:
-    """What can still be credited: total - already credited - refunded."""
-    refunded = 0
-    rows = (
-        db.query(BillingCommercialAuditEvent)
-        .filter(BillingCommercialAuditEvent.organization_id == invoice.organization_id,
-                BillingCommercialAuditEvent.event_type == "REFUND_ISSUED")
-        .all()
-    )
-    for r in rows:
-        payload = r.payload or {}
-        if payload.get("stripe_invoice_id") == invoice.stripe_invoice_id:
-            refunded += int(payload.get("amount_cents") or 0)
-    return _cents(invoice.total) - _cents(invoice.amount_credited) - refunded
+    """What can still be credited OR refunded: total - credited - refunded.
+    One rule for both, so credits and refunds can never add up past the total."""
+    return max(_cents(invoice.total), 0) - _cents(invoice.amount_credited) - _cents(invoice.amount_refunded)
 
 
 _UNPAID_STATUSES = {"OPEN", "PAST_DUE", "OVERDUE", "FAILED"}

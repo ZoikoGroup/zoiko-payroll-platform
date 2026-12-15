@@ -191,8 +191,7 @@ def test_cumulative_credits_cannot_exceed_the_invoice(client, headers):
 
 def test_refunds_reduce_what_can_be_credited(client, headers):
     org, inv = _invoice("100.00", status="PAID")
-    _db.add(_Audit(organization_id=org.id, event_type="REFUND_ISSUED",
-                   payload={"stripe_invoice_id": inv.stripe_invoice_id, "amount_cents": 7000}))
+    inv.amount_refunded = Decimal("70.00")              # an earlier refund, as the refund endpoint records it
     _db.commit()
     with _stripe_ok():
         assert _post(client, headers, org, inv, 3001).status_code == 400
@@ -257,3 +256,154 @@ def test_stripe_credit_note_id_is_unique():
     with pytest.raises(IntegrityError):
         _db.commit()
     _db.rollback()
+
+
+# ── refund cap: same rule as credit notes (follow-up) ────────────────────
+
+def _refund(client, headers, org, inv, cents=None, **extra):
+    body = {"stripe_invoice_id": inv.stripe_invoice_id, "reason": "goodwill", **extra}
+    if cents is not None:
+        body["amount_cents"] = cents
+    return client.post(f"/api/super-admin/billing/organizations/{org.id}/refund", json=body, headers=headers)
+
+
+def _stripe_refund():
+    class _PI:
+        payment_intent = "pi_cap"
+    calls = []
+
+    def create(**kw):
+        calls.append(kw)
+        return type("R", (), {"id": f"re_cap_{len(calls)}", "amount": kw["amount"]})()
+    return patch.object(stripe.Invoice, "retrieve", return_value=_PI()), patch.object(
+        stripe.Refund, "create", side_effect=create), calls
+
+
+def test_credit_then_refund_over_the_limit_is_refused_before_stripe(client, headers):
+    org, inv = _invoice("100.00", status="PAID")
+    with _stripe_ok():
+        assert _post(client, headers, org, inv, 6000).status_code == 200          # 60 credited
+    retrieve, create, calls = _stripe_refund()
+    with retrieve, create:
+        r = _refund(client, headers, org, inv, 4001)                              # 40.01 > 40.00 left
+        assert r.status_code == 400 and "more than what is left" in r.text
+        assert calls == []                                                          # Stripe never called
+        assert _refund(client, headers, org, inv, 4000).status_code == 200
+    _db.expire_all()
+    inv2 = _db.query(BillingInvoice).filter_by(id=inv.id).one()
+    # fully settled by credit + refund, but the cash refunded is only part of the total
+    assert (inv2.amount_credited, inv2.amount_refunded, inv2.status) == (Decimal("60.00"), Decimal("40.00"), "PARTIALLY_REFUNDED")
+    r = _refund(client, headers, org, inv, 1)                                       # and now nothing is left
+    assert r.status_code == 400 and "Nothing is left" in r.text
+
+
+def test_refund_then_credit_over_the_limit_is_refused(client, headers):
+    org, inv = _invoice("100.00", status="PAID")
+    retrieve, create, calls = _stripe_refund()
+    with retrieve, create:
+        assert _refund(client, headers, org, inv, 7000).status_code == 200
+    with patch.object(stripe.CreditNote, "create") as cn:
+        r = _post(client, headers, org, inv, 3001)
+        assert r.status_code == 400 and "left to credit" in r.text
+        cn.assert_not_called()
+    with _stripe_ok():
+        assert _post(client, headers, org, inv, 3000).status_code == 200
+    _db.expire_all()
+    inv2 = _db.query(BillingInvoice).filter_by(id=inv.id).one()
+    assert inv2.amount_credited + inv2.amount_refunded == Decimal("100.00")
+
+
+def test_omitted_amount_refunds_only_what_is_left_not_the_whole_payment(client, headers):
+    org, inv = _invoice("100.00", status="PAID")
+    with _stripe_ok():
+        assert _post(client, headers, org, inv, 2500).status_code == 200
+    retrieve, create, calls = _stripe_refund()
+    with retrieve, create:
+        assert _refund(client, headers, org, inv).status_code == 200                # no amount
+    assert calls[0]["amount"] == 7500                                                # 75.00, not 100.00
+    retrieve, create, calls2 = _stripe_refund()
+    with retrieve, create:
+        r = _refund(client, headers, org, inv)
+        assert r.status_code == 400 and calls2 == []                                 # nothing left
+
+
+def test_partial_refund_status_and_a_second_partial_refund(client, headers):
+    org, inv = _invoice("100.00", status="PAID")
+    retrieve, create, calls = _stripe_refund()
+    with retrieve, create:
+        assert _refund(client, headers, org, inv, 3000).status_code == 200
+        _db.expire_all()
+        assert _db.query(BillingInvoice).filter_by(id=inv.id).one().status == "PARTIALLY_REFUNDED"
+        assert _refund(client, headers, org, inv, 3000).status_code == 200
+        assert _refund(client, headers, org, inv, 4001).status_code == 400
+    _db.expire_all()
+    assert _db.query(BillingInvoice).filter_by(id=inv.id).one().amount_refunded == Decimal("60.00")
+
+
+def test_refund_local_failure_after_stripe_is_retryable_with_the_same_key(client, headers):
+    org, inv = _invoice("100.00", status="PAID")
+    keys = []
+
+    class _PI:
+        payment_intent = "pi_retry"
+
+    def create(**kw):
+        keys.append(kw["idempotency_key"])
+        return type("R", (), {"id": "re_same", "amount": kw["amount"]})()
+
+    with patch.object(stripe.Invoice, "retrieve", return_value=_PI()), \
+         patch.object(stripe.Refund, "create", side_effect=create):
+        from sqlalchemy.orm import Session as _Session
+        orig_commit = _Session.commit
+
+        def flaky_commit(self):
+            # compare by class name: the module-isolation fixture reloads app modules
+            if any(type(o).__name__ == "BillingInvoice" for o in self.dirty):
+                raise RuntimeError("db boom")
+            return orig_commit(self)
+
+        with patch.object(_Session, "commit", flaky_commit):
+            r = _refund(client, headers, org, inv, 1000, request_id="refund-dialog-1")
+        assert r.status_code == 400 and "same request again" in r.text
+        _db.expire_all()
+        assert _db.query(BillingInvoice).filter_by(id=inv.id).one().amount_refunded == Decimal("0")
+        assert _refund(client, headers, org, inv, 1000, request_id="refund-dialog-1").status_code == 200
+    assert len(keys) == 2 and keys[0] == keys[1]
+
+
+def test_db_check_rejects_credits_plus_refunds_over_the_total():
+    org, inv = _invoice("100.00")
+    inv.amount_credited, inv.amount_refunded = Decimal("60.00"), Decimal("40.01")
+    with pytest.raises(IntegrityError):
+        _db.commit()
+    _db.rollback()
+    inv = _db.query(BillingInvoice).filter_by(id=inv.id).one()
+    inv.amount_refunded = Decimal("-1")
+    with pytest.raises(IntegrityError):
+        _db.commit()
+    _db.rollback()
+
+
+def test_zero_or_negative_total_invoices_stay_valid_with_nothing_credited():
+    org, inv = _invoice("0.00")
+    org2, neg = _invoice("-5.00")                       # must not make the constraint fail for legacy rows
+    assert neg.amount_credited == 0
+
+
+def test_migration_backfill_clamps_legacy_history_so_the_constraint_cannot_fail():
+    import importlib.util, os
+    path = os.path.join(os.path.dirname(__file__), "..", "alembic", "versions", "f3c9e5a7b1d4_credit_note_integrity.py")
+    spec = importlib.util.spec_from_file_location("mig_f3c9", path)
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+    org, inv = _invoice("100.00", status="PAID")
+    _db.add(BillingCreditNote(invoice_id=inv.id, reason="old", amount=Decimal("30.00"), approved_by_user_id=_super.id))
+    for cents in (10000, 5000):                         # legacy double-submitted refunds: 150.00 > total
+        _db.add(_Audit(organization_id=org.id, event_type="REFUND_ISSUED",
+                       payload={"stripe_invoice_id": inv.stripe_invoice_id, "amount_cents": cents}))
+    _db.commit()
+    mig._backfill(_db.connection())
+    _db.commit()
+    _db.expire_all()
+    inv2 = _db.query(BillingInvoice).filter_by(id=inv.id).one()
+    assert inv2.amount_credited == Decimal("30.00") and inv2.amount_refunded == Decimal("70.00")

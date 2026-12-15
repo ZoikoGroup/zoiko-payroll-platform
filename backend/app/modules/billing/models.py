@@ -391,15 +391,20 @@ class BillingInvoice(Base):
     tax_amount = Column(Numeric(12, 2), default=0, nullable=False)
     currency = Column(String(3), nullable=False)
     issued_at = Column(DateTime, nullable=True)
-    # Sum of credit notes issued against this invoice (Batch A item 4). The
-    # check constraint is the DB-level guarantee that credits never exceed it.
+    # Sum of credit notes / refunds issued against this invoice (Batch A item 4
+    # and follow-up). The check constraint is the DB-level guarantee that
+    # credits + refunds never exceed the invoice total.
     amount_credited = Column(Numeric(12, 2), default=0, server_default="0", nullable=False)
+    amount_refunded = Column(Numeric(12, 2), default=0, server_default="0", nullable=False)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     __table_args__ = (
-        CheckConstraint("amount_credited >= 0 AND amount_credited <= total", name="ck_billing_invoice_credited_range"),
+        CheckConstraint(
+            "amount_credited >= 0 AND amount_refunded >= 0 AND "
+            "amount_credited + amount_refunded <= CASE WHEN total > 0 THEN total ELSE 0 END",
+            name="ck_billing_invoice_credited_range"),
     )
 
     def __repr__(self):
