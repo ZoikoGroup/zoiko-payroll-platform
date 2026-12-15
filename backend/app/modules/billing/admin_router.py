@@ -475,8 +475,12 @@ def list_organization_invoices(
         .order_by(BillingInvoice.issued_at.desc())
         .all()
     )
+    from app.modules.billing.models import BillingDocument, BillingDocumentKind
+    docs = {d.billing_invoice_id: d.id for d in db.query(BillingDocument).filter(
+        BillingDocument.organization_id == organization_id, BillingDocument.kind == BillingDocumentKind.INVOICE.value,
+        BillingDocument.pdf_bytes.isnot(None)).order_by(BillingDocument.id.desc()).all() if d.billing_invoice_id}
     return {"invoices": [
-        {"id": i.id, "stripe_invoice_id": i.stripe_invoice_id, "status": i.status, "total": i.total,
+        {"id": i.id, "document_id": docs.get(i.id), "stripe_invoice_id": i.stripe_invoice_id, "status": i.status, "total": i.total,
          "tax_amount": i.tax_amount, "currency": i.currency, "issued_at": i.issued_at,
          "number": i.number, "due_date": i.due_date, "paid_at": i.paid_at,
          "subtotal": i.subtotal, "amount_credited": i.amount_credited, "amount_refunded": i.amount_refunded,}
@@ -1096,14 +1100,12 @@ def issue_credit_note(
        credited amount/status + audit. Any failure rolls the lot back, so no
        number is consumed and no note exists without its document.
     The customer email is sent after commit (best effort, logged)."""
-    invoice = (
-        db.query(BillingInvoice)
-        .filter(BillingInvoice.organization_id == organization_id, BillingInvoice.stripe_invoice_id == data.stripe_invoice_id)
-        .with_for_update()
-        .first()
-    )
+    q = db.query(BillingInvoice).filter(BillingInvoice.organization_id == organization_id)
+    q = (q.filter(BillingInvoice.id == data.invoice_id) if data.invoice_id is not None
+         else q.filter(BillingInvoice.stripe_invoice_id == data.stripe_invoice_id))
+    invoice = q.with_for_update().first()
     if invoice is None:
-        raise NotFoundException("Invoice", data.stripe_invoice_id)
+        raise NotFoundException("Invoice", data.invoice_id if data.invoice_id is not None else data.stripe_invoice_id)
     if (invoice.status or "").upper() in {"VOID", "REFUNDED", "CREDITED"}:
         raise BadRequestException(f"A credit note cannot be issued against an invoice that is {invoice.status}.")
     remaining = credit_note_remaining_cents(db, invoice)
@@ -1112,14 +1114,16 @@ def issue_credit_note(
             f"The credit ({data.amount_cents / 100:.2f}) is more than what is left to credit on this invoice "
             f"({max(remaining, 0) / 100:.2f} {invoice.currency}).")
 
+    stripe_note_id = None
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
-        credit_note = stripe.CreditNote.create(
-            invoice=data.stripe_invoice_id,
+        # A manually billed invoice has no Stripe invoice: the credit note is Zoiko's own (ZP-CN) document only.
+        credit_note = None if not invoice.stripe_invoice_id else stripe.CreditNote.create(
+            invoice=invoice.stripe_invoice_id,
             lines=[{"type": "custom_line_item", "description": data.reason, "unit_amount": data.amount_cents, "quantity": 1}],
             idempotency_key=idem_key(
                 "creditnote", invoice.id, data.amount_cents, _prior_event_count(
-                    db, organization_id, "CREDIT_NOTE_ISSUED", data.stripe_invoice_id),
+                    db, organization_id, "CREDIT_NOTE_ISSUED", invoice.stripe_invoice_id),
                 request_id=data.request_id),
         )
     except stripe.error.StripeError as e:
@@ -1127,28 +1131,30 @@ def issue_credit_note(
 
     from app.modules.billing import documents
 
+    stripe_note_id = credit_note.id if credit_note is not None else None
     try:
         note = BillingCreditNote(
             invoice_id=invoice.id, reason=data.reason, amount=Decimal(data.amount_cents) / 100,
-            approved_by_user_id=current_user.id, stripe_credit_note_id=credit_note.id,
+            approved_by_user_id=current_user.id, stripe_credit_note_id=stripe_note_id,
         )
         db.add(note)
         db.flush()
         document = documents.issue_credit_note_document(
-            db, note, invoice, actor_user_id=current_user.id, stripe_object_id=credit_note.id, commit=False)
+            db, note, invoice, actor_user_id=current_user.id, stripe_object_id=stripe_note_id, commit=False)
         invoice.amount_credited = Decimal(_cents(invoice.amount_credited) + data.amount_cents) / 100
         if _cents(invoice.amount_credited) >= _cents(invoice.total) and (invoice.status or "").upper() in _UNPAID_STATUSES:
             invoice.status = "CREDITED"
         db.add(BillingCommercialAuditEvent(
             organization_id=organization_id, actor_user_id=current_user.id, event_type="CREDIT_NOTE_ISSUED",
-            payload={"stripe_invoice_id": data.stripe_invoice_id, "stripe_credit_note_id": credit_note.id,
+            payload={"stripe_invoice_id": invoice.stripe_invoice_id, "invoice_id": invoice.id,
+                     "stripe_credit_note_id": stripe_note_id,
                      "amount_cents": data.amount_cents, "document_number": document.number},
         ))
         db.commit()
     except Exception:
         db.rollback()
         logger.exception("[credit-note] local write failed for organization_id=%s (Stripe note %s); "
-                         "retrying the same request reuses it", organization_id, credit_note.id)
+                         "retrying the same request reuses it", organization_id, stripe_note_id)
         raise BadRequestException(
             "The credit note was created in Stripe but could not be saved here. Nothing was numbered. "
             "Submit the same request again to finish it.")

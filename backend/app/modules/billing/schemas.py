@@ -16,7 +16,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.modules.billing.models import (
     BillingAuthority,
@@ -737,7 +737,14 @@ class BillingCreditNoteIssueRequest(BaseModel):
     id, since that's what a human operator looking at the Stripe dashboard
     actually has in hand; the endpoint resolves it to our own BillingInvoice
     row internally."""
-    stripe_invoice_id: str = Field(..., min_length=1)
+    stripe_invoice_id: Optional[str] = Field(None, min_length=1)
+    invoice_id: Optional[int] = None          # our own invoice id: the way to credit a manually billed (non-Stripe) invoice
     amount_cents: int = Field(..., gt=0)
     reason: str = Field(..., min_length=1)
     request_id: Optional[str] = Field(None, min_length=8, max_length=64)
+
+    @model_validator(mode="after")
+    def _one_invoice_reference(self):
+        if not self.stripe_invoice_id and self.invoice_id is None:
+            raise ValueError("Give the invoice to credit (stripe_invoice_id or invoice_id).")
+        return self
