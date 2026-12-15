@@ -154,3 +154,24 @@ def test_bahamas_monthly_forms_use_the_month_generator_and_c10_shows_due_dates(d
     for report_type in ("BS_PAYSLIP", "BS_WAGE_REGISTER", "BS_BANK_PAYMENT", "BS_PAYROLL_JOURNAL"):
         assert bahamas[report_type]["generator"] == "generic_run"
     assert [c["dueDate"] for c in bahamas["BS_C10"]["filingCalendar"]] == ["2026-09-15"]
+
+
+def test_puerto_rico_forms_use_their_own_generators(db, organization, monkeypatch):
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("PR", ["PR"]))
+    expected = {
+        "PR_499R1B": "pr_quarter", "PR_941": "pr_quarter", "PR_DTRH_QUARTERLY": "pr_quarter",
+        "PR_940": "pr_year", "PR_499R3": "pr_year", "PR_W3PR": "pr_year",
+        "PR_W2PR": "pr_employee_year", "PR_W2PR_SSA": "pr_employee_year",
+        "PR_499R4": "pr_certificate", "PR_499R4_1": "pr_certificate",
+        "PR_WITHHOLDING_STATEMENT": "generic_run",
+    }
+    for report_type in expected:
+        _template(db, report_type, "PR", report_type, year="2026", status="Active")
+    db.add(StatutoryFilingCalendar(jurisdiction_country="PR", report_type="PR_499R3", reporting_year="2026",
+                                   period_key="ANNUAL", period_label="Calendar year 2026", due_date=date(2027, 3, 1),
+                                   status="Active"))
+    db.commit()
+
+    puerto_rico = _forms(service.list_report_catalog_for_org(db, organization.id), "PR")
+    assert {rt: f["generator"] for rt, f in puerto_rico.items()} == expected
+    assert [c["dueDate"] for c in puerto_rico["PR_499R3"]["filingCalendar"]] == ["2027-03-01"]

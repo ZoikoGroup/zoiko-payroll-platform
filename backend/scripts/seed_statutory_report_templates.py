@@ -180,6 +180,111 @@ def bs_filing_calendar_2026():
     return rows
 
 
+def _next_business_day(day):
+    """A due date on a Saturday or Sunday moves to the Monday (owner decision
+    for Puerto Rico, 2026-12-15; public holidays are not modelled)."""
+    from datetime import timedelta
+
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    return day
+
+
+def pr_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Puerto Rico's
+    2026 filings (ZP-PR-ENG-001 §1): 499 R-1B, 941 and DTRH quarterly, due
+    the last day of the month after the quarter; 940, W-2PR (Hacienda and
+    SSA copies) and W-3PR by 31 January; 499 R-3 by 28 February. Weekend
+    dates move to the next business day — see the call site in run()."""
+    quarter_due = {1: date(2026, 4, 30), 2: date(2026, 7, 31), 3: date(2026, 10, 31), 4: date(2027, 1, 31)}
+    rows = []
+    for report_type in ("PR_499R1B", "PR_941", "PR_DTRH_QUARTERLY"):
+        for quarter, due in quarter_due.items():
+            rows.append((report_type, f"Q{quarter}", f"Q{quarter} 2026", _next_business_day(due)))
+    for report_type in ("PR_940", "PR_W2PR", "PR_W2PR_SSA", "PR_W3PR"):
+        rows.append((report_type, "ANNUAL", "Calendar year 2026", _next_business_day(date(2027, 1, 31))))
+    rows.append(("PR_499R3", "ANNUAL", "Calendar year 2026", _next_business_day(date(2027, 2, 28))))
+    return rows
+
+
+def _pr_templates():
+    """Puerto Rico forms added for ZP-PR-ENG-001 §1 (2026-12-15). Values are
+    computed by their own generators (generate_pr_withholding_certificate,
+    generate_pr_499r3, generate_pr_w3pr, generate_pr_w2pr); source columns
+    are real-column placeholders, the same convention as PR-499R1B."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_hacienda_ein", "Hacienda Employer Identification Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    employee = ("employee_info", "Employee Information", [
+        ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+    ])
+    certificate = ("certificate", "Withholding Exemption Certificate", [
+        ("personalExemption", "Personal Exemption", "currency", "PAYSLIP_ITEM", "tds", None),
+        ("dependentsCount", "Number of Dependents", "number", "PAYSLIP_ITEM", "tds", None),
+        ("dependentsExemptionTotal", "Exemption for Dependents", "currency", "PAYSLIP_ITEM", "tds", None),
+        ("deductionAllowance", "Allowance for Deductions", "currency", "PAYSLIP_ITEM", "tds", None),
+        ("additionalWithholding", "Additional Withholding Requested", "currency", "PAYSLIP_ITEM", "tds", None),
+    ])
+    w2pr = [
+        employer,
+        employee,
+        ("box_wages", "Wages & PR Tax Withheld", [
+            ("box_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+            ("box_pr_tax_withheld", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+        ]),
+        ("box_ss_medicare", "Social Security & Medicare", [
+            ("box_ss_wages", "Social Security Wages (wage-base capped)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+            ("box_ss_tax", "Social Security Tax Withheld", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+            ("box_medicare_wages", "Medicare Wages", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+            ("box_medicare_tax", "Medicare Tax Withheld (incl. Additional Medicare)", "currency", "PAYSLIP_ITEM", "medicare", "SUM_YTD"),
+        ]),
+        ("box_sinot", "SINOT", [
+            ("box_sinot", "SINOT Withheld (Employee)", "currency", "PAYSLIP_ITEM", "state_disability_insurance", "SUM_YTD"),
+        ]),
+    ]
+    return [
+        dict(template_key="PR-499R4", name="Form 499 R-4 - Employee Withholding Exemption Certificate",
+             report_type="PR_499R4", document_scope="PER_EMPLOYEE", regulatory_authority="Hacienda",
+             description="Onboarding / when changed: statement of the employee's Approved withholding exemption "
+                         "certificate (default personal exemption when none is on file).",
+             components=[employer, employee, certificate]),
+        dict(template_key="PR-499R4-1", name="Form 499 R-4.1 - Employee Withholding Exemption Certificate",
+             report_type="PR_499R4_1", document_scope="PER_EMPLOYEE", regulatory_authority="Hacienda",
+             description="Onboarding / when changed: statement of the employee's Approved withholding exemption "
+                         "certificate (R-4.1 variant).",
+             components=[employer, employee, certificate]),
+        dict(template_key="PR-499R3", name="Form 499 R-3 - Employer Reconciliation of Income Tax Withheld",
+             report_type="PR_499R3", document_scope="AGGREGATE", regulatory_authority="Hacienda",
+             description="Annual: wages and Puerto Rico income tax withheld for the year, reconciled quarter by "
+                         "quarter against the generated 499 R-1B returns.",
+             components=[employer, ("totals", "Annual Wages & Withholding", [
+                 ("employee_count", "Number of Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_pr_withholding", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ("total_r1b_withholding", "Withholding Reported on 499 R-1B (Q1-Q4)", "currency", "PAYSLIP_ITEM", "tds", None),
+             ])]),
+        dict(template_key="PR-W3PR", name="W-3(PR) - Transmittal of Wage and Tax Statements",
+             report_type="PR_W3PR", document_scope="AGGREGATE", regulatory_authority="SSA",
+             description="Annual: totals of the year's W-2PR statements, with a check that every employee paid in "
+                         "the year has one.",
+             components=[employer, ("totals", "Totals of W-2PR Statements", [
+                 ("statement_count", "Number of W-2PR Statements", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_wages", "Total Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_pr_tax_withheld", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ("total_ss_wages", "Social Security Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_ss_tax", "Social Security Tax Withheld", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ("total_medicare_wages", "Medicare Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_medicare_tax", "Medicare Tax Withheld", "currency", "PAYSLIP_ITEM", "medicare", None),
+             ])]),
+        dict(template_key="PR-W2PR-SSA", name="W-2PR - Puerto Rico Wage and Tax Statement (SSA)",
+             report_type="PR_W2PR_SSA", document_scope="PER_EMPLOYEE", regulatory_authority="SSA",
+             description="Annual, per employee: the W-2PR as filed with SSA — the same statement as Form "
+                         "499R-2/W-2PR (one form since 2021), generated by the same calculation.",
+             components=w2pr),
+    ]
+
+
 def _bs_templates():
     """The Bahamas records and payment outputs (ZP-BS-ENG-001 §1, items 3-7).
     Items 3, 4, 6 and 7 are per payroll run (generic payslip-column
@@ -1785,6 +1890,24 @@ def run():
         # Independent from every US report_type — see
         # generate_pr_dtrh_quarterly's own docstring for the disclosed
         # this-quarter-only wage-base-capping simplification.
+
+        print("Seeding Puerto Rico 499 R-4, 499 R-4.1, 499 R-3, W-3(PR) and W-2PR (SSA)...")
+        for t in _pr_templates():
+            _seed_template(db, country="PR", reporting_year="2026", **t)
+
+        # Owner decision 2026-12-15: weekend due dates move to the next
+        # business day; 499 R-3 by 28 February. Seeded as Draft for a Super
+        # Admin to check and activate.
+        print("Seeding Puerto Rico 2026 filing calendar (499 R-1B, 941, DTRH, 940, W-2PR, W-3PR, 499 R-3)...")
+        pr_rows = pr_filing_calendar_2026()
+        for report_type, period_key, period_label, due in pr_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="PR", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  seeded {len(pr_rows)} Puerto Rico due dates (Draft).")
 
         print("Seeding Germany Payroll Summary (aggregate, per payroll run)...")
         # AGGREGATE, run-based — uses the fully generic

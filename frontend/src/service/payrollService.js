@@ -1704,6 +1704,66 @@ export const generateGyForm2 = async (payload) => {
   });
 };
 
+export const generatePr499r1b = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/499r1b", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generatePr941 = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/941", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generatePrDtrhQuarterly = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/dtrh-quarterly", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    quarter: payload.quarter,
+  });
+};
+
+export const generatePr940 = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/940", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generatePr499r3 = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/499r3", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generatePrW3pr = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/w3pr", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generatePrW2pr = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/w2pr", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+    tax_year: payload.taxYear,
+  });
+};
+
+export const generatePrWithholdingCertificate = async (payload) => {
+  return await api.post("/api/payroll/pr/reports/withholding-certificate", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
 export const generateBsC10 = async (payload) => {
   return await api.post("/api/payroll/bahamas/reports/c10", {
     report_template_id: payload.reportTemplateId,

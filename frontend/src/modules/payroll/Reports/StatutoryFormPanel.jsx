@@ -11,6 +11,14 @@ import {
   generateIndiaForm123,
   generateIndiaForm124,
   generateIndiaForm130,
+  generatePr499r1b,
+  generatePr499r3,
+  generatePr940,
+  generatePr941,
+  generatePrDtrhQuarterly,
+  generatePrW2pr,
+  generatePrW3pr,
+  generatePrWithholdingCertificate,
   generateReport,
   getEmployees,
 } from "../../../service/payrollService";
@@ -26,6 +34,9 @@ import INForm138Panel from "./INForm138Panel";
 //   ca_employee_form          one statement per employee (TD1, TD1X, TP-1015.3-V, CPT30, ...)
 //   gy_form_2                 one employer-wide return per calendar year
 //   bs_month                  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence)
+//   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
+//   pr_employee_year          one W-2PR per employee and calendar year
+//   pr_certificate            one 499 R-4 / R-4.1 certificate statement per employee
 //   generic_run / au_superstream  one finalized payroll run of this country
 //   dedicated                 generated from the country's own workspace
 
@@ -183,9 +194,13 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
     try {
       const base = { reportTemplateId: selected.templateId, employeeId: Number(employeeId) };
       const startYear = Number((year || "").split("-")[0]);
-      const byTaxYear = { in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124 };
-      const report = form.generator === "ca_employee_form"
-        ? await generateCaEmployeeForm(base)
+      const byTaxYear = {
+        in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
+        pr_employee_year: generatePrW2pr,
+      };
+      const byEmployee = { ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate };
+      const report = byEmployee[form.generator]
+        ? await byEmployee[form.generator](base)
         : byTaxYear[form.generator]
         ? await byTaxYear[form.generator]({ ...base, taxYear: year })
         : await generateIndiaForm130({ ...base, asOfDate: startYear ? `${startYear + 1}-03-31` : undefined });
@@ -257,22 +272,37 @@ function YearFormPanel({ form, onGenerated }) {
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const MONTH_GENERATORS = { BS_C10: generateBsC10, BS_NIB_PAYMENT_EVIDENCE: generateBsNibPaymentEvidence };
+// Employer-wide forms generated for one month, quarter or calendar year.
+const PERIOD_GENERATORS = {
+  BS_C10: ["month", generateBsC10],
+  BS_NIB_PAYMENT_EVIDENCE: ["month", generateBsNibPaymentEvidence],
+  PR_499R1B: ["quarter", generatePr499r1b],
+  PR_941: ["quarter", generatePr941],
+  PR_DTRH_QUARTERLY: ["quarter", generatePrDtrhQuarterly],
+  PR_940: ["year", generatePr940],
+  PR_499R3: ["year", generatePr499r3],
+  PR_W3PR: ["year", generatePrW3pr],
+};
+const QUARTERS = ["Q1 (Jan–Mar)", "Q2 (Apr–Jun)", "Q3 (Jul–Sep)", "Q4 (Oct–Dec)"];
 
-function MonthFormPanel({ form, onGenerated }) {
+function PeriodFormPanel({ form, onGenerated }) {
   const { years, year, setYear, selected } = useYear(form);
-  const [month, setMonth] = useState("");
+  const [period, setPeriod] = useState("");
   const [status, setStatus] = useState("idle");
   const [message, setMessage] = useState("");
-  const generate = MONTH_GENERATORS[form.reportType];
+  const [kind, generate] = PERIOD_GENERATORS[form.reportType] || ["year", null];
+  const options = kind === "month" ? MONTHS : kind === "quarter" ? QUARTERS : [];
 
   async function handleGenerate() {
     setStatus("generating");
     setMessage("");
     try {
-      const report = await generate({ reportTemplateId: selected.templateId, year: Number(year), month: Number(month) });
+      const payload = { reportTemplateId: selected.templateId, year: Number(year) };
+      if (kind !== "year") payload[kind] = Number(period);
+      const report = await generate(payload);
+      const check = report.reconciliation?.status === "ATTENTION" ? " Some checks need attention — see the report." : "";
       setStatus("done");
-      setMessage(`Generated — report #${report.id}. It is listed in Report History.`);
+      setMessage(`Generated — report #${report.id}. It is listed in Report History.${check}`);
       onGenerated?.(report);
     } catch (err) {
       setStatus("error");
@@ -284,15 +314,17 @@ function MonthFormPanel({ form, onGenerated }) {
     <>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <YearSelect years={years} year={year} setYear={setYear} />
-        <Field label="Month">
-          <select className={inputClass} value={month} onChange={(e) => setMonth(e.target.value)}>
-            <option value="">Select a month…</option>
-            {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
-          </select>
-        </Field>
+        {kind !== "year" && (
+          <Field label={kind === "month" ? "Month" : "Quarter"}>
+            <select className={inputClass} value={period} onChange={(e) => setPeriod(e.target.value)}>
+              <option value="">{kind === "month" ? "Select a month…" : "Select a quarter…"}</option>
+              {options.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+            </select>
+          </Field>
+        )}
       </div>
       <div className="mt-4 flex justify-end">
-        <GenerateButton busy={status === "generating"} disabled={!month || !selected || !generate} onClick={handleGenerate} label={`Generate ${form.name}`} />
+        <GenerateButton busy={status === "generating"} disabled={(kind !== "year" && !period) || !selected || !generate} onClick={handleGenerate} label={`Generate ${form.name}`} />
       </div>
       <Result status={status} message={message} />
     </>
@@ -311,7 +343,9 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
     );
   }
 
-  const perEmployee = ["in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form"].includes(form.generator);
+  const perEmployee = [
+    "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
+  ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
       <div>
@@ -345,8 +379,8 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         </div>
       ) : form.generator === "gy_form_2" ? (
         <YearFormPanel form={form} onGenerated={onGenerated} />
-      ) : form.generator === "bs_month" ? (
-        <MonthFormPanel form={form} onGenerated={onGenerated} />
+      ) : ["bs_month", "pr_quarter", "pr_year"].includes(form.generator) ? (
+        <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
       ) : (

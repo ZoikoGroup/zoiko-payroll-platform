@@ -11369,6 +11369,29 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # employer-level only, cross-run aggregation via
     # generate_pr_dtrh_quarterly (bespoke, independent from every US
     # report_type above).
+    # Puerto Rico forms added for ZP-PR-ENG-001 §1 (2026-12-15): the employee
+    # withholding certificate (499 R-4 / R-4.1, statement of the Approved
+    # PRWithholdingCertificate), the annual reconciliation (499 R-3), the
+    # SSA transmittal (W-3PR) and the SSA copy of the W-2PR (same generator).
+    "PR_499R4": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("certificate", "Withholding Exemption Certificate"),
+    ],
+    "PR_499R4_1": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("certificate", "Withholding Exemption Certificate"),
+    ],
+    "PR_499R3": [
+        ("employer_info", "Employer Information"), ("totals", "Annual Wages & Withholding"),
+    ],
+    "PR_W3PR": [
+        ("employer_info", "Employer Information"), ("totals", "Totals of W-2PR Statements"),
+    ],
+    "PR_W2PR_SSA": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("box_wages", "Wages & PR Tax Withheld"), ("box_ss_medicare", "Social Security & Medicare"),
+        ("box_sinot", "SINOT"),
+    ],
     "PR_DTRH_QUARTERLY": [
         ("employer_info", "Employer Information"),
         ("unemployment", "Unemployment Wages & Tax"),
@@ -13143,6 +13166,13 @@ CA_EMPLOYEE_FORM_REPORT_TYPES = (
 )
 
 
+# Puerto Rico: the W-2PR is one form filed with Hacienda and SSA; the
+# document lists it twice, so two templates share generate_pr_w2pr. Form
+# 499 R-4 and R-4.1 both read the employee's Approved certificate.
+PR_W2PR_REPORT_TYPES = ("PR_W2PR", "PR_W2PR_SSA")
+PR_WITHHOLDING_CERTIFICATE_REPORT_TYPES = ("PR_499R4", "PR_499R4_1")
+
+
 _CATALOG_GENERATORS = {
     ("IN", "FORM_138"): "in_form_138",
     ("IN", "FORM_130"): "in_form_130",
@@ -13152,6 +13182,10 @@ _CATALOG_GENERATORS = {
     **{("CA", report_type): "ca_employee_form" for report_type in CA_EMPLOYEE_FORM_REPORT_TYPES},
     ("GY", "GY_FORM_2"): "gy_form_2",
     ("BS", "BS_C10"): "bs_month",
+    **{("PR", t): "pr_quarter" for t in ("PR_499R1B", "PR_941", "PR_DTRH_QUARTERLY")},
+    **{("PR", t): "pr_year" for t in ("PR_940", "PR_499R3", "PR_W3PR")},
+    **{("PR", t): "pr_employee_year" for t in PR_W2PR_REPORT_TYPES},
+    **{("PR", t): "pr_certificate" for t in PR_WITHHOLDING_CERTIFICATE_REPORT_TYPES},
     ("BS", "BS_NIB_PAYMENT_EVIDENCE"): "bs_month",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
@@ -15484,8 +15518,8 @@ def generate_pr_w2pr(
     from PR's own independently-tracked figures — never reads a US
     PayslipItem or calls generate_us_w2."""
     template = get_report_template(db, report_template_id)
-    if template.report_type != "PR_W2PR":
-        raise BadRequestException(f"generate_pr_w2pr is only for PR_W2PR templates, not {template.report_type!r}.")
+    if template.report_type not in PR_W2PR_REPORT_TYPES:
+        raise BadRequestException(f"generate_pr_w2pr is only for PR_W2PR / PR_W2PR_SSA templates, not {template.report_type!r}.")
     if template.status != "Active":
         raise BadRequestException(template_not_active_message(template))
     employee = _get_employee_or_404(db, organization_id, employee_id)
@@ -15607,6 +15641,268 @@ def generate_pr_w2pr(
     db.refresh(row)
     row.document_scope = template.document_scope
     return row
+
+
+def _pr_year_items(db: Session, organization_id: int, year: int):
+    """Finalized Puerto Rico payslips paid in the calendar year."""
+    return (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(
+            PayslipItem.organization_id == organization_id,
+            PayslipItem.country_code == "PR",
+            PayrollRun.pay_date >= date(year, 1, 1), PayrollRun.pay_date <= date(year, 12, 31),
+            PayrollRun.status.in_(_US_REPORT_FINALIZED_STATUSES),
+        )
+        .all()
+    )
+
+
+def _pr_save_year_report(db: Session, organization_id: int, template, year: int, rendered_data: dict,
+                         reconciliation: Optional[dict], actor_id: Optional[int]) -> GeneratedReport:
+    scope_key = f"YEAR:{year}"
+    existing = (
+        db.query(GeneratedReport)
+        .filter(
+            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
+            GeneratedReport.report_template_id == template.id, GeneratedReport.status == "Generated",
+        )
+        .first()
+    )
+    if existing:
+        existing.status = "Superseded"
+        db.add(existing)
+    row = GeneratedReport(
+        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
+        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
+        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
+        reporting_year=str(year), reporting_period=None,
+        status="Generated", generated_by_id=actor_id,
+        rendered_data=rendered_data, reconciliation=reconciliation,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    row.document_scope = template.document_scope
+    return row
+
+
+def _pr_active_template(db: Session, report_template_id: int, report_type: str, generator: str):
+    template = get_report_template(db, report_template_id)
+    if template.report_type != report_type:
+        raise BadRequestException(f"{generator} is only for {report_type} templates, not {template.report_type!r}.")
+    if template.status != "Active":
+        raise BadRequestException(template_not_active_message(template))
+    return template
+
+
+def generate_pr_499r3(
+    db: Session, organization_id: int, report_template_id: int, year: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Puerto Rico Form 499 R-3 — the employer's annual reconciliation of
+    Puerto Rico income tax withheld (ZP-PR-ENG-001 §1). Year totals from
+    finalized PR payslips, and each quarter checked against the generated
+    Form 499 R-1B for it (same figures, so a difference means a correction
+    after the R-1B was generated, or an R-1B never generated)."""
+    template = _pr_active_template(db, report_template_id, "PR_499R3", "generate_pr_499r3")
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    items = _pr_year_items(db, organization_id, year)
+    run_dates = {r.id: r.pay_date for r in db.query(PayrollRun).filter(
+        PayrollRun.id.in_({i.payroll_run_id for i in items} or {-1})).all()}
+
+    z = Decimal("0")
+    quarters = []
+    for quarter in (1, 2, 3, 4):
+        q_start, q_end = _us_federal_quarter_date_range(year, quarter)
+        q_items = [i for i in items if run_dates.get(i.payroll_run_id) and q_start <= run_dates[i.payroll_run_id] <= q_end]
+        wages = sum((i.gross_pay or z for i in q_items), z)
+        withheld = sum((i.tds or z for i in q_items), z)
+        r1b = (
+            db.query(GeneratedReport)
+            .filter(
+                GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "PR_499R1B",
+                GeneratedReport.reporting_year == str(year), GeneratedReport.reporting_period == f"Q{quarter}",
+                GeneratedReport.status == "Generated",
+            )
+            .order_by(GeneratedReport.id.desc())
+            .first()
+        )
+        r1b_withheld = ((r1b.rendered_data or {}).get("employer") or {}).get("total_pr_withholding") if r1b else None
+        if not q_items and r1b is None:
+            status = "NO_PAYROLL"
+        elif r1b is None:
+            status = "R1B_MISSING"
+        elif r1b_withheld is None or abs(Decimal(str(r1b_withheld)) - withheld) > Decimal("0.01"):
+            status = "MISMATCH"
+        else:
+            status = "MATCHED"
+        quarters.append({
+            "quarter": quarter, "wages": float(wages), "prTaxWithheld": float(withheld),
+            "r1bReportId": r1b.id if r1b else None,
+            "r1bTaxWithheld": float(r1b_withheld) if r1b_withheld is not None else None,
+            "status": status,
+        })
+
+    total_wages = sum((i.gross_pay or z for i in items), z)
+    total_withheld = sum((i.tds or z for i in items), z)
+    box_values = {
+        "employer_name": company.name if company else None,
+        "employer_hacienda_ein": company.tax_no if company else None,
+        "employee_count": len({i.employee_id for i in items}),
+        "total_wages": float(total_wages),
+        "total_pr_withholding": float(total_withheld),
+        "total_r1b_withholding": float(sum((Decimal(str(q["r1bTaxWithheld"])) for q in quarters
+                                            if q["r1bTaxWithheld"] is not None), z)),
+    }
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    overall = "OK" if all(q["status"] in ("MATCHED", "NO_PAYROLL") for q in quarters) else "ATTENTION"
+    reconciliation = {"status": overall, "quarters": quarters}
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"year": year},
+        "totals": box_values,
+        "r1bReconciliation": reconciliation,
+        "knownGaps": [
+            "Deposits actually made are not recorded in Zoiko, so the reconciliation is withholding per payslips "
+            "against the generated 499 R-1B returns, not against payments to Hacienda.",
+            "Prior-period corrections (PR-039) are not reflected separately — only currently-committed payslips.",
+        ],
+    }
+    return _pr_save_year_report(db, organization_id, template, year, rendered_data, reconciliation, actor_id)
+
+
+def generate_pr_w3pr(
+    db: Session, organization_id: int, report_template_id: int, year: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """W-3PR — transmittal of the year's W-2PR statements to SSA
+    (ZP-PR-ENG-001 §1). Totals from finalized PR payslips (the same figures
+    generate_pr_w2pr uses, Social Security wages capped per employee) and a
+    check that every employee paid in the year has a generated W-2PR."""
+    template = _pr_active_template(db, report_template_id, "PR_W3PR", "generate_pr_w3pr")
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    items = _pr_year_items(db, organization_id, year)
+
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
+    from app.modules.payroll.engine.countries.puerto_rico import _PR_SS_WAGE_BASE
+    rate_map = {
+        _normalize_engine_component_key(r.component_key): r
+        for r in get_contribution_rates(db, organization_id, country="PR")
+    }
+    ss_wage_base = resolve_jurisdiction_parameter(rate_map, "pr_ss_wage_base", _PR_SS_WAGE_BASE, country="PR")
+
+    z = Decimal("0")
+    gross_by_employee: dict = {}
+    for i in items:
+        gross_by_employee[i.employee_id] = gross_by_employee.get(i.employee_id, z) + (i.gross_pay or z)
+    total_wages = sum(gross_by_employee.values(), z)
+    box_values = {
+        "employer_name": company.name if company else None,
+        "employer_ein": company.tax_no if company else None,
+        "statement_count": len(gross_by_employee),
+        "total_wages": float(total_wages),
+        "total_pr_tax_withheld": float(sum((i.tds or z for i in items), z)),
+        "total_ss_wages": float(sum((min(g, ss_wage_base) for g in gross_by_employee.values()), z)),
+        "total_ss_tax": float(sum((i.social_security or z for i in items), z)),
+        "total_medicare_wages": float(total_wages),
+        "total_medicare_tax": float(sum((i.medicare or z for i in items), z)),
+        "total_sinot": float(sum((i.state_disability_insurance or z for i in items), z)),
+    }
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+
+    w2pr_rows = (
+        db.query(GeneratedReport)
+        .filter(
+            GeneratedReport.organization_id == organization_id,
+            GeneratedReport.report_type.in_(PR_W2PR_REPORT_TYPES),
+            GeneratedReport.reporting_year == str(year), GeneratedReport.status == "Generated",
+        )
+        .all()
+    )
+    covered = {r.employee_id for r in w2pr_rows}
+    missing = sorted(set(gross_by_employee) - covered)
+    reconciliation = {
+        "status": "OK" if not missing else "ATTENTION",
+        "employeesPaid": len(gross_by_employee),
+        "employeesWithW2pr": len(set(gross_by_employee) & covered),
+        "missingW2prEmployeeIds": missing,
+    }
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"year": year},
+        "totals": box_values,
+        "w2prCheck": reconciliation,
+        "knownGaps": [
+            "Additional Medicare is combined into total_medicare_tax, the same disclosed gap as generate_pr_w2pr.",
+            "No Act 60 or other exempt-income totals — no such classification exists on a PR payslip today.",
+        ],
+    }
+    return _pr_save_year_report(db, organization_id, template, year, rendered_data, reconciliation, actor_id)
+
+
+def generate_pr_withholding_certificate(
+    db: Session, organization_id: int, report_template_id: int, employee_id: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """Form 499 R-4 / R-4.1 — a statement of the employee's Approved Puerto
+    Rico withholding exemption certificate (PR-005). With none on file the
+    statement still generates and says the default treatment applies
+    (PR-006), the same rule the engine follows."""
+    from app.modules.payroll.engine.countries.puerto_rico import _PR_PERSONAL_EXEMPTION
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, PR_WITHHOLDING_CERTIFICATE_REPORT_TYPES,
+    )
+    if _resolve_employee_country(db, organization_id, getattr(employee, "country_code", None)) != "PR":
+        raise BadRequestException(f"{employee.name} is not a Puerto Rico employee.")
+    cert = (
+        db.query(PRWithholdingCertificate)
+        .filter(
+            PRWithholdingCertificate.organization_id == organization_id,
+            PRWithholdingCertificate.employee_id == employee.id,
+            PRWithholdingCertificate.status == "Approved",
+        )
+        .order_by(PRWithholdingCertificate.id.desc())
+        .first()
+    )
+    if cert is None:
+        body = {
+            "onFile": False,
+            "note": f"No Approved withholding certificate on file — the default personal exemption "
+                    f"(${_PR_PERSONAL_EXEMPTION:,.2f}) applies (PR-006).",
+            "defaultPersonalExemption": float(_PR_PERSONAL_EXEMPTION),
+        }
+    else:
+        dependents_total = Decimal(cert.dependents_count or 0) * (cert.dependent_exemption_per_dependent or Decimal("0"))
+        body = {
+            "onFile": True,
+            "certificateId": cert.id,
+            "approvedAt": cert.approved_at.isoformat() if cert.approved_at else None,
+            "personalExemption": float(cert.personal_exemption_amount or 0),
+            "dependentsCount": cert.dependents_count or 0,
+            "dependentExemptionPerDependent": float(cert.dependent_exemption_per_dependent or 0),
+            "dependentsExemptionTotal": float(dependents_total),
+            "deductionAllowance": float(cert.deduction_allowance_amount or 0),
+            "optionalMarriedComputation": bool(cert.optional_married_computation),
+            "msrraElection": bool(cert.msrra_election),
+            "additionalWithholding": float(cert.additional_withholding_amount or 0),
+        }
+        if cert.msrra_election:
+            body["note"] = "MSRRA elected — Puerto Rico wage withholding is suppressed for this employee."
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employees": [{
+            "employeeId": employee.id, "employeeName": employee.name,
+            "values": {**values, **body}, "form": body,
+        }],
+        "reportingYear": template.reporting_year,
+        "asOf": date.today().isoformat(),
+    }
+    return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered_data, actor_id)
 
 
 def generate_pr_dtrh_quarterly(

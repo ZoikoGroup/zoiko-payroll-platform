@@ -4075,6 +4075,54 @@ def generate_pr_dtrh_quarterly(
     )
 
 
+# ── Puerto Rico: Form 499 R-3, W-3PR and the 499 R-4 / R-4.1 certificate
+# statement (ZP-PR-ENG-001 §1, 2026-12-15).
+
+@payroll_router.post(
+    "/pr/reports/499r3", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Puerto Rico Form 499 R-3 (annual reconciliation of income tax withheld) for one calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_pr_499r3(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_pr_499r3(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/pr/reports/w3pr", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Puerto Rico W-3PR (transmittal of W-2PR statements) for one calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_pr_w3pr(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_pr_w3pr(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/pr/reports/withholding-certificate", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Puerto Rico Form 499 R-4 / R-4.1 statement of the employee's Approved withholding certificate",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_pr_withholding_certificate(
+    data: CAEmployeeFormGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_pr_withholding_certificate(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
 # ── US: New Hire Reporting (Production-Readiness Plan Phase 5) ──────────
 
 @payroll_router.get(
