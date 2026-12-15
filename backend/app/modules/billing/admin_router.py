@@ -16,7 +16,7 @@ check to any OTHER module's router — that wiring is a separate, later task.
 import logging
 from typing import List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy.orm import Session
 
@@ -90,6 +90,45 @@ def create_plan_version(
     return plan_catalog.create_plan_version(
         db, plan_id, data.feature_set, data.scale_limits, actor_user_id=current_user.id
     )
+
+
+class PlanWithDraftCreate(BaseModel):
+    code: str
+    name: str = Field(..., min_length=2, max_length=100)
+    monthly_price: Optional[Decimal] = None
+    currency: str = "USD"
+    flags: dict = Field(default_factory=dict)      # {feature_key: limit}; empty = unlimited / on, 0 = off
+
+
+class PlanVersionClone(BaseModel):
+    changes: dict = Field(default_factory=dict)
+
+
+@router.post("/plans/with-draft")
+def create_plan_with_draft(data: PlanWithDraftCreate, current_user=Depends(get_current_super_admin),
+                           db: Session = Depends(get_db)):
+    """'Create plan' form: plan + first DRAFT version (limits/features) + DRAFT price, all awaiting a second admin."""
+    out = plan_catalog.create_plan_with_draft(
+        db, code=data.code, name=data.name, flags=data.flags, monthly_price=data.monthly_price,
+        currency=data.currency, actor_user_id=current_user.id)
+    return {"plan": {"id": out["plan"].id, "code": out["plan"].code, "name": out["plan"].name},
+            "version": {"id": out["version"].id, "version": out["version"].version, "status": out["version"].status},
+            "price": _price_item_view(out["price"]) if out["price"] else None}
+
+
+@router.post("/plan-versions/{plan_version_id}/clone")
+def clone_plan_version(plan_version_id: int, data: PlanVersionClone, current_user=Depends(get_current_super_admin),
+                       db: Session = Depends(get_db)):
+    """'Edit' = a new DRAFT version copied from this one with the given changes."""
+    v = plan_catalog.clone_version(db, plan_version_id, changes=data.changes, actor_user_id=current_user.id)
+    return {"id": v.id, "plan_id": v.plan_id, "version": v.version, "status": v.status}
+
+
+@router.get("/plan-versions/{plan_version_id}/changes")
+def plan_version_changes(plan_version_id: int, against: Optional[int] = None,
+                         current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """'What changed' against the previous version (or `against`)."""
+    return plan_catalog.diff_versions(db, plan_version_id, against)
 
 
 class PriceItemProposal(BaseModel):
@@ -436,9 +475,15 @@ def list_organization_invoices(
         .order_by(BillingInvoice.issued_at.desc())
         .all()
     )
+    from app.modules.billing.models import BillingDocument, BillingDocumentKind
+    docs = {d.billing_invoice_id: d.id for d in db.query(BillingDocument).filter(
+        BillingDocument.organization_id == organization_id, BillingDocument.kind == BillingDocumentKind.INVOICE.value,
+        BillingDocument.pdf_bytes.isnot(None)).order_by(BillingDocument.id.desc()).all() if d.billing_invoice_id}
     return {"invoices": [
-        {"id": i.id, "stripe_invoice_id": i.stripe_invoice_id, "status": i.status, "total": i.total,
-         "tax_amount": i.tax_amount, "currency": i.currency, "issued_at": i.issued_at}
+        {"id": i.id, "document_id": docs.get(i.id), "stripe_invoice_id": i.stripe_invoice_id, "status": i.status, "total": i.total,
+         "tax_amount": i.tax_amount, "currency": i.currency, "issued_at": i.issued_at,
+         "number": i.number, "due_date": i.due_date, "paid_at": i.paid_at,
+         "subtotal": i.subtotal, "amount_credited": i.amount_credited, "amount_refunded": i.amount_refunded,}
         for i in invoices
     ]}
 
@@ -696,6 +741,47 @@ def create_enterprise_order_form(
     )
 
 
+@router.post("/organizations/{organization_id}/order-form/draft", response_model=EnterpriseOrderFormResponse)
+def draft_enterprise_order_form(
+    organization_id: int,
+    data: EnterpriseOrderFormCreate,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Prepare an order form (org, price terms, limits, term, start date) WITHOUT activating anything."""
+    from app.modules.billing.enterprise_order_form import create_draft_order_form
+
+    return create_draft_order_form(
+        db, organization_id, data.contract_reference, data.negotiated_scale_limits, data.negotiated_price_terms,
+        data.term_start, data.term_end, current_user.id)
+
+
+@router.post("/organizations/{organization_id}/order-form/send", response_model=EnterpriseOrderFormResponse)
+def send_enterprise_order_form(
+    organization_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Email the order form to the organization's billing contacts for signature (can be sent again)."""
+    from app.modules.billing.enterprise_order_form import send_order_form
+
+    return send_order_form(db, organization_id, actor_user_id=current_user.id)
+
+
+@router.post("/organizations/{organization_id}/order-form/accept", response_model=EnterpriseOrderFormResponse)
+def accept_enterprise_order_form(
+    organization_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Record the sent order form as signed/accepted. Accepting activates the Enterprise subscription."""
+    from app.modules.billing.enterprise_order_form import accept_order_form, get_order_form
+
+    form = get_order_form(db, organization_id)
+    _guard_contract_countries(db, organization_id, form.negotiated_scale_limits, current_user, False, None)
+    return accept_order_form(db, organization_id, actor_user_id=current_user.id)
+
+
 def _guard_contract_countries(db: Session, organization_id: int, limits: Optional[dict], current_user,
                               override: bool, override_reason: Optional[str]) -> None:
     """Negotiated max_jurisdictions below the org's active countries is
@@ -798,6 +884,7 @@ def issue_enterprise_contract_invoice(
     invoice, document = issue_contract_invoice(
         db, organization_id, actor_user_id=current_user.id, period_start=data.period_start,
         period_end=data.period_end, amount=data.amount, currency=data.currency, note=data.note or "",
+        due_date=data.due_date,
     )
     return {"invoice_id": invoice.id, "status": invoice.status, "document": documents.document_summary(document)}
 
@@ -894,6 +981,27 @@ def update_dunning_policy(body: DunningPolicyUpdate, current_user=Depends(get_cu
     from app.modules.billing import dunning_policy
 
     return {"policy": dunning_policy.save_policy(db, body.policy, actor_user_id=current_user.id, reason=body.reason)}
+
+
+class PaymentTermsUpdate(BaseModel):
+    days: int
+    reason: str
+
+
+@router.get("/payment-terms")
+def get_payment_terms(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.billing import payment_terms
+
+    return payment_terms.get_settings(db)
+
+
+@router.put("/payment-terms")
+def update_payment_terms(body: PaymentTermsUpdate, current_user=Depends(get_current_super_admin),
+                         db: Session = Depends(get_db)):
+    """Default payment terms (days) for Zoiko invoices. Audited (PAYMENT_TERMS_UPDATED)."""
+    from app.modules.billing import payment_terms
+
+    return payment_terms.save_default_days(db, body.days, actor_user_id=current_user.id, reason=body.reason)
 
 
 def _prior_event_count(db: Session, organization_id: int, event_type: str, stripe_invoice_id: str) -> int:
@@ -1013,14 +1121,12 @@ def issue_credit_note(
        credited amount/status + audit. Any failure rolls the lot back, so no
        number is consumed and no note exists without its document.
     The customer email is sent after commit (best effort, logged)."""
-    invoice = (
-        db.query(BillingInvoice)
-        .filter(BillingInvoice.organization_id == organization_id, BillingInvoice.stripe_invoice_id == data.stripe_invoice_id)
-        .with_for_update()
-        .first()
-    )
+    q = db.query(BillingInvoice).filter(BillingInvoice.organization_id == organization_id)
+    q = (q.filter(BillingInvoice.id == data.invoice_id) if data.invoice_id is not None
+         else q.filter(BillingInvoice.stripe_invoice_id == data.stripe_invoice_id))
+    invoice = q.with_for_update().first()
     if invoice is None:
-        raise NotFoundException("Invoice", data.stripe_invoice_id)
+        raise NotFoundException("Invoice", data.invoice_id if data.invoice_id is not None else data.stripe_invoice_id)
     if (invoice.status or "").upper() in {"VOID", "REFUNDED", "CREDITED"}:
         raise BadRequestException(f"A credit note cannot be issued against an invoice that is {invoice.status}.")
     remaining = credit_note_remaining_cents(db, invoice)
@@ -1029,14 +1135,16 @@ def issue_credit_note(
             f"The credit ({data.amount_cents / 100:.2f}) is more than what is left to credit on this invoice "
             f"({max(remaining, 0) / 100:.2f} {invoice.currency}).")
 
+    stripe_note_id = None
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
-        credit_note = stripe.CreditNote.create(
-            invoice=data.stripe_invoice_id,
+        # A manually billed invoice has no Stripe invoice: the credit note is Zoiko's own (ZP-CN) document only.
+        credit_note = None if not invoice.stripe_invoice_id else stripe.CreditNote.create(
+            invoice=invoice.stripe_invoice_id,
             lines=[{"type": "custom_line_item", "description": data.reason, "unit_amount": data.amount_cents, "quantity": 1}],
             idempotency_key=idem_key(
                 "creditnote", invoice.id, data.amount_cents, _prior_event_count(
-                    db, organization_id, "CREDIT_NOTE_ISSUED", data.stripe_invoice_id),
+                    db, organization_id, "CREDIT_NOTE_ISSUED", invoice.stripe_invoice_id),
                 request_id=data.request_id),
         )
     except stripe.error.StripeError as e:
@@ -1044,28 +1152,30 @@ def issue_credit_note(
 
     from app.modules.billing import documents
 
+    stripe_note_id = credit_note.id if credit_note is not None else None
     try:
         note = BillingCreditNote(
             invoice_id=invoice.id, reason=data.reason, amount=Decimal(data.amount_cents) / 100,
-            approved_by_user_id=current_user.id, stripe_credit_note_id=credit_note.id,
+            approved_by_user_id=current_user.id, stripe_credit_note_id=stripe_note_id,
         )
         db.add(note)
         db.flush()
         document = documents.issue_credit_note_document(
-            db, note, invoice, actor_user_id=current_user.id, stripe_object_id=credit_note.id, commit=False)
+            db, note, invoice, actor_user_id=current_user.id, stripe_object_id=stripe_note_id, commit=False)
         invoice.amount_credited = Decimal(_cents(invoice.amount_credited) + data.amount_cents) / 100
         if _cents(invoice.amount_credited) >= _cents(invoice.total) and (invoice.status or "").upper() in _UNPAID_STATUSES:
             invoice.status = "CREDITED"
         db.add(BillingCommercialAuditEvent(
             organization_id=organization_id, actor_user_id=current_user.id, event_type="CREDIT_NOTE_ISSUED",
-            payload={"stripe_invoice_id": data.stripe_invoice_id, "stripe_credit_note_id": credit_note.id,
+            payload={"stripe_invoice_id": invoice.stripe_invoice_id, "invoice_id": invoice.id,
+                     "stripe_credit_note_id": stripe_note_id,
                      "amount_cents": data.amount_cents, "document_number": document.number},
         ))
         db.commit()
     except Exception:
         db.rollback()
         logger.exception("[credit-note] local write failed for organization_id=%s (Stripe note %s); "
-                         "retrying the same request reuses it", organization_id, credit_note.id)
+                         "retrying the same request reuses it", organization_id, stripe_note_id)
         raise BadRequestException(
             "The credit note was created in Stripe but could not be saved here. Nothing was numbered. "
             "Submit the same request again to finish it.")

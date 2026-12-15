@@ -23,6 +23,8 @@ import {
   listMyInvoices,
   getMyInvoiceExplanation,
   getMyInvoiceDownload,
+  listMyDocuments,
+  downloadMyDocument,
   resendMyInvoice,
   getMyBillingEmailLog,
 } from "../../service/billingService";
@@ -552,10 +554,31 @@ function InvoiceActions({ invoice, onResent }) {
     setBusy("download");
     setNote(null);
     try {
-      const links = await getMyInvoiceDownload(invoice.id);
-      window.open(links.pdfUrl || links.hostedUrl, "_blank", "noopener,noreferrer");
+      if (invoice.document_id) {
+        // A Zoiko-issued invoice (contract billing): the stored PDF.
+        await downloadMyDocument({ id: invoice.document_id, number: invoice.number });
+      } else {
+        const links = await getMyInvoiceDownload(invoice.id);
+        window.open(links.pdfUrl || links.hostedUrl, "_blank", "noopener,noreferrer");
+      }
     } catch (err) {
       setNote({ ok: false, text: err.message || "The invoice PDF is not available." });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // "Pay now" opens Stripe's secure payment page for a card invoice that is still unpaid.
+  const payNow = async (e) => {
+    e.stopPropagation();
+    setBusy("pay");
+    setNote(null);
+    try {
+      const links = await getMyInvoiceDownload(invoice.id);
+      if (!links.hostedUrl) throw new Error("The payment page is not available right now. Please try again shortly.");
+      window.open(links.hostedUrl, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      setNote({ ok: false, text: err.message || "Could not open the payment page." });
     } finally {
       setBusy(null);
     }
@@ -580,6 +603,14 @@ function InvoiceActions({ invoice, onResent }) {
   const spinner = <Loader2 size={14} className="animate-spin" />;
   return (
     <div style={{ padding: "4px 24px 12px", display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+      {invoice.payable && invoice.stripe_invoice_id && (
+        <button className="btn btn-primary" onClick={payNow} disabled={!!busy} data-testid={`invoice-pay-${invoice.id}`}>
+          {busy === "pay" ? spinner : <CreditCard size={14} />} Pay now
+        </button>
+      )}
+      {invoice.payable && !invoice.stripe_invoice_id && (
+        <span style={{ fontSize: 12, color: "var(--ink-faint)" }}>Payable per your order form (not a card invoice).</span>
+      )}
       <button className="btn btn-ghost" onClick={download} disabled={!!busy} data-testid={`invoice-download-${invoice.id}`}>
         {busy === "download" ? spinner : <Download size={14} />} Download PDF
       </button>
@@ -700,7 +731,9 @@ function InvoicesPanel({ canManage = false, onEmailSent }) {
                   onClick={() => setExpandedId(isOpen ? null : inv.id)}
                 >
                   <span className="label">
-                    {formatDate(inv.issued_at)} · <StatusPill status={inv.status} />
+                    {inv.number ? `${inv.number} · ` : ""}{formatDate(inv.issued_at)} · <StatusPill status={inv.status} />
+                    {inv.due_date && !inv.paid_at ? ` · due ${formatDate(inv.due_date)}` : ""}
+                    {inv.paid_at ? ` · paid ${formatDate(inv.paid_at)}` : ""}
                   </span>
                   <span className="value" style={{ display: "flex", alignItems: "center", gap: 6 }}>
                     {inv.currency} {Number(inv.total).toFixed(2)}
@@ -712,6 +745,56 @@ function InvoicesPanel({ canManage = false, onEmailSent }) {
               </div>
             );
           })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DocumentsPanel({ canManage = false }) {
+  const [docs, setDocs] = useState([]);
+  const [loading, setLoading] = useState(canManage);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    if (!canManage) return;
+    listMyDocuments()
+      .then((data) => setDocs(data.documents || []))
+      .catch((err) => setError(err.message || "Could not load documents."))
+      .finally(() => setLoading(false));
+  }, [canManage]);
+
+  if (!canManage) return null;
+  return (
+    <div className="glass rise" style={{ animationDelay: ".24s", marginBottom: 16 }}>
+      <div className="panel-head">
+        <div className="panel-icon icon-violet"><Receipt size={16} /></div>
+        <div>
+          <p className="panel-title">Documents</p>
+          <p className="panel-sub">Invoices, receipts, credit notes and order forms for this organization</p>
+        </div>
+      </div>
+      {loading ? (
+        <p style={{ padding: "0 24px 20px", color: "var(--ink-faint)", fontSize: 13 }}>Loading documents…</p>
+      ) : error ? (
+        <p style={{ padding: "0 24px 20px", color: "var(--danger)", fontSize: 13 }}>{error}</p>
+      ) : docs.length === 0 ? (
+        <p style={{ padding: "0 24px 20px", color: "var(--ink-faint)", fontSize: 13 }}>No documents yet.</p>
+      ) : (
+        <div className="rows">
+          {docs.map((d) => (
+            <div className="row" key={d.id}>
+              <span className="label">{d.kindLabel} {d.number ? `· ${d.number}` : ""} · {formatDate(d.issuedAt)}</span>
+              <span className="value" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {d.total != null ? `${d.currency} ${Number(d.total).toFixed(2)}` : ""}
+                {d.hasPdf && (
+                  <button className="btn btn-ghost" onClick={() => downloadMyDocument(d).catch((e) => setError(e.message))}>
+                    <Download size={14} /> Download
+                  </button>
+                )}
+              </span>
+            </div>
+          ))}
         </div>
       )}
     </div>
@@ -1164,6 +1247,7 @@ export default function SubscriptionPage() {
 
             {/* Invoices — Step 3 (download / resend for org admins) */}
             <InvoicesPanel canManage={canManage} onEmailSent={() => setEmailLogKey((k) => k + 1)} />
+            <DocumentsPanel canManage={canManage} />
             {canManage && <EmailLogPanel refreshKey={emailLogKey} />}
 
             {/* Upgrade CTA — org_admin only */}

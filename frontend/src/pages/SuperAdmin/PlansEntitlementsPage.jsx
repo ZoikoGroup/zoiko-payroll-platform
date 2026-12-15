@@ -4,10 +4,13 @@ import StatusPill from "../../components/StatusPill";
 import CountryLimitOverrideDialog from "../../components/superAdmin/CountryLimitOverrideDialog";
 import { isDowngradeBlockedError } from "../../utils/planLimits";
 import { useToast } from "../../context/ToastContext";
+import { useAuth } from "../../context/AuthContext";
 import {
   getEntitlementMatrix,
-  createBillingPlan,
-  createBillingPlanVersion,
+  createPlanWithDraft,
+  clonePlanVersion,
+  getPlanVersionChanges,
+  transitionPriceItem,
   transitionPlanVersionStatus,
   addEntitlementFlag,
   listEntitlementOverrides,
@@ -63,6 +66,44 @@ function MatrixCell({ cell }) {
   return <span className="font-medium text-foreground">{cell.value}</span>;
 }
 
+const fmtLimit = (v) => (v === "absent" ? "not set" : v === null ? "included / unlimited" : v === 0 ? "not included" : String(v));
+
+// One control per entitlement: booleans pick included/not; limits take a number (0 = none) or "Unlimited". Untouched = not set / keep as is.
+function LimitFields({ keys, values, onChange, current }) {
+  const set = (key, v) => onChange({ ...values, [key]: v });
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {keys.map((k) => (
+        <div key={k.key}>
+          <label htmlFor={`lf-${k.key}`} className="block text-xs text-foreground-muted mb-1" title={k.help || undefined}>{k.label}</label>
+          {k.kind === "boolean" ? (
+            <select id={`lf-${k.key}`} value={values[k.key] === undefined ? "" : values[k.key] === "0" ? "0" : "on"}
+              onChange={(e) => { const v = e.target.value; if (v === "") { const { [k.key]: _drop, ...rest } = values; onChange(rest); } else set(k.key, v === "0" ? "0" : ""); }}
+              className={`${inputCls} w-full`}>
+              <option value="">{current ? "Keep as is" : "Not set"}</option>
+              <option value="on">Included</option>
+              <option value="0">Not included</option>
+            </select>
+          ) : (
+            <div className="flex items-center gap-2">
+              <input id={`lf-${k.key}`} type="number" min="0" disabled={values[k.key] === ""}
+                placeholder={current ? "Keep as is" : "Not set"}
+                value={values[k.key] === "" ? "" : (values[k.key] ?? "")}
+                onChange={(e) => { if (e.target.value === "") { const { [k.key]: _drop, ...rest } = values; onChange(rest); } else set(k.key, e.target.value); }}
+                className={`${inputCls} w-28`} />
+              <label className="inline-flex items-center gap-1 text-xs text-foreground-muted">
+                <input type="checkbox" checked={values[k.key] === ""}
+                  onChange={(e) => { if (e.target.checked) set(k.key, ""); else { const { [k.key]: _drop, ...rest } = values; onChange(rest); } }} />
+                Unlimited
+              </label>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const inputCls = "rounded-lg border border-border bg-surface py-2 px-3 text-sm text-foreground";
 const btnCls = "flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50";
 
@@ -73,9 +114,10 @@ export default function PlansEntitlementsPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const [newPlan, setNewPlan] = useState({ code: "", name: "" });
-  const [newVersion, setNewVersion] = useState({ planId: "", featureSet: "{}", scaleLimits: "{}" });
-  const [statusTransition, setStatusTransition] = useState({ planVersionId: "", status: "APPROVED" });
+  const { user } = useAuth() || {};
+  const [newPlan, setNewPlan] = useState({ code: "", name: "", price: "", currency: "USD", limits: {} });
+  const [editing, setEditing] = useState(null);      // { column, limits } while editing a version
+  const [diff, setDiff] = useState(null);            // "what changed" panel
   const [newFlag, setNewFlag] = useState({ planVersionId: "", featureKey: "", limitValue: "" });
 
   const [overrideOrgId, setOverrideOrgId] = useState("");
@@ -115,33 +157,61 @@ export default function PlansEntitlementsPage() {
     }
   }
 
+  // Limit/feature controls: "" = unlimited / included, "0" = not included, "N" = cap.
+  const limitsPayload = (limits) => {
+    const out = {};
+    for (const k of matrix.keys) {
+      const raw = limits[k.key];
+      if (raw === undefined) continue;                           // untouched: leave out (not part of the plan)
+      out[k.key] = raw === "" ? null : Number(raw);
+    }
+    return out;
+  };
+
   function handleCreatePlan(e) {
     e.preventDefault();
     withBusy(async () => {
-      await createBillingPlan(newPlan);
-      addToast?.("Plan created.", "success");
-      setNewPlan({ code: "", name: "" });
+      await createPlanWithDraft({
+        code: newPlan.code.trim().toUpperCase(), name: newPlan.name.trim(),
+        monthly_price: newPlan.price === "" ? null : newPlan.price, currency: newPlan.currency,
+        flags: limitsPayload(newPlan.limits),
+      });
+      addToast?.("Plan created as a draft. A different Super Admin must approve and publish it.", "success");
+      setNewPlan({ code: "", name: "", price: "", currency: "USD", limits: {} });
       load();
     });
   }
 
-  function handleCreateVersion(e) {
-    e.preventDefault();
+  function step(column, status) {
     withBusy(async () => {
-      const featureSet = JSON.parse(newVersion.featureSet || "{}");
-      const scaleLimits = JSON.parse(newVersion.scaleLimits || "{}");
-      await createBillingPlanVersion(newVersion.planId, { feature_set: featureSet, scale_limits: scaleLimits });
-      addToast?.("Plan version created (DRAFT).", "success");
+      await transitionPlanVersionStatus(column.plan_version_id, status);
+      addToast?.(status === "APPROVED" ? "Version approved." : "Version published.", "success");
       load();
     });
   }
 
-  function handleStatusTransition(e) {
+  function stepPrice(item, status) {
+    withBusy(async () => {
+      await transitionPriceItem(item.id, status);
+      addToast?.(status === "APPROVED" ? "Price approved." : "Price published.", "success");
+      load();
+    });
+  }
+
+  function saveEdit(e) {
     e.preventDefault();
     withBusy(async () => {
-      await transitionPlanVersionStatus(statusTransition.planVersionId, statusTransition.status);
-      addToast?.("Plan version status updated.", "success");
+      await clonePlanVersion(editing.column.plan_version_id, limitsPayload(editing.limits));
+      addToast?.("New draft version created. A different Super Admin must approve and publish it.", "success");
+      setEditing(null);
       load();
+    });
+  }
+
+  function showChanges(column) {
+    withBusy(async () => {
+      const res = await getPlanVersionChanges(column.plan_version_id);
+      setDiff({ column, ...res });
     });
   }
 
@@ -316,53 +386,120 @@ export default function PlansEntitlementsPage() {
         )}
       </SectionCard>
 
-      <SectionCard title="Create Plan">
-        <form onSubmit={handleCreatePlan} className="flex flex-wrap items-end gap-2">
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Code</label>
-            <input required placeholder="e.g. PROFESSIONAL" value={newPlan.code} onChange={(e) => setNewPlan({ ...newPlan, code: e.target.value })} className={inputCls} />
+      <SectionCard title="Create plan">
+        <form onSubmit={handleCreatePlan} className="space-y-4">
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label htmlFor="np-name" className="block text-xs text-foreground-muted mb-1">Name</label>
+              <input id="np-name" required minLength={2} placeholder="Display name" value={newPlan.name}
+                onChange={(e) => setNewPlan({ ...newPlan, name: e.target.value })} className={inputCls} />
+            </div>
+            <div>
+              <label htmlFor="np-code" className="block text-xs text-foreground-muted mb-1">Code (A-Z, 0-9, _; 2-30)</label>
+              <input id="np-code" required pattern="[A-Za-z0-9_]{2,30}" placeholder="e.g. STARTER" value={newPlan.code}
+                onChange={(e) => setNewPlan({ ...newPlan, code: e.target.value })} className={inputCls} />
+            </div>
+            <div>
+              <label htmlFor="np-price" className="block text-xs text-foreground-muted mb-1">Price per month</label>
+              <input id="np-price" type="number" min="0" step="0.01" placeholder="e.g. 49" value={newPlan.price}
+                onChange={(e) => setNewPlan({ ...newPlan, price: e.target.value })} className={`${inputCls} w-28`} />
+            </div>
+            <div>
+              <label htmlFor="np-cur" className="block text-xs text-foreground-muted mb-1">Currency</label>
+              <input id="np-cur" maxLength={3} value={newPlan.currency}
+                onChange={(e) => setNewPlan({ ...newPlan, currency: e.target.value.toUpperCase() })} className={`${inputCls} w-20`} />
+            </div>
           </div>
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Name</label>
-            <input required placeholder="Display name" value={newPlan.name} onChange={(e) => setNewPlan({ ...newPlan, name: e.target.value })} className={inputCls} />
+          <LimitFields keys={matrix.keys} values={newPlan.limits} onChange={(limits) => setNewPlan({ ...newPlan, limits })} />
+          <div className="flex items-center gap-3">
+            <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Create plan (draft)</button>
+            <p className="text-xs text-foreground-muted">Nothing goes live until a different Super Admin approves and publishes the version and its price.</p>
           </div>
-          <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Create Plan</button>
         </form>
       </SectionCard>
 
-      <SectionCard title="Create Plan Version (DRAFT)">
-        <form onSubmit={handleCreateVersion} className="flex flex-wrap items-end gap-2">
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Plan ID</label>
-            <input required type="number" value={newVersion.planId} onChange={(e) => setNewVersion({ ...newVersion, planId: e.target.value })} className={`${inputCls} w-24`} />
+      <SectionCard title="Plan versions">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[640px]">
+            <thead>
+              <tr className="text-left text-xs uppercase tracking-wider text-foreground-muted">
+                <th className="py-2 pr-3">Plan</th><th className="py-2 pr-3">Version</th><th className="py-2 pr-3">Status</th>
+                <th className="py-2 pr-3">Price</th><th className="py-2 pr-3">Review</th><th className="py-2">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {matrix.columns.filter((c) => c.kind === "plan").map((c) => {
+                const meta = STATUS_PILL[c.status] || STATUS_PILL.DRAFT;
+                const mine = c.created_by_user_id != null && c.created_by_user_id === user?.id;
+                const unknownAuthor = c.created_by_user_id == null;
+                const blocked = mine ? "You created this version; a different Super Admin must do this step." : unknownAuthor ? "This older version has no recorded author; create a new version to review it." : "";
+                return (
+                  <tr key={c.plan_version_id} className="border-t border-border-light align-top">
+                    <td className="py-2.5 pr-3 text-foreground">{c.plan_name}<div className="text-xs text-foreground-muted">{c.plan_code}</div></td>
+                    <td className="py-2.5 pr-3">v{c.version}</td>
+                    <td className="py-2.5 pr-3"><StatusPill status={meta.pill} label={meta.label} /></td>
+                    <td className="py-2.5 pr-3">
+                      {c.monthly_price_usd != null ? <span>${c.monthly_price_usd}/mo</span> : <span className="text-foreground-muted">not set</span>}
+                      {(c.pending_prices || []).map((p) => {
+                        const pMine = p.created_by_user_id === user?.id;
+                        return (
+                          <div key={p.id} className="mt-1 text-xs text-foreground-muted">
+                            {p.currency} {p.amount} - {p.status.toLowerCase()}{" "}
+                            {p.status === "DRAFT" && <button type="button" disabled={busy || pMine} title={pMine ? "You proposed this price; a different Super Admin must approve it." : undefined} onClick={() => stepPrice(p, "APPROVED")} className="underline disabled:opacity-40">Approve price</button>}
+                            {p.status === "APPROVED" && <button type="button" disabled={busy || pMine} title={pMine ? "You proposed this price; a different Super Admin must publish it." : undefined} onClick={() => stepPrice(p, "PUBLISHED")} className="underline disabled:opacity-40">Publish price</button>}
+                          </div>
+                        );
+                      })}
+                    </td>
+                    <td className="py-2.5 pr-3 text-xs text-foreground-muted">
+                      {c.status === "DRAFT" && (mine ? "Waiting for a second admin" : "Ready for your review")}
+                      {c.status === "APPROVED" && (mine ? "Waiting for a second admin to publish" : "Ready to publish")}
+                      {c.status === "PUBLISHED" && "Live"}
+                    </td>
+                    <td className="py-2.5">
+                      <div className="flex flex-wrap gap-2">
+                        {c.status === "DRAFT" && <button type="button" disabled={busy || !!blocked} title={blocked || undefined} onClick={() => step(c, "APPROVED")} className="rounded border border-border px-2 py-1 text-xs disabled:opacity-40">Approve</button>}
+                        {c.status === "APPROVED" && <button type="button" disabled={busy || !!blocked} title={blocked || undefined} onClick={() => step(c, "PUBLISHED")} className="rounded border border-border px-2 py-1 text-xs disabled:opacity-40">Publish</button>}
+                        {c.status !== "RETIRED" && <button type="button" disabled={busy} onClick={() => setEditing({ column: c, limits: {} })} className="rounded border border-border px-2 py-1 text-xs">Edit (new draft)</button>}
+                        <button type="button" disabled={busy} onClick={() => showChanges(c)} className="rounded border border-border px-2 py-1 text-xs">What changed</button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {editing && (
+          <form onSubmit={saveEdit} className="mt-4 space-y-3 rounded-lg border border-border p-4">
+            <h3 className="text-sm font-semibold text-foreground">Edit {editing.column.plan_name} v{editing.column.version}: creates a new draft version</h3>
+            <p className="text-xs text-foreground-muted">Only fill in what you want to change; everything else is copied. The live version stays as it is.</p>
+            <LimitFields keys={matrix.keys} values={editing.limits} current={editing.column.cells} onChange={(limits) => setEditing({ ...editing, limits })} />
+            <div className="flex gap-2">
+              <button type="submit" disabled={busy} className={btnCls}>Create new draft</button>
+              <button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-border px-3 py-2 text-sm">Cancel</button>
+            </div>
+          </form>
+        )}
+        {diff && (
+          <div className="mt-4 rounded-lg border border-border p-4" role="region" aria-label="What changed">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-foreground">
+                {diff.column.plan_name} v{diff.version}: what changed{diff.compared_with ? ` since v${diff.compared_with}` : ""}
+              </h3>
+              <button type="button" onClick={() => setDiff(null)} className="text-xs underline">Close</button>
+            </div>
+            {diff.changes.length === 0 ? (
+              <p className="mt-2 text-sm text-foreground-muted">{diff.compared_with ? "No differences." : "This is the first version."}</p>
+            ) : (
+              <ul className="mt-2 space-y-1 text-sm">
+                {diff.changes.map((c) => (
+                  <li key={c.key}><span className="font-medium">{c.label}:</span> {fmtLimit(c.from)} <span aria-hidden="true">&rarr;</span><span className="sr-only">changed to</span> {fmtLimit(c.to)}</li>
+                ))}
+              </ul>
+            )}
           </div>
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Feature Set (JSON)</label>
-            <input value={newVersion.featureSet} onChange={(e) => setNewVersion({ ...newVersion, featureSet: e.target.value })} className={`${inputCls} w-64`} />
-          </div>
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Scale Limits (JSON)</label>
-            <input value={newVersion.scaleLimits} onChange={(e) => setNewVersion({ ...newVersion, scaleLimits: e.target.value })} className={`${inputCls} w-64`} />
-          </div>
-          <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Create Version</button>
-        </form>
-      </SectionCard>
-
-      <SectionCard title="Approve / Publish a Plan Version">
-        <form onSubmit={handleStatusTransition} className="flex flex-wrap items-end gap-2">
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Plan Version ID</label>
-            <input required type="number" value={statusTransition.planVersionId} onChange={(e) => setStatusTransition({ ...statusTransition, planVersionId: e.target.value })} className={`${inputCls} w-32`} />
-          </div>
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Transition To</label>
-            <select value={statusTransition.status} onChange={(e) => setStatusTransition({ ...statusTransition, status: e.target.value })} className={inputCls}>
-              <option value="APPROVED">APPROVED (from DRAFT)</option>
-              <option value="PUBLISHED">PUBLISHED (from APPROVED)</option>
-            </select>
-          </div>
-          <button type="submit" disabled={busy} className={btnCls}>Transition</button>
-        </form>
+        )}
       </SectionCard>
 
       <SectionCard title="Add Entitlement Flag to a Plan Version">

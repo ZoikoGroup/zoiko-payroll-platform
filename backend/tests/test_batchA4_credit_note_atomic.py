@@ -114,14 +114,14 @@ from app.modules.billing.models import (  # noqa: E402
 _n = {"i": 0}
 
 
-def _invoice(total="100.00", status="OPEN"):
+def _invoice(total="100.00", status="OPEN", stripe=True):
     _n["i"] += 1
     org = Organization(organization_name=f"Cn Org {_n['i']}", organization_code=f"CN{_n['i']:03d}",
                        country="Singapore", is_active=True, billing_classification="COMMERCIAL_ACTIVE",
                        charge_enabled=True)
     _db.add(org)
     _db.flush()
-    inv = BillingInvoice(organization_id=org.id, stripe_invoice_id=f"in_CN_{_n['i']}", status=status,
+    inv = BillingInvoice(organization_id=org.id, stripe_invoice_id=(f"in_CN_{_n['i']}" if stripe else None), status=status,
                          total=Decimal(total), tax_amount=Decimal("0"), currency="USD", issued_at=datetime.utcnow())
     _db.add(inv)
     _db.commit()
@@ -407,3 +407,24 @@ def test_migration_backfill_clamps_legacy_history_so_the_constraint_cannot_fail(
     _db.expire_all()
     inv2 = _db.query(BillingInvoice).filter_by(id=inv.id).one()
     assert inv2.amount_credited == Decimal("30.00") and inv2.amount_refunded == Decimal("70.00")
+
+
+def test_manual_invoice_can_be_credited_without_stripe_and_stays_frozen(client, headers):
+    org, inv = _invoice("100.00", stripe=False)                            # a contract (manually billed) invoice
+    with patch.object(stripe.CreditNote, "create", side_effect=AssertionError("no Stripe call for a manual invoice")):
+        r = client.post(f"/api/super-admin/billing/organizations/{org.id}/credit-note", headers=headers,
+                        json={"invoice_id": inv.id, "amount_cents": 4000, "reason": "service credit"})
+    assert r.status_code == 200, r.text
+    _db.expire_all()
+    inv = _db.query(BillingInvoice).filter_by(id=inv.id).one()
+    assert inv.amount_credited == Decimal("40.00") and inv.total == Decimal("100.00")
+    note = _db.query(BillingCreditNote).filter_by(invoice_id=inv.id).one()
+    assert note.stripe_credit_note_id is None
+    doc = _db.query(BillingDocument).filter_by(credit_note_id=note.id).one()
+    assert doc.number.startswith("ZP-CN-")
+    over = client.post(f"/api/super-admin/billing/organizations/{org.id}/credit-note", headers=headers,
+                       json={"invoice_id": inv.id, "amount_cents": 6001, "reason": "too much"})
+    assert over.status_code == 400
+    neither = client.post(f"/api/super-admin/billing/organizations/{org.id}/credit-note", headers=headers,
+                          json={"amount_cents": 100, "reason": "x"})
+    assert neither.status_code == 422

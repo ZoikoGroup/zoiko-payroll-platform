@@ -9,7 +9,7 @@
  *   POST /billing/checkout        → create Stripe Checkout Session
  *   POST /billing/checkout/confirm → activate from a paid Checkout Session
  */
-import { api } from "./api";
+import { api, API_BASE_URL, getAccessToken } from "./api";
 
 /** Fetch all publicly listed plans with their entitlement flags. */
 export const listPublishedPlans = () => api.get("/api/billing/plans");
@@ -87,3 +87,34 @@ export const createBillingPortalSession = () =>
 /** Schedule cancellation at the end of the current Stripe billing period. */
 export const cancelMySubscription = () =>
   api.post("/api/billing/cancel");
+
+/** The bell: this user's in-app notifications ({ unread, notifications: [{ id, kind, title, body, link, createdAt, read }] }). */
+export const getMyNotifications = () => api.get("/api/billing/my-notifications");
+export const markNotificationRead = (id) => api.post(`/api/billing/my-notifications/${id}/read`, {});
+export const markAllNotificationsRead = () => api.post("/api/billing/my-notifications/read-all", {});
+
+/** Every billing document (invoices, receipts, credit notes, order forms) this organization received. */
+export const listMyDocuments = () => api.get("/api/billing/my-subscription/documents");
+
+/** Download a document's PDF (stored Zoiko PDF, or Stripe's own copy opened in a new tab). */
+export async function downloadMyDocument(document) {
+  const token = getAccessToken();
+  const res = await fetch(`${API_BASE_URL}/api/billing/my-subscription/documents/${document.id}/pdf`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    throw new Error(detail?.detail || "This document has no PDF available.");
+  }
+  if ((res.headers.get("content-type") || "").includes("application/pdf")) {
+    const url = URL.createObjectURL(await res.blob());
+    const a = window.document.createElement("a");
+    a.href = url;
+    a.download = `${document.number || `document-${document.id}`}.pdf`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return;
+  }
+  const links = await res.json();
+  window.open(links.url || links.pdfUrl || links.hostedUrl, "_blank", "noopener,noreferrer");
+}

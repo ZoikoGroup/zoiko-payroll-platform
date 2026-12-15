@@ -391,6 +391,14 @@ class BillingInvoice(Base):
     tax_amount = Column(Numeric(12, 2), default=0, nullable=False)
     currency = Column(String(3), nullable=False)
     issued_at = Column(DateTime, nullable=True)
+    # Invoice number (Zoiko ZP-INV for manually billed invoices, Stripe's own for card
+    # invoices), the date payment is due, and when it was actually paid. An issued
+    # invoice's number/amounts/dates are frozen (see _issued_invoice_is_immutable):
+    # corrections are credit notes.
+    number = Column(String(40), nullable=True, unique=True)
+    due_date = Column(Date, nullable=True)
+    paid_at = Column(DateTime, nullable=True)
+    subtotal = Column(Numeric(12, 2), nullable=True)
     # Sum of credit notes / refunds issued against this invoice (Batch A item 4
     # and follow-up). The check constraint is the DB-level guarantee that
     # credits + refunds never exceed the invoice total.
@@ -566,6 +574,11 @@ class EnterpriseOrderForm(Base):
     term_start = Column(Date, nullable=False)
     term_end = Column(Date, nullable=True)
     signed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    # DRAFT (prepared) -> SENT (emailed for signature) -> ACCEPTED (signed: the subscription is active). A form
+    # recorded directly as already signed is ACCEPTED at once. Only an ACCEPTED form affects billing.
+    acceptance_status = Column(String(12), nullable=False, default="ACCEPTED", server_default="ACCEPTED")
+    sent_at = Column(DateTime, nullable=True)
+    accepted_at = Column(DateTime, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -659,6 +672,26 @@ class BillingStripeEvent(Base):
     completed_at = Column(DateTime, nullable=True)
 
 
+_INVOICE_FROZEN_FIELDS = ("organization_id", "subscription_id", "stripe_invoice_id", "total", "tax_amount", "subtotal",
+                          "currency", "issued_at", "number", "due_date")
+
+
+@event.listens_for(BillingInvoice, "before_update")
+def _issued_invoice_is_immutable(mapper, connection, target):
+    """An issued invoice is never edited, only credited: its amounts, number, dates and owner are frozen once set.
+    Only status, paid_at and the credited/refunded totals move. Filling in a field that was still empty (for example the
+    number right after issuing) is allowed."""
+    from sqlalchemy import select
+
+    table = BillingInvoice.__table__
+    stored = connection.execute(select(*[table.c[n] for n in _INVOICE_FROZEN_FIELDS]).where(table.c.id == target.id)).first()
+    if stored is None:
+        return
+    for name, old in zip(_INVOICE_FROZEN_FIELDS, stored):
+        if old is not None and old != getattr(target, name):
+            raise ValueError(f"An issued invoice cannot be edited ({name}). Issue a credit note instead.")
+
+
 @event.listens_for(BillingPlan, "before_update")
 def _plan_code_is_immutable_once_published(mapper, connection, target):
     """A plan's code appears in prices, subscriptions and invoices; once any of
@@ -731,3 +764,20 @@ class BillingDocument(Base):
 
     def __repr__(self):
         return f"<BillingDocument id={self.id} kind={self.kind} number={self.number} org_id={self.organization_id}>"
+
+
+class InAppNotification(Base):
+    """The bell: one row per user per event. dedupe_key makes a replayed webhook or a retried send a no-op."""
+    __tablename__ = "inapp_notifications"
+    __table_args__ = (UniqueConstraint("user_id", "dedupe_key", name="uq_inapp_notification_user_key"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(40), nullable=False)
+    title = Column(String(200), nullable=False)
+    body = Column(Text, nullable=True)
+    link = Column(String(300), nullable=True)
+    dedupe_key = Column(String(120), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    read_at = Column(DateTime, nullable=True)

@@ -24,6 +24,20 @@ export const getEntitlementMatrix = () => apiFetch("/api/super-admin/billing/ent
 export const createBillingPlan = (payload) =>
   apiFetch("/api/super-admin/billing/plans", { method: "POST", body: payload });
 
+// "Create plan" form: plan + first DRAFT version (limits/features) + DRAFT price, awaiting a second admin.
+export const createPlanWithDraft = (payload) =>
+  apiFetch("/api/super-admin/billing/plans/with-draft", { method: "POST", body: payload });
+
+// "Edit" = a new DRAFT version copied from this one with the changes applied.
+export const clonePlanVersion = (planVersionId, changes) =>
+  apiFetch(`/api/super-admin/billing/plan-versions/${planVersionId}/clone`, { method: "POST", body: { changes } });
+
+export const getPlanVersionChanges = (planVersionId) =>
+  apiFetch(`/api/super-admin/billing/plan-versions/${planVersionId}/changes`);
+
+export const transitionPriceItem = (itemId, status) =>
+  apiFetch(`/api/super-admin/billing/price-catalog/items/${itemId}/status`, { method: "PUT", body: { status } });
+
 export const createBillingPlanVersion = (planId, payload) =>
   apiFetch(`/api/super-admin/billing/plans/${planId}/versions`, { method: "POST", body: payload });
 
@@ -54,6 +68,19 @@ export const listOrderForms = () => apiFetch("/api/super-admin/billing/order-for
 
 export const listOrderFormEligibleOrgs = () =>
   apiFetch("/api/super-admin/billing/order-form-eligible-orgs").then((data) => data.organizations || []);
+
+// Draft -> send -> accept. Nothing is activated until accept.
+export const draftOrderForm = (organizationId, payload) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/draft`, {
+    method: "POST",
+    body: payload,
+  });
+
+export const sendOrderForm = (organizationId) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/send`, { method: "POST" });
+
+export const acceptOrderForm = (organizationId) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/accept`, { method: "POST" });
 
 export const getOrderForm = (organizationId) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form`);
@@ -92,6 +119,11 @@ export const markInvoicePaid = (organizationId, invoiceId, payload = {}) =>
     method: "POST",
     body: payload,
   });
+
+// Credit note against one invoice (Stripe invoices also create the Stripe credit note; contract invoices are Zoiko-only).
+// payload: { invoice_id, amount_cents, reason, request_id }
+export const issueCreditNote = (organizationId, payload) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/credit-note`, { method: "POST", body: payload });
 
 // Multipart upload (apiFetch only sends JSON).
 export async function uploadSignedContract(organizationId, file) {
@@ -217,6 +249,11 @@ export const previewBillingEmail = (params) =>
 // -> { mode, smtp_host_set, from_address, from_domain_valid, sandbox_enabled,
 //   sandbox_target, emails_leave_this_server, delivered_status_available, problems }
 export const getEmailHealth = () => apiFetch("/api/super-admin/platform/email-health");
+
+// ── Default payment terms (billing/payment_terms.py) ────────────────────
+export const getPaymentTerms = () => apiFetch("/api/super-admin/billing/payment-terms");
+export const updatePaymentTerms = (days, reason) =>
+  apiFetch("/api/super-admin/billing/payment-terms", { method: "PUT", body: { days, reason } });
 
 // ── Dunning policy (billing/dunning_policy.py) ──────────────────────────
 export const getDunningPolicy = () => apiFetch("/api/super-admin/billing/dunning-policy");

@@ -9,6 +9,8 @@ import {
   getBillingEmailLog,
   getEmailHealth,
   getOrganizationInvoiceDownload,
+  issueCreditNote,
+  markInvoicePaid,
   listBillingDocuments,
   listOrganizationInvoices,
   previewBillingEmail,
@@ -30,6 +32,9 @@ const EVENT_LABEL = {
   "billing.trial_ending": "Trial ending",
   "billing.order_form_issued": "Order form",
   "billing.credit_note_issued": "Credit note",
+  "billing.contract_invoice_issued": "Contract invoice",
+  "billing.contract_expiring": "Contract expiring",
+  "billing.dunning_notice": "Payment reminder (dunning)",
   "commercial.organization_created": "Organization created (welcome)",
   "commercial.evaluation_created": "Trial created (welcome)",
 };
@@ -118,14 +123,28 @@ function PreviewModal({ preview, onClose }) {
 function InvoiceRow({ organizationId, invoice, onSent }) {
   const [busy, setBusy] = useState(null);
   const [note, setNote] = useState(null);
+  const [form, setForm] = useState(null);        // "paid" | "credit" while its inline form is open
+  const [paidOn, setPaidOn] = useState("");
+  const [reference, setReference] = useState("");
+  const [amount, setAmount] = useState("");
+  const [reason, setReason] = useState("");
+  const [requestId] = useState(() => (globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`).slice(0, 36));
   const paid = invoice.status === "PAID";
+  const manual = !invoice.stripe_invoice_id;
+  const unpaid = ["OPEN", "PAST_DUE", "OVERDUE"].includes(invoice.status);
+  const creditable = !["VOID", "REFUNDED", "CREDITED"].includes(invoice.status)
+    && Number(invoice.total) - Number(invoice.amount_credited || 0) - Number(invoice.amount_refunded || 0) > 0;
 
   const download = async () => {
     setBusy("download");
     setNote(null);
     try {
-      const links = await getOrganizationInvoiceDownload(organizationId, invoice.id);
-      window.open(links.pdfUrl || links.hostedUrl, "_blank", "noopener,noreferrer");
+      if (invoice.document_id) {
+        await downloadBillingDocument({ id: invoice.document_id, number: invoice.number });
+      } else {
+        const links = await getOrganizationInvoiceDownload(organizationId, invoice.id);
+        window.open(links.pdfUrl || links.hostedUrl, "_blank", "noopener,noreferrer");
+      }
     } catch (err) {
       setNote({ ok: false, text: err.message || "PDF not available." });
     } finally {
@@ -147,17 +166,56 @@ function InvoiceRow({ organizationId, invoice, onSent }) {
     }
   };
 
+  const submitPaid = async (e) => {
+    e.preventDefault();
+    setBusy("paid");
+    setNote(null);
+    try {
+      await markInvoicePaid(organizationId, invoice.id, { paid_on: paidOn || undefined, payment_reference: reference || undefined });
+      setNote({ ok: true, text: "Marked as paid." });
+      setForm(null);
+      onSent?.();
+    } catch (err) {
+      setNote({ ok: false, text: err.message || "Could not mark it paid." });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const submitCredit = async (e) => {
+    e.preventDefault();
+    setBusy("credit");
+    setNote(null);
+    try {
+      await issueCreditNote(organizationId, {
+        invoice_id: invoice.id, amount_cents: Math.round(Number(amount) * 100), reason, request_id: requestId,
+      });
+      setNote({ ok: true, text: "Credit note issued. The invoice itself is unchanged." });
+      setForm(null);
+      onSent?.();
+    } catch (err) {
+      setNote({ ok: false, text: err.message || "Could not issue the credit note." });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const field = "rounded-lg border border-border bg-surface px-2 py-1 text-xs text-foreground";
   return (
     <li className="py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-sm">
+          {invoice.number && <span className="mr-2 font-semibold text-foreground">{invoice.number}</span>}
           <span className="font-semibold text-foreground">{money(invoice.total, invoice.currency)}</span>
           <span className="ml-2 text-foreground-muted">{formatBillingDate(invoice.issued_at)}</span>
+          {invoice.due_date && !paid && <span className="ml-2 text-foreground-muted">due {formatBillingDate(invoice.due_date)}</span>}
+          {invoice.paid_at && <span className="ml-2 text-foreground-muted">paid {formatBillingDate(invoice.paid_at)}</span>}
+          {Number(invoice.amount_credited) > 0 && <span className="ml-2 text-foreground-muted">credited {money(invoice.amount_credited, invoice.currency)}</span>}
           <span className="ml-2"><StatusPill status={paid ? "active" : "pending"} label={invoice.status} /></span>
         </div>
         <div className="flex flex-wrap gap-1.5">
           <button type="button" className={BTN} onClick={download} disabled={!!busy}>
-            {busy === "download" ? spin : <Download size={13} />} Stripe PDF
+            {busy === "download" ? spin : <Download size={13} />} {invoice.document_id ? "PDF" : "Stripe PDF"}
           </button>
           <button type="button" className={BTN} onClick={() => resend(paid ? "invoice" : "both")} disabled={!!busy}>
             {busy === "invoice" || busy === "both" ? spin : <Send size={13} />} {paid ? "Resend invoice" : "Resend notice"}
@@ -167,8 +225,28 @@ function InvoiceRow({ organizationId, invoice, onSent }) {
               {busy === "receipt" ? spin : <Receipt size={13} />} Resend receipt
             </button>
           )}
+          {manual && unpaid && (
+            <button type="button" className={BTN} onClick={() => setForm(form === "paid" ? null : "paid")} disabled={!!busy}>Mark paid</button>
+          )}
+          {creditable && (
+            <button type="button" className={BTN} onClick={() => setForm(form === "credit" ? null : "credit")} disabled={!!busy}>Credit note</button>
+          )}
         </div>
       </div>
+      {form === "paid" && (
+        <form onSubmit={submitPaid} className="mt-2 flex flex-wrap items-end gap-2">
+          <label className="text-xs text-foreground-muted">Paid on <input type="date" value={paidOn} onChange={(e) => setPaidOn(e.target.value)} className={`${field} ml-1`} /></label>
+          <label className="text-xs text-foreground-muted">Payment reference <input value={reference} onChange={(e) => setReference(e.target.value)} className={`${field} ml-1`} /></label>
+          <button type="submit" className={BTN} disabled={!!busy}>{busy === "paid" ? spin : null} Confirm paid</button>
+        </form>
+      )}
+      {form === "credit" && (
+        <form onSubmit={submitCredit} className="mt-2 flex flex-wrap items-end gap-2">
+          <label className="text-xs text-foreground-muted">Amount ({invoice.currency}) <input required type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} className={`${field} ml-1 w-24`} /></label>
+          <label className="text-xs text-foreground-muted">Reason <input required value={reason} onChange={(e) => setReason(e.target.value)} className={`${field} ml-1 w-56`} /></label>
+          <button type="submit" className={BTN} disabled={!!busy}>{busy === "credit" ? spin : null} Issue credit note</button>
+        </form>
+      )}
       {note && <p className={`mt-1 text-xs ${note.ok ? "text-success" : "text-error"}`}>{note.text}</p>}
     </li>
   );
