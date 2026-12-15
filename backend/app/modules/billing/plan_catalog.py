@@ -539,3 +539,88 @@ def publish_price_item(db: Session, item_id: int, actor_user_id: int) -> Billing
 
 def list_price_items(db: Session):
     return db.query(BillingPriceCatalogItem).order_by(BillingPriceCatalogItem.id.desc()).all()
+
+
+# ── Create plan (with price + limits), edit = new draft version, what changed ──
+
+def _clean_flags(flags: Optional[dict]) -> dict:
+    """{feature_key: limit_value} where None = on / unlimited and 0 = off. Unknown keys are refused."""
+    from app.modules.billing.feature_keys import ENTITLEMENT_REGISTRY
+
+    out = {}
+    for key, value in (flags or {}).items():
+        if key not in ENTITLEMENT_REGISTRY:
+            raise BadRequestException(f"Unknown feature or limit: {key}.")
+        if value is None:
+            out[key] = None
+        elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise BadRequestException(f"'{key}' must be empty (unlimited / on), 0 (off) or a whole number.")
+        else:
+            out[key] = value
+    return out
+
+
+def create_plan_with_draft(db: Session, *, code: str, name: str, flags: Optional[dict], monthly_price,
+                           currency: str, actor_user_id: int) -> dict:
+    """The 'Create plan' form: the plan, its first DRAFT version with the chosen limits/features, and (when a
+    price is given) a DRAFT price for a second admin to approve. Nothing is live until a different Super Admin
+    approves and publishes the version and the price."""
+    clean = _clean_flags(flags)
+    plan = create_plan(db=db, code=code, name=name, actor_user_id=actor_user_id)
+    version = create_plan_version(db, plan.id, {}, {}, actor_user_id)
+    for key, value in clean.items():
+        add_entitlement_flag(db, version.id, key, value, actor_user_id)
+    price = None
+    if monthly_price not in (None, ""):
+        price = propose_price_item(db, component_type=plan.code, currency=currency or "USD", unit_amount=monthly_price,
+                                   actor_user_id=actor_user_id, reason=f"Initial price for new plan {plan.code}")
+    db.refresh(version)
+    return {"plan": plan, "version": version, "price": price}
+
+
+def _flags_of(db: Session, version_id: int) -> dict:
+    return {f.feature_key: f.limit_value for f in
+            db.query(BillingEntitlementFlag).filter(BillingEntitlementFlag.plan_version_id == version_id).all()}
+
+
+def clone_version(db: Session, plan_version_id: int, *, changes: Optional[dict], actor_user_id: int) -> BillingPlanVersion:
+    """'Edit' a plan: a NEW draft version that starts as a copy of this one with `changes` applied (a PUBLISHED
+    version is never edited). The author of the new version is the caller, so a different admin must approve it."""
+    source = db.query(BillingPlanVersion).filter(BillingPlanVersion.id == plan_version_id).first()
+    if source is None:
+        raise NotFoundException("Plan version", plan_version_id)
+    clean = _clean_flags(changes)
+    flags = {**_flags_of(db, source.id), **clean}
+    version = create_plan_version(db, source.plan_id, dict(source.feature_set or {}), dict(source.scale_limits or {}),
+                                  actor_user_id)
+    for key, value in flags.items():
+        add_entitlement_flag(db, version.id, key, value, actor_user_id)
+    return version
+
+
+def diff_versions(db: Session, plan_version_id: int, against_id: Optional[int] = None) -> dict:
+    """What changed in a version compared with another (default: the plan's previous version)."""
+    from app.modules.billing.feature_keys import ENTITLEMENT_REGISTRY
+
+    version = db.query(BillingPlanVersion).filter(BillingPlanVersion.id == plan_version_id).first()
+    if version is None:
+        raise NotFoundException("Plan version", plan_version_id)
+    if against_id is None:
+        previous = (db.query(BillingPlanVersion).filter(BillingPlanVersion.plan_id == version.plan_id,
+                                                        BillingPlanVersion.version < version.version)
+                    .order_by(BillingPlanVersion.version.desc()).first())
+    else:
+        previous = db.query(BillingPlanVersion).filter(BillingPlanVersion.id == against_id).first()
+        if previous is None:
+            raise NotFoundException("Plan version", against_id)
+    new_flags = _flags_of(db, version.id)
+    old_flags = _flags_of(db, previous.id) if previous else {}
+    changes = []
+    for key in sorted(set(new_flags) | set(old_flags)):
+        before = ("absent" if key not in old_flags else old_flags[key])
+        after = ("absent" if key not in new_flags else new_flags[key])
+        if before != after:
+            meta = ENTITLEMENT_REGISTRY.get(key, {})
+            changes.append({"key": key, "label": meta.get("label", key), "from": before, "to": after})
+    return {"version": version.version, "plan_version_id": version.id,
+            "compared_with": previous.version if previous else None, "changes": changes}

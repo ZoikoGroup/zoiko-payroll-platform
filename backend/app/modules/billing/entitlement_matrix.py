@@ -74,6 +74,12 @@ def build_entitlement_matrix(db: Session) -> dict:
                     .order_by(BillingPlanVersion.version.desc()).all())
         current = next((v for v in versions if v.status == PlanVersionStatus.PUBLISHED.value), None)
         price = _price_usd(db, plan.code)
+        pending_prices = [{"id": i.id, "currency": i.currency, "amount": str(i.unit_amount), "status": i.status,
+                           "created_by_user_id": i.created_by_user_id}
+                          for i in db.query(BillingPriceCatalogItem).filter(
+                              BillingPriceCatalogItem.component_type == plan.code,
+                              BillingPriceCatalogItem.status.in_([CatalogItemStatus.DRAFT.value,
+                                                                  CatalogItemStatus.APPROVED.value])).all()]
         for v in versions:
             codes_with_versions.add(plan.code)
             flags = flags_by_version.get(v.id, {})
@@ -83,6 +89,9 @@ def build_entitlement_matrix(db: Session) -> dict:
                 "is_current": current is not None and v.id == current.id,
                 "published_at": v.published_at.isoformat() + "Z" if v.published_at else None,
                 "monthly_price_usd": price,
+                "created_by_user_id": v.created_by_user_id, "approved_by_user_id": v.approved_by_user_id,
+                "published_by_user_id": v.published_by_user_id,
+                "pending_prices": pending_prices,
                 "note": ENTERPRISE_NOTE if plan.code == "ENTERPRISE" else None,
                 "cells": {k["key"]: cell_for(k["kind"], k["key"] in flags, flags.get(k["key"])) for k in keys},
             })

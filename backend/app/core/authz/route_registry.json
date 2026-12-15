@@ -2049,6 +2049,78 @@
   },
   {
    "method": "GET",
+   "path": "/api/billing/my-notifications",
+   "data_class": "self",
+   "action": "read",
+   "resource": "my-notifications",
+   "principals": [
+    "assisted_access",
+    "employee",
+    "machine_client",
+    "org_admin",
+    "payroll_admin",
+    "platform_security",
+    "super_admin",
+    "support_operator",
+    "support_temp"
+   ],
+   "scope_level": "self",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/billing/my-notifications/read-all",
+   "data_class": "self",
+   "action": "create",
+   "resource": "read-all",
+   "principals": [
+    "assisted_access",
+    "employee",
+    "machine_client",
+    "org_admin",
+    "payroll_admin",
+    "platform_security",
+    "super_admin",
+    "support_operator",
+    "support_temp"
+   ],
+   "scope_level": "self",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/billing/my-notifications/{notification_id}/read",
+   "data_class": "self",
+   "action": "create",
+   "resource": "read",
+   "principals": [
+    "assisted_access",
+    "employee",
+    "machine_client",
+    "org_admin",
+    "payroll_admin",
+    "platform_security",
+    "super_admin",
+    "support_operator",
+    "support_temp"
+   ],
+   "scope_level": "self",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/billing/my-subscription",
    "data_class": "self",
    "action": "read",
@@ -2079,6 +2151,38 @@
    "data_class": "tenant_config",
    "action": "create",
    "resource": "billing-portal",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/billing/my-subscription/documents",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "documents",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/billing/my-subscription/documents/{document_id}/pdf",
+   "data_class": "tenant_config",
+   "action": "export",
+   "resource": "pdf",
    "principals": [
     "org_admin"
    ],
@@ -25339,10 +25443,42 @@
   },
   {
    "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/accept",
+   "data_class": "platform",
+   "action": "approve",
+   "resource": "accept",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/change",
    "data_class": "platform",
    "action": "create",
    "resource": "change",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/draft",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "draft",
    "principals": [
     "super_admin"
    ],
@@ -25403,6 +25539,22 @@
   },
   {
    "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/send",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "send",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/signed-contract",
    "data_class": "platform",
    "action": "create",
@@ -25439,6 +25591,38 @@
    "data_class": "platform",
    "action": "create",
    "resource": "sync-stripe",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/plan-versions/{plan_version_id}/changes",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "changes",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/plan-versions/{plan_version_id}/clone",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "clone",
    "principals": [
     "super_admin"
    ],
@@ -25487,6 +25671,22 @@
    "data_class": "platform",
    "action": "create",
    "resource": "plans",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/plans/with-draft",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "with-draft",
    "principals": [
     "super_admin"
    ],

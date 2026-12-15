@@ -16,7 +16,7 @@ check to any OTHER module's router — that wiring is a separate, later task.
 import logging
 from typing import List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy.orm import Session
 
@@ -90,6 +90,45 @@ def create_plan_version(
     return plan_catalog.create_plan_version(
         db, plan_id, data.feature_set, data.scale_limits, actor_user_id=current_user.id
     )
+
+
+class PlanWithDraftCreate(BaseModel):
+    code: str
+    name: str = Field(..., min_length=2, max_length=100)
+    monthly_price: Optional[Decimal] = None
+    currency: str = "USD"
+    flags: dict = Field(default_factory=dict)      # {feature_key: limit}; empty = unlimited / on, 0 = off
+
+
+class PlanVersionClone(BaseModel):
+    changes: dict = Field(default_factory=dict)
+
+
+@router.post("/plans/with-draft")
+def create_plan_with_draft(data: PlanWithDraftCreate, current_user=Depends(get_current_super_admin),
+                           db: Session = Depends(get_db)):
+    """'Create plan' form: plan + first DRAFT version (limits/features) + DRAFT price, all awaiting a second admin."""
+    out = plan_catalog.create_plan_with_draft(
+        db, code=data.code, name=data.name, flags=data.flags, monthly_price=data.monthly_price,
+        currency=data.currency, actor_user_id=current_user.id)
+    return {"plan": {"id": out["plan"].id, "code": out["plan"].code, "name": out["plan"].name},
+            "version": {"id": out["version"].id, "version": out["version"].version, "status": out["version"].status},
+            "price": _price_item_view(out["price"]) if out["price"] else None}
+
+
+@router.post("/plan-versions/{plan_version_id}/clone")
+def clone_plan_version(plan_version_id: int, data: PlanVersionClone, current_user=Depends(get_current_super_admin),
+                       db: Session = Depends(get_db)):
+    """'Edit' = a new DRAFT version copied from this one with the given changes."""
+    v = plan_catalog.clone_version(db, plan_version_id, changes=data.changes, actor_user_id=current_user.id)
+    return {"id": v.id, "plan_id": v.plan_id, "version": v.version, "status": v.status}
+
+
+@router.get("/plan-versions/{plan_version_id}/changes")
+def plan_version_changes(plan_version_id: int, against: Optional[int] = None,
+                         current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """'What changed' against the previous version (or `against`)."""
+    return plan_catalog.diff_versions(db, plan_version_id, against)
 
 
 class PriceItemProposal(BaseModel):
@@ -438,7 +477,9 @@ def list_organization_invoices(
     )
     return {"invoices": [
         {"id": i.id, "stripe_invoice_id": i.stripe_invoice_id, "status": i.status, "total": i.total,
-         "tax_amount": i.tax_amount, "currency": i.currency, "issued_at": i.issued_at}
+         "tax_amount": i.tax_amount, "currency": i.currency, "issued_at": i.issued_at,
+         "number": i.number, "due_date": i.due_date, "paid_at": i.paid_at,
+         "subtotal": i.subtotal, "amount_credited": i.amount_credited, "amount_refunded": i.amount_refunded,}
         for i in invoices
     ]}
 
@@ -696,6 +737,47 @@ def create_enterprise_order_form(
     )
 
 
+@router.post("/organizations/{organization_id}/order-form/draft", response_model=EnterpriseOrderFormResponse)
+def draft_enterprise_order_form(
+    organization_id: int,
+    data: EnterpriseOrderFormCreate,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Prepare an order form (org, price terms, limits, term, start date) WITHOUT activating anything."""
+    from app.modules.billing.enterprise_order_form import create_draft_order_form
+
+    return create_draft_order_form(
+        db, organization_id, data.contract_reference, data.negotiated_scale_limits, data.negotiated_price_terms,
+        data.term_start, data.term_end, current_user.id)
+
+
+@router.post("/organizations/{organization_id}/order-form/send", response_model=EnterpriseOrderFormResponse)
+def send_enterprise_order_form(
+    organization_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Email the order form to the organization's billing contacts for signature (can be sent again)."""
+    from app.modules.billing.enterprise_order_form import send_order_form
+
+    return send_order_form(db, organization_id, actor_user_id=current_user.id)
+
+
+@router.post("/organizations/{organization_id}/order-form/accept", response_model=EnterpriseOrderFormResponse)
+def accept_enterprise_order_form(
+    organization_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Record the sent order form as signed/accepted. Accepting activates the Enterprise subscription."""
+    from app.modules.billing.enterprise_order_form import accept_order_form, get_order_form
+
+    form = get_order_form(db, organization_id)
+    _guard_contract_countries(db, organization_id, form.negotiated_scale_limits, current_user, False, None)
+    return accept_order_form(db, organization_id, actor_user_id=current_user.id)
+
+
 def _guard_contract_countries(db: Session, organization_id: int, limits: Optional[dict], current_user,
                               override: bool, override_reason: Optional[str]) -> None:
     """Negotiated max_jurisdictions below the org's active countries is
@@ -798,6 +880,7 @@ def issue_enterprise_contract_invoice(
     invoice, document = issue_contract_invoice(
         db, organization_id, actor_user_id=current_user.id, period_start=data.period_start,
         period_end=data.period_end, amount=data.amount, currency=data.currency, note=data.note or "",
+        due_date=data.due_date,
     )
     return {"invoice_id": invoice.id, "status": invoice.status, "document": documents.document_summary(document)}
 
