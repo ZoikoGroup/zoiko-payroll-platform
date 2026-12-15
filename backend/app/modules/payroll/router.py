@@ -140,7 +140,7 @@ from app.modules.payroll.schemas import (
     EmployeeBenefitValuationCreate, EmployeeBenefitValuationResponse,
     UKEmployeeReportGenerateRequest, UKEpsGenerateRequest,
     CAPd7aGenerateRequest,
-    GYMonthlyReportGenerateRequest,
+    GYMonthlyReportGenerateRequest, GYAnnualReportGenerateRequest,
     JMAnnualReportGenerateRequest,
     SGAnnualReportGenerateRequest,
     SGIr21CaseCreateRequest,
@@ -4186,6 +4186,21 @@ def generate_gy_nis_schedule(
     return service.generate_gy_nis_schedule(
         db, current_user.organization_id, data.report_template_id, data.year, data.month,
         actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/guyana/reports/form2", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Guyana GRA Form 2 annual employer return — employer-wide, sums every finalized payslip in the calendar year and checks it against the monthly Form 5 returns",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_gy_form_2(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_gy_form_2(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
     )
 
 

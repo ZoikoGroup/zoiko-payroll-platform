@@ -3273,6 +3273,11 @@ class GYMonthlyReportGenerateRequest(BaseModel):
     month: int  # 1-12
 
 
+class GYAnnualReportGenerateRequest(BaseModel):
+    report_template_id: int
+    year: int
+
+
 class JMAnnualReportGenerateRequest(BaseModel):
     report_template_id: int
     year: int

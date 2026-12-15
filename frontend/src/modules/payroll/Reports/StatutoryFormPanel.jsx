@@ -4,6 +4,7 @@ import { CalendarClock, ExternalLink, FileText, Loader2 } from "lucide-react";
 import {
   generateAuSuperstream,
   generateCaEmployeeForm,
+  generateGyForm2,
   generateIndiaForm122,
   generateIndiaForm123,
   generateIndiaForm124,
@@ -21,6 +22,7 @@ import INForm138Panel from "./INForm138Panel";
 //   in_form_138               quarter-level, employer-wide (INForm138Panel)
 //   in_form_130 / in_form_122 / in_form_123 / in_form_124  one document per employee
 //   ca_employee_form          one statement per employee (TD1, TD1X, TP-1015.3-V, CPT30, ...)
+//   gy_form_2                 one employer-wide return per calendar year
 //   generic_run / au_superstream  one finalized payroll run of this country
 //   dedicated                 generated from the country's own workspace
 
@@ -216,6 +218,41 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
   );
 }
 
+function YearFormPanel({ form, onGenerated }) {
+  const { years, year, setYear, selected } = useYear(form);
+  const [status, setStatus] = useState("idle");
+  const [message, setMessage] = useState("");
+
+  async function handleGenerate() {
+    setStatus("generating");
+    setMessage("");
+    try {
+      const report = await generateGyForm2({ reportTemplateId: selected.templateId, year: Number(year) });
+      const check = report.reconciliation?.status === "ATTENTION"
+        ? " Some months have no matching Form 5 — see the report's Form 5 check."
+        : "";
+      setStatus("done");
+      setMessage(`Generated — report #${report.id}. It is listed in Report History.${check}`);
+      onGenerated?.(report);
+    } catch (err) {
+      setStatus("error");
+      setMessage(err.message || "Could not generate this return.");
+    }
+  }
+
+  return (
+    <>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <YearSelect years={years} year={year} setYear={setYear} />
+      </div>
+      <div className="mt-4 flex justify-end">
+        <GenerateButton busy={status === "generating"} disabled={!selected} onClick={handleGenerate} label={`Generate ${form.name}`} />
+      </div>
+      <Result status={status} message={message} />
+    </>
+  );
+}
+
 export default function StatutoryFormPanel({ form, country, countryName, runs = [], onGenerated }) {
   const [year, setYear] = useState(form.years[0]?.reportingYear || "");
 
@@ -260,6 +297,8 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
             Open Compliance <ExternalLink size={13} />
           </Link>
         </div>
+      ) : form.generator === "gy_form_2" ? (
+        <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
       ) : (

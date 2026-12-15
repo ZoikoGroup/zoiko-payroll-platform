@@ -149,6 +149,24 @@ def _seed_template(db, *, template_key, name, report_type, country, reporting_ye
     return template
 
 
+def gy_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Guyana's 2026
+    filings, per ZP-GY-ENG-001 — see the call site in run()."""
+    import calendar as _calendar
+    from datetime import timedelta
+
+    rows = []
+    for month in range(1, 13):
+        month_end = date(2026, month, _calendar.monthrange(2026, month)[1])
+        label = month_end.strftime("%B 2026")
+        rows.append(("GY_FORM_5", f"2026-{month:02d}", label, month_end + timedelta(days=14)))
+        rows.append(("GY_NIS_SCHEDULE", f"2026-{month:02d}", label,
+                     date(2026 + (month == 12), month % 12 + 1, 15)))
+    rows.append(("GY_FORM_2", "ANNUAL", "Calendar year 2026", date(2027, 2, 28)))
+    rows.append(("FORM_7B", "ANNUAL", "Calendar year 2026", date(2027, 2, 28)))
+    return rows
+
+
 def run():
     db = SessionLocal()
     try:
@@ -983,6 +1001,27 @@ def run():
             ],
         )
 
+        print("Seeding Guyana GRA Form 2 annual employer return, employer-wide (rows + Form 5 check computed by generate_gy_form_2)...")
+        _seed_template(
+            db, template_key="GY-FORM-2", name="GRA Form 2 — Annual Employer Return", report_type="GY_FORM_2",
+            country="GY", reporting_year="2026", document_scope="AGGREGATE",
+            components=[
+                ("employer_info", "Employer Information", [
+                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_gra_tin", "GRA TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                ]),
+                # Real-column placeholders only, as for Form 5 above — the values
+                # are computed by generate_gy_form_2.
+                ("totals", "Employer Totals (Year)", [
+                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                    ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                    ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                ]),
+            ],
+        )
+
         print("Seeding Guyana Form 7B annual employee earnings statement, per-employee...")
         _seed_template(
             db, template_key="GY-FORM-7B", name="Form 7B — Annual Employee Earnings Statement", report_type="FORM_7B",
@@ -1006,6 +1045,21 @@ def run():
                 ]),
             ],
         )
+
+        # Guyana 2026 filing calendar, as printed in ZP-GY-ENG-001: Form 5
+        # within 14 days after each income-tax month; NIS Electronic Schedule
+        # the 15th of the following month; Form 2 and Form 7B on or before
+        # 28 February of the following year. Seeded as Draft for a Super
+        # Admin to check and activate.
+        print("Seeding Guyana 2026 filing calendar (Form 5, NIS schedule, Form 2, Form 7B)...")
+        for report_type, period_key, period_label, due in gy_filing_calendar_2026():
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="GY", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print("  seeded 26 Guyana due dates (Draft).")
 
         print("Seeding Jamaica payroll statement (PAYE/NIS/NHT/Education Tax/HEART), per-employee...")
         _seed_template(

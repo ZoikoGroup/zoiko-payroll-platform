@@ -85,6 +85,19 @@ def test_canada_employee_declaration_forms_use_the_employee_form_generator(db, o
         assert form["filingCalendar"] == []
 
 
+def test_guyana_form_2_uses_the_annual_generator(db, organization, monkeypatch):
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("GY", ["GY"]))
+    _template(db, "GY-FORM-2", "GY", "GY_FORM_2", year="2026", status="Active")
+    db.add(StatutoryFilingCalendar(jurisdiction_country="GY", report_type="GY_FORM_2", reporting_year="2026",
+                                   period_key="ANNUAL", period_label="Calendar year 2026", due_date=date(2027, 2, 28),
+                                   status="Active"))
+    db.commit()
+
+    guyana = _forms(service.list_report_catalog_for_org(db, organization.id), "GY")
+    assert guyana["GY_FORM_2"]["generator"] == "gy_form_2"
+    assert [c["dueDate"] for c in guyana["GY_FORM_2"]["filingCalendar"]] == ["2027-02-28"]
+
+
 def test_draft_or_superseded_forms_are_hidden_and_active_wins(db, organization, four_countries):
     _template(db, "IN-FORM-130", "IN", "FORM_130", status="Draft")
     _template(db, "IN-FORM-123", "IN", "FORM_123", status="Superseded")

@@ -11559,6 +11559,12 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (Insurable Earnings / NIS)"),
     ],
+    # GRA Form 2 — per YEAR, employer-level; per-employee rows and the
+    # Form 5 reconciliation are computed by generate_gy_form_2 directly.
+    "GY_FORM_2": [
+        ("employer_info", "Employer Information"),
+        ("totals", "Employer Totals (Year)"),
+    ],
     # Form 7B — per EMPLOYEE, annual (calendar-year-end), no PayrollRun.
     # Real fields resolved by the generic generate_uk_employee_report
     # mapper (SUM_YTD over real PayslipItem columns) — no bespoke
@@ -13126,6 +13132,7 @@ _CATALOG_GENERATORS = {
     ("IN", "FORM_122"): "in_form_122",
     ("IN", "FORM_124"): "in_form_124",
     **{("CA", report_type): "ca_employee_form" for report_type in CA_EMPLOYEE_FORM_REPORT_TYPES},
+    ("GY", "GY_FORM_2"): "gy_form_2",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -15844,7 +15851,7 @@ def generate_ca_pd7a(
 # this platform today, so they are left out of the row rather than
 # fabricated. Only real, engine-computed figures (gross pay, PAYE
 # withheld, NIS employee/employer) are populated. Form 2 (Guyana's
-# annual employer return) is deliberately deferred, per plan.
+# annual employer return) is generate_gy_form_2 below.
 
 _GY_REPORT_FINALIZED_STATUSES = (
     PayrollStatus.APPROVED, PayrollStatus.AUTHORIZED, PayrollStatus.PAID, PayrollStatus.CLOSED,
@@ -16068,6 +16075,122 @@ def generate_gy_nis_schedule(
         reporting_year=str(year), reporting_period=f"{year}-{month:02d}",
         status="Generated", generated_by_id=actor_id,
         rendered_data=rendered_data, reconciliation=None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    row.document_scope = template.document_scope
+    return row
+
+
+# ── Guyana: GRA Form 2 annual employer return (ZP-GY-ENG-001) ─────────
+# Annual, employer-wide, due on or before 28 February of the following
+# year: every employee's year totals plus employer totals, summed from
+# the same FINALIZED GY PayslipItems Form 5 reads (by pay date, 1 Jan -
+# 31 Dec). Also checks the year against the 12 monthly Form 5 returns:
+# a month with payroll but no current Generated Form 5, or a Form 5 whose
+# PAYE total no longer matches that month's payslips, is flagged.
+
+_GY_FORM_2_KNOWN_GAPS = _GY_FORM_5_KNOWN_GAPS + [
+    "This is an internal record of the annual return, not GRA's own submission file format.",
+]
+
+
+def generate_gy_form_2(
+    db: Session, organization_id: int, report_template_id: int, year: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    template = get_report_template(db, report_template_id)
+    if template.report_type != "GY_FORM_2":
+        raise BadRequestException(f"generate_gy_form_2 is only for GY_FORM_2 templates, not {template.report_type!r}.")
+    if template.status != "Active":
+        raise BadRequestException(template_not_active_message(template))
+    period_start, period_end = date(year, 1, 1), date(year, 12, 31)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+
+    items = _gy_month_finalized_items(db, organization_id, period_start, period_end)
+    employee_rows = _gy_employee_rows(db, items)
+
+    z = Decimal("0")
+    total_salary_wages = sum((i.gross_pay or z for i in items), z)
+    total_paye = sum((i.tds or z for i in items), z)
+    total_nis_employee = sum((i.social_security or z for i in items), z)
+    total_nis_employer = sum((i.employer_social_security or z for i in items), z)
+
+    box_values = {
+        "employer_name": company.name if company else None,
+        "employer_gra_tin": company.tax_no if company else None,
+        "total_employee_count": len(employee_rows),
+        "total_salary_wages": float(total_salary_wages),
+        "total_paye_tax_deducted": float(total_paye),
+        "total_nis_employee": float(total_nis_employee),
+        "total_nis_employer": float(total_nis_employer),
+    }
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+
+    # Form 5 reconciliation, month by month.
+    form_5_by_month = {
+        r.reporting_period: r
+        for r in db.query(GeneratedReport).filter(
+            GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "GY_FORM_5",
+            GeneratedReport.status == "Generated", GeneratedReport.reporting_year == str(year),
+        )
+    }
+    months = []
+    for month in range(1, 13):
+        m_start, m_end = _gy_month_date_range(year, month)
+        month_items = [i for i in items if i.payroll_run and m_start <= i.payroll_run.pay_date <= m_end]
+        payslip_paye = float(sum((i.tds or z for i in month_items), z))
+        form_5 = form_5_by_month.get(f"{year}-{month:02d}")
+        form_5_paye = (((form_5.rendered_data or {}).get("employerTotals") or {}).get("total_paye_tax_deducted")
+                       if form_5 else None)
+        if not month_items and form_5 is None:
+            status = "NO_PAYROLL"
+        elif form_5 is None:
+            status = "FORM_5_MISSING"
+        elif form_5_paye is None or abs(float(form_5_paye) - payslip_paye) > 0.005:
+            status = "MISMATCH"
+        else:
+            status = "MATCHED"
+        months.append({
+            "month": month, "payslipPaye": payslip_paye, "form5Paye": form_5_paye,
+            "form5ReportId": form_5.id if form_5 else None, "status": status,
+        })
+    reconciliation = {
+        "status": "OK" if all(m["status"] in ("MATCHED", "NO_PAYROLL") for m in months) else "ATTENTION",
+        "months": months,
+    }
+
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"year": year, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
+        "employeeRows": employee_rows,
+        "employerTotals": box_values,
+        "form5Reconciliation": reconciliation,
+        "knownGaps": _GY_FORM_2_KNOWN_GAPS,
+    }
+
+    scope_key = f"YEAR:{year}"
+    existing = (
+        db.query(GeneratedReport)
+        .filter(
+            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
+            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
+        )
+        .first()
+    )
+    if existing:
+        existing.status = "Superseded"
+        db.add(existing)
+
+    row = GeneratedReport(
+        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
+        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
+        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
+        reporting_year=str(year), reporting_period=None,
+        status="Generated", generated_by_id=actor_id,
+        rendered_data=rendered_data, reconciliation=reconciliation,
     )
     db.add(row)
     db.commit()
