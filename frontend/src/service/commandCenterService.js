@@ -222,3 +222,8 @@ export const getEmailHealth = () => apiFetch("/api/super-admin/platform/email-he
 export const getDunningPolicy = () => apiFetch("/api/super-admin/billing/dunning-policy");
 export const updateDunningPolicy = (policy, reason) =>
   apiFetch("/api/super-admin/billing/dunning-policy", { method: "PUT", body: { policy, reason } });
+
+// ── Issuing entity (billing/issuing_entity.py) ──────────────────────────
+export const getIssuingEntity = () => apiFetch("/api/super-admin/billing/issuing-entity");
+export const updateIssuingEntity = (entity, reason) =>
+  apiFetch("/api/super-admin/billing/issuing-entity", { method: "PUT", body: { entity, reason } });

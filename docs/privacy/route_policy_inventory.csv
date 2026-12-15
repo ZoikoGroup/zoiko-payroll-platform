@@ -1293,6 +1293,8 @@ PUT,/api/super-admin/billing/dunning-policy,platform,update,dunning-policy,super
 GET,/api/super-admin/billing/email-log,platform,read,email-log,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/email-preview,platform,read,email-preview,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/entitlement-matrix,platform,read,entitlement-matrix,super_admin,platform,,,,no,
+GET,/api/super-admin/billing/issuing-entity,platform,read,issuing-entity,super_admin,platform,,,,no,
+PUT,/api/super-admin/billing/issuing-entity,platform,update,issuing-entity,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/order-form-eligible-orgs,platform,read,order-form-eligible-orgs,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/order-forms,platform,read,order-forms,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/convert-trial,platform,create,convert-trial,super_admin,platform,,,,no,

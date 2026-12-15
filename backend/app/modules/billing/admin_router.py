@@ -111,6 +111,30 @@ def _price_item_view(i) -> dict:
             "published_by_user_id": i.published_by_user_id, "replaces_item_id": i.replaces_item_id}
 
 
+class IssuingEntityUpdate(BaseModel):
+    entity: dict
+    reason: str
+
+
+@router.get("/issuing-entity")
+def get_issuing_entity(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.billing import issuing_entity
+
+    entity = issuing_entity.get_entity(db)
+    return {"entity": entity, "configured": entity is not None,
+            "warning": None if entity else issuing_entity.NOT_CONFIGURED_WARNING}
+
+
+@router.put("/issuing-entity")
+def update_issuing_entity(body: IssuingEntityUpdate, current_user=Depends(get_current_super_admin),
+                          db: Session = Depends(get_db)):
+    """Validated and audited (ISSUING_ENTITY_UPDATED). Documents already issued are never changed."""
+    from app.modules.billing import issuing_entity
+
+    return {"entity": issuing_entity.save_entity(db, body.entity, actor_user_id=current_user.id, reason=body.reason),
+            "configured": True, "warning": None}
+
+
 @router.get("/entitlement-matrix")
 def get_entitlement_matrix(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
     """Every plan and version (draft, approved, published, retired), plus
