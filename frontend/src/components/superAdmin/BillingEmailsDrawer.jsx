@@ -32,6 +32,9 @@ const EVENT_LABEL = {
   "billing.trial_ending": "Trial ending",
   "billing.order_form_issued": "Order form",
   "billing.credit_note_issued": "Credit note",
+  "billing.contract_invoice_issued": "Contract invoice",
+  "billing.contract_expiring": "Contract expiring",
+  "billing.dunning_notice": "Payment reminder (dunning)",
   "commercial.organization_created": "Organization created (welcome)",
   "commercial.evaluation_created": "Trial created (welcome)",
 };
