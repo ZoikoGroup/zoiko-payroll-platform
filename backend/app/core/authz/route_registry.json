@@ -20485,6 +20485,26 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/pr/reports/499r3",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "499r3",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/pr/reports/940",
    "data_class": "worker",
    "action": "create",
@@ -20560,6 +20580,48 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/pr/reports/w3pr",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "w3pr",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/pr/reports/withholding-certificate",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "withholding-certificate",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_pr_withholding_certificates",
     "payslip_items"
    ],
    "overridden": false
