@@ -1,7 +1,7 @@
 """New Zealand final pay and rehire (ZP-NZ-ENG-001 Phase 6; SQLite; NZ-021):
 one case per employment, vesting before calculating, four-eyes, a FINAL run
 that ends the employment without zeroing any entitlement, and rehire."""
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -136,11 +136,13 @@ def test_rehire_new_instance_new_anniversaries(db, world):
 
 def test_special_run_kinds(db, world):
     organization, employee, _employment = world
+    # Relative to today (not a fixed date) so the "no payroll before the period ends" guard keeps passing as time moves on.
+    past_pay_date = date.today() - timedelta(days=3)
     run = life.create_special_run(db, organization.id, {
-        "kind": "LUMP_SUM", "payDate": date(2026, 12, 18), "employeeIds": [employee.id],
+        "kind": "LUMP_SUM", "payDate": past_pay_date, "employeeIds": [employee.id],
         "options": {"lumpSumComponent": "BONUS", "ignored": 1}}, 1, "Christmas bonus")
     assert (run.nz_payment_kind, run.nz_run_options, run.period_start) == \
-        ("LUMP_SUM", {"lumpSumComponent": "BONUS"}, date(2026, 12, 18))
+        ("LUMP_SUM", {"lumpSumComponent": "BONUS"}, past_pay_date)
     with pytest.raises(BadRequestException, match="kind must be"):
         life.create_special_run(db, organization.id, {"kind": "CORRECTION", "payDate": END,
                                                       "employeeIds": [employee.id]}, 1, "x")
