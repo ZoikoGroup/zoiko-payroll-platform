@@ -1,7 +1,7 @@
 """Attendance: per-day overtime override; Policy: optional weekly hours per employee category
 
 Revision ID: d1a7e3c9f5b6
-Revises: b6e2a8d4f0c1
+Revises: e9c5a3b7d1f2
 Create Date: 2026-12-15 12:00:00.000000
 
 payroll_attendance_records.overtime_minutes (integer, nullable): NULL (every existing row) = overtime is worked out from the hours exactly as
@@ -15,7 +15,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = 'd1a7e3c9f5b6'
-down_revision: Union[str, Sequence[str], None] = 'b6e2a8d4f0c1'
+down_revision: Union[str, Sequence[str], None] = 'e9c5a3b7d1f2'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

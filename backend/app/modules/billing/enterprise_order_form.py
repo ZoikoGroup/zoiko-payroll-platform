@@ -207,6 +207,10 @@ def _get_form(db: Session, organization_id: int) -> EnterpriseOrderForm:
     return form
 
 
+def get_order_form(db: Session, organization_id: int) -> EnterpriseOrderForm:
+    return _get_form(db, organization_id)
+
+
 # ── Record ───────────────────────────────────────────────────────────────
 
 def record_order_form(
@@ -252,8 +256,24 @@ def record_order_form(
         term_start=term_start,
         term_end=term_end,
         signed_by=signed_by_user_id,
+        acceptance_status=ACCEPTED,
+        accepted_at=datetime.utcnow(),
     )
     db.add(order_form)
+    _activate_order_form(db, org, order_form, signed_by_user_id)
+    db.commit()
+    db.refresh(order_form)
+
+    _issue_order_form_document(db, order_form, signed_by_user_id)
+    return order_form
+
+
+def _activate_order_form(db: Session, org, order_form: EnterpriseOrderForm, signed_by_user_id: int) -> None:
+    """Everything that makes an accepted order form real (shared by 'record as signed' and 'accept a sent form'):
+    the org becomes billable on the Enterprise route and its subscription is active over the term. Does not commit."""
+    organization_id = org.id
+    contract_reference = order_form.contract_reference
+    term_start = order_form.term_start
 
     org.billing_classification = "COMMERCIAL_ACTIVE"
     org.charge_enabled = True
@@ -282,11 +302,79 @@ def record_order_form(
     db.flush()
     jurisdiction_entitlement.safe_reconcile(db, organization_id, actor_user_id=signed_by_user_id,
                                             reason="enterprise_order_form")
-    db.commit()
-    db.refresh(order_form)
 
-    _issue_order_form_document(db, order_form, signed_by_user_id)
-    return order_form
+
+# ── Draft -> send -> accept ──────────────────────────────────────────────
+
+DRAFT, SENT, ACCEPTED = "DRAFT", "SENT", "ACCEPTED"
+
+
+def _require_accepted(form: EnterpriseOrderForm) -> None:
+    if (form.acceptance_status or ACCEPTED) != ACCEPTED:
+        raise BadRequestException("This order form has not been accepted yet. Send it and record it as signed first.")
+
+
+def create_draft_order_form(db: Session, organization_id: int, contract_reference: str, negotiated_scale_limits: dict,
+                            negotiated_price_terms: dict, term_start: date, term_end: Optional[date],
+                            actor_user_id: int) -> EnterpriseOrderForm:
+    """Prepare an order form without activating anything: no billing change until it is sent and accepted."""
+    from app.modules.organizations.models import Organization
+
+    if db.query(EnterpriseOrderForm).filter(EnterpriseOrderForm.organization_id == organization_id).first():
+        raise AlreadyExistsException("Enterprise Order Form", "organization_id")
+    if db.query(Organization).filter(Organization.id == organization_id).first() is None:
+        raise NotFoundException("Organization", organization_id)
+    if term_end is not None and term_end <= term_start:
+        raise BadRequestException("The term end must be after the term start.")
+    entitlements.assert_no_overlapping_billable_ownership(db, organization_id, BillingAuthority.ENTERPRISE_ORDER_FORM.value)
+    form = EnterpriseOrderForm(
+        organization_id=organization_id, contract_reference=contract_reference,
+        negotiated_scale_limits=negotiated_scale_limits, negotiated_price_terms=negotiated_price_terms,
+        term_start=term_start, term_end=term_end, signed_by=None, acceptance_status=DRAFT)
+    db.add(form)
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id, actor_user_id=actor_user_id, event_type="ENTERPRISE_ORDER_FORM_DRAFTED",
+        payload={"contract_reference": contract_reference, "after": _snapshot(form)}))
+    db.commit()
+    db.refresh(form)
+    return form
+
+
+def send_order_form(db: Session, organization_id: int, *, actor_user_id: int) -> EnterpriseOrderForm:
+    """Email the order form (ZP-OF document) to the organization's billing contacts for signature. May be sent again."""
+    form = _get_form(db, organization_id)
+    if form.acceptance_status == ACCEPTED:
+        raise BadRequestException("This order form is already accepted.")
+    form.acceptance_status, form.sent_at = SENT, datetime.utcnow()
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id, actor_user_id=actor_user_id, event_type="ENTERPRISE_ORDER_FORM_SENT",
+        payload={"contract_reference": form.contract_reference}))
+    db.commit()
+    db.refresh(form)
+    _issue_order_form_document(db, form, actor_user_id, note_prefix="For signature: ")
+    return form
+
+
+def accept_order_form(db: Session, organization_id: int, *, actor_user_id: int) -> EnterpriseOrderForm:
+    """The customer signed: record it as accepted. This is the moment the subscription becomes active."""
+    from app.modules.organizations.models import Organization
+
+    form = _get_form(db, organization_id)
+    if form.acceptance_status == ACCEPTED:
+        raise BadRequestException("This order form is already accepted.")
+    if form.acceptance_status != SENT:
+        raise BadRequestException("Send the order form first, then record it as signed.")
+    org = db.query(Organization).filter(Organization.id == organization_id).first()
+    entitlements.assert_no_overlapping_billable_ownership(db, organization_id, BillingAuthority.ENTERPRISE_ORDER_FORM.value)
+    form.acceptance_status, form.accepted_at, form.signed_by = ACCEPTED, datetime.utcnow(), actor_user_id
+    _activate_order_form(db, org, form, actor_user_id)
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id, actor_user_id=actor_user_id, event_type="ENTERPRISE_ORDER_FORM_ACCEPTED",
+        payload={"contract_reference": form.contract_reference, "after": _snapshot(form)}))
+    db.commit()
+    db.refresh(form)
+    _issue_order_form_document(db, form, actor_user_id, note_prefix="Accepted: ")
+    return form
 
 
 # ── Amend / renew / end ──────────────────────────────────────────────────
@@ -318,6 +406,7 @@ def change_order_form(
     if not (reason or "").strip():
         raise BadRequestException("A reason is required.")
     form = _get_form(db, organization_id)
+    _require_accepted(form)
     sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
     status, _ = contract_status(form, sub)
     if change == CHANGE_AMENDED and status == STATUS_ENDED:
@@ -373,6 +462,7 @@ def end_order_form(db: Session, organization_id: int, *, actor_user_id: int, rea
     if not (reason or "").strip():
         raise BadRequestException("A reason is required.")
     form = _get_form(db, organization_id)
+    _require_accepted(form)
     sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
     status, _ = contract_status(form, sub)
     if status == STATUS_ENDED:
@@ -412,15 +502,17 @@ def end_order_form(db: Session, organization_id: int, *, actor_user_id: int, rea
 def issue_contract_invoice(
     db: Session, organization_id: int, *, actor_user_id: int, period_start: date, period_end: date,
     amount: Optional[Decimal] = None, currency: Optional[str] = None, note: str = "",
+    due_date: Optional[date] = None,
 ):
     """A Zoiko invoice (ZP-INV) for one contract period: a BillingInvoice row
     (OPEN - outstanding until marked paid) plus its numbered PDF, emailed to
     the org's billing contacts. Amount/currency default to the contract's
     fee per billing period."""
-    from app.modules.billing import documents, notifications
+    from app.modules.billing import documents, notifications, payment_terms
     from app.modules.billing.models import BillingDocumentKind, BillingInvoice, BillingInvoiceLine
 
     form = _get_form(db, organization_id)
+    _require_accepted(form)
     if period_end < period_start:
         raise BadRequestException("The period end must not be before the period start.")
     default_currency, default_amount = invoice_amount_for_period(form)
@@ -435,7 +527,10 @@ def issue_contract_invoice(
                    f"{period_start.strftime('%d %b %Y')} to {period_end.strftime('%d %b %Y')}")
     invoice = BillingInvoice(
         organization_id=organization_id, subscription_id=sub.id if sub else None, stripe_invoice_id=None,
-        status="OPEN", total=amount, tax_amount=Decimal("0"), currency=currency, issued_at=datetime.utcnow(),
+        status="OPEN", total=amount, tax_amount=Decimal("0"), subtotal=amount, currency=currency,
+        issued_at=datetime.utcnow(),
+        # Issue date + the order form's terms (else the Super Admin default, 30 days); the admin can set an explicit date.
+        due_date=due_date or payment_terms.due_date_for(db, date.today(), form),
     )
     db.add(invoice)
     db.flush()
@@ -454,6 +549,10 @@ def issue_contract_invoice(
         note=(note or "").strip() or "Payable per the terms of the signed order form.",
         billing_invoice_id=invoice.id, order_form_id=form.id, actor_user_id=actor_user_id,
     )
+    invoice.number = document.number                       # the Zoiko ZP-INV number (empty field, so allowed)
+    from app.modules.billing import inapp
+    inapp.notify_invoice_issued(db, invoice)                # the bell, for the org admins
+    db.commit()
     notifications.safe_notify(notifications.notify_contract_invoice_issued, db, document,
                               actor_user_id=actor_user_id)
     return invoice, document
@@ -475,6 +574,7 @@ def mark_invoice_paid(db: Session, organization_id: int, invoice_id: int, *, act
     if invoice.status not in ("OPEN", "PAST_DUE", "OVERDUE"):
         raise BadRequestException(f"An invoice in status {invoice.status} cannot be marked paid.")
     invoice.status = "PAID"
+    invoice.paid_at = (datetime.combine(paid_on, datetime.min.time()) if paid_on else datetime.utcnow())
     db.add(invoice)
     db.add(BillingCommercialAuditEvent(
         organization_id=organization_id, actor_user_id=actor_user_id, event_type="CONTRACT_INVOICE_PAID",
@@ -576,6 +676,8 @@ def order_form_summaries(db: Session, today: Optional[date] = None) -> list[dict
     out = []
     for form, org in rows:
         status, days_left = contract_status(form, subs.get(form.organization_id), today)
+        if form.acceptance_status in (DRAFT, SENT):
+            status = form.acceptance_status.lower()               # "draft" / "sent": nothing is active yet
         terms = contract_terms(form.negotiated_price_terms, form.term_start, form.term_end)
         org_invoices = invoices.get(form.organization_id, [])
         outstanding: dict[str, Decimal] = {}
@@ -594,6 +696,9 @@ def order_form_summaries(db: Session, today: Optional[date] = None) -> list[dict
             "term_start": form.term_start.isoformat() if form.term_start else None,
             "term_end": form.term_end.isoformat() if form.term_end else None,
             "status": status,
+            "acceptance_status": form.acceptance_status or ACCEPTED,
+            "sent_at": form.sent_at.isoformat() + "Z" if form.sent_at else None,
+            "accepted_at": form.accepted_at.isoformat() + "Z" if form.accepted_at else None,
             "days_left": days_left,
             "price": {"currency": terms["currency"], "amount": _money(terms["amount"]),
                       "frequency": terms["frequency"], "monthly": _money(terms["monthly"]),

@@ -1023,6 +1023,7 @@ def _write_invoice_from_stripe(db: Session, sub: BillingSubscription, stripe_inv
         # refund/dispute statuses are owned by their own events.
         if status == "PAID" and existing.status == "FAILED":
             existing.status = "PAID"
+            existing.paid_at = existing.paid_at or datetime.utcnow()
         return
 
     try:
@@ -1038,16 +1039,25 @@ def _write_invoice_from_stripe(db: Session, sub: BillingSubscription, stripe_inv
     total_excluding_tax = getattr(stripe_invoice, "total_excluding_tax", None)
     tax_cents = (stripe_invoice.total - total_excluding_tax) if total_excluding_tax is not None else 0
 
+    issued_at = datetime.utcfromtimestamp(stripe_invoice.created)      # naive UTC; fromtimestamp() used the server's zone
+    stripe_due = getattr(stripe_invoice, "due_date", None)
+    transitions = getattr(stripe_invoice, "status_transitions", None)
+    stripe_paid_at = getattr(transitions, "paid_at", None) if transitions is not None else None
     invoice = BillingInvoice(
         organization_id=sub.organization_id,
         subscription_id=sub.id,
         stripe_invoice_id=stripe_invoice.id,
+        number=(getattr(stripe_invoice, "number", None) or None),
         status=status,
         total=Decimal(stripe_invoice.total) / 100,
         tax_amount=Decimal(tax_cents) / 100,
+        subtotal=(Decimal(stripe_invoice.total) - Decimal(tax_cents)) / 100,
         currency=stripe_invoice.currency.upper(),
-        # Stored naive-UTC; fromtimestamp() used the server's local zone.
-        issued_at=datetime.utcfromtimestamp(stripe_invoice.created),
+        issued_at=issued_at,
+        # Card invoices are charged automatically, so Stripe sets no due date: they are due on the day they are issued.
+        due_date=(datetime.utcfromtimestamp(stripe_due).date() if stripe_due else issued_at.date()),
+        paid_at=((datetime.utcfromtimestamp(stripe_paid_at) if stripe_paid_at else datetime.utcnow())
+                 if status == "PAID" else None),
     )
     db.add(invoice)
     db.flush()
@@ -1081,6 +1091,9 @@ def _write_invoice_from_stripe(db: Session, sub: BillingSubscription, stripe_inv
     from app.modules.billing.documents import register_stripe_invoice
 
     register_stripe_invoice(db, invoice)
+
+    from app.modules.billing import inapp
+    inapp.notify_invoice_issued(db, invoice)                # the bell, for the org admins
 
 
 def apply_stripe_subscription_state(
@@ -1207,6 +1220,8 @@ def _update_invoice_status_from_stripe_event(db: Session, stripe_invoice_id: Opt
     invoice = db.query(BillingInvoice).filter(BillingInvoice.stripe_invoice_id == stripe_invoice_id).first()
     if invoice is not None:
         invoice.status = status
+        if status == "PAID" and invoice.paid_at is None:
+            invoice.paid_at = datetime.utcnow()
 
 
 def _stripe_period_timestamp(subscription, item, field):
@@ -1971,6 +1986,11 @@ def list_my_invoices(
         .order_by(BillingInvoice.issued_at.desc())
         .all()
     )
+    from app.modules.billing.models import BillingDocument, BillingDocumentKind
+    docs = {d.billing_invoice_id: d.id for d in db.query(BillingDocument).filter(
+        BillingDocument.organization_id == current_user.organization_id,
+        BillingDocument.kind == BillingDocumentKind.INVOICE.value,
+        BillingDocument.pdf_bytes.isnot(None)).order_by(BillingDocument.id.desc()).all() if d.billing_invoice_id}
     return {
         "invoices": [
             {
@@ -1981,6 +2001,10 @@ def list_my_invoices(
                 "tax_amount": inv.tax_amount,
                 "currency": inv.currency,
                 "issued_at": inv.issued_at,
+                "document_id": docs.get(inv.id),
+                "payable": inv.status in ("OPEN", "PAST_DUE", "OVERDUE", "FAILED"),
+                "number": inv.number, "due_date": inv.due_date, "paid_at": inv.paid_at,
+                "subtotal": inv.subtotal, "amount_credited": inv.amount_credited, "amount_refunded": inv.amount_refunded,
             }
             for inv in invoices
         ],
@@ -2009,6 +2033,57 @@ def _own_invoice(db: Session, organization_id: int, invoice_id: int):
     if invoice is None:
         raise NotFoundException("Invoice", invoice_id)
     return invoice
+
+
+@router.get("/my-notifications")
+def my_notifications(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """The bell: the caller's own in-app notifications, newest first, plus the unread count."""
+    from app.modules.billing import inapp
+    return inapp.list_for_user(db, current_user.id)
+
+
+@router.post("/my-notifications/read-all")
+def my_notifications_read_all(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    from app.modules.billing import inapp
+    return {"marked": inapp.mark_read(db, current_user.id)}
+
+
+@router.post("/my-notifications/{notification_id}/read")
+def my_notification_read(notification_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    from app.modules.billing import inapp
+    return {"marked": inapp.mark_read(db, current_user.id, notification_id)}
+
+
+@router.get("/my-subscription/documents")
+def list_my_documents(db: Session = Depends(get_db), current_user=Depends(get_current_org_admin)):
+    """Every billing document the caller's organization received: invoices, receipts, credit notes, order forms."""
+    from app.modules.billing import documents
+
+    rows, _ = documents.list_documents(db, organization_id=current_user.organization_id, limit=200)
+    return {"documents": [documents.document_summary(r) for r in rows]}
+
+
+@router.get("/my-subscription/documents/{document_id}/pdf")
+def download_my_document(document_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_org_admin)):
+    """A Zoiko document streams its stored PDF (own organization only); a Stripe invoice returns Stripe's links."""
+    from fastapi.responses import Response
+    from app.modules.billing.models import BillingDocument, BillingInvoice
+
+    document = (db.query(BillingDocument).filter(BillingDocument.id == document_id,
+                                                 BillingDocument.organization_id == current_user.organization_id).first())
+    if document is None:
+        raise NotFoundException("Document", document_id)
+    if document.pdf_bytes:
+        filename = f"{document.number or f'document-{document.id}'}.pdf"
+        return Response(content=document.pdf_bytes, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    invoice = (db.query(BillingInvoice).filter(BillingInvoice.id == document.billing_invoice_id).first()
+               if document.billing_invoice_id else None)
+    links = billing_notifications.invoice_links(invoice) if invoice is not None else {}
+    url = links.get("pdfUrl") or links.get("hostedUrl")
+    if not url:
+        raise NotFoundException("Document PDF", document_id)
+    return {"url": url, **links}
 
 
 @router.get("/my-subscription/invoices/{invoice_id}/download")

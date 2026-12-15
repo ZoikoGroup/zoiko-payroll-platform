@@ -144,6 +144,57 @@ def _send_notice(db, org_id, cycle, kind, *, subject, heading, intro, consequenc
     return False
 
 
+_UNPAID_INVOICE_STATUSES = ("OPEN", "PAST_DUE", "OVERDUE", "FAILED")
+
+
+def _due_clock_start(db, org_id) -> Optional[datetime]:
+    """Once invoices carry a due date, the dunning clock is the earliest due date of the org's unpaid invoices (not the
+    first failed payment). None when no unpaid invoice has a due date (old invoices): the caller falls back to the cycle."""
+    from sqlalchemy import func
+    from app.modules.billing.models import BillingInvoice
+
+    due = (db.query(func.min(BillingInvoice.due_date))
+           .filter(BillingInvoice.organization_id == org_id, BillingInvoice.status.in_(_UNPAID_INVOICE_STATUSES),
+                   BillingInvoice.due_date.isnot(None)).scalar())
+    return datetime.combine(due, datetime.min.time()) if due else None
+
+
+def _send_pre_due_reminders(db, policy, enabled_at) -> int:
+    """The negative reminder days (e.g. -3): an email BEFORE an unpaid invoice is due. Needs invoice due dates. One notice
+    per invoice and offset (ledger row keyed by the due date). A reminder whose moment had already passed when notices were
+    switched on is not sent late (no catch-up emails)."""
+    from app.modules.billing.models import BillingInvoice
+
+    offsets = sorted(o for o in policy["reminder_offsets_days"] if o < 0)
+    if not offsets:
+        return 0
+    today = _now().date()
+    sent = 0
+    invoices = (db.query(BillingInvoice)
+                .filter(BillingInvoice.status == "OPEN", BillingInvoice.due_date.isnot(None),
+                        BillingInvoice.due_date >= today).all())
+    for inv in invoices:
+        days_left = (inv.due_date - today).days
+        cycle = datetime.combine(inv.due_date, datetime.min.time())
+        due_offsets = [o for o in offsets if days_left <= -o]
+        for offset in due_offsets:
+            kind = f"reminder:{offset}"
+            existing = _notice(db, inv.organization_id, cycle, kind)
+            if existing is not None and existing.status in _TERMINAL_NOTICE:
+                continue
+            moment = cycle - timedelta(days=-offset)
+            if offset != due_offsets[-1] or (enabled_at is not None and moment < enabled_at):
+                _record(db, inv.organization_id, cycle, kind, "superseded")     # missed, or before notices were switched on
+                continue
+            if _send_notice(db, inv.organization_id, cycle, kind, subject=copy.PRE_DUE_REMINDER["subject"],
+                            heading=copy.PRE_DUE_REMINDER["heading"], intro=copy.PRE_DUE_REMINDER["intro"],
+                            consequence=copy.PRE_DUE_REMINDER["consequence"].format(
+                                number=inv.number or f"#{inv.id}", date=inv.due_date.strftime("%d %b %Y"))):
+                sent += 1
+    db.commit()
+    return sent
+
+
 def _date_text(cycle: datetime, day: int) -> str:
     return (cycle + timedelta(days=day)).strftime("%d %b %Y")
 
@@ -242,6 +293,12 @@ def run_dunning_sweep(db) -> dict:
         return {"scanned": [s_.organization_id for s_ in subs], "advanced": [], "paused": True}
 
     enabled_at = parse_enabled_at(policy.get("notices_enabled_at"))
+    try:
+        pre_due_sent = _send_pre_due_reminders(db, policy, enabled_at)
+    except Exception:  # noqa: BLE001
+        logger.exception("[dunning-sweep] pre-due reminders failed")
+        db.rollback()
+        pre_due_sent = 0
 
     for sub in subs:
         scanned.append(sub.organization_id)
@@ -253,7 +310,8 @@ def run_dunning_sweep(db) -> dict:
             # A cycle that started before notices were switched ON restarts its
             # clock at the switch-ON moment (stage kept, never lifted).
             legacy_cycle = enabled_at is not None and state.entered_at < enabled_at
-            clock_start = enabled_at if legacy_cycle else state.entered_at
+            base_start = _due_clock_start(db, sub.organization_id) or state.entered_at   # invoice due date, else first failure
+            clock_start = max(base_start, enabled_at) if legacy_cycle else base_start
             days_elapsed = (now - clock_start).total_seconds() / 86400
             _send_due_notices(db, sub.organization_id, state, days_elapsed, policy, legacy_cycle=legacy_cycle)
 
@@ -309,7 +367,7 @@ def run_dunning_sweep(db) -> dict:
             logger.exception("[dunning-sweep] Failed for organization_id=%s", sub.organization_id)
             db.rollback()
 
-    return {"scanned": scanned, "advanced": advanced}
+    return {"scanned": scanned, "advanced": advanced, "pre_due_reminders": pre_due_sent}
 
 
 def reset_dunning(db, organization_id: int, event_type: str = "DUNNING_RESET") -> None:

@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useOrganization } from "../context/OrganizationContext";
+import { getMyNotifications, markNotificationRead, markAllNotificationsRead } from "../service/billingService";
 import { ROLE_LABELS, ROLES } from "../config/roles";
 import ThemeToggle from "./ThemeToggle";
 import AssistLauncher from "../modules/assist/AssistLauncher";
@@ -270,6 +271,30 @@ function SidebarContent({ onNavigate, role, collapsed, onToggleCollapse, closeBu
 
 function NotificationBell() {
   const [open, setOpen] = useState(false);
+  const [data, setData] = useState({ unread: 0, notifications: [] });
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    let live = true;
+    const load = () => getMyNotifications().then((d) => live && setData(d)).catch(() => {});
+    load();
+    const timer = setInterval(load, 60_000);
+    return () => { live = false; clearInterval(timer); };
+  }, []);
+
+  const openItem = (n) => {
+    setOpen(false);
+    if (!n.read) {
+      markNotificationRead(n.id).catch(() => {});
+      setData((d) => ({ unread: Math.max(0, d.unread - 1), notifications: d.notifications.map((x) => (x.id === n.id ? { ...x, read: true } : x)) }));
+    }
+    if (n.link) navigate(n.link);
+  };
+  const readAll = () => {
+    markAllNotificationsRead().catch(() => {});
+    setData((d) => ({ unread: 0, notifications: d.notifications.map((x) => ({ ...x, read: true })) }));
+  };
+
   return (
     <div className="relative">
       <button
@@ -277,19 +302,41 @@ function NotificationBell() {
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label="Notifications"
-        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-foreground-muted transition hover:bg-surface-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+        aria-label={data.unread ? `Notifications, ${data.unread} unread` : "Notifications"}
+        className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-foreground-muted transition hover:bg-surface-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
       >
         <Bell size={18} />
+        {data.unread > 0 && (
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-error px-1 text-[10px] font-bold text-white">
+            {data.unread > 9 ? "9+" : data.unread}
+          </span>
+        )}
       </button>
       {open && (
         <>
           <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
-          <div
-            role="menu"
-            className="absolute right-0 z-20 mt-2 w-72 rounded-xl border border-border bg-surface py-4 px-4 text-center shadow-lg"
-          >
-            <p className="text-sm text-foreground-muted">You&apos;re all caught up &mdash; no new notifications.</p>
+          <div role="menu" className="absolute right-0 z-20 mt-2 w-80 rounded-xl border border-border bg-surface shadow-lg">
+            {data.notifications.length === 0 ? (
+              <p className="px-4 py-4 text-center text-sm text-foreground-muted">You&apos;re all caught up &mdash; no new notifications.</p>
+            ) : (
+              <>
+                <div className="flex items-center justify-between border-b border-border px-4 py-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-foreground-muted">Notifications</span>
+                  {data.unread > 0 && <button type="button" onClick={readAll} className="text-xs underline">Mark all read</button>}
+                </div>
+                <ul className="max-h-80 overflow-y-auto">
+                  {data.notifications.map((n) => (
+                    <li key={n.id}>
+                      <button type="button" role="menuitem" onClick={() => openItem(n)}
+                        className="block w-full px-4 py-3 text-left hover:bg-surface-muted">
+                        <span className={`block text-sm ${n.read ? "text-foreground-muted" : "font-semibold text-foreground"}`}>{n.title}</span>
+                        {n.body && <span className="mt-0.5 block text-xs text-foreground-muted">{n.body}</span>}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           </div>
         </>
       )}

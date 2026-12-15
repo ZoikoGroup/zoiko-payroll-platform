@@ -331,6 +331,7 @@ def revenue_collections(
     status: Optional[str] = None,
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
+    organization_id: Optional[int] = None,
     db: Session = Depends(get_db),
     _admin=Depends(get_current_super_admin),
 ):
@@ -346,7 +347,7 @@ def revenue_collections(
 
     return build_revenue_report(
         db, period=period, jurisdiction=jurisdiction, plan=plan, currency=currency,
-        status=status, start_date=start_date, end_date=end_date,
+        status=status, start_date=start_date, end_date=end_date, organization_id=organization_id,
     )
 
 

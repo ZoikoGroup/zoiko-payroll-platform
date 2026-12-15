@@ -10,8 +10,8 @@ import ContractTermsForm from "./ContractTermsForm";
 import { useToast } from "../../../context/ToastContext";
 import { isDowngradeBlockedError } from "../../../utils/planLimits";
 import {
-  changeOrderForm, downloadBillingDocument, endOrderForm, getOrderFormHistory, issueContractInvoice,
-  markInvoicePaid, uploadSignedContract,
+  acceptOrderForm, changeOrderForm, downloadBillingDocument, endOrderForm, getOrderFormHistory, issueContractInvoice,
+  markInvoicePaid, sendOrderForm, uploadSignedContract,
 } from "../../../service/commandCenterService";
 import {
   FREQUENCIES, STATUS_META, addYears, describeLimits, formatDay, frequencyLabel, isoDay, money, parseDay,
@@ -391,6 +391,21 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
   const done = () => { setDialog(null); load(); onChanged?.(); };
   const meta = STATUS_META[row.status] || STATUS_META.active;
   const ended = row.status === "ended";
+  const pendingForm = row.status === "draft" || row.status === "sent";
+  const [stepBusy, setStepBusy] = useState(false);
+  async function runStep(fn, okMsg) {
+    setStepBusy(true);
+    try {
+      await fn(row.organization_id);
+      addToast?.(okMsg, "success");
+      load();
+      onChanged?.();
+    } catch (err) {
+      addToast?.(err.message, "error");
+    } finally {
+      setStepBusy(false);
+    }
+  }
   const limits = describeLimits(row.negotiated_scale_limits);
   const invoices = history?.invoices || [];
   const documents = history?.documents || [];
@@ -440,15 +455,30 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
         width="max-w-2xl"
       >
         <div className="mb-4 flex flex-wrap gap-2">
-          {!ended && (
+          {pendingForm && (
+            <>
+              <button type="button" className={btn} disabled={stepBusy}
+                      onClick={() => runStep(sendOrderForm, "Order form emailed to the billing contacts.")}>
+                <FileText size={14} /> {row.status === "sent" ? "Send again" : "Send to customer"}
+              </button>
+              <button type="button" className={btn} disabled={stepBusy || row.status !== "sent"}
+                      title={row.status !== "sent" ? "Send the order form first" : undefined}
+                      onClick={() => runStep(acceptOrderForm, "Order form accepted. The subscription is now active.")}>
+                <CheckCircle2 size={14} /> Record as signed (activate)
+              </button>
+            </>
+          )}
+          {!ended && !pendingForm && (
             <button type="button" className={btn} onClick={() => setDialog({ type: "amend" })}>
               <FilePen size={14} /> Amend
             </button>
           )}
-          <button type="button" className={btn} onClick={() => setDialog({ type: "renew" })}>
-            <RefreshCcw size={14} /> Renew
-          </button>
-          {!ended && (
+          {!pendingForm && (
+            <button type="button" className={btn} onClick={() => setDialog({ type: "renew" })}>
+              <RefreshCcw size={14} /> Renew
+            </button>
+          )}
+          {!ended && !pendingForm && (
             <button type="button" className={btn} onClick={() => setDialog({ type: "invoice" })}>
               <Receipt size={14} /> Issue invoice
             </button>

@@ -2,7 +2,7 @@
 
 Replaces the DUNNING_*_DAYS environment settings. Stored as one JSON
 PlatformSetting row. Day numbers are *days past due*, counted from the start of
-the dunning cycle (first failed payment, until invoices carry a due date).
+the dunning cycle (the earliest unpaid invoice due date; the first failed payment when no invoice has one).
 Negative reminder offsets (before due) only fire where a due date exists.
 """
 
