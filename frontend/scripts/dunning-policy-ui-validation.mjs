@@ -21,6 +21,7 @@ need("every day input has an accessible label", (dlg.match(/aria-label=\{`\$\{s\
 need("server error is shown", /role="alert"/.test(dlg) && /err\?\.message/.test(dlg));
 
 const page = read("pages/SuperAdmin/SubscriptionsBillingPage.jsx");
+need("dialog has the Send dunning notices switch with DRAFT warning", /Send dunning notices/.test(dlg) && /notices_enabled/.test(dlg) && /DRAFT pending finance approval/.test(dlg));
 need("page mounts the dialog", /<DunningPolicyDialog/.test(page) && /setPolicyOpen\(true\)/.test(page));
 
 const ent = read("components/superAdmin/IssuingEntityDialog.jsx");

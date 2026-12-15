@@ -79,6 +79,14 @@ initialize_database()
 
 _db = SessionLocal()
 
+# Dunning notices ship switched OFF; this module tests the sweep with them ON
+# (enabled_at unset = on since before the release, so no legacy clock restart).
+import json as _json  # noqa: E402
+from app.modules.billing.dunning_policy import DEFAULT_POLICY as _DP, SETTING_KEY as _DP_KEY  # noqa: E402
+from app.modules.super_admin.models import PlatformSetting as _PS  # noqa: E402
+_db.add(_PS(key=_DP_KEY, value=_json.dumps(dict(_DP, notices_enabled=True)), description="t", is_public=False))
+_db.commit()
+
 _super = User(
     email="step4-super-admin@example.com",
     hashed_password=hash_password("strong-password"),

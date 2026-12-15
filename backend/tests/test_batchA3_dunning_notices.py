@@ -118,6 +118,39 @@ from app.core.exceptions import BadRequestException  # noqa: E402
 _k = {"i": 0}
 
 
+def _write_policy(**over):
+    """Write the stored policy directly (bypasses save_policy so enabled_at stays
+    unset = notices have been on since before this release)."""
+    import json as _json
+    from app.modules.super_admin.models import PlatformSetting
+    from app.modules.billing.dunning_policy import SETTING_KEY
+    pol = dict(DEFAULT_POLICY, notices_enabled=True, **over)
+    row = _db.query(PlatformSetting).filter_by(key=SETTING_KEY).first()
+    if row is None:
+        row = PlatformSetting(key=SETTING_KEY, description="t", is_public=False)
+        _db.add(row)
+    row.value = _json.dumps(pol)
+    _db.commit()
+
+
+@pytest.fixture(autouse=True)
+def _notices_on(request):
+    """The shipped default is OFF; the behaviour tests below exercise ON."""
+    from app.modules.super_admin.models import PlatformSetting
+    from app.modules.billing.dunning_policy import SETTING_KEY
+    if request.node.name in ("test_defaults_match_the_agreed_schedule",
+                             "test_policy_update_is_audited_with_before_after_and_needs_a_reason") \
+            or request.node.name.startswith("test_switch_"):
+        _db.query(PlatformSetting).filter_by(key=SETTING_KEY).delete()
+        _db.commit()
+        yield
+        return
+    _write_policy()
+    yield
+    _db.query(PlatformSetting).filter_by(key=SETTING_KEY).delete()
+    _db.commit()
+
+
 def _past_due_org(days_past_due, stage=DunningStage.RETRY.value):
     _k["i"] += 1
     org = Organization(organization_name=f"Dn Org {_k['i']}", organization_code=f"DN{_k['i']:03d}",
@@ -165,6 +198,7 @@ def test_defaults_match_the_agreed_schedule():
         "restrict_expansion_day": 7, "restrict_expansion_warning_day": 3,
         "restrict_new_runs_day": 14, "restrict_new_runs_warning_day": 11,
         "read_only_day": 30, "read_only_warning_day": 27,
+        "notices_enabled": False, "notices_enabled_at": None,        # OFF until a Super Admin switches it on
     }
     assert get_policy(_db) == DEFAULT_POLICY
 
@@ -267,15 +301,11 @@ def test_day_zero_sends_a_single_reminder():
 
 def test_policy_change_moves_the_schedule():
     org, _ = _past_due_org(16, DunningStage.RETRY.value)
-    save_policy(_db, dict(DEFAULT_POLICY, restrict_expansion_day=20, restrict_new_runs_day=25,
-                          restrict_expansion_warning_day=15, restrict_new_runs_warning_day=22,
-                          read_only_day=40, read_only_warning_day=35),
-                actor_user_id=_super.id, reason="slower schedule test")
-    try:
-        _sweep(True)
-        assert _stage(org) == DunningStage.RETRY.value        # day 16 < new expansion day 20
-    finally:
-        save_policy(_db, DEFAULT_POLICY, actor_user_id=_super.id, reason="restore defaults for tests")
+    _write_policy(restrict_expansion_day=20, restrict_new_runs_day=25,
+                  restrict_expansion_warning_day=15, restrict_new_runs_warning_day=22,
+                  read_only_day=40, read_only_warning_day=35)
+    _sweep(True)
+    assert _stage(org) == DunningStage.RETRY.value        # day 16 < new expansion day 20
 
 
 def test_notice_unique_per_cycle_and_kind():
@@ -287,3 +317,91 @@ def test_notice_unique_per_cycle_and_kind():
     with pytest.raises(IntegrityError):
         _db.commit()
     _db.rollback()
+
+
+# ── Deploy safety: master switch (default OFF) ───────────────────────────
+
+def _pol_off():
+    from app.modules.super_admin.models import PlatformSetting
+    from app.modules.billing.dunning_policy import SETTING_KEY
+    _db.query(PlatformSetting).filter_by(key=SETTING_KEY).delete()
+    _db.commit()
+
+
+def test_switch_off_by_default_no_email_no_stage_move_and_logs_pause(caplog):
+    org, _ = _past_due_org(40, DunningStage.RESTRICT_EXPANSION.value)     # long overdue, mid-dunning
+    import logging
+    with caplog.at_level(logging.WARNING):
+        result, calls = _sweep(True)
+    assert not [c for c in calls if c[0] == org.id], "no dunning email while OFF"
+    assert _stage(org) == DunningStage.RESTRICT_EXPANSION.value            # neither advanced nor lifted
+    assert not _notices(org)
+    assert org.id in result["scanned"] and result["advanced"] == [] and result["paused"] is True
+    assert "DUNNING_PAUSED_NOTICES_DISABLED" in caplog.text
+    _db.expire_all()
+    assert _db.query(_Audit).filter_by(event_type="DUNNING_PAUSED_NOTICES_DISABLED").count() == 1
+    _sweep(True)                                                            # audited once a day, not every sweep
+    _db.expire_all()
+    assert _db.query(_Audit).filter_by(event_type="DUNNING_PAUSED_NOTICES_DISABLED").count() == 1
+
+
+def test_switch_toggle_is_audited_and_enabled_at_is_server_managed():
+    p = save_policy(_db, dict(DEFAULT_POLICY, notices_enabled=True, notices_enabled_at="2001-01-01T00:00:00"),
+                    actor_user_id=_super.id, reason="finance approved wording")
+    assert p["notices_enabled"] is True
+    assert p["notices_enabled_at"] and not p["notices_enabled_at"].startswith("2001")   # client value ignored
+    _db.expire_all()
+    assert _db.query(_Audit).filter_by(event_type="DUNNING_NOTICES_ENABLED").count() == 1
+    again = save_policy(_db, dict(p, read_only_day=40, read_only_warning_day=36),
+                        actor_user_id=_super.id, reason="tweak while on")
+    assert again["notices_enabled_at"] == p["notices_enabled_at"]            # unchanged while staying ON
+    off = save_policy(_db, dict(again, notices_enabled=False), actor_user_id=_super.id, reason="pause again")
+    assert off["notices_enabled"] is False and off["notices_enabled_at"] is None
+    _db.expire_all()
+    assert _db.query(_Audit).filter_by(event_type="DUNNING_NOTICES_DISABLED").count() == 1
+    _pol_off()
+
+
+def test_switch_must_be_a_boolean():
+    with pytest.raises(BadRequestException):
+        validate_policy({"notices_enabled": "yes"})
+
+
+def test_switch_already_in_dunning_orgs_keep_stage_get_no_catchup_and_clock_starts_at_switch_on():
+    old_cycle_org, old_cycle = _past_due_org(20, DunningStage.RESTRICT_EXPANSION.value)   # mid-dunning at deploy
+    save_policy(_db, dict(DEFAULT_POLICY, notices_enabled=True), actor_user_id=_super.id,
+                reason="finance approved wording")                                        # switch ON now
+    new_org, _ = _past_due_org(0.5, DunningStage.RETRY.value)                              # cycle starts after switch-ON
+    result, calls = _sweep(True)
+    # Legacy org: stage kept (not lifted, not tightened), no catch-up reminder/warning/restriction mail.
+    assert _stage(old_cycle_org) == DunningStage.RESTRICT_EXPANSION.value
+    assert not [c for c in calls if c[0] == old_cycle_org.id]
+    assert not _notices(old_cycle_org)
+    assert not any(a["organization_id"] == old_cycle_org.id for a in result["advanced"])
+    # Its clock restarted at switch-ON: 11 days later it gets the next-stage warning, not before.
+    import json as _json
+    from app.modules.super_admin.models import PlatformSetting
+    from app.modules.billing.dunning_policy import SETTING_KEY
+    row = _db.query(PlatformSetting).filter_by(key=SETTING_KEY).one()
+    stored = _json.loads(row.value)
+    stored["notices_enabled_at"] = (datetime.utcnow() - timedelta(days=11, hours=1)).isoformat()
+    row.value = _json.dumps(stored)
+    _db.commit()
+    _, calls = _sweep(True)
+    assert "Action needed: payment overdue" in [c[1] for c in calls if c[0] == old_cycle_org.id]
+    assert _stage(old_cycle_org) == DunningStage.RESTRICT_EXPANSION.value                 # still not advanced: notice period
+    # A cycle that began after switch-ON follows the normal clock (day-0 reminder).
+    assert _notices(new_org).get("reminder:0") is not None
+    _pol_off()
+
+
+def test_switch_all_notice_wording_lives_in_one_draft_marked_file():
+    from app.modules.billing import dunning_notice_copy as c
+    assert c.DRAFT is True and "pending finance approval" in c.DRAFT_MARKER
+    import inspect
+    from app.modules.billing import dunning
+    src = inspect.getsource(dunning)
+    for phrase in ("Payment reminder", "Action needed", "Restriction applied", "Please pay or update"):
+        assert phrase not in src, f"wording '{phrase}' must live only in dunning_notice_copy.py"
+    from app.services import email_service
+    assert "EMAIL_FOOTER_DRAFT" in inspect.getsource(email_service.send_dunning_notice_email)

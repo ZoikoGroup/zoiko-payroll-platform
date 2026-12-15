@@ -2301,7 +2301,9 @@ def send_dunning_notice_email(
     consequence: str = "", organization_id=None, db=None,
 ) -> bool:
     """BIL-010: dunning reminder / pre-restriction warning / restriction notice."""
+    from app.modules.billing import dunning_notice_copy as _copy
     return _billing_send(email, "dunning_notice.html", {
+        "draft_footer": _copy.EMAIL_FOOTER_DRAFT if _copy.DRAFT else "",
         "subject": f"{subject} — {organization_name} | Zoiko Payroll",
         "preheader": intro[:120],
         "heading": heading,

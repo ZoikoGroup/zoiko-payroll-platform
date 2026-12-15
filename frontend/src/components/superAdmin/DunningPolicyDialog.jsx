@@ -70,6 +70,21 @@ export default function DunningPolicyDialog({ onClose, onSaved }) {
             restriction. An organization is never restricted until its warning email has been sent
             and the notice period has passed. Days count from the first failed payment.
           </p>
+          <div className={`rounded-lg border p-3 ${policy.notices_enabled ? "border-warning bg-warning/10" : "border-border bg-surface-muted"}`}>
+            <label htmlFor="dp-enabled" className="flex items-start gap-3 text-sm font-medium text-foreground">
+              <input id="dp-enabled" type="checkbox" className="mt-1" checked={!!policy.notices_enabled}
+                onChange={(e) => setPolicy((p) => ({ ...p, notices_enabled: e.target.checked }))} />
+              <span>Send dunning notices</span>
+            </label>
+            <p className="mt-2 text-xs text-foreground-muted">
+              {policy.notices_enabled
+                ? "ON: customers with overdue payments will receive real emails, and restrictions will be applied on the schedule below. Organizations already partway through dunning keep their current stage and their clock restarts from the moment you save."
+                : "OFF (default): no dunning emails are sent and no organization is moved to a stricter stage. Overdue organizations stay exactly where they are."}
+            </p>
+            <p className="mt-1 text-xs font-medium text-error">
+              The email wording is a DRAFT pending finance approval. Do not switch this on until it has been approved.
+            </p>
+          </div>
           <div>
             <label htmlFor="dp-offsets" className="block text-sm font-medium text-foreground">Reminder emails (days from due)</label>
             <input id="dp-offsets" value={offsets} onChange={(e) => setOffsets(e.target.value)}

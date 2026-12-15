@@ -55,7 +55,8 @@ import logging
 from datetime import datetime, timedelta
 from typing import Optional
 
-from app.modules.billing.dunning_policy import get_policy
+from app.modules.billing import dunning_notice_copy as copy
+from app.modules.billing.dunning_policy import get_policy, parse_enabled_at
 from app.modules.billing.entitlements import has_in_flight_authorized_run
 from app.modules.billing.models import (
     BillingCommercialAuditEvent, BillingDunningNotice, BillingDunningState, BillingSubscription, DunningStage,
@@ -92,13 +93,13 @@ def _target_stage_for_elapsed(days_elapsed: float, policy: dict) -> str:
 _STAGE_RULES = {
     DunningStage.RESTRICT_EXPANSION.value: (
         "restrict_expansion_day", "restrict_expansion_warning_day",
-        "adding new legal entities or jurisdictions is paused"),
+        copy.LOSS_BY_STAGE["RESTRICT_EXPANSION"]),
     DunningStage.RESTRICT_NEW_RUN.value: (
         "restrict_new_runs_day", "restrict_new_runs_warning_day",
-        "creating new payroll runs is paused (runs that are already approved can still be completed)"),
+        copy.LOSS_BY_STAGE["RESTRICT_NEW_RUN"]),
     DunningStage.READ_ONLY.value: (
         "read_only_day", "read_only_warning_day",
-        "your workspace becomes read-only"),
+        copy.LOSS_BY_STAGE["READ_ONLY"]),
 }
 _TERMINAL_NOTICE = ("sent", "superseded")
 
@@ -167,7 +168,7 @@ def get_or_create_dunning_state(db, organization_id: int) -> BillingDunningState
     return state
 
 
-def _send_due_notices(db, org_id, state, days_elapsed, policy) -> None:
+def _send_due_notices(db, org_id, state, days_elapsed, policy, *, legacy_cycle=False) -> None:
     """Warnings first, then reminders. At most one *reminder* goes out when a
     warning is sent in the same sweep (the warning already carries the CTA)."""
     cycle = state.entered_at
@@ -183,12 +184,14 @@ def _send_due_notices(db, org_id, state, days_elapsed, policy) -> None:
                 and days_elapsed >= warn_day and not has_sent_notice(db, org_id, cycle, kind)):
             if _send_notice(
                 db, org_id, cycle, kind,
-                subject="Action needed: payment overdue", heading="Your payment is overdue",
-                intro=f"Payment is still outstanding for",
-                consequence=f"If it is not paid by {_date_text(cycle, day)}, {loss}.",
+                subject=copy.WARNING["subject"], heading=copy.WARNING["heading"],
+                intro=copy.WARNING["intro"],
+                consequence=copy.WARNING["consequence"].format(date=_date_text(cycle, day), loss=loss),
             ):
                 sent_other = True
-    due = [o for o in policy["reminder_offsets_days"] if 0 <= o <= days_elapsed]
+    # A cycle that was already running when notices were switched ON gets no
+    # catch-up reminder for days that were "missed" while notices were off.
+    due = [o for o in policy["reminder_offsets_days"] if (1 if legacy_cycle else 0) <= o <= days_elapsed]
     for offset in due:
         kind = f"reminder:{offset}"
         existing = _notice(db, org_id, cycle, kind)
@@ -197,9 +200,19 @@ def _send_due_notices(db, org_id, state, days_elapsed, policy) -> None:
         if offset != due[-1] or sent_other:
             _record(db, org_id, cycle, kind, "superseded")          # missed or covered by another email
             continue
-        _send_notice(db, org_id, cycle, kind, subject="Payment reminder", heading="Payment reminder",
-                     intro="A payment is still outstanding for",
-                     consequence=f"Please pay or update your payment method to avoid restrictions.")
+        _send_notice(db, org_id, cycle, kind, subject=copy.REMINDER["subject"], heading=copy.REMINDER["heading"],
+                     intro=copy.REMINDER["intro"], consequence=copy.REMINDER["consequence"])
+
+
+def _audit_paused_once_a_day(db, org_ids) -> None:
+    since = _now() - timedelta(days=1)
+    recent = (db.query(BillingCommercialAuditEvent.id)
+              .filter(BillingCommercialAuditEvent.event_type == "DUNNING_PAUSED_NOTICES_DISABLED",
+                      BillingCommercialAuditEvent.created_at >= since).first())
+    if recent is None:
+        _audit(db, None, "DUNNING_PAUSED_NOTICES_DISABLED",
+               {"organization_ids": org_ids, "note": "Send dunning notices is OFF; no emails sent, no stage moved."})
+        db.commit()
 
 
 def run_dunning_sweep(db) -> dict:
@@ -218,6 +231,18 @@ def run_dunning_sweep(db) -> dict:
 
     subs = db.query(BillingSubscription).filter(BillingSubscription.status == SubscriptionStatus.PAST_DUE.value).all()
 
+    if not policy.get("notices_enabled"):
+        # Master switch OFF: no emails, and no stage moves forward (a
+        # restriction without a notice is never allowed). Existing stages are
+        # left exactly as they are - nothing is lifted or tightened.
+        if subs:
+            logger.warning("DUNNING_PAUSED_NOTICES_DISABLED: %d past-due subscription(s) left untouched "
+                           "(Send dunning notices is OFF)", len(subs))
+            _audit_paused_once_a_day(db, [s_.organization_id for s_ in subs])
+        return {"scanned": [s_.organization_id for s_ in subs], "advanced": [], "paused": True}
+
+    enabled_at = parse_enabled_at(policy.get("notices_enabled_at"))
+
     for sub in subs:
         scanned.append(sub.organization_id)
         try:
@@ -225,8 +250,12 @@ def run_dunning_sweep(db) -> dict:
             in_flight = has_in_flight_authorized_run(db, sub.organization_id)
             state.in_flight_run_guard = in_flight
 
-            days_elapsed = (now - state.entered_at).total_seconds() / 86400
-            _send_due_notices(db, sub.organization_id, state, days_elapsed, policy)
+            # A cycle that started before notices were switched ON restarts its
+            # clock at the switch-ON moment (stage kept, never lifted).
+            legacy_cycle = enabled_at is not None and state.entered_at < enabled_at
+            clock_start = enabled_at if legacy_cycle else state.entered_at
+            days_elapsed = (now - clock_start).total_seconds() / 86400
+            _send_due_notices(db, sub.organization_id, state, days_elapsed, policy, legacy_cycle=legacy_cycle)
 
             target_stage = _target_stage_for_elapsed(days_elapsed, policy)
             current_index = _STAGE_ORDER.index(state.stage) if state.stage in _STAGE_ORDER else 0
@@ -269,9 +298,9 @@ def run_dunning_sweep(db) -> dict:
                 advanced.append({"organization_id": sub.organization_id, "stage": next_stage})
                 # Courtesy confirmation that the restriction is now active.
                 _send_notice(db, sub.organization_id, state.entered_at, f"restricted:{next_stage}",
-                             subject="Restriction applied", heading="A restriction has been applied",
-                             intro="A payment is still outstanding for",
-                             consequence=f"As of today, {loss}.")
+                             subject=copy.RESTRICTED["subject"], heading=copy.RESTRICTED["heading"],
+                             intro=copy.RESTRICTED["intro"],
+                             consequence=copy.RESTRICTED["consequence"].format(loss=loss))
                 db.commit()
             else:
                 db.add(state)

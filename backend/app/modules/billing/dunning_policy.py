@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from datetime import datetime
 from typing import Optional
 
 from app.core.exceptions import BadRequestException
@@ -24,9 +25,27 @@ DEFAULT_POLICY = {
     "restrict_new_runs_warning_day": 11,
     "read_only_day": 30,
     "read_only_warning_day": 27,
+    # Master switch. OFF by default so that deploying this release never emails
+    # a customer or moves an org to a stricter stage until a Super Admin has
+    # reviewed the notice wording and turned it on.
+    "notices_enabled": False,
+    # Server-managed (never taken from the client): when notices were last
+    # switched ON. Orgs already partway through dunning at that moment have
+    # their clock restarted from here; see dunning.run_dunning_sweep.
+    "notices_enabled_at": None,
 }
 
-_INT_KEYS = [k for k in DEFAULT_POLICY if k != "reminder_offsets_days"]
+_INT_KEYS = [k for k in DEFAULT_POLICY
+             if k not in ("reminder_offsets_days", "notices_enabled", "notices_enabled_at")]
+
+
+def parse_enabled_at(value) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
 
 
 def validate_policy(raw: dict) -> dict:
@@ -46,6 +65,11 @@ def validate_policy(raw: dict) -> dict:
     if any(o < -30 or o > 120 for o in offsets):
         raise BadRequestException("Reminder days must be between -30 and 120.")
     policy["reminder_offsets_days"] = sorted(set(offsets))
+
+    if not isinstance(policy["notices_enabled"], bool):
+        raise BadRequestException("'Send dunning notices' must be on or off.")
+    if policy["notices_enabled_at"] is not None and parse_enabled_at(policy["notices_enabled_at"]) is None:
+        raise BadRequestException("'notices_enabled_at' is not a valid date.")
 
     for key in _INT_KEYS:
         v = policy[key]
@@ -88,6 +112,15 @@ def save_policy(db, new_policy: dict, *, actor_user_id: Optional[int], reason: s
         raise BadRequestException("Give a reason for the change (at least 5 characters).")
     clean = validate_policy(new_policy)
     before = get_policy(db)
+    # notices_enabled_at is server-managed: set on the OFF -> ON transition,
+    # cleared when switched OFF, otherwise carried over. Whatever the client
+    # sent for it is ignored.
+    if clean["notices_enabled"] and not before["notices_enabled"]:
+        clean["notices_enabled_at"] = datetime.utcnow().isoformat()
+    elif clean["notices_enabled"]:
+        clean["notices_enabled_at"] = before["notices_enabled_at"]
+    else:
+        clean["notices_enabled_at"] = None
     row = db.query(PlatformSetting).filter(PlatformSetting.key == SETTING_KEY).first()
     if row is None:
         row = PlatformSetting(key=SETTING_KEY, description="Billing dunning policy (reminder, warning and restriction days)",
@@ -98,5 +131,11 @@ def save_policy(db, new_policy: dict, *, actor_user_id: Optional[int], reason: s
         organization_id=None, actor_user_id=actor_user_id, event_type="DUNNING_POLICY_UPDATED",
         payload={"before": before, "after": clean, "reason": reason},
     ))
+    if clean["notices_enabled"] != before["notices_enabled"]:
+        db.add(BillingCommercialAuditEvent(
+            organization_id=None, actor_user_id=actor_user_id,
+            event_type="DUNNING_NOTICES_ENABLED" if clean["notices_enabled"] else "DUNNING_NOTICES_DISABLED",
+            payload={"reason": reason, "notices_enabled_at": clean["notices_enabled_at"]},
+        ))
     db.commit()
     return clean
