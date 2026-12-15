@@ -108,7 +108,7 @@ from app.modules.payroll.schemas import (
     GermanyElstamChangeListBatchResponse, GermanyElstamImportRequest, GermanyElstamImportAttemptResponse,
     GermanyElsterCertificateConfigSet, GermanyElsterTransmissionCreate,
     GermanyElsterCertificateConfigResponse, GermanyElsterTransmissionResponse,
-    AttendanceRecordCreate, BulkAttendanceRequest, AttendanceConflictRequest, OvertimeDecisionRequest, AttendanceRecordResponse,
+    AttendanceRecordCreate, BulkAttendanceRequest, AttendancePreviewRequest, AttendanceConflictRequest, OvertimeDecisionRequest, AttendanceRecordResponse,
     AttendancePageResponse, EmployeeAttendanceSummaryPageResponse,
     AttendanceSummaryResponse, BulkAttendanceResponse,
     LeaveAllocationCreate, BulkLeaveRequest, LeaveAllocationResponse,
@@ -3202,6 +3202,73 @@ def attendance_summary_by_employee(
         db, current_user.organization_id,
         start_date=startDate, end_date=endDate,
         search=search, limit=limit, offset=offset, country=country,
+    )
+
+
+@payroll_router.post(
+    "/attendance/preview",
+    summary="What a bulk or uploaded attendance save would store: codes, hours, overtime, totals and row errors (read-only)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def attendance_preview(
+    data: AttendancePreviewRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import attendance_service
+    return attendance_service.preview_attendance(db, data, current_user.organization_id)
+
+
+def _attendance_grid_filters(
+    employeeIds: Optional[str] = Query(None, max_length=20000, description="Comma-separated employee ids"),
+    search: Optional[str] = Query(None, max_length=200),
+    department: Optional[str] = Query(None, max_length=200),
+    country: Optional[str] = Query(None, max_length=200, description="One country code or several, comma-separated"),
+    employmentType: Optional[str] = Query(None, max_length=50),
+    status: Optional[str] = Query(None, max_length=10, description="Only employees with at least one P, HD, A, L, UL, H, WO, NR (not recorded) or OT day, or PRESENT (P or HD) / LEAVE (L or UL)"),
+) -> dict:
+    try:
+        ids = [int(i) for i in employeeIds.split(",") if i.strip()] if employeeIds else None
+    except ValueError:
+        raise BadRequestException("employeeIds must be numbers separated by commas.")
+    return {"employee_ids": ids, "search": search, "department": department, "country": country, "employment_type": employmentType, "status": status}
+
+
+@payroll_router.get(
+    "/attendance/grid",
+    summary="Employees x days attendance grid with row, day and grand totals (at most 92 days)",
+)
+def attendance_grid(
+    startDate: date = Query(...),
+    endDate: date = Query(...),
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(50, ge=1, le=200),
+    filters: dict = Depends(_attendance_grid_filters),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import attendance_service
+    return attendance_service.attendance_grid(
+        db, current_user.organization_id, startDate, endDate, page=page, page_size=pageSize, **filters)
+
+
+@payroll_router.get(
+    "/attendance/grid/pdf",
+    summary="The attendance grid as a PDF, every matching employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def attendance_grid_pdf(
+    startDate: date = Query(...),
+    endDate: date = Query(...),
+    filters: dict = Depends(_attendance_grid_filters),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import attendance_service
+    pdf = attendance_service.attendance_grid_pdf(db, current_user.organization_id, startDate, endDate, **filters)
+    return StreamingResponse(
+        io.BytesIO(pdf), media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="attendance_{startDate}_{endDate}.pdf"'},
     )
 
 

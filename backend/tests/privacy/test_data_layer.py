@@ -231,3 +231,24 @@ def test_super_admin_tax_audit_feed_excludes_worker_entity_types(client, world, 
     assert {e["entityType"] for e in feed} == {"jurisdiction_pack"}
     sec = client.get("/api/super-admin/security/audit?source=compliance", headers=world.headers("SA")).json()
     assert {e["entity_type"] for e in sec["entries"]} == {"jurisdiction_pack"}
+
+
+def test_attendance_grid_preview_and_pdf_stay_inside_the_tenant(client, world, db):
+    dates = {"startDate": "2026-01-05", "endDate": "2026-01-11"}
+    a1, b1 = world.employees["A1"].id, world.employees["B1"].id
+    admin = world.headers("PA")
+    grid = client.get("/api/payroll/attendance/grid", params={**dates, "employeeIds": f"{a1},{b1}"}, headers=admin)
+    assert grid.status_code == 200, grid.text
+    assert [i["employeeId"] for i in grid.json()["items"]] == [a1]
+    assert client.get("/api/payroll/attendance/grid", params={**dates, "employeeIds": "1,x"}, headers=admin).status_code == 400
+    body = {"records": [{"employeeId": i, "date": "2026-01-05", "hours": "8"} for i in (a1, b1)]}
+    preview = client.post("/api/payroll/attendance/preview", json=body, headers=admin)
+    assert preview.status_code == 200, preview.text
+    assert [r["employeeId"] for r in preview.json()["rows"]] == [a1] and [e["row"] for e in preview.json()["errors"]] == [1]
+    pdf = client.get("/api/payroll/attendance/grid/pdf", params=dates, headers=admin)
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    for who in ("EA", "SA"):
+        h = world.headers(who)
+        assert client.get("/api/payroll/attendance/grid", params=dates, headers=h).status_code == 403
+        assert client.get("/api/payroll/attendance/grid/pdf", params=dates, headers=h).status_code == 403
+        assert client.post("/api/payroll/attendance/preview", json=body, headers=h).status_code == 403

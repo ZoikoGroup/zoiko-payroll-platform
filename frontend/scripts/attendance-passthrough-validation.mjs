@@ -267,11 +267,6 @@ describe("getAttendanceSummaryByEmployee — totals + search passthrough", () =>
 /* ── Consumer wiring — the fields must actually be read, not just returned ── */
 
 describe("AttendancePage.jsx wiring", () => {
-  it("reads firstDate/lastDate off the paged history response", () => {
-    expect(PAGE_SRC).toContain("setHistoryFirstDate(page.firstDate || null)");
-    expect(PAGE_SRC).toContain("setHistoryLastDate(page.lastDate || null)");
-  });
-
   it("reads totals off the summary response for the stat cards", () => {
     expect(PAGE_SRC).toContain("setSummaryTotals(res.totals || {");
     expect(PAGE_SRC).toContain("const daysRecorded = summaryTotals.totalDays || 0");

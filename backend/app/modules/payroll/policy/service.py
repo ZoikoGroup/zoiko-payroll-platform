@@ -41,7 +41,7 @@ DEFAULT_INTEGRATIONS = [
 DEFAULT_CATEGORY_DEFAULTS = {
     EmployeeCategoryType.FULL_TIME.value:  dict(working_days=5, expected_hours=8, minimum_hours=4, paid_leave_eligible=True),
     EmployeeCategoryType.PART_TIME.value:  dict(working_days=5, expected_hours=4, minimum_hours=2, paid_leave_eligible=True),
-    EmployeeCategoryType.INTERN.value:     dict(working_days=5, expected_hours=8, minimum_hours=4, paid_leave_eligible=False),  # never paid leave
+    EmployeeCategoryType.INTERN.value:     dict(working_days=5, expected_hours=8, minimum_hours=4, paid_leave_eligible=False),  # off until the organization's admin turns it on
     EmployeeCategoryType.CONTRACT.value:   dict(working_days=5, expected_hours=8, minimum_hours=4, paid_leave_eligible=False),
     EmployeeCategoryType.CONSULTANT.value: dict(working_days=5, expected_hours=8, minimum_hours=0, paid_leave_eligible=False),
     EmployeeCategoryType.FREELANCER.value: dict(working_days=0, expected_hours=0, minimum_hours=0, paid_leave_eligible=False),
@@ -62,6 +62,11 @@ def _policy_query(db: Session):
         selectinload(PayrollPolicy.integrations),
         selectinload(PayrollPolicy.allowance_components),
     )
+
+
+# Employee Categories, paid leave and Overtime Rules belong to the organization's own admin: values a pack holds for them neither lock nor seed
+# anything.
+_ORG_OWNED_SECTIONS = frozenset({"employee_categories", "overtime_rule"})
 
 
 def _resolve_policy_lock(db: Session, organization_id: int) -> dict:
@@ -91,12 +96,12 @@ def _resolve_policy_lock(db: Session, organization_id: int) -> dict:
     # ever being pointed at by active_pack_id.
     if not pack or pack.pack_type != "policy" or pack.status != "Active":
         return {}
-    return (pack.policy_defaults or {})
+    return {k: v for k, v in (pack.policy_defaults or {}).items() if k not in _ORG_OWNED_SECTIONS}
 
 
 def _check_field_lock(locks: dict, path: tuple, value) -> None:
     """Raises if `path` (e.g. ("calculation_mode",) or
-    ("employee_categories", "intern", "working_days")) is locked
+    ("allowance_components", "transport")) is locked
     (allowOverride is False in `locks`) and `value` differs from the
     locked default. A no-op wherever `locks` doesn't mention this path at
     all — only fields Super Admin explicitly locked are enforced."""
@@ -138,20 +143,6 @@ def _apply_policy_defaults(policy: PayrollPolicy, locks: dict) -> None:
         node = locks.get(field)
         if isinstance(node, dict) and node.get("value") is not None:
             setattr(policy, field, node["value"])
-
-
-def _apply_category_policy_defaults(category_row: "PolicyEmployeeCategory", locks: dict) -> None:
-    node = (locks.get("employee_categories") or {}).get(category_row.category)
-    if not isinstance(node, dict):
-        return
-    for field in ("working_days", "expected_hours", "minimum_hours", "paid_leave_eligible", "grace_time_minutes"):
-        field_node = node.get(field)
-        if isinstance(field_node, dict) and field_node.get("value") is not None:
-            setattr(category_row, field, field_node["value"])
-    # Interns never get paid leave, regardless of any pack default — same
-    # hard rule update_policy() enforces on every edit.
-    if category_row.category == EmployeeCategoryType.INTERN.value:
-        category_row.paid_leave_eligible = False
 
 
 def _seed_allowance_components_from_defaults(db: Session, policy: PayrollPolicy, locks: dict) -> None:
@@ -198,16 +189,6 @@ def _check_allowance_component_lock(locks: dict, key: str, comp_data: dict) -> N
             )
 
 
-def _apply_overtime_policy_defaults(overtime_row: "PolicyOvertimeRule", locks: dict) -> None:
-    node = locks.get("overtime_rule")
-    if not isinstance(node, dict):
-        return
-    for field in ("enabled", "minimum_overtime_minutes", "approval_required"):
-        field_node = node.get(field)
-        if isinstance(field_node, dict) and field_node.get("value") is not None:
-            setattr(overtime_row, field, field_node["value"])
-
-
 def _force_apply_locked_policy_defaults(policy: PayrollPolicy, locks: dict) -> None:
     """Like _apply_policy_defaults, but for an ALREADY-EXISTING policy —
     only touches a field when the pack has explicitly locked it
@@ -226,28 +207,6 @@ def _force_apply_locked_policy_defaults(policy: PayrollPolicy, locks: dict) -> N
         node = locks.get(field)
         if isinstance(node, dict) and node.get("value") is not None and not node.get("allowOverride", True):
             setattr(policy, field, node["value"])
-
-
-def _force_apply_locked_category_defaults(category_row: "PolicyEmployeeCategory", locks: dict) -> None:
-    node = (locks.get("employee_categories") or {}).get(category_row.category)
-    if not isinstance(node, dict):
-        return
-    for field in ("working_days", "expected_hours", "minimum_hours", "paid_leave_eligible", "grace_time_minutes"):
-        field_node = node.get(field)
-        if isinstance(field_node, dict) and field_node.get("value") is not None and not field_node.get("allowOverride", True):
-            setattr(category_row, field, field_node["value"])
-    if category_row.category == EmployeeCategoryType.INTERN.value:
-        category_row.paid_leave_eligible = False
-
-
-def _force_apply_locked_overtime_defaults(overtime_row: "PolicyOvertimeRule", locks: dict) -> None:
-    node = locks.get("overtime_rule")
-    if not isinstance(node, dict):
-        return
-    for field in ("enabled", "minimum_overtime_minutes", "approval_required"):
-        field_node = node.get(field)
-        if isinstance(field_node, dict) and field_node.get("value") is not None and not field_node.get("allowOverride", True):
-            setattr(overtime_row, field, field_node["value"])
 
 
 def _force_apply_locked_allowance_components(db: Session, policy: PayrollPolicy, locks: dict) -> None:
@@ -308,10 +267,6 @@ def sync_org_policy_from_pack(db: Session, organization_id: int) -> dict:
         return {"synced": False, "reason": "organization has no policy yet"}
 
     _force_apply_locked_policy_defaults(policy, locks)
-    for category_row in policy.employee_categories:
-        _force_apply_locked_category_defaults(category_row, locks)
-    if policy.overtime_rule:
-        _force_apply_locked_overtime_defaults(policy.overtime_rule, locks)
     _force_apply_locked_allowance_components(db, policy, locks)
 
     db.commit()
@@ -354,16 +309,12 @@ def _seed_default_policy(db: Session, organization_id: int) -> PayrollPolicy:
     _apply_policy_defaults(policy, locks)
 
     for category, defaults in DEFAULT_CATEGORY_DEFAULTS.items():
-        category_row = PolicyEmployeeCategory(policy_id=policy.id, category=category, **defaults)
-        _apply_category_policy_defaults(category_row, locks)
-        db.add(category_row)
+        db.add(PolicyEmployeeCategory(policy_id=policy.id, category=category, **defaults))
 
     for rule_type in LeaveRuleType:
         db.add(PolicyLeaveRule(policy_id=policy.id, rule_type=rule_type.value, config={}))
 
-    overtime_row = PolicyOvertimeRule(policy_id=policy.id, enabled=False, minimum_overtime_minutes=30, approval_required=True)
-    _apply_overtime_policy_defaults(overtime_row, locks)
-    db.add(overtime_row)
+    db.add(PolicyOvertimeRule(policy_id=policy.id, enabled=False, minimum_overtime_minutes=30, approval_required=True))
 
     for category, provider_key, enabled in DEFAULT_INTEGRATIONS:
         db.add(PolicyIntegration(policy_id=policy.id, category=category, provider_key=provider_key, enabled=enabled))
@@ -498,6 +449,26 @@ def get_policy_by_id(db: Session, policy_id: int, organization_id: int) -> Payro
 _OVERTIME_RATE_FIELDS = ("overtime_base", "overtime_basis", "overtime_multiplier", "overtime_tier2_multiplier", "overtime_tier2_after_weekly_hours")
 
 
+_CATEGORY_LIMITS = {
+    "working_days": ("working days per week", 7), "expected_hours": ("expected hours per day", 24), "minimum_hours": ("minimum hours per day", 24),
+    "grace_time_minutes": ("grace time in minutes", 1440), "expected_weekly_hours": ("expected hours per week", 168),
+}
+
+
+def _validate_category_hours(category: str, data: dict, existing) -> None:
+    """Days 0-7, nothing negative, minimum <= expected. Checked only for a category whose own numbers change, so a value saved before these
+    limits existed never blocks an unrelated save."""
+    numbers = {f: data.get(f, getattr(existing, f, None)) for f in _CATEGORY_LIMITS}
+    if existing is not None and all(numbers[f] == getattr(existing, f) for f in _CATEGORY_LIMITS):
+        return
+    label = category.replace("_", " ").capitalize()
+    for field, (name, top) in _CATEGORY_LIMITS.items():
+        if numbers[field] is not None and not 0 <= numbers[field] <= top:
+            raise BadRequestException(f"{label}: {name} must be from 0 to {top}.")
+    if (numbers["minimum_hours"] or 0) > (numbers["expected_hours"] or 0):
+        raise BadRequestException(f"{label}: minimum hours cannot be more than expected hours.")
+
+
 def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organization_id: int) -> PayrollPolicy:
     policy = get_policy_by_id(db, policy_id, organization_id)
 
@@ -519,31 +490,20 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
     if locks:
         for field, value in updates.items():
             _check_field_lock(locks, (field,), value)
-        for cat_data in (category_updates or []):
-            cat_key = cat_data.get("category")
-            for field, value in cat_data.items():
-                if field in ("category", "id"):
-                    continue
-                _check_field_lock(locks, ("employee_categories", cat_key, field), value)
-        if overtime_update:
-            for field, value in overtime_update.items():
-                if field != "id" and value is not None:
-                    _check_field_lock(locks, ("overtime_rule", field), value)
         for comp_data in (allowance_updates or []):
             _check_allowance_component_lock(locks, comp_data.get("key"), comp_data)
+
+    by_category = {c.category: c for c in policy.employee_categories}
+    for cat_data in (category_updates or []):
+        _validate_category_hours(cat_data["category"], cat_data, by_category.get(cat_data["category"]))
 
     for field, value in updates.items():
         if hasattr(policy, field):
             setattr(policy, field, value)
 
     if category_updates:
-        by_category = {c.category: c for c in policy.employee_categories}
         for cat_data in category_updates:
             cat_key = cat_data["category"]
-            # Hard rule: interns can never be granted paid leave, regardless of
-            # what the client sends — enforced server-side, not just in the UI.
-            if cat_key == EmployeeCategoryType.INTERN.value:
-                cat_data["paid_leave_eligible"] = False
             existing = by_category.get(cat_key)
             if existing:
                 for field, value in cat_data.items():

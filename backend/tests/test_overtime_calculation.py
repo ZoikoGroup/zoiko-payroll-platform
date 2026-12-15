@@ -125,3 +125,45 @@ def test_country_managed_engines_listed():
     from app.modules.payroll.overtime import COUNTRY_MANAGED
     assert {"SG", "HK", "MX", "DE", "JP"} <= set(COUNTRY_MANAGED)
     assert "FR" not in COUNTRY_MANAGED and "IN" not in COUNTRY_MANAGED
+
+
+def _ot_minutes(units):
+    return sum(u["tier1Minutes"] + u["tier2Minutes"] for u in units)
+
+
+def _override(rec, minutes):
+    rec.overtime_minutes = minutes
+    return rec
+
+
+def test_override_lowers_or_stops_overtime_but_never_adds_hours_not_worked():
+    from app.modules.payroll import overtime as O
+    start, end = date(2026, 1, 5), date(2026, 1, 11)
+    daily = O.resolve_rule("IN", {}, _policy(overtime_basis="daily", overtime_multiplier="2"), 480, 5)
+    run = lambda rule, recs, **kw: _ot_minutes(O.overtime_units(recs, rule, 0, start, end, **kw))
+    ten = lambda: _rec(start, 10)
+    assert run(daily, [ten()]) == 120 and run(daily, [_override(ten(), None)]) == 120
+    assert run(daily, [_override(ten(), 0)]) == 0
+    assert run(daily, [_override(ten(), 60)]) == 60
+    assert run(daily, [_override(ten(), 600)]) == 120, "more than was worked is never paid"
+    assert run(daily, [_override(_rec(start, 7), 60)]) == 0, "a short day has no extra time to pay"
+
+    weekly = O.resolve_rule("IN", {}, _policy(overtime_basis="weekly", overtime_multiplier="2"), 480, 5)
+    week = lambda: _week(start, [9, 8, 8, 8, 8])
+    assert run(weekly, week()) == 60
+    recs = week(); _override(recs[0], 0)
+    assert run(weekly, recs) == 0
+    saturday = week() + [_rec(date(2026, 1, 10), 6)]
+    assert run(weekly, saturday) == 60 + 360
+    _override(saturday[-1], 0)
+    assert run(weekly, saturday) == 60, "switching off a weekly-off day drops all of its hours"
+
+
+def test_override_on_a_premium_rest_day_limits_the_whole_day():
+    from app.modules.payroll import overtime as O
+    sunday = date(2026, 1, 11)
+    rule = {"configured": True, "basis": "daily", "dailyThresholdMin": 480, "standardDayMin": 480, "sundayMultiplier": D("2"), "restDayScope": "sunday"}
+    units = lambda rec: O.overtime_units([rec], rule, 0, sunday, sunday)
+    assert _ot_minutes(units(_rec(sunday, 5))) == 300
+    assert _ot_minutes(units(_override(_rec(sunday, 5), 120))) == 120
+    assert units(_override(_rec(sunday, 5), 0)) == []

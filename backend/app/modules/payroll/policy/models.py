@@ -183,6 +183,8 @@ class PolicyEmployeeCategory(Base):
     weekly_off       = Column(JSON, nullable=True)           # e.g. ["Saturday", "Sunday"]
     expected_hours   = Column(Integer, nullable=False, default=_POLICY_DEFAULT_EXPECTED_HOURS)
     minimum_hours    = Column(Integer, nullable=False, default=_POLICY_DEFAULT_MINIMUM_HOURS)
+    # Shown on the policy page only; NULL = working_days x expected_hours. Payroll does not read it.
+    expected_weekly_hours = Column(Numeric(5, 2), nullable=True)
     paid_leave_eligible = Column(Boolean, nullable=False, default=True)
     grace_time_minutes  = Column(Integer, nullable=False, default=_POLICY_DEFAULT_GRACE_TIME_MINUTES)
     half_day_rule       = Column(JSON, nullable=True)        # e.g. {"thresholdHours": 4}

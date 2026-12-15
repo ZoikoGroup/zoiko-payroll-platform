@@ -1,9 +1,14 @@
-// Overtime UI wiring (item 5): policy rate section, Attendance > Overtime tab, run-preview earning line.
+// Overtime UI: policy rate section, the overtime card in Bulk, the sheet's OT columns, the review list, run-preview earning line.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, money, overtimeExample, overtimeMissing } from "../src/modules/payroll/PayrollPolicy/policyMath.js";
 import { formatMinutes, pendingDecisions, rowKey } from "../src/modules/payroll/Attendance/overtimeView.js";
+import { approvalsFromSheet, overtimeCardView, overtimeOverride, previewBatches, previewInBatches, problemRows, waitingMinutes } from "../src/modules/payroll/Attendance/attendancePreview.js";
+import { overtimeApprovedCell, overtimeCellMinutes, parseAttendanceWorkbook } from "../src/modules/payroll/Attendance/uploadParser.js";
+import { buildAttendanceTemplate } from "../src/modules/payroll/Attendance/uploadTemplate.js";
+import * as XLSX from "xlsx";
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
-const pol = read("../src/modules/payroll/PayrollPolicy/PayrollPolicyPage.jsx");
+const pol = read("../src/modules/payroll/PayrollPolicy/PayrollPolicyPage.jsx") + read("../src/modules/payroll/PayrollPolicy/LeaveOvertimeTab.jsx");
 const att = read("../src/modules/payroll/Attendance/AttendancePage.jsx");
 const runs = read("../src/modules/payroll/PayRollRuns/RunsTable.jsx");
 const svc = read("../src/service/payrollService.js");
@@ -11,7 +16,8 @@ const svc = read("../src/service/payrollService.js");
 assert.ok(pol.includes('data-testid="overtime-rate"') && pol.includes("overtimeMultiplier") && pol.includes("Set an overtime rate"));
 assert.ok(pol.includes('data-testid="overtime-base"') && pol.includes("overtimeBase: payload.overtimeRule.overtimeBase || null"), "Overtime base selectable, blank = default");
 assert.ok(pol.includes("overtimeBasis: payload.overtimeRule.overtimeBasis || null"), "blank basis clears to null, never a guess");
-assert.ok(att.includes('id: "overtime"') && att.includes("<OvertimeTab"), "Overtime tab present");
+assert.ok(!att.includes('id: "overtime"') && att.includes("<OvertimeReview") && att.includes("<OvertimeCard") && readFileSync(new URL("../src/modules/payroll/Attendance/Summary/SummaryTab.jsx", import.meta.url), "utf8").includes('data-testid="summary-review-overtime"'), "review opens from the Bulk card and from Summary, not from a tab");
+assert.ok(att.includes('data-testid="records-overtime"') && att.includes('"Overtime Hours": overtime'), "Records shows and exports overtime");
 assert.ok(svc.includes('"/api/payroll/overtime/decisions"') && svc.includes('"/api/payroll/overtime"'));
 assert.ok(runs.includes('data-testid="overtime-line"') && runs.includes("emp.overtimeLabel"), "run preview shows its own overtime line");
 
@@ -22,4 +28,126 @@ const items = [
 ];
 const sel = new Set(items.map(rowKey));
 assert.deepEqual(pendingDecisions(items, sel, "approve"), [{ employeeId: 1, unit: "day", key: "2026-01-05", action: "approve", overtimeMinutes: 120 }], "bulk approve touches pending rows only");
+
+// Policy > Leave & Overtime: the live example is payroll's own sum, and a missing setting is named.
+const ex = overtimeExample({ multiplier: "1.5" });
+assert.equal(money(ex.hourly), "461.54"); assert.equal(money(ex.amount), "1,384.62");
+assert.equal(money(overtimeExample({ multiplier: 2, standardDayMinutes: 420, weeklyDays: 6, monthlyBase: 42000 }).hourly), "230.77");
+for (const bad of ["", null, "0", "-1", "x"]) assert.equal(overtimeExample({ multiplier: bad }), null);
+assert.deepEqual(overtimeMissing({ enabled: true, overtimeBasis: null, overtimeMultiplier: "" }), ["how it is counted", "the multiplier"]);
+assert.deepEqual(overtimeMissing({ enabled: true, overtimeBasis: "daily", overtimeMultiplier: "1.5" }), []);
+assert.deepEqual(overtimeMissing({ enabled: false }), [], "nothing is missing while overtime is off");
+assert.ok(pol.includes("last 120 days") && pol.includes('data-testid="overtime-not-set"') && pol.includes('data-testid="overtime-example"'));
+
+// Facts shown on the screen are the server's.
+const managed = read("../../backend/app/modules/payroll/overtime.py").match(/COUNTRY_MANAGED = \{([\s\S]*?)\n\}/)[1];
+assert.deepEqual([...managed.matchAll(/^ {4}"([A-Z]{2})":/gm)].map((m) => m[1]).sort(), [...OWN_OVERTIME_COUNTRIES].sort());
+const totals = read("../../backend/app/modules/payroll/service.py").match(/_DEFAULT_LEAVE_TOTALS = (\{.*?\})/)[1];
+assert.deepEqual(JSON.parse(totals), DEFAULT_LEAVE_DAYS);
+
+// ── Overtime card: what is shown and what a generated row carries ──
+const rule = (overtime, extra = {}) => ({ country: "IN", standardDayMinutes: 480, overtime: { state: "ON", basis: "daily", dailyThresholdMinutes: 480, weeklyThresholdMinutes: null, multiplier: "1.5", base: "basic", minimumMinutes: 30, approvalRequired: true, ...overtime }, ...extra });
+const view = (groups, workedMinutes, minutes = null) => overtimeCardView({ groups, workedMinutes, minutes });
+let v = view([rule()], 540);
+assert.deepEqual([v.state, v.suggested, v.counted, v.belowMinimum, v.approvalRequired], ["on", 60, 60, false, true]);
+assert.equal(overtimeOverride(v, true), null, "untouched = counted automatically, as payroll does today");
+assert.equal(overtimeOverride(v, false), 0, "switched off for this run = no overtime");
+assert.equal(overtimeOverride(view([rule()], 540, 45), true), 45, "lowered");
+assert.deepEqual([view([rule()], 540, 600).counted, overtimeOverride(view([rule()], 540, 600), true)], [60, null], "never above the time worked");
+assert.equal(view([rule()], 500).belowMinimum, true, "20 minutes is under the policy minimum of 30");
+assert.equal(view([rule()], null).suggested, 0, "no clock times yet");
+assert.equal(view([rule({ basis: "weekly", dailyThresholdMinutes: null, weeklyThresholdMinutes: 2400 })], 500).belowMinimum, false, "a week is not judged by one day");
+for (const [state, shown] of [["OFF", "off"], ["RULE_NOT_CONFIGURED", "not_set"], ["COUNTRY_MANAGED", "managed"]]) {
+  v = view([rule({ state })], 540);
+  assert.equal(v.state, shown);
+  assert.equal(overtimeOverride(v, false), undefined, `${state}: nothing is sent, so a saved value is kept`);
+}
+v = view([rule(), rule({}, { country: "AU" }), rule({ state: "COUNTRY_MANAGED" }, { country: "SA" }), rule({ multiplier: "2" }, { country: "AE" })], 540);
+assert.deepEqual([v.managed, v.rules.map((r) => r.countries)], [["SA"], [["IN", "AU"], ["AE"]]], "one line per different rule");
+
+// ── Preview requests: an employee is never split, and the answers keep the caller's row numbers ──
+const recs = [1, 2, 1, 3, 2, 1].map((employeeId, i) => ({ employeeId, date: `2026-01-0${i + 1}`, status: "present", hours: "8" }));
+assert.deepEqual(previewBatches(recs, 3), [[0, 2, 5], [1, 4, 3]]);
+const asked = [];
+const fake = async (records, opts) => {
+  asked.push(opts);
+  return { rows: records.map((r, row) => ({ row, employeeId: r.employeeId, date: r.date })), employees: [{ employeeId: records[0].employeeId, name: `E${records[0].employeeId}` }],
+    totals: { P: records.length }, errors: [{ row: 0, field: "date", reason: "x" }] };
+};
+const many = Array.from({ length: 2300 }, (_, i) => ({ employeeId: (i % 23) + 1, date: `2026-01-${String((i % 28) + 1).padStart(2, "0")}`, status: "present" }));
+const merged = await previewInBatches(fake, many, { source: "csv_import" });
+assert.equal(asked.length, 3);
+assert.ok(asked.every((o) => o.periodStart === "2026-01-01" && o.periodEnd === "2026-01-28" && o.source === "csv_import"), "every request counts the same period");
+assert.ok(merged.rows.length === 2300 && merged.totals.P === 2300 && merged.rows.every((r, i) => r.row === i && r.employeeId === many[i].employeeId && r.date === many[i].date));
+
+// ── "OT hours" and "OT approved (Y/N)" columns ──
+assert.deepEqual(["", null, "0", "1.5", 2, "1:30", " 2:05 "].map(overtimeCellMinutes), [null, null, 0, 90, 120, 90, 125]);
+for (const bad of ["abc", "-1", "25", "1:75"]) assert.ok(Number.isNaN(overtimeCellMinutes(bad)), bad);
+assert.deepEqual(["Y", "yes", 1, "n", "", undefined, "maybe"].map(overtimeApprovedCell), [true, true, true, false, false, false, null]);
+
+const employees = [{ employeeId: 1, employeeCode: "E1", name: "Asha Rao", employeeStatus: "Active", countryCode: "IN" }, { employeeId: 2, employeeCode: "E2", name: "Ben Lee", employeeStatus: "Inactive", countryCode: "IN" }];
+const parse = (wb) => parseAttendanceWorkbook(wb, { employees, records: [], uploadMonth: 0, uploadYear: 2026, weeklyOffDays: [0, 6], isHolidayFor: () => false, scope: { country: "", matches: () => true, label: "" } });
+const book = (aoa) => { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), "Attendance"); return wb; };
+const old = ["Employee Name", "Employee ID", "Date (YYYY-MM-DD)", "Check In", "Check Out", "Status", "Break (min)"];
+let parsed = parse(book([old, ["Asha Rao", "E1", "2026-01-05", "09:00", "19:00", "present", 60]]));
+assert.equal(parsed[0].errors.length, 0, "a template from before the OT columns still works");
+assert.ok(parsed[0].record.hours === "9" && !("overtimeMinutes" in parsed[0].record) && parsed[0].overtimeApproved === false, "no OT column: nothing about overtime is sent");
+const withOt = [...old, "OT Hours", "OT Approved (Y/N)"];
+const line = (date, ...rest) => ["Asha Rao", "E1", date, "09:00", "19:00", ...rest];
+parsed = parse(book([withOt, line("2026-01-05", "present", 60, 0.5, "Y"), line("2026-01-06", "present", 60, "", "N"), line("2026-01-07", "present", 60, "abc", "maybe"),
+  line("2026-01-08", "absent", 60, 1, ""), line("05/13/20x6", "present", 60, "", ""), ["Ben Lee", "E2", "2026-01-05", "", "", "leave", 60, "", ""], ["Asha Rao", "E1", "2026-01-09", "", "", "", "", "", ""]]));
+assert.deepEqual([parsed[0].record.overtimeMinutes, parsed[0].overtimeApproved, parsed[1].record.overtimeMinutes, parsed[1].overtimeApproved], [30, true, undefined, false]);
+assert.deepEqual(parsed[2].errors.map((e) => e.field), ["OT hours", "OT approved"]);
+assert.ok(!("overtimeMinutes" in parsed[3].record) && parsed[3].notes.length === 1, "overtime on an absent day is ignored and said so");
+assert.deepEqual(parsed[4].errors.map((e) => e.field), ["date"], "a bad date is one bad row, not a refused file");
+assert.ok(/Inactive/.test(parsed[5].errors[0].reason) && parsed[5].notes.some((n) => /unpaid/.test(n)));
+assert.ok(parsed[6].errors.length === 0 && parsed[6].notes[0].includes("read as present"), "an empty row is pointed out");
+assert.deepEqual(problemRows(parsed)[0], { Sheet: "Attendance", Row: 4, Employee: "Asha Rao", Date: "2026-01-07", Field: "OT hours", Reason: '"abc" is not a number of hours. Use 1.5 or 1:30' });
+
+// Every template the page builds is read back by the parser.
+const people = [{ name: "Asha Rao", code: "E1", dept: "Ops" }];
+for (const [mode, hasClockData, rows] of [["day", undefined, 1], ["month", true, 31], ["year", true, 365]]) {
+  const t = buildAttendanceTemplate({ employees: people, mode, uploadMonth: 0, uploadYear: 2026, hasClockData, countrySuffix: "" });
+  const back = parse(t.workbook);
+  assert.equal(back.length, rows, mode);
+  assert.ok(back.every((r) => r.errors.length === 0 && r.record.employeeId === 1), mode);
+  assert.ok(Object.keys(XLSX.utils.sheet_to_json(t.workbook.Sheets[t.workbook.SheetNames[0]], { defval: "" })[0]).join().endsWith("OT Hours,OT Approved (Y/N)"), "the new columns come last");
+}
+const summary = buildAttendanceTemplate({ employees: people, mode: "month", uploadMonth: 0, uploadYear: 2026, hasClockData: false, countrySuffix: "_in" });
+assert.equal(summary.fileName, "attendance_template_jan_2026_summary_in.xlsx");
+XLSX.utils.sheet_add_aoa(summary.workbook.Sheets.Jan, [[20, "", "", "", 2, 8, 60]], { origin: "E5" });
+parsed = parse(summary.workbook);
+assert.deepEqual([parsed.filter((r) => r.record.status === "present").length, parsed.filter((r) => r.record.status === "absent").length], [20, 2], "summary template unchanged");
+
+// Break 0 is no break; a leave code keeps its type; the summary's Paid and Unpaid Leave columns are read.
+parsed = parse(book([old, ["Asha Rao", "E1", "2026-01-05", "09:00", "17:00", "present", 0], ["Asha Rao", "E1", "2026-01-06", "09:00", "18:00", "present", ""]]));
+assert.deepEqual(parsed.map((r) => [r.record.breakMinutes, r.record.hours]), [[0, "8"], [60, "8"]]);
+const dayNumbers = Array.from({ length: 31 }, (_, i) => String(i + 1));
+parsed = parse(book([["Employee Name", "Employee ID", ...dayNumbers], ["Asha Rao", "E1", "P", "PL", "UL", "SL", "leave", "half day", "A", ...Array(24).fill("")]]));
+assert.deepEqual(parsed.map((r) => r.record.leaveType), [null, "paid", "unpaid", "sick", null, null, null]);
+assert.ok(parsed[4].notes[0].includes("unpaid") && !parsed[1].notes.length);
+const leaveSheet = (...counts) => {
+  const t = buildAttendanceTemplate({ employees: people, mode: "month", uploadMonth: 0, uploadYear: 2026, hasClockData: false, countrySuffix: "" });
+  XLSX.utils.sheet_add_aoa(t.workbook.Sheets.Jan, [[10, ...counts, 1, 8, 0]], { origin: "E5" });
+  const rows = parse(t.workbook);
+  const n = (type) => rows.filter((r) => r.record.status === "leave" && r.record.leaveType === type).length;
+  return [n("paid"), n("unpaid"), n(null), rows.some((r) => r.errors.length > 0)];
+};
+assert.deepEqual(leaveSheet(2, 1, ""), [2, 1, 0, false]);
+assert.deepEqual(leaveSheet(2, 1, 3), [2, 1, 0, false], "Leave is the total, not extra days");
+assert.deepEqual(leaveSheet("", "", 3), [0, 0, 3, false], "only Leave filled: as before");
+assert.equal(leaveSheet(2, 2, 3)[3], true, "a total below its parts is an error, never a guess");
+
+// ── "Y" approves the minutes the server counted, only for saved rows and only where overtime is counted per day ──
+const unit = (o) => ({ employeeId: 1, date: "2026-01-05", overtimeUnits: [{ unit: "day", key: "2026-01-05", minutes: 60, status: "pending", approvedMinutes: 0, ...o }] });
+const saved = new Set(["1|2026-01-05"]);
+assert.deepEqual(approvalsFromSheet([{ approved: true, preview: unit() }], saved).decisions, [{ employeeId: 1, unit: "day", key: "2026-01-05", action: "approve", overtimeMinutes: 60 }]);
+assert.deepEqual(approvalsFromSheet([{ approved: false, preview: unit() }, { approved: true, preview: unit({ status: "not_required" }) }, { approved: true, preview: unit({ status: "approved", approvedMinutes: 60 }) }], saved), { decisions: [], weekly: 0 });
+assert.equal(approvalsFromSheet([{ approved: true, preview: unit() }], new Set()).decisions.length, 0, "a day that was not written is not approved");
+assert.deepEqual(approvalsFromSheet([{ approved: true, preview: unit({ unit: "week" }) }], saved), { decisions: [], weekly: 1 });
+assert.equal(waitingMinutes([unit(), unit({ status: "approved", approvedMinutes: 45 }), unit({ status: "rejected" }), {}]), 75);
+
+const up = read("../src/modules/payroll/Attendance/UploadSheet.jsx");
+assert.ok(up.indexOf("await saveRecords(") < up.indexOf("await approveFromSheet(savedRows") && up.includes("<ProblemList"), "approvals only after the save; errors can be downloaded");
+assert.ok(up.includes("r.errors.length === 0 && r.preview"), "only rows the server accepted are saved");
 console.log("overtime validation passed");

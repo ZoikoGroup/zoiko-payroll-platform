@@ -1,7 +1,8 @@
-// Pure helpers for the Attendance > Overtime tab.
+// Pure helpers for the overtime review list.
 export const formatMinutes = (m) => {
   const h = Math.floor(m / 60);
   const r = m % 60;
+  if (r && !h) return `${r} min`;
   return r ? `${h} h ${r} min` : `${h} h`;
 };
 

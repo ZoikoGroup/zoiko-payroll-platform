@@ -3285,6 +3285,49 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/attendance/grid",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "grid",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_attendance_records",
+    "payroll_employees",
+    "payroll_overtime_approvals"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/attendance/grid/pdf",
+   "data_class": "worker",
+   "action": "export",
+   "resource": "pdf",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_attendance_records",
+    "payroll_employees",
+    "payroll_overtime_approvals"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/attendance/page",
    "data_class": "worker",
    "action": "read",
@@ -3301,6 +3344,28 @@
    "scan_worker_tables": [
     "payroll_attendance_records",
     "payroll_employees"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/attendance/preview",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "preview",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_attendance_records",
+    "payroll_employees",
+    "payroll_overtime_approvals",
+    "payslip_items"
    ],
    "overridden": false
   },

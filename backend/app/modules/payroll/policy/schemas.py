@@ -25,6 +25,7 @@ class EmployeeCategoryBase(BaseModel):
     weekly_off: Optional[List[str]] = Field(None, alias="weeklyOff")
     expected_hours: int = Field(8, alias="expectedHours")
     minimum_hours: int = Field(4, alias="minimumHours")
+    expected_weekly_hours: Optional[Decimal] = Field(None, alias="expectedWeeklyHours")   # null = workingDays x expectedHours
     paid_leave_eligible: bool = Field(True, alias="paidLeaveEligible")
     grace_time_minutes: int = Field(10, alias="graceTimeMinutes")
     half_day_rule: Optional[Dict[str, Any]] = Field(None, alias="halfDayRule")

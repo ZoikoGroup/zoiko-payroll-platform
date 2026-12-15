@@ -947,6 +947,44 @@ export const saveAttendanceRecords = async (records, { mode, reason, source } = 
   });
 };
 
+// Dry run of a bulk or uploaded save: day codes, hours, overtime, working days and row errors. Saves nothing.
+export const previewAttendance = async (records, { mode, source, periodStart, periodEnd } = {}) => {
+  return await api.post("/api/payroll/attendance/preview", {
+    records,
+    ...(mode ? { mode } : {}),
+    ...(source ? { source } : {}),
+    ...(periodStart ? { periodStart } : {}),
+    ...(periodEnd ? { periodEnd } : {}),
+  });
+};
+
+// Employees x days with row, day and grand totals (at most 92 days). params: startDate, endDate, employeeIds, search, department,
+// country, employmentType, status, page, pageSize.
+export const getAttendanceGrid = async ({ employeeIds, ...params }) => {
+  return await api.get("/api/payroll/attendance/grid", {
+    params: { ...params, ...(employeeIds ? { employeeIds: employeeIds.join(",") } : {}) },
+  });
+};
+
+// The same grid and filters as a PDF, every matching employee (the server allows 1,000).
+export const downloadAttendanceGridPdf = async ({ employeeIds, ...params }, fileName) => {
+  const token = getAccessToken();
+  const query = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ""));
+  if (employeeIds) query.set("employeeIds", employeeIds.join(","));
+  const res = await fetch(`${API_BASE_URL}/api/payroll/attendance/grid/pdf?${query}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) {
+    let detail = "";
+    try { detail = (await res.json())?.detail; } catch { /* not JSON */ }
+    throw new Error(typeof detail === "string" && detail ? detail : `the PDF could not be created (HTTP ${res.status})`);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
 // Read-only: which of these employees already have attendance in the range
 // and whether an Approved/Authorized/Paid run blocks changing it.
 export const checkAttendanceConflicts = async (employeeIds, startDate, endDate, dates) => {

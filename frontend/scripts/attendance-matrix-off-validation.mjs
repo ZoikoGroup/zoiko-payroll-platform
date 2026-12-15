@@ -13,7 +13,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const page = readFileSync(resolve(__dirname, "..", "src/modules/payroll/Attendance/AttendancePage.jsx"), "utf-8");
+const page = readFileSync(resolve(__dirname, "..", "src/modules/payroll/Attendance/uploadParser.js"), "utf-8");
 
 let passed = 0;
 const failures = [];
@@ -36,7 +36,7 @@ if (off && known) {
   check("an unknown value is not silently known", !known.has("xyz") && !off.has("xyz"));
 }
 
-const parser = page.slice(page.indexOf("function parseMatrixSheet"), page.indexOf("const reader = new FileReader();"));
+const parser = page.slice(page.indexOf("function parseMatrixSheet"), page.indexOf("if (workbook.SheetNames.length === 0)"));
 const skipAt = parser.indexOf("if (MATRIX_OFF_VALUES.has(rawVal)) return;");
 const normAt = parser.indexOf("normalizeAttStatus(rawRow[dh])");
 check("matrix parser skips off/blank cells", skipAt > 0);

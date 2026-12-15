@@ -1,17 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
+import { X } from "lucide-react";
 import { getOvertime, decideOvertime } from "../../../service/payrollService";
 import { formatMinutes, unitLabel, pendingDecisions, rowKey, statusTone } from "./overtimeView";
 
-// Attendance > Overtime: every day/week of overtime the attendance shows, with approve / reject (and bulk approve).
+// Opened from Bulk Attendance and Summary: every day/week of overtime the attendance shows, with approve / reject (and bulk approve).
 function monthBounds(ym) {
   const [y, m] = ym.split("-").map(Number);
   const last = new Date(y, m, 0).getDate();
   return { startDate: `${ym}-01`, endDate: `${ym}-${String(last).padStart(2, "0")}` };
 }
 
-export default function OvertimeTab({ addToast }) {
+// startMonth: "YYYY-MM" shown first (blank = this month).
+export default function OvertimeReview({ addToast, startMonth, onClose }) {
   const now = new Date();
-  const [month, setMonth] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
+  const [month, setMonth] = useState(startMonth || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   const { startDate, endDate } = useMemo(() => monthBounds(month), [month]);
   const [result, setResult] = useState({ key: null, data: { items: [], blocked: [] } });
   const [reloadTick, setReloadTick] = useState(0);
@@ -51,7 +58,15 @@ export default function OvertimeTab({ addToast }) {
   }
 
   return (
-    <div className="space-y-4" data-testid="overtime-tab">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Review overtime">
+    <div className="max-h-[88vh] w-full max-w-4xl space-y-4 overflow-auto rounded-[18px] bg-surface p-6 shadow-xl" data-testid="overtime-review">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-[16px] font-bold text-foreground">Review overtime</h3>
+          <p className="text-[12px] text-foreground-muted">Where approval is needed, only approved overtime is paid.</p>
+        </div>
+        <button type="button" autoFocus onClick={onClose} aria-label="Close" className="rounded-[10px] p-1.5 text-foreground-muted hover:text-foreground"><X size={18} /></button>
+      </div>
       {data.blocked.map((b) => (
         <div key={b.country} className="rounded-[12px] bg-warning/10 border border-warning/30 px-4 py-3 text-[13px] text-foreground">{b.reason}</div>
       ))}
@@ -96,6 +111,7 @@ export default function OvertimeTab({ addToast }) {
           </table>
         </div>
       )}
+    </div>
     </div>
   );
 }
