@@ -1331,6 +1331,8 @@ POST,/api/super-admin/billing/organizations/{organization_id}/order-form/send,pl
 POST,/api/super-admin/billing/organizations/{organization_id}/order-form/signed-contract,platform,create,signed-contract,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/refund,platform,create,refund,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/sync-stripe,platform,create,sync-stripe,super_admin,platform,,,,no,
+GET,/api/super-admin/billing/payment-terms,platform,read,payment-terms,super_admin,platform,,,,no,
+PUT,/api/super-admin/billing/payment-terms,platform,update,payment-terms,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/plan-versions/{plan_version_id}/changes,platform,read,changes,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/plan-versions/{plan_version_id}/clone,platform,create,clone,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/plan-versions/{plan_version_id}/entitlement-flags,platform,create,entitlement-flags,super_admin,platform,,,,no,

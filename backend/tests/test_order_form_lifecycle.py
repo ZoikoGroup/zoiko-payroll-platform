@@ -348,3 +348,37 @@ def test_a_form_recorded_directly_is_accepted_and_a_draft_is_not_revenue(db, con
     assert contract.acceptance_status == "ACCEPTED" and contract.accepted_at is not None
     (row,) = eof.order_form_summaries(db)
     assert row["acceptance_status"] == "ACCEPTED" and row["status"] == "active"
+
+
+# ── Default payment terms ────────────────────────────────────────────────
+
+def test_contract_invoice_due_date_is_issue_date_plus_default_terms_and_is_audited(db, contract, actor):
+    from app.modules.billing import payment_terms
+    from app.modules.billing.models import BillingCommercialAuditEvent
+
+    assert payment_terms.get_settings(db)["days"] == 30
+    first, _ = eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id,
+                                          period_start=contract.term_start, period_end=contract.term_start + timedelta(days=29))
+    assert first.due_date == date.today() + timedelta(days=30)
+    with pytest.raises(Exception):
+        payment_terms.save_default_days(db, 45, actor_user_id=actor.id, reason="x")     # reason required
+    with pytest.raises(Exception):
+        payment_terms.save_default_days(db, -1, actor_user_id=actor.id, reason="not valid")
+    payment_terms.save_default_days(db, 14, actor_user_id=actor.id, reason="finance confirmed 14 days")
+    second, _ = eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id,
+                                           period_start=contract.term_start + timedelta(days=30),
+                                           period_end=contract.term_start + timedelta(days=59))
+    assert second.due_date == date.today() + timedelta(days=14)
+    db.refresh(first)
+    assert first.due_date == date.today() + timedelta(days=30)                           # existing invoices unchanged
+    ev = db.query(BillingCommercialAuditEvent).filter_by(event_type="PAYMENT_TERMS_UPDATED").one()
+    assert ev.payload["before"] == 30 and ev.payload["after"] == 14
+
+
+def test_an_order_form_can_override_the_payment_terms(db, contract, actor):
+    form = eof.get_order_form(db, contract.organization_id)
+    form.negotiated_price_terms = {**form.negotiated_price_terms, "payment_terms_days": 60}
+    db.commit()
+    inv, _ = eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id,
+                                        period_start=contract.term_start, period_end=contract.term_start + timedelta(days=29))
+    assert inv.due_date == date.today() + timedelta(days=60)

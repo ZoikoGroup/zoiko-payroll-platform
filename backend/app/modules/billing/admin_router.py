@@ -983,6 +983,27 @@ def update_dunning_policy(body: DunningPolicyUpdate, current_user=Depends(get_cu
     return {"policy": dunning_policy.save_policy(db, body.policy, actor_user_id=current_user.id, reason=body.reason)}
 
 
+class PaymentTermsUpdate(BaseModel):
+    days: int
+    reason: str
+
+
+@router.get("/payment-terms")
+def get_payment_terms(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    from app.modules.billing import payment_terms
+
+    return payment_terms.get_settings(db)
+
+
+@router.put("/payment-terms")
+def update_payment_terms(body: PaymentTermsUpdate, current_user=Depends(get_current_super_admin),
+                         db: Session = Depends(get_db)):
+    """Default payment terms (days) for Zoiko invoices. Audited (PAYMENT_TERMS_UPDATED)."""
+    from app.modules.billing import payment_terms
+
+    return payment_terms.save_default_days(db, body.days, actor_user_id=current_user.id, reason=body.reason)
+
+
 def _prior_event_count(db: Session, organization_id: int, event_type: str, stripe_invoice_id: str) -> int:
     """How many audit events of this type already exist for this invoice."""
     rows = (

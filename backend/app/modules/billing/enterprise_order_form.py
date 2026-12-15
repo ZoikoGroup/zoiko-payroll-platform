@@ -508,7 +508,7 @@ def issue_contract_invoice(
     (OPEN - outstanding until marked paid) plus its numbered PDF, emailed to
     the org's billing contacts. Amount/currency default to the contract's
     fee per billing period."""
-    from app.modules.billing import documents, notifications
+    from app.modules.billing import documents, notifications, payment_terms
     from app.modules.billing.models import BillingDocumentKind, BillingInvoice, BillingInvoiceLine
 
     form = _get_form(db, organization_id)
@@ -529,8 +529,8 @@ def issue_contract_invoice(
         organization_id=organization_id, subscription_id=sub.id if sub else None, stripe_invoice_id=None,
         status="OPEN", total=amount, tax_amount=Decimal("0"), subtotal=amount, currency=currency,
         issued_at=datetime.utcnow(),
-        # No payment term is configured anywhere, so the default is "due on the day it is issued"; the admin can set a date.
-        due_date=due_date or date.today(),
+        # Issue date + the order form's terms (else the Super Admin default, 30 days); the admin can set an explicit date.
+        due_date=due_date or payment_terms.due_date_for(db, date.today(), form),
     )
     db.add(invoice)
     db.flush()

@@ -250,6 +250,11 @@ export const previewBillingEmail = (params) =>
 //   sandbox_target, emails_leave_this_server, delivered_status_available, problems }
 export const getEmailHealth = () => apiFetch("/api/super-admin/platform/email-health");
 
+// ── Default payment terms (billing/payment_terms.py) ────────────────────
+export const getPaymentTerms = () => apiFetch("/api/super-admin/billing/payment-terms");
+export const updatePaymentTerms = (days, reason) =>
+  apiFetch("/api/super-admin/billing/payment-terms", { method: "PUT", body: { days, reason } });
+
 // ── Dunning policy (billing/dunning_policy.py) ──────────────────────────
 export const getDunningPolicy = () => apiFetch("/api/super-admin/billing/dunning-policy");
 export const updateDunningPolicy = (policy, reason) =>
