@@ -20,6 +20,7 @@ from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core import object_storage
+from app.core.search import search_filter
 from app.core.dependencies import get_current_super_admin
 from app.database import get_db
 from app.modules.auth.models import User
@@ -179,13 +180,7 @@ def list_platform_users(
         Organization, Organization.id == User.organization_id
     )
     if search:
-        like = f"%{search}%"
-        query = query.filter(
-            (User.email.ilike(like))
-            | (User.first_name.ilike(like))
-            | (User.last_name.ilike(like))
-            | (Organization.organization_name.ilike(like))
-        )
+        query = query.filter(search_filter(search, User.email, User.first_name, User.last_name, Organization.organization_name))
     if role:
         query = query.filter(User.role == role)
     if organization_id:
@@ -1922,11 +1917,11 @@ def super_admin_list_india_salary_tds_claims(
 
 @router.get(
     "/india/forms", response_model=List[GeneratedReportResponse], response_model_by_alias=True,
-    summary="Cross-org view: an organization's generated India Form 123/130/138 reports",
+    summary="Cross-org view: an organization's generated India Form 122/123/124/130/138 reports",
 )
 def super_admin_list_india_forms(
     organizationId: int = Query(...),
-    reportType: Optional[str] = Query(None, description="FORM_123 | FORM_130 | FORM_138"),
+    reportType: Optional[str] = Query(None, description="FORM_122 | FORM_123 | FORM_124 | FORM_130 | FORM_138"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):

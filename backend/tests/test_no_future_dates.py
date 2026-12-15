@@ -57,7 +57,7 @@ def test_run_rule_switch_off(db, organization):
 
     t = _today()
     _rule(db, organization, t - timedelta(days=60), t - timedelta(days=30))          # past period: allowed
-    _rule(db, organization, t - timedelta(days=30), t)                               # ends today: allowed
+    _rule(db, organization, t - timedelta(days=32), t - timedelta(days=2))           # ended: allowed
     with pytest.raises(BadRequestException) as cur:                                  # current period (ends tomorrow): refused
         _rule(db, organization, t - timedelta(days=10), t + timedelta(days=1))
     assert "Allow payroll before the period ends" in str(cur.value.detail)
@@ -75,3 +75,112 @@ def test_run_rule_switch_on_allows_current_never_future(db, organization):
     with pytest.raises(BadRequestException):
         _rule(db, organization, t + timedelta(days=1), t + timedelta(days=30))       # future still refused
     _rule(db, organization, t - timedelta(days=60), t - timedelta(days=30))          # past still fine
+
+
+# ── The period must be over in the organization's own timezone ───────────
+
+def _clock(monkeypatch, *utc):
+    monkeypatch.setattr("app.modules.payroll.pay_period_rules._utc_now", lambda: datetime(*utc, tzinfo=timezone.utc))
+
+
+def _allowed(db, org, start, end):
+    from app.core.exceptions import BadRequestException
+
+    try:
+        _rule(db, org, start, end)
+    except BadRequestException:
+        return False
+    return True
+
+
+NOV, DEC = (date(2026, 11, 1), date(2026, 11, 30)), (date(2026, 12, 1), date(2026, 12, 31))
+
+
+def test_current_month_is_refused_and_the_last_completed_month_allowed(db, organization, monkeypatch):
+    _clock(monkeypatch, 2026, 12, 15, 12)
+    assert _allowed(db, organization, *NOV)
+    assert not _allowed(db, organization, *DEC)
+    _clock(monkeypatch, 2026, 12, 31, 12)                                            # the last day itself is still refused
+    assert not _allowed(db, organization, *DEC)
+    _clock(monkeypatch, 2027, 1, 1, 0)                                               # the day after: allowed
+    assert _allowed(db, organization, *DEC)
+
+
+@pytest.mark.parametrize("zone,allowed", [("Asia/Tokyo", True), (None, False), ("America/Los_Angeles", False), ("Not/AZone", False)])
+def test_today_is_the_organizations_own_day(db, organization, monkeypatch, zone, allowed):
+    organization.timezone = zone
+    db.commit()
+    _clock(monkeypatch, 2026, 12, 31, 20)                                            # already 1 January in Tokyo
+    assert _allowed(db, organization, *DEC) is allowed
+
+
+def _http(db, org):
+    from tests._mx_employer_helpers import http, principal
+
+    return http(db, principal(org.id, None))
+
+
+def _body(emp, start, end):
+    return {"employeeIds": [emp.id], "country": "FR", "periodStart": start, "periodEnd": end, "payDate": "2026-12-31"}
+
+
+@pytest.mark.parametrize("start,end,message", [
+    ("2026-12-01", "2026-11-30", "cannot be before the start date"),
+    ("2026-12-02", "2026-12-01", "cannot be before the start date"),
+    ("2026-10-01", "2026-11-30", "not one calendar month"),
+    ("2026-12-01", "2026-12-31", "has not ended yet"),
+    ("2027-01-01", "2027-01-31", "hasn't started"),
+    (None, None, "pay period"),
+])
+def test_api_refuses_a_bad_period_and_saves_nothing(db, organization, monkeypatch, start, end, message):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    _clock(monkeypatch, 2026, 12, 15, 12)
+    monkeypatch.setattr(service, "enforce_attendance_readiness", lambda *a, **k: None)
+    emp = _emp(db, organization)
+    with _http(db, organization) as client:
+        preview = client.post("/api/payroll/runs/preview", json=_body(emp, start, end))
+        created = client.post("/api/payroll/runs", json=_body(emp, start, end)) if start else None
+    assert preview.status_code == 400 and message in preview.text, preview.text
+    if created is not None:
+        assert created.status_code == 400 and message in created.text, created.text
+    assert db.query(PayrollRun).count() == 0 and db.query(PayslipItem).count() == 0
+
+
+def _draft(db, org, start, end, **fields):
+    from app.modules.payroll.models import PayrollRun
+
+    run = PayrollRun(organization_id=org.id, period_label="R", period_start=start, period_end=end, pay_date=end, status="Draft", **fields)
+    db.add(run)
+    db.commit()
+    return run
+
+
+def test_an_unfinished_or_reversed_run_cannot_be_generated_or_approved(db, organization, monkeypatch):
+    _clock(monkeypatch, 2026, 12, 15, 12)
+    open_run, reversed_run = _draft(db, organization, *DEC), _draft(db, organization, date(2026, 11, 30), date(2026, 11, 1))
+    with _http(db, organization) as client:
+        for run, message in ((open_run, "has not ended yet"), (reversed_run, "cannot be before the start date")):
+            for call in (client.put(f"/api/payroll/runs/{run.id}/approve"), client.post(f"/api/payroll/runs/{run.id}/generate-payslips", json={})):
+                assert call.status_code == 400 and message in call.text, call.text
+            db.refresh(run)
+            assert run.status == "Draft"
+        moved = client.put(f"/api/payroll/runs/{_draft(db, organization, *NOV).id}", json={"period_end": "2026-10-31"})
+    assert moved.status_code == 400 and "cannot be before the start date" in moved.text, moved.text
+
+
+def test_off_cycle_runs_are_not_held_until_the_period_ends(db, organization, monkeypatch):
+    from app.modules.payroll.service import enforce_existing_run_period
+
+    _clock(monkeypatch, 2026, 12, 15, 12)
+    enforce_existing_run_period(db, _draft(db, organization, *DEC, mx_run_type="AGUINALDO"), organization.id)
+
+
+def test_attendance_check_refuses_a_reversed_period(db, organization):
+    """It used to answer "complete for 0 of 0 employee(s)"."""
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll.service import check_attendance_readiness
+
+    with pytest.raises(BadRequestException, match="cannot be before the start date"):
+        check_attendance_readiness(db, organization.id, date(2026, 12, 2), date(2026, 12, 1))

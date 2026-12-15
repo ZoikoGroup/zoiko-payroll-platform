@@ -5,7 +5,7 @@
   "hk_activation_readiness": "2026-10-15",
   "hk_gate_state": "2026-10-15",
   "hk_golden_check": "2026-10-15",
-  "hk_preview": "2026-10-15",
+  "hk_preview": "2026-12-14",
   "hk_registry_transition": "2026-10-13",
   "hk_statutory_summary": "2026-10-15",
   "sg_preview": "2026-12-13",
@@ -312,6 +312,7 @@
     },
     "country": "HK",
     "engine": "HK-2026.1",
+    "fallbacks": [],
     "ird": {
      "basis": "accumulated by payment date into the year of assessment ending 31 March (HK-011)",
      "reportable": {

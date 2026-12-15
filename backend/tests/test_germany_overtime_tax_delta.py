@@ -342,19 +342,17 @@ def test_attach_with_no_snapshot_is_blocked_not_fabricated(db, organization):
     assert "OVERTIME_WAGE_TAX_BLOCKED" in (item.notes or "")
 
 
-def test_attach_church_tax_unavailable_base_is_partial_not_fabricated(db, organization):
-    """The base payslip itself is Phase 8BU PARTIAL — church-tax-liable but
-    Land unresolved. Wage tax/Soli on the overtime premium ARE genuinely
-    computable (pap_result IS present); only the Kirchensteuer delta stays
-    an explicitly-flagged, unfabricated 0 — status PARTIAL, never BLOCKED
-    (that would incorrectly discard the real wage-tax/Soli deltas too)."""
+def test_attach_church_tax_with_defaulted_land_is_fully_calculated(db, organization):
+    """Skip-and-continue (2026-12-14): a church-tax-liable base payslip whose Land is not recorded is no longer PARTIAL —
+    church tax uses the employer's state rate, else 9%, with a note. Attaching an overtime premium therefore computes all
+    three deltas (wage tax, Soli, church tax) and the component is CALCULATED, not PARTIAL."""
     emp = _make_employee(db, organization.id, code="DE-OT-TAX-PARTIAL")
     run = _make_run(db, organization.id)
     profile = _FakeProfile(de_church_tax_liable=True, de_church_tax_land=None)
     item, _result = _make_real_payslip_item(db, run, emp, organization.id, ctx_overrides={"germany_statutory_profile": profile})
     snap = item.germany_calculation_snapshot
-    assert snap["calculationStatus"] == "PARTIALLY_CALCULATED"
-    assert snap["unavailableComponents"] == ["church_tax"]
+    assert snap["calculationStatus"] == "COMPLETE" and snap["unavailableComponents"] == []
+    assert any(f.startswith("DE_CHURCH_TAX_LAND_DEFAULTED") for f in snap["fallbacks"])
 
     wr = _make_work_record(db, emp, organization.id,
                             datetime(2026, 1, 8, 18, 0, tzinfo=timezone.utc), datetime(2026, 1, 8, 20, 0, tzinfo=timezone.utc))
@@ -363,12 +361,11 @@ def test_attach_church_tax_unavailable_base_is_partial_not_fabricated(db, organi
     attached = service.attach_germany_overtime_premium_component_to_payslip(
         db, component.id, item.id, organization.id, actor_id=1,
     )
-    assert attached.financial_integration_status == "PARTIAL"
+    assert attached.financial_integration_status == "CALCULATED"
     assert attached.applied_wage_tax_delta > Decimal("0.00")
-    assert attached.applied_soli_delta >= Decimal("0.00")
-    assert attached.applied_church_tax_delta == Decimal("0.00")
+    assert attached.applied_church_tax_delta > Decimal("0.00")
     db.refresh(item)
-    assert "OVERTIME_CHURCH_TAX_PENDING" in (item.notes or "")
+    assert "OVERTIME_CHURCH_TAX_PENDING" not in (item.notes or "")
 
 
 # ═══════════════════════════════════════════════════════════════════════

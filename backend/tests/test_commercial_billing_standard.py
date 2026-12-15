@@ -129,8 +129,8 @@ _db.add(
 _authorized_run = PayrollRun(
     organization_id=_dunning_org.id,
     period_label="In-flight authorized run",
-    period_start=date.today() - timedelta(days=5),
-    period_end=date.today(),
+    period_start=date.today() - timedelta(days=12),
+    period_end=date.today() - timedelta(days=5),  # ended: an unfinished period cannot be paid
     pay_date=date.today() + timedelta(days=3),  # in the future — genuinely in flight
     status=PayrollStatus.AUTHORIZED.value,
 )

@@ -124,7 +124,7 @@ from app.modules.payroll.schemas import (
     UKCourtOrderCalculateRequest, UKCourtOrderCalculateResponse,
     AUCourtOrderCalculateRequest,
     GratuityCalculateRequest, GratuityCalculateResponse,
-    IndiaForm138GenerateRequest, IndiaForm123GenerateRequest, USW2GenerateRequest,
+    IndiaForm138GenerateRequest, IndiaForm123GenerateRequest, CAEmployeeFormGenerateRequest, USW2GenerateRequest,
     USForm941GenerateRequest, USForm940GenerateRequest,
     HongKongBir56aGenerateRequest, HongKongIr56bGenerateRequest,
     HongKongIr56NotificationGenerateRequest, HongKongEmpfRemittanceGenerateRequest,
@@ -140,7 +140,7 @@ from app.modules.payroll.schemas import (
     EmployeeBenefitValuationCreate, EmployeeBenefitValuationResponse,
     UKEmployeeReportGenerateRequest, UKEpsGenerateRequest,
     CAPd7aGenerateRequest,
-    GYMonthlyReportGenerateRequest,
+    GYMonthlyReportGenerateRequest, GYAnnualReportGenerateRequest,
     JMAnnualReportGenerateRequest,
     SGAnnualReportGenerateRequest,
     SGIr21CaseCreateRequest,
@@ -1185,6 +1185,9 @@ def preview_run(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    if not data.period_start or not data.period_end:
+        raise BadRequestException("Choose the pay period (start and end date) before calculating payroll.")
+    service.enforce_run_period_not_future(db, current_user.organization_id, data.period_start, data.period_end)
     return service.preview_payroll_run(
         db, current_user.organization_id, data.employee_ids, data.country,
         data.period_start, data.period_end, data.calculation_mode, pay_date=data.pay_date,
@@ -1341,6 +1344,7 @@ def generate_run_payslips(
     if run.status != PayrollStatus.DRAFT.value:
         raise BadRequestException(f"Payslips can only be generated for DRAFT runs (current status: {run.status})")
 
+    service.enforce_existing_run_period(db, run, current_user.organization_id)
     # Attendance gate — before either dispatch path, so the Celery route is
     # covered too. Generation targets every Active employee (employee_ids None).
     override = service.enforce_attendance_readiness(
@@ -3792,6 +3796,41 @@ def generate_india_form_123(
     )
 
 
+# Forms 122 and 124 take the same per-employee request as Form 123
+# (template, employee, tax year).
+
+@payroll_router.post(
+    "/india/reports/form122", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an India Form 122 salary TDS particulars statement for one employee — from the Approved declaration",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_india_form_122(
+    data: IndiaForm123GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_india_form_122(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.tax_year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/india/reports/form124", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate an India Form 124 claims and evidence statement for one employee — every claim with its status",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_india_form_124(
+    data: IndiaForm123GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_india_form_124(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.tax_year,
+        actor_id=current_user.id,
+    )
+
+
 # ── US: Form W-2 (Production-Readiness Plan Phase 5) ────────────────────
 
 @payroll_router.post(
@@ -4036,6 +4075,54 @@ def generate_pr_dtrh_quarterly(
     )
 
 
+# ── Puerto Rico: Form 499 R-3, W-3PR and the 499 R-4 / R-4.1 certificate
+# statement (ZP-PR-ENG-001 §1, 2026-12-15).
+
+@payroll_router.post(
+    "/pr/reports/499r3", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Puerto Rico Form 499 R-3 (annual reconciliation of income tax withheld) for one calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_pr_499r3(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_pr_499r3(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/pr/reports/w3pr", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Puerto Rico W-3PR (transmittal of W-2PR statements) for one calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_pr_w3pr(
+    data: USForm940GenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_pr_w3pr(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/pr/reports/withholding-certificate", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Puerto Rico Form 499 R-4 / R-4.1 statement of the employee's Approved withholding certificate",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_pr_withholding_certificate(
+    data: CAEmployeeFormGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_pr_withholding_certificate(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
 # ── US: New Hire Reporting (Production-Readiness Plan Phase 5) ──────────
 
 @payroll_router.get(
@@ -4086,6 +4173,21 @@ def mark_us_new_hire_report_filed(
 
 # ── Canada: T4/RL-1/ROE (per-employee) + PD7A (per-period) generation ───
 # (ZP-TAX-CA-2026-001, forms/reports gap-closure).
+
+@payroll_router.post(
+    "/canada/reports/employee-form", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Canada employee declaration statement (TD1, provincial TD1, TD1X, TP-1015.3-V, CPT30 or additional tax) for one employee — from the values on file",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ca_employee_form(
+    data: CAEmployeeFormGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ca_employee_form(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
 
 @payroll_router.post(
     "/canada/reports/t4", response_model=GeneratedReportResponse, response_model_by_alias=True,
@@ -4184,6 +4286,21 @@ def generate_gy_nis_schedule(
     return service.generate_gy_nis_schedule(
         db, current_user.organization_id, data.report_template_id, data.year, data.month,
         actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/guyana/reports/form2", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Guyana GRA Form 2 annual employer return — employer-wide, sums every finalized payslip in the calendar year and checks it against the monthly Form 5 returns",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_gy_form_2(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_gy_form_2(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
     )
 
 
@@ -5331,6 +5448,25 @@ def generate_bs_c10(
     current_user=Depends(get_current_user),
 ):
     return service.generate_bs_c10(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+# ── The Bahamas: NIB contribution payment evidence (monthly remittance
+# statement, ZP-BS-ENG-001 §1 item 5).
+
+@payroll_router.post(
+    "/bahamas/reports/nib-payment-evidence", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Bahamas NIB contribution payment evidence statement for one month — amounts due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bs_nib_payment_evidence(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bs_nib_payment_evidence(
         db, current_user.organization_id, data.report_template_id, data.year, data.month,
         actor_id=current_user.id,
     )

@@ -613,3 +613,148 @@ def test_generate_pr_dtrh_quarterly_never_touches_a_us_payslip(db, organization)
     generated = service.generate_pr_dtrh_quarterly(db, organization.id, template.id, 2026, 1, actor_id=creator.id)
     assert generated.rendered_data["employeeCount"] == 1
     assert generated.rendered_data["employer"]["total_wages"] == 4000.0
+
+
+# ── ZP-PR-ENG-001 §1 forms added 2026-12-15: 499 R-4 / R-4.1, 499 R-3,
+# W-3PR, W-2PR (SSA) and the 2026 filing calendar ─────────────────────
+
+def _seed_pr_template(db, report_type, creator, approver):
+    from scripts.seed_statutory_report_templates import _pr_templates, _seed_template
+
+    (definition,) = [t for t in _pr_templates() if t["report_type"] == report_type]
+    template = _seed_template(db, country="PR", reporting_year="2026", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_pr_seeded_templates_pass_the_component_and_field_allow_lists(db, organization):
+    from scripts.seed_statutory_report_templates import _pr_templates
+
+    creator = _make_user(db, "creator_prseed@test.example.com")
+    approver = _make_user(db, "approver_prseed@test.example.com")
+    types = [t["report_type"] for t in _pr_templates()]
+    assert types == ["PR_499R4", "PR_499R4_1", "PR_499R3", "PR_W3PR", "PR_W2PR_SSA"]
+    for report_type in types:
+        assert _seed_pr_template(db, report_type, creator, approver).status == "Active"
+
+
+def test_pr_withholding_certificate_statement_from_approved_certificate_and_default(db, organization):
+    creator = _make_user(db, "creator_prr4@test.example.com")
+    approver = _make_user(db, "approver_prr4@test.example.com")
+    _make_company(db, organization.id, country="PR")
+    employee = _make_pr_employee(db, organization.id, code="PRR4")
+    employee.country_code = "PR"
+    db.commit()
+    r4 = _seed_pr_template(db, "PR_499R4", creator, approver)
+
+    default = service.generate_pr_withholding_certificate(db, organization.id, r4.id, employee.id, actor_id=creator.id)
+    form = default.rendered_data["employees"][0]["form"]
+    assert form["onFile"] is False and form["defaultPersonalExemption"] == 3500.0
+    assert "PR-006" in form["note"]
+
+    cert = service.create_pr_withholding_certificate(
+        db, organization.id, employee.id, personal_exemption_amount=Decimal("3500"), dependents_count=2,
+        dependent_exemption_per_dependent=Decimal("2500"), deduction_allowance_amount=Decimal("1000"),
+        additional_withholding_amount=Decimal("25"),
+    )
+    service.submit_pr_withholding_certificate(db, organization.id, cert.id)
+    service.approve_pr_withholding_certificate(db, organization.id, cert.id, approver_id=approver.id)
+    stated = service.generate_pr_withholding_certificate(db, organization.id, r4.id, employee.id, actor_id=creator.id)
+    form = stated.rendered_data["employees"][0]["form"]
+    assert form["onFile"] is True and form["certificateId"] == cert.id
+    assert form["dependentsExemptionTotal"] == 5000.0
+    assert form["deductionAllowance"] == 1000.0 and form["additionalWithholding"] == 25.0
+    db.refresh(default)
+    assert default.status == "Superseded" and stated.scope_key == f"EMPLOYEE:{employee.id}:2026"
+
+    r41 = _seed_pr_template(db, "PR_499R4_1", creator, approver)
+    assert service.generate_pr_withholding_certificate(db, organization.id, r41.id, employee.id).report_type == "PR_499R4_1"
+
+
+def test_pr_withholding_certificate_refuses_a_non_pr_employee(db, organization):
+    creator = _make_user(db, "creator_prr4b@test.example.com")
+    approver = _make_user(db, "approver_prr4b@test.example.com")
+    _make_company(db, organization.id, country="PR")
+    employee = _make_pr_employee(db, organization.id, code="PRR4B")
+    employee.country_code = "US"
+    db.commit()
+    r4 = _seed_pr_template(db, "PR_499R4", creator, approver)
+    with pytest.raises(BadRequestException, match="not a Puerto Rico employee"):
+        service.generate_pr_withholding_certificate(db, organization.id, r4.id, employee.id)
+
+
+def test_pr_499r3_year_totals_and_quarterly_r1b_reconciliation(db, organization):
+    creator = _make_user(db, "creator_prr3@test.example.com")
+    approver = _make_user(db, "approver_prr3@test.example.com")
+    _make_company(db, organization.id, country="PR")
+    employee = _make_pr_employee(db, organization.id, code="PRR3")
+    _make_pr_run_with_payslip(db, organization.id, employee.id, date(2026, 2, 15), tds=Decimal("300"))
+    _make_pr_run_with_payslip(db, organization.id, employee.id, date(2026, 5, 15), tds=Decimal("400"))
+    _make_pr_run_with_payslip(db, organization.id, employee.id, date(2026, 8, 15), tds=Decimal("999"), status="Draft")
+
+    r1b = _build_pr_499r1b_template(db, creator, approver, key="PR-499R1B-R3")
+    service.generate_pr_499r1b(db, organization.id, r1b.id, 2026, 1, actor_id=creator.id)
+    r3 = _seed_pr_template(db, "PR_499R3", creator, approver)
+    report = service.generate_pr_499r3(db, organization.id, r3.id, 2026, actor_id=creator.id)
+
+    totals = report.rendered_data["totals"]
+    assert totals["total_wages"] == 8000.0 and totals["total_pr_withholding"] == 700.0
+    assert totals["total_r1b_withholding"] == 300.0
+    statuses = {q["quarter"]: q["status"] for q in report.reconciliation["quarters"]}
+    assert statuses == {1: "MATCHED", 2: "R1B_MISSING", 3: "NO_PAYROLL", 4: "NO_PAYROLL"}
+    assert report.reconciliation["status"] == "ATTENTION"
+    assert report.scope_key == "YEAR:2026"
+
+    service.generate_pr_499r1b(db, organization.id, r1b.id, 2026, 2, actor_id=creator.id)
+    again = service.generate_pr_499r3(db, organization.id, r3.id, 2026, actor_id=creator.id)
+    db.refresh(report)
+    assert report.status == "Superseded" and again.reconciliation["status"] == "OK"
+
+
+def test_pr_w3pr_totals_and_missing_w2pr_check(db, organization):
+    creator = _make_user(db, "creator_prw3@test.example.com")
+    approver = _make_user(db, "approver_prw3@test.example.com")
+    _make_company(db, organization.id, country="PR")
+    emp1 = _make_pr_employee(db, organization.id, code="PRW31", name="Ana Rivera")
+    emp2 = _make_pr_employee(db, organization.id, code="PRW32", name="Luis Ortiz")
+    _make_pr_run_with_payslip(db, organization.id, emp1.id, date(2026, 3, 31))
+    _make_pr_run_with_payslip(db, organization.id, emp2.id, date(2026, 6, 30))
+
+    w2pr_ssa = _seed_pr_template(db, "PR_W2PR_SSA", creator, approver)
+    w2 = service.generate_pr_w2pr(db, organization.id, w2pr_ssa.id, emp1.id, "2026", actor_id=creator.id)
+    assert w2.report_type == "PR_W2PR_SSA"
+
+    w3 = _seed_pr_template(db, "PR_W3PR", creator, approver)
+    report = service.generate_pr_w3pr(db, organization.id, w3.id, 2026, actor_id=creator.id)
+    totals = report.rendered_data["totals"]
+    assert totals["statement_count"] == 2
+    assert totals["total_wages"] == 8000.0 and totals["total_pr_tax_withheld"] == 696.66
+    assert totals["total_ss_tax"] == 496.0 and totals["total_medicare_tax"] == 116.0
+    assert report.reconciliation == {"status": "ATTENTION", "employeesPaid": 2, "employeesWithW2pr": 1,
+                                     "missingW2prEmployeeIds": [emp2.id]}
+
+
+def test_pr_499r3_and_w3pr_reject_other_template_types(db, organization):
+    creator = _make_user(db, "creator_prneg@test.example.com")
+    approver = _make_user(db, "approver_prneg@test.example.com")
+    _make_company(db, organization.id, country="PR")
+    r1b = _build_pr_499r1b_template(db, creator, approver, key="PR-499R1B-NEG")
+    with pytest.raises(BadRequestException):
+        service.generate_pr_499r3(db, organization.id, r1b.id, 2026)
+    with pytest.raises(BadRequestException):
+        service.generate_pr_w3pr(db, organization.id, r1b.id, 2026)
+
+
+def test_pr_filing_calendar_2026_moves_weekend_due_dates_to_the_next_business_day():
+    from scripts.seed_statutory_report_templates import pr_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in pr_filing_calendar_2026()}
+    assert len(rows) == 17
+    for report_type in ("PR_499R1B", "PR_941", "PR_DTRH_QUARTERLY"):
+        assert [rows[(report_type, f"Q{q}")] for q in (1, 2, 3, 4)] == [
+            date(2026, 4, 30), date(2026, 7, 31), date(2026, 11, 2), date(2027, 2, 1)]   # 31 Oct Sat, 31 Jan Sun
+    for report_type in ("PR_940", "PR_W2PR", "PR_W2PR_SSA", "PR_W3PR"):
+        assert rows[(report_type, "ANNUAL")] == date(2027, 2, 1)
+    assert rows[("PR_499R3", "ANNUAL")] == date(2027, 3, 1)                                  # 28 Feb 2027 is a Sunday

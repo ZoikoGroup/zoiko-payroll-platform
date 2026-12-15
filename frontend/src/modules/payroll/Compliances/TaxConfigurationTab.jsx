@@ -9,8 +9,8 @@ import HKTaxConfigurationPanel from "./HKTaxConfigurationPanel";
 // -----------------------------------------------------------------------
 // This replaces the old flat, single "Tax Slabs" table with jurisdiction-
 // aware navigation (Central/State, Federal/Provincial, National/Regional,
-// ...) built entirely on top of the SAME two fetches ContributionRatesTable
-// and TaxSlabTable already make (fetchContributionRates/fetchTaxSlabs) —
+// ...) built entirely on top of the existing fetchContributionRates /
+// fetchTaxSlabs reads —
 // no new endpoint (schemas.py's TaxSlabResponse gained one additive field,
 // ruleType), no calculation logic here.
 //
@@ -600,7 +600,7 @@ export default function TaxConfigurationTab(props) {
   return <GenericTaxConfigurationTab {...props} />;
 }
 
-function GenericTaxConfigurationTab({ documents = [], country, jurisdictionState }) {
+function GenericTaxConfigurationTab({ country, jurisdictionState }) {
   const [slabRows, setSlabRows] = useState([]);
   const [stateSlabRows, setStateSlabRows] = useState([]);
   const [rateRows, setRateRows] = useState([]);
@@ -640,11 +640,6 @@ function GenericTaxConfigurationTab({ documents = [], country, jurisdictionState
     const group = config.groups.find((g) => g.key === key);
     setActiveItemKey(getVisibleItems(group, jurisdictionState)[0].key);
   }
-
-  const extractedRows = [];
-  documents.forEach((doc) => {
-    if (doc.extracted?.taxSlabs?.length > 0) extractedRows.push(...doc.extracted.taxSlabs);
-  });
 
   const itemMatches = activeItem.matches(jurisdictionState);
   const term = withholdingTerm(country);
@@ -686,7 +681,7 @@ function GenericTaxConfigurationTab({ documents = [], country, jurisdictionState
             <AlertCircle size={16} className="text-error shrink-0 mt-0.5" />
             <p className="text-[13px] text-error">
               Couldn&apos;t load the org&apos;s active tax configuration. This is the table {term} is actually calculated
-              against — try refreshing before relying on the extracted-document values below.
+              against — try refreshing the page.
             </p>
           </div>
         )}
@@ -765,23 +760,6 @@ function GenericTaxConfigurationTab({ documents = [], country, jurisdictionState
             </div>
           );
         })()}
-      </div>
-
-      <div>
-        <h3 className="text-[15px] font-bold text-foreground mb-2">Extracted From Documents</h3>
-        {extractedRows.length === 0 ? (
-          <div className="bg-surface border border-border rounded-[18px] p-4 flex items-start gap-3 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
-            <AlertCircle size={16} className="text-foreground-muted shrink-0 mt-0.5" />
-            <p className="text-[13px] text-foreground-muted">
-              No tax slabs extracted yet. Upload a compliance document to see slabs here.
-            </p>
-          </div>
-        ) : (
-          <SlabsTable
-            rows={extractedRows}
-            caption="Reference only — nothing here is applied to payroll until you promote a row on the Documents tab."
-          />
-        )}
       </div>
     </div>
   );

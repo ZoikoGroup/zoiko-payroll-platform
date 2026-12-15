@@ -151,10 +151,12 @@ def test_report_distinguishes_calculated_and_blocked_with_no_fabricated_values(d
     minijob_emp = _make_employee(db, organization.id, code="DE-RPT-MINI", gross=520)
     regular_emp = _make_employee(db, organization.id, code="DE-RPT-REG", gross=5000)
     _make_full_profile(db, minijob_emp, organization.id, de_employment_classification="MINIJOB")
-    _make_full_profile(db, regular_emp, organization.id, de_employment_classification="REGULAR")
-    # regular_emp is blocked by a genuinely missing RV_ALV ceiling (Phase
-    # 8BR: REGULAR no longer blocks on PAP alone) — MINIJOB is unaffected.
-    _publish_registries_except_rv_alv_ceiling(db)
+    regular_profile = _make_full_profile(db, regular_emp, organization.id, de_employment_classification="REGULAR")
+    # regular_emp is blocked by an unknown employment classification (a missing
+    # ceiling no longer blocks: the standard ceiling is used) — MINIJOB is unaffected.
+    regular_profile.de_employment_classification = "FOO"
+    db.commit()
+    _publish_all_registries(db)
     _add_attendance(db, organization.id, minijob_emp.id)
     _add_attendance(db, organization.id, regular_emp.id)
 
@@ -169,7 +171,8 @@ def test_report_distinguishes_calculated_and_blocked_with_no_fabricated_values(d
     # neither employee in this scenario hit that path.
     assert report["employeeCounts"]["byStatus"] == {"CALCULATED": 1, "BLOCKED": 1, "PARTIAL": 0}
     assert report["employeeCounts"]["byClassification"]["MINIJOB"] == 1
-    assert report["employeeCounts"]["byClassification"]["REGULAR"] == 1
+    # The blocked employee's unknown code is not counted under any real classification.
+    assert report["employeeCounts"]["byClassification"].get("REGULAR", 0) == 0
 
     # Only the Minijob employee's real figures are summed — the blocked
     # employee contributes exactly zero everywhere.
@@ -192,17 +195,17 @@ def test_report_distinguishes_calculated_and_blocked_with_no_fabricated_values(d
 
     assert report["wageTaxStatus"] == {
         "calculated": 1, "blocked": 1, "partial": 0,
-        "blockedReasonCounts": {"GERMANY_CEILING_NOT_AVAILABLE": 1},
+        "blockedReasonCounts": {"GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION": 1},
     }
     # Phase 8BR: this specific metric only counts GERMANY_PAP_NOT_AVAILABLE
-    # blocks — regular_emp is blocked on a missing ceiling instead (REGULAR
-    # itself no longer blocks on PAP alone), so it's correctly 0 here.
+    # blocks — regular_emp is blocked on an unknown classification instead,
+    # so it's correctly 0 here.
     assert report["papBlockedPayrollCount"] == 0
 
     assert len(report["blockedEmployees"]) == 1
     blocked = report["blockedEmployees"][0]
     assert blocked["employeeId"] == regular_emp.id
-    assert blocked["blockedReasonCode"] == "GERMANY_CEILING_NOT_AVAILABLE"
+    assert blocked["blockedReasonCode"] == "GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION"
 
     assert len(report["payrollRuns"]) == 1
     assert report["payrollRuns"][0]["calculatedCount"] == 1

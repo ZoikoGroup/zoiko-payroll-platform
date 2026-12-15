@@ -62,19 +62,21 @@ def test_a_fix_that_does_not_exist_yet_is_marked_unavailable_not_linked():
 # ── France: same wording as the engine ───────────────────────────────────
 
 def test_france_readiness_matches_the_engine_block_in_a_bare_org(db, organization):
+    """Bare org (no establishment, no PAS record, no FR pack): the engine calculates on the defaults (skip-and-continue
+    2026-12-14) and readiness lists the same gaps as warnings, each with its fix screen."""
     from app.modules.payroll import service
 
     emp = _emp(db, organization.id, "FR", "FR1", {"nir": "185057800608436", "cadre": "NO", "short_contract": "NO", "apprentice": "NO"})
     engine = service.preview_payroll_run(db, organization.id, [emp.id], "FR", START, PAY, pay_date=PAY)["employees"][0]
-    assert engine["blocked"] and engine["blockedReasonCode"] == "ESTABLISHMENT_INCOMPLETE"
+    assert not engine.get("blocked")
     out = _ready(db, organization.id, "FR")
-    assert out["ready"] is False
     org = {f["key"]: f for f in out["org"]}
-    assert org["fr.org.establishment_rates"]["reason"] == engine["blockedReasonMessage"]
+    assert org["fr.org.establishment_rates"]["severity"] == "warning"
+    assert "SIRET-scoped employer facts" in org["fr.org.establishment_rates"]["reason"]
     assert org["fr.org.establishment_rates"]["fix"]["path"].startswith("/payroll/employer-statutory")
     assert any(f["key"] == "fr.pack.active" for f in out["pack"])                         # no FR pack exists
-    emp_keys = {f["key"] for f in out["employees"] if f["employeeId"] == emp.id}
-    assert "fr.employee.pas_rate" in emp_keys                                             # the next block, shown before it is hit
+    pas = [f for f in out["employees"] if f["employeeId"] == emp.id and f["key"] == "fr.employee.pas_rate"]
+    assert pas and pas[0]["severity"] == "warning"                                        # calculated on the default grid
 
 
 def test_france_pas_requirement_clears_when_a_record_covers_the_pay_date(db, organization):

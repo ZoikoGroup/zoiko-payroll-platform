@@ -31,6 +31,7 @@ import { useToast } from "../../context/ToastContext";
 import { listAllSubscriptions, syncOrganizationFromStripe } from "../../service/commandCenterService";
 import { exportToCsv } from "../../utils/exportTable";
 import { calendarDaysUntil, formatBillingDate, relativeBillingDays } from "../../utils/billingDates";
+import { matchesSearch } from "../../utils/search";
 
 // ── Status model ──────────────────────────────────────────────────────────
 // One status per org, resolved on the server (billing/plan_resolver.py:
@@ -222,11 +223,8 @@ function SkeletonRows() {
 // Module level (not inside the component): visibleRows' useMemo calls it during
 // render, so a `const` declared later in the component body was still in its
 // temporal dead zone ("Cannot access 'P' before initialization" in production).
-function matchesSearch(r, query) {
-  if (!query) return true;
-  const q = query.toLowerCase();
-  return [r.organization_name, r.organization_code, r.organization_email, r.plan_name, r.plan_code, r.jurisdiction]
-    .some((v) => String(v || "").toLowerCase().includes(q));
+function rowMatchesSearch(r, query) {
+  return matchesSearch(query, [r.organization_name, r.organization_code, r.organization_email, r.plan_name, r.plan_code, r.jurisdiction]);
 }
 
 const FILTER_KEYS = ["segment", "search", "status", "plan", "jurisdiction", "workspace", "classification", "charge", "dunning", "currency", "limit", "renewal", "signup_path"];
@@ -322,7 +320,7 @@ export default function SubscriptionsBillingPage() {
     const query = f.search.trim();
     const filtered = rows.filter((r) => {
       if (!seg.test(r)) return false;
-      if (!matchesSearch(r, query)) return false;
+      if (!rowMatchesSearch(r, query)) return false;
       if (f.status && displayStatus(r) !== f.status) return false;
       if (f.plan && (r.plan_name || r.plan_code) !== f.plan) return false;
       if (f.jurisdiction && r.jurisdiction !== f.jurisdiction) return false;

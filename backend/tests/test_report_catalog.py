@@ -61,6 +61,43 @@ def test_india_shows_all_three_super_admin_forms_with_due_dates(db, organization
     assert _forms(catalog, "SG") == {}
 
 
+def test_india_forms_122_and_124_list_as_per_employee_forms_without_due_dates(db, organization, four_countries):
+    _template(db, "IN-FORM-122", "IN", "FORM_122", scope="PER_EMPLOYEE", status="Active")
+    _template(db, "IN-FORM-124", "IN", "FORM_124", scope="PER_EMPLOYEE", status="Active")
+
+    india = _forms(service.list_report_catalog_for_org(db, organization.id), "IN")
+    assert india["FORM_122"]["generator"] == "in_form_122"
+    assert india["FORM_124"]["generator"] == "in_form_124"
+    # Event-driven forms: no filing calendar.
+    assert india["FORM_122"]["filingCalendar"] == []
+    assert india["FORM_124"]["filingCalendar"] == []
+
+
+def test_canada_employee_declaration_forms_use_the_employee_form_generator(db, organization, monkeypatch):
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("CA", ["CA"]))
+    for report_type in service.CA_EMPLOYEE_FORM_REPORT_TYPES:
+        _template(db, f"CA-{report_type}", "CA", report_type, year="2026", scope="PER_EMPLOYEE", status="Active")
+
+    canada = _forms(service.list_report_catalog_for_org(db, organization.id), "CA")
+    assert set(canada) == set(service.CA_EMPLOYEE_FORM_REPORT_TYPES)
+    for form in canada.values():
+        assert form["generator"] == "ca_employee_form"
+        assert form["filingCalendar"] == []
+
+
+def test_guyana_form_2_uses_the_annual_generator(db, organization, monkeypatch):
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("GY", ["GY"]))
+    _template(db, "GY-FORM-2", "GY", "GY_FORM_2", year="2026", status="Active")
+    db.add(StatutoryFilingCalendar(jurisdiction_country="GY", report_type="GY_FORM_2", reporting_year="2026",
+                                   period_key="ANNUAL", period_label="Calendar year 2026", due_date=date(2027, 2, 28),
+                                   status="Active"))
+    db.commit()
+
+    guyana = _forms(service.list_report_catalog_for_org(db, organization.id), "GY")
+    assert guyana["GY_FORM_2"]["generator"] == "gy_form_2"
+    assert [c["dueDate"] for c in guyana["GY_FORM_2"]["filingCalendar"]] == ["2027-02-28"]
+
+
 def test_draft_or_superseded_forms_are_hidden_and_active_wins(db, organization, four_countries):
     _template(db, "IN-FORM-130", "IN", "FORM_130", status="Draft")
     _template(db, "IN-FORM-123", "IN", "FORM_123", status="Superseded")
@@ -98,3 +135,43 @@ def test_generated_reports_filter_by_country(db, organization):
     db.commit()
     rows = service.get_generated_reports(db, organization.id, country="CH")
     assert [r.jurisdiction_country for r in rows] == ["CH"]
+
+
+def test_bahamas_monthly_forms_use_the_month_generator_and_c10_shows_due_dates(db, organization, monkeypatch):
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("BS", ["BS"]))
+    for key, report_type in (("BS-C10", "BS_C10"), ("BS-NIB-PAYMENT-EVIDENCE", "BS_NIB_PAYMENT_EVIDENCE"),
+                             ("BS-PAYSLIP", "BS_PAYSLIP"), ("BS-WAGE-REGISTER", "BS_WAGE_REGISTER"),
+                             ("BS-BANK-PAYMENT", "BS_BANK_PAYMENT"), ("BS-PAYROLL-JOURNAL", "BS_PAYROLL_JOURNAL")):
+        _template(db, key, "BS", report_type, year="2026", status="Active")
+    db.add(StatutoryFilingCalendar(jurisdiction_country="BS", report_type="BS_C10", reporting_year="2026",
+                                   period_key="2026-08", period_label="August 2026", due_date=date(2026, 9, 15),
+                                   status="Active"))
+    db.commit()
+
+    bahamas = _forms(service.list_report_catalog_for_org(db, organization.id), "BS")
+    assert bahamas["BS_C10"]["generator"] == "bs_month"
+    assert bahamas["BS_NIB_PAYMENT_EVIDENCE"]["generator"] == "bs_month"
+    for report_type in ("BS_PAYSLIP", "BS_WAGE_REGISTER", "BS_BANK_PAYMENT", "BS_PAYROLL_JOURNAL"):
+        assert bahamas[report_type]["generator"] == "generic_run"
+    assert [c["dueDate"] for c in bahamas["BS_C10"]["filingCalendar"]] == ["2026-09-15"]
+
+
+def test_puerto_rico_forms_use_their_own_generators(db, organization, monkeypatch):
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("PR", ["PR"]))
+    expected = {
+        "PR_499R1B": "pr_quarter", "PR_941": "pr_quarter", "PR_DTRH_QUARTERLY": "pr_quarter",
+        "PR_940": "pr_year", "PR_499R3": "pr_year", "PR_W3PR": "pr_year",
+        "PR_W2PR": "pr_employee_year", "PR_W2PR_SSA": "pr_employee_year",
+        "PR_499R4": "pr_certificate", "PR_499R4_1": "pr_certificate",
+        "PR_WITHHOLDING_STATEMENT": "generic_run",
+    }
+    for report_type in expected:
+        _template(db, report_type, "PR", report_type, year="2026", status="Active")
+    db.add(StatutoryFilingCalendar(jurisdiction_country="PR", report_type="PR_499R3", reporting_year="2026",
+                                   period_key="ANNUAL", period_label="Calendar year 2026", due_date=date(2027, 3, 1),
+                                   status="Active"))
+    db.commit()
+
+    puerto_rico = _forms(service.list_report_catalog_for_org(db, organization.id), "PR")
+    assert {rt: f["generator"] for rt, f in puerto_rico.items()} == expected
+    assert [c["dueDate"] for c in puerto_rico["PR_499R3"]["filingCalendar"]] == ["2027-03-01"]

@@ -228,14 +228,19 @@ def test_fr_csg_4x_pass_envelope_boundary():
 
 
 def test_fr_neutral_short_contract_748_abatement():
+    """The short-contract abatement is the published value for the pay date (BOI-BAREME-000037): 748 EUR from 1 Jan 2026,
+    766 EUR from 1 Jun 2026. A pack row carrying the older 748 gives way to 766 in June and the payslip says so."""
     pas = {"rate_type": "NEUTRAL", "rate_pct": Decimal("7.5"), "grid_version": "GRID-2026-05",
            "short_contract": True}
-    r = fr_result(2000, pas=pas)
+    r = fr_result(2000, pas=pas)                                  # pay date 2026-06-30
     assert r.fr_pas_rate_type == "NEUTRAL"
     assert r.fr_net_imposable == Decimal("1639.70")
-    assert r.fr_bases["pas"] == Decimal("891.70")   # 1639.70 - 748 abatement
-    assert r.fr_pas_withheld == Decimal("66.88")
-    assert r.net_pay == Decimal("1515.83")
+    assert r.fr_calculation_snapshot["pas"]["short_contract_abatement"] == Decimal("766.00")
+    assert r.fr_bases["pas"] == Decimal("873.70")                 # 1639.70 - 766 abatement
+    assert r.fr_pas_withheld == Decimal("65.53")
+    assert any("fr_pas_short_contract_abatement = 766" in f for f in r.fr_calculation_snapshot["fallbacks"])
+    may = fr_result(2000, pas=pas, payroll_date=date(2026, 5, 31))
+    assert may.fr_calculation_snapshot["pas"]["short_contract_abatement"] == Decimal("748.00")
 
 
 def test_fr_apprentice_exemption():
@@ -325,13 +330,17 @@ def test_fr_part_time_ceilings_prorated_consistently():
 
 
 def test_fr_versement_mobilite_missing_rate_blocks_unless_not_due():
-    est = {k: v for k, v in FR_ESTABLISHMENT.items() if k != "vm_rate_pct"}
-    with pytest.raises(FranceCalculationBlockedError) as exc:
-        fr_result(3000, establishment=est)
-    assert exc.value.code == "MANDATORY_RATE_NOT_CONFIGURED"
+    """No VM rate recorded: 11+ employees -> not calculated (0) and the payslip says so; under 11 -> not due. Never a stop."""
+    est = {k: v for k, v in FR_ESTABLISHMENT.items() if k != "vm_rate_pct"}           # effectif 36
+    r = fr_result(3000, establishment=est)
+    assert {c["code"]: c for c in r.fr_contributions}["VMRR"]["er"] == Decimal("0")
+    assert any(f.startswith("FR_VM_NOT_CALCULATED") for f in r.fr_calculation_snapshot["fallbacks"])
+    small = fr_result(3000, establishment={**est, "effectif": 8})
+    assert any(f.startswith("FR_VM_NOT_DUE_FROM_HEADCOUNT") for f in small.fr_calculation_snapshot["fallbacks"])
     r = fr_result(3000, establishment={**est, "vm_threshold_applies": False})
     contrib = {c["code"]: c for c in r.fr_contributions}
     assert contrib["VMRR"]["er"] == Decimal("0")
+    assert not any("VM" in f for f in r.fr_calculation_snapshot["fallbacks"])
 
 
 def test_fr_ytd_after_rolls_forward():
@@ -346,13 +355,14 @@ def test_fr_ytd_after_rolls_forward():
 
 
 def test_fr_missing_parameter_row_blocks():
-    """FR-003/FR-027: a statutory PARAMETER (not only a rate) missing from
-    the pack blocks — the hardcoded constant never silently applies."""
+    """A statutory PARAMETER missing from the pack no longer blocks (skip-and-continue 2026-12-14): the published value for
+    the pay date is used and the payslip names it."""
     rates = dict(FR_RATES)
     del rates["fr_pmss"]
-    with pytest.raises(FranceCalculationBlockedError) as exc:
-        fr_result(3000, rate_map=rates)
-    assert "fr_pmss" in exc.value.message
+    r = fr_result(3000, rate_map=rates)
+    assert r.fr_calculation_snapshot["pss_monthly"] == Decimal("4005.00")
+    assert any("fr_pmss = 4005" in f for f in r.fr_calculation_snapshot["fallbacks"])
+    assert r.fr_bases == fr_result(3000).fr_bases                              # same figures as with the row
 
 
 def test_fr_simple_mode_runs_without_statutory():
@@ -384,17 +394,36 @@ def test_fr_block_payroll_date_missing():
 
 
 def test_fr_block_pas_not_resolved():
+    """No PAS record and no grid in the pack: the published BOFiP default grid for the pay date (June 2026 -> the
+    1 May 2026 grid; net imposable 2459.55 is in the 2 315-2 738 band, 5.3%)."""
+    r = fr_result(3000, pas={})
+    assert r.fr_pas_rate_type == "NEUTRAL"
+    assert r.fr_pas_rate_pct == Decimal("5.3")
+    fallbacks = r.fr_calculation_snapshot["fallbacks"]
+    assert any(f.startswith("FR_PAS_NEUTRAL_DEFAULTED") for f in fallbacks)
+    assert any(f.startswith("FR_STANDARD_PAS_GRID") and "1er mai 2026" in f for f in fallbacks)
+    # January-April 2026 uses the 1 May 2025 grid (BOI-BAREME-000037 of 10/04/2025)
+    march = fr_result(3000, pas={}, payroll_date=date(2026, 3, 31))
+    assert any("1er mai 2025" in f for f in march.fr_calculation_snapshot["fallbacks"])
+    # a bad PAS record still stops
     with pytest.raises(FranceCalculationBlockedError) as exc:
-        fr_result(3000, pas={})
-    assert exc.value.code == "PAS_NOT_RESOLVED"
+        fr_result(3000, pas={"rate_type": "FOO"})
+    assert exc.value.code == "PAS_TYPE_INVALID"
 
 
 def test_fr_block_establishment_incomplete():
+    """A missing establishment fact is defaulted and named: AT/MP at the national average, FNAL / CFP from the headcount."""
     est = dict(FR_ESTABLISHMENT)
-    del est["siret"]
-    with pytest.raises(FranceCalculationBlockedError) as exc:
-        fr_result(3000, establishment=est)
-    assert exc.value.code == "ESTABLISHMENT_INCOMPLETE"
+    del est["siret"], est["at_mp_rate_pct"], est["fnal_class"], est["cfp_class"]
+    r = fr_result(3000, establishment=est)                                          # effectif 36
+    fallbacks = r.fr_calculation_snapshot["fallbacks"]
+    assert any(f.startswith("FR_ATMP_NATIONAL_AVERAGE: AT/MP rate 2.08%") for f in fallbacks)
+    assert r.fr_calculation_snapshot["fnal_class"] == "0p10" and r.fr_calculation_snapshot["cfp_class"] == "1p00"
+    assert {c["code"]: c for c in r.fr_contributions}["ATMP"]["er"] == Decimal("62.40")    # 3000 x 2.08%
+    # no establishment record at all (service passes _defaulted + the France headcount)
+    bare = fr_result(3000, establishment={"_defaulted": True, "_headcount": 60})
+    assert bare.fr_calculation_snapshot["fnal_class"] == "0p50" and bare.fr_calculation_snapshot["cfp_class"] == "1p00"
+    assert any(f.startswith("FR_ESTABLISHMENT_DEFAULTED") for f in bare.fr_calculation_snapshot["fallbacks"])
 
 
 def test_fr_block_alsace_moselle_not_enabled():
@@ -418,18 +447,19 @@ def test_fr_block_smic_minimum_breach():
 
 
 def test_fr_block_idcc_minimum_breach():
-    with pytest.raises(FranceCalculationBlockedError) as exc:
-        fr_result(3000, france_idcc_minimum=Decimal("4000"))
-    assert exc.value.code == "IDCC_MINIMUM_BREACH"
+    """An IDCC conventional-minimum shortfall is a review warning on the row, not a stop (owner decision 2026-12-14)."""
+    r = fr_result(3000, france_idcc_minimum=Decimal("4000"))
+    assert r.net_pay > 0
+    assert any("IDCC minimum" in w for w in (r.calculation_warnings or []))
 
 
 def test_fr_block_mandatory_rate_not_configured():
-    """FR-027: an empty rate_map blocks the whole run — hardcoded fallbacks
-    are provenance, never silently sufficient."""
-    with pytest.raises(FranceCalculationBlockedError) as exc:
-        fr_result(3000, rate_map={})
-    assert exc.value.code == "MANDATORY_RATE_NOT_CONFIGURED"
-    assert "fr_vieillesse_capped_ee" in exc.value.message
+    """An empty rate_map no longer blocks: every missing row is calculated on the published default and listed."""
+    r = fr_result(3000, rate_map={})
+    assert r.net_pay > 0
+    listed = " ".join(r.fr_calculation_snapshot["fallbacks"])
+    assert "fr_vieillesse_capped_ee" in listed and "fr_pass_annual = 48060" in listed
+    assert r.fr_bases == fr_result(3000).fr_bases                              # the defaults are the 2026 content values
 
 
 # ── C. Dispatch safety + wiring ─────────────────────────────────────────
@@ -829,8 +859,7 @@ def test_fr_service_dsn_draft_revalidation_and_correction(db):
     from app.modules.payroll.schemas import FrancePASRateUpsert
     s.ingest_france_pas_rate(db, 1, FrancePASRateUpsert(
         employeeId=stray.id, rateType="NEUTRAL", effectiveFrom=date(2026, 1, 1)), actor_id=1)
-    with pytest.raises(BadRequestException):   # NEUTRAL needs the grid loaded in the active pack
-        s.transition_france_dsn_submission(db, 1, dsn.id, FranceDsnStatusUpdate(status="VALIDATED"), actor_id=1)
+    # A NEUTRAL record no longer needs a grid in the pack: the published BOFiP grid covers it (skip-and-continue 2026-12-14).
     from app.modules.payroll.models import JurisdictionPack, TaxSlab
     h2 = db.query(JurisdictionPack).filter_by(pack_id="FR-2026-H2").one()
     db.add(TaxSlab(jurisdiction_pack_id=h2.id, jurisdiction_country="FR", organization_id=None,
@@ -1115,13 +1144,16 @@ def test_fr_service_blocked_employee_becomes_france_blocked_exception(db):
     assert not inputs["france_pas"].get("rate_type")          # no PAS record: nothing resolved (only the employee facts ride along)
     ctx = PayrollContext(country="FR", gross=Decimal("3000"), basic=Decimal("3000"), rate_map=FR_RATES,
                          pay_date=date(2026, 6, 30), **inputs)
+    assert calculate_payroll(ctx).fr_pas_rate_type == "NEUTRAL"     # no PAS record: the neutral default grid, not a stop
+    bad = PayrollContext(country="FR", gross=Decimal("3000"), basic=Decimal("3000"), rate_map=FR_RATES,
+                         pay_date=date(2026, 6, 30), **{**inputs, "france_social_coverage": "MSA"})
     with pytest.raises(FranceCalculationBlockedError) as exc:
-        calculate_payroll(ctx)
+        calculate_payroll(bad)
     wrapped = s._france_blocked(exc.value)
     # the run loop's existing FAILED-payslip handler catches it unchanged
     assert isinstance(wrapped, GermanyCalculationBlockedException)
     assert isinstance(wrapped, FranceCalculationBlockedException)
-    assert wrapped.error_code == "PAS_NOT_RESOLVED"
+    assert wrapped.error_code == "SOCIAL_COVERAGE_UNSUPPORTED"
 
 
 # ── G. Super Admin "Load 2026 statutory defaults" (fills an empty pack) ─
@@ -1225,9 +1257,10 @@ def test_fr_neutral_rate_resolved_from_pack_grid():
 
 
 def test_fr_neutral_without_grid_blocks_clearly():
-    with pytest.raises(FranceCalculationBlockedError) as exc:
-        _neutral_ctx(3000, [])
-    assert exc.value.code == "PAS_NEUTRAL_GRID_MISSING"
+    """NEUTRAL record with no grid in the pack: the published BOFiP grid for the pay date is used and named."""
+    r = _neutral_ctx(3000, [])
+    assert r.fr_pas_rate_pct == Decimal("5.3")
+    assert any(f.startswith("FR_STANDARD_PAS_GRID") for f in r.fr_calculation_snapshot["fallbacks"])
 
 
 def test_fr_slab_row_dates_only_change_when_sent(db):
@@ -1266,3 +1299,95 @@ def test_fr_other_deductions_no_longer_depend_on_the_pas_rate():
     high = fr_result(3000, pas={"rate_type": "PERSONALIZED", "rate_pct": Decimal("11.5"), "rate_id": "Y"})
     assert (low.total_deductions - low.tds) == (high.total_deductions - high.tds)      # contributions are rate-independent
     assert low.tds < high.tds and low.net_pay > high.net_pay
+
+
+# ── Skip-and-continue (2026-12-14): published values, defaults, January 2027 ──
+
+def test_fr_complete_june_employee_uses_no_fallback_and_figures_are_unchanged():
+    """A complete 2026 employee (pack rows, establishment, PAS record, facts) records no default at all."""
+    r = fr_result(3000)
+    assert r.fr_calculation_snapshot["fallbacks"] == []
+    assert r.net_pay == Decimal("2128.11")                                       # same as test_fr_pas_is_the_income_tax_column...
+
+
+def test_fr_december_2026_uses_the_1_december_smic():
+    """Décret n° 2026-1082: SMIC 12,51 / 1 897,35 EUR from 1 Dec 2026; the June row (12,31) gives way and is named."""
+    r = fr_result(3000, payroll_date=date(2026, 12, 31))
+    assert r.fr_calculation_snapshot["smic_monthly"] == Decimal("1897.35")
+    assert any("fr_smic_monthly = 1897.35" in f for f in r.fr_calculation_snapshot["fallbacks"])
+    with pytest.raises(FranceCalculationBlockedError) as exc:                   # 1 880 is above the June SMIC, below December's
+        fr_result(1880, payroll_date=date(2026, 12, 31))
+    assert exc.value.code == "SMIC_MINIMUM_BREACH"
+
+
+def test_fr_january_2027_uses_the_2027_ceiling_and_carries_the_unpublished_values():
+    """PASS 48 900 / PMSS 4 075 from 1 Jan 2027 (arrêté du 18 novembre 2026); the 2026 rows give way. The 1 Jan 2027 SMIC is
+    not published yet: the 1 Dec 2026 value is carried and says so."""
+    r = fr_result(5000, payroll_date=date(2027, 1, 31), rate_map=fr_rate_map(date(2026, 12, 31)), ytd={})
+    snap = r.fr_calculation_snapshot
+    assert snap["pss_monthly"] == Decimal("4075.00")
+    assert r.fr_bases["vieillesse_capped"] == Decimal("4075.00")
+    listed = " ".join(snap["fallbacks"])
+    assert "fr_pass_annual = 48900" in listed and "fr_pmss = 4075" in listed
+    assert "fr_smic_monthly = 1897.35" in listed and "carried" in listed
+
+
+def test_fr_standard_grid_band_edges_follow_the_bofip_wording():
+    """'Inférieure à 1 635' is 0 %; 1 635 itself is in the 0,5 % band (lower limit inclusive, upper exclusive)."""
+    from app.modules.payroll.engine.jurisdictions.france import standard_values as std
+
+    may = date(2026, 6, 30)
+    assert std.pas_grid_rate(may, Decimal("1634.99"))[0] == Decimal("0")
+    assert std.pas_grid_rate(may, Decimal("1635"))[0] == Decimal("0.5")
+    assert std.pas_grid_rate(may, Decimal("55558"))[0] == Decimal("43")
+    assert std.pas_grid_rate(date(2026, 4, 30), Decimal("1625"))[0] == Decimal("0.5")      # Jan-Apr 2026: the May 2025 grid (1 620)
+    assert std.pas_grid_rate(date(2027, 1, 31), Decimal("1625"))[0] == Decimal("0")         # Jan 2027: the May 2026 grid carries
+
+
+def test_fr_part_time_without_hours_skips_the_smic_check_and_says_so():
+    ctx = PayrollContext(
+        country="FR", gross=Decimal("900"), basic=Decimal("900"), rate_map=FR_RATES,
+        pay_date=date(2026, 6, 30), france_payroll_date=date(2026, 6, 30),
+        france_establishment=FR_ESTABLISHMENT, france_pas=dict(FR_PAS), france_ytd={},
+        france_facts_missing=["working_hours (a part-time employee's hours decide the SMIC minimum)"],
+    )
+    r = StandardStrategy().calculate(ctx)
+    assert r.net_pay > 0
+    assert any(f.startswith("FR_WORKING_HOURS_DEFAULTED") for f in r.fr_calculation_snapshot["fallbacks"])
+
+
+def test_fr_missing_facts_are_calculated_as_no_and_listed(db):
+    from app.modules.payroll import service as s
+    from app.modules.payroll.models import PayrollEmployee
+
+    emp = PayrollEmployee(organization_id=1, employee_code="E-NOFACTS", name="Emp nofacts", country_code="FR",
+                          basic=Decimal("3000"), compliance_fields={})
+    db.add(emp)
+    db.commit()
+    inputs = s._resolve_france_calc_inputs(db, 1, emp, date(2026, 6, 30))
+    assert inputs["france_cadre"] is False and inputs["france_facts_missing"] == ["cadre", "short_contract", "apprentice"]
+    assert inputs["france_establishment"]["_defaulted"] is True and inputs["france_establishment"]["_headcount"] == 1
+    ctx = PayrollContext(country="FR", gross=Decimal("3000"), basic=Decimal("3000"), rate_map=FR_RATES,
+                         pay_date=date(2026, 6, 30), **inputs)
+    snap = calculate_payroll(ctx).fr_calculation_snapshot
+    codes = {f.split(":")[0] for f in snap["fallbacks"]}
+    assert {"FR_CADRE_DEFAULTED", "FR_SHORT_CONTRACT_DEFAULTED", "FR_APPRENTICE_DEFAULTED", "FR_ESTABLISHMENT_DEFAULTED",
+            "FR_ATMP_NATIONAL_AVERAGE", "FR_PAS_NEUTRAL_DEFAULTED"} <= codes
+    assert snap["fnal_class"] == "0p10" and snap["cfp_class"] == "0p55"                  # headcount 1
+
+
+def test_fr_several_establishments_and_no_siret_uses_the_one_most_employees_are_at(db):
+    from app.modules.payroll import service as s
+    from app.modules.payroll.models import FranceEstablishmentRatePack, PayrollEmployee
+
+    for siret in ("11111111111111", "22222222222222"):
+        db.add(FranceEstablishmentRatePack(organization_id=1, siret=siret, commune_insee="75056", at_mp_rate_pct=Decimal("1.5"),
+                                           vm_rate_pct=Decimal("0"), vm_threshold_applies=False, fnal_class="UNDER_50",
+                                           cfp_class="UNDER_11", effectif=3, effective_from=date(2026, 1, 1)))
+    for i, siret in enumerate(("22222222222222", "22222222222222", "")):
+        db.add(PayrollEmployee(organization_id=1, employee_code=f"S{i}", name=f"Emp S{i}", country_code="FR", basic=Decimal("3000"),
+                               compliance_fields={"cadre": "NO", "short_contract": "NO", "apprentice": "NO", "siret": siret}))
+    db.commit()
+    nosiret = db.query(PayrollEmployee).filter_by(employee_code="S2").one()
+    est = s._resolve_france_calc_inputs(db, 1, nosiret, date(2026, 6, 30))["france_establishment"]
+    assert est["siret"] == "22222222222222" and "22222222222222" in est["_chosen"]

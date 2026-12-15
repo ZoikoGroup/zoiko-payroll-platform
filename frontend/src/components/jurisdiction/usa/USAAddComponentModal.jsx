@@ -10,6 +10,8 @@ import {
   UI_TYPES, US_FILING_STATUSES, classifyContributionRate, describeUiType,
 } from "./usaComponentConfig";
 import { STATE_COMPONENT_CATALOG, STATE_COMPONENT_CATEGORIES } from "./stateComponentCatalog";
+import { matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 const US_STATE_OPTIONS = getStatesForCountryCode("US");
 
@@ -27,7 +29,7 @@ const US_STATE_OPTIONS = getStatesForCountryCode("US");
 export default function USAAddComponentModal({ pack, rates, onClose, onEditExisting, onSaved, onNavigateIncomeTax }) {
   const { addToast } = useToast() || {};
   const [step, setStep] = useState(1);
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [entry, setEntry] = useState(null); // chosen catalog entry (componentKey via classify)
   const [pendingMulti, setPendingMulti] = useState(null); // catalog entry with 2+ existing rows to disambiguate (e.g. Colorado's MFJ vs Any-filing-status Standard Deduction)
   const [form, setForm] = useState({});
@@ -45,12 +47,11 @@ export default function USAAddComponentModal({ pack, rates, onClose, onEditExist
   const catalog = pack.jurisdictionState ? STATE_COMPONENT_CATALOG : PAYROLL_COMPONENT_CATALOG;
   const categories = pack.jurisdictionState ? STATE_COMPONENT_CATEGORIES : PAYROLL_COMPONENT_CATEGORIES;
 
-  const q = search.trim().toLowerCase();
   const entries = useMemo(() => {
     return catalog
       .map((e) => ({ entry: e, rows: (rates || []).filter((r) => r.componentKey === e.componentKey) }))
-      .filter(({ entry }) => !q || entry.displayName.toLowerCase().includes(q) || entry.description.toLowerCase().includes(q));
-  }, [catalog, rates, q]);
+      .filter(({ entry }) => matchesSearch(query, [entry.displayName, entry.description]));
+  }, [catalog, rates, query]);
 
   const grouped = useMemo(() => {
     const map = new Map();

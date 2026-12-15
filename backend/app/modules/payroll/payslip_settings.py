@@ -27,10 +27,10 @@ import logging
 from datetime import datetime, timezone
 from typing import Iterable, List, Optional
 
-from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestException
+from app.core.search import search_filter
 from app.modules.payroll.models import (
     PayrollRunStatusEvent, PayslipAccessEvent, PayslipAuditEvent, PayslipItem, PayslipSetting,
 )
@@ -153,8 +153,8 @@ def list_audit(db: Session, organization_id: int, *, page: int = 1, page_size: i
     if action and action not in AUDIT_ACTIONS and action not in ("advance", "return", "opened", "viewed_by_employee",
                                                                  "downloaded_by_employee", "acknowledged"):
         raise BadRequestException("Unknown action.")
+    search = (search or "").strip()
     need = min(MERGE_MAX, page * page_size)
-    like = f"%{search.strip()}%" if search else None
     rows: List[dict] = []
 
     if source in (None, "", "admin") and (not action or action in AUDIT_ACTIONS):
@@ -165,15 +165,15 @@ def list_audit(db: Session, organization_id: int, *, page: int = 1, page_size: i
             q = q.filter(PayslipAuditEvent.action == action)
         if payslip_id:
             q = q.filter(PayslipAuditEvent.payslip_id == payslip_id)
-        if like:
-            q = q.filter(or_(PayslipItem.employee_name.ilike(like), PayslipItem.payslip_number.ilike(like)))
+        if search:
+            q = q.filter(search_filter(search, PayslipItem.employee_name, PayslipItem.payslip_number))
         for ev, item in q.order_by(PayslipAuditEvent.created_at.desc(), PayslipAuditEvent.id.desc()).limit(need):
             rows.append({"source": "admin", "action": ev.action, "label": AUDIT_ACTIONS.get(ev.action, ev.action),
                          "at": ev.created_at, "actorId": ev.actor_id, "payslipId": ev.payslip_id, "runId": ev.run_id,
                          "employee": item.employee_name if item else None,
                          "payslipNumber": item.payslip_number if item else None, "detail": ev.detail})
 
-    if source in (None, "", "approval") and not payslip_id and not like and action in (None, "", "advance", "return"):
+    if source in (None, "", "approval") and not payslip_id and not search and action in (None, "", "advance", "return"):
         q = db.query(PayrollRunStatusEvent).filter(PayrollRunStatusEvent.organization_id == organization_id)
         if action:
             q = q.filter(PayrollRunStatusEvent.action == action)
@@ -193,8 +193,8 @@ def list_audit(db: Session, organization_id: int, *, page: int = 1, page_size: i
             q = q.filter(PayslipAccessEvent.action == emp_actions[action])
         if payslip_id:
             q = q.filter(PayslipAccessEvent.payslip_id == payslip_id)
-        if like:
-            q = q.filter(or_(PayslipItem.employee_name.ilike(like), PayslipItem.payslip_number.ilike(like)))
+        if search:
+            q = q.filter(search_filter(search, PayslipItem.employee_name, PayslipItem.payslip_number))
         labels = {"opened": "Employee opened their link", "viewed": "Employee viewed",
                   "downloaded": "Employee downloaded", "acknowledged": "Employee acknowledged"}
         for ev, item in q.order_by(PayslipAccessEvent.created_at.desc(), PayslipAccessEvent.id.desc()).limit(need):

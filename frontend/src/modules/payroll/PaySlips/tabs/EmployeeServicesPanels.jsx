@@ -8,6 +8,7 @@ import {
 } from "../../../../service/payrollService";
 import { useToast } from "../../ToastContext";
 import { btnPrimary, cardCls, EmptyRow, SectionHeader, selectCls } from "../PayslipsUi";
+import { useSearchInput } from "../../../../utils/useSearchInput";
 
 // Distribution & Employee Services › Employee Access / Employee Requests /
 // Acknowledgements (Payslips phase 5). Employees have no logins: each payslip
@@ -35,16 +36,6 @@ function usePaged(fetcher, filters, version) {
     return () => { cancelled = true; };
   }, [fetcher, params, requestKey]);
   return { ...result, loading: result.key !== requestKey, page, setPage, reload: () => setRetry((n) => n + 1) };
-}
-
-function useSearch() {
-  const [input, setInput] = useState("");
-  const [value, setValue] = useState("");
-  useEffect(() => {
-    const id = setTimeout(() => setValue(input.trim()), 350);
-    return () => clearTimeout(id);
-  }, [input]);
-  return [input, setInput, value];
 }
 
 function SearchBox({ value, onChange, placeholder }) {
@@ -90,7 +81,7 @@ const LINK_STYLE = { active: "bg-success/10 text-success", expired: "bg-surface-
 
 export function EmployeeAccessPanel({ employees = [] }) {
   const { addToast } = useToast();
-  const [searchInput, setSearchInput, search] = useSearch();
+  const [searchInput, setSearchInput, search] = useSearchInput();
   const [status, setStatus] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [version, setVersion] = useState(0);
@@ -218,7 +209,7 @@ const REQUEST_STYLE = {
 
 export function RequestsPanel({ onView }) {
   const { addToast } = useToast();
-  const [searchInput, setSearchInput, search] = useSearch();
+  const [searchInput, setSearchInput, search] = useSearchInput();
   const [status, setStatus] = useState("open");
   const [type, setType] = useState("");
   const [version, setVersion] = useState(0);
@@ -335,7 +326,7 @@ const ACK_STYLE = { acknowledged: "bg-success/10 text-success", viewed: "bg-info
 const ACK_LABEL = { acknowledged: "Acknowledged", viewed: "Viewed", not_viewed: "Not viewed" };
 
 export function AcknowledgementsPanel({ periods = [], onView }) {
-  const [searchInput, setSearchInput, search] = useSearch();
+  const [searchInput, setSearchInput, search] = useSearchInput();
   const [state, setState] = useState("");
   const [period, setPeriod] = useState("");
   const list = usePaged(getPayslipAcknowledgements, { state: state || undefined, period: period || undefined, search: search || undefined }, 0);

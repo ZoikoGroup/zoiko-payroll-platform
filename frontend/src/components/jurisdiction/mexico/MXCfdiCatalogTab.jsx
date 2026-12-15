@@ -5,6 +5,7 @@ import {
 } from "../../../service/superAdminService";
 import MXCfdiSystemConceptsPanel from "./MXCfdiSystemConceptsPanel";
 import { Field, Messages, Table, btn, btnPrimary, card, input, useAction, useLoad } from "./mxShared";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 // CFDI 4.0 + Complemento de Nómina 1.2 schema releases and SAT catalog
 // entries (MX-015). Releases are Draft → In Review → Approved (four-eyes);
@@ -34,8 +35,7 @@ function PinnedSets({ sets }) {
 
 function Entries({ release, onChanged }) {
   const [catalog, setCatalog] = useState("");
-  const [q, setQ] = useState("");
-  const [search, setSearch] = useState("");
+  const [q, setQ, search] = useSearchInput();
   const [page, , , reload] = useLoad(
     () => listMxCfdiEntries(release.id, { ...(catalog ? { catalog } : {}), ...(search ? { q: search } : {}) }),
     [release.id, catalog, search],
@@ -68,10 +68,7 @@ function Entries({ release, onChanged }) {
             {Object.entries(counts).map(([name, n]) => <option key={name} value={name}>{name} ({n})</option>)}
           </select>
         </Field>
-        <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); setSearch(q.trim()); }}>
-          <Field label="Code or description"><input className={input} aria-label="Catalog search" value={q} onChange={(e) => setQ(e.target.value)} /></Field>
-          <button type="submit" className={btn}>Search</button>
-        </form>
+        <Field label="Code or description"><input className={input} aria-label="Catalog search" value={q} onChange={(e) => setQ(e.target.value)} /></Field>
       </div>
       {page && (
         <p className="mb-1 text-[11px] text-foreground-muted" data-testid="mx-cfdi-entries-total">

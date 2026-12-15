@@ -114,7 +114,8 @@ def test_france_from_registration_to_one_payroll_run(http, db):
 
 def test_france_blocked_run_is_refused_and_blocked_page_names_its_reason(http, db):
     """A blocked France employee refuses the run (like every other country except DE/MX); the blocked-row page must show
-    France's own blocker, never "UNKNOWN" or Germany's compliance screen."""
+    France's own blocker, never "UNKNOWN" or Germany's compliance screen. A missing establishment no longer blocks
+    (skip-and-continue 2026-12-14), so the employee is on a social regime France launch does not support."""
     from datetime import date
 
     from app.modules.payroll import service
@@ -133,10 +134,15 @@ def test_france_blocked_run_is_refused_and_blocked_page_names_its_reason(http, d
         "complianceFields": {"nir": "185057800608436", "cadre": "NO", "short_contract": "NO", "apprentice": "NO"}})
     assert r.status_code == 200, r.text
     emp_id = r.json()["id"]
+    from app.modules.payroll.models import PayrollEmployee
+
+    emp = db.get(PayrollEmployee, emp_id)                        # not on the form: set the unsupported regime directly
+    emp.compliance_fields = {**(emp.compliance_fields or {}), "social_coverage": "MSA"}
+    db.commit()
     # a real run is REFUSED with the reason (no run with 0 employees), like every other country
     r = http.post("/api/payroll/runs", headers=headers, json={"employeeIds": [emp_id], "periodStart": PERIOD[0],
                                                               "periodEnd": PERIOD[1], "payDate": PERIOD[2]})
-    assert r.status_code == 400 and "cannot be paid yet" in r.text and "SIRET-scoped employer facts" in r.text, r.text
+    assert r.status_code == 400 and "cannot be paid yet" in r.text and "GENERAL metropolitan social regime" in r.text, r.text
     from app.modules.payroll.models import PayrollRun
 
     assert db.query(PayrollRun).count() == 0
@@ -152,4 +158,4 @@ def test_france_blocked_run_is_refused_and_blocked_page_names_its_reason(http, d
 
     text = "\n".join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(
         service.generate_payslip_pdf_bytes(db, item.id, item.organization_id))).pages)
-    assert "Block code : ESTABLISHMENT_INCOMPLETE" in text and "UNKNOWN" not in text and "Germany" not in text
+    assert "Block code : SOCIAL_COVERAGE_UNSUPPORTED" in text and "UNKNOWN" not in text and "Germany" not in text

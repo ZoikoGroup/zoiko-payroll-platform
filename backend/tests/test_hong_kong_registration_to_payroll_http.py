@@ -65,7 +65,9 @@ def test_hong_kong_from_registration_to_one_payroll_run(http, db):
     assert [f["key"] for f in ready["employees"]] == ["hk.employee.statutory_profile"]
     preview = {"employeeIds": [emp_id], "country": "HK", "periodStart": PERIOD[0], "periodEnd": PERIOD[1], "payDate": PERIOD[2]}
     e = http.post("/api/payroll/runs/preview", headers=headers, json=preview).json()["employees"][0]
-    assert e["blocked"] and e["blockedReasonCode"] == "HK_STATUTORY_PROFILE"
+    # Skip-and-continue (2026-12-14): no profile yet -> calculated on the default profile (MPF covered, no exemption).
+    assert not e.get("blocked") and e["calculationStatus"] == "CALCULATED"
+    assert [f["severity"] for f in ready["employees"]] == ["warning"]
     r = http.post(f"/api/payroll/employees/{emp_id}/statutory-profile", headers=headers, json={
         "countryCode": "HK", "effectiveFrom": "2025-01-06", "reason": "t", "hkgEmploymentRelationship": "EMPLOYEE",
         "hkgMpfExemptionCode": "NONE", "hkgPayBasis": "MONTHLY"})

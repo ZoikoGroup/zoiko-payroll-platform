@@ -16,6 +16,8 @@ import { SAParametersTab } from "../../components/jurisdiction/saudi_arabia/SAPa
 import { SAReadinessPreviewTab } from "../../components/jurisdiction/saudi_arabia/SAReadinessPreviewTab";
 import { SAPackGoldenCheckTab } from "../../components/jurisdiction/saudi_arabia/SAPackGoldenCheckTab";
 import { getCompliancePolicyEligibleOrganizations } from "../../service/superAdminService";
+import { matchesSearch } from "../../utils/search";
+import { useSearchInput } from "../../utils/useSearchInput";
 
 function saAutoSelectPack(packs) {
   const today = new Date().toISOString().slice(0, 10);
@@ -28,7 +30,7 @@ const isTax = (pack) => pack.packType === "tax";
 
 export default function SACompliancePage() {
   const [selectedOrgId, setSelectedOrgId] = useState(null);
-  const [orgSearch, setOrgSearch] = useState("");
+  const [orgSearch, setOrgSearch, orgQuery] = useSearchInput();
   const [orgDropdownOpen, setOrgDropdownOpen] = useState(false);
   const [eligibleOrgs, setEligibleOrgs] = useState([]);
   const [loadingOrgs, setLoadingOrgs] = useState(false);
@@ -58,10 +60,7 @@ export default function SACompliancePage() {
     }
   }, [loadEligibleOrgs]);
 
-  const filteredOrgs = eligibleOrgs.filter(o =>
-    o.name.toLowerCase().includes(orgSearch.toLowerCase()) ||
-    o.code.toLowerCase().includes(orgSearch.toLowerCase())
-  );
+  const filteredOrgs = eligibleOrgs.filter((o) => matchesSearch(orgQuery, [o.name, o.code]));
 
   const selectedOrg = eligibleOrgs.find(o => o.id === selectedOrgId);
   const orgDisplayName = selectedOrg?.name || "Select organization…";

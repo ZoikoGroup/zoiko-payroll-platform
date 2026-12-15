@@ -1,5 +1,5 @@
 """France PAS: an employee with NO notified personalised rate is calculated on the statutory neutral grid when (and only when) the ACTIVE pack
-itself carries that grid (FR_PAS_NEUTRAL rows), with a visible warning on the row. With no grid in the pack the block stays (PAS_NOT_RESOLVED).
+itself carries that grid (FR_PAS_NEUTRAL rows), with a visible warning on the row. With no grid in the pack the published BOFiP default grid is used (skip-and-continue 2026-12-14).
 Fixtures come from test_france_preview_blocks (synthetic grid: NOT statutory data). Lazy app.* imports."""
 from datetime import date
 from decimal import Decimal
@@ -12,9 +12,13 @@ def _rows(db, fr_, employees):
 
 
 def test_old_behaviour_no_grid_still_blocks_every_employee_with_no_rate(db, fr):
-    rows = _rows(db, fr, fr.employees)
-    assert all(r["blocked"] and r["blockedReasonCode"] == "PAS_NOT_RESOLVED" for r in rows.values())
-    assert all(r["monthlyNet"] is None for r in rows.values())                      # no figure invented
+    """No grid in the pack (skip-and-continue 2026-12-14): the published BOFiP default grid is used, nobody is blocked, and
+    every employee without a personalised rate carries the neutral-rate warning."""
+    rows = _rows(db, fr, fr.employees)                                              # none of them has a PAS record
+    for emp in fr.employees:
+        r = rows[emp.id]
+        assert r["blocked"] is False and r["monthlyNet"] > 0 and r["calculationStatus"] == "CALCULATED_WITH_WARNINGS"
+        assert "no personalised rate" in r["warnings"][0] and "BOI-BAREME-000037" in r["warnings"][0]
 
 
 def test_new_behaviour_grid_in_the_pack_calculates_on_it_and_warns_on_the_row(db, fr):
@@ -69,28 +73,34 @@ def test_an_employee_with_a_personalised_rate_is_untouched_and_carries_no_defaul
 
 
 def test_a_grid_that_does_not_cover_the_base_still_blocks_nothing_is_invented(db, fr):
+    """A pack grid with no band for the base: the published grid for the pay date fills the gap (never a stop)."""
     from app.modules.payroll.models import TaxSlab
 
     db.add(TaxSlab(organization_id=None, jurisdiction_country="FR", jurisdiction_pack_id=fr.pack.id, min_amount=Decimal("90000"),
                    max_amount=None, rate_pct=Decimal("10"), rate_label="10%", tax_formula="", rule_type="FR_PAS_NEUTRAL"))
     db.commit()
-    rows = _rows(db, fr, fr.employees[:1])
-    r = rows[fr.employees[0].id]
-    assert r["blocked"] and r["blockedReasonCode"] == "PAS_NEUTRAL_GRID_MISSING"
+    rows = _rows(db, fr, fr.employees[1:2])
+    r = rows[fr.employees[1].id]
+    assert r["blocked"] is False and r["monthlyTax"] >= 0
+    assert "BOI-BAREME-000037" in r["warnings"][0]
 
 
 def test_readiness_agrees_with_the_engine_block_without_a_grid_warning_with_one(db, fr):
+    """Readiness warns in both cases (the engine never stops on a missing PAS rate): without a pack grid it names the
+    published default grid, with one the pack's neutral grid."""
     from app.modules.payroll import readiness
 
     period = (date(2026, 12, 1), date(2026, 12, 31))
+    emp = fr.employees[1]
 
     def mine():
         out = readiness.payroll_readiness(db, fr.org.id, "FR", period, pay_date=period[1])
-        return [f for f in out["employees"] if f["employeeId"] == fr.employees[0].id and f["key"].startswith("fr.employee.pas")]
+        return [f for f in out["employees"] if f["employeeId"] == emp.id and f["key"].startswith("fr.employee.pas")]
 
     before = mine()
-    assert [f["key"] for f in before] == ["fr.employee.pas_rate"] and before[0].get("severity", "blocking") != "warning"   # engine blocks: so does readiness
+    assert [f["key"] for f in before] == ["fr.employee.pas_rate"] and before[0]["severity"] == "warning"
+    assert "published default (neutral) grid" in before[0]["reason"]
     _add_grid(db, fr.pack)
     after = mine()
-    assert [f["key"] for f in after] == ["fr.employee.pas_neutral_default"] and after[0]["severity"] == "warning"           # engine runs: readiness warns
+    assert [f["key"] for f in after] == ["fr.employee.pas_neutral_default"] and after[0]["severity"] == "warning"
     assert "neutral" in after[0]["reason"] and "personalised rate" in after[0]["reason"]

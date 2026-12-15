@@ -3,6 +3,8 @@ import { getJpTestPack, listAllOrganizationsBrief, listTestOrganizations, loadJp
 import { inputClass, labelClass } from "../constants";
 import { ErrorNote } from "../new_zealand/nzShared";
 import { card, useLoad } from "./jpFormat";
+import { matchesSearch } from "../../../utils/search";
+import { useSearchInput } from "../../../utils/useSearchInput";
 
 // Japan TEST mode (Super Admin). Two things, both audited:
 //  1. the synthetic TEST pack (JP-TEST-SYNTHETIC): preview what a load writes, then load it. Test organizations only can ever use it.
@@ -69,12 +71,12 @@ function TestPackSection() {
 function TestOrganizationsSection() {
   const [orgs] = useLoad(() => listAllOrganizationsBrief().then((r) => r?.organizations || r?.items || []));
   const [flagged, , , reloadFlags] = useLoad(listTestOrganizations);
-  const [search, setSearch] = useState("");
+  const [search, setSearch, query] = useSearchInput();
   const [reasons, setReasons] = useState({});
   const [state, setState] = useState({ busy: false, error: null, done: null });
   const flaggedIds = new Set((flagged || []).map((o) => o.id));
   const name = (o) => o.organizationName || o.organization_name || o.name || `Organization ${o.id}`;
-  const shown = (orgs || []).filter((o) => name(o).toLowerCase().includes(search.trim().toLowerCase())).slice(0, 25);
+  const shown = (orgs || []).filter((o) => matchesSearch(query, name(o))).slice(0, 25);
   const toggle = async (org) => {
     const on = !flaggedIds.has(org.id);
     setState({ busy: true, error: null, done: null });

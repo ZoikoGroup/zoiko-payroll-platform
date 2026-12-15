@@ -9,9 +9,9 @@ const pol = readFileSync(new URL("../src/modules/payroll/PayrollPolicy/PayrollPo
 assert.ok(!page.includes("+ Tomorrow") && !page.includes("+ Next Week"), "future shortcuts removed");
 assert.ok(!/pre-schedule/i.test(page) && !page.includes("Scheduled — upcoming day"), "pre-schedule tip and badge removed");
 assert.ok(page.includes("max={todayStr()}") && page.includes("clampToToday("), "bulk date inputs capped at today");
-assert.ok(page.includes('maxDate={todayStr()}'), "calendars capped at today");
+assert.ok(page.includes('maxDate={todayStr()}'), "period selectors capped at today");
 assert.ok(page.includes("Attendance can't be recorded for future dates"), "save guard message");
-assert.ok(sel.includes("disabled={Boolean(maxDate && c.date > maxDate)}") && sel.includes("if (maxDate && date > maxDate) return;"), "future calendar days cannot be selected");
+assert.ok(sel.includes("max={maxDate || undefined}") && sel.includes("maxDate && value > maxDate ? maxDate : value"), "Custom From / To cannot go past today");
 
 // chips clamp to today, and the highlighted chip still matches the clamped range
 const today = new Date(2026, 11, 14);

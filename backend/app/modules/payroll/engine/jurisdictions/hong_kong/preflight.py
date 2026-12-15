@@ -57,7 +57,16 @@ def pack_checks(rate_map: dict) -> list:
     half-configured pack is reported once, not once per employee.
     """
     out = []
-    builders = (("MPF", _mpf.mpf_parameters), ("continuous contract", _cc.parameters))
+    # MPF (skip-and-continue, 2026-12-14): a missing MPF row is calculated on the published MPFA value, so it is a
+    # review item, not an approval stop.
+    defaulted = []
+    _mpf.mpf_parameters(rate_map, defaulted)
+    if defaulted:
+        out.append(check("HK_PACK_DEFAULTED:MPF", WARN,
+                         "the rule pack in force lacks MPF rows; payroll uses the published MPFA values: " + "; ".join(defaulted),
+                         source="MPFA Mandatory Contributions — Employees",
+                         action="Seed / activate a Hong Kong rule pack that contains the MPF rows"))
+    builders = (("continuous contract", _cc.parameters),)
     for label, builder in builders:
         try:
             builder(rate_map)

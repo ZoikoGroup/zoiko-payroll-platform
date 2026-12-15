@@ -126,7 +126,7 @@ def test_preview_for_2027_is_a_blocked_row_never_a_zero_row(db, br_on):  # noqa:
     org, emp = _world(db)
     _prod_shaped_pack(db)
     try:
-        row = _preview_row(db, org, emp, date(2027, 1, 29))
+        row = _preview_row(db, org, emp, date(2027, 1, 31))
     except Exception as exc:                       # a country-level refusal (no pack covers 2027) is also a block
         assert "pack" in str(exc).lower() or "BR_" in str(exc)
         return

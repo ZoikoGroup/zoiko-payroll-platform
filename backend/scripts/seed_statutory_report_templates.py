@@ -149,6 +149,249 @@ def _seed_template(db, *, template_key, name, report_type, country, reporting_ye
     return template
 
 
+def gy_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Guyana's 2026
+    filings, per ZP-GY-ENG-001 — see the call site in run()."""
+    import calendar as _calendar
+    from datetime import timedelta
+
+    rows = []
+    for month in range(1, 13):
+        month_end = date(2026, month, _calendar.monthrange(2026, month)[1])
+        label = month_end.strftime("%B 2026")
+        rows.append(("GY_FORM_5", f"2026-{month:02d}", label, month_end + timedelta(days=14)))
+        rows.append(("GY_NIS_SCHEDULE", f"2026-{month:02d}", label,
+                     date(2026 + (month == 12), month % 12 + 1, 15)))
+    rows.append(("GY_FORM_2", "ANNUAL", "Calendar year 2026", date(2027, 2, 28)))
+    rows.append(("FORM_7B", "ANNUAL", "Calendar year 2026", date(2027, 2, 28)))
+    return rows
+
+
+def bs_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for The Bahamas's
+    2026 C10 returns: the C10 for month M (and its NIB payment) is due on
+    the 15th of month M+1 — see the call site in run()."""
+    import calendar as _calendar
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        rows.append(("BS_C10", f"2026-{month:02d}", label, date(2026 + (month == 12), month % 12 + 1, 15)))
+    return rows
+
+
+def _next_business_day(day):
+    """A due date on a Saturday or Sunday moves to the Monday (owner decision
+    for Puerto Rico, 2026-12-15; public holidays are not modelled)."""
+    from datetime import timedelta
+
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    return day
+
+
+def pr_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Puerto Rico's
+    2026 filings (ZP-PR-ENG-001 §1): 499 R-1B, 941 and DTRH quarterly, due
+    the last day of the month after the quarter; 940, W-2PR (Hacienda and
+    SSA copies) and W-3PR by 31 January; 499 R-3 by 28 February. Weekend
+    dates move to the next business day — see the call site in run()."""
+    quarter_due = {1: date(2026, 4, 30), 2: date(2026, 7, 31), 3: date(2026, 10, 31), 4: date(2027, 1, 31)}
+    rows = []
+    for report_type in ("PR_499R1B", "PR_941", "PR_DTRH_QUARTERLY"):
+        for quarter, due in quarter_due.items():
+            rows.append((report_type, f"Q{quarter}", f"Q{quarter} 2026", _next_business_day(due)))
+    for report_type in ("PR_940", "PR_W2PR", "PR_W2PR_SSA", "PR_W3PR"):
+        rows.append((report_type, "ANNUAL", "Calendar year 2026", _next_business_day(date(2027, 1, 31))))
+    rows.append(("PR_499R3", "ANNUAL", "Calendar year 2026", _next_business_day(date(2027, 2, 28))))
+    return rows
+
+
+def _pr_templates():
+    """Puerto Rico forms added for ZP-PR-ENG-001 §1 (2026-12-15). Values are
+    computed by their own generators (generate_pr_withholding_certificate,
+    generate_pr_499r3, generate_pr_w3pr, generate_pr_w2pr); source columns
+    are real-column placeholders, the same convention as PR-499R1B."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_hacienda_ein", "Hacienda Employer Identification Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    employee = ("employee_info", "Employee Information", [
+        ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+    ])
+    certificate = ("certificate", "Withholding Exemption Certificate", [
+        ("personalExemption", "Personal Exemption", "currency", "PAYSLIP_ITEM", "tds", None),
+        ("dependentsCount", "Number of Dependents", "number", "PAYSLIP_ITEM", "tds", None),
+        ("dependentsExemptionTotal", "Exemption for Dependents", "currency", "PAYSLIP_ITEM", "tds", None),
+        ("deductionAllowance", "Allowance for Deductions", "currency", "PAYSLIP_ITEM", "tds", None),
+        ("additionalWithholding", "Additional Withholding Requested", "currency", "PAYSLIP_ITEM", "tds", None),
+    ])
+    w2pr = [
+        employer,
+        employee,
+        ("box_wages", "Wages & PR Tax Withheld", [
+            ("box_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+            ("box_pr_tax_withheld", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+        ]),
+        ("box_ss_medicare", "Social Security & Medicare", [
+            ("box_ss_wages", "Social Security Wages (wage-base capped)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+            ("box_ss_tax", "Social Security Tax Withheld", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+            ("box_medicare_wages", "Medicare Wages", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+            ("box_medicare_tax", "Medicare Tax Withheld (incl. Additional Medicare)", "currency", "PAYSLIP_ITEM", "medicare", "SUM_YTD"),
+        ]),
+        ("box_sinot", "SINOT", [
+            ("box_sinot", "SINOT Withheld (Employee)", "currency", "PAYSLIP_ITEM", "state_disability_insurance", "SUM_YTD"),
+        ]),
+    ]
+    return [
+        dict(template_key="PR-499R4", name="Form 499 R-4 - Employee Withholding Exemption Certificate",
+             report_type="PR_499R4", document_scope="PER_EMPLOYEE", regulatory_authority="Hacienda",
+             description="Onboarding / when changed: statement of the employee's Approved withholding exemption "
+                         "certificate (default personal exemption when none is on file).",
+             components=[employer, employee, certificate]),
+        dict(template_key="PR-499R4-1", name="Form 499 R-4.1 - Employee Withholding Exemption Certificate",
+             report_type="PR_499R4_1", document_scope="PER_EMPLOYEE", regulatory_authority="Hacienda",
+             description="Onboarding / when changed: statement of the employee's Approved withholding exemption "
+                         "certificate (R-4.1 variant).",
+             components=[employer, employee, certificate]),
+        dict(template_key="PR-499R3", name="Form 499 R-3 - Employer Reconciliation of Income Tax Withheld",
+             report_type="PR_499R3", document_scope="AGGREGATE", regulatory_authority="Hacienda",
+             description="Annual: wages and Puerto Rico income tax withheld for the year, reconciled quarter by "
+                         "quarter against the generated 499 R-1B returns.",
+             components=[employer, ("totals", "Annual Wages & Withholding", [
+                 ("employee_count", "Number of Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_wages", "Total Wages Paid", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_pr_withholding", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ("total_r1b_withholding", "Withholding Reported on 499 R-1B (Q1-Q4)", "currency", "PAYSLIP_ITEM", "tds", None),
+             ])]),
+        dict(template_key="PR-W3PR", name="W-3(PR) - Transmittal of Wage and Tax Statements",
+             report_type="PR_W3PR", document_scope="AGGREGATE", regulatory_authority="SSA",
+             description="Annual: totals of the year's W-2PR statements, with a check that every employee paid in "
+                         "the year has one.",
+             components=[employer, ("totals", "Totals of W-2PR Statements", [
+                 ("statement_count", "Number of W-2PR Statements", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_wages", "Total Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_pr_tax_withheld", "Puerto Rico Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ("total_ss_wages", "Social Security Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_ss_tax", "Social Security Tax Withheld", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ("total_medicare_wages", "Medicare Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ("total_medicare_tax", "Medicare Tax Withheld", "currency", "PAYSLIP_ITEM", "medicare", None),
+             ])]),
+        dict(template_key="PR-W2PR-SSA", name="W-2PR - Puerto Rico Wage and Tax Statement (SSA)",
+             report_type="PR_W2PR_SSA", document_scope="PER_EMPLOYEE", regulatory_authority="SSA",
+             description="Annual, per employee: the W-2PR as filed with SSA — the same statement as Form "
+                         "499R-2/W-2PR (one form since 2021), generated by the same calculation.",
+             components=w2pr),
+    ]
+
+
+def _bs_templates():
+    """The Bahamas records and payment outputs (ZP-BS-ENG-001 §1, items 3-7).
+    Items 3, 4, 6 and 7 are per payroll run (generic payslip-column
+    generator); item 5 is monthly (generate_bs_nib_payment_evidence)."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+    ])
+    employee = ("employee_info", "Employee Information", [
+        ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("designation", "Designation", "text", "PAYSLIP_ITEM", "designation", None),
+    ])
+    period = [
+        ("period_label", "Pay Period", "text", "PAYROLL_RUN", "period_label", None),
+        ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None),
+    ]
+    run_totals = ("totals", "Run Totals", [
+        ("total_gross", "Total Gross Wages", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+        ("total_nib_employee", "Total NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+        ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", "SUM_RUN"),
+        ("total_net_pay", "Total Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+        ("total_nib_employer", "Total NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", "SUM_RUN"),
+    ])
+    return [
+        dict(template_key="BS-PAYSLIP", name="Employee Payslip", report_type="BS_PAYSLIP",
+             document_scope="PER_EMPLOYEE",
+             description="Every wage payment: pay period, gross wages, NIB deducted, net pay and the employer's NIB.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("earnings", "Earnings", [
+                     ("basic_salary", "Basic Pay", "currency", "PAYSLIP_ITEM", "basic_salary", None),
+                     ("overtime", "Overtime", "currency", "PAYSLIP_ITEM", "overtime", None),
+                     ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("contributions", "NIB (Employee)", [
+                     ("social_security", "NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ]),
+                 ("employer_contributions", "NIB (Employer)", [
+                     ("employer_social_security", "NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                 ]),
+                 ("net_pay", "Deductions and Net Pay", [
+                     ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
+                     ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+             ]),
+        dict(template_key="BS-WAGE-REGISTER", name="Wage Payment and Accounts Register", report_type="BS_WAGE_REGISTER",
+             document_scope="AGGREGATE",
+             description="Continuous wage register, one row per employee per payroll run (retain at least 3 years).",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("earnings", "Wages", [
+                     ("gross_pay", "Gross Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("deductions", "Deductions and Net Pay", [
+                     ("social_security", "NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                     ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
+                     ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+                 ("employer_contributions", "NIB (Employer)", [
+                     ("employer_social_security", "NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                 ]),
+                 run_totals,
+             ]),
+        dict(template_key="BS-BANK-PAYMENT", name="Employee Bank Payment Statement", report_type="BS_BANK_PAYMENT",
+             document_scope="AGGREGATE",
+             description="Every payroll payment cycle: net pay per employee and the bank paid into (account masked to "
+                         "the last 4 digits).",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("payment", "Payment", [
+                     ("bank_name", "Bank", "text", "PAYSLIP_ITEM", "bank_name", None),
+                     ("bank_account", "Account (last 4)", "text", "PAYSLIP_ITEM", "bank_account", None),
+                     ("net_pay", "Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+                 ("totals", "Run Totals", [
+                     ("total_net_pay", "Total Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+                 ]),
+             ]),
+        dict(template_key="BS-PAYROLL-JOURNAL", name="Payroll Accounting Journal", report_type="BS_PAYROLL_JOURNAL",
+             document_scope="AGGREGATE",
+             description="Every committed payroll run: totals for the accounting journal — gross wages, NIB employee, "
+                         "deductions, net pay and the employer's NIB.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 run_totals,
+             ]),
+        dict(template_key="BS-NIB-PAYMENT-EVIDENCE", name="NIB Contribution Payment Evidence",
+             report_type="BS_NIB_PAYMENT_EVIDENCE", document_scope="AGGREGATE",
+             description="Monthly: NIB employee and employer amounts due, due date (15th of the following month) and "
+                         "lines for the payment date and NIB receipt reference.",
+             components=[
+                 employer,
+                 # Real-column placeholders only (schema requires one) — the
+                 # values are computed by generate_bs_nib_payment_evidence,
+                 # same convention as BS-C10.
+                 ("totals", "NIB Due for the Month", [
+                     ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_nib_employee", "NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                     ("total_nib_employer", "NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                     ("total_nib_due", "Total NIB Due", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ]),
+             ]),
+    ]
+
+
 def run():
     db = SessionLocal()
     try:
@@ -195,6 +438,34 @@ def run():
         # time (service.generate_india_form_123), not from a component/
         # field mapping — there's no PayslipItem column for a perquisite's
         # value.
+
+        # Forms 122 and 124 are event-driven (no filing calendar): their
+        # body lines come from the employee's Approved Form 122 declaration
+        # / Form 124 claims at generation time (service.generate_india_
+        # form_122 / _124), like Form 123 above.
+        print("Seeding India Form 122 (Employee Salary TDS Particulars, per-employee)...")
+        _seed_template(
+            db, template_key="IN-FORM-122", name="Employee Salary TDS Particulars (Form 122)", report_type="FORM_122",
+            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
+            components=[
+                ("employer_info", "Employer Information", [
+                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                ]),
+            ],
+        )
+
+        print("Seeding India Form 124 (Employee Salary TDS Claims & Evidence, per-employee)...")
+        _seed_template(
+            db, template_key="IN-FORM-124", name="Employee Salary TDS Claims & Evidence (Form 124)", report_type="FORM_124",
+            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
+            components=[
+                ("employer_info", "Employer Information", [
+                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                ]),
+            ],
+        )
 
         print("Seeding India Form 138 (Quarterly Salary TDS Statement, aggregate)...")
         _seed_template(
@@ -391,6 +662,30 @@ def run():
         # (the actual amount owed) is computed directly in that function,
         # not as a mapped field, since it's a sum-of-sums no single
         # PayslipItem column represents.
+
+        # Canada employee declarations (ZP-TAX-CA-2026-001 §6/§18): per-
+        # employee, event-driven, no filing calendar. The body comes from
+        # the values on the employee record at generation time
+        # (service.generate_ca_employee_form), like India Forms 122-124.
+        for template_key, report_type, name in [
+            ("CA-TD1", "CA_TD1", "TD1 - Personal Tax Credits Return (Federal)"),
+            ("CA-TD1-PROV", "CA_TD1_PROVINCIAL", "TD1 - Provincial/Territorial Personal Tax Credits Return"),
+            ("CA-TD1X", "CA_TD1X", "TD1X - Statement of Commission Income and Expenses"),
+            ("CA-QC-TP1015-3", "QC_TP1015_3", "TP-1015.3-V - Source Deductions Return (Québec)"),
+            ("CA-CPT30", "CA_CPT30", "CPT30 - Election to Stop/Revoke CPP Contributions"),
+            ("CA-ADDITIONAL-TAX", "CA_ADDITIONAL_TAX", "Additional Tax Deduction Request"),
+        ]:
+            print(f"Seeding Canada {name} (per-employee)...")
+            _seed_template(
+                db, template_key=template_key, name=name, report_type=report_type,
+                country="CA", reporting_year="2026", document_scope="PER_EMPLOYEE",
+                components=[
+                    ("employer_info", "Employer Information", [
+                        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                        ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                    ]),
+                ],
+            )
 
         print("Seeding US W-2 (Wage and Tax Statement, per-employee, calendar year)...")
         _seed_template(
@@ -931,6 +1226,27 @@ def run():
             ],
         )
 
+        print("Seeding Guyana GRA Form 2 annual employer return, employer-wide (rows + Form 5 check computed by generate_gy_form_2)...")
+        _seed_template(
+            db, template_key="GY-FORM-2", name="GRA Form 2 — Annual Employer Return", report_type="GY_FORM_2",
+            country="GY", reporting_year="2026", document_scope="AGGREGATE",
+            components=[
+                ("employer_info", "Employer Information", [
+                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_gra_tin", "GRA TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                ]),
+                # Real-column placeholders only, as for Form 5 above — the values
+                # are computed by generate_gy_form_2.
+                ("totals", "Employer Totals (Year)", [
+                    ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                    ("total_salary_wages", "Total Salary / Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                    ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                    ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                    ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                ]),
+            ],
+        )
+
         print("Seeding Guyana Form 7B annual employee earnings statement, per-employee...")
         _seed_template(
             db, template_key="GY-FORM-7B", name="Form 7B — Annual Employee Earnings Statement", report_type="FORM_7B",
@@ -954,6 +1270,21 @@ def run():
                 ]),
             ],
         )
+
+        # Guyana 2026 filing calendar, as printed in ZP-GY-ENG-001: Form 5
+        # within 14 days after each income-tax month; NIS Electronic Schedule
+        # the 15th of the following month; Form 2 and Form 7B on or before
+        # 28 February of the following year. Seeded as Draft for a Super
+        # Admin to check and activate.
+        print("Seeding Guyana 2026 filing calendar (Form 5, NIS schedule, Form 2, Form 7B)...")
+        for report_type, period_key, period_label, due in gy_filing_calendar_2026():
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="GY", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print("  seeded 26 Guyana due dates (Draft).")
 
         print("Seeding Jamaica payroll statement (PAYE/NIS/NHT/Education Tax/HEART), per-employee...")
         _seed_template(
@@ -1279,6 +1610,25 @@ def run():
             ],
         )
 
+        print("Seeding The Bahamas payslip, wage register, bank payment statement, journal and NIB payment evidence...")
+        for t in _bs_templates():
+            _seed_template(db, country="BS", reporting_year="2026", regulatory_authority="National Insurance Board",
+                           **t)
+
+        # C10 for month M (and the NIB payment) is due on the 15th of month
+        # M+1 (owner-confirmed). Seeded as Draft for a Super Admin to check
+        # and activate. The hospitality C10 is not built (gratuity NIB rate,
+        # BS-013, unconfirmed).
+        print("Seeding The Bahamas 2026 filing calendar (C10)...")
+        for report_type, period_key, period_label, due in bs_filing_calendar_2026():
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="BS", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print("  seeded 12 Bahamas due dates (Draft).")
+
         print("Seeding Trinidad and Tobago PAYE + Health Surcharge + NIS statement, per-employee...")
         _seed_template(
             db, template_key="TT-PAYE-HS-NIS", name="PAYE + Health Surcharge + NIS Statement", report_type="TT_PAYE_HS_NIS",
@@ -1540,6 +1890,24 @@ def run():
         # Independent from every US report_type — see
         # generate_pr_dtrh_quarterly's own docstring for the disclosed
         # this-quarter-only wage-base-capping simplification.
+
+        print("Seeding Puerto Rico 499 R-4, 499 R-4.1, 499 R-3, W-3(PR) and W-2PR (SSA)...")
+        for t in _pr_templates():
+            _seed_template(db, country="PR", reporting_year="2026", **t)
+
+        # Owner decision 2026-12-15: weekend due dates move to the next
+        # business day; 499 R-3 by 28 February. Seeded as Draft for a Super
+        # Admin to check and activate.
+        print("Seeding Puerto Rico 2026 filing calendar (499 R-1B, 941, DTRH, 940, W-2PR, W-3PR, 499 R-3)...")
+        pr_rows = pr_filing_calendar_2026()
+        for report_type, period_key, period_label, due in pr_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="PR", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  seeded {len(pr_rows)} Puerto Rico due dates (Draft).")
 
         print("Seeding Germany Payroll Summary (aggregate, per payroll run)...")
         # AGGREGATE, run-based — uses the fully generic

@@ -1,6 +1,6 @@
 """Part 4: the end-to-end proof for the test-organization filler. A synthetic France test organization with the production shape of Tester_france
-(19 employees, all blocked: no establishment facts, no cadre / short contract / apprentice, no PAS rate) is filled by the filler; the real preview
-then calculates all 19, a REAL run produces 19 payslips each with its PAS line, and the payslip, run and preview totals reconcile.
+(19 employees with no establishment facts, no cadre / short contract / apprentice, no PAS rate - since skip-and-continue (2026-12-14)
+they already calculate on the defaults) is filled by the filler; the real preview then calculates all 19 on the filled data, a REAL run produces 19 payslips each with its PAS line, and the payslip, run and preview totals reconcile.
 Lazy app.* imports (tests/conftest.py). The fixtures live in test_synthetic_fill.py."""
 from datetime import date
 from decimal import Decimal
@@ -25,10 +25,11 @@ def test_filler_then_preview_calculates_all_19_with_a_pas_line_and_reconciling_t
     monkeypatch.setattr(service, "enforce_attendance_readiness", lambda *a, **k: None)
     # The run period must have ended (no future payroll): pin the clock past this fixed period.
     monkeypatch.setattr(service, "_utc_now", lambda: __import__("datetime").datetime(2030, 1, 1, 12, tzinfo=__import__("datetime").timezone.utc))
+    monkeypatch.setattr("app.modules.payroll.pay_period_rules.organization_today", lambda *a: date(2030, 1, 1))
     pack, rows = _fr_test_org(db, organization, n=19)
     approver = _super_admin(db)
     before = sf.preview_counts_for_test_org(db, organization.id, "FR", PAY_DATE)
-    assert before["calculated"] == 0 and before["blocked"] == 19                 # the production shape: all 19 blocked
+    assert before["calculated"] == 19 and before["blocked"] == 0                 # the production shape now calculates on the defaults
 
     result = sf.apply_fill(db, organization.id, "FR", PAY_DATE, approver.id)
     kinds = [d["kind"] for d in result["done"]]

@@ -185,3 +185,46 @@ def test_page_filters_by_run(db, world):
     org, _other, s = world
     out = service.list_payslips_page(db, org.id, run_id=s["draft"].payroll_run_id)
     assert {i["employee"] for i in out["items"]} == {"Asha", "Bilal"}
+
+
+# ── search (app/core/search.py: the one rule every list endpoint uses) ───────
+
+@pytest.fixture()
+def people(db):
+    org = _org(db, "PSRCH")
+    run = _run(db, org, "R-SRCH", "Paid", date(2026, 3, 31), "March 2026")
+    for name, code, dept in (("Aoi Takahashi", "JP-001", "Engineering"), ("Ken Takahashi", "JP-002", "Sales"),
+                             ("\u9ad8\u6a4b \u8475", "JP-003", "Sales"), ("Ann 100%_Sure", "JP-004", "Sales")):
+        _slip(db, org, run, name, code=code, dept=dept)
+    db.query(PayrollEmployee).filter(PayrollEmployee.employee_code == "JP-001").update(
+        {"email": "aoi@example.test", "department": "Engineering", "designation": "Analyst"})
+    db.commit()
+    return org
+
+
+ALL_CODES = {"JP-001", "JP-002", "JP-003", "JP-004"}
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("AOI TAKAHASHI", {"JP-001"}), ("aoi takahashi", {"JP-001"}), ("aOi tAKAhashi", {"JP-001"}),
+    ("kahas", {"JP-001", "JP-002"}),                                    # part of a word
+    ("takahashi aoi", {"JP-001"}), ("hashi ao", {"JP-001"}),            # any order
+    ("  aoi    takahashi  ", {"JP-001"}),                               # extra spaces
+    ("takahashi jp-002", {"JP-002"}),                                   # words from different fields
+    ("takahashi nobody", set()),                                        # every word is required
+    ("\u9ad8\u6a4b", {"JP-003"}),
+    ("\uff41\uff4f\uff49\u3000\uff34\uff41\uff4b\uff41", {"JP-001"}),   # full-width letters and space
+    ("%", {"JP-004"}), ("_", {"JP-004"}), ("100%_s", {"JP-004"}), ("!", set()), ("a.*i", set()), ("(", set()), ("\\", set()),
+    ("zzz", set()), ("", ALL_CODES), ("   ", ALL_CODES),
+])
+def test_search_rule_on_payslips_and_employees(db, people, query, expected):
+    page = service.list_payslips_page(db, people.id, page_size=1, search=query)
+    assert page["total"] == len(expected)                               # the count follows the search, not the page
+    slips = service.list_payslips_page(db, people.id, page_size=50, search=query)["items"]
+    assert {i["employeeCode"] for i in slips} == expected
+    assert {e.employee_code for e in service.get_employees(db, people.id, search=query)} == expected
+
+
+@pytest.mark.parametrize("query", ["AOI@EXAMPLE", "engineer aoi", "analyst"])
+def test_employee_search_covers_email_department_and_designation(db, people, query):
+    assert {e.employee_code for e in service.get_employees(db, people.id, search=query)} == {"JP-001"}

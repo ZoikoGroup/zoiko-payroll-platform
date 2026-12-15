@@ -3179,6 +3179,13 @@ class IndiaForm123GenerateRequest(BaseModel):
     tax_year: str  # e.g. "2026-27"
 
 
+class CAEmployeeFormGenerateRequest(BaseModel):
+    """Canada TD1 / provincial TD1 / TD1X / TP-1015.3-V / CPT30 /
+    additional-tax statement — the template's report type picks the form."""
+    report_template_id: int
+    employee_id: int
+
+
 class AUSuperstreamGenerateRequest(BaseModel):
     report_template_id: int
     payroll_run_id: int
@@ -3301,6 +3308,11 @@ class GYMonthlyReportGenerateRequest(BaseModel):
     report_template_id: int
     year: int
     month: int  # 1-12
+
+
+class GYAnnualReportGenerateRequest(BaseModel):
+    report_template_id: int
+    year: int
 
 
 class JMAnnualReportGenerateRequest(BaseModel):

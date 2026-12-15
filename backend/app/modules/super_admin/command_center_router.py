@@ -34,10 +34,11 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import case, func, or_, text
+from sqlalchemy import case, func, text
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_super_admin
+from app.core.search import search_filter
 from app.core.jurisdiction import (
     ALL_CODE_TO_COUNTRY_NAME, CODE_TO_COUNTRY_NAME, COUNTRY_NAME_TO_CODE, JURISDICTION_TAX_SCHEMAS,
 )
@@ -127,10 +128,7 @@ def list_all_subscriptions(
     if charge_enabled is not None:
         q = q.filter(Organization.charge_enabled == charge_enabled)
     if search:
-        needle = f"%{search.strip().lower()}%"
-        q = q.filter(or_(func.lower(Organization.organization_name).like(needle),
-                         func.lower(func.coalesce(Organization.organization_code, "")).like(needle),
-                         func.lower(func.coalesce(Organization.email, "")).like(needle)))
+        q = q.filter(search_filter(search, Organization.organization_name, Organization.organization_code, Organization.email))
 
     dunning_states = {s.organization_id: s for s in db.query(BillingDunningState).all()}
     paid_invoice_statuses = ("PAID", "PARTIALLY_REFUNDED")

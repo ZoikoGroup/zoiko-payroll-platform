@@ -20,8 +20,9 @@ function windowLabel(row) {
 // PAS-base bands (from inclusive, to exclusive) with the withholding rate,
 // dated per band so the 1 May 2026 grid switches without a new pack. The
 // engine picks the band for an employee on the NEUTRAL rate (no DGFiP
-// personalized rate) and blocks if no band covers the pay date. Values must
-// come from the official BOFiP grid — this editor never pre-fills numbers.
+// personalized rate); with no band for the pay date it uses the published BOFiP
+// grid built into the engine (2026-12-14). Values entered here must come from the
+// official BOFiP grid — this editor never pre-fills numbers.
 export default function FrancePasNeutralGridPanel({ pack, editable }) {
   const { addToast } = useToast() || {};
   const [rows, setRows] = useState([]);
@@ -100,8 +101,8 @@ export default function FrancePasNeutralGridPanel({ pack, editable }) {
         <p className="px-3 py-4 text-xs text-foreground-muted">{loadErrorText(error)}</p>
       ) : sorted.length === 0 ? (
         <p className="px-3 py-4 text-xs text-foreground-muted">
-          No grid loaded — employees without a DGFiP personalized rate block until the official BOFiP 2026 grid
-          (pre- and post-1 May) is entered here.
+          No grid loaded here — employees without a DGFiP personalized rate are calculated on the published BOFiP
+          default grid built into payroll, and their payslip says so. Rows entered here take precedence.
         </p>
       ) : (
         <table className="w-full text-xs">

@@ -10,6 +10,8 @@ import { getEmployees } from "../../service/payrollService";
 import {
   listOrgUsers, invitePayrollAdmin, deactivateOrgUser, resendUserInvite,
 } from "../../service/orgAdminService";
+import { employeeSearchFields, matchesSearch } from "../../utils/search";
+import { useSearchInput } from "../../utils/useSearchInput";
 
 // This route renders directly under PayrollShell (not inside the payroll
 // module or the Super Admin shell), so neither of the app's two
@@ -48,7 +50,7 @@ function InviteModal({ onClose, onInvited, onError, existingEmails }) {
   // an employee belonging to any other organization here.
   const [employees, setEmployees] = useState([]);
   const [employeesLoading, setEmployeesLoading] = useState(true);
-  const [employeeSearch, setEmployeeSearch] = useState("");
+  const [employeeSearch, setEmployeeSearch, employeeQuery] = useSearchInput();
   const [selectedEmployeeId, setSelectedEmployeeId] = useState(null);
 
   useEffect(() => {
@@ -61,9 +63,7 @@ function InviteModal({ onClose, onInvited, onError, existingEmails }) {
   const alreadyInvitedEmails = new Set((existingEmails || []).map((e) => e.toLowerCase()));
   const filteredEmployees = employees.filter((e) => {
     if (!e.email) return false; // can't invite a login without an email
-    const q = employeeSearch.trim().toLowerCase();
-    if (!q) return true;
-    return (e.name || "").toLowerCase().includes(q) || e.email.toLowerCase().includes(q);
+    return matchesSearch(employeeQuery, employeeSearchFields(e));
   });
 
   function selectEmployee(emp) {

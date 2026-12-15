@@ -34,13 +34,16 @@ def test_hk_blocked_employees_never_coexist_with_nothing_is_missing(db, hk, monk
     for c in checks:
         if c["severity"] == "BLOCK" and c.get("employeeId"):
             blocked.setdefault(c["employeeId"], set()).add(c["code"])
-    assert {no_profile.id, no_identity.id, no_rate.id} <= set(blocked), blocked
+    assert {no_identity.id, no_rate.id} <= set(blocked), blocked
+    # Skip-and-continue (2026-12-14): no profile is calculated on the defaults, so it is a review item, not a stop.
+    assert not any(c.get("employeeId") == no_profile.id and c["code"].startswith("ENGINE_BLOCK") for c in checks), checks
 
     ready = readiness.payroll_readiness(db, hk.org.id, "HK", (run.period_start, run.period_end), pay_date=run.pay_date)
     by_emp = {}
     for f in ready["employees"]:
         by_emp.setdefault(f["employeeId"], set()).add(f["key"])
     assert ready["ready"] is False
+    assert "hk.employee.statutory_profile" in by_emp.get(no_profile.id, set())       # still named, as a warning
     for emp_id, codes in blocked.items():
         assert by_emp.get(emp_id), f"employee {emp_id} is preflight-blocked ({codes}) but readiness says nothing is missing"
         for code in codes & set(_PARITY):
@@ -93,19 +96,25 @@ def test_hk_inbound_exemption_gaps_are_named_by_readiness_exactly_when_the_engin
     rates, _slabs, pack = resolve_tax_configuration(db, "HK", payroll_date=period[1])
     params = hk_mpf.mpf_parameters({r.component_key: r for r in rates})
 
-    def engine_blocks(emp):
+    def engine_blocks(emp, notes=None):
         from app.modules.payroll import hong_kong_service as hk_service
         try:
-            hk_mpf.resolve_coverage(hk_service.worker_facts(db, emp, period[1]), period[0], period[1], params)
+            hk_mpf.resolve_coverage(hk_service.worker_facts(db, emp, period[1]), period[0], period[1], params, notes)
         except HongKongCalculationBlockedError as exc:
             return exc.key == "mpf_exemption_code"
         return False
 
     ready = readiness.payroll_readiness(db, hk.org.id, "HK", period, pay_date=period[1])
     named = {f["employeeId"] for f in ready["employees"] if f["key"] == "hk.employee.mpf_exemption_code"}
-    for emp, blocked in ((missing, True), (complete, False), (too_long, True), (overseas, False), (plain, False)):
-        assert engine_blocks(emp) is blocked, (emp.employee_code, "engine")
-        assert (emp.id in named) is blocked, (emp.employee_code, "readiness disagrees with the engine")
+    facts_named = {f["employeeId"] for f in ready["employees"] if f["key"] == "hk.employee.mpf_exemption_facts"}
+    # Skip-and-continue (2026-12-14): missing inbound facts are treated as not exempt (MPF deducted) and named as a warning;
+    # only the contradiction (permission past the 13th month) still blocks, in the strict and the default engine alike.
+    for emp, strict, default, warned in ((missing, True, False, True), (complete, False, False, False), (too_long, True, True, False),
+                                         (overseas, False, False, False), (plain, False, False, False)):
+        assert engine_blocks(emp) is strict, (emp.employee_code, "strict engine")
+        assert engine_blocks(emp, []) is default, (emp.employee_code, "default engine")
+        assert (emp.id in named) is default, (emp.employee_code, "readiness disagrees with the engine")
+        assert (emp.id in facts_named) is warned, (emp.employee_code, "missing facts warning")
 
 
 def test_hk_inbound_card_clears_when_the_missing_facts_are_saved_in_a_new_profile_version(db, hk):
@@ -116,7 +125,7 @@ def test_hk_inbound_card_clears_when_the_missing_facts_are_saved_in_a_new_profil
     period = (date(2026, 4, 1), date(2026, 4, 30))
     keys = lambda: {f["key"] for f in readiness.payroll_readiness(db, hk.org.id, "HK", period, pay_date=period[1])["employees"]
                     if f["employeeId"] == emp.id}
-    assert "hk.employee.mpf_exemption_code" in keys()
+    assert "hk.employee.mpf_exemption_facts" in keys() and "hk.employee.mpf_exemption_code" not in keys()
     _profile(db, emp, hk.org.id, "2026-03-01", hkgMpfExemptionCode="EXEMPT_INBOUND", hkgMpfExemptionEvidenceRef="PERMIT-6",
              hkgEnteredForEmployment=True, hkgArrivalDate="2026-02-01", hkgPermissionToStayUntil="2027-01-31")
-    assert "hk.employee.mpf_exemption_code" not in keys()
+    assert "hk.employee.mpf_exemption_facts" not in keys() and "hk.employee.mpf_exemption_code" not in keys()

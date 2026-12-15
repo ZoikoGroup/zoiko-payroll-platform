@@ -171,7 +171,7 @@ export default function FranceStatutoryReferencePanel({ pack, onReload }) {
             <div className="rounded-lg border border-warning/40 bg-warning-light px-3 py-2 text-xs text-foreground">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="flex items-center gap-1.5 font-semibold">
-                  <AlertTriangle size={13} /> {missing.length} mandatory value{missing.length === 1 ? "" : "s"} missing — France payroll on this pack is blocked until added.
+                  <AlertTriangle size={13} /> {missing.length} mandatory value{missing.length === 1 ? "" : "s"} missing — France payroll uses the published default for each until it is added.
                 </p>
                 {editable && (
                   <button

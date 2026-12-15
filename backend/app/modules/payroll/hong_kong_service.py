@@ -2241,7 +2241,11 @@ def explain_resolution(db: Session, on: date) -> dict:
                                                "effectiveFrom": _iso(pack.effective_from), "effectiveTo": _iso(pack.effective_to)},
             "rule": ("the Active Hong Kong statutory pack whose effective window contains the payroll date; Draft / "
                      "In Review / Approved packs are never selected; rows inside it apply by their own effective dates"),
-            "outcome": ("SELECTED" if pack else
+            # Carry-forward (2026-12-14): a date after every Active pack has ended keeps the latest ended pack.
+            "outcome": ((f"CARRIED_FORWARD — no Active pack covers this date; {pack.pack_id} v{pack.version} (ended "
+                         f"{_iso(pack.effective_to)}) applies until the next year's pack is Active")
+                        if pack is not None and pack.effective_to is not None and pack.effective_to < on else
+                        "SELECTED" if pack else
                         f"BLOCKED — HK payroll is blocked for this date (fail-closed): {blocked}"),
             "blockReason": blocked,
             "templates": templates}
@@ -4616,9 +4620,9 @@ def hk_employer_readiness(db: Session, organization_id: int, today: Optional[dat
                 pass                     # the profile / pack gap is already reported by its own check
         if worker is None:
             without_profile += 1
-            checks.append(pf.check("HK_PROFILE_MISSING", pf.BLOCK,
-                                   "no Hong Kong statutory profile version is in force — the calculator blocks this "
-                                   "employee", facts, source="EmployeeStatutoryProfile",
+            checks.append(pf.check("HK_PROFILE_MISSING", pf.WARN,
+                                   "no Hong Kong statutory profile version is in force — calculated on the defaults "
+                                   "(MPF covered, no exemption) until it is recorded", facts, source="EmployeeStatutoryProfile",
                                    action="Record a Hong Kong statutory profile version (Employees → Hong Kong statutory profile)"))
 
     holds = db.query(HongKongTaxClearanceHold).filter(HongKongTaxClearanceHold.organization_id == organization_id,

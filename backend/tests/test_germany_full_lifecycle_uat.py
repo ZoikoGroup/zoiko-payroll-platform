@@ -285,8 +285,9 @@ def test_germany_run_walks_full_lifecycle_to_paid_with_reconciled_totals(db, org
 # ══════════════════════════════════════════════════════════════════════════
 
 def test_germany_run_with_failed_payslip_reaches_review_but_is_refused_at_approval(db, organization, monkeypatch):
-    """A run with one healthy Germany employee and one employee who has NO
-    EmployeeStatutoryProfile at all: batch isolation holds (the healthy
+    """A run with one healthy Germany employee and one employee whose profile
+    holds an unknown employment classification (a missing profile no longer
+    blocks: the engine uses the standard default profile): batch isolation holds (the healthy
     employee still gets a real payslip), the FAILED item does NOT block
     Review/Approved/Authorized (only the Paid transition inspects payslip
     status), but advancing to Paid is rejected per the existing fail-closed
@@ -301,7 +302,9 @@ def test_germany_run_with_failed_payslip_reaches_review_but_is_refused_at_approv
     _add_attendance(db, organization.id, healthy_emp.id)
 
     broken_emp = _make_employee(db, organization.id, code="DE-UAT-BROKEN-001", gross=4500)
-    # Deliberately NO statutory profile created for this employee.
+    broken_profile = _make_profile(db, broken_emp, organization.id)
+    broken_profile.de_employment_classification = "FOO"  # unknown code: still a genuine block
+    db.commit()
     _add_attendance(db, organization.id, broken_emp.id)
 
     run_data = PayrollRunCreate(
@@ -321,7 +324,7 @@ def test_germany_run_with_failed_payslip_reaches_review_but_is_refused_at_approv
 
     assert broken_item.status == PayslipStatus.FAILED.value
     assert broken_item.net_pay in (None, Decimal("0.00"))
-    assert "GERMANY_STATUTORY_PROFILE_MISSING" in (broken_item.notes or "")
+    assert "GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION" in (broken_item.notes or "")
 
     # Review is allowed; APPROVAL is refused while the FAILED item is unresolved (2026-12-11: it used to be refused only at
     # Paid, and once past Review the employee can no longer be recalculated, so the run was stuck for good).
@@ -330,7 +333,7 @@ def test_germany_run_with_failed_payslip_reaches_review_but_is_refused_at_approv
     with pytest.raises(HTTPException) as exc_info:
         _advance(db, run, organization.id)
     assert exc_info.value.status_code == 409
-    assert broken_emp.name in exc_info.value.detail and "GERMANY_STATUTORY_PROFILE_MISSING" in exc_info.value.detail
+    assert broken_emp.name in exc_info.value.detail and "GERMANY_INVALID_EMPLOYMENT_CLASSIFICATION" in exc_info.value.detail
 
     db.refresh(run)
     assert run.status == PayrollStatus.REVIEW.value  # unchanged
@@ -349,8 +352,8 @@ def test_germany_run_with_failed_payslip_reaches_review_but_is_refused_at_approv
 
 def test_germany_run_blocked_then_fixed_then_reaches_paid(db, organization, monkeypatch):
     """Same starting point as the negative case (one healthy employee, one
-    employee with no statutory profile => FAILED payslip), but this time
-    the statutory profile is added and the payslip regenerated WHILE the
+    employee whose profile has an unknown classification => FAILED payslip),
+    but this time the classification is corrected and the payslip regenerated WHILE the
     run is still Draft (the only window regenerate_employee_payslip
     allows) — proving the full 'blocked -> fixed -> unblocked ->
     finalized' lifecycle, not just the negative case in isolation."""
@@ -362,7 +365,9 @@ def test_germany_run_blocked_then_fixed_then_reaches_paid(db, organization, monk
     _add_attendance(db, organization.id, healthy_emp.id)
 
     fixable_emp = _make_employee(db, organization.id, code="DE-UAT-FIXME-001", gross=3200)
-    # No statutory profile yet — this employee's payslip will FAIL.
+    fixable_profile = _make_profile(db, fixable_emp, organization.id)
+    fixable_profile.de_employment_classification = "FOO"  # unknown code: this payslip will FAIL
+    db.commit()
     _add_attendance(db, organization.id, fixable_emp.id)
 
     run_data = PayrollRunCreate(
@@ -379,7 +384,8 @@ def test_germany_run_blocked_then_fixed_then_reaches_paid(db, organization, monk
     # also be refused for the same unresolved-status reason once reached —
     # but we fix it now, before advancing at all, which is the realistic
     # operator workflow (catch it during Draft/Review, not after Approve).
-    _make_profile(db, fixable_emp, organization.id, de_employment_classification="REGULAR")
+    fixable_profile.de_employment_classification = "REGULAR"
+    db.commit()
     run = service.regenerate_employee_payslip(
         db, run.id, fixable_emp.id, organization.id, actor_id=1,
     )

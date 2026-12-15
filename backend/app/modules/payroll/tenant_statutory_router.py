@@ -1468,6 +1468,6 @@ def get_payroll_readiness(
     from app.modules.payroll import readiness
 
     if period_end < period_start:
-        raise BadRequestException("period_end must not be before period_start.")
+        raise BadRequestException("Pay period end date cannot be before the start date.")
     return readiness.payroll_readiness(db, organization_id, country, (period_start, period_end),
                                        employee_ids=employee_ids, pay_date=pay_date)

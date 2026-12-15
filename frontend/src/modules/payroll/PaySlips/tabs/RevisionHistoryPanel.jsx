@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, GitCompare, Globe2 } from "lucide-react";
 import { LoadError } from "../../../../components/LoadState";
 import { getCountryPayslipCorrections, getPayslipRevisions } from "../../../../service/payrollService";
 import { cardCls, EmptyRow, SectionHeader, selectCls } from "../PayslipsUi";
+import { useSearchInput } from "../../../../utils/useSearchInput";
 
 // Reports › Revision History (Payslips phase 6): every cancelled or superseded
 // payslip with its reason and figure differences (stored, never recalculated),
@@ -15,19 +16,13 @@ const num = (v) => (v == null ? "—" : Number(v).toLocaleString(undefined, { mi
 const signed = (v) => (v == null ? "—" : `${v > 0 ? "+" : ""}${num(v)}`);
 
 export default function RevisionHistoryPanel({ onView }) {
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
   const [action, setAction] = useState("");
   const [page, setPage] = useState(1);
+  const [searchInput, setSearchInput, search] = useSearchInput("", () => setPage(1));
   const [retry, setRetry] = useState(0);
   const [open, setOpen] = useState(null);
   const [result, setResult] = useState({ key: null, items: [], total: 0, error: null });
   const [country, setCountry] = useState({ loaded: false, items: [], error: null });
-
-  useEffect(() => {
-    const id = setTimeout(() => { setSearch(searchInput.trim()); setPage(1); }, 350);
-    return () => clearTimeout(id);
-  }, [searchInput]);
 
   const params = useMemo(() => ({ page, pageSize: PAGE_SIZE, action: action || undefined, search: search || undefined }),
     [page, action, search]);

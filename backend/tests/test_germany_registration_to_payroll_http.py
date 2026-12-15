@@ -72,7 +72,7 @@ def test_germany_from_registration_to_one_payroll_run(http, db):
     first = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == emp_id).one()
     assert (first.country_code, first.de_tax_class, first.effective_from) == ("DE", "I", date(2025, 1, 6))   # created from the form's Steuerklasse
 
-    # 3. Readiness no longer reports a missing statutory profile, but it DOES say what the engine will still block on
+    # 3. Readiness no longer reports a missing statutory profile, but it DOES warn about the facts the engine will default
     def cards():
         r = http.get("/api/payroll/readiness", headers=headers, params={"country": "DE", "period_start": PERIOD[0], "period_end": PERIOD[1]})
         assert r.status_code == 200, r.text
@@ -80,13 +80,10 @@ def test_germany_from_registration_to_one_payroll_run(http, db):
 
     assert cards() == {"de.employee.health_insurance_status", "de.employee.pv_children"}
 
-    # 4. Class alone is not enough to calculate: the engine still needs the health-insurance facts (it names the missing one)
+    # 4. Class alone is enough to calculate: the missing health-insurance facts fall back to the standard values
     preview = {"employeeIds": [emp_id], "country": "DE", "periodStart": PERIOD[0], "periodEnd": PERIOD[1], "payDate": PERIOD[2]}
     e = http.post("/api/payroll/runs/preview", headers=headers, json=preview).json()["employees"][0]
-    assert e["blocked"] is True
-    msg = e["blockedReasonMessage"]
-    assert "health insurance" in msg and "Germany statutory profile" in msg           # plain language, says where to fix it
-    assert "EmployeeStatutoryProfile" not in msg and "de_health_insurance_status" not in msg
+    assert e["blocked"] is False and e["calculationStatus"] == "CALCULATED"
 
     # 5. Complete the profile (a new dated version, as the Germany profile screen does)
     r = http.post(f"/api/payroll/employees/{emp_id}/statutory-profile", headers=headers, json={

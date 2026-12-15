@@ -34,6 +34,7 @@ from app.modules.payroll.engine.jurisdictions.hong_kong.common import (
     HongKongCalculationBlockedError, ZERO, add_months, age_on, cents, dec, days_inclusive,
     rate_value, row_ref, text_value,
 )
+from app.modules.payroll.engine.jurisdictions.hong_kong import standard_values as _std
 
 EXEMPTION_CODES = (
     "NONE", "EXEMPT_AGE", "EXEMPT_DOMESTIC", "EXEMPT_STATUTORY_SCHEME", "EXEMPT_ORSO",
@@ -49,21 +50,37 @@ _OUT_OF_SCOPE_RELATIONSHIPS = {
 MONTHLY_FREQUENCIES = ("Monthly",)
 
 
-def mpf_parameters(rate_map: dict) -> dict:
-    """Every MPF statutory value from the pinned pack — fail-closed."""
+def mpf_parameters(rate_map: dict, notes: list = None) -> dict:
+    """Every MPF statutory value from the pinned pack — fail-closed. With `notes` (skip-and-continue, 2026-12-14) a
+    missing row takes the published MPFA value (standard_values.py) and the use is appended to `notes`."""
     params, refs = {}, {}
+
+    def _read(key, side="employee"):
+        try:
+            return rate_value(rate_map, key, side=side)
+        except HongKongCalculationBlockedError:
+            if notes is None:
+                raise
+            value = _std.MPF_VALUES[key]
+            notes.append(_std.note(key, value))
+            return value, None
+
     for key, side in (("mpf_employee_rate", "employee"), ("mpf_employer_rate", "employer")):
-        params[key], row = rate_value(rate_map, key, side=side)
-        refs[key] = row_ref(row)
+        params[key], row = _read(key, side)
+        refs[key] = row_ref(row) if row is not None else "standard value"
     for key in ("mpf_min_relevant_income_monthly", "mpf_max_relevant_income_monthly",
                 "mpf_min_relevant_income_daily", "mpf_max_relevant_income_daily",
                 "mpf_regular_employee_min_age", "mpf_regular_employee_max_age",
                 "mpf_regular_employee_days", "mpf_employee_holiday_days", "mpf_contribution_day",
                 "mpf_inbound_exempt_months"):
-        params[key], row = rate_value(rate_map, key)
-        refs[key] = row_ref(row)
-    params["partial_month_basis"], row = text_value(rate_map, "mpf_partial_month_threshold_basis")
-    refs["mpf_partial_month_threshold_basis"] = row_ref(row)
+        params[key], row = _read(key)
+        refs[key] = row_ref(row) if row is not None else "standard value"
+    basis, row = text_value(rate_map, "mpf_partial_month_threshold_basis", required=notes is None)
+    if not basis:
+        basis = _std.MPF_TEXT_VALUES["mpf_partial_month_threshold_basis"]
+        notes.append(_std.note("mpf_partial_month_threshold_basis", basis))
+    params["partial_month_basis"] = basis
+    refs["mpf_partial_month_threshold_basis"] = row_ref(row) if row is not None else "standard value"
     return {"values": params, "refs": refs}
 
 
@@ -152,10 +169,13 @@ def general_holiday_list_missing(steps: list) -> bool:
     return any(s.get("flag") == "GENERAL_HOLIDAY_LIST_NOT_LOADED" for s in steps or [])
 
 
-def resolve_coverage(facts: dict, period_start: date, period_end: date, params: dict) -> dict:
+def resolve_coverage(facts: dict, period_start: date, period_end: date, params: dict, notes: list = None) -> dict:
     """MPF coverage for one contribution period. Returns
     {status, exemptionCode, reason, employmentStart, sixtyDayDate, ...}.
-    status: COVERED | PENDING_60_DAY | NOT_COVERED_LEFT_BEFORE_60_DAYS | EXEMPT."""
+    status: COVERED | PENDING_60_DAY | NOT_COVERED_LEFT_BEFORE_60_DAYS | EXEMPT.
+    With `notes` (skip-and-continue, 2026-12-14): a missing date of birth is treated as inside 18-64, and an exemption
+    whose evidence / facts are not recorded is treated as NOT exempt (MPF deducted); each is appended to `notes`.
+    Contradictions (EXEMPT_AGE inside the age range, the 13-month inbound limit passed) still block."""
     v = params["values"]
     relationship = facts.get("employmentRelationship") or "EMPLOYEE"
     if relationship in _OUT_OF_SCOPE_RELATIONSHIPS:
@@ -172,17 +192,22 @@ def resolve_coverage(facts: dict, period_start: date, period_end: date, params: 
         raise HongKongCalculationBlockedError("mpf_exemption_code", _OUT_OF_SCOPE_RELATIONSHIPS["DOMESTIC"])
 
     dob = facts.get("dateOfBirth")
-    if not dob:
-        raise HongKongCalculationBlockedError("date_of_birth", "date of birth is required to decide MPF coverage (18–64)")
-    dob = date.fromisoformat(str(dob)[:10])
     min_age, max_age = int(v["mpf_regular_employee_min_age"]), int(v["mpf_regular_employee_max_age"])
-    age_start, age_end = age_on(dob, period_start), age_on(dob, period_end)
+    if not dob and notes is None:
+        raise HongKongCalculationBlockedError("date_of_birth", "date of birth is required to decide MPF coverage (18–64)")
+    if not dob:
+        notes.append(f"HK_DATE_OF_BIRTH_DEFAULTED: date of birth not recorded - treated as aged {min_age}-{max_age} "
+                     "(MPF applies)")
+        age_start = age_end = None
+    else:
+        dob = date.fromisoformat(str(dob)[:10])
+        age_start, age_end = age_on(dob, period_start), age_on(dob, period_end)
     start = employment_start(facts)
     out = {
         "employmentStart": start.isoformat(), "ageAtPeriodStart": age_start, "ageAtPeriodEnd": age_end,
         "exemptionCode": code,
     }
-    in_range = lambda a: min_age <= a <= max_age  # noqa: E731
+    in_range = lambda a: a is None or min_age <= a <= max_age  # noqa: E731
     if in_range(age_start) != in_range(age_end):
         raise HongKongCalculationBlockedError(
             "mpf_age_boundary",
@@ -193,17 +218,28 @@ def resolve_coverage(facts: dict, period_start: date, period_end: date, params: 
         # Age alone decides, whatever other exemption is also recorded.
         return {**out, "status": "EXEMPT", "exemptionCode": "EXEMPT_AGE",
                 "reason": f"aged {age_start}: outside the regular-employee age range {min_age}–{max_age}"}
+    if code == "EXEMPT_AGE" and age_start is None:
+        notes.append("HK_MPF_EXEMPTION_UNPROVEN: EXEMPT_AGE is recorded without a date of birth - treated as not "
+                     "exempt, MPF deducted")
+        out.update({"exemptionCode": "NONE", "recordedExemptionCode": code})
+        code = "NONE"
     if code == "EXEMPT_AGE":
         raise HongKongCalculationBlockedError(
             "mpf_exemption_code", f"EXEMPT_AGE is recorded but the employee is aged {age_start} (within {min_age}–{max_age})")
     if code in _EVIDENCE_REQUIRED:
+        unproven = None
         if not facts.get("mpfExemptionEvidenceRef"):
-            raise HongKongCalculationBlockedError(
-                "mpf_exemption_evidence", f"{code} needs recorded evidence (certificate / permission / scheme membership)")
-        if code == "EXEMPT_INBOUND":
-            _check_inbound(facts, period_end, int(v["mpf_inbound_exempt_months"]))
-        return {**out, "status": "EXEMPT", "reason": facts.get("mpfExemptionReason") or code,
-                "evidenceRef": facts.get("mpfExemptionEvidenceRef")}
+            if notes is None:
+                raise HongKongCalculationBlockedError(
+                    "mpf_exemption_evidence", f"{code} needs recorded evidence (certificate / permission / scheme membership)")
+            unproven = "has no recorded evidence"
+        elif code == "EXEMPT_INBOUND":
+            unproven = _check_inbound(facts, period_end, int(v["mpf_inbound_exempt_months"]), lenient=notes is not None)
+        if unproven is None:
+            return {**out, "status": "EXEMPT", "reason": facts.get("mpfExemptionReason") or code,
+                    "evidenceRef": facts.get("mpfExemptionEvidenceRef")}
+        notes.append(f"HK_MPF_EXEMPTION_UNPROVEN: {code} {unproven} - treated as not exempt, MPF deducted")
+        out.update({"exemptionCode": "NONE", "recordedExemptionCode": code})
 
     regular_days = int(v["mpf_regular_employee_days"])
     sixty = sixty_day_date(start, regular_days)
@@ -223,17 +259,23 @@ def resolve_coverage(facts: dict, period_start: date, period_end: date, params: 
     return {**out, "status": "COVERED", "reason": f"regular employee from {start} (60th day {sixty})"}
 
 
-def _check_inbound(facts: dict, period_end: date, exempt_months: int) -> None:
+def _check_inbound(facts: dict, period_end: date, exempt_months: int, lenient: bool = False):
     """EXEMPT_INBOUND: entered HK for employment for not more than the statutory
     13 months, or a member of an overseas retirement scheme (MPFA exempt
-    persons). The month count is the pack row, not a literal."""
+    persons). The month count is the pack row, not a literal. Returns None when
+    proven; with `lenient` (skip-and-continue) a MISSING fact returns its reason
+    instead of blocking. The 13-month limit having passed always blocks."""
     if facts.get("overseasSchemeMember"):
-        return
+        return None
     if not facts.get("enteredForEmployment"):
+        if lenient:
+            return "has neither overseas-scheme membership nor entry for employment recorded"
         raise HongKongCalculationBlockedError(
             "mpf_exemption_code", "EXEMPT_INBOUND needs either overseas-scheme membership or entry for employment")
     arrival, until = facts.get("arrivalDate"), facts.get("permissionToStayUntil")
     if not arrival or not until:
+        if lenient:
+            return "has no arrival date / permission-to-stay end date recorded (13-month rule)"
         raise HongKongCalculationBlockedError(
             "mpf_exemption_code", "EXEMPT_INBOUND (13-month rule) needs the arrival date and permission-to-stay end date")
     arrival, until = date.fromisoformat(str(arrival)[:10]), date.fromisoformat(str(until)[:10])
@@ -243,6 +285,7 @@ def _check_inbound(facts: dict, period_end: date, exempt_months: int) -> None:
             "mpf_exemption_code",
             f"permission to stay runs to {until} — beyond {exempt_months} months from arrival ({limit}); the inbound "
             "exemption ceases after the 13th month and enrolment is due within 60 days (MPFA)")
+    return None
 
 
 def thresholds(params: dict, pay_frequency: str, period_start: date, period_end: date) -> dict:

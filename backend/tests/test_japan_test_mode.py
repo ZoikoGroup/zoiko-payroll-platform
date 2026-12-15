@@ -243,6 +243,7 @@ def test_a_real_run_for_a_test_org_stamps_every_payslip_and_the_pdf_carries_the_
     monkeypatch.setattr(service, "enforce_attendance_readiness", lambda *a, **k: None)
     # The run period must have ended (no future payroll): these fixtures use a fixed period, so pin the clock past it.
     monkeypatch.setattr(service, "_utc_now", lambda: __import__("datetime").datetime(2030, 1, 1, 12, tzinfo=__import__("datetime").timezone.utc))
+    monkeypatch.setattr("app.modules.payroll.pay_period_rules.organization_today", lambda *a: date(2030, 1, 1))
     _load_test_pack(db)
     _jp_world(db, organization, 23, flagged=True)
     run = service.create_payroll_run(db, None, PayrollRunCreate(periodStart=START, periodEnd=PAY_DATE, payDate=PAY_DATE, periodLabel="Dec 2026"),

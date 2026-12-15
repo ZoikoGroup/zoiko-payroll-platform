@@ -62,7 +62,9 @@ path), which is strictly more statutorily complete. See that report for
 the full evidence trail.
 """
 
+import dataclasses
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Optional
 
 from app.modules.payroll.engine.base import PayrollContext, _round2
@@ -98,6 +100,7 @@ from app.modules.payroll.engine.jurisdictions.germany.pap.core import (
     validate_employment_classification_against_earnings,
     validate_employment_classification_against_vocational_training,
 )
+from app.modules.payroll.engine.jurisdictions.germany import standard_values as _std
 from app.modules.payroll.engine.jurisdictions.germany.tax import (
     GermanyInternalTariffNotAvailableError,
     InternalGermanyWageTaxCalculator,
@@ -250,6 +253,200 @@ def _resolve_church_tax_land_rate(parameters: dict, church_tax_land: Optional[st
         if row is not None and row.value is not None:
             return Decimal(row.value)
     return resolve_church_tax_rate(church_tax_land)
+
+
+# ── Skip-and-continue (2026-12-14) ────────────────────────────────────────────────────────────────────────────────
+# Germany payroll no longer stops on a missing employee fact or a missing / out-of-date statutory record. The engine
+# uses a stated default or the published value for the payroll year (germany/standard_values.py) and records each one
+# in trace.fallbacks. A record that starts in the payroll year always wins. Still blocking: an unknown employment
+# classification code typed on the profile (never guessed).
+
+class _DefaultProfile(SimpleNamespace):
+    """In-memory stand-in for a missing EmployeeStatutoryProfile - never saved. Unknown attributes read as None."""
+
+    def __getattr__(self, name):
+        return None
+
+
+class _ProfileView:
+    """Read-only view of a real profile with some facts defaulted - the ORM row itself is never modified."""
+
+    def __init__(self, base, overrides: dict):
+        object.__setattr__(self, "_base", base)
+        object.__setattr__(self, "_overrides", overrides)
+
+    def __getattr__(self, name):
+        overrides = object.__getattribute__(self, "_overrides")
+        if name in overrides:
+            return overrides[name]
+        return getattr(object.__getattribute__(self, "_base"), name)
+
+
+def _note(trace, code: str, text: str) -> None:
+    trace.fallbacks.append(f"{code}: {text}")
+    trace.step(f"Default used ({code}): {text}")
+
+
+def _same_values(record, standard, fields) -> bool:
+    try:
+        return all(Decimal(str(getattr(record, f))) == Decimal(str(getattr(standard, f))) for f in fields)
+    except Exception:
+        return False
+
+
+def _pick_record(trace, record, standard, fields, code: str, label: str, pay_date):
+    """Registry record vs the built-in published value for the payroll year (see module comment above)."""
+    year, carried = _std.year_used(pay_date)
+    carried_text = f" ({year} values carried forward: no later published values are built in yet)" if carried else ""
+    if record is None:
+        _note(trace, code, f"no published {label} record for this pay date; used the published {year} value{carried_text}")
+        return standard
+    if _std.is_stale(record, pay_date) and not _same_values(record, standard, fields):
+        _note(trace, code, f"the {label} record dates from {_std.record_year(record)}; used the published {year} value instead")
+        return standard
+    return record
+
+
+def _merged_minijob_midijob_parameters(trace, parameters: Optional[dict], pay_date) -> dict:
+    """Registry parameters overlaid on the built-in values for the payroll year. A registry row from an earlier year
+    whose value changed for this year (e.g. the Minijob limit 603 -> 633 in 2027) gives way to the new value."""
+    year, _ = _std.year_used(pay_date)
+    merged = {}
+    for code in _std.MINIJOB_MIDIJOB[year]:
+        merged[code] = _std.minijob_midijob_parameter(code, pay_date)
+    for code, row in (parameters or {}).items():
+        if row is None or getattr(row, "value", None) is None:
+            continue
+        standard = merged.get(code)
+        if standard is not None and _std.is_stale(row, pay_date) and Decimal(str(row.value)) != Decimal(str(standard.value)):
+            _note(trace, "DE_STANDARD_MINIJOB_MIDIJOB_VALUE",
+                  f"{code} record dates from {_std.record_year(row)} ({row.value}); used the published {year} value {standard.value}")
+            continue
+        merged[code] = row
+    if year in _std.MIDIJOB_FACTOR_F_CARRIED:
+        trace.step(f"Midijob factor F for {year} is not yet published; the 2026 factor 0.6619 is carried (contribution rates unchanged).")
+    return merged
+
+
+def _classification_from_pay(gross: Decimal, parameters: dict, is_trainee: bool) -> str:
+    mini = _resolve_minijob_midijob_value(parameters, "minijob_upper_threshold", _DE_MINIJOB_UPPER_THRESHOLD)
+    midi = _resolve_minijob_midijob_value(parameters, "midijob_upper_threshold", _DE_MIDIJOB_UPPER_THRESHOLD)
+    if gross <= mini:
+        return "MINIJOB"
+    if gross <= midi and not is_trainee:
+        return "MIDIJOB"
+    return "REGULAR"
+
+
+def _apply_skip_and_continue(ctx: PayrollContext, trace: GermanyCalculationTrace):
+    """Returns (ctx, profile) with every missing fact / record replaced by its stated default (see module comment)."""
+    pay_date = getattr(ctx, "germany_payroll_date", None)
+    parameters = _merged_minijob_midijob_parameters(trace, getattr(ctx, "germany_minijob_midijob_parameters", None), pay_date)
+
+    profile = ctx.germany_statutory_profile
+    if profile is None:
+        classification = _classification_from_pay(ctx.gross, parameters, False)
+        profile = _DefaultProfile(
+            id=None, effective_from=None, de_tax_class=None, de_health_insurance_status=_std.DEFAULT_HEALTH_STATUS,
+            de_health_fund_code=None, de_childless=True, de_child_count=None, de_saxony=False,
+            de_church_tax_liable=False, de_church_tax_land=None, de_pension_insurance_exempt=False,
+            de_unemployment_insurance_exempt=False, de_employment_classification=classification,
+            de_vocational_trainee=False,
+        )
+        _note(trace, "DE_PROFILE_DEFAULTED",
+              f"no Germany statutory profile on the pay date; calculated on tax class {_std.DEFAULT_TAX_CLASS}, statutory health "
+              f"insurance at the average supplementary rate, childless, no church tax, {classification} (from this month's pay). "
+              "Record the profile (Employees > the employee > Germany statutory profile) to use the real values")
+    else:
+        overrides = {}
+        classification = (getattr(profile, "de_employment_classification", None) or "REGULAR").upper()
+        if classification in ("REGULAR", "MINIJOB", "MIDIJOB"):
+            trainee = bool(getattr(profile, "de_vocational_trainee", False))
+            mismatch = False
+            try:
+                validate_employment_classification_against_earnings(
+                    classification, ctx.gross,
+                    minijob_upper_threshold=_resolve_minijob_midijob_value(parameters, "minijob_upper_threshold", _DE_MINIJOB_UPPER_THRESHOLD),
+                    midijob_upper_threshold=_resolve_minijob_midijob_value(parameters, "midijob_upper_threshold", _DE_MIDIJOB_UPPER_THRESHOLD),
+                )
+                validate_employment_classification_against_vocational_training(classification, trainee)
+            except GermanyCalculationError:
+                mismatch = True
+            if mismatch:
+                derived = _classification_from_pay(ctx.gross, parameters, trainee)
+                overrides["de_employment_classification"] = derived
+                _note(trace, "DE_CLASSIFICATION_FROM_PAY",
+                      f"the profile says {classification} but this month's pay ({ctx.gross}) does not fit it; calculated as {derived}")
+                classification = derived
+        if classification != "MINIJOB" and getattr(profile, "de_health_insurance_status", None) not in ("PUBLIC", "PRIVATE"):
+            overrides["de_health_insurance_status"] = _std.DEFAULT_HEALTH_STATUS
+            _note(trace, "DE_HEALTH_STATUS_DEFAULTED",
+                  "the profile does not say statutory or private health insurance; used statutory (PUBLIC)")
+        status = overrides.get("de_health_insurance_status", getattr(profile, "de_health_insurance_status", None))
+        if (classification != "MINIJOB" and status != "PRIVATE" and getattr(profile, "de_childless", None) is not True
+                and getattr(profile, "de_child_count", None) is None):
+            overrides["de_childless"] = True
+            _note(trace, "DE_PV_CHILDLESS_DEFAULTED",
+                  "the profile records neither the number of children nor childless; used the childless care-insurance rate")
+        if overrides:
+            profile = _ProfileView(profile, overrides)
+
+    status = getattr(profile, "de_health_insurance_status", None)
+    classification = (getattr(profile, "de_employment_classification", None) or "REGULAR").upper()
+    health_fund = ctx.germany_health_fund
+    if status == "PUBLIC" and classification != "MINIJOB":
+        code = (getattr(profile, "de_health_fund_code", None) or "").strip()
+        if health_fund is None:
+            health_fund = _std.average_health_fund(code, pay_date)
+            missing = f"health fund {code!r} has no published rate on the pay date" if code else "no health fund is recorded"
+            _note(trace, "DE_HEALTH_FUND_AVERAGE_RATE",
+                  f"{missing}; used the official average supplementary rate {health_fund.supplementary_rate_pct}%")
+        elif pay_date is not None and _std.record_year(health_fund) is not None and _std.record_year(health_fund) < pay_date.year:
+            _note(trace, "DE_FUND_RATE_CARRIED",
+                  f"health fund {getattr(health_fund, 'health_fund_id', code)!r} has no {pay_date.year} rate yet; "
+                  f"its {_std.record_year(health_fund)} rate {getattr(health_fund, 'supplementary_rate_pct', None)}% is carried forward")
+
+    ceiling_fields = ("monthly_ceiling", "annual_ceiling")
+    ceiling_gkv_pv = _pick_record(trace, ctx.germany_ceiling_gkv_pv, _std.ceiling("GKV_PV", pay_date), ceiling_fields,
+                                  "DE_STANDARD_CEILING", "health / care insurance (GKV/PV) contribution ceiling", pay_date)
+    ceiling_rv_alv = _pick_record(trace, ctx.germany_ceiling_rv_alv, _std.ceiling("RV_ALV", pay_date), ceiling_fields,
+                                  "DE_STANDARD_CEILING", "pension / unemployment (RV/ALV) contribution ceiling", pay_date)
+
+    pv_configuration = ctx.germany_pv_configuration
+    if status != "PRIVATE" and classification != "MINIJOB":
+        category = resolve_pv_child_category(profile)
+        standard_pv = _std.pv_configuration(category, bool(getattr(profile, "de_saxony", False)), pay_date)
+        pv_configuration = _pick_record(
+            trace, pv_configuration, standard_pv,
+            ("total_rate_pct", "standard_employee_rate_pct", "employer_rate_pct", "saxony_employee_rate_pct", "saxony_employer_rate_pct"),
+            "DE_STANDARD_PV_RATE", f"long-term care insurance (PV) rate for {category}", pay_date,
+        )
+
+    ctx = dataclasses.replace(
+        ctx, germany_statutory_profile=profile, germany_health_fund=health_fund, germany_ceiling_gkv_pv=ceiling_gkv_pv,
+        germany_ceiling_rv_alv=ceiling_rv_alv, germany_pv_configuration=pv_configuration,
+        germany_minijob_midijob_parameters=parameters,
+    )
+    return ctx, profile
+
+
+def _church_tax_rate(ctx, parameters: dict, profile, trace) -> Decimal:
+    """Land rate for a church-tax-liable employee; an unknown / missing Land uses the employer's Land, else 9%."""
+    land = getattr(profile, "de_church_tax_land", None)
+    try:
+        return _resolve_church_tax_land_rate(parameters, land)
+    except GermanyCalculationError:
+        pass
+    employer_land = _std.land_code(getattr(ctx, "germany_employer_state", None))
+    if employer_land:
+        rate = _resolve_church_tax_land_rate(parameters, employer_land)
+        _note(trace, "DE_CHURCH_TAX_LAND_DEFAULTED",
+              f"church-tax state {land or 'not set'} is missing or not recognised; used the employer's state {employer_land} ({rate}%)")
+        return rate
+    _note(trace, "DE_CHURCH_TAX_LAND_DEFAULTED",
+          f"church-tax state {land or 'not set'} is missing or not recognised and the employer's state is not recorded; "
+          f"used {_std.FALLBACK_CHURCH_TAX_RATE}% (the rate in 14 of the 16 states)")
+    return _std.FALLBACK_CHURCH_TAX_RATE
 
 
 def _calculate_minijob_path(ctx: PayrollContext, profile, trace: GermanyCalculationTrace, _block) -> dict:
@@ -561,18 +758,8 @@ def _calculate_midijob_path(ctx: PayrollContext, profile, trace: GermanyCalculat
                 f"PLZ={getattr(profile, 'de_church_tax_municipality_postal_code', None)})"
             )
         else:
-            try:
-                church_tax_rate = _resolve_church_tax_land_rate(de_parameters, getattr(profile, "de_church_tax_land", None))
-            except GermanyCalculationError as exc:
-                unavailable_components.append("church_tax")
-                trace.warnings.append(
-                    f"GERMANY_CHURCH_TAX_UNAVAILABLE: {exc.message} Church tax could not be computed; "
-                    "all other components (SI, employer levies, wage tax if resolvable) are unaffected."
-                )
-                trace.step(f"Midijob church tax Land-rate resolution blocked ({exc.code}) — church tax marked UNAVAILABLE, continuing.")
-                church_tax_rate = None
-            else:
-                trace.step(f"Resolved church tax Land rate: {church_tax_rate}%")
+            church_tax_rate = _church_tax_rate(ctx, de_parameters, profile, trace)
+            trace.step(f"Resolved church tax Land rate: {church_tax_rate}%")
         if church_tax_rate is not None:
             trace.church_tax_rate_used = str(church_tax_rate)
 
@@ -700,18 +887,7 @@ def calculate(ctx: PayrollContext) -> dict:
         exc.trace = trace
         raise exc
 
-    profile = ctx.germany_statutory_profile
-    if profile is None:
-        _block(
-            GermanyStatutoryProfileMissingError(
-                "This employee has no Germany statutory profile in force on the payroll date "
-                "(tax class, tax ID, social-insurance details), so Germany payroll cannot be calculated "
-                "for them. Add it with Bulk Edit or the Download fill-in sheet on this card, or open "
-                "Employees > the employee > Germany statutory profile and record a version effective "
-                "on or before the pay date."
-            ),
-            "No EmployeeStatutoryProfile resolved.",
-        )
+    ctx, profile = _apply_skip_and_continue(ctx, trace)
     trace.statutory_profile_id = getattr(profile, "id", None)
     trace.statutory_profile_effective_from = str(getattr(profile, "effective_from", None))
     trace.step("Resolved EmployeeStatutoryProfile")
@@ -923,27 +1099,8 @@ def calculate(ctx: PayrollContext) -> dict:
                 f"PLZ={getattr(profile, 'de_church_tax_municipality_postal_code', None)})"
             )
         else:
-            try:
-                church_tax_rate = _resolve_church_tax_land_rate(de_parameters, getattr(profile, "de_church_tax_land", None))
-            except GermanyCalculationError as exc:
-                # Phase 8BU (Part 21 — "do not automatically block unrelated
-                # components"): a missing church-tax Land rate is UNRELATED
-                # to RV/ALV/GKV/PV/employer levies, all of which have
-                # already resolved successfully above at this point in the
-                # function. Rather than discarding those real, computed
-                # figures via _block()'s immediate raise, this is recorded
-                # as a PARTIAL-calculation condition and wage tax is still
-                # attempted below — see `unavailable_components` and the
-                # PARTIAL-result construction at the end of this function.
-                unavailable_components.append("church_tax")
-                trace.warnings.append(
-                    f"GERMANY_CHURCH_TAX_UNAVAILABLE: {exc.message} Church tax could not be computed; "
-                    "all other components (SI, employer levies, wage tax if resolvable) are unaffected."
-                )
-                trace.step(f"Church tax Land-rate resolution blocked ({exc.code}) — church tax marked UNAVAILABLE, continuing.")
-                church_tax_rate = None
-            else:
-                trace.step(f"Resolved church tax Land rate: {church_tax_rate}%")
+            church_tax_rate = _church_tax_rate(ctx, de_parameters, profile, trace)
+            trace.step(f"Resolved church tax Land rate: {church_tax_rate}%")
         if church_tax_rate is not None:
             trace.church_tax_rate_used = str(church_tax_rate)
 

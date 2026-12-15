@@ -24,6 +24,7 @@ import { GuideTooltip } from "./RunWorkflowTracker";
 import Stepper from "./Stepper";
 import { useAuth } from "../../../context/AuthContext";
 import { chunkIds, previewInBatches } from "./previewBatches";
+import { lastCompletedPeriod, organizationToday, periodProblem } from "./payPeriods";
 
 // Steps of the "Create New Run" wizard only (shown in the left panel while
 // creating a run). An existing run's progress is the real workflow
@@ -104,7 +105,7 @@ export default function PayrollRunsPage() {
 
   // Sourced from the shared, once-per-session PayrollSetupContext instead of
   // this page's own independent fetchComplianceData()/getActivePolicy() calls.
-  const { company, calculationMode: contextCalculationMode } = usePayrollSetup();
+  const { company, policy, calculationMode: contextCalculationMode } = usePayrollSetup();
   const jurisdictionCountry = company?.jurisdictionCountry || "IN";
   const jurisdictionState = company?.jurisdictionState || "";
   // A multi-country org's run covers every active country — each employee is
@@ -212,7 +213,19 @@ export default function PayrollRunsPage() {
     return { count: 0, totalGross: 0, totalTax: 0, totalContributions: 0, totalNet: 0 };
   }, [previewData]);
 
+  // Which days count as "ended" is decided by the organization's own date, the
+  // same one the server uses.
+  const today = organizationToday(policy?.organizationTimezone);
+  const periodRules = { allowUnfinished: policy?.allowPayrollBeforePeriodEnd === true, halves: jurisdictionCountry === "MX" };
+  const periodError = periodProblem(wizardConfig, today, periodRules);
+
+  // Bumped whenever the calculation no longer belongs to the configuration, so
+  // a slower answer for the old period is dropped instead of shown.
+  const calculationRef = useRef(0);
+
   const loadPreview = useCallback(async (empIds) => {
+    const calculationId = calculationRef.current;
+    const stale = () => calculationId !== calculationRef.current;
     setLoadingPreview(true);
     setPreviewProgress(null);
     setPreviewError(null);
@@ -230,8 +243,9 @@ export default function PayrollRunsPage() {
           wizardConfig.schedule,
         ),
         empIds,
-        { onProgress: (done, total) => setPreviewProgress(total > 0 ? { done, total } : null) },
+        { onProgress: (done, total) => { if (!stale()) setPreviewProgress(total > 0 ? { done, total } : null); } },
       );
+      if (stale()) return;
       setPreviewData(data);
       if (data?.calculationMode) setCalculationModeOverride(data.calculationMode);
       if (data?.failedBatches?.length) {
@@ -242,6 +256,7 @@ export default function PayrollRunsPage() {
         );
       }
     } catch (err) {
+      if (stale()) return;
       // Show the server's own code and reason (e.g. "No statutory configuration found for 'active statutory
       // pack' (FR)") and the request id when the proxy sent one, instead of a generic failure. A bare 500
       // ("Something went wrong on the server") is the only case that stays generic: it is a real defect.
@@ -250,23 +265,28 @@ export default function PayrollRunsPage() {
       addToast?.(failure.text, "error");
       setPreviewData(null);
     } finally {
-      setLoadingPreview(false);
-      setPreviewProgress(null);
+      if (!stale()) {
+        setLoadingPreview(false);
+        setPreviewProgress(null);
+      }
     }
   }, [jurisdictionCountry, wizardConfig.periodStart, wizardConfig.periodEnd, wizardConfig.payDate, wizardConfig.schedule, calculationMode, addToast]);
 
   const loadReadiness = useCallback(async (empIds) => {
     if (!wizardConfig.periodStart || !wizardConfig.periodEnd || !empIds?.length) return;
+    const calculationId = calculationRef.current;
+    const stale = () => calculationId !== calculationRef.current;
     setReadinessLoading(true);
     setReadinessError("");
     try {
       const data = await getAttendanceReadiness(wizardConfig.periodStart, wizardConfig.periodEnd, empIds);
-      setAttendanceReadiness(data);
+      if (!stale()) setAttendanceReadiness(data);
     } catch (err) {
+      if (stale()) return;
       setAttendanceReadiness(null);
       setReadinessError(err?.message || "the server did not respond");
     } finally {
-      setReadinessLoading(false);
+      if (!stale()) setReadinessLoading(false);
     }
   }, [wizardConfig.periodStart, wizardConfig.periodEnd]);
 
@@ -275,6 +295,26 @@ export default function PayrollRunsPage() {
     setReadinessError("");
     setOverrideEnabled(false);
     setOverrideReason("");
+  };
+
+  // Figures and checks belong to one period and one selection: drop them
+  // whenever either can change, so they are never shown next to another period.
+  const resetCalculation = () => {
+    calculationRef.current += 1;
+    setPreviewData(null);
+    setPreviewError(null);
+    setPreviewProgress(null);
+    setLoadingPreview(false);
+    setReadinessLoading(false);
+    resetReadiness();
+  };
+
+  const changeConfig = (changes) => {
+    setWizardConfig((c) => ({ ...c, ...changes }));
+    resetCalculation();
+    // A run already created in this wizard belongs to the previous period.
+    createdEmployeeIdsRef.current = new Set();
+    setCreatedRunId(null);
   };
 
   const attendanceBlocked = Boolean(attendanceReadiness && !attendanceReadiness.ready);
@@ -299,8 +339,7 @@ export default function PayrollRunsPage() {
       setEmployees(list);
       setSelectedEmployees(list.map((e) => e.id));
       setExcludedJurisdictions(new Set());
-      createdEmployeeIdsRef.current = new Set();
-      resetReadiness();
+      changeConfig(lastCompletedPeriod(wizardConfig.schedule, today));
       setView("wizard");
       setWizardStep(1);
     } catch {
@@ -359,6 +398,10 @@ export default function PayrollRunsPage() {
   };
 
   const nextStep = async () => {
+    if (wizardStep <= 2 && periodError) {
+      addToast?.(periodError, "error");
+      return;
+    }
     if (wizardStep === 2) {
       if (!canProceedPastAttendance) {
         addToast?.(
@@ -384,8 +427,7 @@ export default function PayrollRunsPage() {
       setSelectedEmployees([]);
       setCreatedRunId(null);
       createdEmployeeIdsRef.current = new Set();
-      setPreviewData(null);
-      resetReadiness();
+      resetCalculation();
       loadRuns();
     }
   };
@@ -396,6 +438,7 @@ export default function PayrollRunsPage() {
   };
 
   const prevStep = () => {
+    if (wizardStep === 2) resetCalculation();   // back to Configure: period and employees can change
     if (wizardStep > 1) setWizardStep((s) => s - 1);
   };
 
@@ -545,7 +588,7 @@ export default function PayrollRunsPage() {
               </button>
             ) : (
               <button
-                onClick={() => { setView("list"); setWizardStep(0); setEmployees([]); setSelectedEmployees([]); setPreviewData(null); resetReadiness(); }}
+                onClick={() => { setView("list"); setWizardStep(0); setEmployees([]); setSelectedEmployees([]); resetCalculation(); }}
                 className="flex items-center gap-2 border border-border bg-surface-muted rounded-[12px] px-4 py-2 text-[13px] font-semibold text-foreground-muted transition-all duration-200 hover:border-error hover:text-error"
               >
                 Cancel
@@ -595,7 +638,8 @@ export default function PayrollRunsPage() {
             <RunDetailPage
               step={wizardStep}
               config={wizardConfig}
-              setConfig={setWizardConfig}
+              onConfigChange={changeConfig}
+              period={{ today, error: periodError, ...periodRules }}
               employees={jurisdictionEmployees}
               jurisdiction={{
                 options: jurisdictionOptions,

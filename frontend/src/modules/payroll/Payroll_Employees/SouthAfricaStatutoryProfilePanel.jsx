@@ -105,8 +105,8 @@ export default function SouthAfricaStatutoryProfilePanel({ employee, onClose }) 
         <form onSubmit={save} className="flex-1 overflow-y-auto px-6 py-5 space-y-4"
           aria-label="Record a new South Africa statutory profile version">
           <p className="text-[12px] text-foreground-muted">
-            Facts the PAYE / UIF / SDL calculation needs. A missing required fact blocks the payslip with its reason —
-            it is never assumed.
+            Facts the PAYE / UIF / SDL calculation needs. Until a fact is recorded the payslip uses a stated default
+            (resident, standard employment, no medical scheme, UIF contributing) and lists it on the payslip.
           </p>
           {message && (
             <p role={message.ok ? "status" : "alert"} className={`text-[12px] ${message.ok ? "text-success" : "text-error"}`}>

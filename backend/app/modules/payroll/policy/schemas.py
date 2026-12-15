@@ -127,6 +127,8 @@ class PayrollPolicyResponse(BaseModel):
     allow_payroll_before_period_end: bool = Field(False, alias="allowPayrollBeforePeriodEnd")
     standard_day_minutes: Optional[int] = Field(None, alias="standardDayMinutes")
     standard_day_effective_minutes: int = Field(480, alias="standardDayEffectiveMinutes")
+    # The zone that decides "today" for pay-period rules (pay_period_rules.organization_today), so the run wizard agrees with the server.
+    organization_timezone: str = Field("UTC", alias="organizationTimezone")
     standard_day_source: str = Field("default", alias="standardDaySource")
     standard_day_pack_default_minutes: Optional[int] = Field(None, alias="standardDayPackDefaultMinutes")
     standard_day_pack_key: Optional[str] = Field(None, alias="standardDayPackKey")

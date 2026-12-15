@@ -1242,6 +1242,6 @@ def test_preview_blocks_hk_employee_without_a_profile_with_a_named_row(db, hk):
     out = service.preview_payroll_run(db, hk.org.id, [hk.emp.id, other.id], "HK", date(2026, 3, 1), date(2026, 3, 31))
     by_id = {r["employeeId"]: r for r in out["employees"]}
     assert not by_id[hk.emp.id].get("blocked")
-    assert by_id[other.id]["blocked"] is True and by_id[other.id]["blockedReasonMessage"]
-    assert "payableDays" not in by_id[other.id]
-    assert out["totals"]["count"] == 1 and out["totals"]["blockedCount"] == 1
+    # Skip-and-continue (2026-12-14): no profile -> calculated on the default profile (MPF covered, no exemption).
+    assert not by_id[other.id].get("blocked") and "payableDays" in by_id[other.id]
+    assert out["totals"]["count"] == 2 and out["totals"]["blockedCount"] == 0

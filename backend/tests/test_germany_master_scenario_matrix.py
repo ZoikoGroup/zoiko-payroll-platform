@@ -183,7 +183,9 @@ def _make_attendance(db, org_id, emp_id, day=15, month=1, year=2026, bonus=Decim
 def _run_payroll(db, emp, org_id, period=date(2026, 1, 1), label="Jan 2026"):
     """Create a run for the employee and auto-generate payslips through
     the real production pipeline (service.create_payroll_run)."""
-    period_end = date(period.year, period.month, 28) if period.month == 2 else date(period.year, period.month, 28)
+    from app.modules.payroll.pay_period_rules import month_end
+
+    period_end = month_end(period)
     run_data = PayrollRunCreate(
         periodStart=period, periodEnd=period_end, payDate=date(period.year, period.month, 28),
         employeeIds=[emp.id], auto_generate_payslips=True,
@@ -495,10 +497,11 @@ class TestMinijobBoundaries:
         assert item.employer_pf == _round_half_up(Decimal("603.00") * _DE_MINIJOB_EMPLOYER_PENSION_RATE / 100)
         assert item.net_pay == Decimal("603.00") - topup
 
-    def test_14_minijob_above_threshold_classified_minijob_fails_closed(self, db, organization, monkeypatch):
-        """SECURITY: gross 603.01 (one cent above the threshold) with a
-        MINIJOB classification — the engine refuses to silently
-        reclassify and records a FAILED sentinel instead of fabricating."""
+    def test_14_minijob_above_threshold_classified_minijob_is_worked_out_from_the_pay(self, db, organization, monkeypatch):
+        """Skip-and-continue (2026-12-14): gross 603.01 (one cent above the
+        threshold) with a MINIJOB classification is calculated as MIDIJOB
+        (worked out from this month's pay) with a DE_CLASSIFICATION_FROM_PAY
+        note — the stored profile itself is not changed."""
         _stub_business_code_generation(monkeypatch)
         emp = _make_employee(db, organization.id, code="DE-S14", gross=Decimal("603.01"))
         _make_attendance(db, organization.id, emp.id)
@@ -506,14 +509,15 @@ class TestMinijobBoundaries:
         _publish_all_registries(db)
 
         run, item = _run_payroll(db, emp, organization.id)
-        assert item.status == "Failed"
-        assert _block_code(item) == "GERMANY_MINIJOB_THRESHOLD_VIOLATION"
+        assert item.status == "Pending"
+        snap = item.germany_calculation_snapshot or {}
+        assert snap.get("employmentClassification") == "MIDIJOB"
+        assert any(f.startswith("DE_CLASSIFICATION_FROM_PAY") for f in snap.get("fallbacks") or [])
 
-    def test_18_minijob_bonus_pushes_gross_over_threshold_fails_closed(self, db, organization, monkeypatch):
-        """SECURITY: a Minijob employee (520/month) receives an 83.01 bonus
-        (SONSTB-routed attendance bonus) — total 603.01 crosses the Minijob
-        threshold; the engine fails closed rather than choosing a
-        classification the employee's statutory profile does not declare."""
+    def test_18_minijob_bonus_pushes_gross_over_threshold_is_worked_out_from_the_pay(self, db, organization, monkeypatch):
+        """Skip-and-continue (2026-12-14): a Minijob employee (520/month)
+        receives an 83.01 bonus — total 603.01 crosses the Minijob threshold,
+        so this month is calculated as MIDIJOB with a note."""
         _stub_business_code_generation(monkeypatch)
         emp = _make_employee(db, organization.id, code="DE-S18", gross=520)
         _make_full_profile(db, emp, organization.id, de_employment_classification="MINIJOB")
@@ -525,8 +529,10 @@ class TestMinijobBoundaries:
         db.commit()
 
         run, item = _run_payroll(db, emp, organization.id)
-        assert item.status == "Failed"
-        assert _block_code(item) == "GERMANY_MINIJOB_THRESHOLD_VIOLATION"
+        assert item.status == "Pending"
+        snap = item.germany_calculation_snapshot or {}
+        assert snap.get("employmentClassification") == "MIDIJOB"
+        assert any(f.startswith("DE_CLASSIFICATION_FROM_PAY") for f in snap.get("fallbacks") or [])
 
 
 class TestMidijobBoundaries:
@@ -564,9 +570,9 @@ class TestMidijobBoundaries:
         assert "midijob_rv" in ((item.germany_calculation_snapshot or {}).get("resolved") or {})
         assert item.net_pay > Decimal("0.00")
 
-    def test_17_midijob_above_corridor_fails_closed(self, db, organization, monkeypatch):
-        """SECURITY: gross 2,000.01 is above the Midijob corridor with a
-        MIDIJOB classification — fails closed, never fabricated."""
+    def test_17_midijob_above_corridor_is_worked_out_from_the_pay(self, db, organization, monkeypatch):
+        """Skip-and-continue (2026-12-14): gross 2,000.01 is above the Midijob
+        corridor with a MIDIJOB classification — calculated as REGULAR with a note."""
         _stub_business_code_generation(monkeypatch)
         emp = _make_employee(db, organization.id, code="DE-S17", gross=Decimal("2000.01"))
         _make_attendance(db, organization.id, emp.id)
@@ -574,8 +580,10 @@ class TestMidijobBoundaries:
         _publish_all_registries(db)
 
         run, item = _run_payroll(db, emp, organization.id)
-        assert item.status == "Failed"
-        assert _block_code(item) == "GERMANY_MIDIJOB_THRESHOLD_VIOLATION"
+        assert item.status == "Pending"
+        snap = item.germany_calculation_snapshot or {}
+        assert snap.get("employmentClassification") == "REGULAR"
+        assert any(f.startswith("DE_CLASSIFICATION_FROM_PAY") for f in snap.get("fallbacks") or [])
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -583,11 +591,12 @@ class TestMidijobBoundaries:
 # ══════════════════════════════════════════════════════════════════════════
 
 class TestEffectiveDating:
-    def test_19_historical_payroll_with_no_effective_profile_fails_closed(self, db, organization, monkeypatch):
-        """SECURITY: payroll for Dec 2025 against profile/registries that are
-        only effective from 01 Jan 2026 — nothing resolves for that date
-        (as-of is the run's pay_date, inside the period), so the run records
-        a FAILED sentinel (profile missing), never a guess."""
+    def test_19_historical_payroll_with_no_effective_profile_uses_stated_defaults(self, db, organization, monkeypatch):
+        """Skip-and-continue (2026-12-14): payroll for Dec 2025 against a
+        profile/registries that are only effective from 01 Jan 2026 — nothing
+        resolves for that date, so the payslip is calculated on the default
+        profile and the earliest built-in published values, and the snapshot
+        says so (DE_PROFILE_DEFAULTED, DE_STANDARD_CEILING)."""
         _stub_business_code_generation(monkeypatch)
         emp = _make_employee(db, organization.id, code="DE-S19", gross=5000)
         _make_attendance(db, organization.id, emp.id, month=12, year=2025)
@@ -599,16 +608,20 @@ class TestEffectiveDating:
             payDate=date(2025, 12, 31), employeeIds=[emp.id], auto_generate_payslips=True,
         ), organization_id=organization.id)
         item = db.query(PayslipItem).filter(PayslipItem.employee_id == emp.id).one()
-        assert item.status == "Failed"
-        assert _block_code(item) == "GERMANY_STATUTORY_PROFILE_MISSING"
+        assert item.status == "Pending"
+        snap = item.germany_calculation_snapshot or {}
+        codes = [f.split(":", 1)[0] for f in snap.get("fallbacks") or []]
+        assert "DE_PROFILE_DEFAULTED" in codes and "DE_STANDARD_CEILING" in codes
+        assert snap.get("statutoryProfileId") is None
 
     def test_20_two_profile_versions_resolve_by_date(self, db, organization, monkeypatch):
         """AUTHORITATIVE/REGRESSION: a Dec-2025 version and a Jan-2026 version
         of the same employee's profile — a Dec run (pay date 31 Dec 2025,
         the anchoring as-of) must resolve the Dec version's id, a Jan run
-        the Jan id (snapshot provenance, never a mix-up). Both runs still
-        block (no PAP; and the Dec run additionally has no GKV_PV ceiling
-        published, proving date-scoped registry resolution too)."""
+        the Jan id (snapshot provenance, never a mix-up). The Dec run has no
+        GKV_PV ceiling record for its date, proving date-scoped registry
+        resolution: since skip-and-continue (2026-12-14) it uses the built-in
+        published value with a DE_STANDARD_CEILING note instead of blocking."""
         _stub_business_code_generation(monkeypatch)
         emp = _make_employee(db, organization.id, code="DE-S20", gross=5000)
         base_kwargs = dict(
@@ -631,7 +644,7 @@ class TestEffectiveDating:
         # effective from 01 Dec 2025. GKV_PV ceiling / health fund / PV
         # configuration are all absent for that date, so the December run
         # resolves the Dec profile + RV_ALV ceiling, then blocks on the
-        # missing GKV_PV ceiling — pure date-scoped fail-closed.
+        # missing GKV_PV ceiling record (built-in value + note since 2026-12-14).
         _publish_ceiling(db, "RV_ALV", Decimal("8450.00"), Decimal("101400.00"), effective_from=date(2025, 12, 1))
         _make_attendance(db, organization.id, emp.id, month=12, year=2025)
         run_dec = service.create_payroll_run(db, created_by=1, data=PayrollRunCreate(
@@ -641,8 +654,9 @@ class TestEffectiveDating:
         item_dec = db.query(PayslipItem).filter(
             PayslipItem.employee_id == emp.id, PayslipItem.payroll_run_id == run_dec.id,
         ).one()
-        assert item_dec.status == "Failed"
-        assert _block_code(item_dec) == "GERMANY_CEILING_NOT_AVAILABLE"
+        assert item_dec.status == "Pending"
+        dec_snapshot_codes = [f.split(":", 1)[0] for f in (item_dec.germany_calculation_snapshot or {}).get("fallbacks") or []]
+        assert "DE_STANDARD_CEILING" in dec_snapshot_codes
         dec_snapshot = item_dec.germany_calculation_snapshot or {}
         assert dec_snapshot.get("statutoryProfileId") == v_dec.id
         assert dec_snapshot.get("ceilingRvAlvId") is not None
@@ -706,16 +720,18 @@ class TestSurfaceDocuments:
 
         Phase 8BR: a REGULAR employee no longer blocks once the registry is
         published (it now completes via the internal functional wage-tax
-        calculator) — this scenario now blocks emp_reg on a genuinely
-        missing RV_ALV ceiling instead, which MINIJOB never consults (its
-        flat-rate calculation needs no ceiling/health-fund/PV registry at
-        all), so the 'one blocked, one complete in the same run' shape is
-        preserved with a real, still-existing block."""
+        calculator) and, since skip-and-continue (2026-12-14), a missing
+        registry record uses the built-in published value — so this scenario
+        blocks emp_reg on the block that remains: an unknown employment
+        classification code. The 'one blocked, one complete in the same run'
+        shape is preserved with a real, still-existing block."""
         _stub_business_code_generation(monkeypatch)
-        # Blocked: regular employee (missing RV_ALV ceiling).
+        # Blocked: regular employee (unknown classification code).
         emp_reg = _make_employee(db, organization.id, code="DE-S22A", gross=5000)
         _make_attendance(db, organization.id, emp_reg.id, day=10)
-        _make_full_profile(db, emp_reg, organization.id)
+        _profile_reg = _make_full_profile(db, emp_reg, organization.id)
+        _profile_reg.de_employment_classification = "FOO"
+        db.commit()
         # Complete: minijob employee in the SAME run (both the run's
         # employees process through the production pipeline together).
         # MINIJOB needs none of the registries below, so it stays COMPLETE
