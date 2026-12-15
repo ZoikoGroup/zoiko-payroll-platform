@@ -421,8 +421,8 @@ def test_record_order_form_succeeds_for_a_fresh_org():
 
 def test_revenue_mrr_uses_active_recurring_prices_without_mixing_currencies():
     for suffix, code, currency, amount in (
-        ("USD", "MrrTestUsd", "USD", "125.00"),
-        ("INR", "MrrTestInr", "INR", "9000.00"),
+        ("USD", "MRR_TEST_USD", "USD", "125.00"),
+        ("INR", "MRR_TEST_INR", "INR", "9000.00"),
     ):
         org = Organization(
             organization_name=f"MRR {suffix} Co",

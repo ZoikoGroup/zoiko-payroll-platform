@@ -756,7 +756,7 @@ def start_trial(
 
     # Scheduled plan: the one chosen (published), else Professional (the
     # trial's historical product).
-    professional_version = plan_catalog.get_published_plan_version(db, "PROFESSIONAL")
+    professional_version = plan_catalog.get_published_plan_version(db, settings.TRIAL_TARGET_PLAN_CODE)
     scheduled_version = (
         plan_catalog.get_published_plan_version(db, intended_plan_code) if intended_plan_code else None
     ) or professional_version

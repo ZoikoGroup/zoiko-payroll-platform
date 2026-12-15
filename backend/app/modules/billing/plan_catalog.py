@@ -15,6 +15,7 @@ read side (billing_price_catalog_items): resolve_plan_price_items and friends
 are the only place the app derives a plan's monthly price from the catalog.
 """
 
+import re as _re
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional
@@ -159,8 +160,20 @@ def publish_plan_version(
 # already follows, and the same modules/assist audit convention this task
 # was asked to mirror.
 
+PLAN_CODE_RE = _re.compile(r"^[A-Z0-9_]{2,30}$")
+PLAN_CODE_MESSAGE = "Plan code must be 2-30 characters: capital letters A-Z, digits 0-9 and underscore only."
+
+
+def validate_plan_code(code: str) -> str:
+    """Return the code if valid, else raise. Lower-case is rejected, not fixed:
+    the code is an identifier that appears in prices and subscriptions."""
+    if not isinstance(code, str) or not PLAN_CODE_RE.match(code):
+        raise BadRequestException(PLAN_CODE_MESSAGE)
+    return code
+
+
 def create_plan(db: Session, code: str, name: str, actor_user_id: int) -> BillingPlan:
-    code_value = code.value if hasattr(code, "value") else code
+    code_value = validate_plan_code(code.value if hasattr(code, "value") else code)
     if db.query(BillingPlan).filter(BillingPlan.code == code_value).first() is not None:
         raise AlreadyExistsException("Billing plan", "code")
 
@@ -415,8 +428,6 @@ def resolve_plan_monthly_price_cents(db: Session, plan_code: str) -> Optional[in
 # row it replaces in the same transaction. Existing plan versions keep the
 # Stripe Price they already have (Stripe prices are immutable); a new price
 # reaches customers through a new plan version.
-
-import re as _re
 
 _COMPONENT_RE = _re.compile(r"^[A-Z0-9_:]{2,50}$")
 

@@ -333,6 +333,10 @@ class Settings(BaseSettings):
     # the sweep stamps grace_period_ends_at = current_period_end + this many
     # days the first time it observes an expired trial.
     TRIAL_GRACE_PERIOD_DAYS: int = 7
+    # Which plans the free trial uses. Configured here (not hardcoded in the
+    # billing code) so adding custom plan codes never changes trial behaviour.
+    TRIAL_EFFECTIVE_PLAN_CODE: str = "CORE"          # entitlements a trial runs on
+    TRIAL_TARGET_PLAN_CODE: str = "PROFESSIONAL"     # plan scheduled at trial end by default
     # Background sweep of expired trials (ACTIVE → GRACE_READONLY → CLOSED),
     # mirroring the manual admin endpoint (POST /super-admin/billing/
     # trial-expiry-run) on a timer — same pattern as ASSIST_SWEEP_ENABLED.

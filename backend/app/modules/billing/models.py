@@ -45,6 +45,7 @@ super_admin models — it only references their primary keys via ForeignKey.
 import enum
 from datetime import datetime
 
+from sqlalchemy import event
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -651,6 +652,24 @@ class BillingStripeEvent(Base):
     error = Column(Text, nullable=True)
     received_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     completed_at = Column(DateTime, nullable=True)
+
+
+@event.listens_for(BillingPlan, "before_update")
+def _plan_code_is_immutable_once_published(mapper, connection, target):
+    """A plan's code appears in prices, subscriptions and invoices; once any of
+    its versions has been published (or retired) it can never change."""
+    from sqlalchemy import inspect as _inspect, select, func
+
+    if not _inspect(target).attrs.code.history.has_changes():
+        return
+    published = connection.execute(
+        select(func.count()).select_from(BillingPlanVersion.__table__).where(
+            BillingPlanVersion.__table__.c.plan_id == target.id,
+            BillingPlanVersion.__table__.c.status.in_(
+                [PlanVersionStatus.PUBLISHED.value, PlanVersionStatus.RETIRED.value]))
+    ).scalar()
+    if published:
+        raise ValueError("A plan code cannot be changed once a version has been published.")
 
 
 # ── Billing documents (billing overhaul P4) ──────────────────────────────

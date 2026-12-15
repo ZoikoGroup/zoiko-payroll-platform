@@ -38,6 +38,7 @@ from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.modules.billing import plan_catalog
 from app.modules.billing.models import (
     BillingAuthority,
@@ -51,7 +52,7 @@ from app.modules.billing.models import (
 )
 
 # The plan every trial and every not-yet-paid sign-up runs on.
-TRIAL_EFFECTIVE_PLAN_CODE = "CORE"
+TRIAL_EFFECTIVE_PLAN_CODE = settings.TRIAL_EFFECTIVE_PLAN_CODE
 
 SIGNUP_PATH_TRIAL = "trial"
 SIGNUP_PATH_PAID_IMMEDIATELY = "paid_immediately"
