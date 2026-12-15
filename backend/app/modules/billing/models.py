@@ -104,6 +104,7 @@ class CatalogItemStatus(str, enum.Enum):
     DRAFT = "DRAFT"
     APPROVED = "APPROVED"
     PUBLISHED = "PUBLISHED"
+    RETIRED = "RETIRED"   # replaced by a newer published price
 
 
 class DunningStage(str, enum.Enum):
@@ -148,12 +149,23 @@ class BillingPlanVersion(Base):
     feature_set = Column(JSON, nullable=True)
     scale_limits = Column(JSON, nullable=True)
     stripe_price_id = Column(String(100), nullable=True, index=True)
+    # Maker-checker (Batch A item 5). created_by is always recorded; approver /
+    # publisher are recorded when the human (HTTP) path ran with enforcement.
+    # NULL = legacy or system-seeded, never a person who authored the version.
+    created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    published_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     __table_args__ = (
         UniqueConstraint("plan_id", "version", name="uq_billing_plan_version_plan_version"),
+        CheckConstraint(
+            "(approved_by_user_id IS NULL OR created_by_user_id IS NULL OR approved_by_user_id <> created_by_user_id)"
+            " AND (published_by_user_id IS NULL OR created_by_user_id IS NULL OR published_by_user_id <> created_by_user_id)",
+            name="ck_plan_version_maker_checker"),
     )
 
     def __repr__(self):
@@ -299,9 +311,24 @@ class BillingPriceCatalogItem(Base):
     currency = Column(String(3), nullable=False)
     unit_amount = Column(Numeric(12, 2), nullable=False)
     status = Column(String(20), default=CatalogItemStatus.DRAFT.value, nullable=False)
+    # Maker-checker for price changes (Batch A item 5). NULL = seeded/legacy.
+    created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    published_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    # Published rows of one component are SUMMED by the resolver, so a price
+    # change must retire the row it replaces in the same step.
+    replaces_item_id = Column(Integer, ForeignKey("billing_price_catalog_items.id"), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "(approved_by_user_id IS NULL OR created_by_user_id IS NULL OR approved_by_user_id <> created_by_user_id)"
+            " AND (published_by_user_id IS NULL OR created_by_user_id IS NULL OR published_by_user_id <> created_by_user_id)",
+            name="ck_price_item_maker_checker"),
+    )
 
     def __repr__(self):
         return f"<BillingPriceCatalogItem id={self.id} catalog_version={self.catalog_version} component_type={self.component_type}>"

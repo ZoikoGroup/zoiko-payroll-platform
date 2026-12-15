@@ -92,6 +92,51 @@ def create_plan_version(
     )
 
 
+class PriceItemProposal(BaseModel):
+    component_type: str
+    currency: str
+    unit_amount: Decimal
+    reason: str
+    replaces_item_id: Optional[int] = None
+
+
+class PriceItemTransition(BaseModel):
+    status: str   # APPROVED | PUBLISHED
+
+
+def _price_item_view(i) -> dict:
+    return {"id": i.id, "component_type": i.component_type, "currency": i.currency,
+            "unit_amount": str(i.unit_amount), "status": i.status, "catalog_version": i.catalog_version,
+            "created_by_user_id": i.created_by_user_id, "approved_by_user_id": i.approved_by_user_id,
+            "published_by_user_id": i.published_by_user_id, "replaces_item_id": i.replaces_item_id}
+
+
+@router.get("/price-catalog")
+def list_price_catalog(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    return {"items": [_price_item_view(i) for i in plan_catalog.list_price_items(db)]}
+
+
+@router.post("/price-catalog/items")
+def propose_price_change(body: PriceItemProposal, current_user=Depends(get_current_super_admin),
+                         db: Session = Depends(get_db)):
+    """Maker step: creates a DRAFT price. It changes nothing until a different Super Admin approves and publishes."""
+    return _price_item_view(plan_catalog.propose_price_item(
+        db, component_type=body.component_type, currency=body.currency, unit_amount=body.unit_amount,
+        actor_user_id=current_user.id, reason=body.reason, replaces_item_id=body.replaces_item_id))
+
+
+@router.put("/price-catalog/items/{item_id}/status")
+def transition_price_item(item_id: int, body: PriceItemTransition, current_user=Depends(get_current_super_admin),
+                          db: Session = Depends(get_db)):
+    """Checker steps: DRAFT->APPROVED, APPROVED->PUBLISHED; never by the proposer."""
+    target = (body.status or "").upper()
+    if target == "APPROVED":
+        return _price_item_view(plan_catalog.approve_price_item(db, item_id, current_user.id))
+    if target == "PUBLISHED":
+        return _price_item_view(plan_catalog.publish_price_item(db, item_id, current_user.id))
+    raise BadRequestException("Only APPROVED and PUBLISHED transitions are allowed.")
+
+
 @router.put("/plan-versions/{plan_version_id}/status", response_model=BillingPlanVersionResponse)
 def transition_plan_version_status(
     plan_version_id: int,
@@ -113,10 +158,10 @@ def transition_plan_version_status(
     target = data.status.value if hasattr(data.status, "value") else data.status
 
     if target == PlanVersionStatus.APPROVED.value:
-        return plan_catalog.approve_plan_version(db, plan_version_id, actor_user_id=current_user.id)
+        return plan_catalog.approve_plan_version(db, plan_version_id, actor_user_id=current_user.id, maker_checker=True)
 
     if target == PlanVersionStatus.PUBLISHED.value:
-        return plan_catalog.publish_plan_version(db, plan_version_id, published_by_user_id=current_user.id)
+        return plan_catalog.publish_plan_version(db, plan_version_id, published_by_user_id=current_user.id, maker_checker=True)
 
     if target == PlanVersionStatus.RETIRED.value:
         return plan_catalog.retire_plan_version(db, plan_version_id, actor_user_id=current_user.id)
