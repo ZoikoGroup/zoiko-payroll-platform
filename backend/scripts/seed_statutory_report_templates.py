@@ -167,6 +167,126 @@ def gy_filing_calendar_2026():
     return rows
 
 
+def bs_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for The Bahamas's
+    2026 C10 returns: the C10 for month M (and its NIB payment) is due on
+    the 15th of month M+1 — see the call site in run()."""
+    import calendar as _calendar
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        rows.append(("BS_C10", f"2026-{month:02d}", label, date(2026 + (month == 12), month % 12 + 1, 15)))
+    return rows
+
+
+def _bs_templates():
+    """The Bahamas records and payment outputs (ZP-BS-ENG-001 §1, items 3-7).
+    Items 3, 4, 6 and 7 are per payroll run (generic payslip-column
+    generator); item 5 is monthly (generate_bs_nib_payment_evidence)."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+    ])
+    employee = ("employee_info", "Employee Information", [
+        ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("designation", "Designation", "text", "PAYSLIP_ITEM", "designation", None),
+    ])
+    period = [
+        ("period_label", "Pay Period", "text", "PAYROLL_RUN", "period_label", None),
+        ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None),
+    ]
+    run_totals = ("totals", "Run Totals", [
+        ("total_gross", "Total Gross Wages", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+        ("total_nib_employee", "Total NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+        ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", "SUM_RUN"),
+        ("total_net_pay", "Total Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+        ("total_nib_employer", "Total NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", "SUM_RUN"),
+    ])
+    return [
+        dict(template_key="BS-PAYSLIP", name="Employee Payslip", report_type="BS_PAYSLIP",
+             document_scope="PER_EMPLOYEE",
+             description="Every wage payment: pay period, gross wages, NIB deducted, net pay and the employer's NIB.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("earnings", "Earnings", [
+                     ("basic_salary", "Basic Pay", "currency", "PAYSLIP_ITEM", "basic_salary", None),
+                     ("overtime", "Overtime", "currency", "PAYSLIP_ITEM", "overtime", None),
+                     ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("contributions", "NIB (Employee)", [
+                     ("social_security", "NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ]),
+                 ("employer_contributions", "NIB (Employer)", [
+                     ("employer_social_security", "NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                 ]),
+                 ("net_pay", "Deductions and Net Pay", [
+                     ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
+                     ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+             ]),
+        dict(template_key="BS-WAGE-REGISTER", name="Wage Payment and Accounts Register", report_type="BS_WAGE_REGISTER",
+             document_scope="AGGREGATE",
+             description="Continuous wage register, one row per employee per payroll run (retain at least 3 years).",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("earnings", "Wages", [
+                     ("gross_pay", "Gross Wages", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("deductions", "Deductions and Net Pay", [
+                     ("social_security", "NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                     ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
+                     ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+                 ("employer_contributions", "NIB (Employer)", [
+                     ("employer_social_security", "NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                 ]),
+                 run_totals,
+             ]),
+        dict(template_key="BS-BANK-PAYMENT", name="Employee Bank Payment Statement", report_type="BS_BANK_PAYMENT",
+             document_scope="AGGREGATE",
+             description="Every payroll payment cycle: net pay per employee and the bank paid into (account masked to "
+                         "the last 4 digits).",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("payment", "Payment", [
+                     ("bank_name", "Bank", "text", "PAYSLIP_ITEM", "bank_name", None),
+                     ("bank_account", "Account (last 4)", "text", "PAYSLIP_ITEM", "bank_account", None),
+                     ("net_pay", "Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+                 ("totals", "Run Totals", [
+                     ("total_net_pay", "Total Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+                 ]),
+             ]),
+        dict(template_key="BS-PAYROLL-JOURNAL", name="Payroll Accounting Journal", report_type="BS_PAYROLL_JOURNAL",
+             document_scope="AGGREGATE",
+             description="Every committed payroll run: totals for the accounting journal — gross wages, NIB employee, "
+                         "deductions, net pay and the employer's NIB.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 run_totals,
+             ]),
+        dict(template_key="BS-NIB-PAYMENT-EVIDENCE", name="NIB Contribution Payment Evidence",
+             report_type="BS_NIB_PAYMENT_EVIDENCE", document_scope="AGGREGATE",
+             description="Monthly: NIB employee and employer amounts due, due date (15th of the following month) and "
+                         "lines for the payment date and NIB receipt reference.",
+             components=[
+                 employer,
+                 # Real-column placeholders only (schema requires one) — the
+                 # values are computed by generate_bs_nib_payment_evidence,
+                 # same convention as BS-C10.
+                 ("totals", "NIB Due for the Month", [
+                     ("total_employee_count", "Employee Count", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_nib_employee", "NIB (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                     ("total_nib_employer", "NIB (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                     ("total_nib_due", "Total NIB Due", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ]),
+             ]),
+    ]
+
+
 def run():
     db = SessionLocal()
     try:
@@ -1384,6 +1504,25 @@ def run():
                 ]),
             ],
         )
+
+        print("Seeding The Bahamas payslip, wage register, bank payment statement, journal and NIB payment evidence...")
+        for t in _bs_templates():
+            _seed_template(db, country="BS", reporting_year="2026", regulatory_authority="National Insurance Board",
+                           **t)
+
+        # C10 for month M (and the NIB payment) is due on the 15th of month
+        # M+1 (owner-confirmed). Seeded as Draft for a Super Admin to check
+        # and activate. The hospitality C10 is not built (gratuity NIB rate,
+        # BS-013, unconfirmed).
+        print("Seeding The Bahamas 2026 filing calendar (C10)...")
+        for report_type, period_key, period_label, due in bs_filing_calendar_2026():
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="BS", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print("  seeded 12 Bahamas due dates (Draft).")
 
         print("Seeding Trinidad and Tobago PAYE + Health Surcharge + NIS statement, per-employee...")
         _seed_template(

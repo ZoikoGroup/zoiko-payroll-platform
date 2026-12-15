@@ -1704,6 +1704,22 @@ export const generateGyForm2 = async (payload) => {
   });
 };
 
+export const generateBsC10 = async (payload) => {
+  return await api.post("/api/payroll/bahamas/reports/c10", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateBsNibPaymentEvidence = async (payload) => {
+  return await api.post("/api/payroll/bahamas/reports/nib-payment-evidence", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,

@@ -11699,6 +11699,30 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (Insurable Earnings / NIB)"),
     ],
+    # The Bahamas records and payment outputs (ZP-BS-ENG-001 §1, items 3-7).
+    # Payslip / register / bank statement / journal are per payroll run and
+    # use the generic payslip-column generator; the NIB payment evidence is
+    # per month and is built by generate_bs_nib_payment_evidence.
+    "BS_PAYSLIP": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("earnings", "Earnings"), ("contributions", "NIB (Employee)"),
+        ("employer_contributions", "NIB (Employer)"), ("net_pay", "Deductions and Net Pay"),
+    ],
+    "BS_WAGE_REGISTER": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("earnings", "Wages"), ("deductions", "Deductions and Net Pay"),
+        ("employer_contributions", "NIB (Employer)"), ("totals", "Run Totals"),
+    ],
+    "BS_BANK_PAYMENT": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("payment", "Payment"), ("totals", "Run Totals"),
+    ],
+    "BS_PAYROLL_JOURNAL": [
+        ("employer_info", "Employer Information"), ("totals", "Run Totals"),
+    ],
+    "BS_NIB_PAYMENT_EVIDENCE": [
+        ("employer_info", "Employer Information"), ("totals", "NIB Due for the Month"),
+    ],
     # Cayman Islands real named forms (Caribbean forms gap-closure,
     # country #7 — the last of the 7, 2026-09-23). Wage/Gratuity
     # Statement is per EMPLOYEE, per PAYROLL RUN — uses the fully
@@ -13127,6 +13151,8 @@ _CATALOG_GENERATORS = {
     ("IN", "FORM_124"): "in_form_124",
     **{("CA", report_type): "ca_employee_form" for report_type in CA_EMPLOYEE_FORM_REPORT_TYPES},
     ("GY", "GY_FORM_2"): "gy_form_2",
+    ("BS", "BS_C10"): "bs_month",
+    ("BS", "BS_NIB_PAYMENT_EVIDENCE"): "bs_month",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -13413,6 +13439,10 @@ def _resolve_field_value(
             # stays in the employee record and reaches IRD through the filing
             # channel, not through a downloadable report.
             value = mask_identifier((employee.compliance_fields or {}).get(field.source_column))
+        elif field.source_column == "bank_account":
+            # A report never carries a full bank account number: the last 4
+            # characters only (the same mask the payslip account line uses).
+            value = mask_account_last4(employee.bank_account)
         else:
             value = getattr(employee, field.source_column, None)
     elif field.data_source_kind == "PAYSLIP_ITEM":
@@ -13444,6 +13474,8 @@ def _resolve_field_value(
                 Decimal("0"),
             )
             value = float(total)
+        elif field.source_column == "bank_account":
+            value = mask_account_last4(item.bank_account) if item else None
         else:
             value = getattr(item, field.source_column, None) if item else None
     elif field.data_source_kind == "PAYSLIP_ITEM_JSON":
@@ -21001,22 +21033,9 @@ _BS_REPORT_FINALIZED_STATUSES = (
 )
 
 
-def generate_bs_c10(
-    db: Session, organization_id: int, report_template_id: int, year: int, month: int,
-    actor_id: Optional[int] = None,
-) -> GeneratedReport:
-    """The Bahamas's C10 monthly NIB contribution statement (non-
-    hospitality variant). Per-employee rows for the calendar month plus
-    an employer-totals row, summed from real FINALIZED BS PayslipItems
-    (never Draft/Review)."""
-    template = get_report_template(db, report_template_id)
-    if template.report_type != "BS_C10":
-        raise BadRequestException(f"generate_bs_c10 is only for BS_C10 templates, not {template.report_type!r}.")
-    if template.status != "Active":
-        raise BadRequestException(template_not_active_message(template))
-    period_start, period_end = _gy_month_date_range(year, month)
-    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
-
+def _bs_month_nib_rows(db: Session, organization_id: int, period_start: date, period_end: date):
+    """Finalized (never Draft/Review) Bahamas payslips paid in the month and
+    one NIB row per employee — shared by C10 and the NIB payment evidence."""
     items = (
         db.query(PayslipItem)
         .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
@@ -21028,7 +21047,6 @@ def generate_bs_c10(
         )
         .all()
     )
-
     z = Decimal("0")
     by_employee: dict = {}
     for i in items:
@@ -21050,7 +21068,27 @@ def generate_bs_c10(
             "nibEmployee": float(nib_employee), "nibEmployer": float(nib_employer),
         })
     employee_rows.sort(key=lambda r: r["employeeName"] or "")
+    return items, employee_rows
 
+
+def generate_bs_c10(
+    db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    """The Bahamas's C10 monthly NIB contribution statement (non-
+    hospitality variant). Per-employee rows for the calendar month plus
+    an employer-totals row, summed from real FINALIZED BS PayslipItems
+    (never Draft/Review)."""
+    template = get_report_template(db, report_template_id)
+    if template.report_type != "BS_C10":
+        raise BadRequestException(f"generate_bs_c10 is only for BS_C10 templates, not {template.report_type!r}.")
+    if template.status != "Active":
+        raise BadRequestException(template_not_active_message(template))
+    period_start, period_end = _gy_month_date_range(year, month)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    items, employee_rows = _bs_month_nib_rows(db, organization_id, period_start, period_end)
+
+    z = Decimal("0")
     box_values = {
         "employer_name": company.name if company else None,
         "total_employee_count": len(employee_rows),
@@ -21094,6 +21132,107 @@ def generate_bs_c10(
         report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
         jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
         reporting_year=str(year), reporting_period=f"{year}-{month:02d}",
+        status="Generated", generated_by_id=actor_id,
+        rendered_data=rendered_data, reconciliation=None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    row.document_scope = template.document_scope
+    return row
+
+
+# ── The Bahamas: NIB contribution payment evidence (ZP-BS-ENG-001 §1,
+# item 5), monthly ─────────────────────────────────────────────────────
+# Zoiko keeps no record of the NIB payment itself (paid date, receipt
+# reference), so this is a remittance statement: the month's NIB employee
+# and employer totals from the same finalized payslips C10 uses, the due
+# date (15th of the following month) and blank "paid on / receipt
+# reference / amount paid" lines for finance to complete. It links the
+# month's generated C10, if there is one.
+
+BS_NIB_PAYMENT_DUE_DAY = 15
+
+
+def bs_nib_payment_due_date(year: int, month: int) -> date:
+    """NIB contributions for month M are due on the 15th of month M+1."""
+    return date(year + (month == 12), month % 12 + 1, BS_NIB_PAYMENT_DUE_DAY)
+
+
+def generate_bs_nib_payment_evidence(
+    db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+    actor_id: Optional[int] = None,
+) -> GeneratedReport:
+    template = get_report_template(db, report_template_id)
+    if template.report_type != "BS_NIB_PAYMENT_EVIDENCE":
+        raise BadRequestException(
+            f"generate_bs_nib_payment_evidence is only for BS_NIB_PAYMENT_EVIDENCE templates, not {template.report_type!r}."
+        )
+    if template.status != "Active":
+        raise BadRequestException(template_not_active_message(template))
+    period_start, period_end = _gy_month_date_range(year, month)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    items, employee_rows = _bs_month_nib_rows(db, organization_id, period_start, period_end)
+
+    z = Decimal("0")
+    nib_employee = sum((i.social_security or z for i in items), z)
+    nib_employer = sum((i.employer_social_security or z for i in items), z)
+    box_values = {
+        "employer_name": company.name if company else None,
+        "total_employee_count": len(employee_rows),
+        "total_nib_employee": float(nib_employee),
+        "total_nib_employer": float(nib_employer),
+        "total_nib_due": float(nib_employee + nib_employer),
+    }
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+
+    period_key = f"{year}-{month:02d}"
+    c10 = (
+        db.query(GeneratedReport)
+        .filter(
+            GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "BS_C10",
+            GeneratedReport.reporting_period == period_key, GeneratedReport.status == "Generated",
+        )
+        .order_by(GeneratedReport.id.desc())
+        .first()
+    )
+    due = bs_nib_payment_due_date(year, month)
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
+        "amountDue": {
+            "nibEmployee": float(nib_employee), "nibEmployer": float(nib_employer),
+            "total": float(nib_employee + nib_employer), "employeeCount": len(employee_rows),
+        },
+        "dueDate": due.isoformat(),
+        "c10": {"reportId": c10.id, "total": (c10.rendered_data or {}).get("employerTotals")} if c10 else None,
+        "payment": {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None},
+        "notes": [
+            "Complete the payment lines when NIB is paid and keep the NIB receipt with this statement.",
+            "Zoiko does not record the NIB payment itself; the amounts due are the month's finalized "
+            "Bahamas payslips (the same figures as C10).",
+        ] + ([] if c10 else [f"No C10 has been generated for {period_key} yet."]),
+    }
+
+    scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
+    existing = (
+        db.query(GeneratedReport)
+        .filter(
+            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
+            GeneratedReport.report_template_id == report_template_id, GeneratedReport.status == "Generated",
+        )
+        .first()
+    )
+    if existing:
+        existing.status = "Superseded"
+        db.add(existing)
+
+    row = GeneratedReport(
+        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
+        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
+        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
+        reporting_year=str(year), reporting_period=period_key,
         status="Generated", generated_by_id=actor_id,
         rendered_data=rendered_data, reconciliation=None,
     )

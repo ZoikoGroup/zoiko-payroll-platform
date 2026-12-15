@@ -5405,6 +5405,25 @@ def generate_bs_c10(
     )
 
 
+# ── The Bahamas: NIB contribution payment evidence (monthly remittance
+# statement, ZP-BS-ENG-001 §1 item 5).
+
+@payroll_router.post(
+    "/bahamas/reports/nib-payment-evidence", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Bahamas NIB contribution payment evidence statement for one month — amounts due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bs_nib_payment_evidence(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bs_nib_payment_evidence(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
 # ── Cayman Islands: monthly Pension contribution submission generation
 # (Caribbean forms gap-closure, country #7 — the last of the 7,
 # 2026-09-23). The Wage/Gratuity Statement needs no dedicated endpoint —

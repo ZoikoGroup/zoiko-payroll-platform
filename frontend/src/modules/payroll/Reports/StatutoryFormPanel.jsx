@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
 import { CalendarClock, ExternalLink, FileText, Loader2 } from "lucide-react";
 import {
   generateAuSuperstream,
+  generateBsC10,
+  generateBsNibPaymentEvidence,
   generateCaEmployeeForm,
   generateGyForm2,
   generateIndiaForm122,
@@ -23,6 +25,7 @@ import INForm138Panel from "./INForm138Panel";
 //   in_form_130 / in_form_122 / in_form_123 / in_form_124  one document per employee
 //   ca_employee_form          one statement per employee (TD1, TD1X, TP-1015.3-V, CPT30, ...)
 //   gy_form_2                 one employer-wide return per calendar year
+//   bs_month                  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence)
 //   generic_run / au_superstream  one finalized payroll run of this country
 //   dedicated                 generated from the country's own workspace
 
@@ -253,6 +256,49 @@ function YearFormPanel({ form, onGenerated }) {
   );
 }
 
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTH_GENERATORS = { BS_C10: generateBsC10, BS_NIB_PAYMENT_EVIDENCE: generateBsNibPaymentEvidence };
+
+function MonthFormPanel({ form, onGenerated }) {
+  const { years, year, setYear, selected } = useYear(form);
+  const [month, setMonth] = useState("");
+  const [status, setStatus] = useState("idle");
+  const [message, setMessage] = useState("");
+  const generate = MONTH_GENERATORS[form.reportType];
+
+  async function handleGenerate() {
+    setStatus("generating");
+    setMessage("");
+    try {
+      const report = await generate({ reportTemplateId: selected.templateId, year: Number(year), month: Number(month) });
+      setStatus("done");
+      setMessage(`Generated — report #${report.id}. It is listed in Report History.`);
+      onGenerated?.(report);
+    } catch (err) {
+      setStatus("error");
+      setMessage(err.message || "Could not generate this report.");
+    }
+  }
+
+  return (
+    <>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <YearSelect years={years} year={year} setYear={setYear} />
+        <Field label="Month">
+          <select className={inputClass} value={month} onChange={(e) => setMonth(e.target.value)}>
+            <option value="">Select a month…</option>
+            {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+          </select>
+        </Field>
+      </div>
+      <div className="mt-4 flex justify-end">
+        <GenerateButton busy={status === "generating"} disabled={!month || !selected || !generate} onClick={handleGenerate} label={`Generate ${form.name}`} />
+      </div>
+      <Result status={status} message={message} />
+    </>
+  );
+}
+
 export default function StatutoryFormPanel({ form, country, countryName, runs = [], onGenerated }) {
   const [year, setYear] = useState(form.years[0]?.reportingYear || "");
 
@@ -299,6 +345,8 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         </div>
       ) : form.generator === "gy_form_2" ? (
         <YearFormPanel form={form} onGenerated={onGenerated} />
+      ) : form.generator === "bs_month" ? (
+        <MonthFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
       ) : (

@@ -135,3 +135,22 @@ def test_generated_reports_filter_by_country(db, organization):
     db.commit()
     rows = service.get_generated_reports(db, organization.id, country="CH")
     assert [r.jurisdiction_country for r in rows] == ["CH"]
+
+
+def test_bahamas_monthly_forms_use_the_month_generator_and_c10_shows_due_dates(db, organization, monkeypatch):
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("BS", ["BS"]))
+    for key, report_type in (("BS-C10", "BS_C10"), ("BS-NIB-PAYMENT-EVIDENCE", "BS_NIB_PAYMENT_EVIDENCE"),
+                             ("BS-PAYSLIP", "BS_PAYSLIP"), ("BS-WAGE-REGISTER", "BS_WAGE_REGISTER"),
+                             ("BS-BANK-PAYMENT", "BS_BANK_PAYMENT"), ("BS-PAYROLL-JOURNAL", "BS_PAYROLL_JOURNAL")):
+        _template(db, key, "BS", report_type, year="2026", status="Active")
+    db.add(StatutoryFilingCalendar(jurisdiction_country="BS", report_type="BS_C10", reporting_year="2026",
+                                   period_key="2026-08", period_label="August 2026", due_date=date(2026, 9, 15),
+                                   status="Active"))
+    db.commit()
+
+    bahamas = _forms(service.list_report_catalog_for_org(db, organization.id), "BS")
+    assert bahamas["BS_C10"]["generator"] == "bs_month"
+    assert bahamas["BS_NIB_PAYMENT_EVIDENCE"]["generator"] == "bs_month"
+    for report_type in ("BS_PAYSLIP", "BS_WAGE_REGISTER", "BS_BANK_PAYMENT", "BS_PAYROLL_JOURNAL"):
+        assert bahamas[report_type]["generator"] == "generic_run"
+    assert [c["dueDate"] for c in bahamas["BS_C10"]["filingCalendar"]] == ["2026-09-15"]
