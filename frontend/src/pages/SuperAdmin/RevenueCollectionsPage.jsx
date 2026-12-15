@@ -218,6 +218,7 @@ export default function RevenueCollectionsPage() {
   const plan = searchParams.get("plan") || "";
   const currency = searchParams.get("currency") || "";
   const status = searchParams.get("status") || "";
+  const organizationId = searchParams.get("organization_id") || "";
   const startDate = searchParams.get("start_date") || "";
   const endDate = searchParams.get("end_date") || "";
   const customInvalid = period === "custom" && (!startDate || !endDate || startDate > endDate);
@@ -233,6 +234,7 @@ export default function RevenueCollectionsPage() {
         plan: plan || undefined,
         currency: currency || undefined,
         status: status || undefined,
+        organization_id: organizationId || undefined,
         start_date: period === "custom" ? startDate : undefined,
         end_date: period === "custom" ? endDate : undefined,
       });
@@ -245,7 +247,7 @@ export default function RevenueCollectionsPage() {
     } finally {
       setLoading(false);
     }
-  }, [currency, customInvalid, endDate, jurisdiction, period, plan, startDate, status]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currency, customInvalid, endDate, jurisdiction, organizationId, period, plan, startDate, status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -275,10 +277,10 @@ export default function RevenueCollectionsPage() {
       return next;
     }, { replace: true });
   };
-  const filterCount = [jurisdiction, plan, currency, status].filter(Boolean).length;
+  const filterCount = [jurisdiction, plan, currency, status, organizationId].filter(Boolean).length;
   const clearFilters = () => setSearchParams((prev) => {
     const next = new URLSearchParams(prev);
-    ["jurisdiction", "plan", "currency", "status"].forEach((k) => next.delete(k));
+    ["jurisdiction", "plan", "currency", "status", "organization_id"].forEach((k) => next.delete(k));
     return next;
   }, { replace: true });
 
@@ -299,6 +301,7 @@ export default function RevenueCollectionsPage() {
   }, [data]);
   const negotiated = data?.negotiated_subscriptions || 0;
   const unpriced = data?.unpriced_paying_subscriptions || 0;
+  const overdueRows = totals.filter((r) => Number(r.overdue) > 0 && r.currency);
   const outstandingTotal = totals.reduce((sum, r) => sum + Number(r.outstanding || 0), 0);
   const payingWithoutInvoices = paying.filter((p) => !p.negotiated && p.invoices_total === 0).length;
   const filteredByCurrency = Boolean(currency);
@@ -471,6 +474,10 @@ export default function RevenueCollectionsPage() {
           <option value="">All countries</option>
           {(options.jurisdictions || []).map((v) => <option key={v} value={v}>{v}</option>)}
         </FilterSelect>
+        <FilterSelect label="Organization" value={organizationId} onChange={(v) => updateFilter("organization_id", v)}>
+          <option value="">All organizations</option>
+          {(options.organizations || []).map((o) => <option key={o.id} value={o.id}>{o.name || o.code || o.id}</option>)}
+        </FilterSelect>
         <FilterSelect label="Plan" value={plan} onChange={(v) => updateFilter("plan", v)}>
           <option value="">All plans</option>
           {(options.plans || []).map((v) => <option key={v} value={v}>{titleCase(v)}</option>)}
@@ -547,7 +554,10 @@ export default function RevenueCollectionsPage() {
               icon={Clock3}
               tone={outstandingTotal > 0 || pastDue.length ? "error" : undefined}
               definition={DEFINITIONS.outstanding}
-              detail={pastDue.length ? `${pastDue.length} organization(s) past due` : "Nobody is past due."}
+              detail={[
+                pastDue.length ? `${pastDue.length} organization(s) past due` : "Nobody is past due.",
+                overdueRows.length ? `Overdue (past due date): ${overdueRows.map((r) => money(r.overdue, r.currency)).join(", ")}` : null,
+              ].filter(Boolean).join(" · ")}
             >
               <Amounts rows={totals.filter((r) => Number(r.outstanding) > 0)} field="outstanding" empty="Nothing owed" />
             </Kpi>
@@ -705,7 +715,7 @@ export default function RevenueCollectionsPage() {
       {firstLoad ? <Skeleton className="h-[180px]" /> : (
         <Panel
           title={`Trials & pending payments Â· ${trials.length}`}
-          subtitle="$0 revenue today. A trial runs on Core; the plan it moves to starts at the first charge."
+          subtitle="A trial runs on Core; the plan it moves to starts at the first charge."
         >
           <div className="max-h-[420px] overflow-auto">
             <table className="w-full min-w-[920px] text-left text-sm">
