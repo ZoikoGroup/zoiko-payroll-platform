@@ -383,6 +383,37 @@ def test_netherlands_payslip_masks_the_bsn_like_the_screen():
     assert payslip_profile.safe_compliance_fields({"bsn": "123456789"}, "BE")["bsn"] == "123456789"   # NL only
 
 
+def test_south_africa_pdf_matches_the_screen_and_nothing_overlaps(db, organization):
+    """Bug 20 (2026-12-16), Zanele Ndlovu Jul 2026: the PDF wrote 32,500.00 (screen and run review: R 32 500,00), printed the
+    SARS tax number in full (screen: 9*****7402), "SARS Tax Number" touched its value and the amount in words ran off the page."""
+    import io
+
+    import pdfplumber
+
+    from app.modules.payroll import payslip_profile, service
+
+    assert payslip_profile.safe_compliance_fields({"tax_number": "9007407402"}, "ZA")["tax_number"] == "9*****7402"
+    assert payslip_profile.safe_compliance_fields({"tax_number": "9007407402"}, "NG")["tax_number"] == "9007407402"   # ZA only
+    item, _run = _payslip_item(db, organization, "ZA", tds=Decimal("5359.75"), esi=Decimal("177.12"),
+                               total_deductions=Decimal("5536.87"), net_pay=Decimal("26963.13"),
+                               compliance_fields={"tax_number": "9007407402"})
+    item.basic_salary = item.gross_pay = Decimal("32500.00")
+    db.commit()
+    pdf = service.generate_payslip_pdf_bytes(db, item.id, organization.id)
+    with pdfplumber.open(io.BytesIO(pdf)) as doc:
+        page = doc.pages[0]
+        text = page.extract_text() or ""
+        words = page.extract_words()
+        right_edge = page.width - 14 * 72 / 25.4 + 1
+    assert "R 32 500,00" in text and "R 26 963,13" in text and "5 359,75" in text and "32,500.00" not in text
+    assert "9*****7402" in text and "9007407402" not in text
+    label_end = [w for w in words if w["text"] == "Number"][0]
+    value = [w for w in words if w["text"] == "9*****7402"][0]
+    assert value["x0"] - label_end["x1"] >= 2 * 72 / 25.4                 # a visible gap between label and value
+    in_words = [w for w in words if w["text"] in ("Rand", "Cents", "Only", "Only.")]
+    assert in_words and all(w["x1"] <= right_edge for w in in_words), in_words
+
+
 def test_japanese_pay_is_whole_yen_and_the_split_adds_up():
     """Bug 13 (2026-12-16): ¥9,040,000 CTC paid ¥753,333.33 (Basic 301,333.33 / Housing 150,666.67), which the screen showed
     as ¥753,333 and the PDF as ¥753,333.33. Japanese pay is whole yen; other countries keep two decimals."""

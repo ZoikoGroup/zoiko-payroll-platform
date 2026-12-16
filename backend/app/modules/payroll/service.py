@@ -39006,6 +39006,8 @@ _COUNTRY_MONEY_STYLE = {
     "PT": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
     "FR": {"group": " ", "decimal": ",", "symbolFirst": False, "space": True},
     "IE": {"group": ",", "decimal": ".", "symbolFirst": True, "space": False},
+    # South Africa (Bug 20, 2026-12-16): "R 32 500,00" as the on-screen payslip and the run review (en-ZA) write it.
+    "ZA": {"group": " ", "decimal": ",", "symbolFirst": True, "space": True},
 }
 
 
@@ -39668,8 +39670,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
             # A long label ("Institution number") used to run into its value: shrink it to fit its column.
             from reportlab.pdfbase.pdfmetrics import stringWidth as _sw
             lbl_size = 10                      # int, so a label that fits writes exactly what it did before
-            # label starts at lx + 3mm, value at vx + 3mm: shrink only a label that would reach its value
-            while lbl_size > 7 and _sw(str(lbl), FB, lbl_size) > (vx - lx) - 0.5 * mm:
+            # label starts at lx + 3mm, value at vx + 3mm: shrink a label that would come within 2.5 mm of its value
+            # (Bug 20: with 0.5 mm "SARS Tax Number" printed as if joined to the number)
+            while lbl_size > 7 and _sw(str(lbl), FB, lbl_size) > (vx - lx) - 2.5 * mm:
                 lbl_size -= 0.5
             c.setFont(FB, lbl_size)
             c.drawString(lx + 3 * mm, baseline, lbl)
@@ -39822,7 +39825,18 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     else:
         # International wording with the country's currency name (India keeps lakh / crore).
         net_words_line = _payslip_profile.net_in_words(data["netPay"], country, _get_currency_code(country))
-    c.drawString(margin_l, y, net_words_line)
+    # Bug 20 (2026-12-16): a long amount in words ("... South African Rand and Thirteen Cents Only") ran off the page. Shrink the
+    # font to fit the width (not below 9 pt); if it still does not fit, wrap onto a second line.
+    from reportlab.lib.utils import simpleSplit as _split
+    from reportlab.pdfbase.pdfmetrics import stringWidth as _sw_words
+    _words_size = 12.0
+    while _words_size > 9 and _sw_words(net_words_line, F, _words_size) > page_w:
+        _words_size -= 0.5
+    c.setFont(F, _words_size)
+    _words_lines = _split(net_words_line, F, _words_size, page_w) if _sw_words(net_words_line, F, _words_size) > page_w else [net_words_line]
+    for _i, _line in enumerate(_words_lines[:2]):
+        c.drawString(margin_l, y - _i * (_words_size + 2), _line)
+    y -= (len(_words_lines[:2]) - 1) * (_words_size + 2)
     y -= gap_after_net_words
 
     # ══════════════════════════════════════════════════════════════════════

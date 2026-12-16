@@ -171,6 +171,8 @@ export const COUNTRY_MONEY_STYLE = {
   PT: { group: ".", decimal: ",", symbolFirst: false, space: true },
   FR: { group: " ", decimal: ",", symbolFirst: false, space: true },
   IE: { group: ",", decimal: ".", symbolFirst: true, space: false },
+  // South Africa (Bug 20): "R 32 500,00", as the screen already showed it; the PDF now writes it the same way.
+  ZA: { group: " ", decimal: ",", symbolFirst: true, space: true },
 };
 
 /**
