@@ -189,6 +189,15 @@ export const getSecurityAuditLog = (params) => apiFetch("/api/super-admin/securi
 export const getBillingEmailLog = (params) =>
   apiFetch("/api/super-admin/billing/email-log", { params });
 
+export const listEmailSuppressions = (organizationId) =>
+  apiFetch("/api/super-admin/billing/email-suppressions", { params: { organization_id: organizationId } });
+
+export const clearEmailSuppression = (id, reason) =>
+  apiFetch(`/api/super-admin/billing/email-suppressions/${id}/clear`, { method: "POST", body: { reason } });
+
+export const getBillingEmailSummary = (days = 30) =>
+  apiFetch("/api/super-admin/billing/email-summary", { params: { days } });
+
 export const listOrganizationInvoices = (organizationId) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/invoices`);
 
