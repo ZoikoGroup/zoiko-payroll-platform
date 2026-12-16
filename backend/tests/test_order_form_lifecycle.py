@@ -335,9 +335,15 @@ def test_order_form_draft_send_accept_activates_only_on_acceptance(db, organizat
     docs = db.query(BillingDocument).filter(BillingDocument.organization_id == organization.id,
                                             BillingDocument.kind == "order_form").all()
     assert len(docs) == 1 and docs[0].number.startswith("ZP-OF-")           # it shows in the org's Documents
+    from app.core.security import hash_password as _hp
+    from app.modules.auth.models import User as _U, UserRole as _R
+    db.add(_U(email="of-admin@example.com", hashed_password=_hp("a-strong-password-1"), role=_R.ORG_ADMIN, first_name="O", last_name="A", organization_id=organization.id, is_active=True))
+    db.commit()
     accepted = eof.accept_order_form(db, organization.id, actor_user_id=actor.id)
     assert accepted.acceptance_status == "ACCEPTED" and accepted.signed_by == actor.id and accepted.accepted_at
     assert _sub(db, organization.id).status == SubscriptionStatus.ACTIVE.value
+    from app.modules.communications.models import CommunicationEvent
+    assert db.query(CommunicationEvent).filter_by(event_type="billing.order_form_accepted").count() >= 1
     db.refresh(organization)
     assert organization.billing_classification == "COMMERCIAL_ACTIVE" and organization.charge_enabled is True
     with pytest.raises(AppException, match="already accepted"):
