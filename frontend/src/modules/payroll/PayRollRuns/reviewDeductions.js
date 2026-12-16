@@ -28,6 +28,9 @@ const GENERIC_DEDUCTION_FIELDS = [
 ];
 
 export const OTHER_DEDUCTIONS_ID = "other-deductions";
+// A country whose whole residual is ONE known amount names it instead of "Other deductions" (Bug 12, 2026-12-16:
+// Belgium's residual is the employee ONSS after the social work bonus — the withholding is the income-tax column).
+const RESIDUAL_LABELS = { BE: "Employee ONSS (after work bonus)" };
 const EPS = 0.005;
 const num = (v) => Number(v) || 0;
 const cents = (v) => Math.round(v * 100) / 100;
@@ -66,7 +69,8 @@ export function deductionColumnsFor(country, rows, explicitColumns = []) {
   const named = (row) => namedColumns.reduce((s, c) => s + c.value(row), 0);
   const residual = (row) => cents(num(rawOf(row).monthlyContributions) - named(row));
   if (calculated.some((r) => residual(r) > EPS)) {
-    columns.push({ id: OTHER_DEDUCTIONS_ID, label: "Other deductions", previewField: "monthlyContributions",
+    columns.push({ id: OTHER_DEDUCTIONS_ID, label: RESIDUAL_LABELS[String(country || "").toUpperCase()] || "Other deductions",
+      previewField: "monthlyContributions",
       value: (row) => Math.max(0, residual(row)) });
   }
   return columns;

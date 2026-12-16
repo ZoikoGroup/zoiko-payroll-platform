@@ -57,6 +57,13 @@ check("TT shows Health Surcharge", labels.includes("Health Surcharge"));
 check("TT: 20,000 - 3,125 - 678 - 33 = 16,164", rd.reviewRowDifference(tt[0]) === 0 && tt[0].monthlyNet === 16164);
 check("TT: no 'Other deductions' needed when every amount is named", !labels.includes("Other deductions"));
 
+// Belgium (Bug 12): the residual is the employee ONSS after the social work bonus — named, not "Other deductions".
+// Emma: gross 3,000 -> withholding 429.40, employee ONSS 281.56, net 2,289.04.
+const be = rd.withDeductionColumns([row("BE", 1, { gross: 3000, tax: 429.4, snapshotOnly: 281.56 })], "BE", () => []);
+const beLabels = be[0].contribComponents.map((c) => c.label);
+check("BE names the ONSS column", beLabels.includes("Employee ONSS (after work bonus)") && !beLabels.includes("Other deductions"));
+check("BE: 3,000 - 429.40 - 281.56 = 2,289.04", rd.reviewRowDifference(be[0]) === 0 && be[0].monthlyNet === 2289.04);
+
 // A country's explicit list is kept as is
 const inRows = rd.withDeductionColumns([row("IN", 1, { gross: 50000, tax: 2000, pf: 1800, esi: 0, pt: 200 })], "IN",
   () => [{ id: "pf", label: "PF", previewField: "monthlyPf" }, { id: "esi", label: "ESI", previewField: "monthlyEsi" }, { id: "pt", label: "PT", previewField: "monthlyPt" }]);

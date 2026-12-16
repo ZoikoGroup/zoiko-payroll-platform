@@ -254,9 +254,16 @@ _STRUCTURAL_NUMBERS = {
         0.5: "table grid line width (pt)",
     },
     "belgium_payslip_pdf.py": {
-        0: "table origin cell", 1: "last table cell (-1) / spacer width", 4: "section spacing (mm)",
-        9: "table font size (pt)", 0.5: "table grid line width (pt)", 45: "label column width (mm)",
-        120: "value column width (mm)", 125: "line label column width (mm)", 40: "amount column width (mm)",
+        # Bug 12 (2026-12-16): the standard payslip layout (same geometry as uae_payslip_pdf.py).
+        0: "table origin cell / zero amount / slice start", 1: "last table cell (-1) / spacer width",
+        2: "details grid: two label-value pairs per row / right alignment code", 3: "header cell padding (pt)",
+        4: "spacer height (pt) / account digits left unmasked", 6: "heading space before / footer spacer (pt)",
+        8: "header left padding / small font size (pt)", 9: "body font size (pt)", 10: "small / heading leading (pt) / ISO date slice [:10]",
+        12: "body leading (pt) / top + bottom page margin (mm)", 13: "heading leading (pt)",
+        14: "company name font size (pt) / left + right page margin (mm)", 17: "company name leading (pt)",
+        0.3: "table grid line width (pt)", 32: "details label column width (mm)",
+        59: "details value column width (mm)", 70: "deduction label / details column width (mm)",
+        42: "amount column width (mm)", 140: "description column width (mm)", 182: "full table width (mm)",
     },
     "be_content_workbook.py": {0: "first sheet / zero", 1: "first column / header row", 2: "first data row",
                                4: "YYYY width", 10: "YYYY-MM-DD width / refusals listed", 100: "period label width",
@@ -282,6 +289,7 @@ _STRUCTURAL_STRINGS = {
     ("belgium_observability.py", "^[A-Z0-9_]{2,20}$"): "log event form-code shape, not a value",
     ("belgium_observability.py", "^[A-Z_]{2,30}$"): "log event state shape, not a value",
     ("belgium_payslip_pdf.py", "0.00"): "a zero amount line is not printed (payslip layout, not a value)",
+    ("belgium_payslip_pdf.py", "0.01"): "EUR cent display rounding of a printed amount (layout, not a value)",
     ("engine/jurisdictions/belgium/pack.py", "0.01"): "EUR cent unit (the signed rounding rule picks it)",
     ("engine/countries/belgium_content.py", "^[A-Z0-9]{1,10}$"):
         "ONSS code shape (1-10 letters / digits) for code lists and EC / WC dimensions",

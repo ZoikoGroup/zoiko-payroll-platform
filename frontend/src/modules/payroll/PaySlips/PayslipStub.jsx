@@ -7,7 +7,7 @@ import { earningLabels, netInWordsLine } from "../../../utils/payslipProfile";
 import { getPayrollLabels, getIdentityField, getIncomeTaxLines } from "../../../utils/jurisdictionLabels";
 import { payslipPaymentModeText, bankBtfLabel, combineRoutingValue } from "../Payroll_Employees/bankFieldsFor";
 import { nlEmployeeLines, nlEmployerLines } from "../PayRollRuns/nlPayslipLines";
-import { beEmployeeLines, beEmployerLines, beObligationLines } from "../PayRollRuns/bePayslipLines";
+import { beDeductionRows, beEmployerLines, beObligationLines } from "../PayRollRuns/bePayslipLines";
 import { getPayslipById, getPayslipRenderedHtml } from "../../../service/payrollService";
 import MexicoRecibo from "./MexicoRecibo";
 
@@ -180,7 +180,8 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     { label: `State payroll tax (ISN ${mxResult.isn?.state || ""})`, amount: mxResult.isn?.amount },
   ].filter((r) => Number(r.amount) > 0) : [];
 
-  const deductionRows = beSnapshot ? beEmployeeLines(beSnapshot) : mxResult ? mxEmployeeRows : chSnapshot ? CH_EMPLOYEE_LINES
+  const deductionRows = beSnapshot
+    ? beDeductionRows(beSnapshot, payslip.totalDeductions, payslip.attendanceDeduction) : mxResult ? mxEmployeeRows : chSnapshot ? CH_EMPLOYEE_LINES
     .map(([key, label]) => ({ label, amount: chTotals[key] || 0 }))
     .filter((r) => Number(r.amount) > 0) : nlSnapshot ? nlEmployeeLines(nlSnapshot)
     .map(([label, amount]) => ({ label, amount })) : [
@@ -473,7 +474,10 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
                   </div>
                   {allDeductionRows.map((r, i) => (
                     <div key={r.label} className={`flex justify-between px-4 py-3 border-b border-border last:border-b-0 text-[13px] ${i % 2 === 1 ? 'bg-surface-muted' : 'bg-surface'}`}>
-                      <span className="text-foreground-muted">{r.label}</span>
+                      <span className="text-foreground-muted">
+                        {r.label}
+                        {r.note && <span className="block text-[11px] text-foreground-muted/80">{r.note}</span>}
+                      </span>
                       <span className="font-semibold text-foreground">{fmt(r.amount)}</span>
                     </div>
                   ))}

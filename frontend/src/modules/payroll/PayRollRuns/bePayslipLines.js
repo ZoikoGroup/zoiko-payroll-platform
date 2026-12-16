@@ -67,8 +67,54 @@ export function beObligationLines(snapshot) {
   }).filter((r) => Number(r.amount) !== 0);
 }
 
+// Plain words for the snapshot's base keys — the same words as the PDF (belgium_payslip_pdf BE_BASE_LABELS).
+export const BE_BASE_LABELS = {
+  HOLIDAY_BASE: "Holiday pay base",
+  ONSS_EMPLOYEE: "Employee ONSS base",
+  ONSS_EMPLOYER: "Employer ONSS base",
+  SECTOR_MIN_WAGE: "Sector minimum wage",
+  WITHHOLDING_REGULAR: "Taxable pay for withholding (after employee ONSS)",
+};
+
 export function beBaseLines(snapshot) {
   return Object.entries(snapshot?.bases || {}).map(([name, amount]) => ({
-    label: name.toLowerCase().replace(/_/g, " "), key: `be.payslip.base.${name.toLowerCase()}`, amount,
+    label: BE_BASE_LABELS[name] || name.toLowerCase().replace(/_/g, " "), key: `be.payslip.base.${name.toLowerCase()}`, amount,
   }));
+}
+
+const isZero = (amount) => amount === undefined || amount === null || amount === "" || Number(amount) === 0;
+const eur = (amount) => `EUR ${Number(amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+// Bug 12 (2026-12-16): the payslip's Deductions table — only the lines actually deducted (employee ONSS after the
+// social work bonus, the professional withholding with the fiscal work bonus already in it), the reductions as
+// notes, then any unpaid-leave line and any remainder to the stored total, so the rows add up to Total deductions.
+// The same rows as the PDF (belgium_payslip_pdf be_deduction_rows).
+export function beDeductionRows(snapshot, totalDeductions, attendanceDeduction) {
+  const s = snapshot || {};
+  const rows = [];
+  if (!isZero(s.be_employee_total)) {
+    rows.push({
+      label: "Employee ONSS (after social work bonus)", key: "be.payslip.employee.onss.total", amount: s.be_employee_total,
+      note: isZero(s.be_social_work_bonus) ? "Employee social security (ONSS)"
+        : `Employee ONSS ${eur(s.be_onss_employee)} less social work bonus ${eur(s.be_social_work_bonus)}`,
+    });
+  }
+  if (!isZero(s.be_withholding)) {
+    const parts = [];
+    if (!isZero(s.be_withholding_regular)) {
+      parts.push(`Regular ${eur(s.be_withholding_regular)}${isZero(s.be_fiscal_work_bonus) ? ""
+        : ` (fiscal work bonus ${eur(s.be_fiscal_work_bonus)} already deducted)`}`);
+    }
+    Object.entries(s.be_withholding_exceptional || {}).sort(([a], [b]) => a.localeCompare(b)).forEach(([group, line]) => {
+      if (!isZero(line?.withholding)) parts.push(`exceptional (${group.toLowerCase().replace(/_/g, " ")}) ${eur(line.withholding)}`);
+    });
+    rows.push({ label: "Professional withholding", key: "be.payslip.withholding", amount: s.be_withholding, note: parts.join("; ") });
+  }
+  if (!isZero(attendanceDeduction)) rows.push({ label: "Unpaid leave deduction", key: "be.payslip.unpaid_leave", amount: attendanceDeduction, note: "" });
+  const cents = (v) => Math.round(Number(v || 0) * 100);
+  const rest = cents(totalDeductions) - rows.reduce((sum, r) => sum + cents(r.amount), 0);
+  if (totalDeductions !== undefined && totalDeductions !== null && rest !== 0) {
+    rows.push({ label: "Other deductions", key: "be.payslip.other", amount: rest / 100, note: "" });
+  }
+  return rows;
 }

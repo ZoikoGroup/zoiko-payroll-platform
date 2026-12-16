@@ -1645,6 +1645,10 @@ class PayslipItemResponse(BaseModel):
     # South Africa (ZP-ZA-ENG-001): emitted by _serialize_payslip for ZA only;
     # declared so response_model does not strip it (ZAPayslipBreakdown).
     zaCalculationSnapshot: Optional[dict] = None
+    # Belgium (ZP-BE-ENG-001 §11): emitted by _serialize_payslip for BE only (be_payslip_view: no frozen
+    # inputs, national number masked). Missing here, response_model stripped it and the Payslips page
+    # fell back to the generic layout, which showed the withholding but not the employee ONSS.
+    beCalculationSnapshot: Optional[dict] = None
     # Japan (ZP-JP-ENG-001): the frozen jp_result (separate WHT / SI / EI
     # bases, bonus section, labour trace) without the frozen inputs. JP only.
     jpCalculationSnapshot: Optional[dict] = None
