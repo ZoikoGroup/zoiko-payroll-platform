@@ -574,10 +574,14 @@ def require_writeable_workspace():
             )
         # The dunning READ_ONLY stage ("Read-Only Mode" banner) must really be read-only: no attendance, employee,
         # payroll-run or payslip writes. (An approved/authorized run in flight was already let through above.)
-        from app.modules.billing.models import BillingDunningState
+        from app.modules.billing.models import BillingDunningState, BillingSubscription, SubscriptionStatus
 
         dunning = db.query(BillingDunningState).filter(BillingDunningState.organization_id == organization_id).first()
-        if dunning is not None and dunning.stage == "READ_ONLY":
+        # Only while the subscription really is overdue: a stale READ_ONLY row on a recovered (ACTIVE) org must not lock it.
+        overdue = db.query(BillingSubscription).filter(
+            BillingSubscription.organization_id == organization_id,
+            BillingSubscription.status == SubscriptionStatus.PAST_DUE.value).first() is not None
+        if dunning is not None and dunning.stage == "READ_ONLY" and overdue:
             raise ForbiddenException(
                 "This workspace is read-only and this action is restricted because of an overdue payment. "
                 "Update your payment method to restore full access.",
