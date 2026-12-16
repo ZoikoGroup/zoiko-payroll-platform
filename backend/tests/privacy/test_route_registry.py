@@ -78,6 +78,7 @@ KNOWN_PUBLIC = {
     ("POST", "/api/assist/public/sessions/{session_id}/messages"),
     ("GET", "/api/billing/plans"),
     ("POST", "/api/billing/webhooks/stripe"),
+    ("POST", "/api/billing/webhooks/email"),   # billing-email delivery events; HMAC-signed (EMAIL_WEBHOOK_SECRET)
     # Second sign-in step: reachable only with the single-use, 5-minute
     # mfa_token that /auth/login returns instead of a session (ZP-PRIV B08).
     ("POST", "/api/auth/mfa/challenge"),

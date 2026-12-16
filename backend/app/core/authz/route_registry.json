@@ -2376,6 +2376,20 @@
   },
   {
    "method": "POST",
+   "path": "/api/billing/webhooks/email",
+   "data_class": "public",
+   "action": "create",
+   "resource": "email",
+   "principals": [],
+   "scope_level": "public",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/billing/webhooks/stripe",
    "data_class": "public",
    "action": "create",
@@ -25175,6 +25189,54 @@
    "data_class": "platform",
    "action": "read",
    "resource": "email-preview",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/email-summary",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "email-summary",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/email-suppressions",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "email-suppressions",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/email-suppressions/{suppression_id}/clear",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "clear",
    "principals": [
     "super_admin"
    ],

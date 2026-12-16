@@ -334,6 +334,18 @@ def run_dunning_sweep(db) -> dict:
                 day_key, warn_key, loss = _STAGE_RULES[next_stage]
                 warning = has_sent_notice(db, sub.organization_id, state.entered_at, f"warning:{next_stage}")
                 notice_days = policy[day_key] - policy[warn_key]
+                from app.modules.communications.email_events import undelivered_notice_in_window
+
+                if undelivered_notice_in_window(db, sub.organization_id, warning.sent_at if warning else now):
+                    # The warning "went out" but every copy bounced or was suppressed: nobody was told, so no restriction.
+                    _audit(
+                        db, sub.organization_id, "DUNNING_ADVANCE_BLOCKED_NOTICE_UNDELIVERED",
+                        {"subscription_id": sub.id, "stage": state.stage, "would_advance_to": next_stage,
+                         "warning_sent_at": warning.sent_at.isoformat() if warning else None},
+                    )
+                    db.add(state)
+                    db.commit()
+                    continue
                 if warning is None or (now - warning.sent_at) < timedelta(days=notice_days):
                     _audit(
                         db, sub.organization_id, "DUNNING_ADVANCE_BLOCKED_NO_NOTICE",

@@ -401,6 +401,8 @@ class Settings(BaseSettings):
     # ── Self-service checkout (Stripe) ──────────────────────────────────
     STRIPE_SECRET_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
+    # Shared secret that signs billing-email delivery events (HMAC-SHA256 of the raw body); empty = endpoint rejects all.
+    EMAIL_WEBHOOK_SECRET: str = ""
     STRIPE_CHECKOUT_SUCCESS_URL: str = ""   # frontend route, e.g. .../checkout/success
     STRIPE_CHECKOUT_CANCEL_URL: str = ""    # frontend route, e.g. .../checkout/cancelled
     # Stripe Tax requires a configured account head-office address and tax
