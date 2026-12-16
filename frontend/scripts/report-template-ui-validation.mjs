@@ -213,11 +213,22 @@ check("Belgium maps release-readiness to its Release Readiness tab",
     ["generateUkStatutoryPayRecords", "statutory-pay-records"]]) {
     check(`UK ${fn} posts to /uk/reports/${path}`, svc.includes(`export const ${fn} = `) && svc.includes(`"/api/payroll/uk/reports/${path}"`));
   }
-  check("UK P45 / P60 are per-employee forms", /"uk_employee",\s*\]\.includes\(form\.generator\)/.test(panel));
+  check("UK P45 / P60 are per-employee forms", /"uk_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
   check("UK P60 runs to 5 April; P45 to the leaving date", panel.includes("-04-05") && panel.includes("dateOfLeaving"));
   check("UK EPS / tax month / tax year use the UK period panel",
     panel.includes('["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator)') && panel.includes("<UkPeriodFormPanel"));
   check("UK tax months run 6th - 5th", panel.includes("M${String(i + 1).padStart(2, \"0\")} (6 ${months[i]} – 5 ${months[i + 1]})"));
+}
+
+// France (Bugs 24/25, 2026-12-16): PAS statement per month, certificat de travail per employee, own endpoints.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  check("FR PAS statement is a month form", panel.includes('FR_PAS_MONTHLY: ["month", generateFrPasStatement]')
+    && /\[[^\]]*"fr_month"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+  check("FR certificat de travail is a per-employee form", /"fr_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("fr_employee: generateFrCertificatTravail"));
+  check("FR endpoints", svc.includes('"/api/payroll/france/reports/pas-statement"') && svc.includes('"/api/payroll/france/reports/certificat-de-travail"'));
 }
 
 if (failures.length) {

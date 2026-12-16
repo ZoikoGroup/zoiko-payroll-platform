@@ -420,6 +420,8 @@ POST,/api/payroll/france/pas-rates/import,worker,create,import,org_admin|payroll
 POST,/api/payroll/france/pas-rates/{rate_id}/decision,worker,update,decision,org_admin|payroll_admin,tenant,,,payroll_fr_pas_rates,yes,"per-employee PAS rate (DGFiP); org-entered, second-user approval; ZP-PRIV review"
 GET,/api/payroll/france/readiness,worker,read,readiness,org_admin|payroll_admin|support_temp,tenant,,,payroll_employees|payroll_fr_pas_rates,no,
 GET,/api/payroll/france/readiness,worker,read,readiness,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_fr_pas_rates,no,
+POST,/api/payroll/france/reports/certificat-de-travail,worker,create,certificat-de-travail,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
+POST,/api/payroll/france/reports/pas-statement,worker,create,pas-statement,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 GET,/api/payroll/generated-reports,worker,read,generated-reports,org_admin|payroll_admin|support_temp,tenant,,,payroll_generated_reports,no,
 POST,/api/payroll/generated-reports,worker,create,generated-reports,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 GET,/api/payroll/generated-reports/{generated_report_id},worker,read,generated-reports,org_admin|payroll_admin|support_temp,tenant,,,payroll_generated_reports|payroll_personal_data_access_events,no,

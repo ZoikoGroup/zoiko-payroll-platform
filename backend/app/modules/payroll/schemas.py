@@ -3177,6 +3177,11 @@ class UKEmployeeReportGenerateRequest(BaseModel):
     as_of_date: date  # leaving date for a P45, tax-year-end date for a P60
 
 
+class FREmployeeReportGenerateRequest(BaseModel):
+    report_template_id: int
+    employee_id: int
+
+
 class UKTaxMonthReportGenerateRequest(BaseModel):
     report_template_id: int
     tax_year: str        # e.g. "2026-27"

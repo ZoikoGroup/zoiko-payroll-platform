@@ -138,7 +138,7 @@ from app.modules.payroll.schemas import (
     PRChristmasBonusCalculateRequest, PRChristmasBonusCalculateResponse,
     SalaryTdsClaimCreate, SalaryTdsClaimResponse, SalaryTdsClaimRejectRequest,
     EmployeeBenefitValuationCreate, EmployeeBenefitValuationResponse,
-    UKEmployeeReportGenerateRequest, UKTaxMonthReportGenerateRequest, UKTaxYearReportGenerateRequest, UKEpsGenerateRequest,
+    UKEmployeeReportGenerateRequest, UKTaxMonthReportGenerateRequest, UKTaxYearReportGenerateRequest, FREmployeeReportGenerateRequest, UKEpsGenerateRequest,
     CAPd7aGenerateRequest,
     GYMonthlyReportGenerateRequest, GYAnnualReportGenerateRequest,
     JMAnnualReportGenerateRequest,
@@ -3772,6 +3772,36 @@ def generate_uk_eps(
         no_employees_paid=data.no_employees_paid, final_submission=data.final_submission,
         total_statutory_pay_recovered=data.total_statutory_pay_recovered,
         as_of=data.as_of, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/france/reports/pas-statement", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a France PAS (prélèvement à la source) statement for a calendar month — per employee and totals",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_fr_pas_statement(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_fr_pas_statement(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/france/reports/certificat-de-travail", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a France certificat de travail for an employee who has left",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_fr_certificat_travail(
+    data: FREmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_fr_certificat_travail(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
     )
 
 

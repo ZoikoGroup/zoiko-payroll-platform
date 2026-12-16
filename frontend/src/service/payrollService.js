@@ -1939,6 +1939,22 @@ export const generateUkStatutoryPayRecords = async (payload) => {
   });
 };
 
+// France (Bugs 24/25): the PAS statement per month, the certificat de travail per employee who has left.
+export const generateFrPasStatement = async (payload) => {
+  return await api.post("/api/payroll/france/reports/pas-statement", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateFrCertificatTravail = async (payload) => {
+  return await api.post("/api/payroll/france/reports/certificat-de-travail", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,

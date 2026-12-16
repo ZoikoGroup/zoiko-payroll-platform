@@ -11473,6 +11473,9 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # UK catalogue outputs (Bugs 19/20, 2026-12-16): the PAYE / NIC payment (per tax month) and statutory pay records
     # (per tax year) are built by their own generators; the pension auto-enrolment schedule is per payroll run.
     "UK_PAYE_PAYMENT": [("employer_info", "Employer Information"), ("totals", "PAYE / NIC Due for the Tax Month")],
+    # France catalogue outputs (Bugs 24/25, 2026-12-16).
+    "FR_PAS_MONTHLY": [("employer_info", "Employer"), ("totals", "PAS for the Month")],
+    "FR_CERTIFICAT_TRAVAIL": [("employer_info", "Employer"), ("employee_info", "Employee")],
     "UK_STATUTORY_PAY_RECORDS": [("employer_info", "Employer Information"), ("totals", "Statutory Pay for the Tax Year")],
     "UK_PENSION_AE": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
@@ -13265,6 +13268,9 @@ _CATALOG_GENERATORS = {
     ("UK", "EPS"): "uk_eps",
     ("UK", "UK_PAYE_PAYMENT"): "uk_tax_month",
     ("UK", "UK_STATUTORY_PAY_RECORDS"): "uk_tax_year",
+    # France (Bugs 24/25, 2026-12-16): the PAS statement per month, the certificat de travail per employee.
+    ("FR", "FR_PAS_MONTHLY"): "fr_month",
+    ("FR", "FR_CERTIFICAT_TRAVAIL"): "fr_employee",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -16669,6 +16675,125 @@ def _tt_employee_rows(db: Session, items: list) -> list:
         })
     rows.sort(key=lambda r: r["employeeName"] or "")
     return rows
+
+
+# ── France: PAS statement + certificat de travail (Bugs 24/25, 2026-12-16) ──────────────────────────────────────────
+# The France consolidated catalogue (ZP-FR-ENG-001) lists these; the platform had the payroll register, DSN run summary
+# and net imposable year-to-date only. Figures are read from the frozen fr_calculation_snapshot (never recomputed).
+
+FR_DSN_DUE_DAY = 15                 # DSN (and the PAS it carries) for month M: the 15th of M+1 — the 5th for M5 employers
+
+
+def fr_dsn_due_date(year: int, month: int) -> date:
+    """The DSN / PAS deadline for month M shown in the filing calendar: the 15th of M+1 (the default filing class), moved
+    to the next working day off a weekend (public holidays are not modelled). An employer whose France profile says M5
+    files by the 5th; its own DSN submission uses that date."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, FR_DSN_DUE_DAY))
+
+
+def generate_fr_pas_statement(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """Prélèvement à la source statement for one month: per employee the net imposable, PAS base, rate type and rate and
+    PAS withheld on finalized France payslips paid in the month, from the frozen France calculation, plus the totals and
+    the DSN deadline (the PAS is declared and paid through the month's DSN)."""
+    template = _do_month_template(db, report_template_id, "FR_PAS_MONTHLY", "generate_fr_pas_statement")
+    period_start, period_end = _gy_month_date_range(year, month)
+    items = (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(PayslipItem.organization_id == organization_id, PayslipItem.country_code == "FR",
+                PayrollRun.pay_date >= period_start, PayrollRun.pay_date <= period_end,
+                PayrollRun.status.in_(_DO_REPORT_FINALIZED_STATUSES))
+        .order_by(PayrollRun.pay_date, PayslipItem.id)
+        .all()
+    )
+
+    def num(value) -> Decimal:
+        try:
+            return Decimal(str(value)) if value not in (None, "") else Decimal("0")
+        except Exception:
+            return Decimal("0")
+
+    by_employee: dict = {}
+    for item in items:
+        snap = item.fr_calculation_snapshot or {}
+        if not snap:
+            continue
+        pas = snap.get("pas") or {}
+        row = by_employee.setdefault(item.employee_id, {
+            "employeeId": item.employee_id, "employeeName": item.employee_name,
+            "netImposable": Decimal("0"), "pasBase": Decimal("0"), "pasWithheld": Decimal("0")})
+        row["netImposable"] += num(snap.get("net_imposable"))
+        row["pasBase"] += num((snap.get("bases") or {}).get("pas"))
+        row["pasWithheld"] += num(pas.get("withheld"))
+        row["rateType"] = pas.get("rate_type")          # the latest payslip's rate in the month
+        row["ratePct"] = float(num(pas.get("rate_pct"))) if pas.get("rate_pct") is not None else None
+    from app.core.authz.scopes import organization_scoped
+
+    employees = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id.in_(list(by_employee) or [0]))}
+    rows = []
+    for employee_id, row in by_employee.items():
+        emp = employees.get(employee_id)
+        rows.append({**row, "employeeName": emp.name if emp else row["employeeName"],
+                     "employeeCode": emp.employee_code if emp else None,
+                     "netImposable": float(row["netImposable"]), "pasBase": float(row["pasBase"]),
+                     "pasWithheld": float(row["pasWithheld"])})
+    rows.sort(key=lambda r: r["employeeName"] or "")
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    box_values = {
+        "employer_name": company.name if company else None, "total_employee_count": len(rows),
+        "total_net_imposable": round(sum(r["netImposable"] for r in rows), 2),
+        "total_pas_base": round(sum(r["pasBase"] for r in rows), 2),
+        "total_pas_withheld": round(sum(r["pasWithheld"] for r in rows), 2),
+    }
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "employeeRows": rows,
+        "dueDate": fr_dsn_due_date(year, month).isoformat(),
+        "notes": ["The PAS is declared and paid through the month's DSN: by the 15th of the next month, the 5th for "
+                  "employers in the M5 filing class (France employer profile)."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_fr_certificat_travail(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                                   actor_id: Optional[int] = None) -> GeneratedReport:
+    """Certificat de travail for an employee who has left: the employer (legal name, address, SIREN / SIRET), the employee
+    (name, masked NIR), the employment start and end dates and the job title. Refused when no leaving date is recorded."""
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll.employee_validation import mask_identifier
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "FR_CERTIFICAT_TRAVAIL")
+    if (employee.country_code or "").upper() != "FR":
+        raise BadRequestException("The certificat de travail is only for employees whose country is France.")
+    if not employee.date_of_leaving:
+        raise BadRequestException(
+            f"{employee.name} has no leaving date: a certificat de travail is issued when the employment ends. "
+            "Record the leaving date on the employee first.")
+    profile = organization_scoped(db, EmployerFranceProfile, organization_id).first()
+    establishment = (organization_scoped(db, FranceEstablishment, organization_id)
+                     .filter(FranceEstablishment.is_active.is_(True)).order_by(FranceEstablishment.id).first())
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    cf = employee.compliance_fields or {}
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": {**values,
+                     "legalName": (profile.legal_name if profile else None) or (company.name if company else None),
+                     "address": (profile.address if profile else None) or (company.address if company else None),
+                     "siren": profile.siren if profile else None,
+                     "siret": establishment.siret if establishment else None,
+                     "establishment": establishment.name if establishment else None},
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code,
+                     "nir": mask_identifier(cf.get("nir")), "jobTitle": employee.designation},
+        "employment": {"startDate": employee.date_of_joining.isoformat() if employee.date_of_joining else None,
+                       "endDate": employee.date_of_leaving.isoformat()},
+        "notes": ["Positions held: the platform stores the current job title only.",
+                  "Mentions not stored by the platform (add them before signing where they apply): portability of "
+                  "health and provident cover, and the employer's signature."],
+    }
+    return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered, actor_id)
 
 
 # ── United Kingdom: HMRC PAYE / NIC payment statement + statutory pay records (Bugs 19/20, 2026-12-16) ──────────────

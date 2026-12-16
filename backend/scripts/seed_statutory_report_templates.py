@@ -3558,9 +3558,84 @@ def _fr_templates():
     }
 
 
+def _fr_catalogue_templates():
+    """Bug 24 (2026-12-16): France catalogue outputs, kept apart from the generic register / run summary / YTD preview
+    set above (those follow the "coming soon" template rules). The PAS statement (per month) and certificat de travail
+    (per employee) are built by generate_fr_pas_statement / generate_fr_certificat_travail; the bulletin de paie is per
+    run. Not built: solde de tout compte, attestation employeur, DSN signalements / CRM / corrections."""
+    tax_label = "SIRET / SIREN"
+    pas = _fr("pas_withheld", "PAS Withheld", "pas.withheld")
+    employee_total = _fr("employee_total", "Employee Contributions incl. PAS", "employee_total")
+    employer_total = _fr("employer_total", "Employer Contributions after RGDU (Employer)", "employer_total")
+    return {
+        "FR-PAS-MONTHLY": dict(
+            name="PAS statement (prélèvement à la source)", report_type="FR_PAS_MONTHLY", scope="AGGREGATE",
+            description="Monthly: per employee the net imposable, PAS base, rate type and rate and PAS withheld, and the "
+                        "totals declared in the DSN (by the 15th of the next month, the 5th for M5 employers).",
+            components=[("employer_info", "Employer", [
+                            ("employer_name", "Employer", "text", "EMPLOYER_PROFILE", "name", None),
+                            ("employer_tax_no", tax_label, "text", "EMPLOYER_PROFILE", "tax_no", None)]),
+                        # Real-column placeholders only: values computed by generate_fr_pas_statement.
+                        ("totals", "PAS for the Month", [
+                            ("total_employee_count", "Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                            ("total_net_imposable", "Net Imposable", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                            ("total_pas_base", "PAS Base", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                            ("total_pas_withheld", "PAS Withheld", "currency", "PAYSLIP_ITEM", "tds", None)])]),
+        "FR-BULLETIN-DE-PAIE": dict(
+            name="Bulletin de paie", report_type="FR_PAYSLIP", scope="PER_EMPLOYEE",
+            description="Every payroll: the employee's gross pay, contributions, PAS, net social and net à payer (the "
+                        "payslip PDF with its French details page is also available from Payslips).",
+            components=[_employer(tax_label), _EMPLOYEE,
+                        ("earnings", "Earnings", [_GROSS, _fr("net_imposable", "Net Imposable", "net_imposable")]),
+                        ("deductions", "Employee Deductions", [employee_total, pas,
+                                                                _fr("net_social", "Net Social", "net_social"),
+                                                                _fr("net_a_payer", "Net à Payer", "net_a_payer")]),
+                        ("employer_contributions", "Employer Contributions", [employer_total])]),
+        "FR-CERTIFICAT-DE-TRAVAIL": dict(
+            name="Certificat de travail", report_type="FR_CERTIFICAT_TRAVAIL", scope="PER_EMPLOYEE",
+            description="When employment ends: the employer, the employee, the employment start and end dates and the "
+                        "job title.",
+            components=[("employer_info", "Employer", [
+                            ("employer_name", "Employer", "text", "EMPLOYER_PROFILE", "name", None),
+                            ("employer_tax_no", tax_label, "text", "EMPLOYER_PROFILE", "tax_no", None)]),
+                        ("employee_info", "Employee", [
+                            ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                            ("start_date", "Start Date", "date", "PAYROLL_EMPLOYEE", "date_of_joining", None),
+                            ("end_date", "End Date", "date", "PAYROLL_EMPLOYEE", "date_of_leaving", None)])]),
+    }
+
+
+def fr_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for France's 2026 monthly DSN deadline (Bug 25, 2026-12-16):
+    the DSN run summary and the PAS statement for month M by the 15th of M+1 — the 5th for M5 employers, whose own DSN
+    submission uses that date — a weekend moving to the next working day. Same dates as the reports print."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026") + \
+            " — by the 15th (the 5th for M5 employers)"
+        for report_type in ("FR_DSN_SUMMARY", "FR_PAS_MONTHLY"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.fr_dsn_due_date(2026, month)))
+    return rows
+
+
 def seed_france(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
     print("Seeding France report templates (ZP-FR-ENG-001, Draft)...")
-    return _seed_country(db, "FR", "2026", "URSSAF / DGFiP", "ZP-FR-ENG-001 v1.0", _fr_templates())
+    seeded = _seed_country(db, "FR", "2026", "URSSAF / DGFiP", "ZP-FR-ENG-001 v1.0", _fr_templates())
+    _seed_country(db, "FR", "2026", "URSSAF / DGFiP", "ZP-FR-ENG-001 v1.0", _fr_catalogue_templates())
+    rows = fr_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="FR", reportType=report_type, reportingYear="2026",
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
+    print(f"  France filing calendar: {len(rows)} due dates (Draft, upserted).")
+    return seeded
 
 
 # Italy ───────────────────────────────────────────────────────────────────────

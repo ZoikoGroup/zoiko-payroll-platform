@@ -221,3 +221,15 @@ def test_united_kingdom_forms_use_their_own_generators(db, organization, monkeyp
     assert uk["UK_PAYE_PAYMENT"]["generator"] == "uk_tax_month"
     assert uk["UK_STATUTORY_PAY_RECORDS"]["generator"] == "uk_tax_year"
     assert uk["FPS"]["generator"] == uk["UK_PENSION_AE"]["generator"] == "generic_run"
+
+
+def test_france_pas_statement_and_certificat_use_their_own_generators(db, organization, monkeypatch):
+    """Bugs 24 / 25 (2026-12-16)."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("FR", ["FR"]))
+    for report_type in ("FR_PAS_MONTHLY", "FR_CERTIFICAT_TRAVAIL", "FR_PAYSLIP", "FR_DSN_SUMMARY"):
+        _template(db, f"FR-{report_type}", "FR", report_type, year="2026", status="Active")
+    db.commit()
+    france = _forms(service.list_report_catalog_for_org(db, organization.id), "FR")
+    assert france["FR_PAS_MONTHLY"]["generator"] == "fr_month"
+    assert france["FR_CERTIFICAT_TRAVAIL"]["generator"] == "fr_employee"
+    assert france["FR_PAYSLIP"]["generator"] == france["FR_DSN_SUMMARY"]["generator"] == "generic_run"

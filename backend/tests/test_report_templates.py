@@ -2578,3 +2578,108 @@ def test_uk_filing_calendar_2026_27_has_the_catalogue_due_dates():
     assert rows[("EPS", "M12")] == date(2027, 4, 19) and rows[("UK_PAYE_PAYMENT", "M12")] == date(2027, 4, 22)
     assert rows[("P60", "ANNUAL")] == date(2027, 5, 31)
     assert all(d.weekday() < 5 for (t, _k), d in rows.items() if t == "UK_PAYE_PAYMENT")
+
+
+# ── France Bugs 24 / 25 (2026-12-16): PAS statement, bulletin de paie, certificat de travail, DSN calendar ──────────
+
+def _seed_fr_template(db, template_key, creator, approver):
+    from scripts.seed_statutory_report_templates import _fr_catalogue_templates, _seed_template
+
+    t = _fr_catalogue_templates()[template_key]
+    template = _seed_template(db, template_key=template_key, name=t["name"], report_type=t["report_type"], country="FR",
+                              reporting_year="2026", document_scope=t["scope"], components=t["components"],
+                              description=t["description"])
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def _fr_payslip(db, organization_id, employee, pay_date, *, status="Approved", net_imposable="3966.84", pas_base="3966.84",
+                withheld="472.05", rate_type="NEUTRAL", rate_pct="11.90"):
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status=status)
+    db.add(run)
+    db.commit()
+    item = PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization_id,
+                       employee_name=employee.name, country_code="FR", gross_pay=4833.33, tds=float(withheld),
+                       net_pay=3357.08, total_deductions=1476.25,
+                       fr_calculation_snapshot={"net_imposable": net_imposable, "bases": {"pas": pas_base},
+                                                "pas": {"withheld": withheld, "rate_type": rate_type, "rate_pct": rate_pct},
+                                                "net_a_payer": "3357.08", "contributions": []})
+    db.add(item)
+    db.commit()
+    return run, item
+
+
+def _fr_employee(db, organization_id, code, name, **fields):
+    from app.modules.payroll.models import PayrollEmployee
+
+    employee = PayrollEmployee(organization_id=organization_id, employee_code=code, name=name, country_code="FR",
+                               compliance_fields={"nir": "185057800608436"}, **fields)
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    return employee
+
+
+def test_fr_seeded_templates_pass_the_allow_lists(db, organization):
+    creator = _make_user(db, "creator_frseed@test.example.com")
+    approver = _make_user(db, "approver_frseed@test.example.com")
+    for key in ("FR-PAS-MONTHLY", "FR-BULLETIN-DE-PAIE", "FR-CERTIFICAT-DE-TRAVAIL"):
+        template = _seed_fr_template(db, key, creator, approver)
+        assert template.status == "Active" and template.jurisdiction_country == "FR"
+
+
+def test_fr_pas_statement_reads_the_frozen_calculation_for_the_month(db, organization):
+    creator = _make_user(db, "creator_frpas@test.example.com")
+    approver = _make_user(db, "approver_frpas@test.example.com")
+    _make_company(db, organization.id, country="FR")
+    hugo = _fr_employee(db, organization.id, "FRP1", "Hugo Petit")
+    chloe = _fr_employee(db, organization.id, "FRP2", "Chloé Durand")
+    _fr_payslip(db, organization.id, hugo, date(2026, 7, 31))
+    _fr_payslip(db, organization.id, chloe, date(2026, 7, 31), net_imposable="3800", pas_base="3800", withheld="447.34",
+                rate_type="PERSONALIZED", rate_pct="11.77")
+    _fr_payslip(db, organization.id, hugo, date(2026, 7, 15), status="Draft")          # not finalized
+    _fr_payslip(db, organization.id, hugo, date(2026, 8, 31))                          # next month
+
+    report = service.generate_fr_pas_statement(
+        db, organization.id, _seed_fr_template(db, "FR-PAS-MONTHLY", creator, approver).id, 2026, 7, actor_id=creator.id)
+    rows = {r["employeeName"]: r for r in report.rendered_data["employeeRows"]}
+    assert rows["Hugo Petit"]["pasWithheld"] == 472.05 and rows["Hugo Petit"]["rateType"] == "NEUTRAL"
+    assert rows["Chloé Durand"]["ratePct"] == 11.77 and rows["Chloé Durand"]["netImposable"] == 3800.0
+    assert report.rendered_data["employerTotals"]["total_pas_withheld"] == round(472.05 + 447.34, 2)
+    assert report.rendered_data["dueDate"] == "2026-08-17"                      # Sat 15 Aug -> Mon 17 Aug
+
+
+def test_fr_certificat_de_travail_needs_a_leaving_date_and_masks_the_nir(db, organization):
+    creator = _make_user(db, "creator_frcert@test.example.com")
+    approver = _make_user(db, "approver_frcert@test.example.com")
+    _make_company(db, organization.id, country="FR")
+    template = _seed_fr_template(db, "FR-CERTIFICAT-DE-TRAVAIL", creator, approver)
+    still_employed = _fr_employee(db, organization.id, "FRC1", "Zoé Mercier", date_of_joining=date(2024, 10, 7))
+    with pytest.raises(BadRequestException, match="no leaving date"):
+        service.generate_fr_certificat_travail(db, organization.id, template.id, still_employed.id, actor_id=creator.id)
+
+    left = _fr_employee(db, organization.id, "FRC2", "Hugo Petit", designation="Account Executive",
+                        date_of_joining=date(2024, 10, 7), date_of_leaving=date(2026, 11, 30))
+    report = service.generate_fr_certificat_travail(db, organization.id, template.id, left.id, actor_id=creator.id)
+    assert report.rendered_data["employment"] == {"startDate": "2024-10-07", "endDate": "2026-11-30"}
+    assert report.rendered_data["employee"]["jobTitle"] == "Account Executive"
+    assert report.rendered_data["employee"]["nir"] == "1**********8436"
+    assert "185057800608436" not in str(report.rendered_data)
+
+
+def test_fr_filing_calendar_2026_has_the_dsn_deadline():
+    """Bug 25: no France due dates were seeded at all."""
+    from scripts.seed_statutory_report_templates import fr_filing_calendar_2026
+
+    rows = {(r[0], r[1]): (r[2], r[3]) for r in fr_filing_calendar_2026()}
+    assert len(rows) == 24
+    assert rows[("FR_DSN_SUMMARY", "2026-01")][1] == rows[("FR_PAS_MONTHLY", "2026-01")][1] == date(2026, 2, 16)
+    assert rows[("FR_PAS_MONTHLY", "2026-03")][1] == date(2026, 4, 15)
+    assert rows[("FR_DSN_SUMMARY", "2026-12")][1] == date(2027, 1, 15)
+    assert "the 5th for M5 employers" in rows[("FR_DSN_SUMMARY", "2026-05")][0]
+    assert all(d.weekday() < 5 for _label, d in rows.values())
