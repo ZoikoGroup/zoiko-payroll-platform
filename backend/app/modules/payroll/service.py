@@ -38847,7 +38847,7 @@ def payslip_line_items_coded(data: dict, country: str):
     # country, mislabeling Trinidad's deduction with an India-specific term.
     # Singapore reuses professional_tax for its Self-Help Group deduction
     # (CDAC/ECF/MBMF/SINDA) — see engine/countries/singapore.py.
-    professional_tax_label = {"TT": "Health Surcharge", "SG": "SHG Contribution"}.get(country, "Professional Tax")
+    professional_tax_label = _PROFESSIONAL_TAX_LABELS.get(country, "Professional Tax")
     de_split = data.get("deSocialInsurance") if country == "DE" else None
     for lbl, key in [
         *income_tax_line_items,
@@ -38958,6 +38958,12 @@ def _styled_money(value, symbol, style) -> str:
     number = _styled_number(value, style)
     gap = " " if style["space"] else ""
     return f"{symbol}{gap}{number}" if style["symbolFirst"] else f"{number}{gap}{symbol}"
+
+
+# Countries that reuse the `professional_tax` field for their own deduction (Trinidad's Health Surcharge, Singapore's Self-Help
+# Group fund): one name for the PDF, the on-screen payslip and the run review (frontend PROFESSIONAL_TAX_LABELS; Bug 14A
+# 2026-12-16: the screen called Singapore's SHG "Professional Tax"). tests/test_payslip_country_profile.py keeps them identical.
+_PROFESSIONAL_TAX_LABELS = {"TT": "Health Surcharge", "SG": "SHG Contribution"}
 
 
 # Per-country names of the employee deductions carried on the generic fields (payslip_line_items_coded). The on-screen
@@ -44305,7 +44311,7 @@ def get_dashboard_breakdowns(db: Session, organization_id: int = None, year: int
         "JM": "NIS", "TT": "NIS", "BS": "NIB", "KY": "NIB Pension",
     }.get(country)
     ni_employee_label = "Education Tax" if country == "JM" else "National Insurance"
-    professional_tax_label = "Health Surcharge" if country == "TT" else "Professional Tax"
+    professional_tax_label = _PROFESSIONAL_TAX_LABELS.get(country, "Professional Tax")
     medicare_label = "Medicare Levy Surcharge (MLS)" if country == "AU" else "Medicare"
     # US: federal/state/local shown as three separate slices instead of one
     # combined "Federal Withholding" total — falls back to the combined

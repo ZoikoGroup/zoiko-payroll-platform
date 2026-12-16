@@ -75,13 +75,15 @@ const INCOME_TAX_LABELS = {
 // statutory payroll lines are pension contributions and gratuity accrual.
 // Cayman Islands and Bahamas: no personal income tax at all (their engines always return tds 0), so they
 // must never fall back to India's "TDS" heading on the review screen or the payslip.
-const NO_PAYROLL_INCOME_TAX = new Set(["HK", "SA", "AE", "KY", "BS"]);
+// Singapore (Bug 14A, 2026-12-16): income tax is assessed annually by IRAS, never withheld from pay (singapore.py never sets `tds`).
+const NO_PAYROLL_INCOME_TAX = new Set(["HK", "SA", "AE", "KY", "BS", "SG"]);
 const NO_INCOME_TAX_LABELS = {
   SA: "No income tax withheld (GOSI only)",
   AE: "No personal income tax (UAE)",
   KY: "No income tax (Cayman Islands)",
   BS: "No income tax (Bahamas)",
   HK: "Salaries Tax (not withheld)",
+  SG: "Income Tax (not withheld; IRAS assessment)",
 };
 // Countries whose engine does not use India's PF / ESI / Professional Tax or the UK's Workplace Pension / National Insurance fields as
 // such: they show neutral wording instead of another country's statutory names (never a guessed statute). Their real lines are in
@@ -132,7 +134,8 @@ const SOLIDARITY_SURCHARGE_LABELS = { DE: "Solidaritätszuschlag" };
 // trinidad_and_tobago.py's own comment on that field) — was previously
 // shown under the literal, India-specific "Professional Tax" for every
 // country.
-const PROFESSIONAL_TAX_LABELS = { TT: "Health Surcharge" };
+// Same names as the PDF (service._PROFESSIONAL_TAX_LABELS); Singapore reuses the field for its Self-Help Group fund (Bug 14A).
+const PROFESSIONAL_TAX_LABELS = { TT: "Health Surcharge", SG: "SHG Contribution" };
 // `employeePension`/`niEmployee` are reused/repurposed fields in these
 // Caribbean countries, NOT a literal pension or UK National Insurance —
 // see barbados.py/dominican_republic.py/jamaica.py's own field comments.

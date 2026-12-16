@@ -129,6 +129,10 @@ function groupedNumber(value, code, precision) {
 
 // Currencies shown with their ISO code instead of a symbol: right-to-left Arabic symbols (AED, SAR ...) scramble next to Latin
 // digits in a table or PDF, and one symbol is shared by several currencies (¥: JPY / CNY, kr: DKK / NOK / SEK, ₨: LKR / NPR / PKR).
+// Dollar currencies whose own locale prints a bare "$" (en-SG: "$5,000.00"), shown with their prefixed symbol ("S$5,000.00")
+// so the run review matches the payslip and the PDF (Bug 14A, 2026-12-16: Singapore).
+export const PREFIXED_DOLLAR_CURRENCIES = new Set(['SGD']);
+
 export const ISO_CODE_CURRENCIES = new Set(['AED', 'SAR', 'QAR', 'KWD', 'BHD', 'OMR', 'JPY', 'CNY', 'DKK', 'NOK', 'SEK', 'LKR', 'NPR', 'PKR', 'KYD']);
 export const displaySymbol = (code) => (ISO_CODE_CURRENCIES.has(code) ? code : (CURRENCY_MASTER[code]?.symbol ?? (code || '')));
 
@@ -220,7 +224,7 @@ export function createCurrencyFormatterForCode(code, country) {
     if (n == null || n === "" || isNaN(n)) return "—";
     // The country's own style (same as its payslip and PDF) when a country is given and listed.
     if (styled) return formatMoneyForCountry(n, code, country);
-    if (ISO_CODE_CURRENCIES.has(code)) return formatCurrency(n, code);
+    if (ISO_CODE_CURRENCIES.has(code) || PREFIXED_DOLLAR_CURRENCIES.has(code)) return formatCurrency(n, code);
     try {
       return new Intl.NumberFormat(info?.locale || "en-US", {
         style: "currency",

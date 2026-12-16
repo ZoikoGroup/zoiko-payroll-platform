@@ -518,6 +518,15 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             </div>
             )}
 
+            {!isBlocked && labels.noPayrollIncomeTax && String(payslip.country || "").toUpperCase() === "SG" && (
+            <div className="mb-5 rounded-[8px] border border-border bg-surface p-4 text-[12px] text-foreground-secondary" data-testid="sg-no-withholding-note">
+              <p>
+                No income tax is withheld from this pay. Singapore income tax is assessed annually by IRAS; the employer
+                reports pay on Form IR8A.
+              </p>
+            </div>
+            )}
+
             {!isBlocked && labels.noPayrollIncomeTax && String(payslip.country || "").toUpperCase() === "HK" && (
             <div className="mb-5 space-y-2 rounded-[8px] border border-border bg-surface p-4 text-[12px] text-foreground-secondary">
               <p>

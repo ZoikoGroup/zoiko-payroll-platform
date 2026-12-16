@@ -429,3 +429,20 @@ def test_japanese_pdf_amounts_have_no_decimals():
 
     assert service._get_currency_code("JP") in service._WHOLE_UNIT_CURRENCIES
     assert service._get_currency_code("UK") not in service._WHOLE_UNIT_CURRENCIES
+
+
+def test_professional_tax_field_names_are_identical_on_pdf_and_screen():
+    """Bug 14A (2026-12-16): Singapore's SHG fund rides the professional_tax field; the PDF said "SHG Contribution" while the
+    on-screen payslip and the run review said India's "Professional Tax". One name list on each side, kept identical here."""
+    import re
+    from pathlib import Path
+
+    from app.modules.payroll import service
+
+    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "utils" / "jurisdictionLabels.js").read_text(encoding="utf-8")
+    block = js.split("const PROFESSIONAL_TAX_LABELS = {", 1)[1].split("};", 1)[0]
+    assert dict(re.findall(r'\b([A-Z]{2}):\s*"([^"]+)"', block)) == service._PROFESSIONAL_TAX_LABELS
+    assert service._PROFESSIONAL_TAX_LABELS["SG"] == "SHG Contribution"
+    _earnings, deductions = service.payslip_line_items(
+        {"basicPay": 2200, "hra": 1100, "specialAllowance": 2200, "professionalTax": 19.5, "salary": 5500}, "SG")
+    assert ("SHG Contribution", 19.5) in [(label, float(amount)) for label, amount in deductions]

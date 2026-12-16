@@ -16,6 +16,9 @@ for (const c of ["FR", "AE", "NZ", "JP"]) {
   check(`${c} identity label is not PAN`, getIdentityField({ country: c, complianceFields: {} }).label !== "PAN");
 }
 check("FR income tax is PAS", getPayrollLabels("FR").incomeTax.startsWith("PAS"));
+// Singapore (Bug 14A): the SHG fund is "SHG Contribution" (as on the PDF), and there is no "TDS" column (no withholding).
+check("SG SHG is SHG Contribution", getPayrollLabels("SG").professionalTax === "SHG Contribution");
+check("SG has no payroll income tax", getPayrollLabels("SG").noPayrollIncomeTax === true && !LEAKS.test(getPayrollLabels("SG").incomeTax));
 check("AE has no payroll income tax", getPayrollLabels("AE").noPayrollIncomeTax === true && !/Salaries/.test(getPayrollLabels("AE").incomeTax));
 // Cayman Islands / Bahamas (2026-12-11): no income tax, so never India's "TDS"; Cayman's pension is not the UK Workplace Pension.
 for (const c of ["KY", "BS"]) {

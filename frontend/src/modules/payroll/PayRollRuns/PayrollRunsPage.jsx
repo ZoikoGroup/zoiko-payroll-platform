@@ -13,7 +13,7 @@ import {
   previewPayrollRun,
   CALCULATION_MODE_LABELS,
 } from "../../../service/payrollService";
-import { getCurrencyForJurisdiction, formatCurrency, getCountryNameFromCode } from "../../../utils/currency";
+import { getCurrencyForJurisdiction, formatCurrency, getCountryNameFromCode, PREFIXED_DOLLAR_CURRENCIES } from "../../../utils/currency";
 import { usePayrollSetup } from "../PayrollSetupContext";
 import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountriesContext";
 import { ATTENDANCE_OVERRIDE_MIN_REASON } from "./AttendanceReadinessPanel";
@@ -44,6 +44,8 @@ function createCurrencyFormatter(currencyInfo) {
   }
   return (n) => {
     if (n == null) return "—";
+    // Singapore (Bug 14A): "S$", the same as the payslip, never en-SG's bare "$".
+    if (PREFIXED_DOLLAR_CURRENCIES.has(currencyInfo.code)) return formatCurrency(n, currencyInfo.code);
     return new Intl.NumberFormat(currencyInfo.locale || "en-US", {
       style: "currency",
       currency: currencyInfo.code,
