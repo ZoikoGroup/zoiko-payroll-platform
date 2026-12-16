@@ -247,3 +247,17 @@ def test_barbados_forms_use_the_month_year_and_employee_generators(db, organizat
     assert bb["BB_ANNUAL_PAYE_RETURN"]["generator"] == "bb_year"
     assert bb["BB_NIS_TERMINATION_CERTIFICATE"]["generator"] == "bb_employee"
     assert bb["BB_PAYE_NIS"]["generator"] == "generic_run"
+
+
+def test_ireland_revenue_forms_use_the_month_and_employee_generators(db, organization, monkeypatch):
+    """Bugs 30 / 31 (2026-12-16)."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("IE", ["IE"]))
+    for report_type in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN", "IE_LIABILITY_PAYMENT_RECORD", "IE_RPN_RECORD",
+                        "IE_PAYROLL_SUBMISSION"):
+        _template(db, report_type.replace("_", "-"), "IE", report_type, year="2026", status="Active")
+    db.commit()
+    ie = _forms(service.list_report_catalog_for_org(db, organization.id), "IE")
+    assert all(ie[t]["generator"] == "ie_month" for t in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN",
+                                                          "IE_LIABILITY_PAYMENT_RECORD"))
+    assert ie["IE_RPN_RECORD"]["generator"] == "ie_employee"
+    assert ie["IE_PAYROLL_SUBMISSION"]["generator"] == "generic_run"

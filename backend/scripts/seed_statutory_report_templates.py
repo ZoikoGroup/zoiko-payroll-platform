@@ -729,6 +729,91 @@ def _bb_templates():
     ]
 
 
+def ie_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Ireland's 2026 Revenue deadlines (Bug 31, 2026-12-16;
+    owner-confirmed): the monthly statement, the employer monthly return and the liability payment for month M by the
+    23rd of M+1 via ROS (the 14th otherwise), a weekend moving to the next working day. The payroll submission (on or
+    before each payday) and the RPN record (received from Revenue) have no calendar date."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026") + \
+            " — by the 23rd via ROS (the 14th otherwise)"
+        for report_type in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN", "IE_LIABILITY_PAYMENT_RECORD"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.ie_monthly_due_date(2026, month)))
+    return rows
+
+
+def _ie_templates():
+    """Ireland forms under Revenue's catalogue names (Bug 30, 2026-12-16). The monthly statement, monthly return and
+    liability payment record (per month) and the RPN record (per employee) have their own generators (source columns
+    are real-column placeholders); the payroll submission is per pay run (generic payslip-column generator). Not built:
+    the ROS submission file itself (no Revenue spec in the repository) and correction / replacement submissions (no
+    submission records are stored)."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tax_no", "Revenue PAYE Reference / Employer Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    snap = "ie_calculation_snapshot."
+
+    def monthly(key, name, report_type, description):
+        return dict(template_key=key, name=name, report_type=report_type, document_scope="AGGREGATE",
+                    regulatory_authority="Revenue", description=description,
+                    components=[employer, ("totals", "Revenue Liability for the Month", [
+                        (k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in (
+                            ("total_employee_count", "Employee Count", "number"), ("total_paye", "PAYE", "currency"),
+                            ("total_usc", "USC", "currency"), ("total_prsi", "PRSI (Employee + Employer)", "currency"),
+                            ("total_lpt", "LPT", "currency"), ("total_revenue_liability", "Total Revenue Liability", "currency"))])])
+
+    return [
+        dict(template_key="IE-PAYROLL-SUBMISSION", name="Revenue Payroll Submission", report_type="IE_PAYROLL_SUBMISSION",
+             document_scope="AGGREGATE", regulatory_authority="Revenue",
+             description="Every employee payment: each employee's pay, the RPN applied, PAYE, USC, PRSI and LPT for the "
+                         "pay run (the ROS submission file itself is filed through ROS).",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + [
+                     ("period_label", "Period", "text", "PAYROLL_RUN", "period_label", None),
+                     ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None)]),
+                 ("employee_info", "Employee Information", [
+                     ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("rpn_number", "RPN Applied", "text", "PAYSLIP_ITEM_JSON", snap + "rpn.rpn_number", None),
+                     ("paye_basis", "Calculation Basis", "text", "PAYSLIP_ITEM_JSON", snap + "paye.basis", None)]),
+                 ("earnings", "Pay", [("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None)]),
+                 ("deductions", "PAYE, USC, PRSI and LPT", [
+                     ("paye", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("usc", "USC", "currency", "PAYSLIP_ITEM_JSON", snap + "usc.amount", None),
+                     ("prsi_employee", "PRSI (Employee)", "currency", "PAYSLIP_ITEM_JSON", snap + "prsi.employee", None),
+                     ("lpt", "LPT", "currency", "PAYSLIP_ITEM_JSON", snap + "lpt.amount", None)]),
+                 ("employer_contributions", "Employer PRSI", [
+                     ("prsi_employer", "PRSI (Employer)", "currency", "PAYSLIP_ITEM_JSON", snap + "prsi.employer", None)]),
+                 ("totals", "Run Totals", [
+                     ("total_paye", "Total PAYE", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
+                     ("total_usc", "Total USC", "currency", "PAYSLIP_ITEM_JSON", snap + "usc.amount", "SUM_RUN"),
+                     ("total_prsi_employee", "Total PRSI (Employee)", "currency", "PAYSLIP_ITEM_JSON", snap + "prsi.employee", "SUM_RUN"),
+                     ("total_prsi_employer", "Total PRSI (Employer)", "currency", "PAYSLIP_ITEM_JSON", snap + "prsi.employer", "SUM_RUN"),
+                     ("total_lpt", "Total LPT", "currency", "PAYSLIP_ITEM_JSON", snap + "lpt.amount", "SUM_RUN")]),
+             ]),
+        dict(template_key="IE-RPN-RECORD", name="Revenue Payroll Notification (RPN) Record", report_type="IE_RPN_RECORD",
+             document_scope="PER_EMPLOYEE", regulatory_authority="Revenue",
+             description="On onboarding and whenever Revenue updates it: every RPN held for the employee (tax credits, "
+                         "rate band, calculation basis, LPT), the current one marked.",
+             components=[employer, ("employee_info", "Employee Information", [
+                 ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None)])]),
+        monthly("IE-REVENUE-STATEMENT-MONTHLY", "Revenue Monthly Statement", "IE_REVENUE_STATEMENT_MONTHLY",
+                "Monthly: the employer's PAYE, USC, PRSI and LPT liability from the month's payroll, to compare with "
+                "Revenue's own statement in ROS (by the 23rd of the next month via ROS, the 14th otherwise)."),
+        monthly("IE-MONTHLY-RETURN", "Employer Monthly Statutory Return", "IE_MONTHLY_RETURN",
+                "Monthly: confirms the employer's statutory liability against Revenue's statement (lines to accept or "
+                "amend it)."),
+        monthly("IE-LIABILITY-PAYMENT-RECORD", "Revenue Liability Payment Record", "IE_LIABILITY_PAYMENT_RECORD",
+                "Monthly: the PAYE, USC, PRSI and LPT due, the due date and lines for the payment date, amount and ROS "
+                "reference (quarterly / annual remitters combine months)."),
+    ]
+
+
 def _bs_templates():
     """The Bahamas records and payment outputs (ZP-BS-ENG-001 §1, items 3-7).
     Items 3, 4, 6 and 7 are per payroll run (generic payslip-column
@@ -2654,6 +2739,21 @@ def run():
                 ]),
             ],
         )
+
+        # Bug 30 / 31 (2026-12-16): Revenue's catalogue forms (seeded from a list, so the six ROS calls above stay
+        # what test_ireland_statutory_catalog checks) and the monthly ROS deadlines, Draft.
+        print("Seeding Ireland Revenue payroll submission, RPN record, monthly statement, monthly return, payment record...")
+        for t in _ie_templates():
+            _seed_template(db, country="IE", reporting_year="2026", **t)
+        ie_rows = ie_filing_calendar_2026()
+        for report_type, period_key, period_label, due in ie_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="IE", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  Ireland filing calendar: {len(ie_rows)} due dates (Draft, upserted).")
 
         print("\nDone. All templates are in Draft status — a Super Admin still needs to review, Approve, Publish, and Activate each one before Organizations can generate against it.")
     finally:

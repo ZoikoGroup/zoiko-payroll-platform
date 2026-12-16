@@ -3776,6 +3776,66 @@ def generate_uk_eps(
 
 
 @payroll_router.post(
+    "/ireland/reports/revenue-statement", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland Revenue monthly statement (PAYE, USC, PRSI, LPT liability) for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_revenue_statement(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_revenue_statement(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/monthly-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland employer monthly statutory return for a month, with confirmation lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_monthly_return(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_monthly_return(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/liability-payment-record", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland Revenue liability payment record for a month — amount due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_liability_payment_record(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_liability_payment_record(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/rpn-record", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland RPN record for one employee — every Revenue Payroll Notification held",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_rpn_record(
+    data: NLEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_rpn_record(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/barbados/reports/annual-paye-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate the Barbados annual PAYE third-party return for a calendar year — one row per employee",
     dependencies=[Depends(get_current_payroll_operator)],

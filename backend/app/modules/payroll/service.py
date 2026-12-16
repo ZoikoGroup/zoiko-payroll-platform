@@ -11483,6 +11483,14 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "BB_ANNUAL_PAYE_RETURN": [("employer_info", "Employer Information"), ("totals", "Employer Totals for the Year")],
     "BB_NIS_PAYMENT_RECORD": [("employer_info", "Employer Information"), ("totals", "NIS Due for the Month")],
     "BB_NIS_TERMINATION_CERTIFICATE": [("employer_info", "Employer Information"), ("employee_info", "Employee Information")],
+    # Ireland catalogue outputs (Bugs 30/31, 2026-12-16).
+    **{t: [("employer_info", "Employer Information"), ("totals", "Revenue Liability for the Month")]
+       for t in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN", "IE_LIABILITY_PAYMENT_RECORD")},
+    "IE_RPN_RECORD": [("employer_info", "Employer Information"), ("employee_info", "Employee Information")],
+    "IE_PAYROLL_SUBMISSION": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"), ("earnings", "Pay"),
+        ("deductions", "PAYE, USC, PRSI and LPT"), ("employer_contributions", "Employer PRSI"), ("totals", "Run Totals"),
+    ],
     **{t: [("employer_info", "Employer")] for t in ("NL_LOONAANGIFTE", "NL_LOONAANGIFTE_CORRECTION", "NL_NIHILAANGIFTE",
                                                    "NL_JAAROPGAAF")},
     "UK_STATUTORY_PAY_RECORDS": [("employer_info", "Employer Information"), ("totals", "Statutory Pay for the Tax Year")],
@@ -13286,6 +13294,9 @@ _CATALOG_GENERATORS = {
     **{("BB", t): "bb_month" for t in ("BB_TAMIS_MONTHLY_PAYE", "BB_NIS_EARNINGS_SCHEDULE", "BB_NIS_PAYMENT_RECORD")},
     ("BB", "BB_ANNUAL_PAYE_RETURN"): "bb_year",
     ("BB", "BB_NIS_TERMINATION_CERTIFICATE"): "bb_employee",
+    # Ireland (Bugs 30/31, 2026-12-16): Revenue monthly forms per month, the RPN record per employee.
+    **{("IE", t): "ie_month" for t in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN", "IE_LIABILITY_PAYMENT_RECORD")},
+    ("IE", "IE_RPN_RECORD"): "ie_employee",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -16691,6 +16702,171 @@ def _tt_employee_rows(db: Session, items: list) -> list:
         })
     rows.sort(key=lambda r: r["employeeName"] or "")
     return rows
+
+
+# ── Ireland: Revenue monthly statement, monthly return, liability payment record, RPN record (Bugs 30/31, 2026-12-16) ─
+# The Ireland catalogue (ZP-IE-ENG-001) names Revenue's own forms; the platform had six ROS-style schedules. Figures are
+# read from the frozen ie_calculation_snapshot on finalized Irish payslips (PAYE is the `tds` column); RPNs are the
+# stored Revenue snapshots. The ROS submission file itself and correction / replacement submissions are not built.
+
+_IE_REPORT_FINALIZED_STATUSES = (PayrollStatus.APPROVED, PayrollStatus.AUTHORIZED, PayrollStatus.PAID, PayrollStatus.CLOSED)
+IE_ROS_DUE_DAY = 23                 # monthly statement / return / payment for month M via ROS: the 23rd of M+1 (14th otherwise)
+
+
+def ie_monthly_due_date(year: int, month: int) -> date:
+    """Revenue's monthly deadline for month M as filed and paid through ROS: the 23rd of M+1 (the 14th otherwise), a
+    weekend moving to the next working day."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, IE_ROS_DUE_DAY))
+
+
+def _ie_month_liabilities(db: Session, organization_id: int, year: int, month: int) -> dict:
+    """The month's Revenue liabilities from finalized Irish payslips paid in the month: PAYE, USC, PRSI (employee and
+    employer) and LPT, plus MyFutureFund shown apart (not a Revenue liability)."""
+    period_start, period_end = _gy_month_date_range(year, month)
+    items = (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(PayslipItem.organization_id == organization_id, PayslipItem.country_code == "IE",
+                PayrollRun.pay_date >= period_start, PayrollRun.pay_date <= period_end,
+                PayrollRun.status.in_(_IE_REPORT_FINALIZED_STATUSES))
+        .all()
+    )
+
+    def num(value) -> Decimal:
+        try:
+            return Decimal(str(value)) if value not in (None, "") else Decimal("0")
+        except Exception:
+            return Decimal("0")
+
+    z = Decimal("0")
+    totals = {k: z for k in ("paye", "usc", "prsiEmployee", "prsiEmployer", "lpt", "mffEmployee", "mffEmployer")}
+    for item in items:
+        snap = item.ie_calculation_snapshot or {}
+        totals["paye"] += num(item.tds)
+        totals["usc"] += num((snap.get("usc") or {}).get("amount"))
+        totals["prsiEmployee"] += num((snap.get("prsi") or {}).get("employee"))
+        totals["prsiEmployer"] += num((snap.get("prsi") or {}).get("employer"))
+        totals["lpt"] += num((snap.get("lpt") or {}).get("amount"))
+        totals["mffEmployee"] += num((snap.get("myfuturefund") or {}).get("employee"))
+        totals["mffEmployer"] += num((snap.get("myfuturefund") or {}).get("employer"))
+    out = {k: float(v) for k, v in totals.items()}
+    out["revenueLiability"] = float(sum((totals[k] for k in ("paye", "usc", "prsiEmployee", "prsiEmployer", "lpt")), z))
+    out["employeeCount"] = len({i.employee_id for i in items})
+    out["payslipCount"] = len(items)
+    return out
+
+
+def _ie_box_values(db: Session, organization_id: int, liabilities: dict) -> dict:
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    return {
+        "employer_name": company.name if company else None, "employer_tax_no": company.tax_no if company else None,
+        "total_employee_count": liabilities["employeeCount"], "total_paye": liabilities["paye"],
+        "total_usc": liabilities["usc"], "total_prsi": round(liabilities["prsiEmployee"] + liabilities["prsiEmployer"], 2),
+        "total_lpt": liabilities["lpt"], "total_revenue_liability": round(liabilities["revenueLiability"], 2),
+    }
+
+
+def _ie_latest_report(db: Session, organization_id: int, report_type: str, period_key: str):
+    return (db.query(GeneratedReport)
+            .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == report_type,
+                    GeneratedReport.reporting_period == period_key, GeneratedReport.status == "Generated")
+            .order_by(GeneratedReport.id.desc()).first())
+
+
+def generate_ie_revenue_statement(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                  actor_id: Optional[int] = None) -> GeneratedReport:
+    """Revenue monthly statement: the employer's PAYE, USC, PRSI and LPT liability for the month built from the month's
+    finalized payroll (what the payroll submissions reported), with the ROS deadline."""
+    template = _do_month_template(db, report_template_id, "IE_REVENUE_STATEMENT_MONTHLY", "generate_ie_revenue_statement")
+    liabilities = _ie_month_liabilities(db, organization_id, year, month)
+    rendered = _do_month_base(db, template, year, month, _ie_box_values(db, organization_id, liabilities))
+    rendered.update({
+        "liabilities": liabilities,
+        "dueDate": ie_monthly_due_date(year, month).isoformat(),
+        "notes": ["Revenue's own monthly statement is generated in ROS from the payroll submissions; compare it with "
+                  "these figures before accepting it. Deadline: the 23rd of the next month via ROS (the 14th otherwise).",
+                  "MyFutureFund contributions are shown for information: they are not a Revenue liability."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ie_monthly_return(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                               actor_id: Optional[int] = None) -> GeneratedReport:
+    """Employer monthly statutory return: the month's liability (as the monthly statement), the link to that month's
+    generated statement and blank lines to confirm or amend Revenue's statement."""
+    template = _do_month_template(db, report_template_id, "IE_MONTHLY_RETURN", "generate_ie_monthly_return")
+    liabilities = _ie_month_liabilities(db, organization_id, year, month)
+    statement = _ie_latest_report(db, organization_id, "IE_REVENUE_STATEMENT_MONTHLY", f"{year}-{month:02d}")
+    rendered = _do_month_base(db, template, year, month, _ie_box_values(db, organization_id, liabilities))
+    rendered.update({
+        "liabilities": liabilities,
+        "dueDate": ie_monthly_due_date(year, month).isoformat(),
+        "statement": {"reportId": statement.id, "liability": (statement.rendered_data or {}).get("liabilities", {}).get("revenueLiability")}
+        if statement else None,
+        "confirmation": {"statementAccepted": None, "amendedLiability": None, "confirmedOn": None, "confirmedBy": None},
+        "notes": [] if statement else [f"No monthly statement has been generated for {year}-{month:02d} yet."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ie_liability_payment_record(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                         actor_id: Optional[int] = None) -> GeneratedReport:
+    """Revenue liability payment record for a month: the amount due (PAYE, USC, PRSI, LPT), the due date and blank lines
+    for the payment date, amount and ROS reference. Monthly: the employer's remitter frequency is not stored, so a
+    quarterly or annual remitter combines the months it covers."""
+    template = _do_month_template(db, report_template_id, "IE_LIABILITY_PAYMENT_RECORD", "generate_ie_liability_payment_record")
+    liabilities = _ie_month_liabilities(db, organization_id, year, month)
+    rendered = _do_month_base(db, template, year, month, _ie_box_values(db, organization_id, liabilities))
+    rendered.update({
+        "amountDue": {k: liabilities[k] for k in ("paye", "usc", "prsiEmployee", "prsiEmployer", "lpt")}
+        | {"total": round(liabilities["revenueLiability"], 2)},
+        "dueDate": ie_monthly_due_date(year, month).isoformat(),
+        "payment": {"paidOn": None, "amountPaid": None, "rosReference": None, "paidBy": None},
+        "notes": ["Complete the payment lines when Revenue is paid and keep the ROS confirmation with this record.",
+                  "Quarterly and annual remitters combine the months their payment covers."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ie_rpn_record(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                           actor_id: Optional[int] = None) -> GeneratedReport:
+    """RPN record for one employee: every Revenue Payroll Notification held (RPN number, issued, tax year, calculation
+    basis, tax credit and standard rate band annual / per period, LPT instruction and rate), the latest current one
+    marked. Received from Revenue and stored as issued — never typed in or recomputed (IE-045). PPSN masked."""
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll.employee_validation import mask_identifier
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "IE_RPN_RECORD")
+    if (employee.country_code or "").upper() != "IE":
+        raise BadRequestException("The RPN record is only for employees whose country is Ireland.")
+    snapshots = (organization_scoped(db, IrelandRpnSnapshot, organization_id)
+                 .filter(IrelandRpnSnapshot.employee_id == employee.id)
+                 .order_by(IrelandRpnSnapshot.issued_at, IrelandRpnSnapshot.id).all())
+    current = [r for r in snapshots if not r.is_stale]
+    current_id = current[-1].id if current else None
+
+    def money(value):
+        return float(value) if value is not None else None
+
+    rows = [{"snapshotId": r.id, "rpnNumber": r.rpn_number, "issuedAt": r.issued_at.isoformat() if r.issued_at else None,
+             "taxYear": r.tax_year, "calculationBasis": r.calculation_basis, "taxCredit": money(r.tax_credit),
+             "standardRateBand": money(r.standard_rate_band), "taxCreditPeriod": money(r.tax_credit_period),
+             "standardRateBandPeriod": money(r.standard_rate_band_period), "lptInstructed": bool(r.lpt_instructed),
+             "lptRatePct": money(r.lpt_rate_pct), "stale": bool(r.is_stale), "current": r.id == current_id}
+            for r in snapshots]
+    cf = employee.compliance_fields or {}
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code,
+                     "ppsn": mask_identifier(cf.get("ppsn"))},
+        "rpns": rows,
+        "current": next((r for r in rows if r["current"]), None),
+        "notes": [] if rows else ["No RPN is held for this employee: payroll applies the emergency basis until Revenue "
+                                  "issues one."],
+    }
+    return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered, actor_id)
 
 
 # ── Barbados: annual PAYE third-party return, NIS payment record, NIS termination certificate (Bugs 28/29, 2026-12-16) ─

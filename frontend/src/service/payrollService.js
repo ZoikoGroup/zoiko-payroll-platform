@@ -2002,6 +2002,38 @@ export const generateBbNisTerminationCertificate = async (payload) => {
   });
 };
 
+// Ireland (Bugs 30/31): Revenue monthly statement, monthly return and payment record per month; RPN record per employee.
+export const generateIeRevenueStatement = async (payload) => {
+  return await api.post("/api/payroll/ireland/reports/revenue-statement", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateIeMonthlyReturn = async (payload) => {
+  return await api.post("/api/payroll/ireland/reports/monthly-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateIeLiabilityPaymentRecord = async (payload) => {
+  return await api.post("/api/payroll/ireland/reports/liability-payment-record", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateIeRpnRecord = async (payload) => {
+  return await api.post("/api/payroll/ireland/reports/rpn-record", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,

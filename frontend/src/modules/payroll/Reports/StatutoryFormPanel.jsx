@@ -27,6 +27,10 @@ import {
   generateBbNisPaymentRecord,
   generateBbAnnualPayeReturn,
   generateBbNisTerminationCertificate,
+  generateIeRevenueStatement,
+  generateIeMonthlyReturn,
+  generateIeLiabilityPaymentRecord,
+  generateIeRpnRecord,
   generateCaEmployeeForm,
   generateGyForm2,
   generateIndiaForm122,
@@ -65,6 +69,7 @@ import INForm138Panel from "./INForm138Panel";
 //   nl_employee               Netherlands Model opgaaf statement per employee
 //   bb_month / bb_year / bb_employee  Barbados TAMIS PAYE, NIS schedule, NIS payment per month / annual PAYE return per
 //                             year / NIS termination certificate per employee who has left
+//   ie_month / ie_employee    Ireland Revenue monthly statement, monthly return, payment record per month / RPN record
 //   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
 //                             NIS remittance) or per year (PAYE annual return / TD4 summary)
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
@@ -234,7 +239,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
       const byEmployee = {
         ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate,
         fr_employee: generateFrCertificatTravail, nl_employee: generateNlModelOpgaaf,
-        bb_employee: generateBbNisTerminationCertificate,
+        bb_employee: generateBbNisTerminationCertificate, ie_employee: generateIeRpnRecord,
       };
       // UK (Bug 19): a P60 covers the tax year to 5 April; a P45 runs to the employee's leaving date.
       const ukAsOf = () => {
@@ -336,6 +341,9 @@ const PERIOD_GENERATORS = {
   BB_NIS_EARNINGS_SCHEDULE: ["month", generateBbNisEarningsSchedule],
   BB_NIS_PAYMENT_RECORD: ["month", generateBbNisPaymentRecord],
   BB_ANNUAL_PAYE_RETURN: ["year", generateBbAnnualPayeReturn],
+  IE_REVENUE_STATEMENT_MONTHLY: ["month", generateIeRevenueStatement],
+  IE_MONTHLY_RETURN: ["month", generateIeMonthlyReturn],
+  IE_LIABILITY_PAYMENT_RECORD: ["month", generateIeLiabilityPaymentRecord],
   PR_499R1B: ["quarter", generatePr499r1b],
   PR_941: ["quarter", generatePr941],
   PR_DTRH_QUARTERLY: ["quarter", generatePrDtrhQuarterly],
@@ -475,7 +483,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
-    "uk_employee", "fr_employee", "nl_employee", "bb_employee",
+    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "ie_employee",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -512,7 +520,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "pr_quarter", "pr_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "pr_quarter", "pr_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
