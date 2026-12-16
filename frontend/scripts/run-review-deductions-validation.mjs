@@ -80,6 +80,19 @@ check("JP shows each named deduction", ["Health Insurance", "Employees' Pension 
 check("JP: no 'Other deductions' when the lines add up", !jpLabels.includes("Other deductions"));
 check("JP: 753,333 - 55,020 - 100,479 = 597,834", rd.reviewRowDifference(jp[0]) === 0 && jp[0].monthlyNet === 597834);
 
+// France (Bug 19): each employee contribution is its own column with the payslip's name, no "Other deductions".
+// Hugo Petit: gross 4 833,33 -> PAS 472,05; contributions 1 004,20 (10 lines); net 3 357,08.
+const frLines = [["vieillesse_capped", "Old-Age Capped", 276.35], ["vieillesse_uncapped", "Old-Age Uncapped", 19.33],
+  ["agirc_t1", "Agirc-Arrco T1", 126.16], ["agirc_t2", "Agirc-Arrco T2", 71.57], ["ceg_t1", "CEG T1", 34.44], ["ceg_t2", "CEG T2", 8.95],
+  ["cet", "CET", 6.77], ["csg_deductible", "CSG Deductible", 322.92], ["csg_nondeductible", "CSG Non-Deductible", 113.97], ["crds", "CRDS", 23.74]];
+const frRow = row("FR", 9, { gross: 4833.33, tax: 472.05, snapshotOnly: 1004.20 });
+frRow.raw.deductionLines = frLines.map(([f, label, amount]) => ({ code: `snapshot_fr_${f}`, label, amount }));
+const fr = rd.withDeductionColumns([frRow], "FR", () => []);
+const frLabels = fr[0].contribComponents.map((c) => c.label);
+check("FR shows each contribution with the payslip's name", frLines.every(([, l]) => frLabels.includes(l)));
+check("FR: no 'Other deductions' when the lines add up", !frLabels.includes("Other deductions"));
+check("FR: 4 833,33 - 472,05 - 1 004,20 = 3 357,08", rd.reviewRowDifference(fr[0]) === 0 && fr[0].monthlyNet === 3357.08);
+
 // A country's explicit list is kept as is
 const inRows = rd.withDeductionColumns([row("IN", 1, { gross: 50000, tax: 2000, pf: 1800, esi: 0, pt: 200 })], "IN",
   () => [{ id: "pf", label: "PF", previewField: "monthlyPf" }, { id: "esi", label: "ESI", previewField: "monthlyEsi" }, { id: "pt", label: "PT", previewField: "monthlyPt" }]);

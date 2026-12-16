@@ -10642,6 +10642,29 @@ _FR_EMPLOYER_FAMILIES = (
     ("versement_mobilite", "Mobility Levy"), ("agirc_t1", "Agirc-Arrco T1"), ("agirc_t2", "Agirc-Arrco T2"),
     ("ceg_t1", "CEG T1"), ("ceg_t2", "CEG T2"), ("cet", "CET"), ("apec", "APEC"),
 )
+
+
+def _fr_employee_deduction_lines(contributions) -> list:
+    """[(code, label, amount)] of a France payslip's employee contributions, one line per family (Old-Age Capped, Agirc-Arrco T1,
+    CSG Deductible, ...), summed from the engine's contribution lines as stored and never recomputed; zero lines omitted. PAS is
+    the `tds` line. Bug 19 (2026-12-16): without these the on-screen payslip listed only PAS and the run review one "Other
+    deductions" figure. Read by the on-screen payslip, the PDF, payslip templates and the run review, so all show the same lines."""
+    totals: Dict[str, Decimal] = {}
+    for c in contributions or []:
+        try:
+            ee = Decimal(str((c or {}).get("ee") or 0))
+        except Exception:
+            ee = Decimal("0")
+        if ee:
+            family = str((c or {}).get("family") or "other")
+            totals[family] = totals.get(family, Decimal("0")) + ee
+    labels = dict(_FR_EMPLOYEE_FAMILIES)
+    order = [f for f, _l in _FR_EMPLOYEE_FAMILIES] + sorted(f for f in totals if f not in labels)
+    return [(f"snapshot_fr_{family}", labels.get(family) or family.replace("_", " ").title(),
+             float(totals[family].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)))
+            for family in order if totals.get(family, Decimal("0")) > 0]
+
+
 _PAYSLIP_ITEM_JSON_FIELD_CATALOG["FR"] = {
     _FR_SNAP + "net_social": ("Net Social", "currency", True),
     _FR_SNAP + "net_imposable": ("Net Imposable (taxable net)", "currency", True),
@@ -23194,7 +23217,10 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # shows each as its own column instead of one "Other deductions" figure. [] for other countries.
                 "deductionLines": ([{"code": code, "label": label, "amount": amount} for code, label, amount
                                     in _jp_deduction_lines({"jpCalculationSnapshot": getattr(calc, "jp_result", None)})]
-                                   if emp_country == "JP" else []),
+                                   if emp_country == "JP" else
+                                   [{"code": code, "label": label, "amount": amount} for code, label, amount
+                                    in _fr_employee_deduction_lines(getattr(calc, "fr_contributions", None))]
+                                   if emp_country == "FR" else []),
                 "monthlyNet": float(calc.net_pay),
                 "employerPf": float(calc.employer_pf),
                 "employerEps": float(calc.employer_eps),
@@ -38062,8 +38088,12 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
             if (item.country_code or country) == "BE" and item.be_calculation_snapshot else None),
         # Ireland: USC / PRSI / MyFutureFund / LPT kept only in the frozen ie_calculation_snapshot (PAYE is `tds`); IE only.
         "ieDeductions": _ie_payslip_deductions(item) if (item.country_code or country) == "IE" else None,
+        # France (Bug 19): the employee contribution lines kept only in the frozen fr_calculation_snapshot (PAS is `tds`); FR only.
+        "frDeductions": ([{"code": code, "label": label, "amount": amount} for code, label, amount
+                          in _fr_employee_deduction_lines((item.fr_calculation_snapshot or {}).get("contributions"))]
+                         if (item.country_code or country) == "FR" and item.fr_calculation_snapshot else None),
     }
-    # The snapshot-only deduction lines the PDF prints (PL / MY / SE / IE / JP), so the on-screen payslip lists the same lines.
+    # The snapshot-only deduction lines the PDF prints (PL / MY / SE / IE / JP / FR), so the on-screen payslip lists the same lines.
     out["snapshotDeductionLines"] = _payslip_snapshot_deduction_lines(
         out, str(item.country_code or country or "").strip().upper())
     return out
@@ -38804,7 +38834,7 @@ def payslip_line_items_coded(data: dict, country: str):
         "AU": "PAYG Withholding", "DE": "Lohnsteuer", "CA": "Federal Tax",
         # Ireland (ZP-IE-ENG-001) routes PAYE through `tds`; without this row
         # an Irish payslip read the "TDS" default, which is India's term.
-        "IE": "PAYE", "FR": "Prélèvement à la Source",
+        "IE": "PAYE", "FR": "PAS (income tax at source)",   # Bug 19: the screen and run review label (jurisdictionLabels.js)
         # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
         # real terms verified from each country's own engine module
         # docstring (engine/countries/*.py), not guessed. Bahamas/Cayman
@@ -39132,7 +39162,7 @@ def _ie_payslip_deductions(item) -> Optional[dict]:
 
 
 def _payslip_snapshot_deduction_lines(data: dict, country: str) -> list:
-    """[{code, label, amount}] of the employee deductions a payslip keeps only in its frozen calculation (PL / MY / SE / IE / JP),
+    """[{code, label, amount}] of the employee deductions a payslip keeps only in its frozen calculation (PL / MY / SE / IE / JP / FR),
     exactly the lines the PDF prints, so the on-screen payslip shows the same lines from one source."""
     lines = list(_snapshot_deduction_lines(data, country, with_codes=True))
     if country == "JP":
@@ -39195,13 +39225,17 @@ def _snapshot_deduction_lines(data: dict, country: str, with_codes: bool = False
         lines.append(("snapshot_ie_prsi_employee", "PRSI (Employee)", amount(ie.get("prsiEmployee"))))
         lines.append(("snapshot_ie_mff_employee", "MyFutureFund (Employee)", amount(ie.get("myFutureFundEmployee"))))
         lines.append(("snapshot_ie_lpt", "Local Property Tax", amount(ie.get("lpt"))))
+    elif country == "FR":
+        for line in data.get("frDeductions") or []:
+            lines.append((line.get("code"), line.get("label"), amount(line.get("amount"))))
     if with_codes:
         return [(code, label, value) for code, label, value in lines if value > 0]
     return [(label, value) for _code, label, value in lines if value > 0]
 
 
-def _render_fr_payslip_pdf_or_none(db, data, item, run, company_name, company_address):
-    """France payslip PDF from the frozen engine snapshot and the employer profile / establishment; None -> generic layout."""
+def _fr_payslip_details_view_or_none(db, data, item, run, company_name, company_address):
+    """The France detail page's data (france_payslip_pdf.fr_payslip_view) from the frozen engine snapshot and the employer profile /
+    establishment; None when there is no snapshot or its lines do not reconcile (then only the standard page 1 is printed)."""
     from app.core.authz.scopes import organization_scoped
     from app.modules.payroll import france_payslip_pdf as _fr
     snap = getattr(item, "fr_calculation_snapshot", None)
@@ -39233,9 +39267,7 @@ def _render_fr_payslip_pdf_or_none(db, data, item, run, company_name, company_ad
         full_time_hours=full_time, company_name=company_name, company_address=company_address,
         period_label=run.period_label, period_start=run.period_start, period_end=run.period_end, pay_date=run.pay_date,
         employee_family_labels=dict(_FR_EMPLOYEE_FAMILIES), employer_family_labels=dict(_FR_EMPLOYER_FAMILIES))
-    if view is None:
-        return None
-    return _fr.render_fr_payslip(view)
+    return view
 
 
 def _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address):
@@ -39410,12 +39442,11 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # below is India's (HRA, LOP, NEFT) and has no CFDI / payment states.
     if country == "MX" or (item.country_code or "").upper() == "MX":
         return _render_mx_payslip_pdf_bytes(db, data, item, run, company_name, company_address)
-    # France (bulletin de paie): its own document with every contribution line, the PAS block and the French header. If the
-    # lines cannot be reconciled with the stored total the generic layout is kept (never print a statement that does not add up).
-    if country == "FR" or (item.country_code or "").upper() == "FR":
-        _fr_pdf = _render_fr_payslip_pdf_or_none(db, data, item, run, company_name, company_address)
-        if _fr_pdf is not None:
-            return _fr_pdf
+    # France (Bug 19, 2026-12-16): the standard layout below, like every other country, with each employee contribution line and PAS
+    # as deductions (frDeductions); page 2 carries the French statutory detail (bases and rates, PAS block, nets, employer
+    # contributions). No page 2 when the snapshot's lines do not reconcile with the stored total (never print one that does not add up).
+    _fr_details = (_fr_payslip_details_view_or_none(db, data, item, run, company_name, company_address)
+                   if country == "FR" or (item.country_code or "").upper() == "FR" else None)
     # United Arab Emirates: lists the employee deduction lines the AE engine calculated (pension with base / rate), the employer
     # contributions in their own section, and "No deductions" when there are none; the generic layout if they do not reconcile.
     if country == "AE" or (item.country_code or "").upper() == "AE":
@@ -39537,6 +39568,17 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         _cells = _payslip_profile.employee_detail_cells(
             country, {**data, "dateOfJoining": fmt_date(data.get("dateOfJoining"))}, _id_rows, mask_account)
         emp_rows = [_cells[i:i + 2] for i in range(0, len(_cells), 2)]
+
+    # Many deduction lines (France lists each contribution) would push the page past its footer: shorten the table rows just
+    # enough to fit, never below 6.5 mm. Every other payslip keeps 9 mm rows.
+    _table_rows = max(len(earnings_items), len(deduction_items)) + 1
+    _fixed_h = (24 * mm + 14 * mm + 6 * mm + len(emp_rows) * row_h + 6 * mm + hdr_h + 3 * sum_row_h + 6 * mm + 8 * mm
+                + 2 * pd_row_h + min_gap_after_sub + min_gap_after_emp + min_gap_after_tables + min_gap_after_summary
+                + min_gap_after_net_words + min_gap_after_payment)
+    _room = (height - card_margin) - 10 * mm - _fixed_h
+    if _table_rows * cell_h > _room:
+        cell_h = max(6.5 * mm, _room / _table_rows)
+    cell_text = 3.1 * mm * cell_h / (9.0 * mm)   # text baseline above the row's bottom edge: 3.1 mm at the standard 9 mm row
 
     earnings_table_h = hdr_h + len(earnings_items) * cell_h + cell_h
     deductions_table_h = hdr_h + len(deduction_items) * cell_h + cell_h
@@ -39678,9 +39720,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         c.rect(table_l, ey - cell_h, half_w, cell_h, fill=False, stroke=True)
         c.setFillColor(gray_900)
         c.setFont(F, _fit_label_font_size(F, lbl, fmt_plain(val), half_w))
-        c.drawString(table_l + 3 * mm, ey - cell_h + 3.1 * mm, lbl)
+        c.drawString(table_l + 3 * mm, ey - cell_h + cell_text, lbl)
         c.setFont(F, 10)
-        c.drawRightString(table_l + half_w - 3 * mm, ey - cell_h + 3.1 * mm, fmt_plain(val))
+        c.drawRightString(table_l + half_w - 3 * mm, ey - cell_h + cell_text, fmt_plain(val))
         ey -= cell_h
 
     # Earnings total row
@@ -39688,8 +39730,8 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     c.rect(table_l, ey - cell_h, half_w, cell_h, fill=True, stroke=False)
     c.setFillColor(white)
     c.setFont(FB, 10)
-    c.drawString(table_l + 3 * mm, ey - cell_h + 3.1 * mm, "Total Earnings")
-    c.drawRightString(table_l + half_w - 3 * mm, ey - cell_h + 3.1 * mm, fmt_plain(earnings_total))
+    c.drawString(table_l + 3 * mm, ey - cell_h + cell_text, "Total Earnings")
+    c.drawRightString(table_l + half_w - 3 * mm, ey - cell_h + cell_text, fmt_plain(earnings_total))
     ey -= cell_h
 
     # Draw DEDUCTIONS table
@@ -39708,9 +39750,9 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         c.rect(table_r, dy - cell_h, half_w, cell_h, fill=False, stroke=True)
         c.setFillColor(gray_900)
         c.setFont(F, _fit_label_font_size(F, lbl, fmt_plain(val), half_w))
-        c.drawString(table_r + 3 * mm, dy - cell_h + 3.1 * mm, lbl)
+        c.drawString(table_r + 3 * mm, dy - cell_h + cell_text, lbl)
         c.setFont(F, 10)
-        c.drawRightString(table_r + half_w - 3 * mm, dy - cell_h + 3.1 * mm, fmt_plain(val))
+        c.drawRightString(table_r + half_w - 3 * mm, dy - cell_h + cell_text, fmt_plain(val))
         dy -= cell_h
 
     # Deductions total row
@@ -39718,8 +39760,8 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     c.rect(table_r, dy - cell_h, half_w, cell_h, fill=True, stroke=False)
     c.setFillColor(white)
     c.setFont(FB, 10)
-    c.drawString(table_r + 3 * mm, dy - cell_h + 3.1 * mm, "Total Deductions")
-    c.drawRightString(table_r + half_w - 3 * mm, dy - cell_h + 3.1 * mm, fmt_plain(deductions_total))
+    c.drawString(table_r + 3 * mm, dy - cell_h + cell_text, "Total Deductions")
+    c.drawRightString(table_r + half_w - 3 * mm, dy - cell_h + cell_text, fmt_plain(deductions_total))
     dy -= cell_h
 
     # Sync y to the lower of the two tables
@@ -39831,6 +39873,11 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         from app.modules.payroll.mexico_pilot_service import PILOT_WATERMARK
 
         _draw_evaluation_watermark(c, width, height, F, text=PILOT_WATERMARK)
+
+    if _fr_details is not None:
+        from app.modules.payroll import france_payslip_pdf as _fr
+        c.showPage()
+        _fr.draw_fr_details_page(c, _fr_details, width, height)
 
     c.showPage()
     c.save()
@@ -44340,7 +44387,7 @@ def get_dashboard_breakdowns(db: Session, organization_id: int = None, year: int
         "AU": "PAYG", "DE": "Lohnsteuer", "CA": "Federal Tax",
         # Ireland (ZP-IE-ENG-001) — mirrors generate_payslip_pdf_bytes's own
         # label map above.
-        "IE": "PAYE", "FR": "Prélèvement à la Source",
+        "IE": "PAYE", "FR": "PAS (income tax at source)",   # Bug 19: the screen and run review label (jurisdictionLabels.js)
         # Caribbean production jurisdictions (ZP-MJR-2026-002, 2026-09-24) —
         # mirrors generate_payslip_pdf_bytes's own label map. Bahamas/Cayman
         # have no entry: `tds` is always 0 for both (no personal income

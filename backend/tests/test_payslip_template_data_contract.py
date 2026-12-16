@@ -46,16 +46,27 @@ _SIMPLE = {"basicPay": 50000, "hra": 20000, "specialAllowance": 10000, "attendan
 _COUNTRIES = ["IN", "US", "UK", "DE", "CA", "AU", "HK", "SG", "TT", "BB", "DO", "JM", "MY", "PL", "FR", "IE", "XX"]
 
 
+# Labels deliberately renamed after the refactor (the frozen copy is never edited). Everything else must stay identical.
+# Bug 19 (2026-12-16): France's PAS line uses the same name as the screen and the run review.
+_LATER_RENAMES = {("FR", "Prélèvement à la Source"): "PAS (income tax at source)"}
+
+
+def _legacy_lines(data, country):
+    earnings, deductions = legacy.payslip_line_items(dict(data), country)
+    rename = lambda lines: [(_LATER_RENAMES.get((country, label), label), amount) for label, amount in lines]
+    return rename(earnings), rename(deductions)
+
+
 @pytest.mark.parametrize("country", _COUNTRIES)
 @pytest.mark.parametrize("data", [_FULL, _SPARSE, _SIMPLE], ids=["full", "sparse", "simple"])
 def test_payslip_line_items_identical_to_pre_refactor(country, data):
-    assert service.payslip_line_items(dict(data), country) == legacy.payslip_line_items(dict(data), country)
+    assert service.payslip_line_items(dict(data), country) == _legacy_lines(data, country)
 
 
 @pytest.mark.parametrize("country", _COUNTRIES)
 def test_coded_lines_are_the_same_lines_with_a_code(country):
     earnings, deductions = service.payslip_line_items_coded(dict(_FULL), country)
-    plain_e, plain_d = legacy.payslip_line_items(dict(_FULL), country)
+    plain_e, plain_d = _legacy_lines(_FULL, country)
     assert [(l, a) for _c, l, a in earnings] == plain_e
     assert [(l, a) for _c, l, a in deductions] == plain_d
     for code, _l, _a in earnings + deductions:
