@@ -1671,6 +1671,8 @@ class PayslipItemResponse(BaseModel):
     ieDeductions: Optional[dict] = None
     # [{code, label, amount}]: the snapshot-only employee deductions (PL / MY / SE / IE / JP), the same lines the PDF prints.
     snapshotDeductionLines: Optional[list] = None
+    # Singapore (Bug 14B): the SHG deduction per fund ({fund, label, amount}); [] keeps the single "SHG Contribution" line.
+    sgShgLines: Optional[list] = None
     # Germany: employee social-insurance split (rv / alv / gkv / pv) from the frozen calculation; DE only.
     deSocialInsurance: Optional[dict] = None
     # Mexico (ZP-MX-ENG-001 Phase 6): mx_calculation_snapshot (mx_result +

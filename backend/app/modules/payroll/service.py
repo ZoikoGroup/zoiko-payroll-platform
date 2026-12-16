@@ -37935,6 +37935,10 @@ def _serialize_payslip(item: PayslipItem, run: PayrollRun, country: str = None) 
             if (item.country_code or "").upper() == "AU" else None
         ),
         "sgpCalculationTrace": item.sgp_calculation_trace,
+        # Singapore (Bug 14B): the SHG deduction per fund, the same lines as the PDF ([] = keep the single line).
+        "sgShgLines": ([{"fund": fund, "label": f"{_PROFESSIONAL_TAX_LABELS['SG']} ({fund})", "amount": float(amount)}
+                        for fund, amount in sg_shg_fund_lines(item.sgp_calculation_trace, item.professional_tax)]
+                       if (item.country_code or "").upper() == "SG" else []),
         "hkgCalculationTrace": item.hk_calculation_trace,
         "hkTaxClearanceHold": (jurisdiction_hooks.call((item.country_code or "").upper(), "payslip_hold_view", item)
                                if jurisdiction_hooks.has_module(item.country_code) else None),
@@ -38864,6 +38868,12 @@ def payslip_line_items_coded(data: dict, country: str):
         if de_split and key in ("pf", "esi"):
             continue                    # itemised below from the frozen calculation
         v = float(data.get(key, 0) or 0)
+        shg_lines = sg_shg_fund_lines(data.get("sgpCalculationTrace"), v) if country == "SG" and key == "professionalTax" and v > 0 else []
+        if shg_lines:                   # Singapore: the SHG fund by name, e.g. "SHG Contribution (MBMF)" (Bug 14B)
+            for fund, amount in shg_lines:
+                code = _LINE_CODES[key] if len(shg_lines) == 1 else f"{_LINE_CODES[key]}_{fund.lower()}"
+                deduction_items.append((code, f"{lbl} ({fund})", float(amount)))
+            continue
         if v > 0:
             deduction_items.append((_LINE_CODES[key], lbl, v))
     if de_split:
@@ -38970,6 +38980,29 @@ def _styled_money(value, symbol, style) -> str:
 # Group fund): one name for the PDF, the on-screen payslip and the run review (frontend PROFESSIONAL_TAX_LABELS; Bug 14A
 # 2026-12-16: the screen called Singapore's SHG "Professional Tax"). tests/test_payslip_country_profile.py keeps them identical.
 _PROFESSIONAL_TAX_LABELS = {"TT": "Health Surcharge", "SG": "SHG Contribution"}
+
+
+def sg_shg_fund_lines(trace, total) -> list:
+    """[(fund, amount)] of a Singapore payslip's Self-Help Group deduction, one per fund (CDAC / ECF / MBMF / SINDA), read
+    from the frozen sgp_calculation_trace["shg"]["funds"] (Bug 14B, 2026-12-16: the payslip printed only "SHG Contribution",
+    never the fund). [] when the trace has no fund amounts or they do not add up to the stored SHG total to the cent, so a
+    payslip never shows lines that disagree with its own figure (the single "SHG Contribution" line is kept then)."""
+    funds = ((trace or {}).get("shg") or {}).get("funds") or {} if isinstance(trace, dict) else {}
+    lines = []
+    for fund, row in sorted(funds.items()):
+        try:
+            amount = Decimal(str((row or {}).get("amount") or 0))
+        except Exception:
+            return []
+        if amount:
+            lines.append((str(fund).upper(), amount))
+    try:
+        stored = Decimal(str(total or 0))
+    except Exception:
+        return []
+    if not lines or abs(sum((a for _f, a in lines), Decimal("0")) - stored) > Decimal("0.005"):
+        return []
+    return lines
 
 
 # Per-country names of the employee deductions carried on the generic fields (payslip_line_items_coded). The on-screen

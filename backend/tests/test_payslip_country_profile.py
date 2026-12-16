@@ -446,3 +446,30 @@ def test_professional_tax_field_names_are_identical_on_pdf_and_screen():
     _earnings, deductions = service.payslip_line_items(
         {"basicPay": 2200, "hra": 1100, "specialAllowance": 2200, "professionalTax": 19.5, "salary": 5500}, "SG")
     assert ("SHG Contribution", 19.5) in [(label, float(amount)) for label, amount in deductions]
+
+
+def test_singapore_shg_is_named_by_fund_on_the_pdf_and_the_screen():
+    """Bug 14B (2026-12-16): the payslip printed "SHG Contribution" without the fund; the frozen trace names it. Lines that do
+    not add up to the stored SHG amount are never shown (the single line stays)."""
+    from decimal import Decimal
+
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import PayslipItemResponse
+
+    trace = {"shg": {"funds": {"MBMF": {"amount": "19.50", "basis": "BAND"}}, "total": "19.50"}}
+    assert service.sg_shg_fund_lines(trace, Decimal("19.50")) == [("MBMF", Decimal("19.50"))]
+    assert service.sg_shg_fund_lines(trace, Decimal("20.00")) == []                       # does not add up -> single line
+    assert service.sg_shg_fund_lines({}, Decimal("19.50")) == [] and service.sg_shg_fund_lines(None, 0) == []
+    two = {"shg": {"funds": {"SINDA": {"amount": "3.00"}, "MBMF": {"amount": "10.00"}}}}
+    assert service.sg_shg_fund_lines(two, "13.00") == [("MBMF", Decimal("10.00")), ("SINDA", Decimal("3.00"))]
+
+    data = {"basicPay": 2200, "hra": 1100, "specialAllowance": 2200, "professionalTax": 19.5, "salary": 5500,
+            "sgpCalculationTrace": trace}
+    _earnings, deductions = service.payslip_line_items(dict(data), "SG")
+    assert ("SHG Contribution (MBMF)", 19.5) in [(label, float(amount)) for label, amount in deductions]
+    assert "SHG Contribution" not in [label for label, _a in deductions]
+    _e, coded = service.payslip_line_items_coded({**data, "sgpCalculationTrace": two, "professionalTax": 13.0}, "SG")
+    assert [c for c, label, _a in coded if label.startswith("SHG")] == ["professional_tax_mbmf", "professional_tax_sinda"]
+    _e, plain = service.payslip_line_items({**data, "sgpCalculationTrace": None}, "SG")
+    assert ("SHG Contribution", 19.5) in [(label, float(amount)) for label, amount in plain]       # no trace -> unchanged
+    assert "sgShgLines" in PayslipItemResponse.model_fields

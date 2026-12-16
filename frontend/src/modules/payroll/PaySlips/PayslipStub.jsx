@@ -194,7 +194,10 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     ...(labels.solidaritySurcharge ? [{ label: labels.solidaritySurcharge, amount: payslip.soli || 0 }] : []),
     { label: labels.pf, amount: payslip.pf },
     { label: labels.esi, amount: payslip.esi },
-    { label: labels.professionalTax, amount: payslip.professionalTax },
+    // Singapore (Bug 14B): the SHG deduction per fund ("SHG Contribution (MBMF)"), the same lines as the PDF.
+    ...((payslip.sgShgLines || []).length
+      ? payslip.sgShgLines.map(({ label, amount }) => ({ label, amount }))
+      : [{ label: labels.professionalTax, amount: payslip.professionalTax }]),
     { label: labels.socialSecurity, amount: payslip.socialSecurity || 0 },
     { label: labels.medicare, amount: payslip.medicare || 0 },
     { label: labels.niEmployee, amount: payslip.niEmployee || 0 },
