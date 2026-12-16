@@ -158,7 +158,7 @@ def bell(db, organization_id: int, event_type: str, *, title: str, body: str, ob
 
 def notify(db, organization_id: int, *, event: str, template_id: str, obj: str, subject: str, heading: str,
            intro: str, rows: list, bell_title: str, accent: str = "", cta_label: str = "Open Subscription & Billing",
-           recipients: Optional[list] = None, actor_user_id=None) -> int:
+           recipients: Optional[list] = None, actor_user_id=None, document=None) -> int:
     """One email per billing recipient (key = event + org + recipient + obj, so a re-run is 'Duplicate skipped') and one
     bell per org admin. Returns how many recipients were queued."""
     from app.modules.billing import notifications as n
@@ -166,14 +166,17 @@ def notify(db, organization_id: int, *, event: str, template_id: str, obj: str, 
 
     to = recipients or n.billing_recipients(db, organization_id)
     org_name = n.organization_name(db, organization_id)
+    pdf = getattr(document, "pdf_bytes", None) if document is not None else None
+    attachments = [(f"{document.number}.pdf", pdf)] if pdf else None
+    extra = {"billing_document_id": document.id} if document is not None else {}
     for rcpt in to:
         n.queue_email(
             n.MODULE, event, template_id, rcpt, n._key(organization_id, event, rcpt, template_id, obj),
             send_billing_lifecycle_email,
             send_kwargs=dict(email=rcpt, subject=subject, heading=heading, intro=intro,
                              rows=[("Organization", org_name)] + list(rows), cta_label=cta_label,
-                             accent=accent, organization_id=organization_id),
-            organization_id=organization_id, actor_user_id=actor_user_id, db=db)
+                             accent=accent, organization_id=organization_id, attachments=attachments),
+            organization_id=organization_id, actor_user_id=actor_user_id, db=db, **extra)
     bell(db, organization_id, event, title=bell_title, body=heading, obj=obj)
     return len(to)
 
@@ -252,17 +255,29 @@ def notify_plan_changed(db, sub, old_version_id, new_version_id, *, effective: O
               ("Effective", _day(when))] + (_plan_rows(db, new)[1:] if new else []), accent="")
 
 
-def notify_renewed(db, sub, *, obj_suffix: str = "") -> int:
+def is_yearly(sub) -> bool:
+    """A billing period of about a year (Stripe yearly plans)."""
+    start, end = sub.current_period_start, sub.current_period_end
+    return bool(start and end and (end - start).days >= 300)
+
+
+def notify_renewed(db, sub, *, obj_suffix: str = "", document=None, contract: bool = False) -> int:
+    """'Renewed' (BIL-014): yearly Stripe plans and manual/contract renewals only. A monthly Stripe renewal gets the
+    payment receipt (BIL-001) and nothing more."""
     from app.modules.billing.plan_resolver import plan_ref
+
+    if not contract and not is_yearly(sub):
+        return 0
 
     plan = plan_ref(db, sub.plan_version_id)
     return notify(
         db, sub.organization_id, event=EVENT_SUBSCRIPTION_RENEWED, template_id=TPL_SUBSCRIPTION_RENEWED,
         obj=f"sub:{sub.id}:renewed:{sub.current_period_end.date().isoformat()}{obj_suffix}",
         subject="Your subscription has renewed | Zoiko Payroll", heading="Your subscription has renewed",
-        bell_title="Your subscription has renewed", intro="Your subscription renewed. Your receipt is sent separately.",
+        bell_title="Your subscription has renewed", intro=("Your contract was renewed. The renewed order form is attached." if contract
+               else "Your subscription renewed. Your receipt is sent separately."),
         rows=([("Plan", plan["name"])] if plan else []) + [("Renewed until", _day(sub.current_period_end))],
-        accent="success")
+        accent="success", document=document)
 
 
 def notify_renewal_coming(db, sub, days_left: int) -> int:
@@ -310,7 +325,7 @@ def notify_subscription_ended(db, organization_id: int, end_day: date, *, obj: s
         rows=[("Ended", _day(end_day))], accent="warning", cta_label="Choose a plan")
 
 
-def notify_order_form_accepted(db, form) -> int:
+def notify_order_form_accepted(db, form, document=None) -> int:
     from app.modules.billing.enterprise_order_form import contract_terms
 
     t = contract_terms(form.negotiated_price_terms, form.term_start, form.term_end)
@@ -323,8 +338,9 @@ def notify_order_form_accepted(db, form) -> int:
         db, form.organization_id, event=EVENT_ORDER_FORM_ACCEPTED, template_id=TPL_ORDER_FORM_ACCEPTED,
         obj=f"form:{form.id}:accepted", subject="Your order form is accepted and active | Zoiko Payroll",
         heading="Order form accepted", bell_title="Your order form is accepted and active",
-        intro="Your order form was accepted and your subscription is active. Your invoices will follow the terms below.",
-        rows=rows, accent="success")
+        intro="Your order form was accepted and your subscription is active. The accepted order form is attached. "
+              "Your invoices will follow the terms below.",
+        rows=rows, accent="success", document=document)
 
 
 # ── The daily job ────────────────────────────────────────────────────────────

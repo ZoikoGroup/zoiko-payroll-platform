@@ -388,3 +388,62 @@ def test_an_order_form_can_override_the_payment_terms(db, contract, actor):
     inv, _ = eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id,
                                         period_start=contract.term_start, period_end=contract.term_start + timedelta(days=29))
     assert inv.due_date == date.today() + timedelta(days=60)
+
+
+# ── One email per moment (accept / renew), monthly Stripe renewals get the receipt only ──
+
+def _capture(monkeypatch):
+    sent = []
+
+    def fake(email, template_name, context, db=None, organization_id=None, attachments=None, **kw):
+        sent.append((email, context.get("heading") or context.get("subject"), attachments))
+        return True
+
+    from app.services import email_service
+    monkeypatch.setattr(email_service, "send_approval_email", fake)
+    return sent
+
+
+def _admin(db, organization):
+    from app.core.security import hash_password as _hp
+    from app.modules.auth.models import User as _U, UserRole as _R
+    db.add(_U(email="of-one@example.com", hashed_password=_hp("a-strong-password-1"), role=_R.ORG_ADMIN, first_name="O",
+              last_name="A", organization_id=organization.id, is_active=True))
+    db.commit()
+
+
+def test_accepting_an_order_form_sends_one_email_with_the_document_attached(db, organization, actor, monkeypatch):
+    _admin(db, organization)
+    eof.create_draft_order_form(db, organization.id, "OF-ONE-1", LIMITS, PRICE, date.today(), None, actor.id)
+    eof.send_order_form(db, organization.id, actor_user_id=actor.id)          # "for signature" email, before acceptance
+    sent = _capture(monkeypatch)
+    eof.accept_order_form(db, organization.id, actor_user_id=actor.id)
+    assert [s[1] for s in sent] == ["Order form accepted"]                      # ONE email, not document + confirmation
+    assert sent[0][2] and sent[0][2][0][0].startswith("ZP-OF-") and sent[0][2][0][1].startswith(b"%PDF")
+    from app.modules.communications.models import CommunicationEvent
+    assert db.query(CommunicationEvent).filter_by(event_type="billing.order_form_issued").count() == 1   # only the send
+
+
+def test_renewing_a_contract_sends_one_renewed_email_with_the_document_attached(db, contract, organization, actor, monkeypatch):
+    _admin(db, organization)
+    sent = _capture(monkeypatch)
+    eof.change_order_form(db, organization.id, actor_user_id=actor.id, change=eof.CHANGE_RENEWED, reason="Renewed for a year",
+                          term_end=date.today() + timedelta(days=400))
+    assert [s[1] for s in sent] == ["Your subscription has renewed"]
+    assert sent[0][2] and sent[0][2][0][0].startswith("ZP-OF-")
+
+
+def test_renewed_email_is_for_yearly_plans_only_monthly_stripe_renewals_get_the_receipt(db, organization, monkeypatch):
+    from datetime import datetime
+    from app.modules.billing import lifecycle_emails as le
+    _admin(db, organization)
+    sent = _capture(monkeypatch)
+    now = datetime.utcnow()
+    monthly = BillingSubscription(organization_id=organization.id, status="ACTIVE", stripe_subscription_id="sub_m",
+                                  current_period_start=now, current_period_end=now + timedelta(days=30))
+    db.add(monthly)
+    db.commit()
+    assert le.notify_renewed(db, monthly) == 0 and sent == []
+    monthly.current_period_end = now + timedelta(days=365)                      # a yearly plan
+    db.commit()
+    assert le.notify_renewed(db, monthly) == 1 and [s[1] for s in sent] == ["Your subscription has renewed"]
