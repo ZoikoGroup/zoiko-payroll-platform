@@ -35180,6 +35180,9 @@ def bulk_delete_employees(db: Session, data: BulkDeleteRequest, organization_id:
 # holidays. Approved leave already writes attendance rows
 # (_sync_leave_to_attendance), so leave days count as recorded.
 _ATTENDANCE_DEFAULT_WEEKLY_OFF_DAYS = (5, 6)   # Sat, Sun — Python weekday()
+# Countries whose weekend is not Sat/Sun. Used only when the Payroll Policy
+# sets no weekly off days; a value saved on the policy always wins.
+_COUNTRY_WEEKLY_OFF_DAYS = {"SA": (4, 5)}      # Saudi Arabia: Fri, Sat
 _ATTENDANCE_REPORT_MAX_EMPLOYEES = 500
 _ATTENDANCE_REPORT_MAX_DATES = 62
 _ATTENDANCE_OVERRIDE_MIN_REASON = 10
@@ -35191,15 +35194,29 @@ def _attendance_policy_settings(db: Session, organization_id: int) -> dict:
     required = getattr(policy, "attendance_required", None)
     employment_types = getattr(policy, "attendance_required_employment_types", None)
     off_days = getattr(policy, "attendance_weekly_off_days", None)
-    if isinstance(off_days, list) and all(isinstance(d, int) and 0 <= d <= 6 for d in off_days):
+    from_policy = isinstance(off_days, list) and all(isinstance(d, int) and 0 <= d <= 6 for d in off_days)
+    if from_policy:
         weekly_off = sorted(set(off_days))
     else:
-        weekly_off = list(_ATTENDANCE_DEFAULT_WEEKLY_OFF_DAYS)
+        weekly_off = _default_weekly_off_days(_resolve_org_country(db, organization_id))
     return {
         "required": True if required is None else bool(required),
         "employmentTypes": list(employment_types) if isinstance(employment_types, list) and employment_types else None,
-        "weeklyOffDays": weekly_off,
+        "weeklyOffDays": weekly_off,            # the policy's days, else the organization country's weekend
+        "weeklyOffFromPolicy": from_policy,
     }
+
+
+def _default_weekly_off_days(country: Optional[str]) -> List[int]:
+    """The weekend of a country when the Payroll Policy sets none: Sat/Sun unless _COUNTRY_WEEKLY_OFF_DAYS says otherwise."""
+    return list(_COUNTRY_WEEKLY_OFF_DAYS.get((country or "").strip().upper(), _ATTENDANCE_DEFAULT_WEEKLY_OFF_DAYS))
+
+
+def _weekly_off_for(settings: dict, country: Optional[str]) -> List[int]:
+    """An employee's weekly off days: the policy's when it sets them, else the weekend of the employee's country."""
+    if settings.get("weeklyOffFromPolicy"):
+        return list(settings["weeklyOffDays"])
+    return _default_weekly_off_days(country)
 
 
 def _holiday_countries(db: Session, organization_id: int, start: date, end: date) -> Dict[date, set]:
@@ -35267,7 +35284,6 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
         recorded.setdefault(emp_id, set()).add(rec_date)
 
     org_country = (_resolve_org_country(db, organization_id) or "").strip().upper()
-    weekly_off = set(settings["weeklyOffDays"])
     in_scope_types = set(settings["employmentTypes"]) if settings["employmentTypes"] else None
 
     missing_rows = []
@@ -35278,7 +35294,7 @@ def check_attendance_readiness(db: Session, organization_id: int, period_start, 
         start = max(period_start, emp.date_of_joining) if emp.date_of_joining else period_start
         end = min(period_end, emp.date_of_leaving) if emp.date_of_leaving else period_end
         emp_country = (emp.country_code or org_country or "").strip().upper()
-        expected = attendance_calc.working_days(start, end, weekly_off, emp_country, holiday_countries)
+        expected = attendance_calc.working_days(start, end, _weekly_off_for(settings, emp_country), emp_country, holiday_countries)
         have = recorded.get(emp.id, set())
         missing = [d for d in expected if d not in have]
         if not missing:
@@ -41010,11 +41026,11 @@ def _leave_dates(db: Session, organization_id: int, employee_id: int, leave_type
     from app.modules.payroll.nz_leave_service import is_nz_employee
     if is_nz_employee(db, organization_id, employee):
         return all_days
-    weekly_off = set(_attendance_policy_settings(db, organization_id)["weeklyOffDays"])
     try:
         emp_country = (_resolve_employee_country(db, organization_id, employee.country_code) or "").strip().upper()
     except Exception:
         emp_country = ""
+    weekly_off = set(_weekly_off_for(_attendance_policy_settings(db, organization_id), emp_country))
     from app.modules.payroll import attendance_calc
     return attendance_calc.working_days(start, end, weekly_off, emp_country, _holiday_countries(db, organization_id, start, end))
 

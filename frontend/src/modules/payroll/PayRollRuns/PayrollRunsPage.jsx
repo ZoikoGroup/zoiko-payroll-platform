@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Check, Plus, List, FileText, Play, AlertTriangle } from "lucide-react";
 import { useToast } from "../ToastContext";
 import RunsTable from "./RunsTable";
-import { describePreviewFailure } from "./reviewBlocked";
+import { describePreviewFailure, mergeAttendanceMissing } from "./reviewBlocked";
 import RunDetailPage from "./RunDetailPage";
 import RunDetailPanel from "./RunDetailPanel";
 import {
@@ -104,6 +104,10 @@ export default function PayrollRunsPage() {
   const [readinessError, setReadinessError] = useState("");
   const [overrideEnabled, setOverrideEnabled] = useState(false);
   const [overrideReason, setOverrideReason] = useState("");
+  // Employees each attendance check of this calculation found missing days for (Bug 16): the review grid
+  // shows them as "Attendance missing" without pay, also after they are unticked.
+  const [attendanceMissingById, setAttendanceMissingById] = useState({});
+  const readinessSeqRef = useRef(0);
 
   // Sourced from the shared, once-per-session PayrollSetupContext instead of
   // this page's own independent fetchComplianceData()/getActivePolicy() calls.
@@ -277,12 +281,16 @@ export default function PayrollRunsPage() {
   const loadReadiness = useCallback(async (empIds) => {
     if (!wizardConfig.periodStart || !wizardConfig.periodEnd || !empIds?.length) return;
     const calculationId = calculationRef.current;
-    const stale = () => calculationId !== calculationRef.current;
+    const seq = ++readinessSeqRef.current;          // ticking / unticking re-checks: only the latest answer counts
+    const stale = () => calculationId !== calculationRef.current || seq !== readinessSeqRef.current;
     setReadinessLoading(true);
     setReadinessError("");
     try {
       const data = await getAttendanceReadiness(wizardConfig.periodStart, wizardConfig.periodEnd, empIds);
-      if (!stale()) setAttendanceReadiness(data);
+      if (!stale()) {
+        setAttendanceReadiness(data);
+        setAttendanceMissingById((prev) => mergeAttendanceMissing(prev, empIds, data));
+      }
     } catch (err) {
       if (stale()) return;
       setAttendanceReadiness(null);
@@ -309,6 +317,7 @@ export default function PayrollRunsPage() {
     setLoadingPreview(false);
     setReadinessLoading(false);
     resetReadiness();
+    setAttendanceMissingById({});
   };
 
   const changeConfig = (changes) => {
@@ -461,18 +470,31 @@ export default function PayrollRunsPage() {
     await loadRuns();
   };
 
+  // On the review step the attendance check belongs to the ticked employees (Bug 16): changing the selection
+  // checks again, so unticking the employees with missing attendance lets the rest continue without an
+  // override. An override given for the previous selection is cleared — it must be given for this one.
+  const changeSelection = (next) => {
+    setSelectedEmployees(next);
+    if (wizardStep !== 2) return;
+    setAttendanceReadiness(null);
+    setReadinessError("");
+    setOverrideEnabled(false);
+    setOverrideReason("");
+    if (next.length) loadReadiness(next);
+    else { readinessSeqRef.current += 1; setReadinessLoading(false); }
+  };
+
   const toggleEmployee = (id) => {
-    setSelectedEmployees((prev) =>
-      prev.includes(id) ? prev.filter((eid) => eid !== id) : [...prev, id]
-    );
+    changeSelection(selectedEmployees.includes(id)
+      ? selectedEmployees.filter((eid) => eid !== id)
+      : [...selectedEmployees, id]);
   };
 
   const toggleAllEmployees = (employeeIds = jurisdictionEmployees.map((e) => e.id)) => {
-    setSelectedEmployees((prev) => {
-      const allSelected = employeeIds.every((id) => prev.includes(id));
-      if (allSelected) return prev.filter((id) => !employeeIds.includes(id));
-      return [...new Set([...prev, ...employeeIds])];
-    });
+    const allSelected = employeeIds.every((id) => selectedEmployees.includes(id));
+    changeSelection(allSelected
+      ? selectedEmployees.filter((id) => !employeeIds.includes(id))
+      : [...new Set([...selectedEmployees, ...employeeIds])]);
   };
 
   const isWizard = view === "wizard";
@@ -676,6 +698,8 @@ export default function PayrollRunsPage() {
                 overrideReason,
                 setOverrideReason,
                 canProceed: canProceedPastAttendance,
+                missingById: attendanceMissingById,
+                overrideActive: attendanceBlocked && overrideValid,
               }}
             />
           )}
