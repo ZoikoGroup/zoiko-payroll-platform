@@ -204,6 +204,22 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("tt_month / tt_year use the period panel", /\[[^\]]*"tt_month", "tt_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
 }
 
+// United Kingdom (Bugs 19/20, 2026-12-16): P45 / P60 per employee through /uk/reports/employee; EPS, the PAYE / NIC
+// payment and statutory pay records through their own UK endpoints and panel.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [fn, path] of [["generateUkEmployeeReport", "employee"], ["generateUkEps", "eps"], ["generateUkPayePayment", "paye-payment"],
+    ["generateUkStatutoryPayRecords", "statutory-pay-records"]]) {
+    check(`UK ${fn} posts to /uk/reports/${path}`, svc.includes(`export const ${fn} = `) && svc.includes(`"/api/payroll/uk/reports/${path}"`));
+  }
+  check("UK P45 / P60 are per-employee forms", /"uk_employee",\s*\]\.includes\(form\.generator\)/.test(panel));
+  check("UK P60 runs to 5 April; P45 to the leaving date", panel.includes("-04-05") && panel.includes("dateOfLeaving"));
+  check("UK EPS / tax month / tax year use the UK period panel",
+    panel.includes('["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator)') && panel.includes("<UkPeriodFormPanel"));
+  check("UK tax months run 6th - 5th", panel.includes("M${String(i + 1).padStart(2, \"0\")} (6 ${months[i]} – 5 ${months[i + 1]})"));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

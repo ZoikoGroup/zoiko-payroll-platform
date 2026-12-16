@@ -2446,3 +2446,135 @@ def test_generate_us_940_regenerating_supersedes_prior(db, organization):
     db.refresh(first)
     assert first.status == "Superseded"
     assert second.status == "Generated"
+
+
+# ── UK Bugs 19 / 20 (2026-12-16): FPS / EPS / P45 seeded, PAYE / NIC payment, pension AE, statutory pay, calendar ──
+
+def _seed_uk_template(db, report_type, creator, approver):
+    from scripts.seed_statutory_report_templates import _seed_template, _uk_templates
+
+    (definition,) = [t for t in _uk_templates() if t["report_type"] == report_type]
+    template = _seed_template(db, country="UK", reporting_year="2026-27", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def _uk_payslip(db, organization_id, employee, pay_date, *, status="Approved", **fields):
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status=status)
+    db.add(run)
+    db.commit()
+    values = dict(gross_pay=3000, tds=400, ni_employee=150, employer_ni=280, study_loan_deduction=20,
+                  postgrad_loan_deduction=0, total_deductions=570, net_pay=2430)
+    values.update(fields)
+    item = PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization_id,
+                       employee_name=employee.name, country_code="UK", **values)
+    db.add(item)
+    db.commit()
+    return run, item
+
+
+def _uk_employee(db, organization_id, code, name, **fields):
+    from app.modules.payroll.models import PayrollEmployee
+
+    employee = PayrollEmployee(organization_id=organization_id, employee_code=code, name=name, country_code="UK",
+                               compliance_fields={"nino": "QQ123456C"}, **fields)
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    return employee
+
+
+def test_uk_seeded_templates_pass_the_allow_lists_and_fps_eps_p45_generate(db, organization):
+    """Bug 19: FPS, EPS and P45 had generators and RTI XML but were never seeded."""
+    from scripts.seed_statutory_report_templates import _uk_templates
+
+    creator = _make_user(db, "creator_ukseed@test.example.com")
+    approver = _make_user(db, "approver_ukseed@test.example.com")
+    _make_company(db, organization.id, country="UK")
+    assert [t["report_type"] for t in _uk_templates()] == ["FPS", "EPS", "P45", "UK_PAYE_PAYMENT", "UK_PENSION_AE",
+                                                           "UK_STATUTORY_PAY_RECORDS"]
+    templates = {t["report_type"]: _seed_uk_template(db, t["report_type"], creator, approver) for t in _uk_templates()}
+    assert all(t.status == "Active" and t.jurisdiction_country == "UK" for t in templates.values())
+
+    employee = _uk_employee(db, organization.id, "UKS1", "Oliver Smith", date_of_leaving=date(2026, 9, 30))
+    run, _item = _uk_payslip(db, organization.id, employee, date(2026, 8, 31))
+    fps = service.generate_report_from_template(db, organization.id, templates["FPS"].id, run.id,
+                                                reporting_period=run.period_label, actor_id=creator.id)
+    row = fps.rendered_data["employees"][0]["values"]
+    assert row["nino"] == "QQ123456C" and row["paye"] == 400.0 and row["ni_employee"] == 150.0
+    assert "<FullPaymentSubmission>" in service.generate_rti_xml_bytes(db, organization.id, fps.id).decode("utf-8")
+
+    eps = service.generate_uk_eps(db, organization.id, templates["EPS"].id, "2026-27", "M05", no_employees_paid=True,
+                                  actor_id=creator.id)
+    assert eps.rendered_data["declaration"]["noEmployeesPaidThisPeriod"] is True
+
+    p45 = service.generate_uk_employee_report(db, organization.id, templates["P45"].id, employee.id, date(2026, 9, 30),
+                                              actor_id=creator.id)
+    values = p45.rendered_data["employees"][0]["values"]
+    assert values["leaving_date"] == "2026-09-30" and values["total_tax_ytd"] == 400.0
+
+
+def test_uk_paye_payment_uses_the_tax_month_and_moves_a_weekend_due_date_earlier(db, organization):
+    creator = _make_user(db, "creator_ukpay@test.example.com")
+    approver = _make_user(db, "approver_ukpay@test.example.com")
+    _make_company(db, organization.id, country="UK")
+    template = _seed_uk_template(db, "UK_PAYE_PAYMENT", creator, approver)
+    a = _uk_employee(db, organization.id, "UKP1", "Oliver Smith")
+    b = _uk_employee(db, organization.id, "UKP2", "Amelia Jones")
+    _uk_payslip(db, organization.id, a, date(2026, 7, 6))                        # first day of M04 (6 Jul - 5 Aug)
+    _uk_payslip(db, organization.id, b, date(2026, 8, 5), tds=600, ni_employee=200, employer_ni=300, study_loan_deduction=0)
+    _uk_payslip(db, organization.id, a, date(2026, 8, 6))                        # M05
+    _uk_payslip(db, organization.id, b, date(2026, 7, 31), status="Draft")      # not finalized
+
+    report = service.generate_uk_paye_payment(db, organization.id, template.id, "2026-27", 4, actor_id=creator.id)
+    due = report.rendered_data["amountDue"]
+    assert due["paye"] == 1000.0 and due["niEmployee"] == 350.0 and due["niEmployer"] == 580.0 and due["studentLoan"] == 20.0
+    assert due["total"] == 1950.0
+    assert report.rendered_data["dueDate"] == "2026-08-21"                       # Sat 22 Aug -> Fri 21 Aug (earlier)
+    assert report.rendered_data["period"] == {"taxYear": "2026-27", "taxMonth": 4, "periodStart": "2026-07-06",
+                                              "periodEnd": "2026-08-05"}
+    assert report.reporting_period == "2026-27:M04"
+    with pytest.raises(BadRequestException):
+        service.generate_uk_paye_payment(db, organization.id, template.id, "2026", 4, actor_id=creator.id)
+
+
+def test_uk_statutory_pay_records_list_the_tax_years_claims(db, organization):
+    from app.modules.payroll.models import PayrollLeaveRequest
+
+    creator = _make_user(db, "creator_uksp@test.example.com")
+    approver = _make_user(db, "approver_uksp@test.example.com")
+    _make_company(db, organization.id, country="UK")
+    employee = _uk_employee(db, organization.id, "UKSP1", "Amelia Jones")
+    for start, end, pay_type, total in ((date(2026, 6, 1), date(2026, 11, 30), "SMP", Decimal("4200.50")),
+                                        (date(2027, 3, 1), date(2027, 3, 14), "SPBP", None),
+                                        (date(2026, 1, 5), date(2026, 2, 5), "SPP", Decimal("300"))):   # previous tax year
+        db.add(PayrollLeaveRequest(organization_id=organization.id, employee_id=employee.id, leave_type="maternity",
+                                   start_date=start, end_date=end, status="approved", statutory_pay_type=pay_type,
+                                   statutory_pay_total_amount=total, statutory_pay_note=None if total else "insufficient pay history"))
+    db.commit()
+    report = service.generate_uk_statutory_pay_records(
+        db, organization.id, _seed_uk_template(db, "UK_STATUTORY_PAY_RECORDS", creator, approver).id, "2026-27",
+        actor_id=creator.id)
+    records = report.rendered_data["records"]
+    assert [(r["payType"], r["totalAmount"]) for r in records] == [("SMP", 4200.5), ("SPBP", None)]
+    assert records[1]["note"] == "insufficient pay history"
+    assert report.rendered_data["totalsByPayType"] == {"SMP": 4200.5, "SPBP": 0.0}
+    assert report.rendered_data["employerTotals"]["total_records"] == 2
+
+
+def test_uk_filing_calendar_2026_27_has_the_catalogue_due_dates():
+    """Bug 20: no UK due dates were seeded at all. HMRC payments due on a weekend move EARLIER."""
+    from scripts.seed_statutory_report_templates import uk_filing_calendar_2026_27
+
+    rows = {(r[0], r[1]): r[3] for r in uk_filing_calendar_2026_27()}
+    assert len(rows) == 12 * 2 + 1
+    assert rows[("EPS", "M01")] == date(2026, 5, 19) and rows[("UK_PAYE_PAYMENT", "M01")] == date(2026, 5, 22)
+    assert rows[("UK_PAYE_PAYMENT", "M04")] == date(2026, 8, 21)                 # Sat 22 Aug -> Fri 21 Aug
+    assert rows[("EPS", "M12")] == date(2027, 4, 19) and rows[("UK_PAYE_PAYMENT", "M12")] == date(2027, 4, 22)
+    assert rows[("P60", "ANNUAL")] == date(2027, 5, 31)
+    assert all(d.weekday() < 5 for (t, _k), d in rows.items() if t == "UK_PAYE_PAYMENT")

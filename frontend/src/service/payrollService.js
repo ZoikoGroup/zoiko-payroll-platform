@@ -1901,6 +1901,44 @@ export const generateTtPayeAnnualReturn = async (payload) => {
   });
 };
 
+// United Kingdom (Bugs 19/20): P45 / P60 per employee, EPS and the PAYE / NIC payment per tax month, statutory pay
+// records per tax year.
+export const generateUkEmployeeReport = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/employee", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+    as_of_date: payload.asOfDate,
+  });
+};
+
+export const generateUkEps = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/eps", {
+    report_template_id: payload.reportTemplateId,
+    tax_year: payload.taxYear,
+    period_key: payload.periodKey,
+    employer_has_claimed_allowance: Boolean(payload.employerHasClaimedAllowance),
+    no_employees_paid: Boolean(payload.noEmployeesPaid),
+    final_submission: Boolean(payload.finalSubmission),
+    ...(payload.totalStatutoryPayRecovered !== "" && payload.totalStatutoryPayRecovered != null
+      ? { total_statutory_pay_recovered: payload.totalStatutoryPayRecovered } : {}),
+  });
+};
+
+export const generateUkPayePayment = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/paye-payment", {
+    report_template_id: payload.reportTemplateId,
+    tax_year: payload.taxYear,
+    tax_month: payload.taxMonth,
+  });
+};
+
+export const generateUkStatutoryPayRecords = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/statutory-pay-records", {
+    report_template_id: payload.reportTemplateId,
+    tax_year: payload.taxYear,
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,

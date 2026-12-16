@@ -1281,6 +1281,8 @@ POST,/api/payroll/uk/mileage/calculate,worker,create,calculate,org_admin|payroll
 POST,/api/payroll/uk/nmw/validate,worker,create,validate,org_admin|payroll_admin,tenant,,,payroll_attendance_records|payroll_employees|payroll_ni_relief_facts,no,
 POST,/api/payroll/uk/reports/employee,worker,create,employee,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/uk/reports/eps,worker,create,eps,org_admin|payroll_admin,tenant,,,organization_ytd_accumulators|payroll_employees|payroll_generated_reports|payslip_items,no,
+POST,/api/payroll/uk/reports/paye-payment,worker,create,paye-payment,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payslip_items,no,
+POST,/api/payroll/uk/reports/statutory-pay-records,worker,create,statutory-pay-records,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_leave_requests,no,
 GET,/api/payroll/uk/rti-submissions,tenant_config,read,rti-submissions,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/uk/rti-submissions,worker,create,rti-submissions,org_admin|payroll_admin,tenant,,,payroll_generated_reports,no,
 PUT,/api/payroll/uk/rti-submissions/{submission_id}/status,tenant_config,update,status,org_admin|payroll_admin,tenant,,,,no,

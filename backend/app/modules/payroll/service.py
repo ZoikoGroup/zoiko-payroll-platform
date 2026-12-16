@@ -11470,6 +11470,14 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"), ("employer_contributions", "Employer Contributions"),
         ("rti_metadata", "RTI Submission Metadata"),
     ],
+    # UK catalogue outputs (Bugs 19/20, 2026-12-16): the PAYE / NIC payment (per tax month) and statutory pay records
+    # (per tax year) are built by their own generators; the pension auto-enrolment schedule is per payroll run.
+    "UK_PAYE_PAYMENT": [("employer_info", "Employer Information"), ("totals", "PAYE / NIC Due for the Tax Month")],
+    "UK_STATUTORY_PAY_RECORDS": [("employer_info", "Employer Information"), ("totals", "Statutory Pay for the Tax Year")],
+    "UK_PENSION_AE": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("contributions", "Pension Contributions"), ("totals", "Run Totals"),
+    ],
     # P45 — per EMPLOYEE, triggered by a leaving date, no PayrollRun.
     "P45": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
@@ -13250,6 +13258,13 @@ _CATALOG_GENERATORS = {
     # annual return / TD4 summary per year.
     **{("TT", t): "tt_month" for t in ("TT_MONTHLY_RETURN", "TT_NIBTT_DATA", "TT_NIS_REMITTANCE")},
     ("TT", "TT_PAYE_ANNUAL_RETURN"): "tt_year",
+    # United Kingdom (Bugs 19/20, 2026-12-16): P45 / P60 per employee (generate_uk_employee_report), EPS per tax month
+    # (generate_uk_eps), the PAYE / NIC payment per tax month and statutory pay records per tax year. FPS and the
+    # pension auto-enrolment schedule are per payroll run (generic run generator).
+    **{("UK", t): "uk_employee" for t in ("P45", "P60")},
+    ("UK", "EPS"): "uk_eps",
+    ("UK", "UK_PAYE_PAYMENT"): "uk_tax_month",
+    ("UK", "UK_STATUTORY_PAY_RECORDS"): "uk_tax_year",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -16654,6 +16669,164 @@ def _tt_employee_rows(db: Session, items: list) -> list:
         })
     rows.sort(key=lambda r: r["employeeName"] or "")
     return rows
+
+
+# ── United Kingdom: HMRC PAYE / NIC payment statement + statutory pay records (Bugs 19/20, 2026-12-16) ──────────────
+# The UK consolidated catalogue (ZP-TAX-UK-2026-27-001 §18) lists these; the platform had P60 and an EPS/FPS summary
+# seeded (FPS / EPS / P45 existed in code but were never seeded). Tax months run from the 6th to the 5th.
+
+_UK_REPORT_FINALIZED_STATUSES = (PayrollStatus.APPROVED, PayrollStatus.AUTHORIZED, PayrollStatus.PAID, PayrollStatus.CLOSED)
+UK_EPS_DUE_DAY = 19                 # EPS for tax month M: by the 19th after it ends
+UK_PAYE_PAYMENT_DUE_DAY = 22        # PAYE / NIC paid electronically for tax month M: by the 22nd after it ends
+
+
+def _uk_tax_year_first_year(tax_year: str) -> int:
+    try:
+        start, end = str(tax_year).split("-")
+        start_year = int(start)
+        if len(end) != 2 or int(end) != (start_year + 1) % 100:
+            raise ValueError
+        return start_year
+    except ValueError:
+        raise BadRequestException(f"tax_year must look like 2026-27, got {tax_year!r}.")
+
+
+def uk_tax_month_range(tax_year: str, tax_month: int) -> tuple:
+    """(first day, last day) of UK tax month 1-12: M01 = 6 April - 5 May ... M12 = 6 March - 5 April."""
+    if tax_month not in range(1, 13):
+        raise BadRequestException(f"tax_month must be 1-12, got {tax_month}.")
+    start_year = _uk_tax_year_first_year(tax_year)
+    month0 = 4 + tax_month - 1                       # April = month 4 for M01
+    start = date(start_year + (month0 - 1) // 12, (month0 - 1) % 12 + 1, 6)
+    month1 = month0 + 1
+    end = date(start_year + (month1 - 1) // 12, (month1 - 1) % 12 + 1, 5)
+    return start, end
+
+
+def uk_last_working_day_on_or_before(day: date) -> date:
+    """HMRC: a payment due on a weekend must reach HMRC by the last working day BEFORE it (bank holidays not modelled)."""
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
+def uk_paye_payment_due_date(tax_year: str, tax_month: int) -> date:
+    """PAYE / NIC for tax month M (paid electronically): the 22nd of the month in which M ends, moved earlier off a weekend."""
+    _start, end = uk_tax_month_range(tax_year, tax_month)
+    return uk_last_working_day_on_or_before(date(end.year, end.month, UK_PAYE_PAYMENT_DUE_DAY))
+
+
+def uk_eps_due_date(tax_year: str, tax_month: int) -> date:
+    """EPS for tax month M: the 19th of the month in which M ends."""
+    _start, end = uk_tax_month_range(tax_year, tax_month)
+    return date(end.year, end.month, UK_EPS_DUE_DAY)
+
+
+def uk_p60_due_date(tax_year: str) -> date:
+    """P60s for a tax year are given to employees by 31 May after it ends."""
+    return date(_uk_tax_year_first_year(tax_year) + 1, 5, 31)
+
+
+def _uk_period_items(db: Session, organization_id: int, start: date, end: date) -> list:
+    return (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(
+            PayslipItem.organization_id == organization_id,
+            PayslipItem.country_code.in_(("UK", "GB")),
+            PayrollRun.pay_date >= start, PayrollRun.pay_date <= end,
+            PayrollRun.status.in_(_UK_REPORT_FINALIZED_STATUSES),
+        )
+        .all()
+    )
+
+
+def generate_uk_paye_payment(db: Session, organization_id: int, report_template_id: int, tax_year: str, tax_month: int,
+                             actor_id: Optional[int] = None) -> GeneratedReport:
+    """HMRC PAYE / NIC payment statement for one tax month: PAYE, employee and employer NI and student / postgraduate loan
+    deductions from finalized UK payslips paid in the tax month (6th - 5th), the amount due, the due date (22nd,
+    electronic; a weekend moves to the last working day before) and blank lines for the payment date and reference.
+    Employment Allowance, statutory pay recovery and CIS offsets are declared on the EPS and are not deducted here."""
+    template = _do_month_template(db, report_template_id, "UK_PAYE_PAYMENT", "generate_uk_paye_payment")
+    start, end = uk_tax_month_range(tax_year, tax_month)
+    items = _uk_period_items(db, organization_id, start, end)
+    z = Decimal("0")
+    total = lambda attr: float(sum((getattr(i, attr, None) or z for i in items), z))
+    due = {"paye": total("tds"), "niEmployee": total("ni_employee"), "niEmployer": total("employer_ni"),
+           "studentLoan": total("study_loan_deduction"), "postgraduateLoan": total("postgrad_loan_deduction")}
+    due["total"] = round(sum(due.values()), 2)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    box_values = {
+        "employer_name": company.name if company else None,
+        "total_employee_count": len({i.employee_id for i in items}), "total_paye": due["paye"],
+        "total_ni_employee": due["niEmployee"], "total_ni_employer": due["niEmployer"],
+        "total_student_loan": round(due["studentLoan"] + due["postgraduateLoan"], 2), "total_due": due["total"],
+    }
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    period_key = f"{tax_year}:M{tax_month:02d}"
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"taxYear": tax_year, "taxMonth": tax_month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "employerTotals": box_values,
+        "amountDue": due,
+        "dueDate": uk_paye_payment_due_date(tax_year, tax_month).isoformat(),
+        "payment": {"paidOn": None, "amountPaid": None, "paymentReference": None, "paidBy": None},
+        "notes": ["Complete the payment lines when HMRC is paid and keep the bank confirmation with this statement.",
+                  "Employment Allowance, recovered statutory pay and other EPS offsets reduce what is actually paid; "
+                  "they are declared on the EPS and are not deducted in this figure."],
+    }
+    return _save_period_report(db, organization_id, template, start, end, tax_year, period_key, rendered, actor_id)
+
+
+def generate_uk_statutory_pay_records(db: Session, organization_id: int, report_template_id: int, tax_year: str,
+                                      actor_id: Optional[int] = None) -> GeneratedReport:
+    """Statutory pay records for a tax year: every UK employee's statutory family / bereavement leave with its HMRC pay
+    type (SMP / SPP / SAP / ShPP / SPBP / SNCP), dates, status and the total frozen at approval (or the reason it could
+    not be calculated) — the records behind the FPS payments and the EPS recovery declaration."""
+    from app.core.authz.scopes import organization_scoped
+
+    template = _do_month_template(db, report_template_id, "UK_STATUTORY_PAY_RECORDS", "generate_uk_statutory_pay_records")
+    start_year = _uk_tax_year_first_year(tax_year)
+    start, end = date(start_year, 4, 6), date(start_year + 1, 4, 5)
+    leaves = (
+        organization_scoped(db, PayrollLeaveRequest, organization_id)
+        .filter(PayrollLeaveRequest.statutory_pay_type.isnot(None),
+                PayrollLeaveRequest.start_date <= end, PayrollLeaveRequest.end_date >= start)
+        .order_by(PayrollLeaveRequest.start_date)
+        .all()
+    )
+    employees = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id.in_([l.employee_id for l in leaves] or [0])).all()}
+    rows = []
+    for leave in leaves:
+        emp = employees.get(leave.employee_id)
+        rows.append({
+            "employeeId": leave.employee_id, "employeeName": emp.name if emp else None,
+            "employeeCode": emp.employee_code if emp else None, "payType": leave.statutory_pay_type,
+            "leaveType": leave.leave_type, "startDate": leave.start_date.isoformat(), "endDate": leave.end_date.isoformat(),
+            "status": str(getattr(leave.status, "value", leave.status)),
+            "averageWeeklyEarnings": float(leave.statutory_awe_snapshot) if leave.statutory_awe_snapshot is not None else None,
+            "totalAmount": float(leave.statutory_pay_total_amount) if leave.statutory_pay_total_amount is not None else None,
+            "note": leave.statutory_pay_note,
+        })
+    by_type: dict = {}
+    for r in rows:
+        by_type[r["payType"]] = round(by_type.get(r["payType"], 0.0) + (r["totalAmount"] or 0.0), 2)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    box_values = {"employer_name": company.name if company else None, "total_records": len(rows),
+                  "total_statutory_pay": round(sum(by_type.values()), 2)}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"taxYear": tax_year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "employerTotals": box_values,
+        "records": rows,
+        "totalsByPayType": by_type,
+        "notes": ["A total of None means the amount could not be calculated at approval; the note gives the reason."],
+    }
+    return _save_period_report(db, organization_id, template, start, end, tax_year, tax_year, rendered, actor_id)
 
 
 # ── Trinidad and Tobago: PAYE annual return / TD4 summary, NIS remittance (Bugs 17/18, 2026-12-16) ─────────────────

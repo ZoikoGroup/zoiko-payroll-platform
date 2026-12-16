@@ -538,6 +538,137 @@ def _tt_templates():
     ]
 
 
+def uk_filing_calendar_2026_27():
+    """(report_type, period_key, period_label, due_date) for the UK 2026-27 tax year (ZP-TAX-UK-2026-27-001 §18,
+    consolidated catalogue; Bug 20, 2026-12-16): EPS by the 19th and the PAYE / NIC payment (electronic) by the 22nd
+    after each tax month (a payment due on a weekend moves EARLIER, to the last working day before; bank holidays
+    are not modelled); P60s by 31 May 2027. FPS (on or before each payday) and P45 (on leaving) have no fixed date.
+    The dates come from the same service helpers the reports print."""
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        start, end = service.uk_tax_month_range("2026-27", month)
+        label = f"Tax month {month} ({start:%d %b} - {end:%d %b %Y})"
+        rows.append(("EPS", f"M{month:02d}", label, service.uk_eps_due_date("2026-27", month)))
+        rows.append(("UK_PAYE_PAYMENT", f"M{month:02d}", label, service.uk_paye_payment_due_date("2026-27", month)))
+    rows.append(("P60", "ANNUAL", "Tax year 2026-27", service.uk_p60_due_date("2026-27")))
+    return rows
+
+
+def _uk_templates():
+    """UK outputs from the consolidated catalogue (Bug 19, 2026-12-16). FPS, EPS and P45 already had generators
+    (generate_report_from_template / generate_uk_eps / generate_uk_employee_report) and RTI XML output but were never
+    seeded; the PAYE / NIC payment (per tax month) and statutory pay records (per tax year) have their own generators;
+    the pension auto-enrolment schedule is per payroll run. Not built: Class 1A / 1B (no benefits-in-kind / PSA records
+    are stored) and tax-code notices (inbound HMRC instructions, not an output)."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_paye_reference", "Employer PAYE Reference", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+
+    def placeholders(*fields):      # (key, label, type): values computed by the UK generator; column is a placeholder
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    return [
+        dict(template_key="UK-FPS", name="Full Payment Submission (FPS)", report_type="FPS", document_scope="AGGREGATE",
+             regulatory_authority="HMRC",
+             description="On or before every payday: each employee's pay, PAYE, National Insurance and year-to-date "
+                         "figures for the pay run (RTI XML available from Report History).",
+             components=[
+                 employer,
+                 ("employee_info", "Employee Information", [
+                     ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                     ("nino", "National Insurance Number", "text", "PAYROLL_EMPLOYEE", "nino", None),
+                     ("tax_code", "Tax Code", "text", "PAYROLL_EMPLOYEE", "tax_code", None),
+                     ("ni_category", "NI Category", "text", "PAYROLL_EMPLOYEE", "ni_category", None),
+                     ("start_date", "Start Date", "date", "PAYROLL_EMPLOYEE", "date_of_joining", None),
+                     ("leaving_date", "Leaving Date", "date", "PAYROLL_EMPLOYEE", "date_of_leaving", None),
+                     ("starter_declaration", "Starter Declaration", "text", "PAYROLL_EMPLOYEE", "starter_declaration", None),
+                 ]),
+                 ("earnings", "Earnings", [
+                     ("taxable_pay", "Taxable Pay in Period", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("tax", "Tax", [
+                     ("paye", "Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("student_loan", "Student Loan Deduction", "currency", "PAYSLIP_ITEM", "study_loan_deduction", None),
+                     ("postgraduate_loan", "Postgraduate Loan Deduction", "currency", "PAYSLIP_ITEM", "postgrad_loan_deduction", None),
+                 ]),
+                 ("contributions", "National Insurance", [
+                     ("ni_employee", "Employee NICs", "currency", "PAYSLIP_ITEM", "ni_employee", None),
+                 ]),
+                 ("employer_contributions", "Employer Contributions", [
+                     ("employer_ni", "Employer NICs", "currency", "PAYSLIP_ITEM", "employer_ni", None),
+                 ]),
+                 ("ytd", "Year-to-Date", [
+                     ("taxable_pay_ytd", "Taxable Pay (Year-to-Date)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                     ("paye_ytd", "Tax Deducted (Year-to-Date)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+                     ("ni_employee_ytd", "Employee NICs (Year-to-Date)", "currency", "PAYSLIP_ITEM", "ni_employee", "SUM_YTD"),
+                 ]),
+             ]),
+        dict(template_key="UK-EPS", name="Employer Payment Summary (EPS)", report_type="EPS", document_scope="AGGREGATE",
+             regulatory_authority="HMRC",
+             description="By the 19th after a tax month where applicable: Employment Allowance claim, statutory pay "
+                         "recovered, no employees paid, final submission for the year (RTI XML available).",
+             components=[employer]),
+        dict(template_key="UK-P45", name="P45 - Details of Employee Leaving Work", report_type="P45",
+             document_scope="PER_EMPLOYEE", regulatory_authority="HMRC",
+             description="When an employee leaves: leaving date, tax code and pay and tax to date in this employment.",
+             components=[
+                 employer,
+                 ("employee_info", "Employee Information", [
+                     ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                     ("nino", "National Insurance Number", "text", "PAYROLL_EMPLOYEE", "nino", None),
+                     ("leaving_date", "Leaving Date", "date", "PAYROLL_EMPLOYEE", "date_of_leaving", None),
+                 ]),
+                 ("tax", "Tax", [
+                     ("tax_code", "Tax Code at Leaving", "text", "PAYROLL_EMPLOYEE", "tax_code", None),
+                 ]),
+                 ("ytd", "Year-to-Date", [
+                     ("total_pay_ytd", "Total Pay to Date", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                     ("total_tax_ytd", "Total Tax to Date", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+                 ]),
+             ]),
+        dict(template_key="UK-PAYE-PAYMENT", name="HMRC PAYE / NIC Payment", report_type="UK_PAYE_PAYMENT",
+             document_scope="AGGREGATE", regulatory_authority="HMRC",
+             description="Every tax month (6th - 5th): PAYE, employee and employer NICs and student loan deductions due, "
+                         "the due date (22nd, electronic) and lines for the payment date and reference.",
+             components=[employer, ("totals", "PAYE / NIC Due for the Tax Month", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_paye", "PAYE", "currency"),
+                 ("total_ni_employee", "Employee NICs", "currency"), ("total_ni_employer", "Employer NICs", "currency"),
+                 ("total_student_loan", "Student / Postgraduate Loan", "currency"), ("total_due", "Total Due", "currency")))]),
+        dict(template_key="UK-PENSION-AE", name="Pension Auto-Enrolment Contribution Schedule", report_type="UK_PENSION_AE",
+             document_scope="AGGREGATE", regulatory_authority="The Pensions Regulator",
+             description="Every pay period: each employee's auto-enrolment status, pay and employee / employer pension "
+                         "contributions for the pension provider (the provider's own file / API format is not specified).",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + [
+                     ("period_label", "Pay Period", "text", "PAYROLL_RUN", "period_label", None),
+                     ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None),
+                 ]),
+                 ("employee_info", "Employee Information", [
+                     ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("auto_enrolment_status", "Auto-Enrolment Status", "text", "PAYSLIP_ITEM", "auto_enrolment_status", None),
+                 ]),
+                 ("contributions", "Pension Contributions", [
+                     ("gross_pay", "Pay in Period", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("employee_pension", "Employee Contribution", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                     ("employer_pension", "Employer Contribution", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                 ]),
+                 ("totals", "Run Totals", [
+                     ("total_employee_pension", "Total Employee Contributions", "currency", "PAYSLIP_ITEM", "employee_pension", "SUM_RUN"),
+                     ("total_employer_pension", "Total Employer Contributions", "currency", "PAYSLIP_ITEM", "employer_pension", "SUM_RUN"),
+                 ]),
+             ]),
+        dict(template_key="UK-STATUTORY-PAY-RECORDS", name="Statutory Pay Records", report_type="UK_STATUTORY_PAY_RECORDS",
+             document_scope="AGGREGATE", regulatory_authority="HMRC",
+             description="Per tax year: every SMP / SPP / SAP / ShPP / SPBP / SNCP claim with its dates, status and the "
+                         "amount fixed at approval — the records behind the FPS payments and EPS recovery.",
+             components=[("employer_info", "Employer Information", employer[2][:1]), ("totals", "Statutory Pay for the Tax Year", placeholders(
+                 ("total_records", "Records", "number"), ("total_statutory_pay", "Total Statutory Pay", "currency")))]),
+    ]
+
+
 def _bs_templates():
     """The Bahamas records and payment outputs (ZP-BS-ENG-001 §1, items 3-7).
     Items 3, 4, 6 and 7 are per payroll run (generic payslip-column
@@ -798,6 +929,22 @@ def run():
                 ]),
             ],
         )
+
+        print("Seeding UK FPS, EPS, P45, PAYE / NIC payment, pension auto-enrolment schedule and statutory pay records...")
+        for t in _uk_templates():
+            _seed_template(db, country="UK", reporting_year="2026-27", **t)
+
+        # Bug 20 (2026-12-16): UK 2026-27 due dates, seeded as Draft for a Super Admin to check and activate.
+        print("Seeding UK 2026-27 filing calendar (EPS, PAYE / NIC payment, P60)...")
+        uk_rows = uk_filing_calendar_2026_27()
+        for report_type, period_key, period_label, due in uk_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="UK", reportType=report_type, reportingYear="2026-27",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  seeded {len(uk_rows)} UK due dates (Draft).")
 
         print("Seeding Canada T4 (Statement of Remuneration Paid, per-employee)...")
         _seed_template(

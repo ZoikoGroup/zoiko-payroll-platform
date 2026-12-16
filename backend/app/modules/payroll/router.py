@@ -138,7 +138,7 @@ from app.modules.payroll.schemas import (
     PRChristmasBonusCalculateRequest, PRChristmasBonusCalculateResponse,
     SalaryTdsClaimCreate, SalaryTdsClaimResponse, SalaryTdsClaimRejectRequest,
     EmployeeBenefitValuationCreate, EmployeeBenefitValuationResponse,
-    UKEmployeeReportGenerateRequest, UKEpsGenerateRequest,
+    UKEmployeeReportGenerateRequest, UKTaxMonthReportGenerateRequest, UKTaxYearReportGenerateRequest, UKEpsGenerateRequest,
     CAPd7aGenerateRequest,
     GYMonthlyReportGenerateRequest, GYAnnualReportGenerateRequest,
     JMAnnualReportGenerateRequest,
@@ -3772,6 +3772,37 @@ def generate_uk_eps(
         no_employees_paid=data.no_employees_paid, final_submission=data.final_submission,
         total_statutory_pay_recovered=data.total_statutory_pay_recovered,
         as_of=data.as_of, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/uk/reports/paye-payment", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a UK HMRC PAYE / NIC payment statement for one tax month — amounts due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_uk_paye_payment(
+    data: UKTaxMonthReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_uk_paye_payment(
+        db, current_user.organization_id, data.report_template_id, data.tax_year, data.tax_month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/uk/reports/statutory-pay-records", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the UK statutory pay records (SMP / SPP / SAP / ShPP / SPBP / SNCP) for one tax year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_uk_statutory_pay_records(
+    data: UKTaxYearReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_uk_statutory_pay_records(
+        db, current_user.organization_id, data.report_template_id, data.tax_year, actor_id=current_user.id,
     )
 
 

@@ -15,6 +15,10 @@ import {
   generateTtNibttData,
   generateTtNisRemittance,
   generateTtPayeAnnualReturn,
+  generateUkEmployeeReport,
+  generateUkEps,
+  generateUkPayePayment,
+  generateUkStatutoryPayRecords,
   generateCaEmployeeForm,
   generateGyForm2,
   generateIndiaForm122,
@@ -46,6 +50,9 @@ import INForm138Panel from "./INForm138Panel";
 //   bs_month                  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence)
 //   do_month                  one employer-wide document per calendar month (Dominican Republic IR-3, IR-4, TSS/SUIR,
 //                             TSS payment, TSS novelties, INFOTEP)
+//   uk_employee               one UK P45 / P60 per employee (P60: tax-year end; P45: the employee's leaving date)
+//   uk_eps / uk_tax_month     one UK EPS / PAYE-NIC payment statement per tax month (6th - 5th)
+//   uk_tax_year               one UK statutory pay record per tax year
 //   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
 //                             NIS remittance) or per year (PAYE annual return / TD4 summary)
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
@@ -213,7 +220,15 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         pr_employee_year: generatePrW2pr,
       };
       const byEmployee = { ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate };
-      const report = byEmployee[form.generator]
+      // UK (Bug 19): a P60 covers the tax year to 5 April; a P45 runs to the employee's leaving date.
+      const ukAsOf = () => {
+        if (form.reportType !== "P45") return startYear ? `${startYear + 1}-04-05` : undefined;
+        const emp = (employees || []).find((e) => String(e.id) === String(employeeId));
+        return (emp?.dateOfLeaving || emp?.date_of_leaving || new Date().toISOString()).slice(0, 10);
+      };
+      const report = form.generator === "uk_employee"
+        ? await generateUkEmployeeReport({ ...base, asOfDate: ukAsOf() })
+        : byEmployee[form.generator]
         ? await byEmployee[form.generator](base)
         : byTaxYear[form.generator]
         ? await byTaxYear[form.generator]({ ...base, taxYear: year })
@@ -309,6 +324,76 @@ const PERIOD_GENERATORS = {
 };
 const QUARTERS = ["Q1 (Jan–Mar)", "Q2 (Apr–Jun)", "Q3 (Jul–Sep)", "Q4 (Oct–Dec)"];
 
+const UK_TAX_MONTHS = Array.from({ length: 12 }, (_, i) => {
+  const months = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr"];
+  return `M${String(i + 1).padStart(2, "0")} (6 ${months[i]} – 5 ${months[i + 1]})`;
+});
+
+// UK EPS / PAYE-NIC payment (per tax month) and statutory pay records (per tax year), Bugs 19/20. The tax year is the
+// template's own reporting year ("2026-27"); tax months run from the 6th to the 5th.
+function UkPeriodFormPanel({ form, onGenerated }) {
+  const { years, year, setYear, selected } = useYear(form);
+  const [taxMonth, setTaxMonth] = useState("");
+  const [flags, setFlags] = useState({ employerHasClaimedAllowance: false, noEmployeesPaid: false, finalSubmission: false });
+  const [recovered, setRecovered] = useState("");
+  const [status, setStatus] = useState("idle");
+  const [message, setMessage] = useState("");
+  const perMonth = form.generator !== "uk_tax_year";
+
+  async function handleGenerate() {
+    setStatus("generating");
+    setMessage("");
+    try {
+      const base = { reportTemplateId: selected.templateId, taxYear: year };
+      const report = form.generator === "uk_eps"
+        ? await generateUkEps({ ...base, periodKey: `M${String(taxMonth).padStart(2, "0")}`, ...flags, totalStatutoryPayRecovered: recovered })
+        : form.generator === "uk_tax_month"
+        ? await generateUkPayePayment({ ...base, taxMonth: Number(taxMonth) })
+        : await generateUkStatutoryPayRecords(base);
+      setStatus("done");
+      setMessage(`Generated — report #${report.id}. It is listed in Report History.`);
+      onGenerated?.(report);
+    } catch (err) {
+      setStatus("error");
+      setMessage(err.message || "Could not generate this report.");
+    }
+  }
+
+  return (
+    <>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <YearSelect years={years} year={year} setYear={setYear} />
+        {perMonth && (
+          <Field label="Tax month">
+            <select className={inputClass} value={taxMonth} onChange={(e) => setTaxMonth(e.target.value)}>
+              <option value="">Select a tax month…</option>
+              {UK_TAX_MONTHS.map((label, i) => <option key={label} value={i + 1}>{label}</option>)}
+            </select>
+          </Field>
+        )}
+      </div>
+      {form.generator === "uk_eps" && (
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[13px] text-foreground">
+          {[["employerHasClaimedAllowance", "Employment Allowance claimed"], ["noEmployeesPaid", "No employees paid this period"],
+            ["finalSubmission", "Final submission for the tax year"]].map(([key, label]) => (
+            <label key={key} className="flex items-center gap-2">
+              <input type="checkbox" checked={flags[key]} onChange={(e) => setFlags((f) => ({ ...f, [key]: e.target.checked }))} />
+              {label}
+            </label>
+          ))}
+          <Field label="Statutory pay recovered (optional)">
+            <input className={inputClass} type="number" min="0" step="0.01" value={recovered} onChange={(e) => setRecovered(e.target.value)} />
+          </Field>
+        </div>
+      )}
+      <div className="mt-4 flex justify-end">
+        <GenerateButton busy={status === "generating"} disabled={!selected || (perMonth && !taxMonth)} onClick={handleGenerate} label={`Generate ${form.name}`} />
+      </div>
+      <Result status={status} message={message} />
+    </>
+  );
+}
+
 function PeriodFormPanel({ form, onGenerated }) {
   const { years, year, setYear, selected } = useYear(form);
   const [period, setPeriod] = useState("");
@@ -369,6 +454,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
+    "uk_employee",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -403,6 +489,8 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         </div>
       ) : form.generator === "gy_form_2" ? (
         <YearFormPanel form={form} onGenerated={onGenerated} />
+      ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
+        <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : ["bs_month", "do_month", "tt_month", "tt_year", "pr_quarter", "pr_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
