@@ -23189,6 +23189,12 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # actual total deduction, matching how the UI displays them side
                 # by side (see get_bank_transfer_summary for the same tds overlap).
                 "monthlyContributions": float(calc.total_deductions - income_tax),
+                # Bug 13 (2026-12-16): the named employee deductions kept only in the engine result (Japan: health, long-term care,
+                # pension, child support, employment insurance, resident tax) — the same lines as the payslip, so the run review
+                # shows each as its own column instead of one "Other deductions" figure. [] for other countries.
+                "deductionLines": ([{"code": code, "label": label, "amount": amount} for code, label, amount
+                                    in _jp_deduction_lines({"jpCalculationSnapshot": getattr(calc, "jp_result", None)})]
+                                   if emp_country == "JP" else []),
                 "monthlyNet": float(calc.net_pay),
                 "employerPf": float(calc.employer_pf),
                 "employerEps": float(calc.employer_eps),
@@ -28486,6 +28492,8 @@ def _monthly_gross_for(db: Session, organization_id: int, employee, country: str
     payslip generation, the run preview and gratuity, so all three agree."""
     ctc = Decimal(str(getattr(employee, "ctc", 0) or 0))
     plain = _round2(ctc / MONTHS_PER_YEAR) if ctc else Decimal("0")
+    if ctc and (country or "").upper() in _WHOLE_UNIT_PAY_COUNTRIES:      # Bug 13: Japanese pay is whole yen
+        plain = _round_whole_unit(ctc / MONTHS_PER_YEAR)
     if country != "IN" or not ctc:
         return plain
     if includes_employer is None:
@@ -33971,6 +33979,16 @@ def attempt_transmit_elster_transmission(db: Session, transmission_id: int, orga
 from app.modules.payroll.hardcoded_defaults import _DEFAULT_BASIC_PCT, _DEFAULT_HRA_PCT  # noqa: E402
 
 
+# Countries whose pay is in a currency without a minor unit (Bug 13, 2026-12-16: Japan / JPY): monthly pay and its split are
+# whole units, never sen. The Japan engine already rounds every tax and insurance figure to the yen.
+_WHOLE_UNIT_PAY_COUNTRIES = frozenset({"JP"})
+_WHOLE_UNIT_CURRENCIES = frozenset({"JPY"})
+
+
+def _round_whole_unit(value: Decimal) -> Decimal:
+    return Decimal(value).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+
 def _split_period_salary(
     db: Session,
     organization_id: Optional[int],
@@ -33987,7 +34005,17 @@ def _split_period_salary(
     which japan.py treats as unreviewed OTHER_EARNINGS), and other countries
     use the org's Basic/HRA policy percentages.
     """
+    # Bug 13 (2026-12-16): Japanese pay is whole yen (JPY has no minor unit). CTC / 12 and the Basic / Housing / allowance slices are
+    # rounded to the nearest yen (50 sen and above up — the MHLW monthly-total rounding rule) and Other Allowances takes the remainder,
+    # so the lines still add up to gross. Before, a ¥9,040,000 CTC paid ¥753,333.33, which the screen showed as ¥753,333.
+    whole_units = (country or "").upper() in _WHOLE_UNIT_PAY_COUNTRIES
+    rnd = _round_whole_unit if whole_units else _round2
+    if whole_units:
+        monthly_gross = rnd(monthly_gross)
     allowance_items, allowance_total = _compute_allowance_components(allowance_components or [], monthly_gross)
+    if whole_units:
+        allowance_items = [{**item, "amount": rnd(item["amount"])} for item in allowance_items]
+        allowance_total = sum((item["amount"] for item in allowance_items), Decimal("0"))
     if (country or "").upper() in ("PL", "MY", "BE", "NZ", "ZA"):   # BE: owner decision 2026-12-11; NZ: 2026-12-12; ZA: 2026-12-14 (all salary)
         # Owner decisions 2026-12-10 (Poland, then Malaysia): pay is the monthly salary (SALARY component); the org's
         # basic/HRA/special split is an India structure with no Polish or Malaysian pay component. Named allowances stay
@@ -33995,30 +34023,30 @@ def _split_period_salary(
         # reads SALARY = basic and treats the rest as OTHER_EARNINGS, so a stored 50/20 split blocked every employee.
         # South Africa (2026-12-14) the same: a stored Basic/HRA split left the HRA + special part as OTHER_EARNINGS (REVIEW in the
         # pack), which blocked every employee of org 138. South Africa has no HRA / special-allowance pay component.
-        basic = _round2(monthly_gross - allowance_total)
+        basic = rnd(monthly_gross - allowance_total)
         return basic, Decimal("0"), Decimal("0"), allowance_items, allowance_total
     stored_basic = getattr(employee, "basic", None)
     stored_hra = getattr(employee, "hra", None)
     if stored_basic is not None and stored_hra is not None:
-        basic = _round2(Decimal(str(stored_basic)) / period_divisor)
-        hra = _round2(Decimal(str(stored_hra)) / period_divisor)
+        basic = rnd(Decimal(str(stored_basic)) / period_divisor)
+        hra = rnd(Decimal(str(stored_hra)) / period_divisor)
         # Calculation-time cap (2026-12-11): the housing allowance can never push Basic + Housing + named allowances above the
         # period gross, so a stale or oversized stored Housing figure no longer drives "Other Allowances" negative. Only the
         # split moves; the gross is untouched. Existing employees self-correct with no backfill.
         headroom = monthly_gross - basic - allowance_total
         if hra > headroom:
-            hra = _round2(max(Decimal("0"), headroom))
-        special = _round2(monthly_gross - basic - hra - allowance_total)
+            hra = rnd(max(Decimal("0"), headroom))
+        special = rnd(monthly_gross - basic - hra - allowance_total)
         return basic, hra, special, allowance_items, allowance_total
     if (country or "").upper() in ("JP", "DE", "ZA"):
         # Germany and South Africa too (2026-12-11): it has no HRA / "special allowance" structure and its engine reads only the gross, so a CTC-only
         # employee is paid and printed as one Basic salary line instead of an invented 50/20/30 split.
-        basic = _round2(monthly_gross - allowance_total)
+        basic = rnd(monthly_gross - allowance_total)
         return basic, Decimal("0"), Decimal("0"), allowance_items, allowance_total
     basic_pct, hra_pct = _resolve_salary_split_pct(db, organization_id)
-    basic = _round2(monthly_gross * basic_pct / 100)
-    hra = _round2(monthly_gross * hra_pct / 100)
-    special = _round2(monthly_gross - basic - hra - allowance_total)
+    basic = rnd(monthly_gross * basic_pct / 100)
+    hra = rnd(monthly_gross * hra_pct / 100)
+    special = rnd(monthly_gross - basic - hra - allowance_total)
     return basic, hra, special, allowance_items, allowance_total
 
 
@@ -39338,16 +39366,17 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
     # "€1,583.33"), the same as the on-screen payslip and the run preview. Countries not listed keep "€ 1,583.33".
     _style = _COUNTRY_MONEY_STYLE.get((country or "").upper())
 
+    # Bug 13 (2026-12-16): a currency with no minor unit (JPY) is printed in whole units ("¥ 753,333"), like the on-screen payslip.
+    _places = 0 if _get_currency_code(country) in _WHOLE_UNIT_CURRENCIES else 2
+
     def _num(v):
-        return _styled_number(v, _style) if _style else f"{v:,.2f}"
+        return _styled_number(v, _style) if _style else f"{v:,.{_places}f}"
 
     def fmt(val):
         v = float(val or 0)
         if _style:
             return _styled_money(v, sym, _style)
-        if v == 0:
-            return f"{sym} 0.00"
-        return f"{sym} {v:,.2f}"
+        return f"{sym} {v:,.{_places}f}"
 
     def fmt_plain(val):
         return _num(float(val or 0))

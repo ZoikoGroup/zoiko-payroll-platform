@@ -163,6 +163,8 @@ def test_generic_payslip_pdf_uses_the_countrys_own_currency(db, organization, co
     style = service._COUNTRY_MONEY_STYLE.get(country)
     if style:                                       # QA bug 11: the country's own money style
         assert service._styled_money(1500, symbol, style) in text, f"{country}: amounts in the country's own style"
+    elif code in service._WHOLE_UNIT_CURRENCIES:     # Bug 13: yen has no minor unit
+        assert f"{symbol} 1,500" in text and "1,500.00" not in text
     else:
         assert f"{symbol} 1,500.00" in text or "1,500.00" in text
     spec = payslip_profile.CURRENCIES[code]
@@ -379,3 +381,51 @@ def test_netherlands_payslip_masks_the_bsn_like_the_screen():
     out = payslip_profile.safe_compliance_fields({"bsn": "123456789", "iban": "NL00TEST0000000000"}, "NL")
     assert out["bsn"] == "1****6789"
     assert payslip_profile.safe_compliance_fields({"bsn": "123456789"}, "BE")["bsn"] == "123456789"   # NL only
+
+
+def test_japanese_pay_is_whole_yen_and_the_split_adds_up():
+    """Bug 13 (2026-12-16): ¥9,040,000 CTC paid ¥753,333.33 (Basic 301,333.33 / Housing 150,666.67), which the screen showed
+    as ¥753,333 and the PDF as ¥753,333.33. Japanese pay is whole yen; other countries keep two decimals."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from app.modules.payroll import service
+
+    emp = SimpleNamespace(basic=3616000, hra=1808000, ctc=9040000)
+    assert service._monthly_gross_for(None, None, emp, "JP", {}, []) == Decimal("753333")
+    basic, hra, special, _items, allowances = service._split_period_salary(
+        None, None, emp, "JP", Decimal("753333.33"), Decimal("12"), [])
+    assert (basic, hra, special) == (Decimal("301333"), Decimal("150667"), Decimal("301333"))
+    assert basic + hra + special + allowances == Decimal("753333")
+    _b, _h, _s, items, total = service._split_period_salary(
+        None, None, SimpleNamespace(basic=None, hra=None, ctc=9040000), "JP", Decimal("753333.33"), Decimal("12"),
+        [{"key": "commute", "label": "Commuting Allowance", "pct": "3.33"}])
+    assert items[0]["amount"] == Decimal("25086") and _b + total == Decimal("753333")
+    assert service._monthly_gross_for(None, None, SimpleNamespace(ctc=40000), "UK", {}, []) == Decimal("3333.33")
+
+
+def test_japanese_preview_rows_carry_the_named_deduction_lines():
+    """Bug 13: the run review showed Withholding plus one "Other deductions" figure for Japan; the preview row now carries the same
+    named lines as the payslip, and the response schema keeps them."""
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import PayrollRunPreviewEmployee
+
+    jp_result = {"jp_health_employee": "36375", "jp_care_employee": "0", "jp_epi_employee": "59475",
+                 "jp_child_support_employee": "862", "jp_ei_employee": "3767", "jp_resident_tax": "0"}
+    lines = service._jp_deduction_lines({"jpCalculationSnapshot": jp_result})
+    assert [(label, amount) for _c, label, amount in lines] == [
+        ("Health Insurance", 36375.0), ("Employees' Pension Insurance", 59475.0), ("Child-Support Contribution", 862.0),
+        ("Employment Insurance", 3767.0)]
+    assert "deductionLines" in PayrollRunPreviewEmployee.model_fields
+    row = PayrollRunPreviewEmployee(employeeId=1, employeeName="Daiki Mori", deductionLines=[{"code": c, "label": l, "amount": a} for c, l, a in lines])
+    assert [ln["label"] for ln in row.model_dump()["deductionLines"]][0] == "Health Insurance"     # not stripped
+    import inspect
+
+    assert '"deductionLines": ([{"code": code, "label": label, "amount": amount}' in inspect.getsource(service)
+
+
+def test_japanese_pdf_amounts_have_no_decimals():
+    from app.modules.payroll import service
+
+    assert service._get_currency_code("JP") in service._WHOLE_UNIT_CURRENCIES
+    assert service._get_currency_code("UK") not in service._WHOLE_UNIT_CURRENCIES

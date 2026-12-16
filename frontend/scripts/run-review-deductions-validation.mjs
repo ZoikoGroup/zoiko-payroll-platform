@@ -64,6 +64,22 @@ const beLabels = be[0].contribComponents.map((c) => c.label);
 check("BE names the ONSS column", beLabels.includes("Employee ONSS (after work bonus)") && !beLabels.includes("Other deductions"));
 check("BE: 3,000 - 429.40 - 281.56 = 2,289.04", rd.reviewRowDifference(be[0]) === 0 && be[0].monthlyNet === 2289.04);
 
+// Japan (Bug 13): every named deduction line the API sends is its own column, no "Other deductions".
+// Daiki Mori: gross 753,333 -> withholding 55,020; health 36,375, pension 59,475, child support 862, EI 3,767; net 597,834.
+const jpRow = row("JP", 8, { gross: 753333, tax: 55020, snapshotOnly: 100479 });
+jpRow.raw.deductionLines = [
+  { code: "snapshot_jp_health_employee", label: "Health Insurance", amount: 36375 },
+  { code: "snapshot_jp_epi_employee", label: "Employees' Pension Insurance", amount: 59475 },
+  { code: "snapshot_jp_child_support_employee", label: "Child-Support Contribution", amount: 862 },
+  { code: "snapshot_jp_ei_employee", label: "Employment Insurance", amount: 3767 },
+];
+const jp = rd.withDeductionColumns([jpRow], "JP", () => []);
+const jpLabels = jp[0].contribComponents.map((c) => c.label);
+check("JP shows each named deduction", ["Health Insurance", "Employees' Pension Insurance", "Child-Support Contribution",
+  "Employment Insurance"].every((l) => jpLabels.includes(l)));
+check("JP: no 'Other deductions' when the lines add up", !jpLabels.includes("Other deductions"));
+check("JP: 753,333 - 55,020 - 100,479 = 597,834", rd.reviewRowDifference(jp[0]) === 0 && jp[0].monthlyNet === 597834);
+
 // A country's explicit list is kept as is
 const inRows = rd.withDeductionColumns([row("IN", 1, { gross: 50000, tax: 2000, pf: 1800, esi: 0, pt: 200 })], "IN",
   () => [{ id: "pf", label: "PF", previewField: "monthlyPf" }, { id: "esi", label: "ESI", previewField: "monthlyEsi" }, { id: "pt", label: "PT", previewField: "monthlyPt" }]);

@@ -1342,6 +1342,9 @@ class PayrollRunPreviewEmployee(BaseModel):
             self.calculationStatus = "CALCULATED"
         return self
     monthlyContributions: Optional[float] = None
+    # Bug 13: named employee deductions kept only in the engine result ({code, label, amount}; Japan today). Without this field the
+    # response_model stripped them and the run review could only show one "Other deductions" column.
+    deductionLines: List[dict] = []
     monthlyNet: Optional[float] = None
     employerPf: float = 0.0
     employerEps: float = 0.0

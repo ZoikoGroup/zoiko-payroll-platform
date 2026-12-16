@@ -57,6 +57,17 @@ export function deductionColumnsFor(country, rows, explicitColumns = []) {
         value: (row) => num(rawOf(row)[f.previewField]) }));
     columns = generic;
   }
+  // Named lines the API sends per row (deductionLines: Japan's health / pension / child-support / employment insurance /
+  // resident tax — Bug 13): one column each, in first-seen order, so they are not lumped into "Other deductions".
+  const lineAmount = (row, code) => num(((rawOf(row).deductionLines || []).find((l) => l.code === code) || {}).amount);
+  const lineColumns = [];
+  calculated.forEach((r) => (rawOf(r).deductionLines || []).forEach((l) => {
+    if (l && l.code && !columns.some((c) => c.id === l.code) && !lineColumns.some((c) => c.id === l.code)) {
+      lineColumns.push({ id: l.code, label: l.label, previewField: "deductionLines",
+        value: (row) => lineAmount(row, l.code) });
+    }
+  }));
+  columns.push(...lineColumns);
   // LOP (unpaid-leave) deduction is part of total deductions too.
   if (!columns.some((c) => c.previewField === "attendanceDeduction")
       && calculated.some((r) => num(rawOf(r).attendanceDeduction) > EPS)) {
