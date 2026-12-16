@@ -5485,6 +5485,70 @@ def generate_do_tss_suir(
 
 
 @payroll_router.post(
+    "/do/reports/ir4", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Dominican Republic DGII IR-4 monthly withholding detail — per-employee ISR rows that IR-3 totals",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_ir4(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_ir4(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/do/reports/tss-novelties", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Dominican Republic TSS novelties list for a calendar month — hires and exits with their TSS reporting day",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_tss_novelties(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_tss_novelties(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/do/reports/tss-payment", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Dominican Republic TSS notification and payment statement for a month — amounts due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_tss_payment(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_tss_payment(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/do/reports/infotep", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Dominican Republic INFOTEP contribution statement for a calendar month — employer 1% per employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_infotep(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_infotep(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/do/reports/ir13", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a Dominican Republic DGII IR-13 annual withholding declaration for one employee — not tied to any single PayrollRun",
     dependencies=[Depends(get_current_payroll_operator)],

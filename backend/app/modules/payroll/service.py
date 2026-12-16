@@ -11729,6 +11729,23 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (SFS / Pensión / SRL / INFOTEP)"),
     ],
+    # Dominican Republic catalogue outputs (Bugs 15/16, 2026-12-16): monthly forms built by generate_do_ir4 /
+    # generate_do_tss_novelties / generate_do_tss_payment / generate_do_infotep; payslip, bank payment and journal are
+    # per payroll run (generic payslip-column generator), the same as The Bahamas.
+    "DO_IR4": [("employer_info", "Employer Information"), ("totals", "Employer Totals (ISR Withholding Detail)")],
+    "DO_TSS_NOVELTIES": [("employer_info", "Employer Information"), ("totals", "Hires and Exits")],
+    "DO_TSS_PAYMENT": [("employer_info", "Employer Information"), ("totals", "TSS Due for the Month")],
+    "DO_INFOTEP": [("employer_info", "Employer Information"), ("totals", "INFOTEP (Employer 1%)")],
+    "DO_PAYSLIP": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("earnings", "Earnings"), ("deductions", "ISR, SFS and Pension (Employee)"),
+        ("employer_contributions", "SFS / Pension / SRL / INFOTEP (Employer)"), ("net_pay", "Deductions and Net Pay"),
+    ],
+    "DO_BANK_PAYMENT": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("payment", "Payment"), ("totals", "Run Totals"),
+    ],
+    "DO_PAYROLL_JOURNAL": [("employer_info", "Employer Information"), ("totals", "Run Totals")],
     # IR-13 — per EMPLOYEE, annual (calendar-year-end), no PayrollRun.
     # Real fields resolved by the generic generate_uk_employee_report
     # mapper (SUM_YTD), same as GY's FORM_7B/TT's TD4 above.
@@ -13196,6 +13213,8 @@ PR_W2PR_REPORT_TYPES = ("PR_W2PR", "PR_W2PR_SSA")
 PR_WITHHOLDING_CERTIFICATE_REPORT_TYPES = ("PR_499R4", "PR_499R4_1")
 
 
+DO_MONTH_REPORT_TYPES = ("DO_IR3", "DO_IR4", "DO_TSS_SUIR", "DO_TSS_PAYMENT", "DO_TSS_NOVELTIES", "DO_INFOTEP")
+
 _CATALOG_GENERATORS = {
     ("IN", "FORM_138"): "in_form_138",
     ("IN", "FORM_130"): "in_form_130",
@@ -13210,6 +13229,8 @@ _CATALOG_GENERATORS = {
     **{("PR", t): "pr_employee_year" for t in PR_W2PR_REPORT_TYPES},
     **{("PR", t): "pr_certificate" for t in PR_WITHHOLDING_CERTIFICATE_REPORT_TYPES},
     ("BS", "BS_NIB_PAYMENT_EVIDENCE"): "bs_month",
+    # Dominican Republic monthly forms (Bugs 15/16, 2026-12-16): one employer-wide document per calendar month.
+    **{("DO", t): "do_month" for t in DO_MONTH_REPORT_TYPES},
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -21329,6 +21350,226 @@ def generate_do_tss_suir(
     db.refresh(row)
     row.document_scope = template.document_scope
     return row
+
+
+# ── Dominican Republic: DGII IR-4, TSS novelties, TSS payment, INFOTEP (monthly) ─────────────────────────────
+# Bugs 15/16 (2026-12-16): the DO consolidated catalogue (ZP-DO-ENG-001 §10) lists these monthly outputs and the
+# platform had only IR-3 / TSS-SUIR. Built from the same finalized DO payslips (never Draft / Review) and employee
+# records; nothing is computed that the payroll engine did not already compute. Official file layouts are not
+# specified in the catalogue, so each report says so in knownGaps.
+
+DO_IR3_DUE_DAY = 10                 # DGII IR-3 (and IR-4, filed before it): 10th of the following month
+DO_TSS_PAYMENT_BUSINESS_DAY = 3     # TSS notification / payment (and INFOTEP, collected with it): first 3 business days of M+1
+
+
+def do_next_business_day(day: date) -> date:
+    """A Saturday or Sunday moves to the Monday (public holidays are not modelled), as Puerto Rico's due dates."""
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    return day
+
+
+def do_business_day_of_month(year: int, month: int, n: int) -> date:
+    """The n-th business day (Mon-Fri) of a month."""
+    day, count = date(year, month, 1), 0
+    while True:
+        if day.weekday() < 5:
+            count += 1
+            if count == n:
+                return day
+        day += timedelta(days=1)
+
+
+def do_ir3_due_date(year: int, month: int) -> date:
+    """IR-3 / IR-4 for month M: the 10th of month M+1 (a weekend moves to the Monday)."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, DO_IR3_DUE_DAY))
+
+
+def do_tss_payment_due_date(year: int, month: int) -> date:
+    """TSS (and INFOTEP) for month M: the 3rd business day of month M+1."""
+    return do_business_day_of_month(year + (month == 12), month % 12 + 1, DO_TSS_PAYMENT_BUSINESS_DAY)
+
+
+def _do_month_template(db: Session, report_template_id: int, report_type: str, generator: str):
+    template = get_report_template(db, report_template_id)
+    if template.report_type != report_type:
+        raise BadRequestException(f"{generator} is only for {report_type} templates, not {template.report_type!r}.")
+    if template.status != "Active":
+        raise BadRequestException(template_not_active_message(template))
+    return template
+
+
+def _save_do_month_report(db: Session, organization_id: int, template, year: int, month: int, rendered_data: dict,
+                          actor_id: Optional[int]) -> GeneratedReport:
+    """Stores one DO monthly report; regenerating the same template and month supersedes the previous one."""
+    period_start, period_end = _gy_month_date_range(year, month)
+    scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
+    existing = (
+        db.query(GeneratedReport)
+        .filter(
+            GeneratedReport.organization_id == organization_id, GeneratedReport.scope_key == scope_key,
+            GeneratedReport.report_template_id == template.id, GeneratedReport.status == "Generated",
+        )
+        .first()
+    )
+    if existing:
+        existing.status = "Superseded"
+        db.add(existing)
+    row = GeneratedReport(
+        organization_id=organization_id, report_template_id=template.id, template_version=template.version,
+        report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
+        jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
+        reporting_year=str(year), reporting_period=f"{year}-{month:02d}",
+        status="Generated", generated_by_id=actor_id,
+        rendered_data=rendered_data, reconciliation=None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    row.document_scope = template.document_scope
+    return row
+
+
+def _do_month_base(db: Session, template, year: int, month: int, box_values: dict) -> dict:
+    period_start, period_end = _gy_month_date_range(year, month)
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    return {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
+        "employerTotals": box_values,
+    }
+
+
+def _do_employer_boxes(db: Session, organization_id: int) -> dict:
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    return {"employer_name": company.name if company else None, "employer_rnc": company.tax_no if company else None}
+
+
+def generate_do_ir4(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                    actor_id: Optional[int] = None) -> GeneratedReport:
+    """DGII IR-4: the month's per-employee salary withholding detail that IR-3 declares. Taxable base = gross - employee
+    SFS - employee pension (the engine's own ISR base); every figure is summed from finalized DO payslips, so the totals
+    are IR-3's for the same month."""
+    template = _do_month_template(db, report_template_id, "DO_IR4", "generate_do_ir4")
+    period_start, period_end = _gy_month_date_range(year, month)
+    rows = _do_employee_rows(db, _do_month_finalized_items(db, organization_id, period_start, period_end))
+    for r in rows:
+        r["taxableBase"] = round(r["grossPay"] - r["sfsEmployee"] - r["pensionEmployee"], 2)
+    total = lambda key: round(sum(r[key] for r in rows), 2)
+    box_values = {
+        **_do_employer_boxes(db, organization_id),
+        "total_employee_count": len(rows), "total_gross_pay": total("grossPay"), "total_sfs_employee": total("sfsEmployee"),
+        "total_pension_employee": total("pensionEmployee"), "total_taxable_base": total("taxableBase"),
+        "total_isr_withheld": total("isrWithheld"),
+    }
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "employeeRows": rows,
+        "dueDate": do_ir3_due_date(year, month).isoformat(),
+        "knownGaps": ["DGII's own IR-4 file layout is not specified in the configuration document; this is the "
+                      "withholding detail (per employee) that the month's IR-3 totals."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_do_tss_novelties(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """TSS novelties (novedades, DO-024): Dominican Republic employees who joined or left in the month, each with the day
+    it must be reported to TSS (the next business day after the event)."""
+    from app.core.authz.scopes import organization_scoped
+
+    template = _do_month_template(db, report_template_id, "DO_TSS_NOVELTIES", "generate_do_tss_novelties")
+    period_start, period_end = _gy_month_date_range(year, month)
+    employees = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.country_code == "DO",
+        or_(PayrollEmployee.date_of_joining.between(period_start, period_end),
+            PayrollEmployee.date_of_leaving.between(period_start, period_end)),
+    ).all()
+    rows = []
+    for emp in employees:
+        cf = emp.compliance_fields or {}
+        for kind, day in (("HIRE", emp.date_of_joining), ("EXIT", emp.date_of_leaving)):
+            if day and period_start <= day <= period_end:
+                rows.append({"employeeId": emp.id, "employeeName": emp.name, "employeeCode": emp.employee_code,
+                             "cedula": cf.get("cedula"), "event": kind, "eventDate": day.isoformat(),
+                             "reportBy": do_next_business_day(day + timedelta(days=1)).isoformat()})
+    rows.sort(key=lambda r: (r["eventDate"], r["employeeName"] or ""))
+    box_values = {
+        **_do_employer_boxes(db, organization_id),
+        "total_hires": sum(1 for r in rows if r["event"] == "HIRE"),
+        "total_exits": sum(1 for r in rows if r["event"] == "EXIT"),
+    }
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "novelties": rows,
+        "knownGaps": ["Only hires and exits are listed (from each employee's joining / leaving date); other TSS "
+                      "novelties (salary changes, leave) and the SUIR novelty file format are not specified."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_do_tss_payment(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                            actor_id: Optional[int] = None) -> GeneratedReport:
+    """TSS notification and payment (DO-031): the month's TSS amounts due (SFS / pension employee and employer, SRL,
+    INFOTEP) from the same finalized payslips as TSS/SUIR, the due date (3rd business day of the next month) and blank
+    lines for the payment date and TSS receipt reference."""
+    template = _do_month_template(db, report_template_id, "DO_TSS_PAYMENT", "generate_do_tss_payment")
+    period_start, period_end = _gy_month_date_range(year, month)
+    rows = _do_employee_rows(db, _do_month_finalized_items(db, organization_id, period_start, period_end))
+    total = lambda key: round(sum(r[key] for r in rows), 2)
+    due = {"sfsEmployee": total("sfsEmployee"), "sfsEmployer": total("sfsEmployer"),
+           "pensionEmployee": total("pensionEmployee"), "pensionEmployer": total("pensionEmployer"),
+           "srlEmployer": total("srlEmployer"), "infotepEmployer": total("infotepEmployer")}
+    due["total"] = round(sum(due.values()), 2)
+    box_values = {
+        **_do_employer_boxes(db, organization_id),
+        "total_employee_count": len(rows), "total_sfs": round(due["sfsEmployee"] + due["sfsEmployer"], 2),
+        "total_pension": round(due["pensionEmployee"] + due["pensionEmployer"], 2), "total_srl": due["srlEmployer"],
+        "total_infotep": due["infotepEmployer"], "total_due": due["total"],
+    }
+    period_key = f"{year}-{month:02d}"
+    tss = (db.query(GeneratedReport)
+           .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "DO_TSS_SUIR",
+                   GeneratedReport.reporting_period == period_key, GeneratedReport.status == "Generated")
+           .order_by(GeneratedReport.id.desc()).first())
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "amountDue": {**due, "employeeCount": len(rows)},
+        "dueDate": do_tss_payment_due_date(year, month).isoformat(),
+        "tssSuir": {"reportId": tss.id, "total": (tss.rendered_data or {}).get("employerTotals")} if tss else None,
+        "payment": {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None},
+        "notes": ["Complete the payment lines when the TSS notification is paid and keep the TSS receipt with this statement.",
+                  "Zoiko does not record the TSS payment itself; the amounts due are the month's finalized Dominican "
+                  "Republic payslips (the same figures as TSS/SUIR)."]
+                 + ([] if tss else [f"No TSS/SUIR submission has been generated for {period_key} yet."]),
+        "knownGaps": ["The TSS notification (factura) format is not specified in the configuration document."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_do_infotep(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                        actor_id: Optional[int] = None) -> GeneratedReport:
+    """INFOTEP contribution (DO-022): the employer's 1% INFOTEP per employee and in total for the month, as the payroll
+    engine computed it (employer_ni) on finalized payslips. The worker's 0.5% on profit / bonus distributions is not
+    modelled (see the engine note), so it is not listed."""
+    template = _do_month_template(db, report_template_id, "DO_INFOTEP", "generate_do_infotep")
+    period_start, period_end = _gy_month_date_range(year, month)
+    rows = [{k: r[k] for k in ("employeeId", "employeeName", "employeeCode", "cedula", "grossPay", "infotepEmployer")}
+            for r in _do_employee_rows(db, _do_month_finalized_items(db, organization_id, period_start, period_end))]
+    box_values = {
+        **_do_employer_boxes(db, organization_id),
+        "total_employee_count": len(rows), "total_gross_pay": round(sum(r["grossPay"] for r in rows), 2),
+        "total_infotep_employer": round(sum(r["infotepEmployer"] for r in rows), 2),
+    }
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "employeeRows": rows,
+        "dueDate": do_tss_payment_due_date(year, month).isoformat(),
+        "knownGaps": ["INFOTEP is collected through the TSS notification; the worker's 0.5% on covered profit / bonus "
+                      "distributions (Law 116-80) is not modelled."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
 
 
 # ── The Bahamas: C10 monthly NIB contribution statement (non-hospitality

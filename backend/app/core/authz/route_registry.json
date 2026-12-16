@@ -6278,6 +6278,27 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/do/reports/infotep",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "infotep",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/do/reports/ir13",
    "data_class": "worker",
    "action": "create",
@@ -6303,6 +6324,68 @@
    "data_class": "worker",
    "action": "create",
    "resource": "ir3",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/do/reports/ir4",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "ir4",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/do/reports/tss-novelties",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "tss-novelties",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/do/reports/tss-payment",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "tss-payment",
    "principals": [
     "org_admin",
     "payroll_admin"

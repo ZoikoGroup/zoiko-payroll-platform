@@ -285,6 +285,142 @@ def _pr_templates():
     ]
 
 
+def do_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for the Dominican Republic's 2026 filings (ZP-DO-ENG-001 §10,
+    consolidated catalogue; Bug 16, 2026-12-16): IR-3 and IR-4 for month M by the 10th of M+1; TSS/SUIR, the TSS
+    payment and INFOTEP by the 3rd business day of M+1; IR-13 by 28 February 2027. Weekend dates move to the next
+    business day (public holidays are not modelled). TSS novelties are event-driven, so they have no calendar rows.
+    The dates come from the same service helpers the reports print."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        for report_type in ("DO_IR3", "DO_IR4"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.do_ir3_due_date(2026, month)))
+        for report_type in ("DO_TSS_SUIR", "DO_TSS_PAYMENT", "DO_INFOTEP"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.do_tss_payment_due_date(2026, month)))
+    rows.append(("IR13", "ANNUAL", "Calendar year 2026", _next_business_day(date(2027, 2, 28))))
+    return rows
+
+
+def _do_templates():
+    """Dominican Republic outputs added for the consolidated catalogue (Bug 15, 2026-12-16). IR-4, TSS novelties, TSS
+    payment and INFOTEP are monthly (their own generators; source columns are real-column placeholders, the same
+    convention as DO-IR3); payslip, bank payment and journal are per payroll run (generic payslip-column generator),
+    the same as The Bahamas. Not built (need data the platform does not store): IR-10 election record, final pay /
+    termination statement, Christmas salary record, profit participation statement."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_rnc", "RNC", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    employee = ("employee_info", "Employee Information", [
+        ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("designation", "Designation", "text", "PAYSLIP_ITEM", "designation", None),
+    ])
+    period = [
+        ("period_label", "Pay Period", "text", "PAYROLL_RUN", "period_label", None),
+        ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None),
+    ]
+    run_totals = ("totals", "Run Totals", [
+        ("total_gross", "Total Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+        ("total_isr", "Total ISR", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
+        ("total_sfs_employee", "Total SFS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+        ("total_pension_employee", "Total Pension (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", "SUM_RUN"),
+        ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", "SUM_RUN"),
+        ("total_net_pay", "Total Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+        ("total_sfs_employer", "Total SFS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", "SUM_RUN"),
+        ("total_pension_employer", "Total Pension (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", "SUM_RUN"),
+        ("total_srl_employer", "Total SRL (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", "SUM_RUN"),
+        ("total_infotep_employer", "Total INFOTEP (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", "SUM_RUN"),
+    ])
+
+    def placeholders(*fields):      # (key, label, type): values computed by the DO generator; column is a placeholder
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    return [
+        dict(template_key="DO-IR4", name="DGII IR-4 — Monthly Salary Withholding Detail", report_type="DO_IR4",
+             document_scope="AGGREGATE", regulatory_authority="DGII",
+             description="Monthly, before IR-3 (due the 10th of the next month): per-employee gross, SFS and pension "
+                         "deducted, taxable base and ISR withheld — the detail IR-3 totals.",
+             components=[employer, ("totals", "Employer Totals (ISR Withholding Detail)", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_gross_pay", "Total Gross Pay", "currency"),
+                 ("total_sfs_employee", "Total SFS (Employee)", "currency"),
+                 ("total_pension_employee", "Total Pension (Employee)", "currency"),
+                 ("total_taxable_base", "Total Taxable Base", "currency"), ("total_isr_withheld", "Total ISR Withheld", "currency")))]),
+        dict(template_key="DO-TSS-NOVELTIES", name="TSS Novelties — Hires and Exits", report_type="DO_TSS_NOVELTIES",
+             document_scope="AGGREGATE", regulatory_authority="TSS",
+             description="Hires and exits in the month, each to be reported to TSS by the next business day after the event.",
+             components=[employer, ("totals", "Hires and Exits", placeholders(
+                 ("total_hires", "Hires", "number"), ("total_exits", "Exits", "number")))]),
+        dict(template_key="DO-TSS-PAYMENT", name="TSS Notification and Payment", report_type="DO_TSS_PAYMENT",
+             document_scope="AGGREGATE", regulatory_authority="TSS",
+             description="Monthly: SFS, pension, SRL and INFOTEP due, the due date (3rd business day of the next month) "
+                         "and lines for the payment date and TSS receipt reference.",
+             components=[employer, ("totals", "TSS Due for the Month", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_sfs", "SFS (Employee + Employer)", "currency"),
+                 ("total_pension", "Pension (Employee + Employer)", "currency"), ("total_srl", "SRL (Employer)", "currency"),
+                 ("total_infotep", "INFOTEP (Employer)", "currency"), ("total_due", "Total TSS Due", "currency")))]),
+        dict(template_key="DO-INFOTEP", name="INFOTEP Contribution Statement", report_type="DO_INFOTEP",
+             document_scope="AGGREGATE", regulatory_authority="INFOTEP",
+             description="Monthly: the employer's 1% INFOTEP contribution per employee and in total.",
+             components=[employer, ("totals", "INFOTEP (Employer 1%)", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_gross_pay", "Total Gross Pay", "currency"),
+                 ("total_infotep_employer", "Total INFOTEP (Employer)", "currency")))]),
+        dict(template_key="DO-PAYSLIP", name="Employee Payslip", report_type="DO_PAYSLIP", document_scope="PER_EMPLOYEE",
+             regulatory_authority="Ministerio de Trabajo",
+             description="Every pay run: pay period, gross pay, ISR, SFS and pension deducted, net pay and the employer's "
+                         "SFS / pension / SRL / INFOTEP.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("earnings", "Earnings", [
+                     ("basic_salary", "Basic Pay", "currency", "PAYSLIP_ITEM", "basic_salary", None),
+                     ("overtime", "Overtime", "currency", "PAYSLIP_ITEM", "overtime", None),
+                     ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("deductions", "ISR, SFS and Pension (Employee)", [
+                     ("tds", "ISR", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("social_security", "SFS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                     ("employee_pension", "Pension / SVDS (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                 ]),
+                 ("employer_contributions", "SFS / Pension / SRL / INFOTEP (Employer)", [
+                     ("employer_social_security", "SFS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                     ("employer_pension", "Pension / SVDS (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                     ("employer_payroll_tax", "SRL (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
+                     ("employer_ni", "INFOTEP (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
+                 ]),
+                 ("net_pay", "Deductions and Net Pay", [
+                     ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
+                     ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+             ]),
+        dict(template_key="DO-BANK-PAYMENT", name="Employee Bank Payment File", report_type="DO_BANK_PAYMENT",
+             document_scope="AGGREGATE", regulatory_authority="Employer",
+             description="Every pay run: net pay per employee and the bank paid into (account masked to the last 4 digits). "
+                         "Bank-specific file layouts are not specified.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("payment", "Payment", [
+                     ("bank_name", "Bank", "text", "PAYSLIP_ITEM", "bank_name", None),
+                     ("bank_account", "Account (last 4)", "text", "PAYSLIP_ITEM", "bank_account", None),
+                     ("net_pay", "Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+                 ("totals", "Run Totals", [
+                     ("total_net_pay", "Total Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+                 ]),
+             ]),
+        dict(template_key="DO-PAYROLL-JOURNAL", name="Payroll Accounting Journal", report_type="DO_PAYROLL_JOURNAL",
+             document_scope="AGGREGATE", regulatory_authority="Employer",
+             description="Every committed pay run: totals for the accounting journal — gross pay, ISR, employee and "
+                         "employer SFS / pension, SRL, INFOTEP and net pay.",
+             components=[("employer_info", "Employer Information", employer[2] + period), run_totals]),
+    ]
+
+
 def _bs_templates():
     """The Bahamas records and payment outputs (ZP-BS-ENG-001 §1, items 3-7).
     Items 3, 4, 6 and 7 are per payroll run (generic payslip-column
@@ -1100,6 +1236,23 @@ def run():
                 ]),
             ],
         )
+
+        print("Seeding Dominican Republic IR-4, TSS novelties, TSS payment, INFOTEP, payslip, bank payment and journal...")
+        for t in _do_templates():
+            _seed_template(db, country="DO", reporting_year="2026", **t)
+
+        # Bug 16 (2026-12-16): due dates from the DO consolidated catalogue, seeded as Draft for a Super Admin to check
+        # and activate.
+        print("Seeding Dominican Republic 2026 filing calendar (IR-3, IR-4, TSS/SUIR, TSS payment, INFOTEP, IR-13)...")
+        do_rows = do_filing_calendar_2026()
+        for report_type, period_key, period_label, due in do_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="DO", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  seeded {len(do_rows)} Dominican Republic due dates (Draft).")
 
         print("Seeding Guyana PAYE + NIS statement, per-employee...")
         _seed_template(

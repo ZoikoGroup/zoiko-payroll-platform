@@ -175,3 +175,21 @@ def test_puerto_rico_forms_use_their_own_generators(db, organization, monkeypatc
     puerto_rico = _forms(service.list_report_catalog_for_org(db, organization.id), "PR")
     assert {rt: f["generator"] for rt, f in puerto_rico.items()} == expected
     assert [c["dueDate"] for c in puerto_rico["PR_499R3"]["filingCalendar"]] == ["2027-03-01"]
+
+
+def test_dominican_republic_monthly_forms_use_the_month_generator(db, organization, monkeypatch):
+    """Bugs 15 / 16 (2026-12-16): DO IR-3 / TSS-SUIR went to the run panel although they are monthly; the new monthly
+    forms use the same month panel and the per-run records the run panel."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("DO", ["DO"]))
+    monthly = ("DO_IR3", "DO_IR4", "DO_TSS_SUIR", "DO_TSS_PAYMENT", "DO_TSS_NOVELTIES", "DO_INFOTEP")
+    per_run = ("DO_PAYSLIP", "DO_BANK_PAYMENT", "DO_PAYROLL_JOURNAL")
+    for report_type in monthly + per_run:
+        _template(db, report_type.replace("_", "-"), "DO", report_type, year="2026", status="Active")
+    db.add(StatutoryFilingCalendar(jurisdiction_country="DO", report_type="DO_IR3", reporting_year="2026",
+                                   period_key="2026-08", period_label="August 2026", due_date=date(2026, 9, 10),
+                                   status="Active"))
+    db.commit()
+    dominican = _forms(service.list_report_catalog_for_org(db, organization.id), "DO")
+    assert all(dominican[t]["generator"] == "do_month" for t in monthly)
+    assert all(dominican[t]["generator"] == "generic_run" for t in per_run)
+    assert [c["dueDate"] for c in dominican["DO_IR3"]["filingCalendar"]] == ["2026-09-10"]

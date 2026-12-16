@@ -176,6 +176,21 @@ check("compliance pages accept ?tab= (through tabAliases, unknown -> Overview)",
 check("Belgium maps release-readiness to its Release Readiness tab",
   read("config/jurisdictions/belgiumComplianceConfig.jsx").includes('"release-readiness": "be-release"'));
 
+// Dominican Republic monthly forms (Bugs 15/16, 2026-12-16): the org Reports page generates them per month with their own
+// endpoints (IR-3 / TSS-SUIR used to fall through to the payroll-run panel).
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  const doForms = [["DO_IR3", "generateDoIr3", "ir3"], ["DO_IR4", "generateDoIr4", "ir4"], ["DO_TSS_SUIR", "generateDoTssSuir", "tss-suir"],
+    ["DO_TSS_PAYMENT", "generateDoTssPayment", "tss-payment"], ["DO_TSS_NOVELTIES", "generateDoTssNovelties", "tss-novelties"],
+    ["DO_INFOTEP", "generateDoInfotep", "infotep"]];
+  for (const [type, fn, path] of doForms) {
+    check(`DO ${type} is a month form`, panel.includes(`${type}: ["month", ${fn}]`));
+    check(`DO ${fn} posts to /do/reports/${path}`, svc.includes(`export const ${fn} = `) && svc.includes(`"/api/payroll/do/reports/${path}"`));
+  }
+  check("do_month uses the period panel", panel.includes('["bs_month", "do_month", "pr_quarter", "pr_year"].includes(form.generator)'));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

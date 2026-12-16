@@ -1820,6 +1820,55 @@ export const generateBsNibPaymentEvidence = async (payload) => {
   });
 };
 
+// Dominican Republic monthly forms (Bugs 15/16): one employer-wide document per calendar month.
+export const generateDoIr3 = async (payload) => {
+  return await api.post("/api/payroll/do/reports/ir3", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoIr4 = async (payload) => {
+  return await api.post("/api/payroll/do/reports/ir4", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoTssSuir = async (payload) => {
+  return await api.post("/api/payroll/do/reports/tss-suir", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoTssPayment = async (payload) => {
+  return await api.post("/api/payroll/do/reports/tss-payment", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoTssNovelties = async (payload) => {
+  return await api.post("/api/payroll/do/reports/tss-novelties", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoInfotep = async (payload) => {
+  return await api.post("/api/payroll/do/reports/infotep", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,
