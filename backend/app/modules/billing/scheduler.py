@@ -227,6 +227,50 @@ def stop_trial_reminder_scheduler() -> None:
         _trial_reminder_scheduler = None
 
 
+_lifecycle_scheduler = None
+
+
+def _run_lifecycle_emails() -> None:
+    """The one daily job for date-based billing emails (trial ended, renewal in 30 days, plan ending in 7 days, contract
+    expired). Exact-day matches and idempotent keys: a re-run sends nothing new."""
+    from app.modules.billing import lifecycle_emails
+
+    db = SessionLocal()
+    try:
+        result = lifecycle_emails.run_daily(db)
+        if any(result["sent"].values()):
+            logger.info("[lifecycle-emails] %s", result)
+    except Exception:  # noqa: BLE001
+        logger.exception("[lifecycle-emails] run failed")
+    finally:
+        db.close()
+
+
+def start_lifecycle_email_scheduler(run_now: bool = False) -> BackgroundScheduler | None:
+    """Daily at 06:30 UTC (LIFECYCLE_EMAIL_ENABLED). The first run records the 'since' day, so a deploy never sends
+    emails for dates already passed."""
+    global _lifecycle_scheduler
+    if not settings.LIFECYCLE_EMAIL_ENABLED:
+        logger.info("[lifecycle-emails] Disabled (LIFECYCLE_EMAIL_ENABLED); not starting.")
+        return None
+    if _lifecycle_scheduler is not None:
+        return _lifecycle_scheduler
+    if run_now:
+        _run_lifecycle_emails()
+    _lifecycle_scheduler = BackgroundScheduler(timezone="UTC")
+    _lifecycle_scheduler.add_job(_run_lifecycle_emails, "cron", hour=6, minute=30, id="lifecycle_emails",
+                                 coalesce=True, max_instances=1)
+    _lifecycle_scheduler.start()
+    return _lifecycle_scheduler
+
+
+def stop_lifecycle_email_scheduler() -> None:
+    global _lifecycle_scheduler
+    if _lifecycle_scheduler is not None:
+        _lifecycle_scheduler.shutdown(wait=False)
+        _lifecycle_scheduler = None
+
+
 def _run_bwm_aggregation(billing_month=None) -> dict:
     """Run the monthly BWM aggregation for every org with employees.
     Idempotent — aggregate_billing_month upserts per (org, employee, month)

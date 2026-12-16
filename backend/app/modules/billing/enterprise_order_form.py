@@ -374,6 +374,8 @@ def accept_order_form(db: Session, organization_id: int, *, actor_user_id: int) 
     db.commit()
     db.refresh(form)
     _issue_order_form_document(db, form, actor_user_id, note_prefix="Accepted: ")
+    from app.modules.billing import lifecycle_emails, notifications as _n
+    _n.safe_notify(lifecycle_emails.notify_order_form_accepted, db, form)
     return form
 
 
@@ -452,6 +454,11 @@ def change_order_form(
     db.refresh(form)
     _issue_order_form_document(db, form, actor_user_id,
                                note_prefix="Amended" if change == CHANGE_AMENDED else "Renewed")
+    if change == CHANGE_RENEWED:
+        from app.modules.billing import lifecycle_emails, notifications as _n
+        renewed_sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
+        if renewed_sub is not None:
+            _n.safe_notify(lifecycle_emails.notify_renewed, db, renewed_sub, obj_suffix=f":form{form.id}")
     return form
 
 
@@ -494,6 +501,9 @@ def end_order_form(db: Session, organization_id: int, *, actor_user_id: int, rea
     ))
     db.commit()
     db.refresh(form)
+    from app.modules.billing import lifecycle_emails, notifications as _n
+    _n.safe_notify(lifecycle_emails.notify_subscription_ended, db, organization_id, date.today(),
+                   obj=f"form:{form.id}:ended:{date.today().isoformat()}")
     return form
 
 

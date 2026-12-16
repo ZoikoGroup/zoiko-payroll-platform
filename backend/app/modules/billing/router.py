@@ -919,6 +919,9 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
     if not pre_charge:
         jurisdiction_entitlement.safe_reconcile(db, org.id, actor_user_id=actor_user_id, reason="plan_changed")
     db.commit()
+    from app.modules.billing import lifecycle_emails
+    billing_notifications.safe_notify(lifecycle_emails.notify_plan_changed, db, sub, old_version_id, version.id,
+                                      effective=sub.current_period_end if pre_charge else None, scheduled_only=pre_charge)
     if pre_charge:
         starts = sub.current_period_end.strftime("%d %b %Y") if sub.current_period_end else "the end of your trial"
         message = (f"The {plan.name} plan is now scheduled. It starts on {starts}, "
@@ -1208,6 +1211,17 @@ def apply_stripe_subscription_state(
     return {"before": before, "after": after, "effective_changed": effective_changed, "stripe_status": state.get("status")}
 
 
+def _lifecycle_email_for_paid_invoice(db: Session, sub: BillingSubscription, billing_reason: Optional[str]) -> None:
+    """First payment of a subscription -> 'plan started'; a later cycle payment -> 'renewed'. Keyed per subscription,
+    so the webhook and the success page together still send one."""
+    from app.modules.billing import lifecycle_emails
+
+    if billing_reason == "subscription_create":
+        billing_notifications.safe_notify(lifecycle_emails.notify_subscription_started, db, sub)
+    elif billing_reason == "subscription_cycle":
+        billing_notifications.safe_notify(lifecycle_emails.notify_renewed, db, sub)
+
+
 def _reconcile_latest_paid_invoice(db: Session, sub: BillingSubscription) -> None:
     """Record the subscription's latest invoice and send its receipt/invoice
     emails when Stripe says it is paid with money collected. Never raises:
@@ -1223,6 +1237,7 @@ def _reconcile_latest_paid_invoice(db: Session, sub: BillingSubscription) -> Non
         _write_invoice_from_stripe(db, sub, invoice.get("id"), status="PAID")
         db.commit()
         billing_notifications.notify_invoice_paid(db, sub.organization_id, invoice)
+        _lifecycle_email_for_paid_invoice(db, sub, invoice.get("billing_reason"))
     except Exception:  # noqa: BLE001
         db.rollback()
         logger.exception("[checkout-confirm] could not reconcile the latest invoice for organization %s", sub.organization_id)
@@ -1724,7 +1739,13 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
             apply_stripe_subscription_state(
                 db, sub, data_object, event_id=event_id, source="webhook", fetch_current=True,
             )
+            newly_cancelling = bool(data_object.get("cancel_at_period_end")) and sub.cancel_requested_at is None
+            if newly_cancelling:
+                sub.cancel_requested_at = datetime.utcnow()
             db.commit()
+            if newly_cancelling:
+                from app.modules.billing import lifecycle_emails
+                billing_notifications.safe_notify(lifecycle_emails.notify_cancellation_scheduled, db, sub)
 
     # payment_succeeded is the older alias of invoice.paid (same payload).
     # Both carry the real-charge amount used below; routing both here keeps
@@ -1811,6 +1832,7 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
                 billing_notifications.safe_notify(
                     billing_notifications.notify_invoice_paid, db, sub.organization_id, data_object,
                 )
+                _lifecycle_email_for_paid_invoice(db, sub, data_object.get("billing_reason"))
         else:
             logger.warning(
                 "[stripe-webhook] invoice.paid %s names subscription %s that no organization has yet; "
@@ -1926,6 +1948,9 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
                 stripe_event_id=event_id,
             ))
             db.commit()
+            from app.modules.billing import lifecycle_emails
+            billing_notifications.safe_notify(lifecycle_emails.notify_subscription_ended, db, sub.organization_id,
+                                              datetime.utcnow().date(), obj=f"sub:{sub.id}:ended")
 
     else:
         # Record unhandled event types so we can audit them but don't crash
@@ -1977,6 +2002,8 @@ def cancel_my_subscription(
         payload={"stripe_subscription_id": sub.stripe_subscription_id, "effective_at_period_end": sub.current_period_end.isoformat()},
     ))
     db.commit()
+    from app.modules.billing import lifecycle_emails
+    billing_notifications.safe_notify(lifecycle_emails.notify_cancellation_scheduled, db, sub)
     return {
         "success": True,
         "message": "Cancellation scheduled. You'll retain access until the end of your current billing period.",
