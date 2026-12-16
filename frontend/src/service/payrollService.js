@@ -1963,6 +1963,45 @@ export const generateNlModelOpgaaf = async (payload) => {
   });
 };
 
+// Barbados (Bugs 28/29): monthly TAMIS PAYE / NIS forms per month, annual return per year, NIS certificate per employee.
+export const generateBbTamisMonthlyPaye = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/tamis-monthly-paye", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateBbNisEarningsSchedule = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/nis-earnings-schedule", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateBbNisPaymentRecord = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/nis-payment-record", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateBbAnnualPayeReturn = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/annual-paye-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generateBbNisTerminationCertificate = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/nis-termination-certificate", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,

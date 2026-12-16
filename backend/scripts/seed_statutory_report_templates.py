@@ -669,6 +669,66 @@ def _uk_templates():
     ]
 
 
+def bb_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Barbados' 2026 filings (Bug 29, 2026-12-16; dates confirmed
+    by the owner): the TAMIS monthly PAYE return, NIS earnings schedule and NIS payment record for month M by the 15th of
+    M+1; the annual PAYE third-party return by 31 March 2027. Weekend dates move to the next working day. Same dates as
+    the reports print."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        for report_type in ("BB_TAMIS_MONTHLY_PAYE", "BB_NIS_EARNINGS_SCHEDULE", "BB_NIS_PAYMENT_RECORD"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.bb_monthly_due_date(2026, month)))
+    rows.append(("BB_ANNUAL_PAYE_RETURN", "ANNUAL", "Calendar year 2026", service.bb_annual_due_date(2026)))
+    return rows
+
+
+def _bb_templates():
+    """Barbados outputs added for the catalogue (Bug 28, 2026-12-16): the annual PAYE third-party return (per year), the
+    NIS contribution payment record (per month) and the NIS termination / layoff certificate (per employee), each with
+    its own generator (source columns are real-column placeholders, the same convention as BB-TAMIS-MONTHLY-PAYE). Not
+    built: the employee tax declaration / tax-code record (no declaration fields are stored)."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tamis_tin", "TAMIS TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+
+    def placeholders(*fields):
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    return [
+        dict(template_key="BB-ANNUAL-PAYE-RETURN", name="Annual PAYE Third-Party Return", report_type="BB_ANNUAL_PAYE_RETURN",
+             document_scope="AGGREGATE", regulatory_authority="Barbados Revenue Authority",
+             description="Annually, by 31 March: one row per employee (TAMIS TIN, remuneration, PAYE, NIS) and the "
+                         "employer totals for the year.",
+             components=[employer, ("totals", "Employer Totals for the Year", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_remuneration", "Total Remuneration", "currency"),
+                 ("total_paye_tax_deducted", "Total PAYE Deducted", "currency"),
+                 ("total_nis_employee", "Total NIS (Employee)", "currency"),
+                 ("total_nis_employer", "Total NIS (Employer)", "currency")))]),
+        dict(template_key="BB-NIS-PAYMENT-RECORD", name="NIS Contribution Payment Record", report_type="BB_NIS_PAYMENT_RECORD",
+             document_scope="AGGREGATE", regulatory_authority="National Insurance and Social Security Service",
+             description="Monthly: NIS employee and employer amounts due, the due date (15th of the next month) and lines "
+                         "for the payment date and NISSS receipt reference.",
+             components=[("employer_info", "Employer Information", employer[2][:1]), ("totals", "NIS Due for the Month", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_nis_employee", "NIS (Employee)", "currency"),
+                 ("total_nis_employer", "NIS (Employer)", "currency"), ("total_nis_due", "Total NIS Due", "currency")))]),
+        dict(template_key="BB-NIS-TERMINATION-CERTIFICATE", name="NIS Termination / Layoff Certificate",
+             report_type="BB_NIS_TERMINATION_CERTIFICATE", document_scope="PER_EMPLOYEE",
+             regulatory_authority="National Insurance and Social Security Service",
+             description="When employment ends: employment dates and the insurable earnings and NIS contributions for the "
+                         "12 months to the leaving date.",
+             components=[employer, ("employee_info", "Employee Information", [
+                 ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                 ("start_date", "Start Date", "date", "PAYROLL_EMPLOYEE", "date_of_joining", None),
+                 ("leaving_date", "Leaving Date", "date", "PAYROLL_EMPLOYEE", "date_of_leaving", None)])]),
+    ]
+
+
 def _bs_templates():
     """The Bahamas records and payment outputs (ZP-BS-ENG-001 §1, items 3-7).
     Items 3, 4, 6 and 7 are per payroll run (generic payslip-column
@@ -1340,6 +1400,22 @@ def run():
                 ]),
             ],
         )
+
+        print("Seeding Barbados annual PAYE return, NIS payment record and NIS termination certificate...")
+        for t in _bb_templates():
+            _seed_template(db, country="BB", reporting_year="2026", **t)
+
+        # Bug 29 (2026-12-16): Barbados due dates (owner-confirmed), seeded as Draft for a Super Admin to activate.
+        print("Seeding Barbados 2026 filing calendar (TAMIS PAYE, NIS schedule, NIS payment, annual return)...")
+        bb_rows = bb_filing_calendar_2026()
+        for report_type, period_key, period_label, due in bb_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="BB", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  Barbados filing calendar: {len(bb_rows)} due dates (Draft, upserted).")
 
         print("Seeding Cayman Islands pension statement, per-employee (no personal income tax)...")
         _seed_template(

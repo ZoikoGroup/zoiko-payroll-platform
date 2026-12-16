@@ -240,6 +240,23 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("NL Model opgaaf endpoint", svc.includes('"/api/payroll/netherlands/reports/model-opgaaf"'));
 }
 
+// Barbados (Bugs 28/29, 2026-12-16): monthly forms per month, annual return per year, NIS certificate per employee.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, kind, fn, path] of [["BB_TAMIS_MONTHLY_PAYE", "month", "generateBbTamisMonthlyPaye", "tamis-monthly-paye"],
+    ["BB_NIS_EARNINGS_SCHEDULE", "month", "generateBbNisEarningsSchedule", "nis-earnings-schedule"],
+    ["BB_NIS_PAYMENT_RECORD", "month", "generateBbNisPaymentRecord", "nis-payment-record"],
+    ["BB_ANNUAL_PAYE_RETURN", "year", "generateBbAnnualPayeReturn", "annual-paye-return"]]) {
+    check(`BB ${type} is a ${kind} form`, panel.includes(`${type}: ["${kind}", ${fn}]`));
+    check(`BB ${fn} posts to /barbados/reports/${path}`, svc.includes(`"/api/payroll/barbados/reports/${path}"`));
+  }
+  check("bb_month / bb_year use the period panel", /\[[^\]]*"bb_month", "bb_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+  check("BB NIS certificate is a per-employee form", /"bb_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("bb_employee: generateBbNisTerminationCertificate")
+    && svc.includes('"/api/payroll/barbados/reports/nis-termination-certificate"'));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

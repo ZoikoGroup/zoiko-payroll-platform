@@ -11479,6 +11479,10 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # Netherlands catalogue forms (Bugs 26/27, 2026-12-16): Model opgaaf per employee; the rest are produced by the NL
     # filing module, so their templates carry the employer block only.
     "NL_MODEL_OPGAAF": [("employer_info", "Employer"), ("employee_info", "Employee")],
+    # Barbados catalogue outputs (Bugs 28/29, 2026-12-16).
+    "BB_ANNUAL_PAYE_RETURN": [("employer_info", "Employer Information"), ("totals", "Employer Totals for the Year")],
+    "BB_NIS_PAYMENT_RECORD": [("employer_info", "Employer Information"), ("totals", "NIS Due for the Month")],
+    "BB_NIS_TERMINATION_CERTIFICATE": [("employer_info", "Employer Information"), ("employee_info", "Employee Information")],
     **{t: [("employer_info", "Employer")] for t in ("NL_LOONAANGIFTE", "NL_LOONAANGIFTE_CORRECTION", "NL_NIHILAANGIFTE",
                                                    "NL_JAAROPGAAF")},
     "UK_STATUTORY_PAY_RECORDS": [("employer_info", "Employer Information"), ("totals", "Statutory Pay for the Tax Year")],
@@ -13278,6 +13282,10 @@ _CATALOG_GENERATORS = {
     ("FR", "FR_CERTIFICAT_TRAVAIL"): "fr_employee",
     # Netherlands (Bugs 26/27, 2026-12-16): Model opgaaf per employee; the filing-module forms are "dedicated".
     ("NL", "NL_MODEL_OPGAAF"): "nl_employee",
+    # Barbados (Bugs 28/29, 2026-12-16): monthly forms per month, the annual return per year, the NIS certificate per employee.
+    **{("BB", t): "bb_month" for t in ("BB_TAMIS_MONTHLY_PAYE", "BB_NIS_EARNINGS_SCHEDULE", "BB_NIS_PAYMENT_RECORD")},
+    ("BB", "BB_ANNUAL_PAYE_RETURN"): "bb_year",
+    ("BB", "BB_NIS_TERMINATION_CERTIFICATE"): "bb_employee",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -16683,6 +16691,141 @@ def _tt_employee_rows(db: Session, items: list) -> list:
         })
     rows.sort(key=lambda r: r["employeeName"] or "")
     return rows
+
+
+# ── Barbados: annual PAYE third-party return, NIS payment record, NIS termination certificate (Bugs 28/29, 2026-12-16) ─
+# The Barbados catalogue (ZP-BB-ENG-001) lists these; the platform had the TAMIS monthly PAYE return (which is also the
+# TAMIS bulk filing), the NIS earnings schedule and the per-run statement. Built from finalized Barbados payslips.
+
+BB_MONTHLY_DUE_DAY = 15             # TAMIS PAYE return, NIS earnings schedule and NIS payment for month M: 15th of M+1
+
+
+def bb_monthly_due_date(year: int, month: int) -> date:
+    """Barbados monthly PAYE / NIS deadlines for month M: the 15th of M+1, a weekend moving to the next working day."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, BB_MONTHLY_DUE_DAY))
+
+
+def bb_annual_due_date(year: int) -> date:
+    """Annual PAYE third-party return for year Y: 31 March of Y+1, a weekend moving to the next working day."""
+    return do_next_business_day(date(year + 1, 3, 31))
+
+
+def generate_bb_annual_paye_return(db: Session, organization_id: int, report_template_id: int, year: int,
+                                   actor_id: Optional[int] = None) -> GeneratedReport:
+    """Annual PAYE third-party return: one row per employee for the calendar year (TAMIS TIN, remuneration, PAYE, NIS
+    and R&R levy) from finalized Barbados payslips, the employer totals and the due date (31 March of the next year)."""
+    template = _do_month_template(db, report_template_id, "BB_ANNUAL_PAYE_RETURN", "generate_bb_annual_paye_return")
+    period_start, period_end = date(year, 1, 1), date(year, 12, 31)
+    rows = _bb_employee_rows(db, _bb_month_finalized_items(db, organization_id, period_start, period_end))
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    total = lambda key: round(sum(r[key] for r in rows), 2)
+    box_values = {
+        "employer_name": company.name if company else None, "employer_tamis_tin": company.tax_no if company else None,
+        "total_employee_count": len(rows), "total_remuneration": total("totalRemuneration"),
+        "total_paye_tax_deducted": total("payeTaxDeducted"), "total_nis_employee": total("nisEmployee"),
+        "total_nis_employer": total("nisEmployer"),
+    }
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"year": year, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
+        "employeeRows": rows,
+        "employerTotals": box_values,
+        "dueDate": bb_annual_due_date(year).isoformat(),
+        "knownGaps": ["The TAMIS annual third-party file layout is not specified in the configuration document."],
+    }
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), str(year), rendered, actor_id)
+
+
+def generate_bb_nis_payment_record(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                   actor_id: Optional[int] = None) -> GeneratedReport:
+    """NIS contribution payment record: the month's NIS employee and employer amounts due from finalized Barbados payslips
+    (the same figures as the NIS earnings schedule), the due date (15th of the next month) and blank payment lines."""
+    template = _do_month_template(db, report_template_id, "BB_NIS_PAYMENT_RECORD", "generate_bb_nis_payment_record")
+    period_start, period_end = _gy_month_date_range(year, month)
+    rows = _bb_employee_rows(db, _bb_month_finalized_items(db, organization_id, period_start, period_end))
+    nis_employee = round(sum(r["nisEmployee"] for r in rows), 2)
+    nis_employer = round(sum(r["nisEmployer"] for r in rows), 2)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    box_values = {"employer_name": company.name if company else None, "total_employee_count": len(rows),
+                  "total_nis_employee": nis_employee, "total_nis_employer": nis_employer,
+                  "total_nis_due": round(nis_employee + nis_employer, 2)}
+    period_key = f"{year}-{month:02d}"
+    schedule = (db.query(GeneratedReport)
+                .filter(GeneratedReport.organization_id == organization_id,
+                        GeneratedReport.report_type == "BB_NIS_EARNINGS_SCHEDULE",
+                        GeneratedReport.reporting_period == period_key, GeneratedReport.status == "Generated")
+                .order_by(GeneratedReport.id.desc()).first())
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "amountDue": {"nisEmployee": nis_employee, "nisEmployer": nis_employer,
+                      "total": round(nis_employee + nis_employer, 2), "employeeCount": len(rows)},
+        "dueDate": bb_monthly_due_date(year, month).isoformat(),
+        "nisEarningsSchedule": {"reportId": schedule.id, "total": (schedule.rendered_data or {}).get("employerTotals")}
+        if schedule else None,
+        "payment": {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None},
+        "notes": ["Complete the payment lines when NIS is paid and keep the NISSS receipt with this record.",
+                  "Zoiko does not record the NIS payment itself; the amounts due are the month's finalized Barbados payslips."]
+                 + ([] if schedule else [f"No NIS earnings schedule has been generated for {period_key} yet."]),
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_bb_nis_termination_certificate(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                                            actor_id: Optional[int] = None) -> GeneratedReport:
+    """NIS termination / layoff certificate for an employee who has left: the employer, the employee (NIS number masked),
+    the employment start and leaving dates and, month by month for the 12 months to the leaving date, the insurable
+    earnings and NIS contributions on finalized payslips. Refused without a leaving date. The reason for leaving is not
+    stored by the platform."""
+    from app.modules.payroll.employee_validation import mask_identifier
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "BB_NIS_TERMINATION_CERTIFICATE")
+    if (employee.country_code or "").upper() != "BB":
+        raise BadRequestException("The NIS termination certificate is only for employees whose country is Barbados.")
+    if not employee.date_of_leaving:
+        raise BadRequestException(
+            f"{employee.name} has no leaving date: the NIS termination / layoff certificate is issued when the "
+            "employment ends. Record the leaving date on the employee first.")
+    end = employee.date_of_leaving
+    first_month = (end.year * 12 + end.month - 1) - 11
+    window_start = date(first_month // 12, first_month % 12 + 1, 1)
+    items = (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(PayslipItem.organization_id == organization_id, PayslipItem.employee_id == employee.id,
+                PayslipItem.country_code == "BB", PayrollRun.pay_date >= window_start, PayrollRun.pay_date <= end,
+                PayrollRun.status.in_(_BB_REPORT_FINALIZED_STATUSES))
+        .with_entities(PayrollRun.pay_date, PayslipItem.gross_pay, PayslipItem.social_security,
+                       PayslipItem.employer_social_security)
+        .all()
+    )
+    z = Decimal("0")
+    months: dict = {}
+    for pay_date, gross, nis_ee, nis_er in items:
+        m = months.setdefault(f"{pay_date.year}-{pay_date.month:02d}", [z, z, z])
+        m[0] += gross or z
+        m[1] += nis_ee or z
+        m[2] += nis_er or z
+    rows = [{"month": k, "insurableEarnings": float(v[0]), "nisEmployee": float(v[1]), "nisEmployer": float(v[2])}
+            for k, v in sorted(months.items())]
+    cf = employee.compliance_fields or {}
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code,
+                     "nisNumber": mask_identifier(cf.get("nis_number")), "jobTitle": employee.designation},
+        "employment": {"startDate": employee.date_of_joining.isoformat() if employee.date_of_joining else None,
+                       "endDate": end.isoformat()},
+        "period": {"from": window_start.isoformat(), "to": end.isoformat()},
+        "earningsByMonth": rows,
+        "totals": {"insurableEarnings": round(sum(r["insurableEarnings"] for r in rows), 2),
+                   "nisEmployee": round(sum(r["nisEmployee"] for r in rows), 2),
+                   "nisEmployer": round(sum(r["nisEmployer"] for r in rows), 2)},
+        "notes": ["The reason for leaving (termination / layoff) is not stored by the platform; add it before signing."],
+    }
+    return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered, actor_id)
 
 
 # ── Netherlands: catalogue forms (Bugs 26/27, 2026-12-16) ─────────────────────────────────────────────────────────────

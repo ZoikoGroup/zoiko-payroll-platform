@@ -233,3 +233,17 @@ def test_france_pas_statement_and_certificat_use_their_own_generators(db, organi
     assert france["FR_PAS_MONTHLY"]["generator"] == "fr_month"
     assert france["FR_CERTIFICAT_TRAVAIL"]["generator"] == "fr_employee"
     assert france["FR_PAYSLIP"]["generator"] == france["FR_DSN_SUMMARY"]["generator"] == "generic_run"
+
+
+def test_barbados_forms_use_the_month_year_and_employee_generators(db, organization, monkeypatch):
+    """Bugs 28 / 29 (2026-12-16): the TAMIS return and NIS schedule went to the run panel."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("BB", ["BB"]))
+    for report_type in ("BB_TAMIS_MONTHLY_PAYE", "BB_NIS_EARNINGS_SCHEDULE", "BB_NIS_PAYMENT_RECORD", "BB_ANNUAL_PAYE_RETURN",
+                        "BB_NIS_TERMINATION_CERTIFICATE", "BB_PAYE_NIS"):
+        _template(db, report_type.replace("_", "-"), "BB", report_type, year="2026", status="Active")
+    db.commit()
+    bb = _forms(service.list_report_catalog_for_org(db, organization.id), "BB")
+    assert all(bb[t]["generator"] == "bb_month" for t in ("BB_TAMIS_MONTHLY_PAYE", "BB_NIS_EARNINGS_SCHEDULE", "BB_NIS_PAYMENT_RECORD"))
+    assert bb["BB_ANNUAL_PAYE_RETURN"]["generator"] == "bb_year"
+    assert bb["BB_NIS_TERMINATION_CERTIFICATE"]["generator"] == "bb_employee"
+    assert bb["BB_PAYE_NIS"]["generator"] == "generic_run"
