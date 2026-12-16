@@ -540,7 +540,8 @@ def require_writeable_workspace():
     """FastAPI dependency — write-endpoint guard for the trial lifecycle.
 
     Blocks mutations for trial orgs whose derived stage is GRACE_READONLY
-    or CLOSED (see trial_lifecycle.resolve_trial_stage). GET endpoints do
+    or CLOSED (see trial_lifecycle.resolve_trial_stage), and for orgs in the
+    dunning READ_ONLY stage. GET endpoints do
     NOT carry this dependency, so reads stay untouched during the grace
     window. EVALUATION orgs still inside their active trial pass through —
     only expired/closed trials return 403. Mirrors require_entitlement's
@@ -570,6 +571,17 @@ def require_writeable_workspace():
             raise ForbiddenException(
                 "This workspace is read-only: your evaluation period has ended. "
                 "Choose a plan to resume full access."
+            )
+        # The dunning READ_ONLY stage ("Read-Only Mode" banner) must really be read-only: no attendance, employee,
+        # payroll-run or payslip writes. (An approved/authorized run in flight was already let through above.)
+        from app.modules.billing.models import BillingDunningState
+
+        dunning = db.query(BillingDunningState).filter(BillingDunningState.organization_id == organization_id).first()
+        if dunning is not None and dunning.stage == "READ_ONLY":
+            raise ForbiddenException(
+                "This workspace is read-only and this action is restricted because of an overdue payment. "
+                "Update your payment method to restore full access.",
+                trace={"dunning_stage": dunning.stage},
             )
         return True
 
