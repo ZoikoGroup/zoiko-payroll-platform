@@ -35,7 +35,7 @@ LOGIN_IDENTITY_COLUMNS = {"users": {"identity_id"}}
 
 # Batch A item 4 (f3c9e5a7b1d4): credit-note integrity columns on existing billing tables, pending on every earlier stamp.
 _MC = {"created_by_user_id", "approved_by_user_id", "approved_at", "published_by_user_id"}   # maker-checker a5d1f7c3e9b2
-BILLING_CREDIT_NOTE_COLUMNS = {"communication_events": {"provider_message_id", "delivery_status", "delivery_status_at", "delivery_reason"}, "enterprise_order_forms": {"acceptance_status", "sent_at", "accepted_at"}, "billing_invoices": {"amount_credited", "amount_refunded", "number", "due_date", "paid_at", "subtotal"}, "billing_credit_notes": {"stripe_credit_note_id"},
+BILLING_CREDIT_NOTE_COLUMNS = {"enterprise_order_forms": {"acceptance_status", "sent_at", "accepted_at"}, "billing_invoices": {"amount_credited", "amount_refunded", "number", "due_date", "paid_at", "subtotal"}, "billing_credit_notes": {"stripe_credit_note_id"},
                                "billing_plan_versions": set(_MC), "billing_price_catalog_items": _MC | {"replaces_item_id"}}
 
 
@@ -58,4 +58,4 @@ SOCIAL_SIGN_IN_TABLES = {"user_oauth_identities", "oauth_pending", "organization
 
 # Billing overhaul P4 (d304f3ca7228): billing document center tables, pending
 # on top of every earlier stamp.
-BILLING_OVERHAUL_TABLES = {"billing_documents", "billing_document_sequences", "billing_stripe_events", "billing_dunning_notices", "inapp_notifications", "email_suppressions", "email_webhook_events"}  # + Batch A item 2 webhook ledger d1a7c3e9b5f2
+BILLING_OVERHAUL_TABLES = {"billing_documents", "billing_document_sequences", "billing_stripe_events", "billing_dunning_notices", "inapp_notifications"}  # + Batch A item 2 webhook ledger d1a7c3e9b5f2

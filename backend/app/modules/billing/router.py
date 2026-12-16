@@ -28,7 +28,7 @@ from typing import List, Optional
 
 import stripe
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -1490,29 +1490,6 @@ def _apply_checkout_session_completed(
     jurisdiction_entitlement.safe_reconcile(db, org_id, reason="checkout_completed")
     db.commit()
     return sub
-
-
-# ── Billing-email delivery webhook ─────────────────────────────────────────
-
-@router.post("/webhooks/email", include_in_schema=False)
-async def email_delivery_webhook(request: Request, db: Session = Depends(get_db)):
-    """Unauthenticated; authentication is the HMAC-SHA256 signature (X-Zoiko-Email-Signature) of the raw body with
-    EMAIL_WEBHOOK_SECRET. Unsigned or wrongly signed requests are rejected (401) and nothing is read from them."""
-    from app.modules.communications import email_events
-
-    payload = await request.body()
-    if not email_events.verify_signature(payload, request.headers.get("x-zoiko-email-signature"),
-                                         settings.EMAIL_WEBHOOK_SECRET):
-        raise HTTPException(status_code=401, detail="Invalid signature")
-    try:
-        events = email_events.parse_events(payload)
-    except (ValueError, UnicodeDecodeError):
-        raise HTTPException(status_code=400, detail="Invalid payload")
-    results: dict = {}
-    for ev in events:
-        outcome = email_events.process_event(db, ev)
-        results[outcome] = results.get(outcome, 0) + 1
-    return {"received": len(events), "results": results}
 
 
 # ── Stripe webhook handler ─────────────────────────────────────────────────

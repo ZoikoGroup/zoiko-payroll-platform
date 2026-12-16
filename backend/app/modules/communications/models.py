@@ -8,7 +8,7 @@ column and an `attempt_count`).
 
 from datetime import datetime
 
-from sqlalchemy import Column, DateTime, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Column, DateTime, Integer, String, Text
 
 from app.database import Base
 
@@ -59,47 +59,9 @@ class CommunicationEvent(Base):
     # outlive what it describes.
     billing_document_id = Column(Integer, nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
-    # Delivery tracking (provider feedback; NULL until the provider reports). outcome above stays the SMTP-level result
-    # (accepted/refused); delivery_status is what happened afterwards: delivered | bounced_soft | bounced_hard | complaint.
-    provider_message_id = Column(String(255), nullable=True, index=True)   # our Message-ID header, no angle brackets
-    delivery_status = Column(String(20), nullable=True)
-    delivery_status_at = Column(DateTime, nullable=True)
-    delivery_reason = Column(String(300), nullable=True)
 
     def __repr__(self):
         return (
             f"<CommunicationEvent id={self.id} module={self.module} event_type={self.event_type} "
             f"outcome={self.outcome} attempts={self.attempt_count}>"
         )
-
-
-class EmailSuppression(Base):
-    """Addresses billing emails must not be sent to (hard bounce or spam complaint). One row per address; it is
-    ACTIVE while cleared_at is NULL. Clearing needs a reason and is audited by the caller. Privacy: holds an email
-    address (personal data) and a short provider reason."""
-
-    __tablename__ = "email_suppressions"
-
-    id = Column(Integer, primary_key=True, index=True)
-    email = Column(String(200), nullable=False, unique=True, index=True)      # stored lower-case
-    reason = Column(String(20), nullable=False)                                 # hard_bounce | complaint
-    detail = Column(String(300), nullable=True)
-    organization_id = Column(Integer, nullable=True, index=True)               # plain integer, like communication_events
-    source_event_id = Column(String(200), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    cleared_at = Column(DateTime, nullable=True)
-    cleared_by_user_id = Column(Integer, nullable=True)
-    clear_reason = Column(String(300), nullable=True)
-
-
-class EmailWebhookEvent(Base):
-    """Ledger of provider delivery events: the unique event_id is the claim that makes processing once-only."""
-
-    __tablename__ = "email_webhook_events"
-
-    id = Column(Integer, primary_key=True, index=True)
-    event_id = Column(String(200), nullable=False, unique=True, index=True)
-    message_id = Column(String(255), nullable=True, index=True)
-    event_type = Column(String(30), nullable=False)
-    result = Column(String(30), nullable=False, default="claimed")   # claimed | applied | unchanged | unknown_message | ignored
-    received_at = Column(DateTime, default=datetime.utcnow, nullable=False)

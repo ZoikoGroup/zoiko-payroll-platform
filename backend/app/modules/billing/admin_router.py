@@ -463,46 +463,6 @@ def list_billing_email_log(
     return {"emails": emails, "deliveryProblems": email_delivery_problems(db)}
 
 
-@router.get("/email-suppressions")
-def list_email_suppressions(
-    organization_id: Optional[int] = Query(None),
-    current_user=Depends(get_current_super_admin),
-    db: Session = Depends(get_db),
-):
-    """Billing addresses that bounced hard or complained (active entries): the 'Billing email bouncing' warning."""
-    from app.modules.communications.models import EmailSuppression
-
-    q = db.query(EmailSuppression).filter(EmailSuppression.cleared_at.is_(None))
-    if organization_id is not None:
-        q = q.filter(EmailSuppression.organization_id == organization_id)
-    rows = q.order_by(EmailSuppression.created_at.desc()).limit(200).all()
-    return {"suppressions": [
-        {"id": r.id, "email": r.email, "reason": r.reason, "detail": r.detail, "organizationId": r.organization_id,
-         "since": r.created_at.isoformat() + "Z"} for r in rows]}
-
-
-class EmailSuppressionClear(BaseModel):
-    reason: str
-
-
-@router.post("/email-suppressions/{suppression_id}/clear")
-def clear_email_suppression(suppression_id: int, body: EmailSuppressionClear,
-                            current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
-    """Allow emails to this address again. A reason is required and the change is audited."""
-    from app.modules.communications import email_events
-
-    row = email_events.clear_suppression(db, suppression_id, actor_user_id=current_user.id, reason=body.reason)
-    return {"id": row.id, "email": row.email, "cleared": True}
-
-
-@router.get("/email-summary")
-def billing_email_summary(days: int = Query(30, ge=1, le=365), current_user=Depends(get_current_super_admin),
-                          db: Session = Depends(get_db)):
-    from app.modules.communications import email_events
-
-    return {"days": days, "bounced": email_events.bounced_count(db, days)}
-
-
 @router.get("/organizations/{organization_id}/invoices")
 def list_organization_invoices(
     organization_id: int,

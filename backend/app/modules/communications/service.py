@@ -230,14 +230,11 @@ def _record_duplicate(session: Session, **fields) -> None:
         logger.exception("[communications] could not record skipped_duplicate for event=%s", fields.get("event_type"))
 
 
-def _finalize_row(session: Session, row_id: int, outcome: str, provider_response: Optional[str], attempts: int,
-                  provider_message_id: Optional[str] = None) -> None:
+def _finalize_row(session: Session, row_id: int, outcome: str, provider_response: Optional[str], attempts: int) -> None:
     try:
-        values = {"outcome": outcome, "provider_response": provider_response, "attempt_count": attempts}
-        if provider_message_id:
-            values["provider_message_id"] = provider_message_id[:255]
         session.query(CommunicationEvent).filter(CommunicationEvent.id == row_id).update(
-            values, synchronize_session=False,
+            {"outcome": outcome, "provider_response": provider_response, "attempt_count": attempts},
+            synchronize_session=False,
         )
         session.commit()
     except Exception:  # noqa: BLE001
@@ -346,18 +343,6 @@ def dispatch_email(
             )
             return False
 
-        # A hard-bounced or complaining billing address is never mailed again (until a Super Admin clears it).
-        if module == "billing":
-            from app.modules.communications import email_events
-
-            if email_events.active_suppression(db, recipient_email) is not None:
-                if row_id is not None:
-                    _finalize_row(db, row_id, email_events.OUTCOME_SUPPRESSED_ADDRESS,
-                                  "Address suppressed after a hard bounce or spam complaint; not sent", 0)
-                logger.warning("[communications] module=%s event=%s recipient=%s outcome=suppressed_address",
-                               module, event_type, recipient_email)
-                return False
-
         kwargs = dict(send_kwargs or {})
         if _accepts_db(send_fn):
             kwargs["db"] = db
@@ -392,11 +377,8 @@ def dispatch_email(
                 provider_response = provider_response or "send function reported failure (returned False)"
             break
 
-        message_id = None
-        if outcome == OUTCOME_SENT and (email_service.last_send_disposition() or {}).get("disposition") == email_service.DISPOSITION_SMTP:
-            message_id = (email_service.last_send_disposition() or {}).get("message_id")
         if row_id is not None:
-            _finalize_row(db, row_id, outcome, provider_response, attempts, message_id)
+            _finalize_row(db, row_id, outcome, provider_response, attempts)
         log = {OUTCOME_SENT: logger.info, OUTCOME_NOT_DELIVERED: logger.warning}.get(outcome, logger.error)
         log(
             "[communications] module=%s event=%s template_id=%s recipient=%s outcome=%s attempts=%d%s",

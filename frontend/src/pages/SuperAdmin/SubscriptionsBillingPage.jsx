@@ -29,7 +29,7 @@ import IssuingEntityDialog from "../../components/superAdmin/IssuingEntityDialog
 import Modal from "../../components/Modal";
 import StatusPill from "../../components/StatusPill";
 import { useToast } from "../../context/ToastContext";
-import { getBillingEmailSummary, listAllSubscriptions, syncOrganizationFromStripe } from "../../service/commandCenterService";
+import { listAllSubscriptions, syncOrganizationFromStripe } from "../../service/commandCenterService";
 import { exportToCsv } from "../../utils/exportTable";
 import { calendarDaysUntil, formatBillingDate, relativeBillingDays } from "../../utils/billingDates";
 import { matchesSearch } from "../../utils/search";
@@ -241,10 +241,6 @@ export default function SubscriptionsBillingPage() {
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
   const [emailsDrawer, setEmailsDrawer] = useState(null);
-  const [bouncedCount, setBouncedCount] = useState(0);
-  useEffect(() => {
-    getBillingEmailSummary(30).then((d) => setBouncedCount(d.bounced || 0)).catch(() => setBouncedCount(0));
-  }, []);
   const [showMore, setShowMore] = useState(false);
   const [sort, setSort] = useState({ key: "attention", dir: "asc" });
   const [now, setNow] = useState(() => Date.now());
@@ -435,12 +431,6 @@ export default function SubscriptionsBillingPage() {
           <button type="button" onClick={() => setTermsOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
             <Settings size={15} /> Payment terms
           </button>
-          {bouncedCount > 0 && (
-            <button type="button" onClick={() => setEmailsDrawer({ org: null, tab: "emails", status: "bounced" })}
-              className="inline-flex items-center gap-2 rounded-lg border border-error/40 bg-error-light px-3 py-2 text-sm font-medium text-error">
-              {bouncedCount} billing email{bouncedCount === 1 ? "" : "s"} bounced in last 30 days
-            </button>
-          )}
           <button type="button" onClick={() => setEmailsDrawer({ org: null })} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
             <Mail size={15} /> Email log
           </button>
@@ -726,7 +716,7 @@ export default function SubscriptionsBillingPage() {
           onSaved={() => addToast?.("Dunning policy saved.", "success")}
         />
       )}
-      {emailsDrawer && <BillingEmailsDrawer organization={emailsDrawer.org} initialTab={emailsDrawer.tab} initialDeliveryStatus={emailsDrawer.status} onClose={() => setEmailsDrawer(null)} />}
+      {emailsDrawer && <BillingEmailsDrawer organization={emailsDrawer.org} onClose={() => setEmailsDrawer(null)} />}
       {/* Modal has no `open` prop: it is shown only while rendered. */}
       {syncTarget && (
       <Modal onClose={() => !syncingId && setSyncTarget(null)} title="Re-sync from Stripe" maxWidth="max-w-md">

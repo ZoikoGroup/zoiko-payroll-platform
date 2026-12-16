@@ -65,16 +65,8 @@ DELIVERY_STATUS = {
     "failed": ("failed", "Failed"),
     "not_delivered": ("suppressed_local_mode", "Suppressed (not sent)"),
     "skipped_duplicate": ("duplicate_skipped", "Duplicate skipped"),
-    "suppressed_address": ("suppressed_address", "Suppressed (address bounced)"),
 }
 DELIVERY_STATUS_FILTER = {value[0]: outcome for outcome, value in DELIVERY_STATUS.items()}
-# Reported by the email provider's webhook after the server accepted the message (communication_events.delivery_status).
-PROVIDER_STATUS = {
-    "delivered": ("delivered", "Delivered"),
-    "bounced_soft": ("bounced_soft", "Bounced (soft)"),
-    "bounced_hard": ("bounced_hard", "Bounced (hard)"),
-    "complaint": ("complaint", "Spam complaint"),
-}
 
 # Stripe amounts are in the currency's minor unit; these have none.
 _ZERO_DECIMAL = {"BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF"}
@@ -404,11 +396,7 @@ def email_log(db: Session, organization_id: Optional[int] = None, *, limit: int 
         q = q.filter(CommunicationEvent.organization_id == organization_id)
     if outcome:
         q = q.filter(CommunicationEvent.outcome == outcome)
-    if delivery_status in PROVIDER_STATUS:
-        q = q.filter(CommunicationEvent.delivery_status == delivery_status)
-    elif delivery_status == "bounced":
-        q = q.filter(CommunicationEvent.delivery_status.in_(("bounced_soft", "bounced_hard", "complaint")))
-    elif delivery_status:
+    if delivery_status:
         q = q.filter(CommunicationEvent.outcome == DELIVERY_STATUS_FILTER.get(delivery_status, delivery_status))
     if event_type:
         q = q.filter(CommunicationEvent.event_type == event_type)
@@ -420,8 +408,6 @@ def email_log(db: Session, organization_id: Optional[int] = None, *, limit: int 
     out = []
     for r in rows:
         status, label = DELIVERY_STATUS.get(r.outcome, (r.outcome, (r.outcome or "").replace("_", " ").capitalize()))
-        if r.delivery_status in PROVIDER_STATUS:        # the provider's later word beats "sent"
-            status, label = PROVIDER_STATUS[r.delivery_status]
         out.append({
             "id": r.id,
             "organizationId": r.organization_id,
@@ -432,9 +418,7 @@ def email_log(db: Session, organization_id: Optional[int] = None, *, limit: int 
             "deliveryStatus": status,
             "deliveryStatusLabel": label,
             "attempts": r.attempt_count,
-            "error": r.delivery_reason if r.delivery_status in PROVIDER_STATUS else r.provider_response,
-            "providerMessageId": r.provider_message_id,
-            "deliveryStatusAt": r.delivery_status_at.isoformat() + "Z" if r.delivery_status_at else None,
+            "error": r.provider_response,
             "documentId": r.billing_document_id,
             "documentNumber": numbers.get(r.billing_document_id),
             "createdAt": r.created_at.isoformat() + "Z" if r.created_at else None,

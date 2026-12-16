@@ -739,17 +739,12 @@ def send_approval_email(
     msg["To"] = email
     if reply_to:
         msg["Reply-To"] = reply_to
-    # Our own Message-ID: stored on the communication_events row so a provider's delivery/bounce event (which carries it)
-    # can be matched back. No tracking pixel and no link rewriting.
-    from email.utils import make_msgid
-    message_id = make_msgid(domain=(header_from.rsplit("@", 1)[-1] if "@" in (header_from or "") else None)).strip("<>")
-    msg["Message-ID"] = f"<{message_id}>"
 
     redirected_to = email if email != original_recipient else None
     if not smtp["host"]:
         logger.info(f"[email] SMTP_HOST not configured. Mock sending email to {email} | subject='{subject}' | template={template_name}")
         logger.debug(f"[email] Body content:\n{_html_to_text(body)}")
-        _last_send_disposition.set({"disposition": DISPOSITION_MOCKED, "redirected_to": redirected_to, "message_id": message_id})
+        _last_send_disposition.set({"disposition": DISPOSITION_MOCKED, "redirected_to": redirected_to})
         return True
 
     # F-10: test and local modes never reach the configured server (whatever
@@ -757,13 +752,12 @@ def send_approval_email(
     target = outbound.smtp_target(smtp)
     if target is None:
         outbound.log_blocked("email", email, f"subject='{subject}' | template={template_name}")
-        _last_send_disposition.set({"disposition": DISPOSITION_BLOCKED, "redirected_to": redirected_to, "message_id": message_id})
+        _last_send_disposition.set({"disposition": DISPOSITION_BLOCKED, "redirected_to": redirected_to})
         return True
     smtp = target
     _last_send_disposition.set({
         "disposition": DISPOSITION_LOCAL_SANDBOX if smtp.get("sandbox") else DISPOSITION_SMTP,
         "redirected_to": redirected_to,
-        "message_id": message_id,
     })
 
     try:

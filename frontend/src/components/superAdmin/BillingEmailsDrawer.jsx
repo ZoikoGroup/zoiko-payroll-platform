@@ -11,7 +11,7 @@ import {
   getOrganizationInvoiceDownload,
   issueCreditNote,
   markInvoicePaid,
-  clearEmailSuppression, listBillingDocuments, listEmailSuppressions,
+  listBillingDocuments,
   listOrganizationInvoices,
   previewBillingEmail,
   resendBillingDocument,
@@ -40,24 +40,16 @@ const EVENT_LABEL = {
 };
 
 // Server-side delivery_status (billing/notifications.py DELIVERY_STATUS).
-// delivered / bounced_* / complaint come from the provider's delivery webhook (docs/billing/EMAIL_WEBHOOK_SETUP.md);
-// until it is set up nothing claims "Delivered" and rows stay at Sent.
+// "Delivered" is not offered: it needs the mail provider's delivery webhooks (D7).
 const DELIVERY = {
   queued: { pill: "pending", label: "Queued" },
-  sent: { pill: "inactive", label: "Sent" },
-  delivered: { pill: "active", label: "Delivered" },
-  bounced_soft: { pill: "rejected", label: "Bounced (soft)" },
-  bounced_hard: { pill: "rejected", label: "Bounced (hard)" },
-  complaint: { pill: "rejected", label: "Spam complaint" },
-  suppressed_address: { pill: "on_hold", label: "Suppressed (address bounced)" },
+  sent: { pill: "active", label: "Sent" },
   failed: { pill: "rejected", label: "Failed" },
   suppressed_local_mode: { pill: "on_hold", label: "Suppressed (not sent)" },
   duplicate_skipped: { pill: "inactive", label: "Duplicate skipped" },
 };
-const DELIVERY_FILTERS = [["", "All"], ["queued", "Queued"], ["sent", "Sent"], ["delivered", "Delivered"],
-  ["bounced", "Bounced"], ["failed", "Failed"], ["suppressed_address", "Suppressed"],
-  ["suppressed_local_mode", "Not sent (local)"], ["duplicate_skipped", "Duplicate skipped"]];
-const RESENDABLE = new Set(["failed", "bounced_soft", "bounced_hard", "complaint", "suppressed_address"]);
+const DELIVERY_FILTERS = [["", "All"], ["queued", "Queued"], ["sent", "Sent"], ["failed", "Failed"],
+  ["suppressed_local_mode", "Suppressed"], ["duplicate_skipped", "Duplicate skipped"]];
 
 // Emails the server can preview, and what each needs.
 const PREVIEWABLE = new Set([
@@ -315,17 +307,15 @@ function DocumentRow({ document, showOrg, onPreview, onSent }) {
   );
 }
 
-export default function BillingEmailsDrawer({ organization, onClose, initialTab = "documents", initialDeliveryStatus = "" }) {
+export default function BillingEmailsDrawer({ organization, onClose }) {
   const orgId = organization?.organization_id ?? null;
-  const [tab, setTab] = useState(initialTab);
-  const [suppressions, setSuppressions] = useState([]);
-  const [clearReason, setClearReason] = useState("");
+  const [tab, setTab] = useState("documents");
   const [emails, setEmails] = useState(null);
   const [problems, setProblems] = useState([]);
   const [health, setHealth] = useState(null);
   const [documents, setDocuments] = useState(null);
   const [invoices, setInvoices] = useState(null);
-  const [deliveryStatus, setDeliveryStatus] = useState(initialDeliveryStatus);
+  const [deliveryStatus, setDeliveryStatus] = useState("");
   const [eventType, setEventType] = useState("");
   const [preview, setPreview] = useState(null);
   const [rowNote, setRowNote] = useState(null);
@@ -358,27 +348,6 @@ export default function BillingEmailsDrawer({ organization, onClose, initialTab 
     }
     return () => { cancelled = true; };
   }, [orgId, deliveryStatus, eventType, refreshKey]);
-
-  useEffect(() => {
-    let cancelled = false;
-    listEmailSuppressions(orgId ?? undefined)
-      .then((d) => !cancelled && setSuppressions(d.suppressions || []))
-      .catch(() => !cancelled && setSuppressions([]));
-    return () => { cancelled = true; };
-  }, [orgId, refreshKey]);
-  const suppressedSet = new Set(suppressions.map((s) => s.email));
-
-  const clearSuppression = async (s) => {
-    setRowNote(null);
-    try {
-      await clearEmailSuppression(s.id, clearReason);
-      setClearReason("");
-      setRowNote(`${s.email} can receive billing emails again.`);
-      refresh();
-    } catch (err) {
-      setRowNote(err.message || "Could not clear the suppression.");
-    }
-  };
 
   const previewRow = async (e) => {
     setRowNote(null);
@@ -420,12 +389,6 @@ export default function BillingEmailsDrawer({ organization, onClose, initialTab 
       <HealthBanner health={health} fallbackProblems={problems} />
       {error && <p className="mb-4 rounded-lg bg-error-light px-3 py-2 text-sm text-error">{error}</p>}
 
-      {suppressions.length > 0 && tab !== "emails" && (
-        <p role="alert" className="mb-3 rounded-lg border border-error/40 bg-error-light px-3 py-2 text-xs font-semibold text-error">
-          Billing email bouncing: {suppressions.map((s) => s.email).join(", ")} &ndash; update contact
-          <button type="button" className="ml-2 underline" onClick={() => setTab("emails")}>Open Emails</button>
-        </p>
-      )}
       <div className="mb-4 inline-flex rounded-lg border border-border p-0.5" role="tablist">
         {tabBtn("documents", "Documents", FileText)}
         {tabBtn("emails", "Emails", Mail)}
@@ -483,24 +446,6 @@ export default function BillingEmailsDrawer({ organization, onClose, initialTab 
             </select>
           </div>
           {rowNote && <p className="mb-2 text-xs text-foreground-secondary">{rowNote}</p>}
-          {suppressions.length > 0 && (
-            <div role="alert" className="mb-3 rounded-lg border border-error/40 bg-error-light px-3 py-2 text-xs text-error">
-              {suppressions.map((s) => (
-                <p key={s.id} className="py-0.5">
-                  <strong>Billing email bouncing: {s.email}</strong> &ndash; update contact{s.reason === "complaint" ? " (marked as spam)" : ""}.
-                </p>
-              ))}
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <input value={clearReason} onChange={(ev) => setClearReason(ev.target.value)} aria-label="Reason for clearing the suppression"
-                  placeholder="Reason to allow emails again (required)" className="min-w-[14rem] flex-1 rounded border border-border bg-surface px-2 py-1 text-foreground" />
-                {suppressions.map((s) => (
-                  <button key={s.id} type="button" className={BTN} disabled={clearReason.trim().length < 5} onClick={() => clearSuppression(s)}>
-                    Clear {s.email}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
           {emails == null ? (
             <p className="text-sm text-foreground-muted">Loading…</p>
           ) : emails.length === 0 ? (
@@ -537,11 +482,7 @@ export default function BillingEmailsDrawer({ organization, onClose, initialTab 
                         </td>
                         <td className="whitespace-nowrap py-2 text-right">
                           {canPreview && <button type="button" className={BTN} onClick={() => previewRow(e)}><Eye size={12} /> Preview</button>}
-                          {e.documentId && RESENDABLE.has(e.deliveryStatus) && (
-                            <button type="button" className={`${BTN} ml-1`} disabled={suppressedSet.has((e.recipient || "").toLowerCase())}
-                              title={suppressedSet.has((e.recipient || "").toLowerCase()) ? "This address is suppressed. Clear the suppression first." : undefined}
-                              onClick={() => resendRow(e)}><Send size={12} /> Resend</button>
-                          )}
+                          {e.documentId && <button type="button" className={`${BTN} ml-1`} onClick={() => resendRow(e)}><Send size={12} /> Resend</button>}
                         </td>
                       </tr>
                     );
