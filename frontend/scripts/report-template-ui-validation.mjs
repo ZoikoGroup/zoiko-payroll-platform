@@ -231,6 +231,15 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("FR endpoints", svc.includes('"/api/payroll/france/reports/pas-statement"') && svc.includes('"/api/payroll/france/reports/certificat-de-travail"'));
 }
 
+// Netherlands (Bug 26, 2026-12-16): Model opgaaf per employee through its own endpoint.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  check("NL Model opgaaf is a per-employee form", /"nl_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("nl_employee: generateNlModelOpgaaf"));
+  check("NL Model opgaaf endpoint", svc.includes('"/api/payroll/netherlands/reports/model-opgaaf"'));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

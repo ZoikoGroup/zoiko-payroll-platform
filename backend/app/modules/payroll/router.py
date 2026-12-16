@@ -138,7 +138,7 @@ from app.modules.payroll.schemas import (
     PRChristmasBonusCalculateRequest, PRChristmasBonusCalculateResponse,
     SalaryTdsClaimCreate, SalaryTdsClaimResponse, SalaryTdsClaimRejectRequest,
     EmployeeBenefitValuationCreate, EmployeeBenefitValuationResponse,
-    UKEmployeeReportGenerateRequest, UKTaxMonthReportGenerateRequest, UKTaxYearReportGenerateRequest, FREmployeeReportGenerateRequest, UKEpsGenerateRequest,
+    UKEmployeeReportGenerateRequest, UKTaxMonthReportGenerateRequest, UKTaxYearReportGenerateRequest, FREmployeeReportGenerateRequest, NLEmployeeReportGenerateRequest, UKEpsGenerateRequest,
     CAPd7aGenerateRequest,
     GYMonthlyReportGenerateRequest, GYAnnualReportGenerateRequest,
     JMAnnualReportGenerateRequest,
@@ -3772,6 +3772,21 @@ def generate_uk_eps(
         no_employees_paid=data.no_employees_paid, final_submission=data.final_submission,
         total_statutory_pay_recovered=data.total_statutory_pay_recovered,
         as_of=data.as_of, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/netherlands/reports/model-opgaaf", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Netherlands Model opgaaf gegevens voor de loonheffingen statement for one employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nl_model_opgaaf(
+    data: NLEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nl_model_opgaaf(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
     )
 
 

@@ -21,6 +21,7 @@ import {
   generateUkStatutoryPayRecords,
   generateFrPasStatement,
   generateFrCertificatTravail,
+  generateNlModelOpgaaf,
   generateCaEmployeeForm,
   generateGyForm2,
   generateIndiaForm122,
@@ -56,6 +57,7 @@ import INForm138Panel from "./INForm138Panel";
 //   uk_eps / uk_tax_month     one UK EPS / PAYE-NIC payment statement per tax month (6th - 5th)
 //   uk_tax_year               one UK statutory pay record per tax year
 //   fr_month / fr_employee    France PAS statement per month / certificat de travail per employee who has left
+//   nl_employee               Netherlands Model opgaaf statement per employee
 //   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
 //                             NIS remittance) or per year (PAYE annual return / TD4 summary)
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
@@ -224,7 +226,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
       };
       const byEmployee = {
         ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate,
-        fr_employee: generateFrCertificatTravail,
+        fr_employee: generateFrCertificatTravail, nl_employee: generateNlModelOpgaaf,
       };
       // UK (Bug 19): a P60 covers the tax year to 5 April; a P45 runs to the employee's leaving date.
       const ukAsOf = () => {
@@ -461,7 +463,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
-    "uk_employee", "fr_employee",
+    "uk_employee", "fr_employee", "nl_employee",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>

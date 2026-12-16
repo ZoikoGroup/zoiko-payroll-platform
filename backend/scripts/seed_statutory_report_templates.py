@@ -3263,7 +3263,66 @@ def _nl_templates():
     }
 
 
+def _nl_catalogue_templates():
+    """Bug 26 (2026-12-16): the Netherlands catalogue forms under their own names. The Loonaangifte, its correction, the
+    Nihilaangifte / Nulaangifte and the Jaaropgaaf are produced by the NL filing module (NL Compliance Centre), so their
+    templates carry the employer block only; the Model opgaaf statement is built by generate_nl_model_opgaaf."""
+    employer = ("employer_info", "Employer", [
+        ("employer_name", "Employer", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tax_no", "Loonheffingennummer / KVK", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    filing = "Built from committed payroll in the NL Compliance Centre (Loonaangifte)."
+    return {
+        "NL-LOONAANGIFTE": dict(
+            name="Loonaangifte (payroll tax return)", report_type="NL_LOONAANGIFTE", scope="AGGREGATE",
+            description="Monthly or 4-weekly: employee wages, payroll tax, insurance premiums and Zvw reported to the "
+                        "Belastingdienst, due with the payment by the last day of the following month. " + filing,
+            components=[employer]),
+        "NL-MODEL-OPGAAF": dict(
+            name="Model opgaaf gegevens voor de loonheffingen", report_type="NL_MODEL_OPGAAF", scope="PER_EMPLOYEE",
+            description="On joining and when details change: the employee's payroll-tax details and instruction to apply "
+                        "the payroll-tax credit (every instruction on file, the current one marked).",
+            components=[employer, ("employee_info", "Employee", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                ("date_of_joining", "Start Date", "date", "PAYROLL_EMPLOYEE", "date_of_joining", None)])]),
+        "NL-JAAROPGAAF": dict(
+            name="Jaaropgaaf (annual income statement)", report_type="NL_JAAROPGAAF", scope="PER_EMPLOYEE",
+            description="Annually: fiscal wage, wage tax withheld, credits applied and Zvw wage / contribution from "
+                        "committed year-to-date totals. Generated in the NL Compliance Centre.",
+            components=[employer]),
+        "NL-LOONAANGIFTE-CORRECTION": dict(
+            name="Correctie loonaangifte (correction return)", report_type="NL_LOONAANGIFTE_CORRECTION", scope="AGGREGATE",
+            description="When required: replaces the period data of a filed return with the latest committed corrected "
+                        "position. " + filing,
+            components=[employer]),
+        "NL-NIHILAANGIFTE": dict(
+            name="Nihilaangifte / Nulaangifte (nil / zero return)", report_type="NL_NIHILAANGIFTE", scope="AGGREGATE",
+            description="When required: a return with no wages for a filing period (same deadline as the loonaangifte). "
+                        + filing,
+            components=[employer]),
+    }
+
+
+def nl_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for the Netherlands' 2026 monthly loonaangifte (Bug 27,
+    2026-12-16): the last day of the following month, return and payment — the same date the NL filing module gives
+    each return (netherlands_filing_service.due_dates_for, which does not move a weekend date). Model opgaaf,
+    corrections and nil returns are event-driven; the Jaaropgaaf has no date in the catalogue."""
+    import calendar as _calendar
+
+    from app.modules.payroll.netherlands_filing_service import due_dates_for
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        rows.append(("NL_LOONAANGIFTE", f"2026{month:02d}", label, due_dates_for(2026, date(2026, month, 1), "MONTH")[0]))
+    return rows
+
+
 def seed_netherlands(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
     print("Seeding Netherlands report templates (ZP-NL-ENG-001, Draft)...")
     seeded = []
     for key, t in _nl_templates().items():
@@ -3272,6 +3331,18 @@ def seed_netherlands(db):
             reporting_year=NL_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"],
             description=t["description"], regulatory_authority="Belastingdienst",
             source_references="ZP-NL-ENG-001 v1.0 §16 (S19 payslip content)"))
+    for key, t in _nl_catalogue_templates().items():
+        seeded.append(_seed_template(
+            db, template_key=key, name=t["name"], report_type=t["report_type"], country="NL",
+            reporting_year=NL_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"],
+            description=t["description"], regulatory_authority="Belastingdienst",
+            source_references="ZP-NL-ENG-001 v1.0"))
+    rows = nl_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="NL", reportType=report_type, reportingYear=NL_TEMPLATE_YEAR,
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
+    print(f"  Netherlands filing calendar: {len(rows)} due dates (Draft, upserted).")
     return seeded
 
 

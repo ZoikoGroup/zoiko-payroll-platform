@@ -16675,6 +16675,28 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/payroll/netherlands/reports/model-opgaaf",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "model-opgaaf",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_nl_tax_credit_instructions",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/payroll/netherlands/runs/{run_id}/fingerprint",
    "data_class": "worker",

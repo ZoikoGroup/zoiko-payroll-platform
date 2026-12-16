@@ -11476,6 +11476,11 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # France catalogue outputs (Bugs 24/25, 2026-12-16).
     "FR_PAS_MONTHLY": [("employer_info", "Employer"), ("totals", "PAS for the Month")],
     "FR_CERTIFICAT_TRAVAIL": [("employer_info", "Employer"), ("employee_info", "Employee")],
+    # Netherlands catalogue forms (Bugs 26/27, 2026-12-16): Model opgaaf per employee; the rest are produced by the NL
+    # filing module, so their templates carry the employer block only.
+    "NL_MODEL_OPGAAF": [("employer_info", "Employer"), ("employee_info", "Employee")],
+    **{t: [("employer_info", "Employer")] for t in ("NL_LOONAANGIFTE", "NL_LOONAANGIFTE_CORRECTION", "NL_NIHILAANGIFTE",
+                                                   "NL_JAAROPGAAF")},
     "UK_STATUTORY_PAY_RECORDS": [("employer_info", "Employer Information"), ("totals", "Statutory Pay for the Tax Year")],
     "UK_PENSION_AE": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
@@ -13271,6 +13276,8 @@ _CATALOG_GENERATORS = {
     # France (Bugs 24/25, 2026-12-16): the PAS statement per month, the certificat de travail per employee.
     ("FR", "FR_PAS_MONTHLY"): "fr_month",
     ("FR", "FR_CERTIFICAT_TRAVAIL"): "fr_employee",
+    # Netherlands (Bugs 26/27, 2026-12-16): Model opgaaf per employee; the filing-module forms are "dedicated".
+    ("NL", "NL_MODEL_OPGAAF"): "nl_employee",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -13288,7 +13295,8 @@ def _catalog_generator(country: str, report_type: str) -> str:
     if (country == "HK" and report_type in _HK_DEDICATED_GENERATOR_REPORT_TYPES) or \
             (country == "MX" and report_type in MX_DEDICATED_GENERATOR_REPORT_TYPES) or \
             (country == "CH" and report_type == _switzerland_service.CH_LOHNAUSWEIS_REPORT_TYPE) or \
-            (country == "AU" and report_type == "AU_PAYROLL_TAX_RETURN"):
+            (country == "AU" and report_type == "AU_PAYROLL_TAX_RETURN") or \
+            (country == "NL" and report_type in NL_DEDICATED_REPORT_TYPES):
         return "dedicated"
     return "generic_run"
 
@@ -16675,6 +16683,53 @@ def _tt_employee_rows(db: Session, items: list) -> list:
         })
     rows.sort(key=lambda r: r["employeeName"] or "")
     return rows
+
+
+# ── Netherlands: catalogue forms (Bugs 26/27, 2026-12-16) ─────────────────────────────────────────────────────────────
+# The Loonaangifte (REGULAR / NIL / ZERO / CORRECTION returns) and the Jaaropgaaf are produced by the Netherlands filing
+# module (netherlands_filing_service / netherlands_annual_service, NL Compliance Centre) — listed as "dedicated" forms.
+# The Model opgaaf statement is built here from the stored tax-credit instructions.
+
+NL_DEDICATED_REPORT_TYPES = ("NL_LOONAANGIFTE", "NL_LOONAANGIFTE_CORRECTION", "NL_NIHILAANGIFTE", "NL_JAAROPGAAF")
+
+
+def generate_nl_model_opgaaf(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                             actor_id: Optional[int] = None) -> GeneratedReport:
+    """Model opgaaf gegevens voor de loonheffingen: the employee's identity (BSN masked) and every payroll-tax-credit
+    instruction on file (apply the credit yes / no, form version, signed date, effective from), the one in force today
+    marked current. Read as stored; nothing is decided here."""
+    from app.core.authz.scopes import organization_scoped
+    from app.modules.payroll.employee_validation import mask_identifier
+    from app.modules.payroll.models import PayrollNlTaxCreditInstruction
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "NL_MODEL_OPGAAF")
+    if (employee.country_code or "").upper() != "NL":
+        raise BadRequestException("The Model opgaaf statement is only for employees whose country is the Netherlands.")
+    instructions = (organization_scoped(db, PayrollNlTaxCreditInstruction, organization_id)
+                    .filter(PayrollNlTaxCreditInstruction.employee_id == employee.id)
+                    .order_by(PayrollNlTaxCreditInstruction.effective_from, PayrollNlTaxCreditInstruction.id).all())
+    today = _org_today(db, organization_id)
+    in_force = [i for i in instructions if i.effective_from <= today and i.superseded_by_id is None]
+    current_id = in_force[-1].id if in_force else None
+    cf = employee.compliance_fields or {}
+    rows = [{"instructionId": i.id, "applyTaxCredit": bool(i.apply_tax_credit), "formVersion": i.form_version,
+             "signedAt": i.signed_at.isoformat() if i.signed_at else None, "effectiveFrom": i.effective_from.isoformat(),
+             "superseded": i.superseded_by_id is not None, "current": i.id == current_id} for i in instructions]
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code,
+                     "bsn": mask_identifier(cf.get("bsn")),
+                     "dateOfBirth": employee.date_of_birth.isoformat() if getattr(employee, "date_of_birth", None) else None,
+                     "dateOfJoining": employee.date_of_joining.isoformat() if employee.date_of_joining else None},
+        "instructions": rows,
+        "current": next((r for r in rows if r["current"]), None),
+        "notes": ([] if rows else ["No Model opgaaf is on file: the employee must complete one on joining; until then "
+                                   "the payroll-tax credit is not applied."])
+                 + ["The signed form itself is kept with the employee's compliance documents."],
+    }
+    return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered, actor_id)
 
 
 # ── France: PAS statement + certificat de travail (Bugs 24/25, 2026-12-16) ──────────────────────────────────────────

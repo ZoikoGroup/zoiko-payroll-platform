@@ -1955,6 +1955,14 @@ export const generateFrCertificatTravail = async (payload) => {
   });
 };
 
+// Netherlands (Bug 26): the Model opgaaf statement per employee (the loonaangifte / jaaropgaaf come from the NL filing module).
+export const generateNlModelOpgaaf = async (payload) => {
+  return await api.post("/api/payroll/netherlands/reports/model-opgaaf", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,
