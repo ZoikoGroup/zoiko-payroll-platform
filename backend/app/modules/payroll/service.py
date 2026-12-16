@@ -28884,6 +28884,9 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         south_africa_inputs=south_africa_inputs,
         netherlands_inputs=netherlands_inputs,
         japan_inputs=japan_inputs,
+        # Bug 15 (2026-12-16): the NZ inputs (tax profile or its fallback, KiwiSaver, work pattern, hours) reach the engine;
+        # without them every generated NZ payslip failed NZ_TAX_PROFILE_MISSING while the preview calculated.
+        nz_inputs=nz_inputs,
         poland_inputs=pl_inputs,
         malaysia_inputs=my_inputs,
         belgium_inputs=be_inputs,
@@ -37146,6 +37149,9 @@ def add_payslip_item(db: Session, run_id: int, data: PayslipItemCreate, organiza
         south_africa_inputs=south_africa_inputs,
         netherlands_inputs=netherlands_inputs,
         japan_inputs=japan_inputs,
+        # Bug 15 (2026-12-16): the NZ inputs (tax profile or its fallback, KiwiSaver, work pattern, hours) reach the engine;
+        # without them every generated NZ payslip failed NZ_TAX_PROFILE_MISSING while the preview calculated.
+        nz_inputs=nz_inputs,
         poland_inputs=pl_inputs,
         malaysia_inputs=my_inputs,
         belgium_inputs=be_inputs,
