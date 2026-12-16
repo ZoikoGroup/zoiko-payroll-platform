@@ -272,6 +272,18 @@ check("Belgium maps release-readiness to its Release Readiness tab",
     && panel.includes("ie_employee: generateIeRpnRecord") && svc.includes('"/api/payroll/ireland/reports/rpn-record"'));
 }
 
+// Sweden (Bug 34, 2026-12-16): AGI main statement and pension premiums per month, SLP reconciliation per year.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, kind, fn, path] of [["SE_AGI_MAIN", "month", "generateSeAgiMain", "agi-main"],
+    ["SE_PENSION_PREMIUM", "month", "generateSePensionPremium", "pension-premium"], ["SE_SLP_ANNUAL", "year", "generateSeSlpAnnual", "slp-annual"]]) {
+    check(`SE ${type} is a ${kind} form`, panel.includes(`${type}: ["${kind}", ${fn}]`));
+    check(`SE ${fn} posts to /sweden/reports/${path}`, svc.includes(`"/api/payroll/sweden/reports/${path}"`));
+  }
+  check("se_month / se_year use the period panel", /\[[^\]]*"se_month", "se_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

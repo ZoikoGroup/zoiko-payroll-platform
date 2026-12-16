@@ -261,3 +261,14 @@ def test_ireland_revenue_forms_use_the_month_and_employee_generators(db, organiz
                                                           "IE_LIABILITY_PAYMENT_RECORD"))
     assert ie["IE_RPN_RECORD"]["generator"] == "ie_employee"
     assert ie["IE_PAYROLL_SUBMISSION"]["generator"] == "generic_run"
+
+
+def test_sweden_forms_use_the_month_and_year_generators(db, organization, monkeypatch):
+    """Bug 34 (2026-12-16)."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("SE", ["SE"]))
+    for report_type in ("SE_AGI_MAIN", "SE_PENSION_PREMIUM", "SE_SLP_ANNUAL", "AGI"):
+        _template(db, f"SE-{report_type}", "SE", report_type, year="2026", status="Active")
+    db.commit()
+    se = _forms(service.list_report_catalog_for_org(db, organization.id), "SE")
+    assert se["SE_AGI_MAIN"]["generator"] == se["SE_PENSION_PREMIUM"]["generator"] == "se_month"
+    assert se["SE_SLP_ANNUAL"]["generator"] == "se_year"

@@ -11487,6 +11487,10 @@ _REPORT_COMPONENTS_BY_TYPE = {
     **{t: [("employer_info", "Employer Information"), ("totals", "Revenue Liability for the Month")]
        for t in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN", "IE_LIABILITY_PAYMENT_RECORD")},
     "IE_RPN_RECORD": [("employer_info", "Employer Information"), ("employee_info", "Employee Information")],
+    # Sweden catalogue outputs (Bug 34, 2026-12-16).
+    "SE_AGI_MAIN": [("employer_info", "Employer"), ("totals", "Main Statement (huvuduppgift)")],
+    "SE_PENSION_PREMIUM": [("employer_info", "Employer"), ("totals", "Pension Premiums for the Month")],
+    "SE_SLP_ANNUAL": [("employer_info", "Employer"), ("totals", "Pension Cost and SLP for the Year")],
     "IE_PAYROLL_SUBMISSION": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"), ("earnings", "Pay"),
         ("deductions", "PAYE, USC, PRSI and LPT"), ("employer_contributions", "Employer PRSI"), ("totals", "Run Totals"),
@@ -13297,6 +13301,9 @@ _CATALOG_GENERATORS = {
     # Ireland (Bugs 30/31, 2026-12-16): Revenue monthly forms per month, the RPN record per employee.
     **{("IE", t): "ie_month" for t in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN", "IE_LIABILITY_PAYMENT_RECORD")},
     ("IE", "IE_RPN_RECORD"): "ie_employee",
+    # Sweden (Bug 34, 2026-12-16): AGI main statement and pension premiums per month, SLP reconciliation per year.
+    **{("SE", t): "se_month" for t in ("SE_AGI_MAIN", "SE_PENSION_PREMIUM")},
+    ("SE", "SE_SLP_ANNUAL"): "se_year",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -16702,6 +16709,155 @@ def _tt_employee_rows(db: Session, items: list) -> list:
         })
     rows.sort(key=lambda r: r["employeeName"] or "")
     return rows
+
+
+# ── Sweden: AGI main statement, pension premium export, SLP reconciliation (Bug 34, 2026-12-16) ──────────────────────
+# The Sweden catalogue (ZP-SE-ENG-001 §10) lists these beside the AGI individual statement. Figures are read from the
+# frozen se_calculation_snapshot on finalized Swedish payslips (never recomputed). The AGI due date is read from the
+# stored AGI filing-calendar row — the holiday-adjusted date is content (spec §27), never computed at payroll time.
+
+_SE_REPORT_FINALIZED_STATUSES = (PayrollStatus.APPROVED, PayrollStatus.AUTHORIZED, PayrollStatus.PAID, PayrollStatus.CLOSED)
+
+
+def _se_items(db: Session, organization_id: int, start: date, end: date) -> list:
+    return (
+        db.query(PayslipItem)
+        .join(PayrollRun, PayslipItem.payroll_run_id == PayrollRun.id)
+        .filter(PayslipItem.organization_id == organization_id, PayslipItem.country_code == "SE",
+                PayrollRun.pay_date >= start, PayrollRun.pay_date <= end,
+                PayrollRun.status.in_(_SE_REPORT_FINALIZED_STATUSES))
+        .all()
+    )
+
+
+def _se_num(value) -> Decimal:
+    try:
+        return Decimal(str(value)) if value not in (None, "") else Decimal("0")
+    except Exception:
+        return Decimal("0")
+
+
+def _se_agi_due_date(db: Session, year: int, month: int) -> Optional[date]:
+    """The stored AGI deadline for payment month `month` (12th of M+1, 17th in January / August, moved past weekends and
+    Swedish public holidays by the Sweden seed). None when the calendar row is not configured."""
+    row = (db.query(StatutoryFilingCalendar)
+           .filter(StatutoryFilingCalendar.jurisdiction_country == "SE", StatutoryFilingCalendar.report_type == "AGI",
+                   StatutoryFilingCalendar.reporting_year == str(year),
+                   StatutoryFilingCalendar.period_key == f"{year}-{month:02d}")
+           .order_by(StatutoryFilingCalendar.id.desc()).first())
+    return row.due_date if row else None
+
+
+def generate_se_agi_main(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                         actor_id: Optional[int] = None) -> GeneratedReport:
+    """AGI employer-level main statement (huvuduppgift) for one payment month: payees, total cash remuneration, employer
+    contributions (arbetsgivaravgifter) by age cohort and preliminary tax deducted, and the AGI deadline. The per-payee
+    individual statements are the AGI template."""
+    template = _do_month_template(db, report_template_id, "SE_AGI_MAIN", "generate_se_agi_main")
+    period_start, period_end = _gy_month_date_range(year, month)
+    items = _se_items(db, organization_id, period_start, period_end)
+    z = Decimal("0")
+    gross = sum((i.gross_pay or z for i in items), z)
+    tax = z
+    by_cohort: dict = {}
+    for i in items:
+        snap = i.se_calculation_snapshot or {}
+        tax += _se_num((snap.get("withholding") or {}).get("amount"))
+        employer = snap.get("employer") or {}
+        cohort = str(employer.get("cohort") or "STANDARD")
+        entry = by_cohort.setdefault(cohort, {"base": z, "amount": z})
+        entry["base"] += _se_num(employer.get("base"))
+        entry["amount"] += _se_num(employer.get("amount"))
+    contributions = sum((v["amount"] for v in by_cohort.values()), z)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    box_values = {
+        "employer_name": company.name if company else None, "employer_tax_no": company.tax_no if company else None,
+        "total_payees": len({i.employee_id for i in items}), "total_cash_remuneration": float(gross),
+        "total_employer_contributions": float(contributions), "total_preliminary_tax": float(tax),
+        "total_to_pay": float(contributions + tax),
+    }
+    due = _se_agi_due_date(db, year, month)
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "employerContributionsByCohort": [{"cohort": k, "base": float(v["base"]), "amount": float(v["amount"])}
+                                          for k, v in sorted(by_cohort.items())],
+        "dueDate": due.isoformat() if due else None,
+        "notes": (["Declaration and payment share the AGI deadline (12th of the next month, the 17th in January and "
+                   "August, moved past weekends and public holidays)."]
+                  + ([] if due else [f"No AGI calendar row is configured for {year}-{month:02d}."])),
+        "knownGaps": ["The AGI XML file (Technical Description 1.1.18.2) is not generated yet; this is the main statement's "
+                      "content."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_se_pension_premium(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                actor_id: Optional[int] = None) -> GeneratedReport:
+    """Occupational pension premium export for one month: each employee with a configured pension plan or premium, the
+    plan and the employee / employer premiums from the frozen calculation, and the totals (for the pension provider; its
+    file format is not specified)."""
+    template = _do_month_template(db, report_template_id, "SE_PENSION_PREMIUM", "generate_se_pension_premium")
+    period_start, period_end = _gy_month_date_range(year, month)
+    z = Decimal("0")
+    rows: dict = {}
+    for i in _se_items(db, organization_id, period_start, period_end):
+        pension = (i.se_calculation_snapshot or {}).get("pension") or {}
+        employee_part, employer_part = _se_num(pension.get("employee")), _se_num(pension.get("employer"))
+        if not pension.get("plan") and not employee_part and not employer_part:
+            continue
+        row = rows.setdefault(i.employee_id, {"employeeId": i.employee_id, "employeeName": i.employee_name,
+                                              "plan": pension.get("plan"), "employee": z, "employer": z})
+        row["employee"] += employee_part
+        row["employer"] += employer_part
+    out = [{**r, "employee": float(r["employee"]), "employer": float(r["employer"])}
+           for r in sorted(rows.values(), key=lambda r: r["employeeName"] or "")]
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    box_values = {
+        "employer_name": company.name if company else None, "total_employees": len(out),
+        "total_employee_premium": round(sum(r["employee"] for r in out), 2),
+        "total_employer_premium": round(sum(r["employer"] for r in out), 2),
+    }
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({"employeeRows": out,
+                     "knownGaps": ["The pension provider's file / API format is not specified in the configuration document."]})
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_se_slp_annual(db: Session, organization_id: int, report_template_id: int, year: int,
+                           actor_id: Optional[int] = None) -> GeneratedReport:
+    """SLP pension-cost reconciliation for a year: per employee the employer pension cost and the särskild löneskatt (SLP)
+    charged on it in the frozen calculation, with the yearly totals — the base for the annual SLP reconciliation."""
+    template = _do_month_template(db, report_template_id, "SE_SLP_ANNUAL", "generate_se_slp_annual")
+    period_start, period_end = date(year, 1, 1), date(year, 12, 31)
+    z = Decimal("0")
+    rows: dict = {}
+    for i in _se_items(db, organization_id, period_start, period_end):
+        snap = i.se_calculation_snapshot or {}
+        cost, slp = _se_num((snap.get("pension") or {}).get("employer")), _se_num(snap.get("slp"))
+        if not cost and not slp:
+            continue
+        row = rows.setdefault(i.employee_id, {"employeeId": i.employee_id, "employeeName": i.employee_name,
+                                              "pensionCost": z, "slp": z})
+        row["pensionCost"] += cost
+        row["slp"] += slp
+    out = [{**r, "pensionCost": float(r["pensionCost"]), "slp": float(r["slp"])}
+           for r in sorted(rows.values(), key=lambda r: r["employeeName"] or "")]
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    box_values = {
+        "employer_name": company.name if company else None, "total_employees": len(out),
+        "total_pension_cost": round(sum(r["pensionCost"] for r in out), 2),
+        "total_slp": round(sum(r["slp"] for r in out), 2),
+    }
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"year": year, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
+        "employerTotals": box_values,
+        "employeeRows": out,
+        "notes": ["SLP is reported in the employer's annual income tax return; the catalogue defines no deadline here."],
+    }
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), str(year), rendered, actor_id)
 
 
 # ── Ireland: Revenue monthly statement, monthly return, liability payment record, RPN record (Bugs 30/31, 2026-12-16) ─

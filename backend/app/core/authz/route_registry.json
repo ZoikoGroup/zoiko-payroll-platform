@@ -23945,6 +23945,66 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/payroll/sweden/reports/agi-main",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "agi-main",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/sweden/reports/pension-premium",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "pension-premium",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/sweden/reports/slp-annual",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "slp-annual",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/payroll/sweden/sick-episodes",
    "data_class": "worker",

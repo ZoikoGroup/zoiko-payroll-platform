@@ -2034,6 +2034,30 @@ export const generateIeRpnRecord = async (payload) => {
   });
 };
 
+// Sweden (Bug 34): AGI main statement and pension premiums per month, SLP reconciliation per year.
+export const generateSeAgiMain = async (payload) => {
+  return await api.post("/api/payroll/sweden/reports/agi-main", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSePensionPremium = async (payload) => {
+  return await api.post("/api/payroll/sweden/reports/pension-premium", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSeSlpAnnual = async (payload) => {
+  return await api.post("/api/payroll/sweden/reports/slp-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,

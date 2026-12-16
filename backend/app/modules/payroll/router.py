@@ -3776,6 +3776,51 @@ def generate_uk_eps(
 
 
 @payroll_router.post(
+    "/sweden/reports/agi-main", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Sweden AGI employer-level main statement for a payment month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_se_agi_main(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_se_agi_main(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/sweden/reports/pension-premium", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Sweden occupational pension premium export for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_se_pension_premium(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_se_pension_premium(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/sweden/reports/slp-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Sweden SLP pension-cost reconciliation for a year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_se_slp_annual(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_se_slp_annual(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/ireland/reports/revenue-statement", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate the Ireland Revenue monthly statement (PAYE, USC, PRSI, LPT liability) for a month",
     dependencies=[Depends(get_current_payroll_operator)],
