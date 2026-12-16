@@ -192,8 +192,9 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     // payslip never rendered it — same "computed but never surfaced"
     // defect class the churchTax line above already fixed for Germany.
     ...(labels.solidaritySurcharge ? [{ label: labels.solidaritySurcharge, amount: payslip.soli || 0 }] : []),
-    { label: labels.pf, amount: payslip.pf },
-    { label: labels.esi, amount: payslip.esi },
+    // Germany (Bug 21): with the frozen breakdown the four branches come in snapshotDeductionLines (as on the PDF), so the
+    // two combined rows are not shown as well.
+    ...(payslip.deSocialInsurance ? [] : [{ label: labels.pf, amount: payslip.pf }, { label: labels.esi, amount: payslip.esi }]),
     // Singapore (Bug 14B): the SHG deduction per fund ("SHG Contribution (MBMF)"), the same lines as the PDF.
     ...((payslip.sgShgLines || []).length
       ? payslip.sgShgLines.map(({ label, amount }) => ({ label, amount }))

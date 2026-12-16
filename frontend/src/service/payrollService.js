@@ -1379,8 +1379,10 @@ const CONTRIBUTION_COLUMNS_BY_COUNTRY = {
     { id: "au-statutory", label: "Child Support / Garnishee", previewField: "monthlyAuStatutoryDeductions", payslipField: "auStatutoryDeductionsTotal" },
   ],
   DE: [
-    { id: "pension", label: "Pension", previewField: "monthlyPf", payslipField: "pf" },
-    { id: "social", label: "Social Insurance", previewField: "monthlyEsi", payslipField: "esi" },
+    // Bug 21: the payslip's names. A row whose preview carries the four branches (deductionLines covering these two
+    // fields) shows those columns instead - see reviewDeductions.js.
+    { id: "pension", label: "Pension insurance (RV)", previewField: "monthlyPf", payslipField: "pf" },
+    { id: "social", label: "Social Insurance (Health / Unemployment / Care)", previewField: "monthlyEsi", payslipField: "esi" },
   ],
   CA: [
     { id: "cpp", label: "CPP", previewField: "monthlySocialSecurity", payslipField: "socialSecurity" },

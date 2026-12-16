@@ -48,7 +48,9 @@ _COUNTRIES = ["IN", "US", "UK", "DE", "CA", "AU", "HK", "SG", "TT", "BB", "DO", 
 
 # Labels deliberately renamed after the refactor (the frozen copy is never edited). Everything else must stay identical.
 # Bug 19 (2026-12-16): France's PAS line uses the same name as the screen and the run review.
-_LATER_RENAMES = {("FR", "Prélèvement à la Source"): "PAS (income tax at source)"}
+# Bug 21 (2026-12-16): Germany's pension line has the same name on the PDF, the screen and the run review.
+_LATER_RENAMES = {("FR", "Prélèvement à la Source"): "PAS (income tax at source)",
+                  ("DE", "Pension Insurance"): "Pension insurance (RV)"}
 
 
 def _legacy_lines(data, country):

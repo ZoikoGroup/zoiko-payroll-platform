@@ -95,7 +95,8 @@ const NEUTRAL_LABEL_COUNTRIES = new Set(["FR", "AE", "NZ", "JP"]);
 // employer UIF -> employerEsi, SDL -> employerPayrollTax (employer only),
 // retirement fund -> employeePension. ETI is an employer incentive and the
 // medical tax credit sits inside PAYE — neither is a payslip line (ZA-010).
-const PF_LABELS = { DE: "Pension Insurance" };
+// Germany (Bug 21): the same name as the payslip PDF and the run review (backend _DE_PF_ESI_LABELS).
+const PF_LABELS = { DE: "Pension insurance (RV)" };
 const ESI_LABELS = { DE: "Social Insurance (Health / Unemployment / Care)", CA: "Employment Insurance (EI)", ZA: "UIF (Employee)" };
 const EMPLOYER_PF_LABELS = { DE: "Employer Pension Insurance" };
 // Poland (ZP-PL-ENG-001) maps onto the generic fields as countries/poland.py

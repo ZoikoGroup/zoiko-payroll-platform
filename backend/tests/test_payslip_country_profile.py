@@ -414,6 +414,50 @@ def test_south_africa_pdf_matches_the_screen_and_nothing_overlaps(db, organizati
     assert in_words and all(w["x1"] <= right_edge for w in in_words), in_words
 
 
+# Florian Schmidt, Oct 2026 (QA Bug 21): Lohnsteuer 890,08; RV 511,50; KV 481,25; AV 71,50; PV 132,00; total 2 086,33.
+_DE_SNAPSHOT = {"resolved": {"rv": {"employee": "511.50"}, "gkv": {"employee": "481.25"}, "alv": {"employee": "71.50"},
+                             "pv": {"employee": "132.00"}}}
+_DE_BRANCHES = ["Pension insurance (RV)", "Health insurance (KV)", "Unemployment insurance (AV)", "Long-term care insurance (PV)"]
+
+
+def test_germany_deduction_names_are_the_same_on_pdf_screen_and_run_review(db, organization):
+    """Bug 21 (2026-12-16): the PDF listed RV / KV / AV / PV, the screen "Pension Insurance" + "Social Insurance (Health /
+    Unemployment / Care)" and the run review "Pension" + "Social Insurance". One set of lines now, and the Steuer-ID is masked."""
+    import io
+
+    import pdfplumber
+
+    from app.modules.payroll import service
+
+    # run review: the preview row's lines come from the same helper and cover the combined fields
+    lines = service._de_social_insurance_lines(service._de_split_from_snapshot(_DE_SNAPSHOT, 511.50, 684.75))
+    assert [label for _c, label, _a in lines] == _DE_BRANCHES and round(sum(a for _c, _l, a in lines), 2) == 1196.25
+    assert service._de_split_from_snapshot(_DE_SNAPSHOT, 511.50, 600.00) is None          # does not add up: combined lines kept
+
+    item, run = _payslip_item(db, organization, "DE", tds=Decimal("890.08"), pf=Decimal("511.50"), esi=Decimal("684.75"),
+                              total_deductions=Decimal("2086.33"), net_pay=Decimal("3413.67"),
+                              germany_calculation_snapshot=_DE_SNAPSHOT, compliance_fields={"steuer_id": "79653287101"})
+    item.basic_salary = item.gross_pay = Decimal("5500.00")
+    db.commit()
+    data = service._serialize_payslip(item, run, country="DE")
+    assert [l["label"] for l in data["snapshotDeductionLines"]] == _DE_BRANCHES                  # the on-screen payslip
+    assert data["complianceFields"]["steuer_id"] == "7******7101"
+    pdf = service.generate_payslip_pdf_bytes(db, item.id, organization.id)
+    with pdfplumber.open(io.BytesIO(pdf)) as doc:
+        text = doc.pages[0].extract_text() or ""
+    for label in ["Lohnsteuer"] + _DE_BRANCHES:
+        assert label in text, label
+    assert "Social Insurance (Health" not in text and "79653287101" not in text and "7******7101" in text
+
+    # without the breakdown the combined lines have the same names on the PDF and the screen
+    _earn, ded = service.payslip_line_items({"basicPay": 5500, "hra": 0, "specialAllowance": 0, "tds": 890.08, "pf": 511.50, "esi": 684.75}, "DE")
+    assert ("Pension insurance (RV)", 511.50) in ded and ("Social Insurance (Health / Unemployment / Care)", 684.75) in ded
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    assert 'PF_LABELS = { DE: "Pension insurance (RV)" }' in (root / "utils" / "jurisdictionLabels.js").read_text(encoding="utf-8")
+    assert 'DE: "Social Insurance (Health / Unemployment / Care)"' in (root / "utils" / "jurisdictionLabels.js").read_text(encoding="utf-8")
+
+
 def test_japanese_pay_is_whole_yen_and_the_split_adds_up():
     """Bug 13 (2026-12-16): ¥9,040,000 CTC paid ¥753,333.33 (Basic 301,333.33 / Housing 150,666.67), which the screen showed
     as ¥753,333 and the PDF as ¥753,333.33. Japanese pay is whole yen; other countries keep two decimals."""

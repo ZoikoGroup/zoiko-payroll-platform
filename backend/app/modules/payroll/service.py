@@ -23220,7 +23220,12 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                                    if emp_country == "JP" else
                                    [{"code": code, "label": label, "amount": amount} for code, label, amount
                                     in _fr_employee_deduction_lines(getattr(calc, "fr_contributions", None))]
-                                   if emp_country == "FR" else []),
+                                   if emp_country == "FR" else
+                                   # Germany (Bug 21): the four branches, covering the combined Pension / Social Insurance fields
+                                   [{"code": code, "label": label, "amount": amount, "covers": ["monthlyPf", "monthlyEsi"]}
+                                    for code, label, amount in _de_social_insurance_lines(_de_split_from_snapshot(
+                                        getattr(calc, "germany_calculation_snapshot", None), calc.employee_pf, calc.employee_esi))]
+                                   if emp_country == "DE" else []),
                 "monthlyNet": float(calc.net_pay),
                 "employerPf": float(calc.employer_pf),
                 "employerEps": float(calc.employer_eps),
@@ -38891,7 +38896,7 @@ def payslip_line_items_coded(data: dict, country: str):
     else:
         income_tax_line_items = [(_income_tax_label(income_tax_labels, country), "tds")]
     pf_esi_labels = {
-        "DE": {"pf": "Pension Insurance", "esi": "Social Insurance (Health / Unemployment / Care)"},
+        "DE": dict(_DE_PF_ESI_LABELS),
         "CA": {"esi": "Employment Insurance (EI)"},
         # South Africa: the employee UIF contribution travels in the `esi` field (engine/countries/south_africa.py)
         # — never label it with India's "Employee State Insurance (ESI)".
@@ -38922,12 +38927,7 @@ def payslip_line_items_coded(data: dict, country: str):
             continue
         if v > 0:
             deduction_items.append((_LINE_CODES[key], lbl, v))
-    if de_split:
-        for code, lbl, key in (("pf", "Pension insurance (RV)", "rv"), ("snapshot_de_gkv", "Health insurance (KV)", "gkv"),
-                               ("snapshot_de_alv", "Unemployment insurance (AV)", "alv"),
-                               ("snapshot_de_pv", "Long-term care insurance (PV)", "pv")):
-            if de_split.get(key, 0) > 0:
-                deduction_items.append((code, lbl, de_split[key]))
+    deduction_items.extend(_de_social_insurance_lines(de_split))
     # Germany: Kirchensteuer (church tax) is a statutory deduction from the
     # employee's pay when de_church_tax_liable is set — persisted in
     # PayslipItem.church_tax and populated by the engine. Only shown when
@@ -39106,7 +39106,30 @@ _PL_ZUS_EMPLOYEE_LABELS = {"EMERYTALNE": "ZUS Pension (emerytalne)", "RENTOWE": 
 def _de_social_insurance_split(item) -> Optional[dict]:
     """{"rv","alv","gkv","pv"} employee amounts (floats) from the frozen Germany calculation, read as stored, never recomputed.
     None (the payslip keeps its combined line) unless RV is present AND the parts add up to the stored pf + esi to the cent."""
-    resolved = ((getattr(item, "germany_calculation_snapshot", None) or {}).get("resolved")) or {}
+    return _de_split_from_snapshot(getattr(item, "germany_calculation_snapshot", None), getattr(item, "pf", 0), getattr(item, "esi", 0))
+
+
+# Bug 21 (2026-12-16): one set of names for Germany's employee social insurance on the payslip PDF, the on-screen payslip and the
+# run review (the screen showed "Pension Insurance" + "Social Insurance (Health / Unemployment / Care)", the run review "Pension" +
+# "Social Insurance", while the PDF listed the four branches). Without the frozen breakdown the combined lines keep _DE_PF_ESI_LABELS.
+_DE_SOCIAL_INSURANCE_LINES = (("pf", "Pension insurance (RV)", "rv"), ("snapshot_de_gkv", "Health insurance (KV)", "gkv"),
+                              ("snapshot_de_alv", "Unemployment insurance (AV)", "alv"),
+                              ("snapshot_de_pv", "Long-term care insurance (PV)", "pv"))
+_DE_PF_ESI_LABELS = {"pf": "Pension insurance (RV)", "esi": "Social Insurance (Health / Unemployment / Care)"}
+
+
+def _de_social_insurance_lines(split: Optional[dict]) -> list:
+    """[(code, label, amount)] of the four German branches from a _de_social_insurance_split result (zero lines omitted)."""
+    if not split:
+        return []
+    return [(code, label, float(split.get(key) or 0)) for code, label, key in _DE_SOCIAL_INSURANCE_LINES
+            if float(split.get(key) or 0) > 0]
+
+
+def _de_split_from_snapshot(snapshot, pf, esi) -> Optional[dict]:
+    """_de_social_insurance_split for a frozen Germany calculation and the employee pf + esi it must add up to (the payslip's
+    stored figures, or the run preview's)."""
+    resolved = ((snapshot or {}).get("resolved")) or {}
 
     def employee(*branches):
         for branch in branches:
@@ -39124,7 +39147,7 @@ def _de_social_insurance_split(item) -> Optional[dict]:
              "gkv": employee("gkv", "midijob_gkv"), "pv": employee("pv", "midijob_pv")}
     if any(v is None for v in parts.values()):
         return None
-    stored = float(getattr(item, "pf", 0) or 0) + float(getattr(item, "esi", 0) or 0)
+    stored = float(pf or 0) + float(esi or 0)
     return parts if abs(sum(parts.values()) - stored) < 0.015 else None
 
 
@@ -39169,6 +39192,8 @@ def _payslip_snapshot_deduction_lines(data: dict, country: str) -> list:
     lines = list(_snapshot_deduction_lines(data, country, with_codes=True))
     if country == "JP":
         lines.extend(_jp_deduction_lines(data))
+    if country == "DE":                 # Bug 21: the four branches in place of pf / esi (the screen then hides those two rows)
+        lines.extend(_de_social_insurance_lines(data.get("deSocialInsurance")))
     return [{"code": code, "label": label, "amount": value} for code, label, value in lines]
 
 
@@ -44414,7 +44439,7 @@ def get_dashboard_breakdowns(db: Session, organization_id: int = None, year: int
         "MX": "ISR (Impuesto sobre la Renta)",
     }
     pf_esi_labels = {
-        "DE": {"pf": "Pension Insurance", "esi": "Social Insurance (Health / Unemployment / Care)"},
+        "DE": dict(_DE_PF_ESI_LABELS),
         "CA": {"esi": "Employment Insurance (EI)"},
         # South Africa: the employee UIF contribution travels in the `esi` field (engine/countries/south_africa.py)
         # — never label it with India's "Employee State Insurance (ESI)".

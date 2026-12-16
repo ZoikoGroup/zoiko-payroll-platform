@@ -93,6 +93,33 @@ check("FR shows each contribution with the payslip's name", frLines.every(([, l]
 check("FR: no 'Other deductions' when the lines add up", !frLabels.includes("Other deductions"));
 check("FR: 4 833,33 - 472,05 - 1 004,20 = 3 357,08", rd.reviewRowDifference(fr[0]) === 0 && fr[0].monthlyNet === 3357.08);
 
+// Germany (Bug 21): the four branches replace "Pension" / "Social Insurance", with the payslip's names; nothing counted twice.
+// Florian Schmidt: gross 5 500,00 -> Lohnsteuer 890,08; RV 511,50, KV 481,25, AV 71,50, PV 132,00; net 3 413,67.
+// payrollService.js imports the API client, so its DE list is read from the source (the same two entries).
+const payrollServiceSrc = readFileSync(resolve(SRC, "service/payrollService.js"), "utf-8");
+const deExplicit = [{ id: "pension", label: "Pension insurance (RV)", previewField: "monthlyPf", payslipField: "pf" },
+  { id: "social", label: "Social Insurance (Health / Unemployment / Care)", previewField: "monthlyEsi", payslipField: "esi" }];
+check("DE explicit columns in payrollService.js use the payslip's names", deExplicit.every((c) =>
+  payrollServiceSrc.includes(`{ id: "${c.id}", label: "${c.label}", previewField: "${c.previewField}", payslipField: "${c.payslipField}" }`)));
+const deRow = (id, withLines) => {
+  const r = row("DE", id, { gross: 5500, tax: 890.08, snapshotOnly: 1196.25 });
+  r.raw.monthlyPf = 511.5; r.raw.monthlyEsi = 684.75;
+  if (withLines) r.raw.deductionLines = [["snapshot_de_rv", "Pension insurance (RV)", 511.5], ["snapshot_de_gkv", "Health insurance (KV)", 481.25],
+    ["snapshot_de_alv", "Unemployment insurance (AV)", 71.5], ["snapshot_de_pv", "Long-term care insurance (PV)", 132]]
+    .map(([code, label, amount]) => ({ code, label, amount, covers: ["monthlyPf", "monthlyEsi"] }));
+  return r;
+};
+const de = rd.withDeductionColumns([deRow(10, true)], "DE", () => deExplicit);
+const deLabels = de[0].contribComponents.map((c) => c.label);
+check("DE shows the four branches with the payslip's names", ["Pension insurance (RV)", "Health insurance (KV)",
+  "Unemployment insurance (AV)", "Long-term care insurance (PV)"].every((l) => deLabels.includes(l)));
+check("DE: no combined Social Insurance / Other deductions column", !deLabels.some((l) => /Social Insurance|Other deductions/.test(l)));
+check("DE: 5 500,00 - 890,08 - 1 196,25 = 3 413,67", rd.reviewRowDifference(de[0]) === 0 && de[0].monthlyNet === 3413.67);
+const deOld = rd.withDeductionColumns([deRow(11, false)], "DE", () => deExplicit)[0];
+check("DE without the breakdown: the same combined names as the payslip",
+  deOld.contribComponents.map((c) => c.label).join("|") === "Pension insurance (RV)|Social Insurance (Health / Unemployment / Care)"
+  && rd.reviewRowDifference(deOld) === 0);
+
 // A country's explicit list is kept as is
 const inRows = rd.withDeductionColumns([row("IN", 1, { gross: 50000, tax: 2000, pf: 1800, esi: 0, pt: 200 })], "IN",
   () => [{ id: "pf", label: "PF", previewField: "monthlyPf" }, { id: "esi", label: "ESI", previewField: "monthlyEsi" }, { id: "pt", label: "PT", previewField: "monthlyPt" }]);

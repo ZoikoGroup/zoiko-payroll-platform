@@ -47,14 +47,20 @@ const rawOf = (row) => row.raw || row;
 export function deductionColumnsFor(country, rows, explicitColumns = []) {
   const labels = getPayrollLabels(country);
   const calculated = rows.filter(isCalculated);
+  // A named line can stand for combined fields (Germany's four social-insurance branches "cover" monthlyPf / monthlyEsi,
+  // Bug 21): on that row the combined field is 0, so nothing is counted twice; a column no row still needs is dropped.
+  const covered = (row, field) => (rawOf(row).deductionLines || []).some((l) => (l.covers || []).includes(field));
+  const fieldValue = (row, field) => (covered(row, field) ? 0 : num(rawOf(row)[field]));
+  const stillNeeded = (field) => !calculated.length || calculated.some((r) => !covered(r, field));
   let columns;
   if (explicitColumns.length) {
-    columns = explicitColumns.map((c) => ({ ...c, value: (row) => num(rawOf(row)[c.previewField]) }));
+    columns = explicitColumns.filter((c) => stillNeeded(c.previewField))
+      .map((c) => ({ ...c, value: (row) => fieldValue(row, c.previewField) }));
   } else {
     const generic = GENERIC_DEDUCTION_FIELDS
-      .filter((f) => calculated.some((r) => Math.abs(num(rawOf(r)[f.previewField])) > EPS))
+      .filter((f) => calculated.some((r) => Math.abs(fieldValue(r, f.previewField)) > EPS))
       .map((f) => ({ id: f.previewField, label: f.label || labels[f.labelKey], previewField: f.previewField,
-        value: (row) => num(rawOf(row)[f.previewField]) }));
+        value: (row) => fieldValue(row, f.previewField) }));
     columns = generic;
   }
   // Named lines the API sends per row (deductionLines: Japan's health / pension / child-support / employment insurance /
