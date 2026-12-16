@@ -1298,6 +1298,9 @@ POST,/api/super-admin/assisted-access/{session_id}/approve-break-glass,support,c
 POST,/api/super-admin/assisted-access/{session_id}/end,support,create,end,,tenant,,assisted access is retired; JIT Support Access replaces it (ZP-PRIV Part D),,yes,legacy assisted access retired
 POST,/api/super-admin/billing/aggregate-bwm,aggregate,read,aggregate-bwm,super_admin,platform,,,billing_worker_month_records|payroll_employees|payslip_items,yes,"returns billable-worker-month counts only; POST is a query, mapped to read"
 GET,/api/super-admin/billing/audit-events,security,read,audit-events,super_admin,platform,,,,no,
+GET,/api/super-admin/billing/billing-email-settings,platform,read,billing-email-settings,super_admin,platform,,,,no,
+PUT,/api/super-admin/billing/billing-email-settings,platform,update,billing-email-settings,super_admin,platform,,,,no,
+POST,/api/super-admin/billing/billing-email-settings/test,platform,create,test,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/documents,platform,read,documents,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/documents/{document_id}/pdf,platform,export,pdf,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/documents/{document_id}/resend,platform,create,resend,super_admin,platform,,,,no,
