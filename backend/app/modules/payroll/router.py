@@ -4445,6 +4445,37 @@ def generate_tt_nibtt_data(
 
 
 @payroll_router.post(
+    "/tt/reports/nis-remittance", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Trinidad and Tobago NIS remittance statement for a month — amounts due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_tt_nis_remittance(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_tt_nis_remittance(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/tt/reports/paye-annual-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Trinidad and Tobago PAYE annual return / TD4 summary for a calendar year — one row per employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_tt_paye_annual_return(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_tt_paye_annual_return(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/tt/reports/td4", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate a Trinidad and Tobago TD4 annual employee certificate for one employee — not tied to any single PayrollRun",
     dependencies=[Depends(get_current_payroll_operator)],

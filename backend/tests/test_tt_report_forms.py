@@ -303,3 +303,97 @@ def test_generate_tt_td4_sums_ytd_via_generic_mapper(db, organization):
     assert values["employee_name"] == "Kavita Ramnarine"
     assert values["tds_ytd"] == 28000.0
     assert values["professional_tax_ytd"] == 938.0
+
+
+# ── Bugs 17 / 18 (2026-12-16): PAYE annual return / TD4 summary, NIS remittance, payslip / bank / journal, calendar ──
+
+def _seed_tt_template(db, report_type, creator, approver):
+    from scripts.seed_statutory_report_templates import _seed_template, _tt_templates
+
+    (definition,) = [t for t in _tt_templates() if t["report_type"] == report_type]
+    template = _seed_template(db, country="TT", reporting_year="2026", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_tt_seeded_templates_pass_the_component_and_field_allow_lists(db, organization):
+    from scripts.seed_statutory_report_templates import _tt_templates
+
+    creator = _make_user(db, "creator_ttseed@test.example.com")
+    approver = _make_user(db, "approver_ttseed@test.example.com")
+    types = [t["report_type"] for t in _tt_templates()]
+    assert types == ["TT_PAYE_ANNUAL_RETURN", "TT_NIS_REMITTANCE", "TT_PAYSLIP", "TT_BANK_PAYMENT", "TT_PAYROLL_JOURNAL"]
+    for report_type in types:
+        template = _seed_tt_template(db, report_type, creator, approver)
+        assert template.status == "Active" and template.jurisdiction_country == "TT"
+
+
+def test_tt_paye_annual_return_rows_are_each_employees_td4_figures(db, organization):
+    creator = _make_user(db, "creator_ttannual@test.example.com")
+    approver = _make_user(db, "approver_ttannual@test.example.com")
+    _make_company(db, organization.id, country="TT")
+    kavita = _make_tt_employee(db, organization.id, code="TTANN1", name="Kavita Ramnarine")
+    marcus = _make_tt_employee(db, organization.id, code="TTANN2", name="Marcus Joseph")
+    for month_end in (date(2026, 1, 31), date(2026, 2, 28)):
+        _make_tt_run_with_payslip(db, organization.id, kavita.id, month_end, gross_pay=100000, tds=14000, professional_tax=469,
+                                  employee_name="Kavita Ramnarine")
+    _make_tt_run_with_payslip(db, organization.id, marcus.id, date(2026, 6, 30), gross_pay=50000, tds=5000, employee_name="Marcus Joseph")
+    _make_tt_run_with_payslip(db, organization.id, marcus.id, date(2026, 7, 31), status="Draft", employee_name="Marcus Joseph")
+    _make_tt_run_with_payslip(db, organization.id, marcus.id, date(2027, 1, 31), employee_name="Marcus Joseph")   # next year
+
+    generated = service.generate_tt_paye_annual_return(
+        db, organization.id, _seed_tt_template(db, "TT_PAYE_ANNUAL_RETURN", creator, approver).id, 2026, actor_id=creator.id)
+    rows = {r["employeeName"]: r for r in generated.rendered_data["employeeRows"]}
+    assert rows["Kavita Ramnarine"]["payeTaxDeducted"] == 28000.0 and rows["Kavita Ramnarine"]["healthSurcharge"] == 938.0
+    assert rows["Marcus Joseph"]["salaryWages"] == 50000.0                     # Draft run and next year left out
+    totals = generated.rendered_data["employerTotals"]
+    assert totals["total_salary_wages"] == 250000.0 and totals["total_paye_tax_deducted"] == 33000.0
+    assert generated.rendered_data["employer"]["total_paye_tax_deducted"] == 33000.0
+    assert generated.rendered_data["dueDate"] == "2027-03-01"                   # Sun 28 Feb 2027 -> Mon 1 Mar
+    assert generated.reporting_period == "2026" and generated.scope_key == "PERIOD:2026-01-01:2026-12-31"
+
+    # the TD4 certificate shows the same figures as the employee's row
+    td4 = service.generate_uk_employee_report(db, organization.id, _build_tt_td4_template(db, creator, approver).id,
+                                              kavita.id, date(2026, 12, 31), actor_id=creator.id)
+    assert td4.rendered_data["employees"][0]["values"]["tds_ytd"] == rows["Kavita Ramnarine"]["payeTaxDeducted"]
+
+
+def test_tt_nis_remittance_amounts_due_date_and_nibtt_link(db, organization):
+    creator = _make_user(db, "creator_ttnis@test.example.com")
+    approver = _make_user(db, "approver_ttnis@test.example.com")
+    _make_company(db, organization.id, country="TT")
+    employee = _make_tt_employee(db, organization.id, code="TTNIS1", name="Kavita Ramnarine")
+    _make_tt_run_with_payslip(db, organization.id, employee.id, date(2026, 1, 30), employee_name="Kavita Ramnarine")
+    remittance = service.generate_tt_nis_remittance(
+        db, organization.id, _seed_tt_template(db, "TT_NIS_REMITTANCE", creator, approver).id, 2026, 1, actor_id=creator.id)
+    assert remittance.rendered_data["amountDue"] == {"nisEmployee": 5600.0, "nisEmployer": 8400.0, "total": 14000.0,
+                                                     "employeeCount": 1}
+    assert remittance.rendered_data["dueDate"] == "2026-02-16"                  # Sun 15 Feb -> Mon 16
+    assert remittance.rendered_data["nibttData"] is None
+    assert remittance.rendered_data["payment"] == {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None}
+
+
+def test_tt_new_generators_refuse_other_template_types(db, organization):
+    creator = _make_user(db, "creator_ttwrong@test.example.com")
+    approver = _make_user(db, "approver_ttwrong@test.example.com")
+    monthly = _build_tt_monthly_return_template(db, creator, approver)
+    with pytest.raises(BadRequestException):
+        service.generate_tt_paye_annual_return(db, organization.id, monthly.id, 2026, actor_id=creator.id)
+    with pytest.raises(BadRequestException):
+        service.generate_tt_nis_remittance(db, organization.id, monthly.id, 2026, 1, actor_id=creator.id)
+
+
+def test_tt_filing_calendar_2026_has_the_catalogue_due_dates():
+    """Bug 18: no Trinidad and Tobago due dates were seeded at all."""
+    from scripts.seed_statutory_report_templates import tt_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in tt_filing_calendar_2026()}
+    assert len(rows) == 12 * 3 + 2
+    assert rows[("TT_MONTHLY_RETURN", "2026-01")] == rows[("TT_NIBTT_DATA", "2026-01")] \
+        == rows[("TT_NIS_REMITTANCE", "2026-01")] == date(2026, 2, 16)            # Sun 15 Feb -> Mon 16
+    assert rows[("TT_MONTHLY_RETURN", "2026-05")] == date(2026, 6, 15)
+    assert rows[("TT_NIBTT_DATA", "2026-12")] == date(2027, 1, 15)
+    assert rows[("TT_PAYE_ANNUAL_RETURN", "ANNUAL")] == rows[("TD4", "ANNUAL")] == date(2027, 3, 1)
+    assert all(d.weekday() < 5 for d in rows.values())

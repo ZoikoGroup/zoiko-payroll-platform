@@ -11625,6 +11625,21 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (PAYE / Health Surcharge / NIS)"),
     ],
+    # Trinidad and Tobago catalogue outputs (Bugs 17/18, 2026-12-16): the annual return and NIS remittance are built by
+    # generate_tt_paye_annual_return / generate_tt_nis_remittance; payslip, bank payment and journal are per payroll run
+    # (generic payslip-column generator), the same as The Bahamas.
+    "TT_PAYE_ANNUAL_RETURN": [("employer_info", "Employer Information"), ("totals", "Employer Totals for the Year")],
+    "TT_NIS_REMITTANCE": [("employer_info", "Employer Information"), ("totals", "NIS Due for the Month")],
+    "TT_PAYSLIP": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("earnings", "Earnings"), ("deductions", "PAYE, Health Surcharge and NIS (Employee)"),
+        ("employer_contributions", "NIS (Employer)"), ("net_pay", "Deductions and Net Pay"),
+    ],
+    "TT_BANK_PAYMENT": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+        ("payment", "Payment"), ("totals", "Run Totals"),
+    ],
+    "TT_PAYROLL_JOURNAL": [("employer_info", "Employer Information"), ("totals", "Run Totals")],
     "TT_NIBTT_DATA": [
         ("employer_info", "Employer Information"),
         ("totals", "Employer Totals (Insurable Earnings / NIS)"),
@@ -13231,6 +13246,10 @@ _CATALOG_GENERATORS = {
     ("BS", "BS_NIB_PAYMENT_EVIDENCE"): "bs_month",
     # Dominican Republic monthly forms (Bugs 15/16, 2026-12-16): one employer-wide document per calendar month.
     **{("DO", t): "do_month" for t in DO_MONTH_REPORT_TYPES},
+    # Trinidad and Tobago (Bugs 17/18, 2026-12-16): monthly return, NIBTT data and NIS remittance per month; the PAYE
+    # annual return / TD4 summary per year.
+    **{("TT", t): "tt_month" for t in ("TT_MONTHLY_RETURN", "TT_NIBTT_DATA", "TT_NIS_REMITTANCE")},
+    ("TT", "TT_PAYE_ANNUAL_RETURN"): "tt_year",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -16635,6 +16654,96 @@ def _tt_employee_rows(db: Session, items: list) -> list:
         })
     rows.sort(key=lambda r: r["employeeName"] or "")
     return rows
+
+
+# ── Trinidad and Tobago: PAYE annual return / TD4 summary, NIS remittance (Bugs 17/18, 2026-12-16) ─────────────────
+# The TT consolidated catalogue (ZP-TT-ENG-001 §9) lists these; the platform had the monthly return, NIBTT data and
+# TD4 only. Both are built from the same finalized TT payslips (never Draft / Review) as the existing forms.
+
+TT_MONTHLY_DUE_DAY = 15             # monthly PAYE / Health Surcharge return, NIBTT data and NIS: by the 15th of M+1
+
+
+def tt_monthly_due_date(year: int, month: int) -> date:
+    """Monthly TT filings / payments for month M: the 15th of month M+1 (a weekend moves to the Monday)."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, TT_MONTHLY_DUE_DAY))
+
+
+def tt_annual_due_date(year: int) -> date:
+    """PAYE annual return / TD4 summary (and the TD4 certificates) for year Y: the end of February of Y+1."""
+    import calendar as _calendar
+
+    return do_next_business_day(date(year + 1, 2, _calendar.monthrange(year + 1, 2)[1]))
+
+
+def generate_tt_paye_annual_return(db: Session, organization_id: int, report_template_id: int, year: int,
+                                   actor_id: Optional[int] = None) -> GeneratedReport:
+    """PAYE annual return / TD4 summary: one row per employee for the calendar year (emoluments, PAYE, Health
+    Surcharge, NIS employee and employer) summed from finalized TT payslips, the employer totals and the due date
+    (end of February of the next year). Each row is the employee's TD4 figures; the totals are the return."""
+    template = _do_month_template(db, report_template_id, "TT_PAYE_ANNUAL_RETURN", "generate_tt_paye_annual_return")
+    period_start, period_end = date(year, 1, 1), date(year, 12, 31)
+    rows = _tt_employee_rows(db, _tt_month_finalized_items(db, organization_id, period_start, period_end))
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    total = lambda key: round(sum(r[key] for r in rows), 2)
+    box_values = {
+        "employer_name": company.name if company else None, "employer_bir_number": company.tax_no if company else None,
+        "total_employee_count": len(rows), "total_salary_wages": total("salaryWages"),
+        "total_paye_tax_deducted": total("payeTaxDeducted"), "total_health_surcharge": total("healthSurcharge"),
+        "total_nis_employee": total("nisEmployee"), "total_nis_employer": total("nisEmployer"),
+    }
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"year": year, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
+        "employeeRows": rows,
+        "employerTotals": box_values,
+        "dueDate": tt_annual_due_date(year).isoformat(),
+        "knownGaps": ["The IRD supplementary (electronic) file format is not specified in the configuration document; "
+                      "this is the annual return's content, one row per employee's TD4 figures."],
+    }
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), str(year), rendered, actor_id)
+
+
+def generate_tt_nis_remittance(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                               actor_id: Optional[int] = None) -> GeneratedReport:
+    """NIS remittance: the month's NIS employee and employer amounts due from finalized TT payslips (the same figures
+    as the NIBTT contribution data), the due date (month end, grace to the 15th of the next month) and blank lines for
+    the payment date and NIBTT receipt reference."""
+    template = _do_month_template(db, report_template_id, "TT_NIS_REMITTANCE", "generate_tt_nis_remittance")
+    period_start, period_end = _gy_month_date_range(year, month)
+    rows = _tt_employee_rows(db, _tt_month_finalized_items(db, organization_id, period_start, period_end))
+    nis_employee = round(sum(r["nisEmployee"] for r in rows), 2)
+    nis_employer = round(sum(r["nisEmployer"] for r in rows), 2)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    box_values = {
+        "employer_name": company.name if company else None, "total_employee_count": len(rows),
+        "total_nis_employee": nis_employee, "total_nis_employer": nis_employer,
+        "total_nis_due": round(nis_employee + nis_employer, 2),
+    }
+    period_key = f"{year}-{month:02d}"
+    nibtt = (db.query(GeneratedReport)
+             .filter(GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "TT_NIBTT_DATA",
+                     GeneratedReport.reporting_period == period_key, GeneratedReport.status == "Generated")
+             .order_by(GeneratedReport.id.desc()).first())
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"year": year, "month": month, "periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
+        "employerTotals": box_values,
+        "amountDue": {"nisEmployee": nis_employee, "nisEmployer": nis_employer,
+                      "total": round(nis_employee + nis_employer, 2), "employeeCount": len(rows)},
+        "dueDate": tt_monthly_due_date(year, month).isoformat(),
+        "nibttData": {"reportId": nibtt.id, "total": (nibtt.rendered_data or {}).get("employerTotals")} if nibtt else None,
+        "payment": {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None},
+        "notes": ["Complete the payment lines when NIS is paid and keep the NIBTT receipt with this statement.",
+                  "Zoiko does not record the NIS payment itself; the amounts due are the month's finalized Trinidad and "
+                  "Tobago payslips (the same figures as the NIBTT contribution data)."]
+                 + ([] if nibtt else [f"No NIBTT contribution data has been generated for {period_key} yet."]),
+    }
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), period_key,
+                               rendered, actor_id)
 
 
 def _tt_week_of_month(pay_date: date) -> int:
@@ -21403,6 +21512,15 @@ def _save_do_month_report(db: Session, organization_id: int, template, year: int
                           actor_id: Optional[int]) -> GeneratedReport:
     """Stores one DO monthly report; regenerating the same template and month supersedes the previous one."""
     period_start, period_end = _gy_month_date_range(year, month)
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), f"{year}-{month:02d}",
+                               rendered_data, actor_id)
+
+
+def _save_period_report(db: Session, organization_id: int, template, period_start: date, period_end: date,
+                        reporting_year: str, reporting_period: str, rendered_data: dict,
+                        actor_id: Optional[int]) -> GeneratedReport:
+    """Stores one employer-wide report for a period (month or year); regenerating the same template and period
+    supersedes the previous one."""
     scope_key = f"PERIOD:{period_start.isoformat()}:{period_end.isoformat()}"
     existing = (
         db.query(GeneratedReport)
@@ -21419,7 +21537,7 @@ def _save_do_month_report(db: Session, organization_id: int, template, year: int
         organization_id=organization_id, report_template_id=template.id, template_version=template.version,
         report_type=template.report_type, payroll_run_id=None, employee_id=None, scope_key=scope_key,
         jurisdiction_country=template.jurisdiction_country, jurisdiction_state=template.jurisdiction_state,
-        reporting_year=str(year), reporting_period=f"{year}-{month:02d}",
+        reporting_year=reporting_year, reporting_period=reporting_period,
         status="Generated", generated_by_id=actor_id,
         rendered_data=rendered_data, reconciliation=None,
     )

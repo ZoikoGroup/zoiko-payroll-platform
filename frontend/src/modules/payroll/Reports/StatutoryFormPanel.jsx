@@ -11,6 +11,10 @@ import {
   generateDoTssPayment,
   generateDoTssNovelties,
   generateDoInfotep,
+  generateTtMonthlyReturn,
+  generateTtNibttData,
+  generateTtNisRemittance,
+  generateTtPayeAnnualReturn,
   generateCaEmployeeForm,
   generateGyForm2,
   generateIndiaForm122,
@@ -42,6 +46,8 @@ import INForm138Panel from "./INForm138Panel";
 //   bs_month                  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence)
 //   do_month                  one employer-wide document per calendar month (Dominican Republic IR-3, IR-4, TSS/SUIR,
 //                             TSS payment, TSS novelties, INFOTEP)
+//   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
+//                             NIS remittance) or per year (PAYE annual return / TD4 summary)
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
 //   pr_employee_year          one W-2PR per employee and calendar year
 //   pr_certificate            one 499 R-4 / R-4.1 certificate statement per employee
@@ -290,6 +296,10 @@ const PERIOD_GENERATORS = {
   DO_TSS_PAYMENT: ["month", generateDoTssPayment],
   DO_TSS_NOVELTIES: ["month", generateDoTssNovelties],
   DO_INFOTEP: ["month", generateDoInfotep],
+  TT_MONTHLY_RETURN: ["month", generateTtMonthlyReturn],
+  TT_NIBTT_DATA: ["month", generateTtNibttData],
+  TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
+  TT_PAYE_ANNUAL_RETURN: ["year", generateTtPayeAnnualReturn],
   PR_499R1B: ["quarter", generatePr499r1b],
   PR_941: ["quarter", generatePr941],
   PR_DTRH_QUARTERLY: ["quarter", generatePrDtrhQuarterly],
@@ -393,7 +403,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         </div>
       ) : form.generator === "gy_form_2" ? (
         <YearFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "pr_quarter", "pr_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "tt_month", "tt_year", "pr_quarter", "pr_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

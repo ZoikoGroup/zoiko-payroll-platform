@@ -188,7 +188,20 @@ check("Belgium maps release-readiness to its Release Readiness tab",
     check(`DO ${type} is a month form`, panel.includes(`${type}: ["month", ${fn}]`));
     check(`DO ${fn} posts to /do/reports/${path}`, svc.includes(`export const ${fn} = `) && svc.includes(`"/api/payroll/do/reports/${path}"`));
   }
-  check("do_month uses the period panel", panel.includes('["bs_month", "do_month", "pr_quarter", "pr_year"].includes(form.generator)'));
+  check("do_month uses the period panel", /\[[^\]]*"do_month"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+}
+
+// Trinidad and Tobago (Bugs 17/18, 2026-12-16): monthly forms per month, the annual return per year, own endpoints.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, kind, fn, path] of [["TT_MONTHLY_RETURN", "month", "generateTtMonthlyReturn", "monthly-return"],
+    ["TT_NIBTT_DATA", "month", "generateTtNibttData", "nibtt-data"], ["TT_NIS_REMITTANCE", "month", "generateTtNisRemittance", "nis-remittance"],
+    ["TT_PAYE_ANNUAL_RETURN", "year", "generateTtPayeAnnualReturn", "paye-annual-return"]]) {
+    check(`TT ${type} is a ${kind} form`, panel.includes(`${type}: ["${kind}", ${fn}]`));
+    check(`TT ${fn} posts to /tt/reports/${path}`, svc.includes(`export const ${fn} = `) && svc.includes(`"/api/payroll/tt/reports/${path}"`));
+  }
+  check("tt_month / tt_year use the period panel", /\[[^\]]*"tt_month", "tt_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
 }
 
 if (failures.length) {

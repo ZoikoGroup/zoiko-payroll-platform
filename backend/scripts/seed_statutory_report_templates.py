@@ -421,6 +421,123 @@ def _do_templates():
     ]
 
 
+def tt_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Trinidad and Tobago's 2026 filings (ZP-TT-ENG-001 §9,
+    consolidated catalogue; Bug 18, 2026-12-16): the monthly PAYE / Health Surcharge return, NIBTT contribution data
+    and the NIS remittance for month M by the 15th of M+1; the PAYE annual return / TD4 summary and the TD4
+    certificates by the end of February 2027. Weekend dates move to the Monday (public holidays are not modelled).
+    TD1 (on hire / change) and the per-run statement have no due date. Same dates as the reports print."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        for report_type in ("TT_MONTHLY_RETURN", "TT_NIBTT_DATA", "TT_NIS_REMITTANCE"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.tt_monthly_due_date(2026, month)))
+    for report_type in ("TT_PAYE_ANNUAL_RETURN", "TD4"):
+        rows.append((report_type, "ANNUAL", "Calendar year 2026", service.tt_annual_due_date(2026)))
+    return rows
+
+
+def _tt_templates():
+    """Trinidad and Tobago outputs added for the consolidated catalogue (Bug 17, 2026-12-16). The PAYE annual return /
+    TD4 summary (yearly) and the NIS remittance (monthly) have their own generators (source columns are real-column
+    placeholders, the same convention as TT-MONTHLY-RETURN); payslip, bank payment and journal are per payroll run
+    (generic payslip-column generator), the same as The Bahamas. Not built (data not stored / content not specified):
+    TD1 declaration, IT76, NI184 / NI187."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_bir_number", "BIR File Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    employee = ("employee_info", "Employee Information", [
+        ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("designation", "Designation", "text", "PAYSLIP_ITEM", "designation", None),
+    ])
+    period = [
+        ("period_label", "Pay Period", "text", "PAYROLL_RUN", "period_label", None),
+        ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None),
+    ]
+
+    def placeholders(*fields):      # (key, label, type): values computed by the TT generator; column is a placeholder
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    return [
+        dict(template_key="TT-PAYE-ANNUAL-RETURN", name="PAYE Annual Return / TD4 Summary", report_type="TT_PAYE_ANNUAL_RETURN",
+             document_scope="AGGREGATE", regulatory_authority="Board of Inland Revenue",
+             description="Annual, due by the end of February: one row per employee (emoluments, PAYE, Health Surcharge, "
+                         "NIS) — the TD4 figures — and the employer totals.",
+             components=[employer, ("totals", "Employer Totals for the Year", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_salary_wages", "Total Salary / Wages", "currency"),
+                 ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency"),
+                 ("total_health_surcharge", "Total Health Surcharge", "currency"),
+                 ("total_nis_employee", "Total NIS (Employee)", "currency"),
+                 ("total_nis_employer", "Total NIS (Employer)", "currency")))]),
+        dict(template_key="TT-NIS-REMITTANCE", name="NIS Remittance", report_type="TT_NIS_REMITTANCE",
+             document_scope="AGGREGATE", regulatory_authority="National Insurance Board of Trinidad and Tobago",
+             description="Monthly: NIS employee and employer amounts due, the due date (month end, grace to the 15th of "
+                         "the next month) and lines for the payment date and NIBTT receipt reference.",
+             components=[("employer_info", "Employer Information", employer[2][:1]), ("totals", "NIS Due for the Month", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_nis_employee", "NIS (Employee)", "currency"),
+                 ("total_nis_employer", "NIS (Employer)", "currency"), ("total_nis_due", "Total NIS Due", "currency")))]),
+        dict(template_key="TT-PAYSLIP", name="Employee Payslip", report_type="TT_PAYSLIP", document_scope="PER_EMPLOYEE",
+             regulatory_authority="Ministry of Labour",
+             description="Every pay run: pay period, gross pay, PAYE, Health Surcharge and NIS deducted, net pay and the "
+                         "employer's NIS.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("earnings", "Earnings", [
+                     ("basic_salary", "Basic Pay", "currency", "PAYSLIP_ITEM", "basic_salary", None),
+                     ("overtime", "Overtime", "currency", "PAYSLIP_ITEM", "overtime", None),
+                     ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("deductions", "PAYE, Health Surcharge and NIS (Employee)", [
+                     ("tds", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("professional_tax", "Health Surcharge", "currency", "PAYSLIP_ITEM", "professional_tax", None),
+                     ("social_security", "NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ]),
+                 ("employer_contributions", "NIS (Employer)", [
+                     ("employer_social_security", "NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                 ]),
+                 ("net_pay", "Deductions and Net Pay", [
+                     ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
+                     ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+             ]),
+        dict(template_key="TT-BANK-PAYMENT", name="Employee Bank Payment File", report_type="TT_BANK_PAYMENT",
+             document_scope="AGGREGATE", regulatory_authority="Employer",
+             description="Every pay run: net pay per employee and the bank paid into (account masked to the last 4 digits). "
+                         "Bank-specific file layouts are not specified.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("payment", "Payment", [
+                     ("bank_name", "Bank", "text", "PAYSLIP_ITEM", "bank_name", None),
+                     ("bank_account", "Account (last 4)", "text", "PAYSLIP_ITEM", "bank_account", None),
+                     ("net_pay", "Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+                 ("totals", "Run Totals", [
+                     ("total_net_pay", "Total Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+                 ]),
+             ]),
+        dict(template_key="TT-PAYROLL-JOURNAL", name="Payroll Accounting Journal", report_type="TT_PAYROLL_JOURNAL",
+             document_scope="AGGREGATE", regulatory_authority="Employer",
+             description="Every committed pay run: totals for the accounting journal — gross pay, PAYE, Health Surcharge, "
+                         "NIS employee and employer, deductions and net pay.",
+             components=[("employer_info", "Employer Information", employer[2] + period), ("totals", "Run Totals", [
+                 ("total_gross", "Total Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+                 ("total_paye", "Total PAYE", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
+                 ("total_health_surcharge", "Total Health Surcharge", "currency", "PAYSLIP_ITEM", "professional_tax", "SUM_RUN"),
+                 ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+                 ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", "SUM_RUN"),
+                 ("total_net_pay", "Total Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+                 ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", "SUM_RUN"),
+             ])]),
+    ]
+
+
 def _bs_templates():
     """The Bahamas records and payment outputs (ZP-BS-ENG-001 §1, items 3-7).
     Items 3, 4, 6 and 7 are per payroll run (generic payslip-column
@@ -1874,6 +1991,23 @@ def run():
                 ]),
             ],
         )
+
+        print("Seeding Trinidad and Tobago PAYE annual return, NIS remittance, payslip, bank payment and journal...")
+        for t in _tt_templates():
+            _seed_template(db, country="TT", reporting_year="2026", **t)
+
+        # Bug 18 (2026-12-16): due dates from the TT consolidated catalogue, seeded as Draft for a Super Admin to check
+        # and activate.
+        print("Seeding Trinidad and Tobago 2026 filing calendar (monthly return, NIBTT data, NIS, annual return, TD4)...")
+        tt_rows = tt_filing_calendar_2026()
+        for report_type, period_key, period_label, due in tt_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="TT", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  seeded {len(tt_rows)} Trinidad and Tobago due dates (Draft).")
 
         print("Seeding Puerto Rico Withholding + Social Security/Medicare + SINOT statement, per-employee...")
         # Same "generic PER_EMPLOYEE statement, no bespoke generator"

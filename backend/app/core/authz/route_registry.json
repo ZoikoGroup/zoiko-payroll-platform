@@ -24457,6 +24457,48 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/tt/reports/nis-remittance",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "nis-remittance",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/tt/reports/paye-annual-return",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "paye-annual-return",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/tt/reports/td4",
    "data_class": "worker",
    "action": "create",

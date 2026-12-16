@@ -193,3 +193,17 @@ def test_dominican_republic_monthly_forms_use_the_month_generator(db, organizati
     assert all(dominican[t]["generator"] == "do_month" for t in monthly)
     assert all(dominican[t]["generator"] == "generic_run" for t in per_run)
     assert [c["dueDate"] for c in dominican["DO_IR3"]["filingCalendar"]] == ["2026-09-10"]
+
+
+def test_trinidad_and_tobago_forms_use_the_month_and_year_generators(db, organization, monkeypatch):
+    """Bugs 17 / 18 (2026-12-16): TT's monthly forms went to the run panel; the annual return is per year."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("TT", ["TT"]))
+    monthly = ("TT_MONTHLY_RETURN", "TT_NIBTT_DATA", "TT_NIS_REMITTANCE")
+    per_run = ("TT_PAYSLIP", "TT_BANK_PAYMENT", "TT_PAYROLL_JOURNAL", "TT_PAYE_HS_NIS")
+    for report_type in monthly + per_run + ("TT_PAYE_ANNUAL_RETURN",):
+        _template(db, report_type.replace("_", "-"), "TT", report_type, year="2026", status="Active")
+    db.commit()
+    trinidad = _forms(service.list_report_catalog_for_org(db, organization.id), "TT")
+    assert all(trinidad[t]["generator"] == "tt_month" for t in monthly)
+    assert trinidad["TT_PAYE_ANNUAL_RETURN"]["generator"] == "tt_year"
+    assert all(trinidad[t]["generator"] == "generic_run" for t in per_run)

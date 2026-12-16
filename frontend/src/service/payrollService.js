@@ -1869,6 +1869,38 @@ export const generateDoInfotep = async (payload) => {
   });
 };
 
+// Trinidad and Tobago (Bugs 17/18): monthly return, NIBTT data and NIS remittance per month; annual return per year.
+export const generateTtMonthlyReturn = async (payload) => {
+  return await api.post("/api/payroll/tt/reports/monthly-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateTtNibttData = async (payload) => {
+  return await api.post("/api/payroll/tt/reports/nibtt-data", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateTtNisRemittance = async (payload) => {
+  return await api.post("/api/payroll/tt/reports/nis-remittance", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateTtPayeAnnualReturn = async (payload) => {
+  return await api.post("/api/payroll/tt/reports/paye-annual-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,
