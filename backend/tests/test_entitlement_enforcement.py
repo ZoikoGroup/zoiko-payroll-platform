@@ -299,13 +299,43 @@ def test_core_org_blocked_from_currency_override(client, core_headers):
     assert r.status_code == 403, r.text
 
 
-def test_professional_org_can_set_currency_override(client, pro_headers):
+def test_professional_org_cannot_change_its_currency_after_creation(client, pro_headers):
+    """Bug 44: country and currency are fixed once the organization exists (statutory packs and compliance records are
+    built for that country). The MULTI_CURRENCY entitlement no longer lets an admin switch an existing org's currency."""
     r = client.put("/api/organizations/me", headers=pro_headers, json={"currency": "EUR"})
-    assert r.status_code == 200, r.text
-    # OrganizationResponse doesn't echo `currency` back (pre-existing schema
-    # gap, unrelated to entitlements) — confirm the write landed via the DB.
+    assert r.status_code == 400 and "cannot be changed" in r.text, r.text
     _db.refresh(_pro_org)
-    assert _pro_org.currency == "EUR"
+    assert _pro_org.currency != "EUR"
+
+
+def test_country_cannot_be_changed_after_creation_but_resending_it_is_fine(client, pro_headers):
+    r = client.put("/api/organizations/me", headers=pro_headers, json={"country": "France"})
+    assert r.status_code == 400 and "cannot be changed" in r.text, r.text
+    _db.refresh(_pro_org)
+    assert _pro_org.country == "India"
+    # the edit form posts the whole record: the unchanged country / currency and another field go through
+    r = client.put("/api/organizations/me", headers=pro_headers,
+                   json={"country": "india", "currency": "INR", "city": "Pune"})
+    assert r.status_code == 200, r.text
+    _db.refresh(_pro_org)
+    assert _pro_org.country == "India" and _pro_org.city == "Pune"
+
+
+def test_organization_logo_accepts_png_and_serves_it_as_png(client, core_headers):
+    import base64
+    from app.modules.organizations.router import _read_logo_data_uri
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    r = client.post("/api/organizations/me/logo", headers=core_headers, files={"file": ("logo.png", png, "image/png")})
+    assert r.status_code == 200, r.text
+    _db.refresh(_core_org)
+    assert _core_org.logo_path.endswith(".png")
+    uri = _read_logo_data_uri(_core_org.logo_path)
+    assert uri.startswith("data:image/png;base64,") and base64.b64decode(uri.split(",", 1)[1]) == png
+    bad = client.post("/api/organizations/me/logo", headers=core_headers, files={"file": ("fake.png", b"not a png", "image/png")})
+    assert bad.status_code == 400 and "valid PNG" in bad.text
+    gif = client.post("/api/organizations/me/logo", headers=core_headers, files={"file": ("a.gif", b"GIF89a", "image/gif")})
+    assert gif.status_code == 400 and "JPG, PNG or SVG" in gif.text
 
 
 def test_org_update_without_touching_currency_is_never_gated(client, core_headers):
