@@ -52,6 +52,7 @@ import {
   Mail,
 } from "lucide-react";
 import { PlanChangeCountryDialog } from "../../components/billing/PlanChangeCountryNotice";
+import { CancelSubscriptionDialog } from "../../components/billing/CancelSubscriptionDialog";
 import { getCountryNameFromCode } from "../../utils/currency";
 import {
   COMPLIANCE_COUNTRIES_ROUTE,
@@ -827,6 +828,7 @@ export default function SubscriptionPage() {
   const [billingActionLoading, setBillingActionLoading] = useState(false);
   // { planCode, planName, impact } while the country-impact dialog is open.
   const [pendingChange, setPendingChange] = useState(null);
+  const [cancelOpen, setCancelOpen] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
 
   const fetchAll = () => {
@@ -923,11 +925,11 @@ export default function SubscriptionPage() {
     }
   };
 
-  const handleCancel = async () => {
-    if (!window.confirm("Cancel this subscription at the end of the current billing period?")) return;
+  const handleCancel = async ({ reason, comment } = {}) => {
     setBillingActionLoading(true);
     try {
-      const result = await cancelMySubscription();
+      const result = await cancelMySubscription({ reason, comment });
+      setCancelOpen(false);
       setToast({ msg: result.message || "Cancellation scheduled.", type: "success" });
       fetchAll();
     } catch (err) {
@@ -1276,7 +1278,7 @@ export default function SubscriptionPage() {
                       </button>
                     )}
                     {hasStripe && (
-                      <button className="btn btn-danger" onClick={handleCancel} disabled={billingActionLoading || cancelScheduled}>
+                      <button className="btn btn-danger" onClick={() => setCancelOpen(true)} disabled={billingActionLoading || cancelScheduled}>
                         <X className="w-3.5 h-3.5" />
                         {cancelScheduled ? "Cancellation Scheduled" : "Cancel Subscription"}
                       </button>
@@ -1434,6 +1436,15 @@ export default function SubscriptionPage() {
           </div>
         )}
       </div>
+
+      {cancelOpen && (
+        <CancelSubscriptionDialog
+          periodEnd={periodEnd}
+          busy={billingActionLoading}
+          onClose={() => setCancelOpen(false)}
+          onConfirm={handleCancel}
+        />
+      )}
 
       {pendingChange && (
         <PlanChangeCountryDialog

@@ -619,10 +619,10 @@ class BillingStartTrialResponse(BaseModel):
 
 
 class BillingCancelRequest(BaseModel):
-    """POST /billing/cancel — tenant-facing, org admin only. No body fields
-    today (cancellation is always "at period end") — kept as its own empty
-    model so a future reason/feedback field doesn't need a breaking change."""
-    pass
+    """POST /billing/cancel — tenant-facing, org admin only. Cancellation is always "at period end". The reason and
+    comment are the customer's optional feedback: they go to the Super Admins by email (BIL-019)."""
+    reason: Optional[str] = Field(None, max_length=100)
+    comment: Optional[str] = Field(None, max_length=2000)
 
 
 class EnterpriseOrderFormCreate(BaseModel):
