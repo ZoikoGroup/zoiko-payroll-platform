@@ -919,6 +919,51 @@ def _upsert_ais_filing_calendar(db, source_id):
     row.source_document_id = source_id
 
 
+SG_MONTHLY_CALENDAR_REPORT_TYPES = ("SG_CPF_CONTRIBUTION", "SG_CPF_EZPAY", "SG_SDL_MONTHLY", "SG_SHG_MONTHLY")
+
+
+def sg_monthly_filing_calendar(year: int):
+    """(report_type, period_key, period_label, due_date) for Singapore's monthly CPF submission (Bug 36, 2026-12-17;
+    owner-confirmed): CPF, SDL and SHG for wage month M are legally due by the end of M and interest-free until the
+    14th of M+1 — the row shows the 14th, a weekend moving to the next working day."""
+    from app.modules.payroll.service import do_next_business_day
+
+    rows = []
+    for month in range(1, 13):
+        label = (f"{date(year, month, 1):%B %Y} — legally due by the end of the month; no late-payment interest "
+                 f"if paid by the 14th")
+        due = do_next_business_day(date(year + (month == 12), month % 12 + 1, 14))
+        for report_type in SG_MONTHLY_CALENDAR_REPORT_TYPES:
+            rows.append((report_type, f"{year}-{month:02d}", label, due))
+    return rows
+
+
+def _upsert_sg_calendar_rows(db, cpf_source_id, ais_source_id) -> int:
+    """The monthly CPF / SDL / SHG rows and the Appendix 8A row (with IR8A, 1 March 2027) for the income year; Draft,
+    never rewriting a reviewed row."""
+    rows = sg_monthly_filing_calendar(int(TAX_YEAR)) + [
+        ("SG_APPENDIX_8A", "ANNUAL", "YA2027 (2026 income) — AIS Appendix 8A, with IR8A", date(2027, 3, 1))]
+    count = 0
+    for report_type, period_key, period_label, due in rows:
+        source_id = ais_source_id if report_type == "SG_APPENDIX_8A" else cpf_source_id
+        row = (db.query(StatutoryFilingCalendar)
+               .filter(StatutoryFilingCalendar.jurisdiction_country == CODE, StatutoryFilingCalendar.report_type == report_type,
+                       StatutoryFilingCalendar.reporting_year == TAX_YEAR, StatutoryFilingCalendar.period_key == period_key)
+               .first())
+        if row is not None and row.status != "Draft":
+            continue
+        if row is None:
+            row = StatutoryFilingCalendar(jurisdiction_country=CODE, report_type=report_type, reporting_year=TAX_YEAR,
+                                          period_key=period_key)
+            db.add(row)
+        row.period_label = period_label
+        row.due_date = due
+        row.status = "Draft"
+        row.source_document_id = source_id
+        count += 1
+    return count
+
+
 PWM_OVERTIME_DATA = Path(__file__).with_name("sg_pwm_overtime_schedules.json")
 
 
@@ -1020,6 +1065,7 @@ def seed_singapore(db, spec=None) -> JurisdictionPack:
     _ensure_service_registry_row(db)
     if spec["tax_year"] == TAX_YEAR:
         _upsert_ais_filing_calendar(db, source_ids["iras_ais"])   # YA2027; YA2028 not yet published
+        _upsert_sg_calendar_rows(db, source_ids["cpf_how_much"], source_ids["iras_ais"])   # Bug 36: CPF/SDL/SHG + 8A
         pwm_ot = seed_pwm_overtime_schedules(db, source_ids)
     else:
         pwm_ot = {"rows": 0, "inserted": 0, "schedules": 0}

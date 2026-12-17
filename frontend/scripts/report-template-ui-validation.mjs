@@ -284,6 +284,15 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("se_month / se_year use the period panel", /\[[^\]]*"se_month", "se_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
 }
 
+// Singapore (Bug 35, 2026-12-17): Appendix 8A per income year through its own endpoint.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  check("SG Appendix 8A is a year form", panel.includes('SG_APPENDIX_8A: ["year", generateSgAppendix8a]')
+    && /\[[^\]]*"sg_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+  check("SG Appendix 8A endpoint", svc.includes('"/api/payroll/singapore/reports/appendix-8a"'));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

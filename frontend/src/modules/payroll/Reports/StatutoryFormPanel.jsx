@@ -34,6 +34,7 @@ import {
   generateSeAgiMain,
   generateSePensionPremium,
   generateSeSlpAnnual,
+  generateSgAppendix8a,
   generateCaEmployeeForm,
   generateGyForm2,
   generateIndiaForm122,
@@ -74,6 +75,7 @@ import INForm138Panel from "./INForm138Panel";
 //                             year / NIS termination certificate per employee who has left
 //   ie_month / ie_employee    Ireland Revenue monthly statement, monthly return, payment record per month / RPN record
 //   se_month / se_year        Sweden AGI main statement and pension premiums per month / SLP reconciliation per year
+//   sg_year                   Singapore IR8A Appendix 8A (benefits-in-kind) per income year
 //   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
 //                             NIS remittance) or per year (PAYE annual return / TD4 summary)
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
@@ -351,6 +353,7 @@ const PERIOD_GENERATORS = {
   SE_AGI_MAIN: ["month", generateSeAgiMain],
   SE_PENSION_PREMIUM: ["month", generateSePensionPremium],
   SE_SLP_ANNUAL: ["year", generateSeSlpAnnual],
+  SG_APPENDIX_8A: ["year", generateSgAppendix8a],
   PR_499R1B: ["quarter", generatePr499r1b],
   PR_941: ["quarter", generatePr941],
   PR_DTRH_QUARTERLY: ["quarter", generatePrDtrhQuarterly],
@@ -527,7 +530,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "pr_quarter", "pr_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "pr_quarter", "pr_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

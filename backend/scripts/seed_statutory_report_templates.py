@@ -2133,12 +2133,42 @@ def run():
                     ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                 ]),
             ],
+            # Bug 35 (2026-12-17). Appendix 8A: values computed by generate_sg_appendix_8a (column is a placeholder).
+            "SG-APPENDIX-8A": [
+                employer,
+                ("totals", "Benefits-in-Kind for the Income Year", [
+                    ("total_employees", "Employees with Benefits", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                    ("total_taxable_value", "Total Taxable Value", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ]),
+            ],
+            "SG-PAYSLIP": [
+                (employer[0], employer[1], employer[2] + period), employee,
+                ("earnings", "Earnings", [
+                    ("basic_salary", "Basic Pay", "currency", "PAYSLIP_ITEM", "basic_salary", None),
+                    ("allowances", "Allowances", "currency", "PAYSLIP_ITEM", "special_allowance", None),
+                    ("overtime", "Overtime Pay", "currency", "PAYSLIP_ITEM", "overtime", None),
+                    ("additional_compensation", "Other Additional Payments", "currency", "PAYSLIP_ITEM", "additional_compensation", None),
+                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ]),
+                ("contributions", "CPF / SHG (Employee)", [
+                    ("employee_cpf", "CPF (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                    ("shg", "SHG Contribution", "currency", "PAYSLIP_ITEM", "professional_tax", None),
+                ]),
+                ("deductions", "Deductions and Net Pay", [
+                    ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
+                    ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                ]),
+                ("employer_contributions", "CPF (Employer)", [
+                    ("employer_cpf", "CPF (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                ]),
+            ],
         }
         for key, components in sg_templates.items():
             entry = sg_catalog.template_catalog_entry(key)
             _seed_template(
                 db, template_key=key, name=entry["name"], report_type=entry["reportType"],
-                country="SG", reporting_year="2026", document_scope="AGGREGATE", components=components,
+                country="SG", reporting_year="2026",
+                document_scope="PER_EMPLOYEE" if key == "SG-PAYSLIP" else "AGGREGATE", components=components,
                 description=f"[{entry['classification']}] {entry['description']}",
                 regulatory_authority=entry["regulatoryAuthority"], effective_from=date(2026, 1, 1),
                 source_references="Internal Zoiko template (Phase 5.6) — no official form layout; figures are the "

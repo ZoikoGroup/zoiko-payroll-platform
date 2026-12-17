@@ -2058,6 +2058,14 @@ export const generateSeSlpAnnual = async (payload) => {
   });
 };
 
+// Singapore (Bug 35): IR8A Appendix 8A (benefits-in-kind) per income year.
+export const generateSgAppendix8a = async (payload) => {
+  return await api.post("/api/payroll/singapore/reports/appendix-8a", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,

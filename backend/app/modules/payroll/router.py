@@ -3776,6 +3776,21 @@ def generate_uk_eps(
 
 
 @payroll_router.post(
+    "/singapore/reports/appendix-8a", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Singapore IR8A Appendix 8A (benefits-in-kind) for an income year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sg_appendix_8a(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sg_appendix_8a(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/sweden/reports/agi-main", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate the Sweden AGI employer-level main statement for a payment month",
     dependencies=[Depends(get_current_payroll_operator)],

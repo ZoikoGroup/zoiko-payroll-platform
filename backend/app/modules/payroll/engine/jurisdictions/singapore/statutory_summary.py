@@ -159,6 +159,15 @@ SG_REPORT_TEMPLATES = (
      "STATUTORY_WORKSPACE — per wage month, each employee's LQS result as evaluated by the payroll engine "
      "(threshold, wages considered, basis, reference). The MOM foreign-worker quota computation is not "
      "performed. Not an MOM submission. " + _NOT_CERTIFIED),
+    # Bug 35 (2026-12-17): the catalogue's Appendix 8A and itemised payslip.
+    ("SG-APPENDIX-8A", "SG_APPENDIX_8A", "IR8A Appendix 8A — Benefits-in-Kind", STATUTORY_WORKSPACE,
+     "POST /api/payroll/singapore/reports/appendix-8a", "IRAS",
+     "Per income year, each employee's Issued benefit-in-kind valuations (the organization's own values — Zoiko "
+     "never values a benefit) for the AIS Appendix 8A, filed with IR8A by 1 March. " + _NOT_CERTIFIED),
+    ("SG-PAYSLIP", "SG_PAYSLIP", "Itemised Payslip", INTERNAL_REPORT, GENERIC_GENERATOR, "MOM",
+     "INTERNAL_REPORT — the MOM itemised-payslip items for one employee and pay run: pay period and date, basic "
+     "pay, allowances, overtime, gross, employee CPF, SHG, deductions, net pay and employer CPF, read from the "
+     "run's persisted payslip columns. " + _NOT_CERTIFIED),
 )
 SG_TEMPLATE_KEYS = tuple(t[0] for t in SG_REPORT_TEMPLATES)
 # Report types the generic run-based generator must refuse: their subject is

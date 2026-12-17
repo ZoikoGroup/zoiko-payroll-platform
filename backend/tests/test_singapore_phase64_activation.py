@@ -45,7 +45,7 @@ def test_every_seeded_singapore_template_carries_catalogue_metadata_and_a_source
 
     _seed_templates(db, monkeypatch)
     rows = {t.template_key: t for t in db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "SG")}
-    assert sorted(rows) == sorted(t[0] for t in SG_REPORT_TEMPLATES) and len(rows) == 11
+    assert sorted(rows) == sorted(t[0] for t in SG_REPORT_TEMPLATES) and len(rows) == 13
     for key, row in rows.items():
         entry = template_catalog_entry(key)
         assert row.status == "Draft", key

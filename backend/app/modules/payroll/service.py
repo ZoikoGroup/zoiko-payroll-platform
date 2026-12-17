@@ -11749,6 +11749,13 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
         ("earnings", "Wages (LQS threshold evaluated by the Compliance Centre, not stored here)"),
     ],
+    # Singapore catalogue outputs (Bug 35, 2026-12-17): Appendix 8A (dedicated generator) and the itemised payslip.
+    "SG_APPENDIX_8A": [("employer_info", "Employer Information"), ("totals", "Benefits-in-Kind for the Income Year")],
+    "SG_PAYSLIP": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"), ("earnings", "Earnings"),
+        ("contributions", "CPF / SHG (Employee)"), ("deductions", "Deductions and Net Pay"),
+        ("employer_contributions", "CPF (Employer)"),
+    ],
     # Barbados real named forms (Caribbean forms gap-closure, country #4,
     # 2026-09-23). Both per MONTH, employer-level components only (Super
     # Admin sees the box structure) — the real per-employee rows are
@@ -13304,6 +13311,8 @@ _CATALOG_GENERATORS = {
     # Sweden (Bug 34, 2026-12-16): AGI main statement and pension premiums per month, SLP reconciliation per year.
     **{("SE", t): "se_month" for t in ("SE_AGI_MAIN", "SE_PENSION_PREMIUM")},
     ("SE", "SE_SLP_ANNUAL"): "se_year",
+    # Singapore (Bug 35, 2026-12-17): Appendix 8A per income year.
+    ("SG", "SG_APPENDIX_8A"): "sg_year",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -16709,6 +16718,56 @@ def _tt_employee_rows(db: Session, items: list) -> list:
         })
     rows.sort(key=lambda r: r["employeeName"] or "")
     return rows
+
+
+# ── Singapore: Appendix 8A benefits-in-kind (Bug 35, 2026-12-17) ─────────────────────────────────────────────────────
+
+def generate_sg_appendix_8a(db: Session, organization_id: int, report_template_id: int, year: int,
+                            actor_id: Optional[int] = None) -> GeneratedReport:
+    """IR8A Appendix 8A for an income year: each Singapore employee's Issued benefit-in-kind valuations (type,
+    description, taxable value — the organization's own values) and the totals, due with IR8A on 1 March of the next
+    year. Draft and superseded valuations are left out."""
+    template = _do_month_template(db, report_template_id, "SG_APPENDIX_8A", "generate_sg_appendix_8a")
+    valuations = [v for v in list_sg_benefit_valuations(db, organization_id, tax_year=str(year)) if v.status == "Issued"]
+    employees = {e.id: e for e in organization_scoped_employees(db, organization_id, [v.employee_id for v in valuations])}
+    rows: dict = {}
+    for v in sorted(valuations, key=lambda v: (v.employee_id, v.id)):
+        emp = employees.get(v.employee_id)
+        row = rows.setdefault(v.employee_id, {"employeeId": v.employee_id, "employeeName": emp.name if emp else None,
+                                              "employeeCode": emp.employee_code if emp else None, "benefits": [],
+                                              "totalTaxableValue": 0.0})
+        row["benefits"].append({"benefitType": v.benefit_type, "description": v.description,
+                                "taxableValue": float(v.taxable_value or 0)})
+        row["totalTaxableValue"] = round(row["totalTaxableValue"] + float(v.taxable_value or 0), 2)
+    out = sorted(rows.values(), key=lambda r: r["employeeName"] or "")
+    by_type: dict = {}
+    for v in valuations:
+        by_type[v.benefit_type] = round(by_type.get(v.benefit_type, 0.0) + float(v.taxable_value or 0), 2)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    box_values = {"employer_name": company.name if company else None, "employer_uen": company.tax_no if company else None,
+                  "total_employees": len(out), "total_taxable_value": round(sum(by_type.values()), 2)}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    period_start, period_end = date(year, 1, 1), date(year, 12, 31)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "period": {"year": year, "yearOfAssessment": year + 1, "periodStart": period_start.isoformat(),
+                   "periodEnd": period_end.isoformat()},
+        "employerTotals": box_values,
+        "employeeRows": out,
+        "totalsByBenefitType": by_type,
+        "dueDate": date(year + 1, 3, 1).isoformat(),
+        "notes": ["Values are the organization's own Issued valuations; Zoiko never values a benefit.",
+                  "Filed through AIS with IR8A by 1 March of the year of assessment."],
+    }
+    return _save_period_report(db, organization_id, template, period_start, period_end, str(year), str(year), rendered, actor_id)
+
+
+def organization_scoped_employees(db: Session, organization_id: int, employee_ids) -> list:
+    from app.core.authz.scopes import organization_scoped
+
+    return organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id.in_(list(employee_ids) or [0])).all()
 
 
 # ── Sweden: AGI main statement, pension premium export, SLP reconciliation (Bug 34, 2026-12-16) ──────────────────────
