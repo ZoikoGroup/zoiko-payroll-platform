@@ -19116,6 +19116,26 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/payslips/deduction-check",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "deduction-check",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/payslips/page",
    "data_class": "worker",
    "action": "read",
@@ -19296,6 +19316,27 @@
     "payroll_employees",
     "payslip_items",
     "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/payslips/{payslip_id}/deduction-check",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "deduction-check",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payslip_audit_events",
+    "payslip_items"
    ],
    "overridden": false
   },
@@ -25111,6 +25152,38 @@
    "data_class": "platform",
    "action": "create",
    "resource": "test",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/diagnostics/country-mismatch",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "country-mismatch",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/diagnostics/plan-changes-before-fix",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "plan-changes-before-fix",
    "principals": [
     "super_admin"
    ],

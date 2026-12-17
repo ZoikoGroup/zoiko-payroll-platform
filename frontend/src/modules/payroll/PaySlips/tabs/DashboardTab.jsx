@@ -10,6 +10,7 @@ import { LoadError } from "../../../../components/LoadState";
 import { getPayslipSummary } from "../../../../service/payrollService";
 import { formatCurrency, getCountryNameFromCode } from "../../../../utils/currency";
 import { LIFECYCLE, LIFECYCLE_ORDER } from "../payslipLifecycle";
+import DeductionCheckDialog from "../DeductionCheckDialog";
 import { btnGhost, btnPrimary, cardCls, EmptyRow, SectionHeader, selectCls, StatCard } from "../PayslipsUi";
 
 const PIE_COLORS = {
@@ -27,6 +28,7 @@ const monthLabel = (key) => {
 // kept per country (= per currency) and never summed across currencies.
 export default function DashboardTab({ data, goTo }) {
   const { employees, currencyOf, facets = {}, version } = data;
+  const [deductionCheckOpen, setDeductionCheckOpen] = useState(false);
   const [fy, setFy] = useState("");
   const [month, setMonth] = useState("");
   const [department, setDepartment] = useState("");
@@ -125,6 +127,7 @@ export default function DashboardTab({ data, goTo }) {
             <Mail size={13} /> Retry failed emails{s?.deliveryFailed ? ` (${s.deliveryFailed})` : ""}
           </button>
           <button type="button" className={btnGhost} onClick={() => goTo("reports", "reports")}><Download size={13} /> Download reports</button>
+          <button type="button" className={btnGhost} onClick={() => setDeductionCheckOpen(true)}><ClipboardCheck size={13} /> Check deductions</button>
         </div>
       </div>
 
@@ -213,6 +216,7 @@ export default function DashboardTab({ data, goTo }) {
           </ChartCard>
         </div>
       )}
+      {deductionCheckOpen && <DeductionCheckDialog onClose={() => setDeductionCheckOpen(false)} />}
     </div>
   );
 }

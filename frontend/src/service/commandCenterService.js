@@ -271,3 +271,7 @@ export const updateDunningPolicy = (policy, reason) =>
 export const getIssuingEntity = () => apiFetch("/api/super-admin/billing/issuing-entity");
 export const updateIssuingEntity = (entity, reason) =>
   apiFetch("/api/super-admin/billing/issuing-entity", { method: "PUT", body: { entity, reason } });
+
+// ── QA 2026-12-15 diagnostics (read-only; billing/qa_diagnostics.py) ─────────────
+export const getCountryMismatchOrgs = () => apiFetch("/api/super-admin/billing/diagnostics/country-mismatch");
+export const getPlanChangesBeforeFix = () => apiFetch("/api/super-admin/billing/diagnostics/plan-changes-before-fix");
