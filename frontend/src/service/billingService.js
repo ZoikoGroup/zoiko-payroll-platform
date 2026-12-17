@@ -85,8 +85,8 @@ export const createBillingPortalSession = () =>
   api.post("/api/billing/my-subscription/billing-portal");
 
 /** Schedule cancellation at the end of the current Stripe billing period. */
-export const cancelMySubscription = ({ reason, comment } = {}) =>
-  api.post("/api/billing/cancel", { reason: reason || null, comment: comment || null });
+export const cancelMySubscription = () =>
+  api.post("/api/billing/cancel");
 
 /** The bell: this user's in-app notifications ({ unread, notifications: [{ id, kind, title, body, link, createdAt, read }] }). */
 export const getMyNotifications = () => api.get("/api/billing/my-notifications");

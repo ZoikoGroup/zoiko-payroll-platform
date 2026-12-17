@@ -52,7 +52,7 @@ BILLING_LOG_EVENTS = (
     EVENT_TRIAL_ENDING, EVENT_ORDER_FORM_ISSUED, EVENT_CREDIT_NOTE_ISSUED,
     EVENT_CONTRACT_INVOICE, EVENT_CONTRACT_EXPIRING, EVENT_DUNNING_NOTICE,
     "billing.subscription_started", "billing.trial_ended", "billing.plan_changed", "billing.subscription_renewed",
-    "billing.cancellation_scheduled", "billing.cancellation_feedback", "billing.plan_ending", "billing.subscription_ended", "billing.order_form_accepted",
+    "billing.cancellation_scheduled", "billing.plan_ending", "billing.subscription_ended", "billing.order_form_accepted",
     "commercial.organization_created", "commercial.evaluation_created",
 )
 
@@ -869,37 +869,3 @@ def preview_email(db: Session, event_type: str, *, organization_id: Optional[int
     if not box:
         raise ValueError("The email template could not be rendered.")
     return {"eventType": event_type, **box}
-
-
-# ── Cancellation feedback -> Super Admins (BIL-019) ──────────────────────────
-
-EVENT_CANCELLATION_FEEDBACK = "billing.cancellation_feedback"
-TPL_CANCELLATION_FEEDBACK = "BIL-019"
-
-
-def notify_cancellation_feedback(db: Session, sub, user, *, reason=None, comment=None) -> int:
-    """Tell the Super Admins that an organization scheduled its cancellation, with the reason and comment it gave.
-    One audited communication per Super Admin (a failed send is recorded and retried by the communications layer)."""
-    from app.modules.communications.service import queue_email
-    from app.services.email_service import resolve_super_admin_alert_recipients, send_billing_lifecycle_email
-
-    org_id = sub.organization_id
-    org_name = organization_name(db, org_id)
-    ends = sub.current_period_end.strftime("%d %b %Y") if sub.current_period_end else "-"
-    rows = [("Organization", org_name), ("Requested by", getattr(user, "email", "") or "-"),
-            ("Reason", (reason or "").strip() or "No reason given"), ("Comment", (comment or "").strip() or "-"),
-            ("Access until", ends)]
-    recipients = resolve_super_admin_alert_recipients(db)
-    for rcpt in recipients:
-        queue_email(
-            MODULE, EVENT_CANCELLATION_FEEDBACK, TPL_CANCELLATION_FEEDBACK, rcpt,
-            _key(org_id, EVENT_CANCELLATION_FEEDBACK, rcpt, TPL_CANCELLATION_FEEDBACK,
-                 f"sub:{sub.id}:cancel:{sub.current_period_end.date().isoformat() if sub.current_period_end else ''}"),
-            send_billing_lifecycle_email,
-            send_kwargs=dict(email=rcpt, subject=f"Cancellation scheduled: {org_name} | Zoiko Payroll",
-                             heading="An organization scheduled its cancellation",
-                             intro=f"{org_name} will not renew. Its feedback is below.", rows=rows,
-                             cta_label="Open Subscriptions & Billing", accent="warning", organization_id=org_id,
-                             cta_path="/super-admin/subscriptions-billing"),
-            organization_id=org_id, actor_user_id=getattr(user, "id", None), db=db)
-    return len(recipients)

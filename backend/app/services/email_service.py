@@ -2210,15 +2210,15 @@ def _issuer_footer(db) -> str:
 
 def send_billing_lifecycle_email(
     email: str, subject: str, heading: str, intro: str, rows, cta_label: str = "Open Subscription & Billing",
-    accent: str = "", organization_id=None, db=None, attachments=None, cta_path: str = "",
+    accent: str = "", organization_id=None, db=None, attachments=None,
 ) -> bool:
-    """BIL-011..BIL-019: the one template behind the billing lifecycle emails (billing_lifecycle.html)."""
+    """BIL-011..BIL-018: the one template behind the billing lifecycle emails (billing_lifecycle.html)."""
     return _billing_send(email, "billing_lifecycle.html", {
         "subject": subject,
         "preheader": intro[:120],
         "heading": heading,
         "intro": _html.escape(intro),
-        "cta_url": f"{_frontend_base()}{cta_path}" if cta_path else _subscription_url(),
+        "cta_url": _subscription_url(),
         "cta_label": cta_label,
         "details_panel": _details_rows(rows),
     }, organization_id=organization_id, db=db, accent=PALETTE.get(accent, accent), attachments=attachments)

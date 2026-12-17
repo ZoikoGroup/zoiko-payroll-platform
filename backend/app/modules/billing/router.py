@@ -1972,7 +1972,7 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
 
 @router.post("/cancel")
 def cancel_my_subscription(
-    body: Optional[BillingCancelRequest] = None,
+    body: BillingCancelRequest,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_org_admin),
 ):
@@ -2002,16 +2002,11 @@ def cancel_my_subscription(
         organization_id=current_user.organization_id,
         actor_user_id=current_user.id,
         event_type="CANCELLATION_REQUESTED",
-        payload={"stripe_subscription_id": sub.stripe_subscription_id, "effective_at_period_end": sub.current_period_end.isoformat(),
-                 "reason": (body.reason if body else None), "has_comment": bool(body and body.comment)},
+        payload={"stripe_subscription_id": sub.stripe_subscription_id, "effective_at_period_end": sub.current_period_end.isoformat()},
     ))
     db.commit()
     from app.modules.billing import lifecycle_emails
     billing_notifications.safe_notify(lifecycle_emails.notify_cancellation_scheduled, db, sub)
-    # The customer's feedback goes to the Super Admins (audited, one row per recipient; a failure is logged, never silent).
-    billing_notifications.safe_notify(
-        billing_notifications.notify_cancellation_feedback, db, sub, current_user,
-        reason=(body.reason if body else None), comment=(body.comment if body else None))
     return {
         "success": True,
         "message": "Cancellation scheduled. You'll retain access until the end of your current billing period.",

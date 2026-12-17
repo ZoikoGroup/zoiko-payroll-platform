@@ -1354,62 +1354,6 @@ def test_webhook_invoice_payment_succeeded_recovers_to_active(client):
         .status == SubscriptionStatus.ACTIVE.value
 
 
-# ── Cancellation feedback -> Super Admins (Bug 45) ────────────────────────
-
-def _cancel_with_mail(client, body, mail_ok=True):
-    from app.services import email_service
-
-    sent = []
-
-    def fake(email, template_name, context, **kw):
-        sent.append((email, context.get("heading"), context.get("details_panel", "")))
-        return mail_ok
-
-    if not _db.query(User).filter(User.email == "cancel-super@example.com").first():
-        _db.add(User(email="cancel-super@example.com", hashed_password=hash_password("strong-password"), role=UserRole.SUPER_ADMIN,
-                     first_name="S", last_name="A", is_active=True, is_verified=True))
-        _db.commit()
-    with patch.object(stripe.Subscription, "modify", return_value=MagicMock()), \
-         patch.object(email_service, "send_approval_email", side_effect=fake):
-        token = _login(client, "paid-admin@example.com")
-        r = client.post("/api/billing/cancel", json=body, headers=_auth(token)) if body is not None \
-            else client.post("/api/billing/cancel", headers=_auth(token))
-    return r, sent
-
-
-def test_cancelling_emails_the_super_admins_the_reason_and_comment(client):
-    r, sent = _cancel_with_mail(client, {"reason": "Too expensive", "comment": "Budget cut <b>this</b> year"})
-    assert r.status_code == 200, r.text
-    to_admin = [s for s in sent if s[0] == "cancel-super@example.com"]
-    assert len(to_admin) == 1 and to_admin[0][1] == "An organization scheduled its cancellation"
-    assert "Too expensive" in to_admin[0][2] and "Budget cut" in to_admin[0][2]
-    assert "<b>this</b>" not in to_admin[0][2]                                  # the customer's text is escaped
-    _db.expire_all()
-    from app.modules.communications.models import CommunicationEvent
-    row = _db.query(CommunicationEvent).filter_by(event_type="billing.cancellation_feedback", recipient_email="cancel-super@example.com").one()
-    assert row.outcome == "sent"
-
-
-def test_cancelling_without_a_body_still_works_and_still_emails_the_super_admins(client):
-    # a second cancel for the same period is a duplicate (one email per period), so reset the sub first
-    _db.query(BillingSubscription).filter(BillingSubscription.organization_id == _paid_org.id).update({"cancel_requested_at": None})
-    _db.commit()
-    r, sent = _cancel_with_mail(client, None)
-    assert r.status_code == 200, r.text
-
-
-def test_a_failed_feedback_email_is_recorded_not_silent_and_never_blocks_the_cancellation(client):
-    from app.modules.communications.models import CommunicationEvent
-
-    _db.query(CommunicationEvent).filter_by(event_type="billing.cancellation_feedback").delete()
-    _db.commit()
-    r, sent = _cancel_with_mail(client, {"reason": "Other", "comment": "x"}, mail_ok=False)
-    assert r.status_code == 200, r.text                                         # the customer's cancellation stands
-    _db.expire_all()
-    rows = _db.query(CommunicationEvent).filter_by(event_type="billing.cancellation_feedback").all()
-    assert rows and all(row.outcome != "sent" for row in rows)                 # the failure is on record
-
-
 # ── Customer-facing plan name on Stripe Checkout / invoices (QA 2026-12-15: "Core v2") ───────────
 
 def test_the_stripe_product_is_named_after_the_plan_not_its_internal_version(client):
