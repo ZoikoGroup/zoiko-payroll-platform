@@ -2584,6 +2584,7 @@ def run():
         seed_south_africa(db)
         for seed_country in SEED_COMING_SOON_COUNTRIES:
             seed_country(db)
+        seed_switzerland(db)        # Bugs 42/43 (2026-12-17): QST / AHV-FAK / UVG-KTG templates + filing calendar
         # ------------------------------------------------------------------
         # Ireland (ZP-IE-ENG-001) — Revenue Online System (ROS) templates.
         # ------------------------------------------------------------------
@@ -4451,6 +4452,83 @@ def _es_templates():
 def seed_spain(db):
     print("Seeding Spain report templates (ZP-ES-ENG-001, Draft)...")
     return _seed_country(db, "ES", "2026", "TGSS / AEAT", "ZP-ES-ENG-001 v1.0", _es_templates())
+
+
+# Switzerland ─────────────────────────────────────────────────────────────────
+# The Lohnausweis keeps its own dedicated template (CH-LOHNAUSWEIS, Ziffern 1-15); these are the catalogue's ELM-domain
+# reports (Bugs 42/43, 2026-12-17). Totals columns are placeholders the generator fills, the same convention as the
+# Dominican Republic. Not built: statistics / other ELM receivers (feature-gated in the catalogue).
+
+def _ch_catalogue_templates():
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_uid", "UID (CHE-)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+
+    def placeholders(*fields):
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    def form(key, name, report_type, description, totals_label, *totals):
+        return {key: dict(name=name, report_type=report_type, scope="AGGREGATE", description=description,
+                          components=[employer, ("totals", totals_label, placeholders(*totals))])}
+
+    return {
+        **form("CH-QST-DECLARATION", "QST (Tax-at-Source) Declaration per Canton", "CH_QST_DECLARATION",
+               "Monthly (or the canton's annual model), only for employees subject to tax at source: QST withheld per "
+               "canton with the tariff code and version, corrections linked to the original month, and each canton's "
+               "ELM acknowledgement.",
+               "Source Tax for the Month", ("total_cantons", "Cantons", "number"),
+               ("total_employee_count", "Employees Subject to QST", "number"),
+               ("total_qst_withheld", "Total QST Withheld", "currency")),
+        **form("CH-AHV-FAK-ANNUAL", "AHV / FAK Compensation-Office Report", "CH_AHV_FAK_ANNUAL",
+               "Annual compensation-office output: AHV / IV / EO / ALV employee and employer contributions per "
+               "compensation office, FAK contributions and family allowances per fund, with the ELM status.",
+               "AHV / FAK for the Year", ("total_employee_count", "Employees", "number"),
+               ("total_ahv_employee", "AHV / IV / EO / ALV (Employee)", "currency"),
+               ("total_ahv_employer", "AHV / IV / EO / ALV (Employer)", "currency"),
+               ("total_fak_contributions", "FAK Contributions", "currency"),
+               ("total_family_allowances", "Family Allowances Paid", "currency")),
+        **form("CH-UVG-KTG-ANNUAL", "UVG / KTG Accident and Sickness Insurance Report", "CH_UVG_KTG_ANNUAL",
+               "Conditional, insurer-facing: UVG and KTG premiums per insurer, only once the insurer's policy receiver "
+               "is mapped; employees without a mapped policy are listed as unmapped.",
+               "UVG / KTG for the Year", ("total_uvg_employee", "UVG (Employee)", "currency"),
+               ("total_uvg_employer", "UVG (Employer)", "currency"), ("total_ktg_employee", "KTG (Employee)", "currency"),
+               ("total_ktg_employer", "KTG (Employer)", "currency"),
+               ("total_unmapped", "Employees Without a Mapped Insurer", "number")),
+    }
+
+
+def ch_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Switzerland's 2026 deadlines (Bug 43, 2026-12-17; owner
+    decision): the QST declaration for month M within 30 days after the month ends, and the AHV / FAK annual wage
+    statement by 30 January 2027. Weekend dates move to the Monday. Draft for review — cantons with an annual QST
+    model, and public holidays, are not modelled."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = [("CH_QST_DECLARATION", f"2026-{m:02d}",
+             date(2026, m, _calendar.monthrange(2026, m)[1]).strftime("%B 2026") + " - QST declaration",
+             service.ch_qst_due_date(2026, m)) for m in range(1, 13)]
+    rows.append(("CH_AHV_FAK_ANNUAL", "ANNUAL", "Calendar year 2026 - AHV / FAK annual wage statement",
+                 service.ch_ahv_annual_due_date(2026)))
+    return rows
+
+
+def seed_switzerland(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
+    print("Seeding Switzerland QST / AHV-FAK / UVG-KTG report templates (Draft)...")
+    seeded = _seed_country(db, "CH", "2026", "Cantonal tax offices / compensation offices", "ZP-CH-ENG-001 v1.0",
+                           _ch_catalogue_templates())
+    rows = ch_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="CH", reportType=report_type, reportingYear="2026",
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
+    print(f"  Switzerland filing calendar: {len(rows)} due dates (Draft, upserted).")
+    return seeded
 
 
 SEED_COMING_SOON_COUNTRIES = (seed_belgium, seed_france, seed_italy, seed_japan, seed_malaysia, seed_new_zealand,

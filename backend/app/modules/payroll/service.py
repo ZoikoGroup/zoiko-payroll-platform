@@ -11765,6 +11765,10 @@ _REPORT_COMPONENTS_BY_TYPE = {
         ("contributions", "GOSI (Employee)"), ("deductions", "Deductions and Net Pay"),
         ("employer_contributions", "Employer Cost (GOSI)"),
     ],
+    # Switzerland ELM-domain reports (Bugs 42/43, 2026-12-17).
+    "CH_QST_DECLARATION": [("employer_info", "Employer Information"), ("totals", "Source Tax for the Month")],
+    "CH_AHV_FAK_ANNUAL": [("employer_info", "Employer Information"), ("totals", "AHV / FAK for the Year")],
+    "CH_UVG_KTG_ANNUAL": [("employer_info", "Employer Information"), ("totals", "UVG / KTG for the Year")],
     "SG_PAYSLIP": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"), ("earnings", "Earnings"),
         ("contributions", "CPF / SHG (Employee)"), ("deductions", "Deductions and Net Pay"),
@@ -13334,6 +13338,9 @@ _CATALOG_GENERATORS = {
     # Saudi Arabia (Bugs 40/41, 2026-12-17): WPS / GOSI monthly forms per month, the final settlement per employee.
     **{("SA", t): "sa_month" for t in SA_MONTH_REPORT_TYPES},
     ("SA", "SA_FINAL_SETTLEMENT"): "sa_employee",
+    # Switzerland (Bugs 42/43, 2026-12-17): the QST declaration per month, AHV/FAK and UVG/KTG per year.
+    ("CH", "CH_QST_DECLARATION"): "ch_month",
+    **{("CH", t): "ch_year" for t in ("CH_AHV_FAK_ANNUAL", "CH_UVG_KTG_ANNUAL")},
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -17161,6 +17168,133 @@ def generate_sa_final_settlement_statement(db: Session, organization_id: int, re
                  + ([] if row.status == "PAID" else [f"This settlement is {row.status}, not yet paid."]),
     }
     return _save_employee_form(db, organization_id, template, employee, str(row.termination_date.year), rendered, actor_id)
+
+
+# ── Switzerland: QST declaration, AHV/FAK and UVG/KTG reports (Bugs 42/43, 2026-12-17) ───────────────────────────────
+# The Swiss catalogue's ELM domains as readable reports: the same committed payslips, correction rule (latest wins, never
+# summed with the original) and receiver grouping as the ELM envelopes, with each receiver's ELM status. Amounts are the
+# engine's own; nothing is recomputed. The Lohnausweis keeps its dedicated generator.
+
+CH_QST_DUE_DAYS = 30                # QST for month M: declared within 30 days after the month ends
+
+
+def ch_qst_due_date(year: int, month: int) -> date:
+    """QST declaration for month M: 30 days after the month ends, a weekend moving to the Monday (public holidays and
+    cantons with an annual model are not modelled — the calendar rows are Draft for review)."""
+    import calendar as _calendar
+
+    return do_next_business_day(date(year, month, _calendar.monthrange(year, month)[1]) + timedelta(days=CH_QST_DUE_DAYS))
+
+
+def ch_ahv_annual_due_date(year: int) -> date:
+    """AHV / FAK annual wage statement for year Y: by 30 January of Y+1, a weekend moving to the Monday."""
+    return do_next_business_day(date(year + 1, 1, 30))
+
+
+def _ch_report_header(db: Session, organization_id: int) -> dict:
+    from app.modules.payroll import switzerland_service as _ch
+
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    profile = _ch._ch_entity_profile_row(db, organization_id)
+    return {"employer_name": company.name if company else None,
+            "employer_uid": (profile.uid if profile else None) or (company.tax_no if company else None)}
+
+
+def _ch_year_report(db: Session, organization_id: int, template, year: int, box_values: dict, extra: dict,
+                    actor_id: Optional[int]) -> GeneratedReport:
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {"templateSnapshot": {"templateKey": template.template_key, "version": template.version,
+                                     "components": component_snapshots},
+                "employer": values, "period": {"year": year}, "employerTotals": box_values, **extra}
+    return _save_period_report(db, organization_id, template, date(year, 1, 1), date(year, 12, 31), str(year),
+                               str(year), rendered, actor_id)
+
+
+def _ch_sum(receivers: list, keys) -> float:
+    return round(sum(float(r["totals"].get(k, 0)) for r in receivers for k in keys), 2)
+
+
+def generate_ch_qst_declaration(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                actor_id: Optional[int] = None) -> GeneratedReport:
+    """QST (tax-at-source) declaration for a month, one section per canton: the employees subject to source tax, their
+    tariff code and tariff file, and the QST withheld; corrections are listed against the original month and tariff
+    version; each canton shows its own ELM acknowledgement."""
+    from app.modules.payroll import switzerland_service as _ch
+
+    template = _do_month_template(db, report_template_id, "CH_QST_DECLARATION", "generate_ch_qst_declaration")
+    view = _ch.ch_domain_breakdown(db, organization_id, year, month, "QST")
+    receivers = view["receivers"]
+    box_values = {**_ch_report_header(db, organization_id), "total_cantons": len(receivers),
+                  "total_employee_count": sum(r["headcount"] for r in receivers),
+                  "total_qst_withheld": _ch_sum(receivers, ("ch_qst_total",))}
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "cantons": receivers, "corrections": view["corrections"],
+        "dueDate": ch_qst_due_date(year, month).isoformat(),
+        "notes": ["Declared per canton through ELM, each canton acknowledging separately. A canton with an annual "
+                  "settlement model files once a year instead; check the canton's model."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_ch_ahv_fak_annual(db: Session, organization_id: int, report_template_id: int, year: int,
+                               actor_id: Optional[int] = None) -> GeneratedReport:
+    """AHV / FAK annual compensation-office report: per compensation office, AHV / IV / EO / ALV employee and employer
+    contributions, and per family-allowance fund the FAK contributions and allowances paid — the year's committed
+    payslips, with each receiver's ELM status."""
+    from app.modules.payroll import switzerland_service as _ch
+
+    template = _do_month_template(db, report_template_id, "CH_AHV_FAK_ANNUAL", "generate_ch_ahv_fak_annual")
+    ahv = _ch.ch_domain_breakdown(db, organization_id, year, None, "AHV")
+    fak = _ch.ch_domain_breakdown(db, organization_id, year, None, "FAK")
+    box_values = {
+        **_ch_report_header(db, organization_id),
+        "total_employee_count": len({e["employeeId"] for r in ahv["receivers"] for e in r["employees"]}),
+        "total_ahv_employee": _ch_sum(ahv["receivers"], ("ch_ahv_employee", "ch_iv_employee", "ch_eo_employee",
+                                                          "ch_alv_employee")),
+        "total_ahv_employer": _ch_sum(ahv["receivers"], ("ch_ahv_employer", "ch_iv_employer", "ch_eo_employer",
+                                                          "ch_alv_employer")),
+        "total_fak_contributions": _ch_sum(fak["receivers"], ("ch_fak_employee", "ch_fak_employer")),
+        "total_family_allowances": _ch_sum(fak["receivers"], ("ch_family_allowance_total",)),
+    }
+    unmapped = [r["receiver"] for r in ahv["receivers"] + fak["receivers"] if not r["mapped"]]
+    return _ch_year_report(db, organization_id, template, year, box_values, {
+        "compensationOffices": ahv["receivers"], "familyAllowanceFunds": fak["receivers"],
+        "corrections": ahv["corrections"] + fak["corrections"],
+        "dueDate": ch_ahv_annual_due_date(year).isoformat(),
+        "notes": (["No compensation office / FAK fund is assigned on the Swiss entity profile for: "
+                   + ", ".join(unmapped)] if unmapped else [])
+                 + ["Follows the compensation office's receiver / domain contract; periodic reporting is per office."],
+    }, actor_id)
+
+
+def generate_ch_uvg_ktg_annual(db: Session, organization_id: int, report_template_id: int, year: int,
+                               actor_id: Optional[int] = None) -> GeneratedReport:
+    """UVG / KTG annual insurer report (conditional): per accident (UVG) and sickness daily-allowance (KTG) insurer,
+    the premiums on the year's committed payslips. An employee with no insurer policy mapped is listed as unmapped,
+    never assigned to an insurer."""
+    from app.modules.payroll import switzerland_service as _ch
+
+    template = _do_month_template(db, report_template_id, "CH_UVG_KTG_ANNUAL", "generate_ch_uvg_ktg_annual")
+    uvg = _ch.ch_domain_breakdown(db, organization_id, year, None, "UVG")
+    ktg = _ch.ch_domain_breakdown(db, organization_id, year, None, "KTG")
+    unmapped = [e | {"domain": domain} for domain, view in (("UVG", uvg), ("KTG", ktg))
+                for r in view["receivers"] if not r["mapped"] for e in r["employees"]]
+    box_values = {
+        **_ch_report_header(db, organization_id),
+        "total_uvg_employee": _ch_sum(uvg["receivers"], ("ch_uvg_employee",)),
+        "total_uvg_employer": _ch_sum(uvg["receivers"], ("ch_uvg_employer",)),
+        "total_ktg_employee": _ch_sum(ktg["receivers"], ("ch_ktg_employee",)),
+        "total_ktg_employer": _ch_sum(ktg["receivers"], ("ch_ktg_employer",)),
+        "total_unmapped": len(unmapped),
+    }
+    return _ch_year_report(db, organization_id, template, year, box_values, {
+        "uvgInsurers": [r for r in uvg["receivers"] if r["mapped"]],
+        "ktgInsurers": [r for r in ktg["receivers"] if r["mapped"]],
+        "unmappedEmployees": unmapped, "corrections": uvg["corrections"] + ktg["corrections"],
+        "notes": ["Conditional: filed to an insurer only once its policy receiver is mapped and the domain "
+                  "certification has passed. Employees without a UVG / KTG policy scheme are listed as unmapped."],
+    }, actor_id)
 
 
 # ── Singapore: Appendix 8A benefits-in-kind (Bug 35, 2026-12-17) ─────────────────────────────────────────────────────

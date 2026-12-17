@@ -319,6 +319,19 @@ check("Belgium maps release-readiness to its Release Readiness tab",
     && svc.includes('"/api/payroll/saudi-arabia/reports/final-settlement-statement"'));
 }
 
+// Switzerland (Bugs 42/43, 2026-12-17): the QST declaration per month, AHV/FAK and UVG/KTG per year.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, kind, fn, path] of [["CH_QST_DECLARATION", "month", "generateChQstDeclaration", "qst-declaration"],
+    ["CH_AHV_FAK_ANNUAL", "year", "generateChAhvFakAnnual", "ahv-fak-annual"],
+    ["CH_UVG_KTG_ANNUAL", "year", "generateChUvgKtgAnnual", "uvg-ktg-annual"]]) {
+    check(`CH ${type} is a ${kind} form`, panel.includes(`${type}: ["${kind}", ${fn}]`));
+    check(`CH ${fn} posts to /switzerland/reports/${path}`, svc.includes(`"/api/payroll/switzerland/reports/${path}"`));
+  }
+  check("ch_month / ch_year use the period panel", /\[[^\]]*"ch_month", "ch_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

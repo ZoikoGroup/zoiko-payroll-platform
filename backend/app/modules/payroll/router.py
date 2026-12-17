@@ -3872,6 +3872,51 @@ def generate_sa_final_settlement_statement(
 
 
 @payroll_router.post(
+    "/switzerland/reports/qst-declaration", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Switzerland QST (tax-at-source) declaration for a month — per canton, with each canton's ELM acknowledgement",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ch_qst_declaration(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ch_qst_declaration(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/switzerland/reports/ahv-fak-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Switzerland AHV / FAK annual compensation-office report for a year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ch_ahv_fak_annual(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ch_ahv_fak_annual(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/switzerland/reports/uvg-ktg-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Switzerland UVG / KTG annual insurer report for a year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ch_uvg_ktg_annual(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ch_uvg_ktg_annual(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
     "/singapore/reports/appendix-8a", response_model=GeneratedReportResponse, response_model_by_alias=True,
     summary="Generate the Singapore IR8A Appendix 8A (benefits-in-kind) for an income year",
     dependencies=[Depends(get_current_payroll_operator)],

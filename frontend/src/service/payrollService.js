@@ -2106,6 +2106,28 @@ export const generateSaFinalSettlementStatement = async (payload) => {
   });
 };
 
+export const generateChQstDeclaration = async (payload) => {
+  return await api.post("/api/payroll/switzerland/reports/qst-declaration", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateChAhvFakAnnual = async (payload) => {
+  return await api.post("/api/payroll/switzerland/reports/ahv-fak-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generateChUvgKtgAnnual = async (payload) => {
+  return await api.post("/api/payroll/switzerland/reports/uvg-ktg-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
 export const generateJpDeclarationRecord = async (payload) => {
   return await api.post("/api/payroll/japan/reports/declaration-record", {
     report_template_id: payload.reportTemplateId,

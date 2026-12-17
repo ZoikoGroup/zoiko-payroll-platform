@@ -24695,6 +24695,75 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/payroll/switzerland/reports/ahv-fak-annual",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "ahv-fak-annual",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_ch_family_allowance_entitlements",
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/switzerland/reports/qst-declaration",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "qst-declaration",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_ch_family_allowance_entitlements",
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/switzerland/reports/uvg-ktg-annual",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "uvg-ktg-annual",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_ch_family_allowance_entitlements",
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/payroll/switzerland/rules/effective",
    "data_class": "tenant_config",
