@@ -347,7 +347,9 @@ def _ensure_stripe_price(db: Session, version: BillingPlanVersion, plan: Billing
             f"No published price exists in the catalog for plan {plan.code}. "
             "Run scripts/seed_price_catalog.py (or publish a price) before offering checkout."
         )
-    product_name = f"{plan.name} v{version.version}"
+    # What the customer sees on Stripe Checkout and on the invoice line is the Product name: the plan's own name
+    # ("Core"), never the internal plan-version suffix ("Core v2"). The version stays in the Product's metadata.
+    product_name = plan.name
 
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
@@ -355,6 +357,7 @@ def _ensure_stripe_price(db: Session, version: BillingPlanVersion, plan: Billing
         # gets the SAME Product/Price back instead of minting duplicates.
         product = stripe.Product.create(
             name=product_name,
+            metadata={"plan_code": plan.code, "plan_version_id": str(version.id), "plan_version": str(version.version)},
             idempotency_key=idem_key("product", version.id, product_name),
         )
         price = stripe.Price.create(
@@ -1969,7 +1972,7 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
 
 @router.post("/cancel")
 def cancel_my_subscription(
-    body: BillingCancelRequest,
+    body: Optional[BillingCancelRequest] = None,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_org_admin),
 ):
@@ -1999,11 +2002,16 @@ def cancel_my_subscription(
         organization_id=current_user.organization_id,
         actor_user_id=current_user.id,
         event_type="CANCELLATION_REQUESTED",
-        payload={"stripe_subscription_id": sub.stripe_subscription_id, "effective_at_period_end": sub.current_period_end.isoformat()},
+        payload={"stripe_subscription_id": sub.stripe_subscription_id, "effective_at_period_end": sub.current_period_end.isoformat(),
+                 "reason": (body.reason if body else None), "has_comment": bool(body and body.comment)},
     ))
     db.commit()
     from app.modules.billing import lifecycle_emails
     billing_notifications.safe_notify(lifecycle_emails.notify_cancellation_scheduled, db, sub)
+    # The customer's feedback goes to the Super Admins (audited, one row per recipient; a failure is logged, never silent).
+    billing_notifications.safe_notify(
+        billing_notifications.notify_cancellation_feedback, db, sub, current_user,
+        reason=(body.reason if body else None), comment=(body.comment if body else None))
     return {
         "success": True,
         "message": "Cancellation scheduled. You'll retain access until the end of your current billing period.",
