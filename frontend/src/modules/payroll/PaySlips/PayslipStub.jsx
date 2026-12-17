@@ -5,6 +5,7 @@ import StatutoryTraceDrawer from "../../../components/payroll/StatutoryTraceDraw
 import { formatMoneyForCountry, getCurrencyForJurisdiction } from "../../../utils/currency";
 import { earningLabels, netInWordsLine } from "../../../utils/payslipProfile";
 import { getPayrollLabels, getIdentityField, getIncomeTaxLines } from "../../../utils/jurisdictionLabels";
+import { leaveAndWelfareRows, reconcileDeductionRows } from "./deductionRows";
 import { payslipPaymentModeText, bankBtfLabel, combineRoutingValue } from "../Payroll_Employees/bankFieldsFor";
 import { nlEmployeeLines, nlEmployerLines } from "../PayRollRuns/nlPayslipLines";
 import { beEmployeeLines, beEmployerLines, beObligationLines } from "../PayRollRuns/bePayslipLines";
@@ -215,6 +216,8 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     ...(payslip.snapshotDeductionLines || []).map(({ label, amount }) => ({ label, amount })),
     { label: "State Disability Insurance", amount: payslip.stateDisabilityInsurance || 0 },
     { label: "State Payroll Programs (e.g. Paid Leave/TDI)", amount: payslip.stateProgramDeductions || 0 },
+    // LOP and the employee Labour Welfare Fund are summed into Total Deductions by the engine; they had no row here.
+    ...leaveAndWelfareRows(payslip),
   ].filter((r) => Number(r.amount) > 0);
   const chPaidOnTopTotal = chPaidOnTop.reduce((s, r) => s + (Number(r.amount) || 0), 0);
 
@@ -222,7 +225,8 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
   // are deliberately NOT shown here — this is the employee's own payslip,
   // and none of these are amounts deducted from the employee's pay. They
   // remain visible to admins on the Run Detail / Payroll Register views.
-  const allDeductionRows = deductionRows;
+  // Anything in the stored Total Deductions that no row above explains gets its own row, so the list always adds up.
+  const allDeductionRows = payslip.status === "Failed" ? deductionRows : reconcileDeductionRows(deductionRows, payslip.totalDeductions);
 
   const computedEarnings = earningsRows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
   const computedDeductions = allDeductionRows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
