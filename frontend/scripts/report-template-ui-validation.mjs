@@ -302,6 +302,23 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("JP declaration endpoint", svc.includes('"/api/payroll/japan/reports/declaration-record"'));
 }
 
+// Saudi Arabia (Bugs 40/41, 2026-12-17): WPS / GOSI monthly forms and the final settlement statement per employee.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, fn, path] of [["SA_WPS_WAGE_FILE", "generateSaWpsWageFile", "wps-wage-file"],
+    ["SA_GOSI_REGISTER", "generateSaGosiRegister", "gosi-register"],
+    ["SA_GOSI_JOINER_LEAVER", "generateSaGosiJoinerLeaver", "gosi-joiner-leaver"],
+    ["SA_GOSI_WAGE_AMENDMENT", "generateSaGosiWageAmendment", "gosi-wage-amendment"]]) {
+    check(`SA ${type} is a month form`, panel.includes(`${type}: ["month", ${fn}]`));
+    check(`SA ${fn} posts to /saudi-arabia/reports/${path}`, svc.includes(`"/api/payroll/saudi-arabia/reports/${path}"`));
+  }
+  check("sa_month uses the period panel", /\[[^\]]*"sa_month"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+  check("SA final settlement is a per-employee form", /"sa_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("sa_employee: generateSaFinalSettlementStatement")
+    && svc.includes('"/api/payroll/saudi-arabia/reports/final-settlement-statement"'));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

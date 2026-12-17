@@ -2067,6 +2067,45 @@ export const generateSgAppendix8a = async (payload) => {
 };
 
 // Japan (Bug 39): an employee's tax declaration record (dependents, spouse, insurance premiums, housing loan) for a tax year.
+export const generateSaWpsWageFile = async (payload) => {
+  return await api.post("/api/payroll/saudi-arabia/reports/wps-wage-file", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSaGosiRegister = async (payload) => {
+  return await api.post("/api/payroll/saudi-arabia/reports/gosi-register", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSaGosiJoinerLeaver = async (payload) => {
+  return await api.post("/api/payroll/saudi-arabia/reports/gosi-joiner-leaver", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSaGosiWageAmendment = async (payload) => {
+  return await api.post("/api/payroll/saudi-arabia/reports/gosi-wage-amendment", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSaFinalSettlementStatement = async (payload) => {
+  return await api.post("/api/payroll/saudi-arabia/reports/final-settlement-statement", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
 export const generateJpDeclarationRecord = async (payload) => {
   return await api.post("/api/payroll/japan/reports/declaration-record", {
     report_template_id: payload.reportTemplateId,

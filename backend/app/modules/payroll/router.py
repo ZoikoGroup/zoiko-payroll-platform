@@ -138,7 +138,7 @@ from app.modules.payroll.schemas import (
     PRChristmasBonusCalculateRequest, PRChristmasBonusCalculateResponse,
     SalaryTdsClaimCreate, SalaryTdsClaimResponse, SalaryTdsClaimRejectRequest,
     EmployeeBenefitValuationCreate, EmployeeBenefitValuationResponse,
-    UKEmployeeReportGenerateRequest, UKTaxMonthReportGenerateRequest, UKTaxYearReportGenerateRequest, FREmployeeReportGenerateRequest, NLEmployeeReportGenerateRequest, JPDeclarationRecordRequest, UKEpsGenerateRequest,
+    UKEmployeeReportGenerateRequest, UKTaxMonthReportGenerateRequest, UKTaxYearReportGenerateRequest, FREmployeeReportGenerateRequest, NLEmployeeReportGenerateRequest, JPDeclarationRecordRequest, SAFinalSettlementStatementRequest, UKEpsGenerateRequest,
     CAPd7aGenerateRequest,
     GYMonthlyReportGenerateRequest, GYAnnualReportGenerateRequest,
     JMAnnualReportGenerateRequest,
@@ -3788,6 +3788,86 @@ def generate_jp_declaration_record(
     return service.generate_jp_declaration_record(
         db, current_user.organization_id, data.report_template_id, data.employee_id, data.tax_year,
         actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/saudi-arabia/reports/wps-wage-file", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Saudi Arabia WPS / Mudad wage file for a wage month — net pay per employee from committed runs plus the WPS file status",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sa_wps_wage_file(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sa_wps_wage_file(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/saudi-arabia/reports/gosi-register", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Saudi Arabia GOSI monthly contribution register — employee and employer shares by branch and employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sa_gosi_register(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sa_gosi_register(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/saudi-arabia/reports/gosi-joiner-leaver", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Saudi Arabia GOSI joiner / leaver notice for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sa_gosi_joiner_leaver(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sa_gosi_joiner_leaver(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/saudi-arabia/reports/gosi-wage-amendment", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Saudi Arabia GOSI wage amendment record — contributory wage changes effective in a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sa_gosi_wage_amendment(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sa_gosi_wage_amendment(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/saudi-arabia/reports/final-settlement-statement", response_model=GeneratedReportResponse,
+    response_model_by_alias=True,
+    summary="Generate the Saudi Arabia final settlement statement for an employee from the recorded final settlement",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sa_final_settlement_statement(
+    data: SAFinalSettlementStatementRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sa_final_settlement_statement(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
     )
 
 

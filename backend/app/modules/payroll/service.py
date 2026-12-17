@@ -11754,6 +11754,17 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # Japan employee declarations (Bug 39, 2026-12-17).
     **{t: [("employer_info", "Employer"), ("employee_info", "Employee")]
        for t in ("JP_DEPENDENTS_DECLARATION", "JP_SPOUSE_DECLARATION", "JP_INSURANCE_DECLARATION", "JP_HOUSING_LOAN_DECLARATION")},
+    # Saudi Arabia catalogue outputs (Bugs 40/41, 2026-12-17): monthly WPS / GOSI forms and the final settlement.
+    "SA_WPS_WAGE_FILE": [("employer_info", "Employer Information"), ("totals", "Wage Month Totals")],
+    "SA_GOSI_REGISTER": [("employer_info", "Employer Information"), ("totals", "GOSI Contributions for the Month")],
+    "SA_GOSI_JOINER_LEAVER": [("employer_info", "Employer Information"), ("totals", "Joiners and Leavers")],
+    "SA_GOSI_WAGE_AMENDMENT": [("employer_info", "Employer Information"), ("totals", "Contributory Wage Changes")],
+    "SA_FINAL_SETTLEMENT": [("employer_info", "Employer"), ("employee_info", "Employee")],
+    "SA_PAYSLIP": [
+        ("employer_info", "Employer Information"), ("employee_info", "Employee Information"), ("earnings", "Earnings"),
+        ("contributions", "GOSI (Employee)"), ("deductions", "Deductions and Net Pay"),
+        ("employer_contributions", "Employer Cost (GOSI)"),
+    ],
     "SG_PAYSLIP": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"), ("earnings", "Earnings"),
         ("contributions", "CPF / SHG (Employee)"), ("deductions", "Deductions and Net Pay"),
@@ -13270,6 +13281,7 @@ PR_W2PR_REPORT_TYPES = ("PR_W2PR", "PR_W2PR_SSA")
 PR_WITHHOLDING_CERTIFICATE_REPORT_TYPES = ("PR_499R4", "PR_499R4_1")
 
 
+SA_MONTH_REPORT_TYPES = ("SA_WPS_WAGE_FILE", "SA_GOSI_REGISTER", "SA_GOSI_JOINER_LEAVER", "SA_GOSI_WAGE_AMENDMENT")
 DO_MONTH_REPORT_TYPES = ("DO_IR3", "DO_IR4", "DO_TSS_SUIR", "DO_TSS_PAYMENT", "DO_TSS_NOVELTIES", "DO_INFOTEP")
 
 _CATALOG_GENERATORS = {
@@ -13319,6 +13331,9 @@ _CATALOG_GENERATORS = {
     # Japan (Bug 39, 2026-12-17): the employee declarations per employee and tax year.
     **{("JP", t): "jp_employee" for t in ("JP_DEPENDENTS_DECLARATION", "JP_SPOUSE_DECLARATION", "JP_INSURANCE_DECLARATION",
                                           "JP_HOUSING_LOAN_DECLARATION")},
+    # Saudi Arabia (Bugs 40/41, 2026-12-17): WPS / GOSI monthly forms per month, the final settlement per employee.
+    **{("SA", t): "sa_month" for t in SA_MONTH_REPORT_TYPES},
+    ("SA", "SA_FINAL_SETTLEMENT"): "sa_employee",
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -16802,6 +16817,350 @@ def generate_jp_declaration_record(db: Session, organization_id: int, report_tem
                  + ["Only the approved version is used by withholding / the year-end adjustment. My Number is never shown."],
     }
     return _save_employee_form(db, organization_id, template, employee, str(tax_year), rendered, actor_id)
+
+
+# ── Saudi Arabia: WPS, GOSI and final settlement reports (Bugs 40/41, 2026-12-17) ────────────────────────────────────
+# The Saudi catalogue's monthly authority outputs (WPS / Mudad wage file, GOSI contribution register, joiner / leaver
+# notice, wage amendment record) and the per-employee final settlement statement. Each reads what the Saudi ledgers
+# already hold — committed payslips, the WPS files, the GOSI liability, statutory profile versions and recorded final
+# settlements — and never recomputes a GOSI or EOS figure. IBANs and identity tokens are masked.
+
+SA_GOSI_DUE_DAY = 15                # GOSI for month M: within the first 15 days of M+1 (SADAD), pack row sa_gosi_due_day
+SA_WEEKEND_DAYS = (4, 5)            # Friday, Saturday
+
+
+def sa_previous_working_day(day: date) -> date:
+    """A Saudi weekend day (Friday / Saturday) moves back to the Thursday: GOSI is due *within* the first 15 days, so the
+    safe date is the last working day on or before it (public holidays are not modelled)."""
+    while day.weekday() in SA_WEEKEND_DAYS:
+        day -= timedelta(days=1)
+    return day
+
+
+def sa_gosi_due_date(year: int, month: int, due_day: int = SA_GOSI_DUE_DAY) -> date:
+    """GOSI contributions for month M: by the `due_day` of M+1, a Friday / Saturday moving back to the Thursday."""
+    import calendar as _calendar
+
+    y, m = year + (month == 12), month % 12 + 1
+    return sa_previous_working_day(date(y, m, min(int(due_day), _calendar.monthrange(y, m)[1])))
+
+
+def _sa_month_header(db: Session, organization_id: int, year: int, month: int) -> dict:
+    """Employer name, CR / establishment number and the GOSI employer profile (employer code, branch) in force for
+    the month."""
+    from app.modules.payroll.models import SaEmployerProfile
+    from app.core.authz.scopes import organization_scoped
+
+    period_start, period_end = _gy_month_date_range(year, month)
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    profile = (organization_scoped(db, SaEmployerProfile, organization_id)
+               .filter(SaEmployerProfile.effective_from <= period_end,
+                       or_(SaEmployerProfile.effective_to.is_(None), SaEmployerProfile.effective_to >= period_start))
+               .order_by(SaEmployerProfile.effective_from.desc(), SaEmployerProfile.id.desc()).first())
+    return {"employer_name": company.name if company else None, "employer_tax_no": company.tax_no if company else None,
+            "gosi_employer_code": profile.gosi_employer_code if profile else None,
+            "gosi_branch_code": profile.branch_code if profile else None}
+
+
+def _sa_employee_gosi_facts(db: Session, organization_id: int, employee_ids, as_of: date) -> dict:
+    """employee_id -> the Saudi statutory profile in force on `as_of` (GOSI registration status, masked registration
+    and identity tokens)."""
+    from app.modules.payroll.employee_validation import mask_identifier
+    from app.core.authz.scopes import organization_scoped
+
+    ids = list(employee_ids)
+    if not ids:
+        return {}
+    profiles = (organization_scoped(db, EmployeeStatutoryProfile, organization_id)
+                .filter(EmployeeStatutoryProfile.employee_id.in_(ids), EmployeeStatutoryProfile.country_code == "SA",
+                        EmployeeStatutoryProfile.effective_from <= as_of)
+                .order_by(EmployeeStatutoryProfile.effective_from, EmployeeStatutoryProfile.id).all())
+    out = {}
+    for p in profiles:                                  # ordered, so the last one on or before `as_of` wins
+        out[p.employee_id] = {"gosiRegistrationStatus": p.sa_gosi_registration_status,
+                              "gosiRegistrationDate": p.sa_gosi_registration_date.isoformat() if p.sa_gosi_registration_date else None,
+                              "gosiRegistrationRef": mask_identifier(p.sa_gosi_registration_token),
+                              "identityDocumentType": p.sa_identity_document_type,
+                              "identityRef": mask_identifier(p.sa_identity_token)}
+    return out
+
+
+def generate_sa_wps_wage_file(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """WPS / Mudad wage file for a wage month (SA-025): net pay per employee from committed Saudi runs paid in the month
+    (never a preview), the bank details masked, and for each run the WPS file built from it with its upload status and
+    observations — the bank / WPS evidence. A run with no WPS file yet is listed as not built."""
+    from app.modules.payroll import saudi_arabia_service as _sa
+    from app.modules.payroll.employee_validation import mask_iban, mask_identifier
+    from app.modules.payroll.models import SaWpsFile, SaWpsObservation
+
+    template = _do_month_template(db, report_template_id, "SA_WPS_WAGE_FILE", "generate_sa_wps_wage_file")
+    period_start, period_end = _gy_month_date_range(year, month)
+    runs = (db.query(PayrollRun)
+            .filter(PayrollRun.organization_id == organization_id, PayrollRun.pay_date >= period_start,
+                    PayrollRun.pay_date <= period_end, PayrollRun.status.in_(_sa.sa_committed_statuses()))
+            .order_by(PayrollRun.pay_date, PayrollRun.id).all())
+    rows, issues, run_rows = [], [], []
+    for run in runs:
+        items = (db.query(PayslipItem)
+                 .filter(PayslipItem.payroll_run_id == run.id, PayslipItem.country_code == "SA")
+                 .order_by(PayslipItem.employee_name, PayslipItem.id).all())
+        if not items:
+            continue
+        for item in items:
+            bank = _sa._sa_bank_details(item)
+            net = Decimal(str(item.net_pay or 0))
+            rows.append({"runId": run.id, "payDate": run.pay_date.isoformat(), "employeeId": item.employee_id,
+                         "employeeName": item.employee_name, "iban": mask_iban(bank["iban"]),
+                         "bankCode": bank["bankCode"], "accountNumber": mask_identifier(bank["accountNumber"]),
+                         "grossPay": float(item.gross_pay or 0), "netPay": float(net)})
+            if not bank["iban"]:
+                issues.append({"employeeId": item.employee_id, "employeeName": item.employee_name,
+                               "code": _sa.SA_WPS_OBSERVATION_MISSING_BANK, "description": "No Saudi IBAN recorded."})
+            if net <= 0:
+                issues.append({"employeeId": item.employee_id, "employeeName": item.employee_name,
+                               "code": _sa.SA_WPS_OBSERVATION_NON_POSITIVE_NET,
+                               "description": "Net pay is zero or negative — nothing to pay through WPS."})
+        files = (db.query(SaWpsFile)
+                 .filter(SaWpsFile.organization_id == organization_id, SaWpsFile.payroll_run_id == run.id)
+                 .order_by(SaWpsFile.created_at.desc(), SaWpsFile.id.desc()).all())
+        latest = files[0] if files else None
+        observations = (db.query(SaWpsObservation).filter(SaWpsObservation.wps_file_id == latest.id)
+                        .order_by(SaWpsObservation.employee_id).all()) if latest else []
+        run_rows.append({
+            "runId": run.id, "periodStart": run.period_start.isoformat(), "periodEnd": run.period_end.isoformat(),
+            "payDate": run.pay_date.isoformat(), "employeeCount": len(items),
+            "netPayTotal": round(sum(float(i.net_pay or 0) for i in items), 2),
+            "wpsFile": None if latest is None else {
+                "fileName": latest.file_name, "status": latest.status, "employeeCount": latest.employee_count,
+                "totalAmount": float(latest.total_amount or 0),
+                "submittedAt": latest.submitted_at.isoformat() if latest.submitted_at else None,
+                "acceptedAt": latest.accepted_at.isoformat() if latest.accepted_at else None,
+                "rejectedAt": latest.rejected_at.isoformat() if latest.rejected_at else None,
+                "rejectionReason": latest.rejection_reason,
+                "openObservations": sum(1 for o in observations if not o.resolved),
+            },
+            "wpsStatus": latest.status if latest else "NOT_BUILT",
+        })
+    box_values = {
+        **_sa_month_header(db, organization_id, year, month),
+        "total_employee_count": len({r["employeeId"] for r in rows}),
+        "total_gross_pay": round(sum(r["grossPay"] for r in rows), 2),
+        "total_net_pay": round(sum(r["netPay"] for r in rows), 2),
+        "total_runs": len(run_rows),
+    }
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "employeeRows": rows, "runs": run_rows, "issues": issues,
+        "knownGaps": ["The MHRSD / Mudad upload layout is not specified in the configuration document: this is the wage "
+                      "file content (net pay per employee per committed run) and the WPS file status recorded for it."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_sa_gosi_register(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                              actor_id: Optional[int] = None) -> GeneratedReport:
+    """GOSI monthly contribution register / liability (SA-022): employee and employer shares by branch and employee —
+    annuities (pension), SANED and occupational hazards — from the same committed payslips the GOSI liability is built
+    from, so the totals equal it. The due date is the Saudi pack's GOSI due day of the next month (a Friday / Saturday
+    moving back to the Thursday)."""
+    from app.modules.payroll import saudi_arabia_service as _sa
+    from app.modules.payroll.models import SaGosiLiability
+
+    template = _do_month_template(db, report_template_id, "SA_GOSI_REGISTER", "generate_sa_gosi_register")
+    month_start = date(year, month, 1)
+    header = _sa_month_header(db, organization_id, year, month)
+    z = Decimal("0")
+    by_employee: dict = {}
+    for item, snap in _sa.sa_gosi_month_items(db, organization_id, month_start):
+        e = by_employee.setdefault(item.employee_id, {"employeeName": item.employee_name, "contributoryWage": z,
+                                                      "grossPay": z, "pensionEmployee": z, "pensionEmployer": z,
+                                                      "sanedEmployee": z, "sanedEmployer": z, "ohEmployer": z})
+        e["grossPay"] += Decimal(str(item.gross_pay or 0))
+        e["contributoryWage"] += snap["contributory_wage"]
+        e["pensionEmployee"] += snap["pension_employee"]
+        e["pensionEmployer"] += snap["pension_employer"]
+        e["sanedEmployee"] += snap["saned_employee"]
+        e["sanedEmployer"] += snap["saned_employer"]
+        e["ohEmployer"] += snap["oh_employer"]
+    facts = _sa_employee_gosi_facts(db, organization_id, by_employee, _gy_month_date_range(year, month)[1])
+    branch = header["gosi_branch_code"] or "MAIN"
+    rows = []
+    for employee_id, e in by_employee.items():
+        employee_share = e["pensionEmployee"] + e["sanedEmployee"]
+        employer_share = e["pensionEmployer"] + e["sanedEmployer"] + e["ohEmployer"]
+        rows.append({"employeeId": employee_id, "employeeName": e["employeeName"], "branch": branch,
+                     "gosiRegistrationRef": (facts.get(employee_id) or {}).get("gosiRegistrationRef"),
+                     **{k: float(v) for k, v in e.items() if k != "employeeName"},
+                     "employeeShare": float(employee_share), "employerShare": float(employer_share),
+                     "totalDue": float(employee_share + employer_share)})
+    rows.sort(key=lambda r: (r["branch"], r["employeeName"] or ""))
+    total = lambda key: round(sum(r[key] for r in rows), 2)
+    totals = {k: total(k) for k in ("contributoryWage", "grossPay", "pensionEmployee", "pensionEmployer", "sanedEmployee",
+                                     "sanedEmployer", "ohEmployer", "employeeShare", "employerShare", "totalDue")}
+    branches = [{"branch": branch, "employeeCount": len(rows), **totals}] if rows else []
+    liability = (db.query(SaGosiLiability)
+                 .filter(SaGosiLiability.organization_id == organization_id,
+                         SaGosiLiability.contribution_month == month_start).first())
+    pack_due = _sa.sa_gosi_due_date(db, month_start)            # None when the pack carries no due day
+    due = sa_previous_working_day(pack_due) if pack_due else None
+    box_values = {
+        **header, "total_employee_count": len(rows), "total_contributory_wage": totals["contributoryWage"],
+        "total_employee_share": totals["employeeShare"], "total_employer_share": totals["employerShare"],
+        "total_due": totals["totalDue"],
+    }
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "employeeRows": rows, "branches": branches, "totals": totals,
+        "dueDate": due.isoformat() if due else None,
+        "liability": None if liability is None else {
+            "status": liability.status, "totalDue": float(liability.total_due or 0),
+            "matchesRegister": abs(float(liability.total_due or 0) - totals["totalDue"]) < 0.005,
+            "paidAt": liability.paid_at.isoformat() if liability.paid_at else None,
+            "paymentReference": liability.payment_reference},
+        "notes": ["Paid through SADAD within the first 15 days of the following month."]
+                 + ([] if due else ["The Saudi pack in force carries no GOSI due day, so no due date is shown."])
+                 + ([] if liability else ["The GOSI liability for this month has not been built yet (Saudi Arabia → "
+                                          "GOSI liabilities), so the payment status is not shown."]),
+        "knownGaps": ["Branches come from the GOSI employer profile in force (one branch per employer profile); "
+                      "per-employee branch assignment is not stored."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_sa_gosi_joiner_leaver(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                   actor_id: Optional[int] = None) -> GeneratedReport:
+    """GOSI joiner / leaver notice: Saudi employees who joined or left in the month, with their GOSI registration status
+    from the statutory profile. Registering (or ending) a worker with GOSI is an operational task — committing payroll
+    does not register anyone — so each row shows whether the profile records it as done."""
+    from app.core.authz.scopes import organization_scoped
+
+    template = _do_month_template(db, report_template_id, "SA_GOSI_JOINER_LEAVER", "generate_sa_gosi_joiner_leaver")
+    period_start, period_end = _gy_month_date_range(year, month)
+    employees = organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.country_code == "SA",
+        or_(PayrollEmployee.date_of_joining.between(period_start, period_end),
+            PayrollEmployee.date_of_leaving.between(period_start, period_end)),
+    ).all()
+    facts = _sa_employee_gosi_facts(db, organization_id, [e.id for e in employees], period_end)
+    rows = []
+    for emp in employees:
+        f = facts.get(emp.id) or {}
+        for kind, day in (("JOINER", emp.date_of_joining), ("LEAVER", emp.date_of_leaving)):
+            if day and period_start <= day <= period_end:
+                registered = (f.get("gosiRegistrationStatus") or "").upper() == "REGISTERED"
+                rows.append({"employeeId": emp.id, "employeeName": emp.name, "employeeCode": emp.employee_code,
+                             "event": kind, "eventDate": day.isoformat(), **f,
+                             "actionNeeded": ("Register the worker with GOSI" if kind == "JOINER" and not registered
+                                              else "End the worker's GOSI registration" if kind == "LEAVER"
+                                              else None)})
+    rows.sort(key=lambda r: (r["eventDate"], r["employeeName"] or ""))
+    box_values = {
+        **_sa_month_header(db, organization_id, year, month),
+        "total_joiners": sum(1 for r in rows if r["event"] == "JOINER"),
+        "total_leavers": sum(1 for r in rows if r["event"] == "LEAVER"),
+    }
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "events": rows,
+        "notes": ["An operational task: committing payroll does not register a worker with GOSI. Notify GOSI within "
+                  "its timing requirements."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_sa_gosi_wage_amendment(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                                    actor_id: Optional[int] = None) -> GeneratedReport:
+    """GOSI wage amendment record: every change of a Saudi employee's registered contributory wage taking effect in the
+    month, from the effective-dated statutory profile versions — the old and new wage, the effective date and the GOSI
+    reference recorded with it. A worker's first recorded wage is a registration, not an amendment."""
+    from app.core.authz.scopes import organization_scoped
+
+    template = _do_month_template(db, report_template_id, "SA_GOSI_WAGE_AMENDMENT", "generate_sa_gosi_wage_amendment")
+    period_start, period_end = _gy_month_date_range(year, month)
+    profiles = (organization_scoped(db, EmployeeStatutoryProfile, organization_id)
+                .filter(EmployeeStatutoryProfile.country_code == "SA")
+                .order_by(EmployeeStatutoryProfile.employee_id, EmployeeStatutoryProfile.effective_from,
+                          EmployeeStatutoryProfile.id).all())
+    previous: dict = {}
+    changes = []
+    for p in profiles:
+        if p.sa_contributory_wage is None:
+            continue
+        before = previous.get(p.employee_id)
+        previous[p.employee_id] = p
+        if before is None or Decimal(str(before.sa_contributory_wage)) == Decimal(str(p.sa_contributory_wage)):
+            continue
+        effective = p.sa_contributory_wage_effective_from or p.effective_from
+        if period_start <= effective <= period_end:
+            changes.append((p, before, effective))
+    names = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id)
+             .filter(PayrollEmployee.id.in_([p.employee_id for p, _b, _e in changes])).all()} if changes else {}
+    rows = []
+    for p, before, effective in changes:
+        emp = names.get(p.employee_id)
+        old, new = Decimal(str(before.sa_contributory_wage)), Decimal(str(p.sa_contributory_wage))
+        rows.append({"employeeId": p.employee_id, "employeeName": emp.name if emp else None,
+                     "employeeCode": emp.employee_code if emp else None, "effectiveFrom": effective.isoformat(),
+                     "previousWage": float(old), "newWage": float(new), "change": float(new - old),
+                     "gosiReference": p.sa_contributory_wage_gosi_ref, "reason": p.reason,
+                     "gosiReferenceMissing": not p.sa_contributory_wage_gosi_ref})
+    rows.sort(key=lambda r: (r["effectiveFrom"], r["employeeName"] or ""))
+    box_values = {**_sa_month_header(db, organization_id, year, month), "total_amendments": len(rows),
+                  "total_missing_reference": sum(1 for r in rows if r["gosiReferenceMissing"])}
+    rendered = _do_month_base(db, template, year, month, box_values)
+    rendered.update({
+        "amendments": rows,
+        "notes": ["Each change of the registered contributory wage must be amended with GOSI, effective-dated, with the "
+                  "GOSI reference recorded on the employee's Saudi profile."],
+    })
+    return _save_do_month_report(db, organization_id, template, year, month, rendered, actor_id)
+
+
+def generate_sa_final_settlement_statement(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                                           actor_id: Optional[int] = None) -> GeneratedReport:
+    """Final settlement statement (Labour Law Arts. 84–88): the employee's latest recorded final settlement — EOS award,
+    unused leave, notice, repatriation, other dues, deductions and net payable — with its deadline (one week after an
+    employer termination, two weeks after a resignation), status and payment. Refused when none is recorded."""
+    from app.modules.payroll.models import SaFinalSettlement
+    from app.core.authz.scopes import organization_scoped
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, "SA_FINAL_SETTLEMENT")
+    if (employee.country_code or "").upper() != "SA":
+        raise BadRequestException("The final settlement statement is only for employees whose country is Saudi Arabia.")
+    row = (organization_scoped(db, SaFinalSettlement, organization_id)
+           .filter(SaFinalSettlement.employee_id == employee.id)
+           .order_by(SaFinalSettlement.termination_date.desc(), SaFinalSettlement.id.desc()).first())
+    if row is None:
+        raise BadRequestException(
+            f"{employee.name} has no final settlement recorded. Record it first (Saudi Arabia → Final settlements); "
+            "the statement prints the recorded settlement.")
+    money = lambda v: float(v or 0)
+    paid_on = row.paid_at.date() if row.paid_at else None
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code,
+                     "jobTitle": employee.designation,
+                     "startDate": employee.date_of_joining.isoformat() if employee.date_of_joining else None},
+        "settlement": {
+            "terminationDate": row.termination_date.isoformat(), "terminationType": row.termination_type,
+            "noticeGiven": bool(row.notice_given), "noticePeriodDays": row.notice_period_days,
+            "lines": [{"label": "End-of-service award", "amount": money(row.eos_award)},
+                      {"label": f"Unused leave ({row.unused_leave_days or 0} days)", "amount": money(row.unused_leave_pay)},
+                      {"label": "Notice pay", "amount": money(row.notice_pay)},
+                      {"label": "Repatriation", "amount": money(row.repatriation_pay)},
+                      {"label": "Other dues", "amount": money(row.other_dues)}],
+            "totalDue": money(row.total_due), "deductions": money(row.deductions), "netPayable": money(row.net_payable),
+            "deadline": row.deadline_date.isoformat(), "status": row.status,
+            "paidOn": paid_on.isoformat() if paid_on else None, "paymentReference": row.payment_reference,
+            "paidLate": bool(paid_on and paid_on > row.deadline_date),
+        },
+        "notes": ["Employer termination: settle within one week; resignation: within two weeks."]
+                 + ([] if row.status == "PAID" else [f"This settlement is {row.status}, not yet paid."]),
+    }
+    return _save_employee_form(db, organization_id, template, employee, str(row.termination_date.year), rendered, actor_id)
 
 
 # ── Singapore: Appendix 8A benefits-in-kind (Bug 35, 2026-12-17) ─────────────────────────────────────────────────────

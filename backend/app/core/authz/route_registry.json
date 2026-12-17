@@ -22227,6 +22227,112 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/saudi-arabia/reports/final-settlement-statement",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "final-settlement-statement",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_sa_final_settlements",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/saudi-arabia/reports/gosi-joiner-leaver",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "gosi-joiner-leaver",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/saudi-arabia/reports/gosi-register",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "gosi-register",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_statutory_profiles",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/saudi-arabia/reports/gosi-wage-amendment",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "gosi-wage-amendment",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/saudi-arabia/reports/wps-wage-file",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "wps-wage-file",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_sa_wps_observations",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/saudi-arabia/runs/{run_id}/eos-accrual",
    "data_class": "worker",
    "action": "create",

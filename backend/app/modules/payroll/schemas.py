@@ -3183,6 +3183,11 @@ class JPDeclarationRecordRequest(BaseModel):
     tax_year: int
 
 
+class SAFinalSettlementStatementRequest(BaseModel):
+    report_template_id: int
+    employee_id: int
+
+
 class NLEmployeeReportGenerateRequest(BaseModel):
     report_template_id: int
     employee_id: int

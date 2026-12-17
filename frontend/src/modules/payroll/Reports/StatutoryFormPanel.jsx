@@ -36,6 +36,11 @@ import {
   generateSeSlpAnnual,
   generateSgAppendix8a,
   generateJpDeclarationRecord,
+  generateSaWpsWageFile,
+  generateSaGosiRegister,
+  generateSaGosiJoinerLeaver,
+  generateSaGosiWageAmendment,
+  generateSaFinalSettlementStatement,
   generateCaEmployeeForm,
   generateGyForm2,
   generateIndiaForm122,
@@ -78,6 +83,8 @@ import INForm138Panel from "./INForm138Panel";
 //   se_month / se_year        Sweden AGI main statement and pension premiums per month / SLP reconciliation per year
 //   sg_year                   Singapore IR8A Appendix 8A (benefits-in-kind) per income year
 //   jp_employee               Japan employee tax declaration record per employee and tax year
+//   sa_month / sa_employee    Saudi Arabia WPS wage file, GOSI register, joiner / leaver, wage amendment per month /
+//                             final settlement statement per employee
 //   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
 //                             NIS remittance) or per year (PAYE annual return / TD4 summary)
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
@@ -248,6 +255,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate,
         fr_employee: generateFrCertificatTravail, nl_employee: generateNlModelOpgaaf,
         bb_employee: generateBbNisTerminationCertificate, ie_employee: generateIeRpnRecord,
+        sa_employee: generateSaFinalSettlementStatement,
       };
       // UK (Bug 19): a P60 covers the tax year to 5 April; a P45 runs to the employee's leaving date.
       const ukAsOf = () => {
@@ -356,6 +364,10 @@ const PERIOD_GENERATORS = {
   SE_PENSION_PREMIUM: ["month", generateSePensionPremium],
   SE_SLP_ANNUAL: ["year", generateSeSlpAnnual],
   SG_APPENDIX_8A: ["year", generateSgAppendix8a],
+  SA_WPS_WAGE_FILE: ["month", generateSaWpsWageFile],
+  SA_GOSI_REGISTER: ["month", generateSaGosiRegister],
+  SA_GOSI_JOINER_LEAVER: ["month", generateSaGosiJoinerLeaver],
+  SA_GOSI_WAGE_AMENDMENT: ["month", generateSaGosiWageAmendment],
   PR_499R1B: ["quarter", generatePr499r1b],
   PR_941: ["quarter", generatePr941],
   PR_DTRH_QUARTERLY: ["quarter", generatePrDtrhQuarterly],
@@ -495,7 +507,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
-    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "ie_employee", "jp_employee",
+    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "ie_employee", "jp_employee", "sa_employee",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -532,7 +544,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "pr_quarter", "pr_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "pr_quarter", "pr_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

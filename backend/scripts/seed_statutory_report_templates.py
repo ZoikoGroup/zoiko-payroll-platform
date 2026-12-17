@@ -4227,9 +4227,114 @@ def _sa_templates():
     }
 
 
+def _sa_catalogue_templates():
+    """Bug 40 (2026-12-17): the Saudi catalogue's outputs, kept apart from the generic register / GOSI summary /
+    statement set. The WPS wage file, GOSI register, joiner / leaver notice and wage amendment record are monthly
+    (their own generators; totals columns are placeholders the generator fills, the same convention as the Dominican
+    Republic); the final settlement statement is per employee; the payslip is per payroll run (generic generator)."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tax_no", "GOSI Establishment No. / CR", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    month_employer = ("employer_info", "Employer Information", employer[2] + [
+        ("gosi_employer_code", "GOSI Employer Code", "text", "PAYSLIP_ITEM", "gross_pay", None),
+        ("gosi_branch_code", "GOSI Branch", "text", "PAYSLIP_ITEM", "gross_pay", None),
+    ])
+
+    def placeholders(*fields):      # (key, label, type): values computed by the SA generator; column is a placeholder
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    def month(key, name, report_type, description, totals_label, *totals):
+        return {key: dict(name=name, report_type=report_type, scope="AGGREGATE", description=description,
+                          components=[month_employer, ("totals", totals_label, placeholders(*totals))])}
+
+    return {
+        **month("SA-WPS-WAGE-FILE", "WPS / Mudad Wage File", "SA_WPS_WAGE_FILE",
+                "Per wage month: net pay per employee from committed payroll only (never a preview), bank details "
+                "masked, and the WPS file status and observations recorded for each run.",
+                "Wage Month Totals", ("total_employee_count", "Employees", "number"), ("total_runs", "Payroll Runs", "number"),
+                ("total_gross_pay", "Total Gross Pay", "currency"), ("total_net_pay", "Total Net Pay", "currency")),
+        **month("SA-GOSI-REGISTER", "GOSI Monthly Contribution Register / Liability", "SA_GOSI_REGISTER",
+                "Monthly, due within the first 15 days of the following month (paid via SADAD): employee and employer "
+                "shares by branch and employee — annuities, SANED and occupational hazards.",
+                "GOSI Contributions for the Month", ("total_employee_count", "Employees", "number"),
+                ("total_contributory_wage", "Total Contributory Wage", "currency"),
+                ("total_employee_share", "Employee Share", "currency"),
+                ("total_employer_share", "Employer Share", "currency"), ("total_due", "Total GOSI Due", "currency")),
+        **month("SA-GOSI-JOINER-LEAVER", "GOSI Joiner / Leaver Notice", "SA_GOSI_JOINER_LEAVER",
+                "On event: workers who joined or left in the month and their GOSI registration status — an operational "
+                "task, payroll commit does not register a worker.",
+                "Joiners and Leavers", ("total_joiners", "Joiners", "number"), ("total_leavers", "Leavers", "number")),
+        **month("SA-GOSI-WAGE-AMENDMENT", "GOSI Wage Amendment Record", "SA_GOSI_WAGE_AMENDMENT",
+                "On event: each change of the registered contributory wage, effective-dated with the GOSI reference.",
+                "Contributory Wage Changes", ("total_amendments", "Wage Amendments", "number"),
+                ("total_missing_reference", "Without GOSI Reference", "number")),
+        "SA-PAYSLIP": dict(
+            name="Payslip", report_type="SA_PAYSLIP", scope="PER_EMPLOYEE",
+            description="Every pay run (Arabic / English capable): basic, housing, variable pay, deductions, employee "
+                        "GOSI and net pay, plus the employer's GOSI cost.",
+            components=[
+                ("employer_info", "Employer Information", employer[2] + [
+                    ("period_label", "Pay Period", "text", "PAYROLL_RUN", "period_label", None),
+                    ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None)]),
+                ("employee_info", "Employee Information", [
+                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+                    ("designation", "Designation", "text", "PAYSLIP_ITEM", "designation", None)]),
+                ("earnings", "Earnings", [
+                    _col("basic_salary", "Basic Salary", "basic_salary"),
+                    _col("housing_allowance", "Housing Allowance", "hra"),
+                    _col("other_allowances", "Other Allowances", "special_allowance"),
+                    _col("overtime", "Overtime", "overtime"),
+                    _col("variable_pay", "Variable Pay", "additional_compensation"),
+                    _col("gross_pay", "Gross Pay", "gross_pay")]),
+                ("contributions", "GOSI (Employee)", [
+                    _col("annuities_employee", "GOSI Annuities (Employee)", "employee_pension"),
+                    _col("saned_employee", "SANED Unemployment Insurance (Employee)", "social_security")]),
+                ("deductions", "Deductions and Net Pay", [
+                    _col("total_deductions", "Total Deductions", "total_deductions"),
+                    _col("net_pay", "Net Pay", "net_pay")]),
+                ("employer_contributions", "Employer Cost (GOSI)", [
+                    _col("annuities_employer", "GOSI Annuities (Employer)", "employer_pension"),
+                    _col("saned_employer", "SANED Unemployment Insurance (Employer)", "employer_social_security"),
+                    _col("occupational_hazard", "Occupational Hazards (Employer)", "employer_occupational_hazard")]),
+            ]),
+        "SA-FINAL-SETTLEMENT": dict(
+            name="Final Settlement Statement", report_type="SA_FINAL_SETTLEMENT", scope="PER_EMPLOYEE",
+            description="On event: salary, leave and end-of-service award from the recorded final settlement — within one "
+                        "week of an employer termination, two weeks of a resignation.",
+            components=[employer, ("employee_info", "Employee", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None)])]),
+    }
+
+
+def sa_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Saudi Arabia's 2026 GOSI contributions (Bug 41,
+    2026-12-17): month M by the 15th of M+1, a Friday / Saturday moving back to the Thursday (owner decision: within the
+    first 15 days). Shown on the GOSI register. WPS has no fixed date in the catalogue, so it has no rows. Draft for
+    review."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    return [("SA_GOSI_REGISTER", f"2026-{m:02d}",
+             date(2026, m, _calendar.monthrange(2026, m)[1]).strftime("%B 2026") + " — GOSI contributions",
+             service.sa_gosi_due_date(2026, m)) for m in range(1, 13)]
+
+
 def seed_saudi_arabia(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
     print("Seeding Saudi Arabia report templates (ZP-SA-ENG-001, Draft)...")
-    return _seed_country(db, "SA", "2026", "GOSI", "ZP-SA-ENG-001 v1.0", _sa_templates())
+    seeded = _seed_country(db, "SA", "2026", "GOSI", "ZP-SA-ENG-001 v1.0", _sa_templates())
+    _seed_country(db, "SA", "2026", "GOSI / MHRSD", "ZP-SA-ENG-001 v1.0", _sa_catalogue_templates())
+    rows = sa_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="SA", reportType=report_type, reportingYear="2026",
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
+    print(f"  Saudi Arabia filing calendar: {len(rows)} due dates (Draft, upserted).")
+    return seeded
 
 
 # United Arab Emirates ───────────────────────────────────────────────────────
