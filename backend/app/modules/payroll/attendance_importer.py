@@ -78,6 +78,8 @@ ATTENDANCE_HEADER_MAP: Dict[str, str] = {
     "leave type": "leave_type",
     "leave": "leave_type",
     "half day": "is_half_day",
+    "ot hours": "overtime_minutes",
+    "overtime hours": "overtime_minutes",
     "is half day": "is_half_day",
     # Hours & Breaks
     "hours": "hours",
@@ -203,6 +205,15 @@ def normalize_att_hours(val: Any) -> str:
         return str(round(max(0.0, fval), 2))
     except ValueError:
         return "0.0"
+
+
+def normalize_att_overtime(val: Any) -> Optional[int]:
+    """An "OT hours" cell in minutes; blank or not a number of hours = None (automatic), 0 = no overtime that day."""
+    try:
+        hours = Decimal(str(val).strip())
+    except ArithmeticError:
+        return None
+    return int((hours * 60).to_integral_value()) if hours.is_finite() and 0 <= hours <= 24 else None
 
 
 def normalize_att_decimal(val: Any) -> Decimal:
@@ -341,6 +352,8 @@ def stream_xlsx_records(
                             raw_leave_type = cell_val
                         elif field_name == "is_half_day":
                             row_data["is_half_day"] = bool(cell_val)
+                        elif field_name == "overtime_minutes":
+                            row_data["overtime_minutes"] = normalize_att_overtime(cell_val)
                         elif field_name == "hours":
                             row_data["hours"] = normalize_att_hours(cell_val)
                         elif field_name == "rewards":
@@ -543,6 +556,8 @@ def process_attendance_chunk(
             existing.bonus = r.get("bonus", Decimal("0"))
             existing.other_compensation = r.get("other_compensation", Decimal("0"))
             existing.notes = r.get("notes")
+            if r.get("overtime_minutes") is not None:      # no OT column, or a blank cell: keep what is saved
+                existing.overtime_minutes = r["overtime_minutes"]
             results.append(existing)
         else:
             new_record = PayrollAttendanceRecord(
@@ -559,6 +574,7 @@ def process_attendance_chunk(
                 bonus=r.get("bonus", Decimal("0")),
                 other_compensation=r.get("other_compensation", Decimal("0")),
                 notes=r.get("notes"),
+                overtime_minutes=r.get("overtime_minutes"),
             )
             db.add(new_record)
             results.append(new_record)

@@ -144,3 +144,37 @@ def test_inactive_employees_are_still_skipped(db, organization):
     i = _employee(db, organization, "I1", active=False)
     res = _save(db, organization, [_row(i, D1)])
     assert res["saved"] == 0 and res["skipped"] == 1
+
+
+def test_overtime_override_is_saved_kept_and_cleared(db, organization):
+    from app.modules.payroll.models import PayrollAttendanceRecord
+
+    a = _employee(db, organization, "OT1")
+    saved = lambda: db.query(PayrollAttendanceRecord).filter_by(employee_id=a.id, date=D1).one().overtime_minutes
+    _save(db, organization, [_row(a, D1, hours="10")])
+    assert saved() is None, "an old client that never sends it leaves overtime automatic"
+    res = _save(db, organization, [{**_row(a, D1, hours="10"), "overtimeMinutes": 60}])
+    assert saved() == 60 and res["overwritten"] == 1 and res["records"][0]["overtime_minutes"] == 60
+    _save(db, organization, [_row(a, D1, hours="11")])
+    assert saved() == 60, "not sent = kept"
+    _save(db, organization, [{**_row(a, D1, hours="11"), "overtimeMinutes": None}])
+    assert saved() is None
+
+
+def test_overtime_override_is_refused_in_a_paid_run(db, organization):
+    from app.core.exceptions import BadRequestException
+
+    a = _employee(db, organization, "OT2")
+    _save(db, organization, [_row(a, D1, hours="10")])
+    _run(db, organization, [a], "Paid", code="R-OT")
+    with pytest.raises(BadRequestException):
+        _save(db, organization, [{**_row(a, D1, hours="10"), "overtimeMinutes": 0}])
+
+
+def test_a_repeated_employee_and_day_is_stored_once(db, organization):
+    from app.modules.payroll.models import PayrollAttendanceRecord
+    emp, day = _employee(db, organization, "D1"), date(2026, 1, 5)
+    for _ in range(2):                                  # a new day, then a day that already has a record
+        res = _save(db, organization, [_row(emp, day, hours="8"), _row(emp, day, hours="6")])
+        assert (res["saved"], res["skipped"]) == (1, 1) and "already has a row" in res["skippedDetails"][0]["reason"]
+        assert [r.hours for r in db.query(PayrollAttendanceRecord).all()] == ["8"]

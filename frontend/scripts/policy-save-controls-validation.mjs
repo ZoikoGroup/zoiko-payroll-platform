@@ -28,4 +28,28 @@ w.pop(); assert.equal(w.pushes, 3, "Back keeps warning after a cancel");
 ok = true; w.pop(); assert.equal(w.backs, 1, "confirm leaves (one more Back)"); assert.equal(w.listeners.length, 0, "guard removed after leaving");
 w = fakeWin(); const off2 = installBackGuard(w, () => false); off2(); w.pop(); assert.equal(w.pushes, 1, "removed guard does nothing"); off();
 assert.ok(pol.includes("installBackGuard(window"), "page installs the Back guard only while dirty");
+
+// Employee Categories and Leave & Overtime belong to the organization: paid leave moved, no locks, no Super Admin copy.
+import { categoryHelp, categoryProblems, categorySummary, changedCategories, draftChanges, policyTabIndex } from "../src/modules/payroll/PayrollPolicy/policyMath.js";
+const src = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
+const cats = src("modules/payroll/PayrollPolicy/EmployeeCategoriesTab.jsx"), leave = src("modules/payroll/PayrollPolicy/LeaveOvertimeTab.jsx");
+assert.ok(!cats.includes("paidLeaveEligible") && leave.includes("paidLeaveEligible"), "paid leave is under Leave & Overtime only");
+for (const text of [cats, leave]) assert.ok(!/policyLocks|LockNote|isIntern/.test(text), "no Super Admin lock and no Intern exception");
+assert.ok(!/employee_categories|overtime_rule/.test(src("pages/PolicyModule/shared/PolicyLayout.jsx")), "Super Admin screen no longer edits them");
+
+const full = { category: "full_time", workingDays: 5, expectedHours: 8, minimumHours: 4, graceTimeMinutes: 10, expectedWeeklyHours: null, paidLeaveEligible: true };
+const free = { ...full, category: "freelancer", workingDays: 0, expectedHours: 0, minimumHours: 0 };
+assert.equal(categorySummary(full), "5 d/wk · 8h/day · 40h/wk");
+assert.equal(categoryHelp(full), "5 days × 8h = 40h/week · about 173h/month");
+assert.ok(categoryHelp({ ...full, expectedWeeklyHours: "37.5" }).startsWith("37.5h/week (your own value)"));
+assert.equal(categorySummary(free), "No fixed schedule"); assert.deepEqual(categoryProblems(free), {});
+assert.deepEqual(Object.keys(categoryProblems({ ...full, workingDays: 8, expectedHours: "", graceTimeMinutes: -1, expectedWeeklyHours: 169 })),
+  ["workingDays", "expectedHours", "graceTimeMinutes", "expectedWeeklyHours"]);
+assert.ok(categoryProblems({ ...full, minimumHours: 9 }).minimumHours && categoryProblems({ ...full, expectedHours: "7.5" }).expectedHours.includes("whole"));
+const old = { ...free, expectedHours: 160 };                        // saved before the limits existed
+assert.deepEqual(changedCategories([{ ...full, paidLeaveEligible: false }, old], [full, old]), [], "an old value never blocks another change");
+const saved = { employeeCategories: [full, free] };
+assert.deepEqual(draftChanges({ employeeCategories: [full, { ...free, paidLeaveEligible: false }] }, saved), [{ tab: 2, label: "Paid leave" }]);
+assert.deepEqual(draftChanges({ employeeCategories: [{ ...full, workingDays: 6 }, free], name: "x" }, saved), [{ tab: 1, label: "Employee categories" }, { tab: 0, label: "Policy name" }]);
+assert.deepEqual(["leave-overtime", "INTEGRATIONS", "nope", null].map(policyTabIndex), [2, 3, 0, 0]);
 console.log("policy save-controls validation passed");

@@ -2397,6 +2397,8 @@ class PayrollAttendanceRecord(Base):
     # Link to PayrollLeaveRequest when status == "leave"
     leave_request_id  = Column(Integer, ForeignKey("payroll_leave_requests.id"), nullable=True, index=True)
     is_half_day       = Column(Boolean, default=False, nullable=False)
+    # Overtime override for this day (migration d1a7e3c9f5b6): NULL = worked out from the hours, 0 = none, n = at most n minutes.
+    overtime_minutes  = Column(Integer, nullable=True)
 
     created_at        = Column(DateTime(timezone=True), server_default=func.now())
     updated_at        = Column(DateTime(timezone=True), onupdate=func.now())

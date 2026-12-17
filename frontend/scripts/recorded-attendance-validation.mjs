@@ -15,7 +15,7 @@ assert.deepEqual(savedEmployeeIds([{ employeeId: 3 }, { employeeId: 3 }, { emplo
 const page = readFileSync(new URL("../src/modules/payroll/Attendance/AttendancePage.jsx", import.meta.url), "utf8");
 const overview = page.slice(page.indexOf('activeTab === "overview" && ('));
 assert.ok(overview.indexOf("<RecordedAttendanceSection") > -1 && overview.indexOf("<RecordedAttendanceSection") < overview.indexOf("Attendance for {formatDisplayDate(date)}"), "Overview: recorded section above the entry form");
-const bulk = page.slice(page.indexOf('activeTab === "bulk" && sourceFlags.manual'));
+const bulk = page.slice(page.indexOf('activeTab === "bulk" && !noAttendanceSource(sourceFlags)'));
 assert.ok(bulk.includes("Bulk Attendance Generation") && !bulk.includes("<RecordedAttendanceSection"), "Bulk: no recorded section");
 assert.ok(page.includes("setJustSavedIds(savedEmployeeIds(records))") && page.includes("setRecordedScrollKey"), "after a save: highlight + scroll");
 assert.ok(page.includes("sortedVisibleRecords.map(") && page.includes("selectableEmployees(sortedVisibleRecords)"), "lists sort recorded first");

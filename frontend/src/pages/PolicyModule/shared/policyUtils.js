@@ -44,33 +44,15 @@ export function emptyForm(country, state, packType) {
 // ── Policy Defaults (org-admin policy field defaults + override locks) ──
 // Same field taxonomy as payroll/policy/models.py's PayrollPolicy — no new
 // vocabulary invented here, just default values + an allowOverride flag
-// layered on top of the same calculation_mode / employee_categories /
-// overtime_rule / allowance_components fields Organization Admin already edits.
+// layered on top of the same calculation_mode / allowance_components fields Organization Admin already edits.
 //
 // These are the DEFAULT (shared) field lists every jurisdiction page uses
 // unless it explicitly overrides one via its own config — see
-// PolicyLayout.jsx's `categoryFields`/`overtimeFields`/`payTypeChoices`
-// props. No jurisdiction overrides any of these today (no real per-country
+// PolicyLayout.jsx's `payTypeChoices` prop. No jurisdiction overrides any of these today (no real per-country
 // policy divergence exists in the backend yet), so every page currently
 // renders identically — the override slot exists so a future
 // jurisdiction-specific field can be added to ONE country's file without
 // touching this shared default or any other country's file.
-export const CATEGORY_KEYS = ["full_time", "part_time", "intern", "contract", "consultant", "freelancer"];
-export const DEFAULT_CATEGORY_FIELDS = [
-  { key: "working_days", label: "Working Days", type: "number" },
-  // Label only — the stored key stays "expected_hours" on purpose. The
-  // Org Admin side (PayrollPolicyPage.jsx) reads this exact key for its
-  // own lock/inheritance display and isn't part of this relabel.
-  { key: "expected_hours", label: "Minimum Weekly Working Hours", type: "number" },
-  { key: "minimum_hours", label: "Minimum Hours", type: "number" },
-  { key: "paid_leave_eligible", label: "Paid Leave Eligible", type: "boolean" },
-];
-export const DEFAULT_OVERTIME_FIELDS = [
-  { key: "enabled", label: "Overtime Enabled", type: "boolean" },
-  { key: "minimum_overtime_minutes", label: "Minimum OT Minutes", type: "number" },
-  { key: "approval_required", label: "Approval Required", type: "boolean" },
-];
-
 // "Pay Type" — additive policyDefaults key alongside Calculation Mode, same
 // LockableField/Overridable pattern. Not wired into any calculation yet
 // (out of scope) — the existing PayrollEmployee.pay_frequency field used by

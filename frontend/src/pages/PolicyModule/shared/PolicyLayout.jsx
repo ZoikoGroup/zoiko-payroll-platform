@@ -5,10 +5,10 @@ import { useToast } from "../../../context/ToastContext";
 import StatusPill from "../../../components/StatusPill";
 import { upsertCompliancePolicy, getCompliancePolicyVersions } from "../../../service/superAdminService";
 import { COUNTRY_CODE_TO_ROUTE } from "../../JurisdictionCompliance";
-import { CALCULATION_MODE_LABELS, EMPLOYEE_CATEGORY_LABELS } from "../../../service/payrollService";
+import { CALCULATION_MODE_LABELS } from "../../../service/payrollService";
 import {
   STATUS_OPTIONS, STATUS_PILL_MAP, inputClass, emptyForm, slugify,
-  CATEGORY_KEYS, DEFAULT_CATEGORY_FIELDS, DEFAULT_OVERTIME_FIELDS, DEFAULT_PAY_TYPE_CHOICES,
+  DEFAULT_PAY_TYPE_CHOICES,
   getLockNode, setLockNode,
 } from "./policyUtils";
 import {
@@ -26,7 +26,7 @@ function _bumpVersion(v) {
 // Shared Policy-pack authoring layout for every jurisdiction — the
 // per-jurisdiction PolicyModule pages (INPolicyPage.jsx, USPolicyPage.jsx,
 // ...) are thin wrappers around this, each passing its own `country`/
-// `countryName` and (optionally) its own `categoryFields`/`overtimeFields`/
+// `countryName` and (optionally) its own
 // `payTypeChoices`/`extraSections` overrides — mirroring how
 // JurisdictionLayout.jsx is the one shared shell every Tax compliance page
 // wraps with its own config object. No jurisdiction overrides any of the
@@ -56,8 +56,6 @@ export default function PolicyLayout({
   // unchanged. A territory without states (Hong Kong) hides the State field;
   // `allowanceLabel` names the hra_pct component in local terms.
   hasStates = true, allowanceLabel = "HRA",
-  categoryFields = DEFAULT_CATEGORY_FIELDS,
-  overtimeFields = DEFAULT_OVERTIME_FIELDS,
   payTypeChoices = DEFAULT_PAY_TYPE_CHOICES,
   extraSections,
 }) {
@@ -377,46 +375,9 @@ export default function PolicyLayout({
           </div>
         </Section>
 
-        <Section
-          title="Employee Categories"
-          description="Default working-hours and leave-eligibility rules per employment type — each can be locked or left overridable independently."
-        >
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {CATEGORY_KEYS.map((category) => (
-              <div key={category} className="rounded-lg border border-border-light p-3">
-                <p className="mb-2.5 text-xs font-semibold text-foreground">{EMPLOYEE_CATEGORY_LABELS[category]}</p>
-                <div className="space-y-2">
-                  {categoryFields.map((field) => (
-                    <LockableField
-                      key={field.key}
-                      label={field.label}
-                      node={getLockNode(form.policyDefaults, ["employee_categories", category, field.key])}
-                      type={field.type}
-                      onChangeValue={(value) => setLockNode(setForm, ["employee_categories", category, field.key], { value })}
-                      onChangeAllow={(allowOverride) => setLockNode(setForm, ["employee_categories", category, field.key], { allowOverride })}
-                    />
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </Section>
-
-        <Section title="Additional Policy Configuration" description="Overtime eligibility and approval defaults.">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {overtimeFields.map((field) => (
-              <LockableField
-                key={field.key}
-                label={field.label}
-                node={getLockNode(form.policyDefaults, ["overtime_rule", field.key])}
-                type={field.type}
-                onChangeValue={(value) => setLockNode(setForm, ["overtime_rule", field.key], { value })}
-                onChangeAllow={(allowOverride) => setLockNode(setForm, ["overtime_rule", field.key], { allowOverride })}
-              />
-            ))}
-          </div>
-        </Section>
-
+        {/* Employee Categories, Leave Rules and Overtime belong to each
+            organization's own admin (Payroll > Policy) and have no defaults or
+            locks here. */}
         {/* Extension point for a jurisdiction-specific section (e.g. a
             future India-only Gratuity/Leave-Encashment policy block) —
             mirrors indiaComplianceConfig's extraTabs on the Tax side.

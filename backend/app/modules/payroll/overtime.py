@@ -155,6 +155,7 @@ def resolve_rule(country: Optional[str], rate_map: dict, policy_rule, standard_d
             "weeklyThresholdMin": int((w_thr * 60).to_integral_value()) if w_thr is not None else None,
             "tier1Multiplier": mult1, "tier2Multiplier": mult2,
             "tier2AfterWeeklyMin": int((after * 60).to_integral_value()) if after is not None else None,
+            "standardDayMin": int(standard_day_minutes or 480),
             "divisor": divisor, "divisorSource": divisor_source, "baseLock": extras["baseLock"], "restDayScope": extras["restDayScope"],
             "sundayMultiplier": extras["sundayMultiplier"], "publicHolidayMultiplier": extras["publicHolidayMultiplier"]}
 
@@ -173,6 +174,17 @@ def worked_minutes(record) -> Optional[int]:
     return int((h * 60).to_integral_value())
 
 
+def _premium(rule: dict, d: date, off: set, hol: set) -> tuple:
+    """(multiplier, kind) when the pack pays the whole of day `d` at a rest-day / public-holiday rate, else (None, None)."""
+    if d in hol and rule.get("publicHolidayMultiplier"):
+        return rule["publicHolidayMultiplier"], "public_holiday"
+    if rule.get("sundayMultiplier"):
+        scope = rule.get("restDayScope")
+        if (scope == "sunday" and d.weekday() == 6 and 6 in off) or (scope == "weekly_off" and d.weekday() in off):
+            return rule["sundayMultiplier"], "rest_day"
+    return None, None
+
+
 def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_start: date, period_end: date,
                    weekly_off_days: Optional[Iterable[int]] = None, holidays: Optional[Iterable[date]] = None) -> List[dict]:
     """Overtime per counting unit: [{unit: 'day'|'week', key: ISO date (day, or the week's Monday), workedMinutes, thresholdMinutes,
@@ -182,24 +194,28 @@ def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_s
     if not rule.get("configured"):
         return []
     per_day: Dict[date, int] = {}
+    override: Dict[date, int] = {}                       # days whose record carries an overtime override (normally none)
     for r in records or []:
         m = worked_minutes(r)
         d = getattr(r, "date", None)
         if m is not None and d is not None:
             per_day[d] = per_day.get(d, 0) + m
+            extra = getattr(r, "overtime_minutes", None)
+            if extra is not None:
+                override[d] = override.get(d, 0) + max(0, int(extra))
     minimum = int(minimum_minutes or 0)
     units: List[dict] = []
     off = set(weekly_off_days if weekly_off_days is not None else (5, 6))
     hol = set(holidays or ())
+    normal_day = rule.get("dailyThresholdMin") or rule.get("standardDayMin") or 480
+    for d, extra in override.items():
+        # An override only ever lowers the overtime: normal time plus at most `extra`, never more than was worked. A weekly off day or holiday
+        # that is paid at a premium, or counted per week, is extra time from its first minute, so its normal part is 0.
+        all_extra = (d.weekday() in off or d in hol) and (rule["basis"] == "weekly" or _premium(rule, d, off, hol)[0] is not None)
+        per_day[d] = min(per_day[d], (0 if all_extra else normal_day) + extra)
     premium_days: Dict[date, tuple] = {}
     for d, m in per_day.items():
-        mult, kind = None, None
-        if d in hol and rule.get("publicHolidayMultiplier"):
-            mult, kind = rule["publicHolidayMultiplier"], "public_holiday"
-        elif rule.get("sundayMultiplier"):
-            scope = rule.get("restDayScope")
-            if (scope == "sunday" and d.weekday() == 6 and 6 in off) or (scope == "weekly_off" and d.weekday() in off):
-                mult, kind = rule["sundayMultiplier"], "rest_day"
+        mult, kind = _premium(rule, d, off, hol)
         if mult is not None:
             premium_days[d] = (mult, kind)
     for d in sorted(premium_days):

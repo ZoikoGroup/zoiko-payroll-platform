@@ -75,7 +75,7 @@ export default function DistributionTab({ sub, onSub, data, initialStatus = "", 
           <div className={`${cardCls} p-5 space-y-4`}>
             <SectionHeader icon={Mail} title="Distribution"
               description="When a payroll run is marked Paid, each employee with an email address receives their payslip PDF through the platform's central email service. Every send — automatic or manual — is listed under Email History with its delivery status.">
-              <button type="button" className={btnGhost} onClick={() => navigate("/payroll/policy")}><Settings2 size={12} /> Email settings</button>
+              <button type="button" className={btnGhost} onClick={() => navigate("/payroll/policy?tab=integrations")}><Settings2 size={12} /> Email settings</button>
             </SectionHeader>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <Fact label="Automatic payslip email on Paid"

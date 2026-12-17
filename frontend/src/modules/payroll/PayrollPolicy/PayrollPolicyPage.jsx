@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { Settings, ChevronDown, Users, Plug, CalendarClock, Lock, Info, AlertTriangle, Loader2, RotateCcw, Save } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { Settings, Plug, CalendarClock, Lock, Info, AlertTriangle, Loader2, RotateCcw, Save } from "lucide-react";
 import { useToast } from "../ToastContext";
 import PayrollEmailSettingsPanel from "./PayrollEmailSettingsPanel";
 import {
@@ -9,12 +10,16 @@ import {
   disablePolicyIntegration,
   CALCULATION_MODE_LABELS,
   INTEGRATION_LABELS,
-  EMPLOYEE_CATEGORY_LABELS,
 } from "../../../service/payrollService";
 import { usePayrollSetup } from "../PayrollSetupContext";
 import { useEntitledCountries } from "../EntitledCountriesContext";
 import { installBackGuard } from "./unsavedBackGuard";
 import { policyScope } from "./policyCountryScope";
+import { POLICY_TAB_KEYS, categoryProblems, changedCategories, draftChanges, policyTabIndex } from "./policyMath";
+import { inputClass } from "./policyStyles";
+import { Card, Field, FieldError, Toggle } from "./policyUi";
+import EmployeeCategoriesTab from "./EmployeeCategoriesTab";
+import LeaveOvertimeTab from "./LeaveOvertimeTab";
 
 const tabs = ["General", "Employee Categories", "Leave & Overtime", "Integrations"];
 
@@ -84,84 +89,11 @@ function StatusBadge({ label, tone = "amber" }) {
   );
 }
 
-// ── Small shared UI bits ─────────────────────────────────────────────
-
-function Toggle({ checked, onChange, disabled = false, title }) {
-  return (
-    <button
-      type="button"
-      title={title}
-      disabled={disabled}
-      onClick={() => !disabled && onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
-        checked ? "bg-error" : "bg-border"
-      } ${disabled ? "opacity-40 cursor-not-allowed" : "cursor-pointer"}`}
-    >
-      <span
-        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
-          checked ? "translate-x-6" : "translate-x-1"
-        }`}
-      />
-    </button>
-  );
-}
-
-function Card({ children, className = "" }) {
-  return (
-    <div
-      className={`rounded-[16px] border border-border bg-surface p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] ${className}`}
-    >
-      {children}
-    </div>
-  );
-}
-
-function ExpandableCard({ title, subtitle, badge, defaultOpen = false, children }) {
-  const [open, setOpen] = useState(defaultOpen);
-  return (
-    <Card className="!p-0 overflow-hidden">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="w-full flex items-center justify-between gap-3 px-5 py-4 text-left"
-      >
-        <div>
-          <p className="text-[14px] font-bold text-foreground">{title}</p>
-          {subtitle && <p className="text-[12px] text-foreground-muted mt-0.5">{subtitle}</p>}
-        </div>
-        <div className="flex items-center gap-3">
-          {badge}
-          <ChevronDown
-            size={18}
-            className={`text-foreground-muted transition-transform duration-200 ${open ? "rotate-180" : ""}`}
-          />
-        </div>
-      </button>
-      {open && (
-        <div className="border-t border-border px-5 py-4 space-y-4">{children}</div>
-      )}
-    </Card>
-  );
-}
-
-function Field({ label, children }) {
-  return (
-    <label className="block">
-      <span className="block text-[12px] font-semibold text-foreground-muted mb-1.5">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-const inputClass =
-  "w-full rounded-[10px] border border-border bg-background px-3 py-2 text-[13px] text-foreground focus:outline-none focus:ring-2 focus:ring-error/30";
-
 // Reads policy.policyLocks (see JurisdictionPack.policy_defaults on the
 // backend) — returns null when this field isn't locked, or
 // {value, allowOverride: false} when the org's compliance policy pack
-// requires this field stay at `value`. Mirrors the intern-paid-leave lock
-// pattern already used elsewhere in this file, just data-driven instead
-// of hardcoded to one field.
+// requires this field stay at `value`. Employee Categories, Leave Rules and
+// Overtime belong to the organization alone and are never locked.
 function getLock(policyLocks, path) {
   let node = policyLocks;
   for (const key of path) {
@@ -202,17 +134,6 @@ function InheritedDefaultsNote({ hasLock }) {
 // saving on their own confirmation dialog; the Integrations tab's switches
 // save immediately.
 
-const DRAFT_TAB_KEYS = [
-  ["name", "description", "status", "effectiveDate", "basicPct", "hraPct", "allowanceComponents"],
-  ["employeeCategories"],
-  ["overtimeRule", "standardDayMinutes"],
-  [],
-];
-const DRAFT_SECTION_LABELS = {
-  name: "Policy name", description: "Description", status: "Status", effectiveDate: "Effective date",
-  basicPct: "Basic %", hraPct: "HRA %", allowanceComponents: "Allowances",
-  employeeCategories: "Employee categories", overtimeRule: "Overtime rules", standardDayMinutes: "Standard working day",
-};
 
 // Comparable form: "40.00" and "40" are the same value, "" is "not set".
 function normalized(value) {
@@ -233,7 +154,8 @@ function isNumberIn(value, min, max) {
 
 // Field errors for the drafted sections only (an untouched section is never
 // blocked by data the server already holds).
-function validateDraft(view, draft, policyLocks) {
+function validateDraft(view, draft, policy) {
+  const policyLocks = policy?.policyLocks;
   const errors = {};
   if ("name" in draft && !String(view.name || "").trim()) errors.name = "Enter a policy name.";
   if ("effectiveDate" in draft && !view.effectiveDate) errors.effectiveDate = "Choose the effective date.";
@@ -272,14 +194,8 @@ function validateDraft(view, draft, policyLocks) {
     }
   }
   if ("employeeCategories" in draft) {
-    for (const c of view.employeeCategories || []) {
-      const bad = [
-        !isNumberIn(c.workingDays, 0, 31) && "working days (0–31)",
-        !isNumberIn(c.expectedHours, 0, 744) && "expected hours",
-        !isNumberIn(c.minimumHours, 0, 744) && "minimum hours",
-        !isNumberIn(c.graceTimeMinutes, 0, 1440) && "grace time",
-      ].filter(Boolean);
-      if (bad.length) errors[`cat:${c.category}`] = `Check ${bad.join(", ")}.`;
+    for (const c of changedCategories(view.employeeCategories, policy?.employeeCategories)) {
+      for (const [field, message] of Object.entries(categoryProblems(c))) errors[`cat:${c.category}:${field}`] = message;
     }
   }
   return errors;
@@ -310,16 +226,12 @@ function draftPayload(draft) {
       ...c,
       workingDays: Number(c.workingDays), expectedHours: Number(c.expectedHours),
       minimumHours: Number(c.minimumHours), graceTimeMinutes: Number(c.graceTimeMinutes),
+      expectedWeeklyHours: toNumberOrNull(c.expectedWeeklyHours),
     }));
   }
   if ("standardDayMinutes" in payload) payload.standardDayMinutes = toNumberOrNull(payload.standardDayMinutes);
   if ("name" in payload) payload.name = String(payload.name).trim();
   return payload;
-}
-
-function FieldError({ message }) {
-  if (!message) return null;
-  return <p className="mt-1 text-[11px] font-medium text-error">{message}</p>;
 }
 
 // Save / Discard live in the policy tab bar (right side, next to Integrations) so they stay in view while scrolling.
@@ -356,50 +268,6 @@ function SaveControls({ changes, errorCount, saving, saveError, onSave, onDiscar
 
 // ── Main page ─────────────────────────────────────────────────────────
 
-// Standard working day editor. Hours and minutes are typed into local text state so a field can be emptied while typing (the old controlled-from-total
-// inputs snapped back to the pack default the moment a field was cleared, which made the value look read-only). A valid total (1-1440 min) goes to the
-// draft; "Use default" clears the override (null) so the country default applies again.
-const fmtDay = (minutes) => `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
-export function StandardDayEditor({ stored, effective, packDefaultMinutes, countryCodes, error, onChange }) {
-  const [hours, setHours] = useState(String(Math.floor(effective / 60)));
-  const [minutes, setMinutes] = useState(String(effective % 60));
-  const [seen, setSeen] = useState(stored);
-  if (seen !== stored) { // saved / discarded / "Use default" from outside: show that value
-    setSeen(stored);
-    setHours(String(Math.floor(effective / 60)));
-    setMinutes(String(effective % 60));
-  }
-  const commit = (h, m) => {
-    const total = Number(h || 0) * 60 + Number(m || 0);
-    if (Number.isFinite(total) && total >= 1 && total <= 1440) { setSeen(total); onChange(total); }
-  };
-  const typedTotal = Number(hours || 0) * 60 + Number(minutes || 0);
-  const invalid = !(typedTotal >= 1 && typedTotal <= 1440);
-  const codes = (countryCodes || []).filter(Boolean).join(", ");
-  const defaultText = packDefaultMinutes ? `Default from country: ${fmtDay(packDefaultMinutes)}${codes ? ` (${codes})` : ""}` : "Default: 8 h (no country value)";
-  return (
-    <div className="space-y-3" data-testid="standard-day">
-      <p className="text-[13px] text-foreground">1 working day = <strong>{fmtDay(effective)}</strong></p>
-      <div className="flex items-center gap-2">
-        <input type="number" min="0" max="24" step="1" aria-label="Standard day hours" data-testid="standard-day-hours" className={inputClass + " w-24"} value={hours}
-          onChange={(e) => { setHours(e.target.value); commit(e.target.value, minutes); }} />
-        <span className="text-[12px] text-foreground-muted">hours</span>
-        <input type="number" min="0" max="59" step="1" aria-label="Standard day minutes" data-testid="standard-day-minutes" className={inputClass + " w-24"} value={minutes}
-          onChange={(e) => { setMinutes(e.target.value); commit(hours, e.target.value); }} />
-        <span className="text-[12px] text-foreground-muted">minutes</span>
-      </div>
-      {invalid && <p className="text-[11px] font-medium text-error">Enter at least 1 minute (at most 24 hours).</p>}
-      <FieldError message={error} />
-      <p className="text-[11px] text-foreground-muted" data-testid="standard-day-default">
-        {defaultText}. {stored ? "Set by your organisation." : "Using the default."} Attendance, overtime and leave conversions all use this one value.
-      </p>
-      {stored ? (
-        <button type="button" data-testid="standard-day-use-default" className="text-[12px] font-semibold text-primary" onClick={() => onChange(null)}>Use default</button>
-      ) : null}
-    </div>
-  );
-}
-
 export default function PayrollPolicyPage() {
   const { addToast } = useToast();
   const { refresh: refreshPayrollSetup } = usePayrollSetup();
@@ -408,7 +276,14 @@ export default function PayrollPolicyPage() {
   const [policy, setPolicy] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [activeTab, setActiveTab] = useState(0);
+  // ?tab=leave-overtime opens that tab, so "Change in Policy" links land in the right place.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = policyTabIndex(searchParams.get("tab"));
+  const setActiveTab = (i) => setSearchParams((prev) => {
+    const next = new URLSearchParams(prev);
+    next.set("tab", POLICY_TAB_KEYS[i]);
+    return next;
+  }, { replace: true });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -465,14 +340,14 @@ export default function PayrollPolicyPage() {
   const [draft, setDraft] = useState({});
   const [saveError, setSaveError] = useState("");
   const view = useMemo(() => (policy ? { ...policy, ...draft } : null), [policy, draft]);
-  const basedFallback = scope.known && !scope.showSalaryStructure && ["basic", "basic_da"].includes(view?.overtimeRule?.overtimeBase);
   const dirtyKeys = Object.keys(draft);
   const isDirty = dirtyKeys.length > 0;
   const errors = useMemo(
-    () => (view && isDirty ? validateDraft(view, draft, policy?.policyLocks) : {}),
+    () => (view && isDirty ? validateDraft(view, draft, policy) : {}),
     [view, draft, isDirty, policy],
   );
   const errorCount = Object.keys(errors).length;
+  const changes = draftChanges(draft, policy);
 
   // Set a drafted field; going back to the saved value drops it from the draft.
   const setDraftField = (key, value) => {
@@ -621,7 +496,7 @@ export default function PayrollPolicyPage() {
       <div className="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-border bg-surface/95 px-2 py-1.5 backdrop-blur" data-testid="policy-tab-bar">
       <div className="flex gap-1 bg-surface-muted rounded-[14px] p-1 w-fit flex-wrap">
         {tabs.map((t, i) => {
-          const tabDirty = DRAFT_TAB_KEYS[i].some((k) => k in draft);
+          const tabDirty = changes.some((c) => c.tab === i);
           return (
             <button
               key={t}
@@ -639,7 +514,7 @@ export default function PayrollPolicyPage() {
         })}
       </div>
       <SaveControls
-        changes={dirtyKeys.map((k) => DRAFT_SECTION_LABELS[k] || k)}
+        changes={changes.map((c) => c.label)}
         errorCount={errorCount}
         saving={saving}
         saveError={saveError}
@@ -883,220 +758,13 @@ export default function PayrollPolicyPage() {
 
       {/* Employee Categories */}
       {activeTab === 1 && (
-        <div className="space-y-4">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
-          {(view.employeeCategories || []).map((cat) => {
-            const isIntern = cat.category === "intern";
-            const wdLock = getLock(policy.policyLocks, ["employee_categories", cat.category, "working_days"]);
-            const ehLock = getLock(policy.policyLocks, ["employee_categories", cat.category, "expected_hours"]);
-            const mhLock = getLock(policy.policyLocks, ["employee_categories", cat.category, "minimum_hours"]);
-            const pleLock = getLock(policy.policyLocks, ["employee_categories", cat.category, "paid_leave_eligible"]);
-            return (
-              <ExpandableCard
-                key={cat.category}
-                title={EMPLOYEE_CATEGORY_LABELS[cat.category] || cat.category}
-                subtitle={`${cat.workingDays} working days · ${cat.expectedHours}h expected`}
-                badge={
-                  <Users size={16} className="text-foreground-muted" />
-                }
-              >
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                  <Field label={<span className="flex items-center gap-1">Working Days <LockNote lock={wdLock} /></span>}>
-                    <input
-                      type="number"
-                      disabled={!!wdLock}
-                      className={`${inputClass} ${wdLock ? "opacity-60 cursor-not-allowed" : ""}`}
-                      value={cat.workingDays}
-                      onChange={(e) => handleCategoryChange(cat.category, "workingDays", Number(e.target.value))}
-                    />
-                  </Field>
-                  <Field label={<span className="flex items-center gap-1">Expected Hours <LockNote lock={ehLock} /></span>}>
-                    <input
-                      type="number"
-                      disabled={!!ehLock}
-                      className={`${inputClass} ${ehLock ? "opacity-60 cursor-not-allowed" : ""}`}
-                      value={cat.expectedHours}
-                      onChange={(e) => handleCategoryChange(cat.category, "expectedHours", Number(e.target.value))}
-                    />
-                  </Field>
-                  <Field label={<span className="flex items-center gap-1">Minimum Hours <LockNote lock={mhLock} /></span>}>
-                    <input
-                      type="number"
-                      disabled={!!mhLock}
-                      className={`${inputClass} ${mhLock ? "opacity-60 cursor-not-allowed" : ""}`}
-                      value={cat.minimumHours}
-                      onChange={(e) => handleCategoryChange(cat.category, "minimumHours", Number(e.target.value))}
-                    />
-                  </Field>
-                  <Field label="Grace Time (min)">
-                    <input
-                      type="number"
-                      className={inputClass}
-                      value={cat.graceTimeMinutes}
-                      onChange={(e) => handleCategoryChange(cat.category, "graceTimeMinutes", Number(e.target.value))}
-                    />
-                  </Field>
-                </div>
-                <div className="flex items-center justify-between rounded-[10px] bg-background px-4 py-3">
-                  <div className="flex items-center gap-2">
-                    {(isIntern || pleLock) && <Lock size={14} className="text-foreground-muted" />}
-                    <span className="text-[13px] font-semibold text-foreground">
-                      Paid Leave Eligible
-                    </span>
-                  </div>
-                  <Toggle
-                    checked={isIntern ? false : cat.paidLeaveEligible}
-                    disabled={isIntern || !!pleLock}
-                    title={isIntern ? "Interns are never eligible for paid leave" : pleLock ? "Locked by your organization's compliance policy" : undefined}
-                    onChange={(val) => handleCategoryChange(cat.category, "paidLeaveEligible", val)}
-                  />
-                </div>
-                {isIntern && (
-                  <p className="text-[11px] text-foreground-muted">
-                    Interns never receive paid leave — this is enforced by the backend regardless of this toggle.
-                  </p>
-                )}
-                <FieldError message={errors[`cat:${cat.category}`]} />
-              </ExpandableCard>
-            );
-          })}
-        </div>
-          <p className="text-[11px] text-foreground-muted">
-            Changes here are saved together with the other policy changes: click <strong>Save changes</strong> at the top of the page.
-          </p>
-        </div>
+        <EmployeeCategoriesTab categories={view.employeeCategories} errors={errors} onChange={handleCategoryChange} />
       )}
 
       {/* Leave & Overtime */}
       {activeTab === 2 && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          <Card>
-            <div className="flex items-center gap-2 mb-3">
-              <CalendarClock size={16} className="text-foreground-muted" />
-              <p className="text-[14px] font-bold text-foreground">Standard working day</p>
-            </div>
-            <StandardDayEditor
-              stored={view.standardDayMinutes ?? null}
-              effective={view.standardDayMinutes || policy.standardDayEffectiveMinutes || 480}
-              packDefaultMinutes={policy.standardDayPackDefaultMinutes}
-              countryCodes={entitled}
-              error={errors.standardDay}
-              onChange={(minutes) => setDraftField("standardDayMinutes", minutes)}
-            />
-          </Card>
-
-          <Card>
-            <div className="flex items-center gap-2 mb-3">
-              <CalendarClock size={16} className="text-foreground-muted" />
-              <p className="text-[14px] font-bold text-foreground">Overtime Rules</p>
-            </div>
-            {view.overtimeRule ? (() => {
-              const enabledLock = getLock(policy.policyLocks, ["overtime_rule", "enabled"]);
-              const approvalLock = getLock(policy.policyLocks, ["overtime_rule", "approval_required"]);
-              const minutesLock = getLock(policy.policyLocks, ["overtime_rule", "minimum_overtime_minutes"]);
-              return (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1 text-[13px] font-semibold text-foreground">
-                    Enable Overtime <LockNote lock={enabledLock} formatValue={(v) => (v ? "on" : "off")} />
-                  </span>
-                  <Toggle
-                    checked={view.overtimeRule.enabled}
-                    disabled={!!enabledLock}
-                    title={enabledLock ? "Locked by your organization's compliance policy" : undefined}
-                    onChange={(val) => setOvertime({ enabled: val })}
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1 text-[13px] font-semibold text-foreground">
-                    Approval Required <LockNote lock={approvalLock} formatValue={(v) => (v ? "on" : "off")} />
-                  </span>
-                  <Toggle
-                    checked={view.overtimeRule.approvalRequired}
-                    disabled={!view.overtimeRule.enabled || !!approvalLock}
-                    title={approvalLock ? "Locked by your organization's compliance policy" : undefined}
-                    onChange={(val) => setOvertime({ approvalRequired: val })}
-                  />
-                </div>
-                <Field label={<span className="flex items-center gap-1">Minimum Overtime (minutes) <LockNote lock={minutesLock} /></span>}>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    disabled={!view.overtimeRule.enabled || !!minutesLock}
-                    className={`${inputClass} ${minutesLock ? "opacity-60 cursor-not-allowed" : ""}`}
-                    value={view.overtimeRule.minimumOvertimeMinutes ?? ""}
-                    onChange={(e) => setOvertime({ minimumOvertimeMinutes: e.target.value })}
-                  />
-                  <FieldError message={errors.overtimeMinutes} />
-                </Field>
-                <div className="border-t border-border pt-3 space-y-3" data-testid="overtime-rate">
-                  <p className="text-[13px] font-bold text-foreground">Overtime rate</p>
-                  <p className="text-[11px] text-foreground-muted">
-                    Your country&apos;s compliance pack decides the basis and multiplier where it defines them. These values are used only where the pack has none.
-                    If neither exists, overtime is not paid and Payroll Readiness shows &ldquo;Set an overtime rate&rdquo;.
-                  </p>
-                  <Field label="Counted per">
-                    <select className={inputClass} disabled={!view.overtimeRule.enabled} value={view.overtimeRule.overtimeBasis || ""}
-                      onChange={(e) => setOvertime({ overtimeBasis: e.target.value || null })}>
-                      <option value="">Not set</option>
-                      <option value="daily">Day (hours above the standard day)</option>
-                      <option value="weekly">Week (hours above the standard week)</option>
-                    </select>
-                    <FieldError message={errors.overtimeBasis} />
-                  </Field>
-                  <Field label="Overtime base (what the hourly rate is taken from)">
-                    <select className={inputClass} disabled={!view.overtimeRule.enabled} value={basedFallback ? "gross" : (view.overtimeRule.overtimeBase || "")}
-                      onChange={(e) => setOvertime({ overtimeBase: e.target.value || null })} data-testid="overtime-base">
-                      <option value="">{scope.hasIndia ? "Default (India: Basic + DA if you have DA, else Basic · other countries: monthly gross)" : "Default (monthly gross)"}</option>
-                      <option value="gross">Monthly gross</option>
-                      {scope.showSalaryStructure && <option value="basic">Basic only</option>}
-                      {scope.showSalaryStructure && <option value="basic_da">Basic + DA</option>}
-                    </select>
-                    {basedFallback && (
-                      <p className="text-[11px] text-warning mt-1" data-testid="overtime-base-fallback">
-                        The saved Overtime base ({view.overtimeRule.overtimeBase === "basic_da" ? "Basic + DA" : "Basic only"}) does not apply to your country - overtime is calculated on monthly gross. Choose Monthly gross to clear this note.
-                      </p>
-                    )}
-                    <p className="text-[11px] text-foreground-muted mt-1">Where a country&apos;s rules fix the base (for example UAE: Basic wage), that rule is used instead.</p>
-                  </Field>
-                  <Field label="Overtime multiplier (e.g. 1.5 = time and a half)">
-                    <input type="number" min="0" step="0.01" disabled={!view.overtimeRule.enabled} className={inputClass}
-                      value={view.overtimeRule.overtimeMultiplier ?? ""} onChange={(e) => setOvertime({ overtimeMultiplier: e.target.value })} />
-                    <FieldError message={errors.overtimeMultiplier} />
-                  </Field>
-                  {view.overtimeRule.overtimeBasis === "weekly" && (
-                    <div className="grid grid-cols-2 gap-3">
-                      <Field label="Second-band multiplier (optional)">
-                        <input type="number" min="0" step="0.01" disabled={!view.overtimeRule.enabled} className={inputClass}
-                          value={view.overtimeRule.overtimeTier2Multiplier ?? ""} onChange={(e) => setOvertime({ overtimeTier2Multiplier: e.target.value })} />
-                        <FieldError message={errors.overtimeTier2} />
-                      </Field>
-                      <Field label="…above weekly hours">
-                        <input type="number" min="0" step="0.5" disabled={!view.overtimeRule.enabled} className={inputClass}
-                          value={view.overtimeRule.overtimeTier2AfterWeeklyHours ?? ""} onChange={(e) => setOvertime({ overtimeTier2AfterWeeklyHours: e.target.value })} />
-                        <FieldError message={errors.overtimeTier2After} />
-                      </Field>
-                    </div>
-                  )}
-                </div>
-                <p className="text-[11px] text-foreground-muted">Saved with <strong>Save changes</strong> at the top of the page.</p>
-              </div>
-              );
-            })() : (
-              <p className="text-[12px] text-foreground-muted">No overtime rule configured yet.</p>
-            )}
-          </Card>
-
-          <Card>
-            <p className="text-[14px] font-bold text-foreground mb-3">Leave Rules</p>
-            <p className="text-[12px] text-foreground-muted">
-              Paid Leave, Unpaid Leave, Half Day, Absent, Holiday, Week Off, and Intern Leave rules are configured
-              here per policy. Detailed per-rule editing UI ships alongside the Leave Rules backend endpoints
-              (planned next).
-            </p>
-          </Card>
-        </div>
+        <LeaveOvertimeTab view={view} policy={policy} errors={errors} scope={scope} entitled={entitled}
+          onField={setDraftField} onOvertime={setOvertime} onCategory={handleCategoryChange} />
       )}
 
       {/* Integrations */}

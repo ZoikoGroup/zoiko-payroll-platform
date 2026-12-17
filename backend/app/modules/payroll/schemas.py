@@ -2288,6 +2288,8 @@ class AttendanceRecordCreate(BaseModel):
     status:             str = "present"
     leaveType:          Optional[str] = Field(None, validation_alias="leaveType")
     isHalfDay:          Optional[bool] = Field(False, validation_alias="isHalfDay")
+    # Not sent = keep what is saved; null = automatic; 0 = no overtime that day; n = at most n minutes.
+    overtimeMinutes:    Optional[int] = Field(None, validation_alias="overtimeMinutes", ge=0, le=1440)
     hours:              Optional[str] = None
     rewards:            Optional[Decimal] = Decimal("0")
     bonus:              Optional[Decimal] = Decimal("0")
@@ -2326,6 +2328,18 @@ class BulkAttendanceRequest(BaseModel):
         return v
 
 
+class AttendancePreviewRequest(BulkAttendanceRequest):
+    """The same rows as a save, plus the period the screen is showing: working days are counted over it."""
+    periodStart: Optional[date] = None
+    periodEnd:   Optional[date] = None
+
+    @model_validator(mode="after")
+    def _attendance_period(self):
+        if self.periodStart and self.periodEnd and not 0 <= (self.periodEnd - self.periodStart).days <= 731:
+            raise ValueError("The period must start before it ends and cover at most two years.")
+        return self
+
+
 class AttendanceConflictRequest(BaseModel):
     """Which employees and which days a save is about to touch. `dates` (optional) narrows the range to the exact days that will be written
     (weekends / holidays left out); without it every day from startDate to endDate is checked."""
@@ -2349,6 +2363,7 @@ class AttendanceRecordResponse(BaseModel):
     status:             str
     leaveType:          Optional[str] = Field(None, validation_alias="leave_type", serialization_alias="leaveType")
     isHalfDay:          bool = Field(False, validation_alias="is_half_day", serialization_alias="isHalfDay")
+    overtimeMinutes:    Optional[int] = Field(None, validation_alias="overtime_minutes", serialization_alias="overtimeMinutes")
     leaveRequestId:     Optional[int] = Field(None, validation_alias="leave_request_id", serialization_alias="leaveRequestId")
     hours:              Optional[str] = None
     rewards:            Decimal = Decimal("0")
