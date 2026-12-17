@@ -140,7 +140,7 @@ export default function DashboardTab({ data, goTo }) {
               <BarChart data={byMonth}>
                 <CartesianGrid strokeDasharray="3 3" stroke="currentColor" strokeOpacity={0.1} />
                 <XAxis dataKey="month" tick={{ fontSize: 11 }} /><YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip content={<ChartTooltip />} /><Bar dataKey="payslips" name="Payslips" fill="#3b82f6" radius={[6, 6, 0, 0]} />
+                <Tooltip cursor={{ fill: "rgba(148, 163, 184, 0.15)" }} content={<ChartTooltip />} /><Bar dataKey="payslips" name="Payslips" fill="#3b82f6" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </ChartCard>
@@ -151,7 +151,7 @@ export default function DashboardTab({ data, goTo }) {
                 <Pie data={byStatus} dataKey="value" nameKey="name" innerRadius={55} outerRadius={90} paddingAngle={2}>
                   {byStatus.map((x) => <Cell key={x.name} fill={PIE_COLORS[x.name]} />)}
                 </Pie>
-                <Tooltip content={<ChartTooltip />} /><Legend wrapperStyle={{ fontSize: 11 }} />
+                <Tooltip cursor={{ fill: "rgba(148, 163, 184, 0.15)" }} content={<ChartTooltip />} /><Legend wrapperStyle={{ fontSize: 11 }} />
               </PieChart>
             </ResponsiveContainer>
           </ChartCard>
@@ -162,7 +162,7 @@ export default function DashboardTab({ data, goTo }) {
                 <CartesianGrid strokeDasharray="3 3" stroke="currentColor" strokeOpacity={0.1} />
                 <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} />
                 <YAxis type="category" dataKey="department" width={110} tick={{ fontSize: 11 }} />
-                <Tooltip content={<ChartTooltip />} /><Legend wrapperStyle={{ fontSize: 11 }} />
+                <Tooltip cursor={{ fill: "rgba(148, 163, 184, 0.15)" }} content={<ChartTooltip />} /><Legend wrapperStyle={{ fontSize: 11 }} />
                 <Bar dataKey="payslips" name="Payslips" fill="#6366f1" radius={[0, 6, 6, 0]} />
                 <Bar dataKey="published" name="Published" fill="#10b981" radius={[0, 6, 6, 0]} />
               </BarChart>
@@ -177,7 +177,7 @@ export default function DashboardTab({ data, goTo }) {
                   <CartesianGrid strokeDasharray="3 3" stroke="currentColor" strokeOpacity={0.1} />
                   <XAxis dataKey="month" tick={{ fontSize: 11 }} />
                   <YAxis tick={{ fontSize: 11 }} width={80} tickFormatter={(v) => formatCurrency(v, moneyCurrency)} />
-                  <Tooltip content={<ChartTooltip formatter={(v) => formatCurrency(v, moneyCurrency)} />} /><Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Tooltip cursor={{ fill: "rgba(148, 163, 184, 0.15)" }} content={<ChartTooltip formatter={(v) => formatCurrency(v, moneyCurrency)} />} /><Legend wrapperStyle={{ fontSize: 11 }} />
                   <Bar dataKey="gross" name="Gross" fill="#0ea5e9" radius={[6, 6, 0, 0]} />
                   <Bar dataKey="net" name="Net" fill="#10b981" radius={[6, 6, 0, 0]} />
                 </BarChart>

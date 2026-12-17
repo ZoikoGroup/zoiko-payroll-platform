@@ -23,6 +23,11 @@ for (const file of files) {
   for (const m of text.matchAll(/<Tooltip\b([^>]*(?:\{[^}]*\}[^>]*)*)\/?>/g)) {
     checked += 1;
     if (!/\bcontent=/.test(m[1])) failures.push(`${file.slice(SRC.length + 1)}: <Tooltip${m[1]}> has no themed content`);
+    // recharts also paints a hover "cursor" behind the hovered bar: its default is a solid light grey block, which is the
+    // same white-box-in-dark-mode defect (seen in the real browser, 2026-12-17). The Payslips dashboard sets a translucent one.
+    if (file.endsWith("PaySlips/tabs/DashboardTab.jsx") && !/\bcursor=/.test(m[1])) {
+      failures.push(`${file.slice(SRC.length + 1)}: <Tooltip${m[1]}> has no themed hover cursor`);
+    }
   }
 }
 const shared = readFileSync(join(SRC, "components/charts/ChartTooltip.jsx"), "utf-8");
