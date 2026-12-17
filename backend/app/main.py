@@ -108,6 +108,7 @@ async def lifespan(app: FastAPI):
         start_dunning_scheduler, stop_dunning_scheduler,
         start_bwm_aggregation_scheduler, stop_bwm_aggregation_scheduler,
         start_trial_reminder_scheduler, stop_trial_reminder_scheduler,
+        start_lifecycle_email_scheduler, stop_lifecycle_email_scheduler,
     )
     from app.modules.support_access.scheduler import (
         retire_legacy_assisted_access, start_support_access_scheduler, stop_support_access_scheduler,
@@ -118,6 +119,7 @@ async def lifespan(app: FastAPI):
     start_dunning_scheduler(run_now=True)
     start_bwm_aggregation_scheduler(run_now=True)
     start_trial_reminder_scheduler(run_now=True)
+    start_lifecycle_email_scheduler(run_now=True)
     start_token_cleanup_scheduler(run_now=True)
     start_pack_expiry_alert_scheduler()
     ensure_tables()
@@ -154,6 +156,7 @@ async def lifespan(app: FastAPI):
     stop_dunning_scheduler()
     stop_bwm_aggregation_scheduler()
     stop_trial_reminder_scheduler()
+    stop_lifecycle_email_scheduler()
     stop_support_access_scheduler()
 
 

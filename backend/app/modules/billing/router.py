@@ -863,6 +863,16 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
     # changes: the trial keeps running on its effective plan, nothing is
     # prorated, and the new plan is what Stripe charges at the trial end.
     pre_charge = sub.status == SubscriptionStatus.TRIALING.value
+    # An UPGRADE is paid before it takes effect: Stripe invoices the price difference now and charges the card on
+    # file, and if that payment does not go through the call fails and NOTHING changes (neither at Stripe nor here).
+    # A downgrade or same-price move needs no payment (credit is prorated on the next invoice).
+    new_cents = plan_catalog.resolve_plan_monthly_price_cents(db, plan.code)
+    old_version = db.query(BillingPlanVersion).filter(BillingPlanVersion.id == sub.plan_version_id).first()
+    old_plan = db.query(BillingPlan).filter(BillingPlan.id == old_version.plan_id).first() if old_version else None
+    old_cents = plan_catalog.resolve_plan_monthly_price_cents(db, old_plan.code) if old_plan else None
+    pay_now = (not pre_charge) and (new_cents is None or old_cents is None or new_cents > old_cents)
+    proration = "none" if pre_charge else ("always_invoice" if pay_now else "create_prorations")
+    extra = {"payment_behavior": "error_if_incomplete"} if pay_now else {}
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
         # StripeObjects aren't dicts in stripe-python 15+; work on a plain dict.
@@ -873,14 +883,20 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
         stripe.Subscription.modify(
             sub.stripe_subscription_id,
             items=[{"id": items[0]["id"], "price": stripe_price_id}],
-            proration_behavior="none" if pre_charge else "create_prorations",
+            proration_behavior=proration,
             metadata={"organization_id": str(org.id), "organization_code": org.organization_code or "",
                       "zp_environment": _billing_environment(), "plan_version_id": str(version.id)},
             idempotency_key=idem_key("subchange", sub.stripe_subscription_id, items[0]["id"],
-                                     stripe_price_id, pre_charge, time_bucket(2)),
+                                     stripe_price_id, pre_charge, pay_now, time_bucket(2)),
+            **extra,
         )
+    except stripe.error.CardError as e:
+        raise BadRequestException(
+            f"The payment for the upgrade was not completed, so your plan has not changed. {str(e)}")
     except stripe.error.StripeError as e:
-        raise BadRequestException(f"Stripe could not change the plan: {str(e)}")
+        raise BadRequestException(
+            f"Stripe could not change the plan, so your plan has not changed: {str(e)}"
+            if pay_now else f"Stripe could not change the plan: {str(e)}")
 
     if pre_charge:
         old_version_id = sub.scheduled_plan_version_id or sub.plan_version_id
@@ -903,13 +919,17 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
     if not pre_charge:
         jurisdiction_entitlement.safe_reconcile(db, org.id, actor_user_id=actor_user_id, reason="plan_changed")
     db.commit()
+    from app.modules.billing import lifecycle_emails
+    billing_notifications.safe_notify(lifecycle_emails.notify_plan_changed, db, sub, old_version_id, version.id,
+                                      effective=sub.current_period_end if pre_charge else None, scheduled_only=pre_charge)
     if pre_charge:
         starts = sub.current_period_end.strftime("%d %b %Y") if sub.current_period_end else "the end of your trial"
         message = (f"The {plan.name} plan is now scheduled. It starts on {starts}, "
                    "when your first charge is taken; your trial continues until then.")
     else:
-        message = (f"Your organization is now on the {plan.name} plan. "
-                   "Any price difference is prorated on your next invoice.")
+        message = (f"Your organization is now on the {plan.name} plan. The price difference was charged to your card."
+                   if pay_now else
+                   f"Your organization is now on the {plan.name} plan. Any credit is applied to your next invoice.")
     return BillingCheckoutResponse(plan_changed=True, plan_code=plan.code, message=message)
 
 
@@ -1191,6 +1211,17 @@ def apply_stripe_subscription_state(
     return {"before": before, "after": after, "effective_changed": effective_changed, "stripe_status": state.get("status")}
 
 
+def _lifecycle_email_for_paid_invoice(db: Session, sub: BillingSubscription, billing_reason: Optional[str]) -> None:
+    """First payment of a subscription -> 'plan started'; a later cycle payment -> 'renewed'. Keyed per subscription,
+    so the webhook and the success page together still send one."""
+    from app.modules.billing import lifecycle_emails
+
+    if billing_reason == "subscription_create":
+        billing_notifications.safe_notify(lifecycle_emails.notify_subscription_started, db, sub)
+    elif billing_reason == "subscription_cycle":
+        billing_notifications.safe_notify(lifecycle_emails.notify_renewed, db, sub)
+
+
 def _reconcile_latest_paid_invoice(db: Session, sub: BillingSubscription) -> None:
     """Record the subscription's latest invoice and send its receipt/invoice
     emails when Stripe says it is paid with money collected. Never raises:
@@ -1206,6 +1237,7 @@ def _reconcile_latest_paid_invoice(db: Session, sub: BillingSubscription) -> Non
         _write_invoice_from_stripe(db, sub, invoice.get("id"), status="PAID")
         db.commit()
         billing_notifications.notify_invoice_paid(db, sub.organization_id, invoice)
+        _lifecycle_email_for_paid_invoice(db, sub, invoice.get("billing_reason"))
     except Exception:  # noqa: BLE001
         db.rollback()
         logger.exception("[checkout-confirm] could not reconcile the latest invoice for organization %s", sub.organization_id)
@@ -1707,7 +1739,13 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
             apply_stripe_subscription_state(
                 db, sub, data_object, event_id=event_id, source="webhook", fetch_current=True,
             )
+            newly_cancelling = bool(data_object.get("cancel_at_period_end")) and sub.cancel_requested_at is None
+            if newly_cancelling:
+                sub.cancel_requested_at = datetime.utcnow()
             db.commit()
+            if newly_cancelling:
+                from app.modules.billing import lifecycle_emails
+                billing_notifications.safe_notify(lifecycle_emails.notify_cancellation_scheduled, db, sub)
 
     # payment_succeeded is the older alias of invoice.paid (same payload).
     # Both carry the real-charge amount used below; routing both here keeps
@@ -1794,6 +1832,7 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
                 billing_notifications.safe_notify(
                     billing_notifications.notify_invoice_paid, db, sub.organization_id, data_object,
                 )
+                _lifecycle_email_for_paid_invoice(db, sub, data_object.get("billing_reason"))
         else:
             logger.warning(
                 "[stripe-webhook] invoice.paid %s names subscription %s that no organization has yet; "
@@ -1909,6 +1948,9 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
                 stripe_event_id=event_id,
             ))
             db.commit()
+            from app.modules.billing import lifecycle_emails
+            billing_notifications.safe_notify(lifecycle_emails.notify_subscription_ended, db, sub.organization_id,
+                                              datetime.utcnow().date(), obj=f"sub:{sub.id}:ended")
 
     else:
         # Record unhandled event types so we can audit them but don't crash
@@ -1960,6 +2002,8 @@ def cancel_my_subscription(
         payload={"stripe_subscription_id": sub.stripe_subscription_id, "effective_at_period_end": sub.current_period_end.isoformat()},
     ))
     db.commit()
+    from app.modules.billing import lifecycle_emails
+    billing_notifications.safe_notify(lifecycle_emails.notify_cancellation_scheduled, db, sub)
     return {
         "success": True,
         "message": "Cancellation scheduled. You'll retain access until the end of your current billing period.",

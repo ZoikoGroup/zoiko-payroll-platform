@@ -823,6 +823,27 @@ def test_require_active_subscription_blocks_production_org_without_active_sub(cl
 
 # ── Self-service plan change on an ACTIVE Stripe subscription ─────────────
 
+def test_upgrade_whose_payment_fails_does_not_change_the_plan(client):
+    """The plan only changes once the upgrade is paid: Stripe is asked to invoice and charge now
+    (error_if_incomplete); when the card is declined nothing changes at Stripe or locally."""
+    stripe_sub = MagicMock()
+    stripe_sub.to_dict.return_value = {"id": "sub_FAKE_PAID", "items": {"data": [{"id": "si_FAKE_ITEM"}]}}
+    with patch.object(stripe.Subscription, "retrieve", return_value=stripe_sub), \
+         patch.object(stripe.Subscription, "modify",
+                      side_effect=stripe.error.CardError("Your card was declined.", "card", "card_declined")) as modify:
+        token = _login(client, "paid-admin@example.com")
+        r = client.post("/api/billing/checkout", json={"plan_code": "BUSINESS"}, headers=_auth(token))
+    assert r.status_code == 400, r.text
+    assert "has not changed" in r.text
+    assert modify.call_args.kwargs["proration_behavior"] == "always_invoice"
+    assert modify.call_args.kwargs["payment_behavior"] == "error_if_incomplete"
+    _db.expire_all()
+    sub = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == _paid_org.id).one()
+    assert sub.plan_version_id == _version.id                      # still on the old plan
+    assert _db.query(BillingCommercialAuditEvent).filter(
+        BillingCommercialAuditEvent.event_type == "SELF_SERVICE_PLAN_CHANGED").count() == 0
+
+
 def test_active_subscription_changes_plan_in_place_not_a_second_checkout(client):
     """An org already paying through Stripe moves to another plan in place:
     its Stripe subscription item is swapped to the new price (prorated) and
@@ -842,7 +863,8 @@ def test_active_subscription_changes_plan_in_place_not_a_second_checkout(client)
     modify.assert_called_once()
     assert modify.call_args.args[0] == "sub_FAKE_PAID"
     assert modify.call_args.kwargs["items"] == [{"id": "si_FAKE_ITEM", "price": "price_FAKE_BUSINESS"}]
-    assert modify.call_args.kwargs["proration_behavior"] == "create_prorations"
+    assert modify.call_args.kwargs["proration_behavior"] == "always_invoice"      # upgrade: invoiced + charged now
+    assert modify.call_args.kwargs["payment_behavior"] == "error_if_incomplete"
 
     _db.expire_all()
     sub = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == _paid_org.id).one()

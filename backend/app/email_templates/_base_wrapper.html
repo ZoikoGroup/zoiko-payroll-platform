@@ -80,6 +80,7 @@
         <tr><td class="zk-px" style="padding:18px 32px; background:#f0f6ff; border-top:1px solid #d6e4f7; text-align:center; border-radius:0 0 12px 12px;">
           <p style="color:#5b7290; font-size:12px; line-height:1.6; margin:0;">
             {{#if brand_platform}}&copy; {{current_year}} Zoiko Payroll Inc.{{/if}}{{#if brand_org}}Sent by {{brand_org_display_name}}{{/if}}
+            {{#if issuer_footer}}<br>{{issuer_footer}}<br>{{/if}}
             {{#if support_email}}&bull; Questions? Reply to <a href="mailto:{{support_email}}" style="color:#1d4ed8; text-decoration:none;">{{support_email}}</a>{{/if}}
           </p>
           {{#if brand_org}}

@@ -1751,6 +1751,11 @@ def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Op
                         db=send_db,
                     ),
                 )
+                from app.modules.billing import lifecycle_emails
+
+                lifecycle_emails.bell(session, org_id, "commercial.evaluation_created", title="Your 30-day trial has started",
+                                      body=f"Your trial ends on {evaluation_end}.", obj=f"org:{org_id}:trial-started")
+                session.commit()
         except Exception:
             logger.exception("Failed to dispatch trial org created email for org %s", org_id)
         finally:

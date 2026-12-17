@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import BillingEmailsDrawer from "../../components/superAdmin/BillingEmailsDrawer";
 import PaymentTermsDialog from "../../components/superAdmin/PaymentTermsDialog";
+import BillingEmailSettingsDialog from "../../components/superAdmin/BillingEmailSettingsDialog";
 import DunningPolicyDialog from "../../components/superAdmin/DunningPolicyDialog";
 import IssuingEntityDialog from "../../components/superAdmin/IssuingEntityDialog";
 import Modal from "../../components/Modal";
@@ -235,6 +236,7 @@ export default function SubscriptionsBillingPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [policyOpen, setPolicyOpen] = useState(false);
   const [termsOpen, setTermsOpen] = useState(false);
+  const [emailSettingsOpen, setEmailSettingsOpen] = useState(false);
   const [entityOpen, setEntityOpen] = useState(false);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -430,6 +432,9 @@ export default function SubscriptionsBillingPage() {
           </button>
           <button type="button" onClick={() => setTermsOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
             <Settings size={15} /> Payment terms
+          </button>
+          <button type="button" onClick={() => setEmailSettingsOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
+            <Mail size={15} /> Billing emails
           </button>
           <button type="button" onClick={() => setEmailsDrawer({ org: null })} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
             <Mail size={15} /> Email log
@@ -704,6 +709,7 @@ export default function SubscriptionsBillingPage() {
           onSaved={() => addToast?.("Issuing entity saved.", "success")}
         />
       )}
+      {emailSettingsOpen && <BillingEmailSettingsDialog onClose={() => setEmailSettingsOpen(false)} />}
       {termsOpen && (
         <PaymentTermsDialog
           onClose={() => setTermsOpen(false)}

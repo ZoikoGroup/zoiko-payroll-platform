@@ -463,6 +463,44 @@ def list_billing_email_log(
     return {"emails": emails, "deliveryProblems": email_delivery_problems(db)}
 
 
+@router.get("/billing-email-settings")
+def get_billing_email_settings(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Each billing email type with its on/off switch (all ON by default). Dunning notices are a separate switch."""
+    from app.modules.billing import lifecycle_emails
+
+    return {"types": lifecycle_emails.list_types(db)}
+
+
+class BillingEmailSwitch(BaseModel):
+    key: str
+    enabled: bool
+    reason: str
+
+
+@router.put("/billing-email-settings")
+def update_billing_email_setting(body: BillingEmailSwitch, current_user=Depends(get_current_super_admin),
+                                 db: Session = Depends(get_db)):
+    """Switch one billing email type on or off. A reason is required; audited (BILLING_EMAIL_SWITCH_UPDATED)."""
+    from app.modules.billing import lifecycle_emails
+
+    lifecycle_emails.save_switch(db, body.key, body.enabled, actor_user_id=current_user.id, reason=body.reason)
+    return {"types": lifecycle_emails.list_types(db)}
+
+
+class BillingEmailTest(BaseModel):
+    key: str
+
+
+@router.post("/billing-email-settings/test")
+def send_billing_email_test(body: BillingEmailTest, current_user=Depends(get_current_super_admin),
+                            db: Session = Depends(get_db)):
+    """Send a sample of this email type to the logged-in Super Admin only."""
+    from app.modules.billing import lifecycle_emails
+
+    ok = lifecycle_emails.send_test(db, body.key, current_user.email)
+    return {"sent_to": current_user.email, "ok": bool(ok)}
+
+
 @router.get("/organizations/{organization_id}/invoices")
 def list_organization_invoices(
     organization_id: int,
