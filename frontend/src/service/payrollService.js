@@ -2066,6 +2066,15 @@ export const generateSgAppendix8a = async (payload) => {
   });
 };
 
+// Japan (Bug 39): an employee's tax declaration record (dependents, spouse, insurance premiums, housing loan) for a tax year.
+export const generateJpDeclarationRecord = async (payload) => {
+  return await api.post("/api/payroll/japan/reports/declaration-record", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+    tax_year: Number(payload.taxYear),
+  });
+};
+
 export const generateCaEmployeeForm = async (payload) => {
   return await api.post("/api/payroll/canada/reports/employee-form", {
     report_template_id: payload.reportTemplateId,

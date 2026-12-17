@@ -606,6 +606,7 @@ GET,/api/payroll/japan/parallel-imports/{import_id},worker,read,parallel-imports
 POST,/api/payroll/japan/parallel-imports/{import_id}/accept,worker,approve,accept,org_admin,tenant,,,payroll_jp_parallel_differences,no,
 POST,/api/payroll/japan/parallel-imports/{import_id}/withdraw,tenant_config,create,withdraw,org_admin,tenant,,,,no,
 POST,/api/payroll/japan/payslips/{payslip_id}/corrections,worker,create,corrections,org_admin,tenant,,,payroll_employees|payroll_jp_social_insurance_events|payroll_mx_annual_isr_adjustments|payroll_mx_run_corrections|payslip_items,no,
+POST,/api/payroll/japan/reports/declaration-record,worker,create,declaration-record,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_jp_worker_tax_profiles|payroll_jp_yea_declarations|payslip_items,no,
 POST,/api/payroll/japan/resident-tax-notices/{assessment_id}/approve,worker,approve,approve,org_admin,tenant,,,payroll_jp_resident_tax_assessments,no,
 GET,/api/payroll/japan/runs/{run_id}/exceptions,worker,read,exceptions,org_admin|payroll_admin,tenant,,,payroll_attendance_records|payroll_employees|payroll_jp_attendance_approvals|payroll_jp_resident_tax_assessments|payroll_jp_run_exceptions|payslip_items,no,
 POST,/api/payroll/japan/runs/{run_id}/exceptions/approve,worker,approve,approve,org_admin,tenant,,,payroll_attendance_records|payroll_employees|payroll_jp_attendance_approvals|payroll_jp_resident_tax_assessments|payroll_jp_run_exceptions|payslip_items,no,

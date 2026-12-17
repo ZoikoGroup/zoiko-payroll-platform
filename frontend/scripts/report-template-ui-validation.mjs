@@ -293,6 +293,15 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("SG Appendix 8A endpoint", svc.includes('"/api/payroll/singapore/reports/appendix-8a"'));
 }
 
+// Japan (Bug 39, 2026-12-17): the employee declarations per employee and tax year.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  check("JP declarations are per-employee tax-year forms", /"jp_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("jp_employee: generateJpDeclarationRecord"));
+  check("JP declaration endpoint", svc.includes('"/api/payroll/japan/reports/declaration-record"'));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

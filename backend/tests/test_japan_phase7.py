@@ -118,3 +118,84 @@ def test_payslip_snapshot_is_gated_to_japan(db, organization, employee):
 
     item, run = _payslip(db, organization, employee, "ZA", {"jp_wht": "1"})
     assert _serialize_payslip(item, run, "ZA")["jpCalculationSnapshot"] is None
+
+
+# ── Bug 39 (2026-12-17): employee tax declaration records ─────────────────────────────────────────────────────────────
+
+def _jp_template(db, report_type):
+    from app.modules.payroll.models import ReportTemplate
+
+    t = ReportTemplate(template_key=report_type.replace("_", "-"), name=report_type, report_type=report_type,
+                       jurisdiction_country="JP", reporting_year="2026", version="1.0", status="Active",
+                       document_scope="PER_EMPLOYEE")
+    db.add(t)
+    db.commit()
+    db.refresh(t)
+    return t
+
+
+def test_dependents_declaration_lists_profile_versions_and_marks_the_one_in_force(db, organization, employee):
+    from app.modules.payroll import service
+
+    old = PayrollJpWorkerTaxProfile(organization_id=organization.id, employee_id=employee.id, effective_from=date(2025, 1, 1),
+                                    effective_to=date(2026, 3, 31), residency_status="RESIDENT", declaration_class="PRIMARY",
+                                    dependants_count=1, status="SUPERSEDED")
+    new = PayrollJpWorkerTaxProfile(organization_id=organization.id, employee_id=employee.id, effective_from=date(2026, 4, 1),
+                                    residency_status="RESIDENT", declaration_class="PRIMARY", dependants_count=2,
+                                    declaration_received_on=date(2026, 3, 20), status="ACTIVE")
+    db.add_all([old, new])
+    db.commit()
+    report = service.generate_jp_declaration_record(db, organization.id, _jp_template(db, "JP_DEPENDENTS_DECLARATION").id,
+                                                    employee.id, 2026, actor_id=None)
+    versions = report.rendered_data["versions"]
+    assert [(v["values"]["dependantsCount"], v["current"]) for v in versions] == [(1, False), (2, True)]
+    assert report.rendered_data["current"]["values"]["declarationReceivedOn"] == "2026-03-20"
+    assert "my_number" not in str(report.rendered_data).lower()
+
+
+def test_yea_declarations_show_every_version_for_the_tax_year(db, organization, employee):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollJpYeaDeclaration
+
+    first = PayrollJpYeaDeclaration(organization_id=organization.id, employee_id=employee.id, tax_year=2026,
+                                    declaration_type="INSURANCE_PREMIUMS", payload={"life": "40000"}, status="SUPERSEDED")
+    second = PayrollJpYeaDeclaration(organization_id=organization.id, employee_id=employee.id, tax_year=2026,
+                                     declaration_type="INSURANCE_PREMIUMS", payload={"life": "50000", "earthquake": "10000"},
+                                     evidence_ref="receipt-2026", status="APPROVED")
+    other_year = PayrollJpYeaDeclaration(organization_id=organization.id, employee_id=employee.id, tax_year=2025,
+                                         declaration_type="INSURANCE_PREMIUMS", payload={"life": "30000"}, status="APPROVED")
+    spouse = PayrollJpYeaDeclaration(organization_id=organization.id, employee_id=employee.id, tax_year=2026,
+                                     declaration_type="SPOUSE", payload={"spouse_income": "900000"}, status="DRAFT")
+    db.add_all([first, second, other_year, spouse])
+    db.commit()
+    report = service.generate_jp_declaration_record(db, organization.id, _jp_template(db, "JP_INSURANCE_DECLARATION").id,
+                                                    employee.id, 2026, actor_id=None)
+    assert [v["values"]["life"] for v in report.rendered_data["versions"]] == ["40000", "50000"]
+    assert report.rendered_data["current"]["evidenceRef"] == "receipt-2026"
+    spouse_report = service.generate_jp_declaration_record(
+        db, organization.id, _jp_template(db, "JP_SPOUSE_DECLARATION").id, employee.id, 2026, actor_id=None)
+    assert spouse_report.rendered_data["current"] is None                      # a DRAFT is never the one in use
+    assert spouse_report.rendered_data["versions"][0]["status"] == "DRAFT"
+
+
+def test_declaration_records_refuse_non_japan_employees_and_map_to_the_employee_panel(db, organization):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+
+    other = PayrollEmployee(organization_id=organization.id, employee_code="SG-X", name="Not Japan", country_code="SG")
+    db.add(other)
+    db.commit()
+    with pytest.raises(BadRequestException):
+        service.generate_jp_declaration_record(db, organization.id, _jp_template(db, "JP_HOUSING_LOAN_DECLARATION").id,
+                                               other.id, 2026, actor_id=None)
+    assert service._catalog_generator("JP", "JP_HOUSING_LOAN_DECLARATION") == "jp_employee"
+
+
+def test_jp_filing_calendar_2026():
+    from scripts.seed_statutory_report_templates import jp_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in jp_filing_calendar_2026()}
+    assert len(rows) == 13
+    assert rows[("JP_WHT_SI_SUMMARY", "2026-01")] == date(2026, 2, 10)
+    assert rows[("JP_WHT_SI_SUMMARY", "2026-09")] == date(2026, 10, 12)             # Sat 10 Oct -> Mon 12 Oct
+    assert rows[("JP_GENSEN_PREVIEW", "ANNUAL")] == date(2027, 2, 1)                 # Sun 31 Jan 2027 -> Mon 1 Feb

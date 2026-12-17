@@ -11427,6 +11427,29 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/japan/reports/declaration-record",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "declaration-record",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_jp_worker_tax_profiles",
+    "payroll_jp_yea_declarations",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/japan/resident-tax-notices/{assessment_id}/approve",
    "data_class": "worker",
    "action": "approve",

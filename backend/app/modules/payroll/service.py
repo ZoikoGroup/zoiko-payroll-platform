@@ -11751,6 +11751,9 @@ _REPORT_COMPONENTS_BY_TYPE = {
     ],
     # Singapore catalogue outputs (Bug 35, 2026-12-17): Appendix 8A (dedicated generator) and the itemised payslip.
     "SG_APPENDIX_8A": [("employer_info", "Employer Information"), ("totals", "Benefits-in-Kind for the Income Year")],
+    # Japan employee declarations (Bug 39, 2026-12-17).
+    **{t: [("employer_info", "Employer"), ("employee_info", "Employee")]
+       for t in ("JP_DEPENDENTS_DECLARATION", "JP_SPOUSE_DECLARATION", "JP_INSURANCE_DECLARATION", "JP_HOUSING_LOAN_DECLARATION")},
     "SG_PAYSLIP": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"), ("earnings", "Earnings"),
         ("contributions", "CPF / SHG (Employee)"), ("deductions", "Deductions and Net Pay"),
@@ -13313,6 +13316,9 @@ _CATALOG_GENERATORS = {
     ("SE", "SE_SLP_ANNUAL"): "se_year",
     # Singapore (Bug 35, 2026-12-17): Appendix 8A per income year.
     ("SG", "SG_APPENDIX_8A"): "sg_year",
+    # Japan (Bug 39, 2026-12-17): the employee declarations per employee and tax year.
+    **{("JP", t): "jp_employee" for t in ("JP_DEPENDENTS_DECLARATION", "JP_SPOUSE_DECLARATION", "JP_INSURANCE_DECLARATION",
+                                          "JP_HOUSING_LOAN_DECLARATION")},
     ("AU", "SUPERSTREAM"): "au_superstream",
 }
 
@@ -16718,6 +16724,84 @@ def _tt_employee_rows(db: Session, items: list) -> list:
         })
     rows.sort(key=lambda r: r["employeeName"] or "")
     return rows
+
+
+# ── Japan: employee tax declaration records (Bug 39, 2026-12-17) ──────────────────────────────────────────────────────
+# The Japan catalogue's employee declarations: the dependents exemption declaration (扶養控除等申告書) is the effective-
+# dated worker tax profile; the spouse, insurance-premium and housing-loan declarations are the year-end adjustment
+# declarations. Read as stored (versioned, second-person approved) — never recomputed. My Number is never shown.
+
+JP_DECLARATION_REPORT_TYPES = {
+    "JP_DEPENDENTS_DECLARATION": None,                     # worker tax profile
+    "JP_SPOUSE_DECLARATION": "SPOUSE",
+    "JP_INSURANCE_DECLARATION": "INSURANCE_PREMIUMS",
+    "JP_HOUSING_LOAN_DECLARATION": "HOUSING_LOAN",
+}
+
+
+def jp_withholding_due_date(year: int, month: int) -> date:
+    """Withholding income tax deducted in month M: paid by the 10th of M+1, a weekend moving to the next working day
+    (Japanese public holidays are not modelled)."""
+    return do_next_business_day(date(year + (month == 12), month % 12 + 1, 10))
+
+
+def generate_jp_declaration_record(db: Session, organization_id: int, report_template_id: int, employee_id: int,
+                                   tax_year: int, actor_id: Optional[int] = None) -> GeneratedReport:
+    """One Japan employee declaration for a tax year, every version with its values, evidence reference, status and
+    approval, the version in use marked current (the APPROVED / effective one)."""
+    from app.modules.payroll.models import PayrollJpWorkerTaxProfile, PayrollJpYeaDeclaration
+    from app.core.authz.scopes import organization_scoped
+
+    template, employee, component_snapshots, values = _employee_form_header(
+        db, organization_id, report_template_id, employee_id, tuple(JP_DECLARATION_REPORT_TYPES))
+    if (employee.country_code or "").upper() != "JP":
+        raise BadRequestException("Japan declaration records are only for employees whose country is Japan.")
+    kind = JP_DECLARATION_REPORT_TYPES[template.report_type]
+    rows = []
+    if kind is None:
+        year_start, year_end = date(tax_year, 1, 1), date(tax_year, 12, 31)
+        profiles = (organization_scoped(db, PayrollJpWorkerTaxProfile, organization_id)
+                    .filter(PayrollJpWorkerTaxProfile.employee_id == employee.id,
+                            PayrollJpWorkerTaxProfile.effective_from <= year_end,
+                            or_(PayrollJpWorkerTaxProfile.effective_to.is_(None),
+                                PayrollJpWorkerTaxProfile.effective_to >= year_start))
+                    .order_by(PayrollJpWorkerTaxProfile.effective_from, PayrollJpWorkerTaxProfile.id).all())
+        in_force = [p for p in profiles if p.status == "ACTIVE"]     # worker tax profiles are ACTIVE when in force
+        current_id = in_force[-1].id if in_force else None
+        for p in profiles:
+            rows.append({"versionId": p.id, "effectiveFrom": p.effective_from.isoformat(),
+                         "effectiveTo": p.effective_to.isoformat() if p.effective_to else None,
+                         "values": {"residencyStatus": p.residency_status, "declarationClass": p.declaration_class,
+                                    "declarationReceivedOn": p.declaration_received_on.isoformat()
+                                    if p.declaration_received_on else None,
+                                    "dependantsCount": p.dependants_count, "dependantCategories": p.dependant_facts},
+                         "evidenceRef": p.evidence_ref, "status": p.status,
+                         "approvedAt": p.approved_at.isoformat() if p.approved_at else None,
+                         "current": p.id == current_id})
+    else:
+        declarations = (organization_scoped(db, PayrollJpYeaDeclaration, organization_id)
+                        .filter(PayrollJpYeaDeclaration.employee_id == employee.id,
+                                PayrollJpYeaDeclaration.tax_year == tax_year,
+                                PayrollJpYeaDeclaration.declaration_type == kind)
+                        .order_by(PayrollJpYeaDeclaration.created_at, PayrollJpYeaDeclaration.id).all())
+        approved = [d for d in declarations if d.status == "APPROVED"]
+        current_id = approved[-1].id if approved else None
+        for d in declarations:
+            rows.append({"versionId": d.id, "values": d.payload, "evidenceRef": d.evidence_ref, "status": d.status,
+                         "approvedAt": d.approved_at.isoformat() if d.approved_at else None,
+                         "current": d.id == current_id})
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values,
+        "employee": {"employeeId": employee.id, "name": employee.name, "employeeCode": employee.employee_code},
+        "taxYear": tax_year,
+        "declarationType": kind or "DEPENDENTS_EXEMPTION",
+        "versions": rows,
+        "current": next((r for r in rows if r["current"]), None),
+        "notes": ([] if rows else ["No declaration of this kind is recorded for the employee and tax year."])
+                 + ["Only the approved version is used by withholding / the year-end adjustment. My Number is never shown."],
+    }
+    return _save_employee_form(db, organization_id, template, employee, str(tax_year), rendered, actor_id)
 
 
 # ── Singapore: Appendix 8A benefits-in-kind (Bug 35, 2026-12-17) ─────────────────────────────────────────────────────

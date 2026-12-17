@@ -4013,10 +4013,67 @@ def _jp_templates():
     }
 
 
+def _jp_catalogue_templates():
+    """Bug 39 (2026-12-17): the Japan catalogue's employee tax declarations, built by generate_jp_declaration_record
+    (per employee and tax year), kept apart from the generic register / summary / Gensen preview set. Not built: the
+    basic-exemption and income-adjustment declarations (no such declarations are stored)."""
+    employer = ("employer_info", "Employer", [("employer_name", "Employer", "text", "EMPLOYER_PROFILE", "name", None)])
+    employee = ("employee_info", "Employee", [("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None)])
+
+    def form(key, name, report_type, description):
+        return {key: dict(name=name, report_type=report_type, scope="PER_EMPLOYEE", description=description,
+                          components=[employer, employee])}
+
+    return {
+        **form("JP-DEPENDENTS-DECLARATION", "Application for (Change in) Exemption for Dependents (扶養控除等申告書)",
+               "JP_DEPENDENTS_DECLARATION",
+               "On onboarding and when circumstances change: residency, primary / secondary declaration, date received "
+               "and dependants — every effective-dated version, the approved one marked."),
+        **form("JP-SPOUSE-DECLARATION", "Application for Exemption for Spouse (配偶者控除等申告書)", "JP_SPOUSE_DECLARATION",
+               "Annual / change-driven: the spouse income declared for the year-end adjustment, every version."),
+        **form("JP-INSURANCE-DECLARATION", "Application for Deduction for Insurance Premiums (保険料控除申告書)",
+               "JP_INSURANCE_DECLARATION",
+               "Annual year-end adjustment: life, earthquake and social insurance premiums declared, every version."),
+        **form("JP-HOUSING-LOAN-DECLARATION", "Application for Special Credit for Loans Related to a Dwelling "
+               "(住宅借入金等特別控除申告書)", "JP_HOUSING_LOAN_DECLARATION",
+               "Annual, where eligible: the housing-loan special credit declared, every version."),
+    }
+
+
+def jp_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Japan's 2026 deadlines with a fixed legal rule (Bug 39,
+    2026-12-17): withholding income tax deducted in month M by the 10th of M+1, shown on the withholding / social
+    insurance run summary; the withholding slips / salary payment reports by 31 January 2027, shown on the Gensen
+    preview. Weekend dates move to the next working day (public holidays are not modelled). Draft for review — the
+    obligations module keeps due_on empty until its rule is signed."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026") + " — withholding tax"
+        rows.append(("JP_WHT_SI_SUMMARY", f"2026-{month:02d}", label, service.jp_withholding_due_date(2026, month)))
+    rows.append(("JP_GENSEN_PREVIEW", "ANNUAL", "Calendar year 2026 — withholding slips / salary payment reports",
+                 service.do_next_business_day(date(2027, 1, 31))))
+    return rows
+
+
 def seed_japan(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
     print("Seeding Japan report templates (ZP-JP-ENG-001, Draft)...")
-    return _seed_country(db, "JP", "2026", "National Tax Agency / Japan Pension Service", "ZP-JP-ENG-001 v1.0",
-                         _jp_templates())
+    seeded = _seed_country(db, "JP", "2026", "National Tax Agency / Japan Pension Service", "ZP-JP-ENG-001 v1.0",
+                           _jp_templates())
+    _seed_country(db, "JP", "2026", "National Tax Agency", "ZP-JP-ENG-001 v1.0", _jp_catalogue_templates())
+    rows = jp_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="JP", reportType=report_type, reportingYear="2026",
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
+    print(f"  Japan filing calendar: {len(rows)} due dates (Draft, upserted).")
+    return seeded
 
 
 # Malaysia ────────────────────────────────────────────────────────────────────

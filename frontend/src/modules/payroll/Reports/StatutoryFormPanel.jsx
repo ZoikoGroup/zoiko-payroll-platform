@@ -35,6 +35,7 @@ import {
   generateSePensionPremium,
   generateSeSlpAnnual,
   generateSgAppendix8a,
+  generateJpDeclarationRecord,
   generateCaEmployeeForm,
   generateGyForm2,
   generateIndiaForm122,
@@ -76,6 +77,7 @@ import INForm138Panel from "./INForm138Panel";
 //   ie_month / ie_employee    Ireland Revenue monthly statement, monthly return, payment record per month / RPN record
 //   se_month / se_year        Sweden AGI main statement and pension premiums per month / SLP reconciliation per year
 //   sg_year                   Singapore IR8A Appendix 8A (benefits-in-kind) per income year
+//   jp_employee               Japan employee tax declaration record per employee and tax year
 //   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
 //                             NIS remittance) or per year (PAYE annual return / TD4 summary)
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
@@ -240,7 +242,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
       const startYear = Number((year || "").split("-")[0]);
       const byTaxYear = {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
-        pr_employee_year: generatePrW2pr,
+        pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
       };
       const byEmployee = {
         ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate,
@@ -493,7 +495,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
-    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "ie_employee",
+    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "ie_employee", "jp_employee",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
