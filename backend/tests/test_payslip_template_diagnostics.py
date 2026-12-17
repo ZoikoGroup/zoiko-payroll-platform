@@ -34,7 +34,7 @@ def _org(db, code):
     return org
 
 
-def _payslip(db, org, *, country="IN", lwf=None, status="Pending"):
+def _payslip(db, org, *, country="IN", lwf=None, status="Pending", unlisted=None):
     emp = PayrollEmployee(organization_id=org.id, employee_code=f"E-{org.id}-{country}", name="Asha Rao",
                           country_code=country, ctc=Decimal("960000"))
     db.add(emp)
@@ -44,12 +44,13 @@ def _payslip(db, org, *, country="IN", lwf=None, status="Pending"):
     db.add(run)
     db.flush()
     lwf = lwf or Decimal("0")
+    unlisted = unlisted or Decimal("0")            # a deduction in the stored total that no line or column carries
     item = PayslipItem(
         organization_id=org.id, payroll_run_id=run.id, employee_id=emp.id, employee_name="Asha Rao",
         country_code=country, basic_salary=Decimal("50000"), hra=Decimal("20000"),
         special_allowance=Decimal("10000"), gross_pay=Decimal("80000"),
         tds=Decimal("5000"), pf=Decimal("1800"), professional_tax=Decimal("200"), employee_lwf=lwf,
-        total_deductions=Decimal("7000") + lwf, net_pay=Decimal("73000") - lwf, status=status,
+        total_deductions=Decimal("7000") + lwf + unlisted, net_pay=Decimal("73000") - lwf - unlisted, status=status,
     )
     db.add(item)
     db.commit()
@@ -71,15 +72,23 @@ def test_sample_preview_has_no_diagnostics():
     assert out["diagnostics"] is None and "Sample Employee" in out["renderedHtml"]
 
 
-def test_tie_out_mismatch_explains_lwf(db):
+def test_employee_lwf_is_a_line_so_the_template_ties_out(db):
+    """QA 2026-12-15: the employee LWF used to be missing from the deduction lines, so such a payslip could not be rendered
+    from a template (TIE_OUT_MISMATCH). It has its own line now: the lines add up to the stored total and it renders."""
     org = _org(db, "DG_B")
     item = _payslip(db, org, lwf=Decimal("25"))
+    out = tpl.preview(_HTML, _CSS, None, "IN", db=db, organization_id=org.id, payslip_id=item.id)
+    assert out["diagnostics"] is None and "Asha Rao" in out["renderedHtml"]
+
+
+def test_tie_out_mismatch_when_a_deduction_has_no_line(db):
+    org = _org(db, "DG_B2")
+    item = _payslip(db, org, unlisted=Decimal("25"))
     out = tpl.preview(_HTML, _CSS, None, "IN", db=db, organization_id=org.id, payslip_id=item.id)
     d = out["diagnostics"]
     assert out["renderedHtml"] == "" and d["code"] == "TIE_OUT_MISMATCH"
     assert d["detail"]["storedTotalDeductions"] == 7025.0 and d["detail"]["deductionLines"] == 7000.0
     assert d["detail"]["deductionsDifference"] == 25.0 and d["detail"]["earningsDifference"] == 0.0
-    assert any("Labour Welfare Fund" in e for e in d["detail"]["explanation"])
     with pytest.raises(HTTPException) as exc:
         tpl.preview_pdf(_HTML, _CSS, None, "IN", db=db, organization_id=org.id, payslip_id=item.id)
     assert exc.value.status_code == 409 and exc.value.detail["code"] == "TIE_OUT_MISMATCH"
@@ -128,7 +137,7 @@ def test_engine_failure_is_a_diagnostic(monkeypatch):
 
 def test_rendered_path_carries_the_reason_and_downloads_never_fail(db, caplog):
     org = _org(db, "DG_F")
-    item = _payslip(db, org, lwf=Decimal("25"))
+    item = _payslip(db, org, unlisted=Decimal("25"))
     with pytest.raises(HTTPException) as exc:
         tpl.render_payslip(db, org.id, item.id)
     assert exc.value.status_code == 404 and exc.value.detail["reason"] == "NOT_ASSIGNED"
