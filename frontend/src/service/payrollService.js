@@ -1772,6 +1772,26 @@ export const generateIndiaForm138 = async (payload) => {
   });
 };
 
+// ── India: Form 138 filing record — the receipt / token number the employer
+// received for each quarter's statement. Recorded or reversed, never edited.
+export const listIndiaForm138Filings = async (taxYear) => {
+  return await api.get(`/api/payroll/india/form138-filings?taxYear=${encodeURIComponent(taxYear)}`);
+};
+
+export const recordIndiaForm138Filing = async (payload) => {
+  return await api.post("/api/payroll/india/form138-filings", {
+    tax_year: payload.taxYear,
+    quarter: payload.quarter,
+    statement_type: payload.statementType || "REGULAR",
+    receipt_no: payload.receiptNo,
+    filing_date: payload.filingDate,
+  });
+};
+
+export const reverseIndiaForm138Filing = async (filingId, reason) => {
+  return await api.post(`/api/payroll/india/form138-filings/${filingId}/reverse`, { reason });
+};
+
 export const generateIndiaForm123 = async (payload) => {
   return await api.post("/api/payroll/india/reports/form123", {
     report_template_id: payload.reportTemplateId,

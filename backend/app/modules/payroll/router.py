@@ -125,7 +125,7 @@ from app.modules.payroll.schemas import (
     AUCourtOrderCalculateRequest,
     GratuityCalculateRequest, GratuityCalculateResponse,
     IndiaForm138GenerateRequest, IndiaForm123GenerateRequest, IndiaForm130GenerateRequest,
-    IndiaTdsLedgerBuildRequest, IndiaTdsChallanCreate, IndiaTdsChallanReverseRequest, SalaryTdsClaimApproveRequest,
+    IndiaTdsLedgerBuildRequest, IndiaTdsChallanCreate, IndiaTdsChallanReverseRequest, IndiaForm138FilingCreate, IndiaForm138FilingReverseRequest, SalaryTdsClaimApproveRequest,
     CAEmployeeFormGenerateRequest, USW2GenerateRequest,
     USForm941GenerateRequest, USForm940GenerateRequest,
     HongKongBir56aGenerateRequest, HongKongIr56bGenerateRequest,
@@ -4262,6 +4262,51 @@ def reverse_india_tds_challan(
 ):
     return service.reverse_india_tds_challan(db, current_user.organization_id, challan_id, data.reason,
                                              actor_id=current_user.id)
+
+
+# ── India: Form 138 filing record (receipt / token number per quarter) ──
+# Recorded from the acknowledgement the employer received; Zoiko does not file.
+
+@payroll_router.get(
+    "/india/form138-filings", summary="India Form 138 filing receipts recorded for a tax year, by quarter",
+)
+def list_india_form138_filings(
+    taxYear: str,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.list_india_form138_filings(db, current_user.organization_id, taxYear)
+
+
+@payroll_router.post(
+    "/india/form138-filings", summary="Record the receipt / token number of a filed Form 138 statement",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def record_india_form138_filing(
+    data: IndiaForm138FilingCreate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.record_india_form138_filing(
+        db, current_user.organization_id, tax_year=data.tax_year, quarter=data.quarter,
+        statement_type=data.statement_type, receipt_no=data.receipt_no, filing_date=data.filing_date,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/india/form138-filings/{filing_id}/reverse",
+    summary="Reverse a recorded Form 138 filing receipt (a reversal row; nothing is deleted)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def reverse_india_form138_filing(
+    filing_id: int,
+    data: IndiaForm138FilingReverseRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.reverse_india_form138_filing(db, current_user.organization_id, filing_id, data.reason,
+                                                actor_id=current_user.id)
 
 
 # ── Australia: SuperStream contribution message + state payroll-tax ────

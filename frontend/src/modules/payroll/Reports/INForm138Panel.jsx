@@ -1,5 +1,8 @@
-import { useMemo, useState } from "react";
-import { getApplicableReportTemplate, generateIndiaForm138 } from "../../../service/payrollService";
+import { useEffect, useMemo, useState } from "react";
+import {
+  getApplicableReportTemplate, generateIndiaForm138,
+  listIndiaForm138Filings, recordIndiaForm138Filing, reverseIndiaForm138Filing,
+} from "../../../service/payrollService";
 
 // India Form 138 — quarterly salary TDS statement (ZP-TAX-IN-2026-27-001
 // §6.2/§6.3, successor to Form 24Q), gap-closure Phase E, 2026-09-10.
@@ -35,6 +38,126 @@ function formatDue(iso) {
   if (!iso) return "";
   const d = new Date(`${iso}T00:00:00`);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
+// ── Filing record: the acknowledgement received for each quarter's statement.
+// Optional — nothing else waits for it. Form 130 shows the original (REGULAR)
+// statement's receipt number in its quarter table.
+const EMPTY_FILING = { quarter: "Q1", statementType: "REGULAR", receiptNo: "", filingDate: "" };
+
+function Form138FilingsSection({ taxYear, defaultQuarter }) {
+  const [data, setData] = useState(null);
+  const [form, setForm] = useState({ ...EMPTY_FILING, quarter: defaultQuarter });
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [reversing, setReversing] = useState(null);   // { id, reason }
+
+  useEffect(() => {
+    let alive = true;
+    listIndiaForm138Filings(taxYear)
+      .then((d) => { if (alive) { setData(d); setError(""); } })
+      .catch((err) => { if (alive) { setData(null); setError(err.message || "Could not load the filing record."); } });
+    return () => { alive = false; };
+  }, [taxYear]);
+
+  async function handleRecord() {
+    setSaving(true);
+    setError("");
+    try {
+      setData(await recordIndiaForm138Filing({ taxYear, ...form }));
+      setForm((p) => ({ ...EMPTY_FILING, quarter: p.quarter }));
+    } catch (err) {
+      setError(err.message || "Could not record this filing.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleReverse() {
+    setSaving(true);
+    setError("");
+    try {
+      setData(await reverseIndiaForm138Filing(reversing.id, reversing.reason));
+      setReversing(null);
+    } catch (err) {
+      setError(err.message || "Could not reverse this filing.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const rows = (data?.quarters || []).flatMap((q) => [q.regular, ...(q.corrections || [])].filter(Boolean));
+  return (
+    <div className="rounded-[14px] border border-border bg-surface p-5" data-testid="form138-filings">
+      <h3 className="mb-1 text-[15px] font-bold text-foreground">Filing record — {taxYear}</h3>
+      <p className="mb-4 text-[12px] text-foreground-secondary">
+        Optional. After filing a statement, record the receipt / token number from the acknowledgement. Form 130 shows
+        the original statement&apos;s number for each quarter. A wrong entry is reversed, not edited.
+      </p>
+      {rows.length > 0 ? (
+        <table className="mb-4 w-full text-[12px]">
+          <thead>
+            <tr className="text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">
+              <th className="py-1.5">Quarter</th><th>Statement</th><th>Receipt no.</th><th>Filed on</th><th />
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border-light">
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td className="py-1.5 font-semibold text-foreground">{r.quarter}</td>
+                <td className="text-foreground-secondary">{r.statementType === "REGULAR" ? "Original" : "Correction"}</td>
+                <td className="font-mono text-foreground">{r.receiptNo}</td>
+                <td className="text-foreground-secondary">{formatDue(r.filingDate)}</td>
+                <td className="text-right">
+                  <button onClick={() => setReversing({ id: r.id, reason: "" })} className="text-[12px] font-semibold text-error hover:underline">
+                    Reverse
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        data && <p className="mb-4 text-[12px] text-foreground-muted">No filing recorded for {taxYear}.</p>
+      )}
+      {reversing && (
+        <div className="mb-4 flex gap-2">
+          <input className={inputClass} placeholder="Reason for the reversal" value={reversing.reason}
+                 onChange={(e) => setReversing((p) => ({ ...p, reason: e.target.value }))} />
+          <button onClick={handleReverse} disabled={saving || !reversing.reason.trim()}
+                  className="rounded-lg border border-error px-3 py-1.5 text-[12px] font-semibold text-error disabled:opacity-50">Confirm</button>
+          <button onClick={() => setReversing(null)} className="rounded-lg border border-border px-3 py-1.5 text-[12px] text-foreground-secondary">Cancel</button>
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Quarter">
+          <select className={inputClass} value={form.quarter} onChange={(e) => setForm((p) => ({ ...p, quarter: e.target.value }))}>
+            {QUARTERS.map((q) => <option key={q.value} value={q.value}>{q.value}</option>)}
+          </select>
+        </Field>
+        <Field label="Statement type">
+          <select className={inputClass} value={form.statementType} onChange={(e) => setForm((p) => ({ ...p, statementType: e.target.value }))}>
+            <option value="REGULAR">Original (regular)</option>
+            <option value="CORRECTION">Correction</option>
+          </select>
+        </Field>
+        <Field label="Receipt / token number">
+          <input className={inputClass} value={form.receiptNo} placeholder="15-digit provisional receipt no."
+                 onChange={(e) => setForm((p) => ({ ...p, receiptNo: e.target.value }))} />
+        </Field>
+        <Field label="Filing date">
+          <input type="date" className={inputClass} value={form.filingDate} onChange={(e) => setForm((p) => ({ ...p, filingDate: e.target.value }))} />
+        </Field>
+      </div>
+      <div className="mt-4 flex justify-end">
+        <button onClick={handleRecord} disabled={saving || !form.receiptNo.trim() || !form.filingDate}
+                className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50">
+          {saving ? "Saving…" : "Record filing"}
+        </button>
+      </div>
+      {error && <p className="mt-3 rounded-[12px] bg-error/10 px-3.5 py-2.5 text-[12px] text-error">{error}</p>}
+    </div>
+  );
 }
 
 // years / filingCalendar come from the Super Admin report catalog (Reports
@@ -148,6 +271,7 @@ export default function INForm138Panel({ years = [], templates = [], filingCalen
           </p>
         ))}
       </div>
+      {/^\d{4}-\d{2}$/.test(reportingYear) && <Form138FilingsSection taxYear={reportingYear} defaultQuarter={periodKey} />}
     </div>
   );
 }

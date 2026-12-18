@@ -11056,6 +11056,35 @@ class PayrollInTdsChallan(Base):
     )
 
 
+class PayrollInForm138Filing(Base):
+    """The acknowledgement for one quarter's Form 138 statement, as the employer
+    received it: REGULAR (the original statement) or CORRECTION, the provisional
+    receipt / token number and the filing date. Recorded only — Zoiko does not
+    file the statement. A wrong entry is corrected by a reversal row
+    (reverses_id); a recorded filing is never edited or deleted."""
+    __tablename__ = "payroll_in_form138_filings"
+
+    id               = Column(Integer, primary_key=True, index=True)
+    organization_id  = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    tax_year         = Column(String(7), nullable=False)            # "2026-27"
+    quarter          = Column(String(2), nullable=False)            # Q1-Q4
+    statement_type   = Column(String(10), nullable=False)           # REGULAR | CORRECTION
+    receipt_no       = Column(String(20), nullable=False)
+    filing_date      = Column(Date, nullable=False)
+    status           = Column(String(10), nullable=False, default="RECORDED")   # RECORDED | REVERSED
+    reverses_id      = Column(Integer, ForeignKey("payroll_in_form138_filings.id", ondelete="RESTRICT"), nullable=True)
+    reason           = Column(String(300), nullable=True)
+    created_by_id    = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at       = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("status IN ('RECORDED', 'REVERSED')", name="ck_in_form138_filing_status"),
+        sa.CheckConstraint("statement_type IN ('REGULAR', 'CORRECTION')", name="ck_in_form138_filing_type"),
+        sa.CheckConstraint("quarter IN ('Q1', 'Q2', 'Q3', 'Q4')", name="ck_in_form138_filing_quarter"),
+        sa.Index("ix_payroll_in_form138_filings_org_year", "organization_id", "tax_year"),
+    )
+
+
 class PayrollMxSuaPeriod(Base):
     """SUA reconciliation of one IMSS registration × month (B4, MX-033 /
     MX-042): Zoiko's per-worker × per-branch totals against the figures the

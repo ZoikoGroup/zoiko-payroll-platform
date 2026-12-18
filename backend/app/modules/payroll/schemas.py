@@ -3271,6 +3271,18 @@ class IndiaTdsChallanReverseRequest(BaseModel):
     reason: str = Field(..., min_length=1, max_length=300)
 
 
+class IndiaForm138FilingCreate(BaseModel):
+    tax_year: str = Field(..., min_length=7, max_length=7)
+    quarter: str = Field(..., min_length=2, max_length=2)
+    statement_type: str = "REGULAR"
+    receipt_no: str = Field(..., min_length=1, max_length=20)
+    filing_date: date
+
+
+class IndiaForm138FilingReverseRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=300)
+
+
 class CAEmployeeFormGenerateRequest(BaseModel):
     """Canada TD1 / provincial TD1 / TD1X / TP-1015.3-V / CPT30 /
     additional-tax statement — the template's report type picks the form."""

@@ -51,7 +51,7 @@ from app.modules.payroll.models import (
     EmployeeEstablishment, PayrollNiReliefFact, CourtOrderedDeduction, RtiSubmission, SuperGuaranteeLiability,
     PackHotfixActivation, TestCertificationRun, TaxabilityRule, StateLocalProgramReadiness,
     SalaryTdsDeclaration, SalaryTdsClaim, EmployeeBenefitValuation,
-    PayrollInTdsLiability, PayrollInTdsLiabilitySource, PayrollInTdsChallan,
+    PayrollInTdsLiability, PayrollInTdsLiabilitySource, PayrollInTdsChallan, PayrollInForm138Filing,
     PRWithholdingCertificate,
     EmployeeStatutoryProfile, PapAlgorithmAsset, GermanyHealthFund,
     GermanyContributionCeiling, GermanyPvConfiguration, GermanyPapRelease, GermanyMinijobMidijobParameter,
@@ -14769,13 +14769,14 @@ def _india_details_block(employer: dict, details: Optional[dict], extra: Optiona
     return block
 
 
-def _india_form_130_quarters(monthly: list, deposits: list) -> list:
+def _india_form_130_quarters(monthly: list, deposits: list, receipts: Optional[dict] = None) -> list:
     """Form 130 Part A quarter-wise summary: the month-by-month figures grouped
-    into Q1-Q4. Receipt numbers of the Form 138 statements are not recorded yet."""
+    into Q1-Q4, with the receipt number of each quarter's original (REGULAR)
+    Form 138 statement where one is recorded (`receipts`: quarter -> number)."""
     covered = {d["month"]: d["covered"] for d in deposits}
     labels = {"Q1": "Apr-Jun", "Q2": "Jul-Sep", "Q3": "Oct-Dec", "Q4": "Jan-Mar"}
     out = {q: {"quarter": q, "months": labels[q], "amountPaid": 0.0, "tdsDeducted": 0.0, "tdsDeposited": 0.0,
-               "form138ReceiptNo": None} for q in labels}
+               "form138ReceiptNo": (receipts or {}).get(q)} for q in labels}
     for m in monthly:
         q = out[_india_quarter_of(m["month"])]
         q["amountPaid"] += m["grossPay"]
@@ -14872,7 +14873,9 @@ def generate_india_form_130(
     period_to = min(fy_end, left) if left and left >= fy_start else fy_end
     certificate_no = "/".join(str(p) for p in (employer.get("organization_code") or "ORG", "130", tax_year,
                                                  details["employee_code"] or employee.id))
-    quarters = _india_form_130_quarters(summary["monthly"], deposits)
+    receipts = {q: f["regular"]["receiptNo"]
+                for q, f in _india_form138_filings_by_quarter(db, organization_id, tax_year).items() if f["regular"]}
+    quarters = _india_form_130_quarters(summary["monthly"], deposits, receipts)
     challan_rows = _india_form_130_challan_rows(deposits)
     box_values = {
         **employer, **details,
@@ -15062,6 +15065,8 @@ def generate_india_form_138(
             })
         annexure.sort(key=lambda a: (a["employeeName"] or "", a["employeeId"]))
 
+    # Acknowledgement recorded for this quarter (if any) — shown, never required.
+    filing = _india_form138_filings_by_quarter(db, organization_id, reporting_year)[period_key]
     box_values = {**employer, "total_tds": totals["tds"], "total_amount_paid": totals["amountPaid"],
                   "total_surcharge": totals["surcharge"], "total_cess": totals["cess"],
                   "total_deposited": deposited, "total_outstanding": reconciliation["outstanding"],
@@ -15080,8 +15085,11 @@ def generate_india_form_138(
         "employeeCount": len({d["employeeId"] for d in deductees}),
         "deducteeRows": deductees, "deducteeSummary": deductee_summary, "challans": challans,
         "reconciliation": reconciliation, "annexure": annexure,
+        "filing": filing,
         "details": _india_details_block(employer, None, extra={
             "deductorCategory": employer["deductor_category"], "totalTdsInWords": box_values["total_tds_in_words"],
+            "originalReceiptNo": filing["regular"]["receiptNo"] if filing["regular"] else None,
+            "originalFilingDate": filing["regular"]["filingDate"] if filing["regular"] else None,
         }),
         "validation": validation, "notes": [INDIA_INTERNAL_REPORT_NOTE],
     }
@@ -15275,6 +15283,121 @@ def reverse_india_tds_challan(db: Session, organization_id: int, challan_id: int
     ))
     db.commit()
     return india_tds_liability_view(db, _get_india_tds_liability_or_404(db, organization_id, original.liability_id))
+
+
+# ── India: Form 138 filing record (sample-PDF Phase 4) ────────────────────
+# The acknowledgement the employer received for a quarter's statement. One
+# active REGULAR per quarter; CORRECTION statements only after it. A wrong
+# entry is reversed (reversal row), never edited or deleted.
+
+_INDIA_FORM138_QUARTERS = ("Q1", "Q2", "Q3", "Q4")
+_INDIA_FORM138_STATEMENT_TYPES = ("REGULAR", "CORRECTION")
+
+
+def _india_form138_filing_view(row) -> dict:
+    return {"id": row.id, "taxYear": row.tax_year, "quarter": row.quarter, "statementType": row.statement_type,
+            "receiptNo": row.receipt_no, "filingDate": row.filing_date.isoformat(), "status": row.status,
+            "reversesId": row.reverses_id, "reason": row.reason, "createdById": row.created_by_id,
+            "createdAt": row.created_at.isoformat() if row.created_at else None}
+
+
+def _india_form138_active_filings(db: Session, organization_id: int, tax_year: str) -> list:
+    """RECORDED filings of the year that have not been reversed, oldest first."""
+    rows = (db.query(PayrollInForm138Filing)
+            .filter(PayrollInForm138Filing.organization_id == organization_id,
+                    PayrollInForm138Filing.tax_year == tax_year)
+            .order_by(PayrollInForm138Filing.filing_date, PayrollInForm138Filing.id).all())
+    reversed_ids = {r.reverses_id for r in rows if r.reverses_id is not None}
+    return [r for r in rows if r.status == "RECORDED" and r.id not in reversed_ids]
+
+
+def _india_form138_filings_by_quarter(db: Session, organization_id: int, tax_year: str) -> dict:
+    out = {q: {"quarter": q, "regular": None, "corrections": [], "latestReceiptNo": None}
+           for q in _INDIA_FORM138_QUARTERS}
+    for r in _india_form138_active_filings(db, organization_id, tax_year):
+        slot = out[r.quarter]
+        if r.statement_type == "REGULAR":
+            slot["regular"] = _india_form138_filing_view(r)
+        else:
+            slot["corrections"].append(_india_form138_filing_view(r))
+        slot["latestReceiptNo"] = r.receipt_no
+    return out
+
+
+def list_india_form138_filings(db: Session, organization_id: int, tax_year: str) -> dict:
+    india_fy_bounds(tax_year)
+    history = (db.query(PayrollInForm138Filing)
+               .filter(PayrollInForm138Filing.organization_id == organization_id,
+                       PayrollInForm138Filing.tax_year == tax_year)
+               .order_by(PayrollInForm138Filing.created_at, PayrollInForm138Filing.id).all())
+    return {"taxYear": tax_year,
+            "quarters": list(_india_form138_filings_by_quarter(db, organization_id, tax_year).values()),
+            "history": [_india_form138_filing_view(r) for r in history],
+            "notes": ["Recorded from the acknowledgement you received — Zoiko does not file Form 138."]}
+
+
+def record_india_form138_filing(
+    db: Session, organization_id: int, *, tax_year: str, quarter: str, statement_type: str, receipt_no: str,
+    filing_date: date, actor_id: Optional[int] = None,
+) -> dict:
+    import re as _re
+    india_fy_bounds(tax_year)
+    quarter = (quarter or "").strip().upper()
+    statement_type = (statement_type or "REGULAR").strip().upper()
+    receipt_no = (receipt_no or "").strip().upper()
+    if quarter not in _INDIA_FORM138_QUARTERS:
+        raise BadRequestException("Quarter must be Q1, Q2, Q3 or Q4.")
+    if statement_type not in _INDIA_FORM138_STATEMENT_TYPES:
+        raise BadRequestException("Statement type must be REGULAR or CORRECTION.")
+    if not _re.fullmatch(r"[A-Z0-9]{6,20}", receipt_no):
+        raise BadRequestException("The receipt / token number must be 6 to 20 letters or digits "
+                                  "(the provisional receipt number is usually 15 digits).")
+    quarter_start, _quarter_end = _india_quarter_date_range(tax_year, quarter)
+    if filing_date > date.today():
+        raise BadRequestException("The filing date cannot be in the future.")
+    if filing_date < quarter_start:
+        raise BadRequestException(f"The filing date cannot be before the quarter starts ({quarter_start.isoformat()}).")
+    current = _india_form138_filings_by_quarter(db, organization_id, tax_year)[quarter]
+    if statement_type == "REGULAR" and current["regular"]:
+        raise BadRequestException(f"The original (REGULAR) statement for {quarter} {tax_year} is already recorded. "
+                                  "Record a CORRECTION, or reverse the wrong entry first.")
+    if statement_type == "CORRECTION" and not current["regular"]:
+        raise BadRequestException(f"Record the original (REGULAR) statement for {quarter} {tax_year} first.")
+    if any(f["receiptNo"] == receipt_no for f in [current["regular"], *current["corrections"]] if f):
+        raise BadRequestException("This receipt number is already recorded for the quarter.")
+    db.add(PayrollInForm138Filing(
+        organization_id=organization_id, tax_year=tax_year, quarter=quarter, statement_type=statement_type,
+        receipt_no=receipt_no, filing_date=filing_date, status="RECORDED", created_by_id=actor_id,
+    ))
+    db.commit()
+    return list_india_form138_filings(db, organization_id, tax_year)
+
+
+def reverse_india_form138_filing(db: Session, organization_id: int, filing_id: int, reason: str,
+                                 actor_id: Optional[int] = None) -> dict:
+    original = (db.query(PayrollInForm138Filing)
+                .filter(PayrollInForm138Filing.id == filing_id,
+                        PayrollInForm138Filing.organization_id == organization_id).first())
+    if original is None:
+        raise NotFoundException(f"India Form 138 filing {filing_id} not found.")
+    if original.status != "RECORDED":
+        raise BadRequestException("Only a recorded filing can be reversed.")
+    if db.query(PayrollInForm138Filing).filter(PayrollInForm138Filing.reverses_id == original.id).first() is not None:
+        raise BadRequestException("This filing is already reversed.")
+    if not (reason or "").strip():
+        raise BadRequestException("Give a reason for the reversal.")
+    if original.statement_type == "REGULAR":
+        open_corrections = [f for f in _india_form138_active_filings(db, organization_id, original.tax_year)
+                            if f.quarter == original.quarter and f.statement_type == "CORRECTION"]
+        if open_corrections:
+            raise BadRequestException("Reverse this quarter's CORRECTION entries before the original statement.")
+    db.add(PayrollInForm138Filing(
+        organization_id=organization_id, tax_year=original.tax_year, quarter=original.quarter,
+        statement_type=original.statement_type, receipt_no=original.receipt_no, filing_date=original.filing_date,
+        status="REVERSED", reverses_id=original.id, reason=reason.strip()[:300], created_by_id=actor_id,
+    ))
+    db.commit()
+    return list_india_form138_filings(db, organization_id, original.tax_year)
 
 
 # ── India: Form 123 employer perquisite statement (§6.2/§7) ─────────────

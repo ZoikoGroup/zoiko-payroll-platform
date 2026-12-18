@@ -3087,3 +3087,64 @@ def test_filing_calendar_upsert_saves_payment_date_variation_and_adjustment(db):
     with pytest.raises(BadRequestException, match="original statutory date"):
         service.upsert_filing_calendar_entry(db, FilingCalendarUpsert(**base, dueDate=date(2027, 2, 15),
                                                                       originalDueDate=date(2027, 1, 31)))
+
+
+def test_india_form_138_filing_receipts_recorded_reversed_and_shown_on_forms(db, organization):
+    """Sample-PDF Phase 4: the Form 138 acknowledgement (receipt / token number)
+    is recorded per quarter — one REGULAR, then CORRECTIONs; a wrong entry is
+    reversed, never edited. Form 130's quarter table shows the original
+    statement's receipt number and Form 138 shows its quarter's filing."""
+    from datetime import timedelta
+    from app.modules.payroll.models import PayrollInForm138Filing
+
+    creator = _make_user(db, "creator_in138f@test.example.com")
+    approver = _make_user(db, "approver_in138f@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "IN138F", "Meera")
+    _in_payslip(db, organization.id, employee.id, date(2026, 7, 31), Decimal("1000"), name="Meera")
+
+    record = lambda **kw: service.record_india_form138_filing(db, organization.id, **{  # noqa: E731
+        "tax_year": "2026-27", "quarter": "Q2", "statement_type": "REGULAR", "receipt_no": "QVBTRK123456789",
+        "filing_date": date(2026, 10, 30), **kw})
+    with pytest.raises(BadRequestException, match="REGULAR\\) statement for Q2 2026-27 first"):
+        record(statement_type="CORRECTION")
+    with pytest.raises(BadRequestException, match="6 to 20 letters or digits"):
+        record(receipt_no="12-34")
+    with pytest.raises(BadRequestException, match="cannot be in the future"):
+        record(filing_date=date.today() + timedelta(days=1))
+    with pytest.raises(BadRequestException, match="before the quarter starts"):
+        record(filing_date=date(2026, 6, 30))
+
+    wrong = record(receipt_no="999999999999999")
+    with pytest.raises(BadRequestException, match="already recorded"):
+        record()
+    wrong_id = wrong["quarters"][1]["regular"]["id"]
+    service.reverse_india_form138_filing(db, organization.id, wrong_id, "Typed the wrong token")
+    with pytest.raises(BadRequestException, match="already reversed"):
+        service.reverse_india_form138_filing(db, organization.id, wrong_id, "again")
+    record(quarter="q2", receipt_no="qvbtrk123456789")                       # normalised to upper case
+    listing = record(statement_type="CORRECTION", receipt_no="QVBTRK987654321", filing_date=date(2026, 11, 20))
+    q2 = listing["quarters"][1]
+    assert q2["regular"]["receiptNo"] == "QVBTRK123456789"
+    assert [c["receiptNo"] for c in q2["corrections"]] == ["QVBTRK987654321"]
+    assert q2["latestReceiptNo"] == "QVBTRK987654321"
+    assert len(listing["history"]) == 4                                         # wrong, its reversal, regular, correction
+    assert db.query(PayrollInForm138Filing).count() == 4                        # nothing deleted
+    with pytest.raises(BadRequestException, match="CORRECTION entries before the original"):
+        service.reverse_india_form138_filing(db, organization.id, q2["regular"]["id"], "no")
+    # Another organization sees nothing.
+    assert all(q["regular"] is None for q in service.list_india_form138_filings(db, organization.id + 999, "2026-27")["quarters"])
+
+    f130 = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-RCPT")
+    quarters = {q["quarter"]: q for q in service.generate_india_form_130(
+        db, organization.id, f130.id, employee.id, "2026-27").rendered_data["employees"][0]["partA"]["quarters"]}
+    assert quarters["Q2"]["form138ReceiptNo"] == "QVBTRK123456789"              # the original statement's number
+    assert quarters["Q1"]["form138ReceiptNo"] is None
+
+    f138 = _build_india_form_138_template(db, creator, approver, key="IN-FORM-138-RCPT")
+    data = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q2").rendered_data
+    assert data["details"]["originalReceiptNo"] == "QVBTRK123456789"
+    assert data["details"]["originalFilingDate"] == "2026-10-30"
+    assert [c["receiptNo"] for c in data["filing"]["corrections"]] == ["QVBTRK987654321"]
+    q3 = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q3").rendered_data
+    assert q3["details"]["originalReceiptNo"] is None and q3["filing"]["regular"] is None   # not filed: blank, no error

@@ -160,6 +160,7 @@ const DETAIL_LABELS = {
   periodWithEmployer: "Period with employer", taxRegime: "Tax regime", citTdsAddress: "CIT (TDS) address",
   signatoryName: "Authorised signatory", signatoryDesignation: "Signatory designation", signatoryPlace: "Place",
   taxDepositedInWords: "Tax deposited (in words)", totalTdsInWords: "Total tax deducted (in words)",
+  originalReceiptNo: "Receipt no. of original statement", originalFilingDate: "Original statement filed on",
 };
 const BLOCKS = [
   ["previousEmployer", "Particulars of the previous employer", {
