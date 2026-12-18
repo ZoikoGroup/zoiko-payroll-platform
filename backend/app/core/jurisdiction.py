@@ -238,6 +238,60 @@ JURISDICTION_TAX_SCHEMAS = {
             },
         ],
     },
+    # Canada: every ID optional (a missing one never blocks sign-up or payroll;
+    # only the report that prints it refuses, with the fix path). The CRA
+    # payroll program account (RP) is what T4 / PD7A / ROE carry; the Revenu
+    # Quebec identification number (10 digits + RS + 4) is what RL-1 carries.
+    "CA": {
+        "label": "Business Number (BN) / Payroll account (RP) / Revenu Québec ID",
+        "currency": "CAD",
+        "fields": [
+            {
+                "key": "bn",
+                "label": "Business Number (BN)",
+                "pattern": r"^\d{9}$",
+                "example": "123456789",
+                "primary": True,
+            },
+            {
+                "key": "payroll_account",
+                "label": "CRA payroll program account (RP)",
+                "pattern": r"^(\d{9})?RP\d{4}$",
+                "example": "123456789RP0001",
+                "primary": False,
+            },
+            {
+                "key": "rq_id",
+                "label": "Revenu Québec identification number",
+                "pattern": r"^\d{10}RS\d{4}$",
+                "example": "1234567890RS0001",
+                "primary": False,
+            },
+            {
+                "key": "neq",
+                "label": "Québec enterprise number (NEQ)",
+                "pattern": r"^\d{10}$",
+                "example": "1234567890",
+                "primary": False,
+            },
+            {
+                "key": "signatory_name",
+                "label": "Authorised signatory (certifies the slips)",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "A. Tremblay",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_title",
+                "label": "Signatory title",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Payroll Manager",
+                "primary": False,
+                "compliance_only": True,
+            },
+        ],
+    },
     # Steuernummer first and the only required ID: it is what German payroll
     # files wage tax under (Lohnsteuer-Anmeldung to the Finanzamt). The
     # USt-IdNr. is a VAT ID many employers do not have (non-profits, small

@@ -11116,6 +11116,13 @@ _EMPLOYER_PROFILE_FIELD_CATALOG = {
     # _resolve_field_value) rather than as dedicated columns.
     "ird_employer_file_number": ("IRD Employer File Number", "text", False),
     "empf_employer_account": ("eMPF Employer Account", "text", False),
+    # Canada (UK/CA reports Phase 1, 2026-12-18): read from the organisation's
+    # registration IDs, never from the legacy free-text tax_no unless it is
+    # itself in the right format. See employer_reference_value().
+    "ca_business_number": ("Business Number (BN)", "text", False),
+    "ca_payroll_account_number": ("CRA Payroll Program Account (RP)", "text", False),
+    "ca_rq_identification_number": ("Revenu Québec Identification Number", "text", False),
+    "ca_neq": ("Québec Enterprise Number (NEQ)", "text", False),
 }
 
 # Real, already-computed columns on the linked PayrollEmployee a report
@@ -13768,6 +13775,70 @@ def _report_ytd_period_start(period_end, jurisdiction_country: Optional[str]) ->
     return date(period_end.year, 1, 1)
 
 
+# Employer references a report prints, by catalog key. Each one is read from the
+# registration IDs (Company Compliance first, then the organisation's own sign-up
+# / "Edit organization" IDs) - never guessed and never the Companies House
+# number. Missing -> None; the report that needs it says what is missing and
+# where to add it (a missing ID never blocks payroll).
+EMPLOYER_REFERENCE_KEYS = (
+    "paye_reference", "accounts_office_reference",
+    "ca_business_number", "ca_payroll_account_number", "ca_rq_identification_number", "ca_neq",
+)
+
+
+def employer_registration_ids(db: Session, organization_id: int,
+                              company: Optional[CompanyComplianceDetails] = None) -> dict:
+    """Read-only merge of the employer's registration IDs: Company Compliance
+    values win, the organisation's own IDs fill the gaps, and the UK PAYE /
+    Accounts Office columns are included. Writes nothing."""
+    from app.modules.organizations.models import Organization
+
+    if company is None:
+        company = db.query(CompanyComplianceDetails).filter(
+            CompanyComplianceDetails.organization_id == organization_id).first()
+    org = db.query(Organization).filter(Organization.id == organization_id).first()
+    ids = dict(_merge_tax_identifiers(company.tax_identifiers if company else None,
+                                      org.tax_identifiers if org else None) or {})
+    for column in ("paye_reference", "accounts_office_reference"):
+        value = (getattr(company, column, None) or "").strip() if company else ""
+        if value:
+            ids[column] = value
+    ids["_legacy_tax_no"] = ((company.tax_no if company else None) or (org.tax_no if org else None) or "").strip()
+    return ids
+
+
+def employer_reference_value(key: str, ids: dict) -> Optional[str]:
+    """One employer reference (an EMPLOYER_REFERENCE_KEYS key) from
+    employer_registration_ids(). The legacy single tax number is used only when
+    it is itself in the reference's format."""
+    import re as _re
+
+    legacy = (ids.get("_legacy_tax_no") or "").replace(" ", "")
+    if key in ("paye_reference", "accounts_office_reference"):
+        return (ids.get(key) or "").strip() or None
+    bn = (ids.get("bn") or "").strip()
+    if key == "ca_business_number":
+        if bn:
+            return bn
+        match = _re.match(r"^(\d{9})(RP\d{4})?$", legacy)
+        return match.group(1) if match else None
+    if key == "ca_payroll_account_number":
+        account = (ids.get("payroll_account") or "").strip().upper()
+        if account.startswith("RP"):
+            return f"{bn}{account}" if bn else None
+        if account:
+            return account
+        return legacy if _re.fullmatch(r"\d{9}RP\d{4}", legacy) else None
+    if key == "ca_rq_identification_number":
+        value = (ids.get("rq_id") or "").strip().upper()
+        if value:
+            return value
+        return legacy if _re.fullmatch(r"\d{10}RS\d{4}", legacy) else None
+    if key == "ca_neq":
+        return (ids.get("neq") or "").strip() or None
+    return None
+
+
 def _resolve_field_value(
     db: Session, field: ReportTemplateComponentField, run: Optional[PayrollRun], item: Optional[PayslipItem],
     company: Optional[CompanyComplianceDetails], organization_id: int,
@@ -13789,7 +13860,10 @@ def _resolve_field_value(
     if field.data_source_kind == "PAYROLL_RUN":
         value = getattr(run, field.source_column, None) if run else None
     elif field.data_source_kind == "EMPLOYER_PROFILE":
-        if company is None:
+        if field.source_column in EMPLOYER_REFERENCE_KEYS:
+            value = employer_reference_value(field.source_column,
+                                             employer_registration_ids(db, organization_id, company))
+        elif company is None:
             value = None
         elif field.source_column in ("ird_employer_file_number", "empf_employer_account"):
             # compliance_fields-style special case, same as the HK employee
@@ -14291,6 +14365,8 @@ def generate_uk_employee_report(
         raise BadRequestException(
             f"Employee's jurisdiction ({country}) does not match template jurisdiction ({template.jurisdiction_country})."
         )
+    if template.report_type in _UK_CA_CERTIFICATE_TYPES:
+        return _generate_uk_ca_certificate(db, organization_id, template, employee, as_of_date, actor_id)
 
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
     components = (
@@ -14360,6 +14436,103 @@ def generate_uk_employee_report(
     db.refresh(row)
     row.document_scope = template.document_scope
     return row
+
+
+_UK_CA_CERTIFICATE_TYPES = ("P45", "P60", "T4", "RL1", "ROE")
+_CERTIFICATE_SUMMED_TYPES = ("currency",)
+
+
+def _generate_uk_ca_certificate(db: Session, organization_id: int, template, employee, as_of_date,
+                                actor_id: Optional[int]) -> GeneratedReport:
+    """UK P45 / P60 and Canada T4 / RL-1 / ROE (UK/CA reports Phase 1).
+
+    - Figures: every PAYSLIP_ITEM money field is the total of the employee's
+      FINALIZED payslips in the year (Approved / Authorized / Paid / Closed; a
+      revised payslip counted once) - whatever the field's aggregation, so a
+      P60 "Total pay" is never blank. Text fields read the latest payslip.
+    - Employer references: the PAYE / Accounts Office reference (UK) or the
+      RP account / Revenu Québec ID (Canada) from the registration IDs - never
+      the Companies House number.
+    - Saved per year (scope EMPLOYEE:{id}:{year}), so next year's certificate
+      never supersedes this year's.
+    - A missing reference or a year with no finalized pay refuses this report
+      only, with the fix path; payroll is never blocked."""
+    from app.modules.payroll import ca_reports, uk_reports
+
+    builder = uk_reports if template.report_type in ("P45", "P60") else ca_reports
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    ids = employer_registration_ids(db, organization_id, company)
+    ctx = builder.certificate_context(template.report_type, employee, as_of_date, ids)
+    rows = report_finalized_payslips(db, organization_id, ctx["periodStart"], ctx["periodEnd"],
+                                     employee_id=employee.id, country_codes=ctx["countryCodes"])
+    form = "RL-1" if template.report_type == "RL1" else template.report_type
+    warnings = list(ctx["warnings"])
+    if not rows:
+        message = (f"{employee.name} has no finalized payroll in {ctx['periodText']} (only Approved, Authorized, "
+                   f"Paid or Closed runs count).")
+        if ctx["requirePay"]:
+            raise BadRequestException(f"{form} can't be produced: {message} {ctx['noPayFix']}")
+        warnings.append({"level": "WARNING", "code": "NO_FINALIZED_PAY",
+                         "message": f"{message} The pay figures show 0."})
+    items = [item for item, _run, _when in rows]
+
+    components = (
+        db.query(ReportTemplateComponent)
+        .filter(ReportTemplateComponent.report_template_id == template.id)
+        .order_by(ReportTemplateComponent.sort_order)
+        .all()
+    )
+    component_snapshots = []
+    values: dict = {}
+    for component in components:
+        fields = (
+            db.query(ReportTemplateComponentField)
+            .filter(ReportTemplateComponentField.component_id == component.id)
+            .order_by(ReportTemplateComponentField.sort_order)
+            .all()
+        )
+        field_snapshots = []
+        for field in fields:
+            field_snapshots.append({
+                "fieldKey": field.field_key, "label": field.label, "type": field.field_type,
+                "dataSourceKind": field.data_source_kind, "sourceColumn": field.source_column,
+                "aggregation": field.aggregation,
+            })
+            if field.field_key in ctx["fieldOverrides"]:
+                value = ctx["fieldOverrides"][field.field_key]
+            elif field.data_source_kind == "PAYROLL_EMPLOYEE" and field.source_column in ctx["employeeOverrides"]:
+                value = ctx["employeeOverrides"][field.source_column]
+            elif field.data_source_kind == "PAYSLIP_ITEM" and hasattr(PayslipItem, field.source_column or ""):
+                column = field.source_column
+                if field.aggregation in ("SUM_YTD", "SUM_RUN") or (field.field_type or "").lower() in _CERTIFICATE_SUMMED_TYPES:
+                    value = float(sum((Decimal(str(getattr(i, column, 0) or 0)) for i in items), Decimal("0")))
+                else:
+                    value = next((getattr(i, column) for i in reversed(items) if getattr(i, column, None) is not None), None)
+                    if value is None and column == "employee_name":
+                        value = employee.name
+            else:
+                value = _resolve_field_value(
+                    db, field, None, None, company, organization_id,
+                    employee=employee, jurisdiction_country=template.jurisdiction_country,
+                    as_of=ctx["periodEnd"], employee_id_override=employee.id,
+                )
+            values[field.field_key] = value
+        component_snapshots.append({"componentKey": component.component_key, "label": component.label, "fields": field_snapshots})
+
+    rendered_data = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        # One-item "employees" list: the shape the certificate PDF / zip already read.
+        "employer": {},
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": values}],
+        "asOfDate": ctx["periodEnd"].isoformat(),
+        "taxYear": ctx["yearLabel"],
+        "periodFrom": ctx["periodStart"].isoformat(), "periodTo": ctx["periodEnd"].isoformat(),
+        "payslipCount": len(items),
+        "employerReferences": ctx["employerReferences"],
+        "validation": warnings,
+        **ctx["extra"],
+    }
+    return _save_employee_form(db, organization_id, template, employee, ctx["yearLabel"], rendered_data, actor_id)
 
 
 def generate_uk_eps(
@@ -14517,7 +14690,13 @@ def india_fy_bounds(tax_year: str):
 
 def india_finalized_payslips(db: Session, organization_id: int, start: date, end: date,
                              employee_id: Optional[int] = None) -> list:
-    """Every India payslip that counts for a statutory report between `start` and
+    return report_finalized_payslips(db, organization_id, start, end, employee_id=employee_id, country_codes=("IN",))
+
+
+def report_finalized_payslips(db: Session, organization_id: int, start: date, end: date,
+                              employee_id: Optional[int] = None, country_codes: tuple = ("IN",)) -> list:
+    """Every payslip of `country_codes` that counts for a statutory report (India
+    Forms 130/138, UK P45/P60, Canada T4/RL-1/ROE) between `start` and
     `end` (inclusive), dated by its deduction date (the run's pay date; the period
     end when a run has none). Only finalized runs; a payslip that was cancelled
     or replaced by a later payslip (PayslipRevision) is left out, so a correction
@@ -14538,12 +14717,12 @@ def india_finalized_payslips(db: Session, organization_id: int, start: date, end
         )
     )
     if employee_id is not None:
-        # The caller has already checked the employee is an India employee; a
-        # payslip written before country_code was stamped on payslips still counts.
+        # The caller has already checked the employee's country; a payslip
+        # written before country_code was stamped on payslips still counts.
         query = query.filter(PayslipItem.employee_id == employee_id,
-                             or_(PayslipItem.country_code == "IN", PayslipItem.country_code.is_(None)))
+                             or_(PayslipItem.country_code.in_(country_codes), PayslipItem.country_code.is_(None)))
     else:
-        query = query.filter(PayslipItem.country_code == "IN")
+        query = query.filter(PayslipItem.country_code.in_(country_codes))
     rows = []
     for item, run, when in query.order_by(deduction_date, PayslipItem.employee_id, PayslipItem.id).all():
         if isinstance(when, str):
@@ -14949,19 +15128,24 @@ def generate_india_form_130(
     employer = _india_employer_identity(db, organization_id)
     if not employer["employer_tax_no"]:
         raise BadRequestException(
-            "The employer's TAN is missing. Add it under Company Compliance → Tax identifiers (TAN) "
-            "before generating Form 130."
+            "Form 130 can't be produced: the employer's TAN is missing. The Income Tax Department requires the "
+            "TAN on every Form 130. Add it under My Organization → Edit organization → Tax & registration → TAN "
+            "(or Company Compliance → Tax identifiers), then generate again. Payroll is not affected."
         )
     rows = india_finalized_payslips(db, organization_id, fy_start, fy_end, employee_id=employee.id)
     if not rows:
         raise BadRequestException(
-            f"{employee.name} has no finalized India payslips in tax year {tax_year} "
-            "(only Approved, Authorized, Paid or Closed runs count)."
+            f"Form 130 can't be produced: {employee.name} has no finalized India payslips in tax year {tax_year} "
+            "(only Approved, Authorized, Paid or Closed runs count). Approve this year's payroll run(s) under "
+            "Payroll → Runs, then generate again."
         )
     summary = _india_employee_year_summary(rows)
     pan = summary["pan"] or getattr(employee, "pan", None)
     if not pan:
-        raise BadRequestException(f"{employee.name} has no PAN. Add the PAN to the employee record before generating Form 130.")
+        raise BadRequestException(
+            f"Form 130 can't be produced: {employee.name} has no PAN. The certificate is issued against the "
+            "employee's PAN. Add it under Employees → edit employee → PAN, then generate again. "
+            "Payroll is not affected.")
     validation = []
     if summary["paymentsWithoutSnapshot"]:
         validation.append({"level": "WARNING", "code": "SNAPSHOT_MISSING",
@@ -14971,7 +15155,8 @@ def generate_india_form_130(
     if part_b is None:
         validation.append({"level": "WARNING", "code": "PART_B_NOT_RECORDED",
                            "message": "No payslip of this year has a recorded tax computation, so Part B is not recorded. "
-                                      "Recalculate a later payroll to record it."})
+                                      "It is recorded by every payroll run from now on: regenerate this form after "
+                                      "the next payroll run is approved."})
     ledger = _india_ledger_by_month(db, organization_id, [m["month"] for m in summary["monthly"]])
     deposits = _india_deposit_lines(ledger, summary["monthly"])
     totals = summary["totals"]
@@ -15097,7 +15282,8 @@ def generate_india_form_138(
     validation = []
     if not employer["employer_tax_no"]:
         validation.append({"level": "ERROR", "code": "TAN_MISSING",
-                           "message": "The employer's TAN is missing (Company Compliance → Tax identifiers)."})
+                           "message": "The employer's TAN is missing. Add it under My Organization → Edit organization → "
+                                      "Tax & registration → TAN (or Company Compliance → Tax identifiers)."})
     deductees = []
     missing_pan = set()
     for item, run, when in rows:
@@ -15113,7 +15299,8 @@ def generate_india_form_138(
             "regime": snapshot.get("regime"),
         })
     for name in sorted(missing_pan):
-        validation.append({"level": "ERROR", "code": "PAN_MISSING", "message": f"{name} has no PAN on their payslips."})
+        validation.append({"level": "ERROR", "code": "PAN_MISSING", "message": f"{name} has no PAN on their payslips. Add it under "
+                                                                       "Employees → edit employee → PAN, then regenerate."})
 
     totals = {k: round(sum(d[k] for d in deductees), 2) for k in ("amountPaid", "tds", "surcharge", "cess")}
     month_keys = []
@@ -15634,9 +15821,11 @@ def _india_employee_form_header(db: Session, organization_id: int, report_templa
     validation = []
     if not employer["employer_tax_no"]:
         validation.append({"level": "WARNING", "code": "TAN_MISSING",
-                           "message": "The employer's TAN is missing (Company Compliance → Tax identifiers)."})
+                           "message": "The employer's TAN is missing. Add it under My Organization → Edit organization → "
+                                      "Tax & registration → TAN (or Company Compliance → Tax identifiers)."})
     if not pan:
-        validation.append({"level": "WARNING", "code": "PAN_MISSING", "message": f"{employee.name} has no PAN on file."})
+        validation.append({"level": "WARNING", "code": "PAN_MISSING", "message": f"{employee.name} has no PAN on file. Add it under "
+                                                                       "Employees → edit employee → PAN."})
     header = {**employer, **_india_employee_details(employee),
               "employee_name": employee.name, "employee_pan": mask_identifier(pan), "tax_year": tax_year,
               "period_from": fy_start.isoformat(), "period_to": fy_end.isoformat()}

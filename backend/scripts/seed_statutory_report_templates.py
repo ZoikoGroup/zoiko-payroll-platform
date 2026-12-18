@@ -564,7 +564,7 @@ def _uk_templates():
     are stored) and tax-code notices (inbound HMRC instructions, not an output)."""
     employer = ("employer_info", "Employer Information", [
         ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-        ("employer_paye_reference", "Employer PAYE Reference", "text", "EMPLOYER_PROFILE", "tax_no", None),
+        ("employer_paye_reference", "Employer PAYE Reference", "text", "EMPLOYER_PROFILE", "paye_reference", None),
     ])
 
     def placeholders(*fields):      # (key, label, type): values computed by the UK generator; column is a placeholder
@@ -935,9 +935,11 @@ def run():
             components=[
                 ("employer_info", "Employer Information", [
                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_paye_reference", "Employer PAYE Reference", "text", "EMPLOYER_PROFILE", "paye_reference", None),
                 ]),
                 ("employee_info", "Employee Information", [
                     ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+                    ("nino", "National Insurance Number", "text", "PAYROLL_EMPLOYEE", "nino", None),
                 ]),
                 ("earnings", "Earnings", [
                     ("gross_pay", "Total Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
@@ -998,7 +1000,7 @@ def run():
             components=[
                 ("employer_info", "Employer Information", [
                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                    ("employer_bn", "Employer's Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
                 ]),
                 ("employee_info", "Employee Information", [
                     ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
@@ -1034,7 +1036,7 @@ def run():
             components=[
                 ("employer_info", "Employer Information", [
                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Quebec Enterprise Number (NEQ)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                    ("employer_bn", "Revenu Québec Identification Number", "text", "EMPLOYER_PROFILE", "ca_rq_identification_number", None),
                 ]),
                 ("employee_info", "Employee Information", [
                     ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
@@ -1063,7 +1065,7 @@ def run():
             components=[
                 ("employer_info", "Employer Information", [
                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                    ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
                 ]),
                 ("employee_info", "Employee Information", [
                     ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
@@ -1087,7 +1089,7 @@ def run():
             components=[
                 ("employer_info", "Employer Information", [
                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                    ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
                 ]),
                 ("remittance", "Remittance Totals (Period)", [
                     ("income_tax_withheld", "Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
@@ -1127,7 +1129,7 @@ def run():
                 components=[
                     ("employer_info", "Employer Information", [
                         ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                        ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                        ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "ca_business_number", None),
                     ]),
                 ],
             )

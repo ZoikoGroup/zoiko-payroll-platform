@@ -40,6 +40,18 @@ export const JURISDICTION_TAX_SCHEMAS = {
       { key: "accounts_office_reference", label: "Accounts Office Reference", pattern: "^\\d{3}[Pp][A-Za-z]\\d{7}[A-Za-z0-9]$", example: "123PX00012345", primary: false },
     ],
   },
+  // Canada: all optional; RP account feeds T4 / PD7A / ROE, RQ ID feeds RL-1.
+  CA: {
+    label: "Business Number (BN) / Payroll account (RP) / Revenu Québec ID",
+    fields: [
+      { key: "bn", label: "Business Number (BN)", pattern: "^\\d{9}$", example: "123456789", primary: true },
+      { key: "payroll_account", label: "CRA payroll program account (RP)", pattern: "^(\\d{9})?RP\\d{4}$", example: "123456789RP0001", primary: false },
+      { key: "rq_id", label: "Revenu Québec identification number", pattern: "^\\d{10}RS\\d{4}$", example: "1234567890RS0001", primary: false },
+      { key: "neq", label: "Québec enterprise number (NEQ)", pattern: "^\\d{10}$", example: "1234567890", primary: false },
+      { key: "signatory_name", label: "Authorised signatory (certifies the slips)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "A. Tremblay", primary: false, complianceOnly: true },
+      { key: "signatory_title", label: "Signatory title", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Payroll Manager", primary: false, complianceOnly: true },
+    ],
+  },
   // Steuernummer is the only required German ID (payroll files wage tax
   // under it); USt-IdNr. and HRB are optional. It takes every state's layout
   // (digit groups split by "/" or a space) and the 13-digit ELSTER form:

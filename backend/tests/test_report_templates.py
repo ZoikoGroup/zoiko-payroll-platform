@@ -31,11 +31,16 @@ def _make_user(db, email):
     return user
 
 
-def _make_company(db, organization_id, country="IN", state=None):
+# Registration IDs the UK / Canada certificates need (placeholders in the official formats).
+UK_IDS = dict(paye_reference="123/AB45678", accounts_office_reference="123PX00012345")
+CA_IDS = dict(tax_identifiers={"bn": "123456789", "payroll_account": "RP0001", "rq_id": "1234567890RS0001"})
+
+
+def _make_company(db, organization_id, country="IN", state=None, **extra):
     from app.modules.payroll.models import CompanyComplianceDetails
     company = CompanyComplianceDetails(
         organization_id=organization_id, name="Acme India Pvt Ltd", tax_no="AAAAA0000A",
-        jurisdiction_country=country, jurisdiction_state=state or "",
+        jurisdiction_country=country, jurisdiction_state=state or "", **extra,
     )
     db.add(company)
     db.commit()
@@ -806,11 +811,11 @@ def test_uk_nic_category_a_test_vector_echoed_in_report(db, organization):
 # ── UK RTI gap-closure Part 9 (ZP-TAX-UK-2026-27-001 §18, 2026-09-09): ───
 # P45/P60 (per-employee, no run) + EPS (per-period, employer-only) ───────
 
-def _build_uk_p60_template(db, creator, approver, key="UK-P60-GEN-TEST"):
+def _build_uk_p60_template(db, creator, approver, key="UK-P60-GEN-TEST", report_type="P60", country="UK", extra=()):
     template = service.upsert_report_template(
         db, ReportTemplateUpsert(
-            templateKey=key, name="P60", reportType="P60",
-            jurisdictionCountry="UK", reportingYear="2026-27",
+            templateKey=key, name=report_type, reportType=report_type,
+            jurisdictionCountry=country, reportingYear="2026-27",
             documentScope="PER_EMPLOYEE",
         ), actor_id=creator.id,
     )
@@ -833,6 +838,11 @@ def _build_uk_p60_template(db, creator, approver, key="UK-P60-GEN-TEST"):
             dataSourceKind="PAYSLIP_ITEM", sourceColumn="ni_employee", aggregation="SUM_YTD",
         ), actor_id=creator.id,
     )
+    for field_key, field_type, kind, column in extra:
+        service.upsert_report_field(
+            db, ytd.id, ReportTemplateFieldUpsert(fieldKey=field_key, label=field_key, fieldType=field_type,
+                                                  dataSourceKind=kind, sourceColumn=column), actor_id=creator.id,
+        )
     service.set_report_template_approver(db, template.id, actor_id=approver.id)
     service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
     service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
@@ -842,7 +852,7 @@ def _build_uk_p60_template(db, creator, approver, key="UK-P60-GEN-TEST"):
 def test_generate_uk_employee_report_p60_resolves_employee_and_ytd_fields(db, organization):
     creator = _make_user(db, "creator_p60a@test.example.com")
     approver = _make_user(db, "approver_p60a@test.example.com")
-    _make_company(db, organization.id, country="UK")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     run.period_end = date(2027, 3, 20)
     item.ni_employee = 200
@@ -855,10 +865,13 @@ def test_generate_uk_employee_report_p60_resolves_employee_and_ytd_fields(db, or
     )
     assert generated.payroll_run_id is None
     assert generated.employee_id == employee.id
-    assert generated.scope_key == f"EMPLOYEE:{employee.id}"
+    # Saved per tax year, so the 2027-28 P60 never supersedes this one.
+    assert generated.scope_key == f"EMPLOYEE:{employee.id}:2026-27" and generated.reporting_year == "2026-27"
     values = generated.rendered_data["employees"][0]["values"]
-    assert values["nino"] == "QQ654321C"
+    assert values["nino"] == "Q****321C"                       # masked on screens / downloads (D3)
     assert values["ni_ytd"] == 200.0
+    assert generated.rendered_data["employerReferences"]["paye_reference"] == "123/AB45678"
+    assert generated.rendered_data["validation"] == []
 
 
 def test_generate_uk_employee_report_certificate_pdf_renders(db, organization):
@@ -867,10 +880,10 @@ def test_generate_uk_employee_report_certificate_pdf_renders(db, organization):
     no new PDF-rendering code needed for P45/P60."""
     creator = _make_user(db, "creator_p60cert@test.example.com")
     approver = _make_user(db, "approver_p60cert@test.example.com")
-    _make_company(db, organization.id, country="UK")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     template = _build_uk_p60_template(db, creator, approver, key="UK-P60-CERT")
-    generated = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2026, 4, 5))
+    generated = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2027, 4, 5))
 
     pdf_bytes = service.generate_report_certificate_pdf_bytes(db, organization.id, generated.id, employee.id)
     assert pdf_bytes.startswith(b"%PDF")
@@ -900,12 +913,12 @@ def test_generate_uk_employee_report_rejects_jurisdiction_mismatch(db, organizat
 def test_generate_uk_employee_report_regenerating_supersedes_prior(db, organization):
     creator = _make_user(db, "creator_p60d@test.example.com")
     approver = _make_user(db, "approver_p60d@test.example.com")
-    _make_company(db, organization.id, country="UK")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     template = _build_uk_p60_template(db, creator, approver, key="UK-P60-SUPERSEDE")
 
-    first = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2026, 4, 5))
-    second = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2026, 4, 5))
+    first = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2027, 4, 5))
+    second = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2027, 4, 5))
     db.refresh(first)
     assert first.status == "Superseded"
     assert second.status == "Generated"
@@ -1728,7 +1741,7 @@ def _build_ca_t4_template(db, creator, approver, key="CA-T4-GEN-TEST", report_ty
 def test_generate_ca_t4_via_widened_uk_employee_report(db, organization):
     creator = _make_user(db, "creator_t4a@test.example.com")
     approver = _make_user(db, "approver_t4a@test.example.com")
-    _make_company(db, organization.id, country="CA")
+    _make_company(db, organization.id, country="CA", **CA_IDS)
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     run.period_end = date(2026, 6, 15)
     item.gross_pay = 8000
@@ -1743,7 +1756,8 @@ def test_generate_ca_t4_via_widened_uk_employee_report(db, organization):
     )
     assert generated.report_type == "T4"
     assert generated.payroll_run_id is None
-    assert generated.scope_key == f"EMPLOYEE:{employee.id}"
+    assert generated.scope_key == f"EMPLOYEE:{employee.id}:2026"
+    assert generated.rendered_data["employerReferences"]["payroll_account_number"] == "123456789RP0001"
     values = generated.rendered_data["employees"][0]["values"]
     assert values["employee_name"] == employee.name  # PAYROLL_EMPLOYEE, not the (unresolvable, item=None) PAYSLIP_ITEM field
     assert values["employment_income"] == 8000.0
@@ -1758,7 +1772,7 @@ def test_generate_ca_rl1_and_roe_reuse_same_widened_function(db, organization):
     # reachable, not merely documented.
     creator = _make_user(db, "creator_t4b@test.example.com")
     approver = _make_user(db, "approver_t4b@test.example.com")
-    _make_company(db, organization.id, country="CA")
+    _make_company(db, organization.id, country="CA", **CA_IDS)
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     run.period_end = date(2026, 6, 15)
     item.gross_pay = 5000
@@ -1777,6 +1791,106 @@ def test_generate_ca_rl1_and_roe_reuse_same_widened_function(db, organization):
     )
     assert roe.report_type == "ROE"
     assert roe.rendered_data["asOfDate"] == "2026-09-30"
+
+
+def test_uk_p60_counts_only_finalized_pay_and_keeps_each_tax_year(db, organization):
+    """UK/CA Phase 1: a P60 money field with no aggregation is the year's total
+    (it used to print blank), Draft runs are left out, and the next year's P60
+    is saved beside this year's instead of superseding it."""
+    creator = _make_user(db, "creator_p60y@test.example.com")
+    approver = _make_user(db, "approver_p60y@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    employee = _uk_employee(db, organization.id, "UKY1", "Oliver Smith")
+    _uk_payslip(db, organization.id, employee, date(2026, 8, 31))                  # 2026-27, Approved
+    _uk_payslip(db, organization.id, employee, date(2026, 9, 30), status="Draft")  # not finalized: left out
+    _uk_payslip(db, organization.id, employee, date(2027, 5, 29), gross_pay=3500)  # 2027-28
+    template = _build_uk_p60_template(db, creator, approver, key="UK-P60-YEARS", extra=(
+        ("total_pay", "currency", "PAYSLIP_ITEM", "gross_pay"),
+        ("employee_name", "text", "PAYSLIP_ITEM", "employee_name"),
+        ("employer_paye_reference", "text", "EMPLOYER_PROFILE", "paye_reference"),
+        ("employer_ao_reference", "text", "EMPLOYER_PROFILE", "accounts_office_reference"),
+    ))
+
+    first = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2027, 4, 5))
+    values = first.rendered_data["employees"][0]["values"]
+    assert values["total_pay"] == 3000.0 and values["ni_ytd"] == 150.0      # the Draft September pay is not counted
+    assert values["employee_name"] == "Oliver Smith" and values["nino"] == "Q****456C"
+    assert values["employer_paye_reference"] == "123/AB45678" and values["employer_ao_reference"] == "123PX00012345"
+    assert first.rendered_data["taxYear"] == "2026-27" and first.rendered_data["payslipCount"] == 1
+    assert (first.rendered_data["periodFrom"], first.rendered_data["periodTo"]) == ("2026-04-06", "2027-04-05")
+
+    second = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2028, 4, 5))
+    db.refresh(first)
+    assert second.rendered_data["employees"][0]["values"]["total_pay"] == 3500.0
+    assert (first.status, second.status) == ("Generated", "Generated")
+    assert (first.reporting_year, second.reporting_year) == ("2026-27", "2027-28")
+
+
+def test_uk_ca_certificates_refuse_with_the_fix_path_and_never_print_the_wrong_number(db, organization):
+    """Missing references refuse only the certificate, saying what is missing and
+    where to add it. The Companies House number is never printed as the PAYE
+    reference, and a legacy Canada number is used only in the right format."""
+    from app.modules.payroll.models import CompanyComplianceDetails, PayrollEmployee, PayrollRun, PayslipItem
+
+    creator = _make_user(db, "creator_refuse@test.example.com")
+    approver = _make_user(db, "approver_refuse@test.example.com")
+    company = _make_company(db, organization.id, country="UK", tax_identifiers={"crn": "12345678"})
+    company.tax_no = "12345678"
+    db.commit()
+    uk = _uk_employee(db, organization.id, "UKR1", "Amelia Jones")
+    _uk_payslip(db, organization.id, uk, date(2026, 8, 31), status="Draft")
+    p60 = _build_uk_p60_template(db, creator, approver, key="UK-P60-REFUSE")
+    with pytest.raises(BadRequestException, match="PAYE reference isn't set.*Edit organization"):
+        service.generate_uk_employee_report(db, organization.id, p60.id, uk.id, date(2027, 4, 5))
+    company.paye_reference = "123/AB45678"
+    db.commit()
+    with pytest.raises(BadRequestException, match="no finalized payroll.*Payroll → Runs"):
+        service.generate_uk_employee_report(db, organization.id, p60.id, uk.id, date(2027, 4, 5))
+    # A P45 is still produced for a leaver with no pay this year - with a warning, not a refusal.
+    p45 = _build_uk_p60_template(db, creator, approver, key="UK-P45-REFUSE", report_type="P45")
+    leaver = service.generate_uk_employee_report(db, organization.id, p45.id, uk.id, date(2026, 9, 1))
+    assert {w["code"] for w in leaver.rendered_data["validation"]} == {"NO_FINALIZED_PAY", "LEAVING_DATE_MISSING"}
+
+    ca = PayrollEmployee(organization_id=organization.id, employee_code="CAR1", name="Chloe Tremblay", country_code="CA")
+    db.add(ca)
+    run = PayrollRun(organization_id=organization.id, period_label="Jun 2026", period_start=date(2026, 6, 1),
+                     period_end=date(2026, 6, 30), pay_date=date(2026, 6, 30), status="Paid")
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=ca.id, organization_id=organization.id,
+                       employee_name=ca.name, country_code="CA", gross_pay=5000, tds=700, net_pay=4300))
+    company.tax_identifiers, company.tax_no = None, "123456789"        # a bare BN: no RP account to print
+    db.commit()
+    t4 = _build_ca_t4_template(db, creator, approver, key="CA-T4-REFUSE")
+    rl1 = _build_ca_t4_template(db, creator, approver, key="CA-RL1-REFUSE", report_type="RL1")
+    with pytest.raises(BadRequestException, match="CRA payroll program account \\(RP\\) isn't set"):
+        service.generate_uk_employee_report(db, organization.id, t4.id, ca.id, date(2026, 12, 31))
+    company.tax_no = "123456789RP0001"                                 # legacy number in the RP format: used
+    db.commit()
+    slip = service.generate_uk_employee_report(db, organization.id, t4.id, ca.id, date(2026, 12, 31))
+    assert slip.rendered_data["employerReferences"]["payroll_account_number"] == "123456789RP0001"
+    assert slip.rendered_data["employerReferences"]["business_number"] == "123456789"
+    assert [w["code"] for w in slip.rendered_data["validation"]] == ["SIN_MISSING"]
+    with pytest.raises(BadRequestException, match="Revenu Québec identification number isn't set"):
+        service.generate_uk_employee_report(db, organization.id, rl1.id, ca.id, date(2026, 12, 31))
+    assert db.query(CompanyComplianceDetails).filter_by(organization_id=organization.id).one().tax_no == "123456789RP0001"
+
+
+def test_employer_reference_value_and_canada_id_formats():
+    from app.core.jurisdiction import validate_tax_identifiers
+
+    ok, errors = validate_tax_identifiers("Canada", {"bn": "123456789", "payroll_account": "RP0001",
+                                                     "rq_id": "1234567890RS0001", "neq": "1234567890"})
+    assert errors == [] and len(ok) == 4
+    _, errors = validate_tax_identifiers("Canada", {"bn": "12345", "rq_id": "1234567890RP0001"})
+    assert {e["key"] for e in errors} == {"bn", "rq_id"}
+    ref = service.employer_reference_value
+    ids = {"bn": "123456789", "payroll_account": "RP0002", "_legacy_tax_no": "999999999"}
+    assert ref("ca_payroll_account_number", ids) == "123456789RP0002"
+    assert ref("ca_business_number", ids) == "123456789"
+    assert ref("ca_payroll_account_number", {"payroll_account": "RP0002"}) is None     # RP without a BN: incomplete
+    assert ref("ca_rq_identification_number", {"_legacy_tax_no": "123456789"}) is None
+    assert ref("paye_reference", {"crn": "12345678", "_legacy_tax_no": "12345678"}) is None
 
 
 def _build_ca_pd7a_template(db, creator, approver, key="CA-PD7A-GEN-TEST"):
@@ -2504,7 +2618,7 @@ def test_uk_seeded_templates_pass_the_allow_lists_and_fps_eps_p45_generate(db, o
 
     creator = _make_user(db, "creator_ukseed@test.example.com")
     approver = _make_user(db, "approver_ukseed@test.example.com")
-    _make_company(db, organization.id, country="UK")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
     assert [t["report_type"] for t in _uk_templates()] == ["FPS", "EPS", "P45", "UK_PAYE_PAYMENT", "UK_PENSION_AE",
                                                            "UK_STATUTORY_PAY_RECORDS"]
     templates = {t["report_type"]: _seed_uk_template(db, t["report_type"], creator, approver) for t in _uk_templates()}
@@ -2526,6 +2640,8 @@ def test_uk_seeded_templates_pass_the_allow_lists_and_fps_eps_p45_generate(db, o
                                               actor_id=creator.id)
     values = p45.rendered_data["employees"][0]["values"]
     assert values["leaving_date"] == "2026-09-30" and values["total_tax_ytd"] == 400.0
+    # The PAYE reference, never the Companies House number the old template printed.
+    assert values["employer_paye_reference"] == "123/AB45678"
 
 
 def test_uk_paye_payment_uses_the_tax_month_and_moves_a_weekend_due_date_earlier(db, organization):
