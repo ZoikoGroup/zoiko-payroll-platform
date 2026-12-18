@@ -503,3 +503,112 @@ def test_form_124_four_rows_landlord_and_chapter_via_breakup(db, organization):
     for expected in ("FORM 124", "Replaces Form 12BB", "Suresh Naidu", "26,000", "80CCD(1B)", "1,50,000"):
         assert expected in text, expected
     assert "ABCDE1234F" not in text                                                   # landlord PAN stays masked
+
+
+# ── Registration IDs reach the forms: sign-up + "Edit organization" (2026-12-18) ──
+
+_IN_IDS = {"gstin": "36ABCDE1234F1Z5", "pan": "ABCDE1234F", "tan": "BLRA12345B",
+           "signatory_name": "A. Kumar", "signatory_place": "Hyderabad"}
+
+
+def _in_admin(db, organization, email):
+    from app.modules.auth.models import User, UserRole
+
+    user = User(email=email, hashed_password="x", role=UserRole.ORG_ADMIN, organization_id=organization.id,
+                first_name="Org", last_name="Admin", is_active=True, is_verified=True)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def test_india_sign_up_creates_the_compliance_record_so_forms_read_the_tan(db):
+    from app.modules.auth.schemas import RegisterRequest
+    from app.modules.auth.service import register_enterprise
+    from app.modules.organizations.models import Organization
+    from app.modules.payroll.models import CompanyComplianceDetails, ContributionRate, JurisdictionPack
+
+    pack = JurisdictionPack(pack_id="IN-SIGNUP", jurisdiction_country="IN", pack_type="tax", version="1.0",
+                            status="Active")
+    db.add(pack)
+    db.commit()
+    db.add(ContributionRate(organization_id=None, jurisdiction_country="IN", jurisdiction_pack_id=pack.id,
+                            component_key="pf", label="PF", employee_share="-", employer_share="-", total="-",
+                            employee_rate_pct=Decimal("12.00")))
+    db.commit()
+
+    register_enterprise(db, RegisterRequest(
+        organization="Signup India Co", name="Ada Admin", email="signup-in@example.com",
+        password="a-strong-password-1", country="India", terms_accepted=True, tax_identifiers=dict(_IN_IDS)))
+
+    org = db.query(Organization).filter(Organization.organization_name == "Signup India Co").one()
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == org.id).one()
+    assert company.tax_identifiers["tan"] == "BLRA12345B"
+    assert company.tax_identifiers["signatory_name"] == "A. Kumar"
+    assert company.configured_at is None          # onboarding step / jurisdiction lock unchanged
+    assert service._india_employer_identity(db, org.id)["employer_tax_no"] == "BLRA12345B"
+
+
+def test_india_forms_read_the_organisation_ids_when_no_compliance_record_exists(db, organization):
+    from app.modules.payroll.models import CompanyComplianceDetails
+
+    organization.country = "India"
+    organization.tax_identifiers = dict(_IN_IDS)
+    db.commit()
+    identity = service._india_employer_identity(db, organization.id)
+    assert identity["employer_tax_no"] == "BLRA12345B"
+    # Read only: nothing was created.
+    assert db.query(CompanyComplianceDetails).filter(
+        CompanyComplianceDetails.organization_id == organization.id).first() is None
+
+
+def test_edit_organization_tax_ids_are_checked_copied_and_main_id_cannot_be_cleared(db, organization):
+    from app.modules.organizations.router import update_my_organization
+    from app.modules.organizations.schemas import OrganizationUpdate
+    from app.modules.payroll.schemas import CompanyDetailsUpdate
+
+    organization.country = "India"
+    organization.tax_identifiers = {"gstin": "36ABCDE1234F1Z5", "pan": "ABCDE1234F"}
+    organization.tax_no = "36ABCDE1234F1Z5"
+    db.commit()
+    company = service.get_company_details(db, organization.id)
+    company.tax_identifiers = {**(company.tax_identifiers or {}), "signatory_name": "Kept Signatory"}
+    db.commit()
+    admin = _in_admin(db, organization, "edit-org-in@example.com")
+
+    # Adding the TAN: saved on the organisation AND in Company Compliance; other IDs kept.
+    org = update_my_organization(OrganizationUpdate(tax_identifiers={"tan": "BLRA12345B"}), current_user=admin, db=db)
+    assert org.tax_identifiers["tan"] == "BLRA12345B" and org.tax_identifiers["gstin"] == "36ABCDE1234F1Z5"
+    assert org.tax_no == "36ABCDE1234F1Z5"
+    db.refresh(company)
+    assert company.tax_identifiers["tan"] == "BLRA12345B"
+    assert company.tax_identifiers["signatory_name"] == "Kept Signatory"
+    assert service._india_employer_identity(db, organization.id)["employer_tax_no"] == "BLRA12345B"
+
+    # A bad format is refused and nothing changes.
+    with pytest.raises(BadRequestException, match="TAN"):
+        update_my_organization(OrganizationUpdate(tax_identifiers={"tan": "BAD"}), current_user=admin, db=db)
+    db.refresh(organization)
+    assert organization.tax_identifiers["tan"] == "BLRA12345B"
+
+    # The main ID (GSTIN) can be changed but not cleared.
+    with pytest.raises(BadRequestException, match="cannot be cleared"):
+        update_my_organization(OrganizationUpdate(tax_identifiers={"gstin": ""}), current_user=admin, db=db)
+
+    # Clearing an optional ID removes it from both places.
+    org = update_my_organization(OrganizationUpdate(tax_identifiers={"tan": ""}), current_user=admin, db=db)
+    assert "tan" not in org.tax_identifiers
+    db.refresh(company)
+    assert "tan" not in company.tax_identifiers and company.tax_identifiers["signatory_name"] == "Kept Signatory"
+
+    # Unknown keys are ignored, other fields still save.
+    org = update_my_organization(OrganizationUpdate(city="Hyderabad", tax_identifiers={"not_a_field": "x"}),
+                                 current_user=admin, db=db)
+    assert org.city == "Hyderabad" and "not_a_field" not in (org.tax_identifiers or {})
+
+    # The other direction: a Company Compliance save updates "My Organization".
+    service.update_company_details(db, organization.id, CompanyDetailsUpdate(
+        jurisdictionCountry="IN", taxIdentifiers={"gstin": "36ABCDE1234F1Z5", "pan": "ABCDE1234F",
+                                                  "tan": "HYDA12345B"}))
+    db.refresh(organization)
+    assert organization.tax_identifiers["tan"] == "HYDA12345B"

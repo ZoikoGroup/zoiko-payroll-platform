@@ -111,3 +111,14 @@ def test_trial_registration_rolls_back_when_no_published_plan(db):
         register_trial(db, _trial_data("India"))
     assert db.query(Organization).count() == 0
     assert db.query(User).count() == 0
+
+def test_trial_registration_creates_an_empty_compliance_record(db, published_professional_plan):
+    """2026-12-18: every sign-up creates the Company Compliance record the reports read;
+    a trial organisation still has no tax IDs and the profile is not marked configured."""
+    from app.modules.payroll.models import CompanyComplianceDetails
+
+    register_trial(db, _trial_data("India"))
+    org = db.query(Organization).filter(Organization.organization_name == "Trial Co").first()
+    company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == org.id).one()
+    assert not company.tax_identifiers
+    assert company.configured_at is None

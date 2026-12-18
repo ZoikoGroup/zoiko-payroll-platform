@@ -123,6 +123,26 @@ def get_my_organization(
 
 
     dependencies=[Depends(require_writeable_workspace())],
+def _prepare_tax_identifier_edit(org, fields: dict):
+    """Turns a `tax_identifiers` change in `fields` into the validated full set
+    (blank = clear; the main ID cannot be cleared) and keeps tax_no on the main ID.
+    Returns (changed, removed) for the Company Compliance copy, or None."""
+    if "tax_identifiers" not in fields:
+        return None
+    from app.core.jurisdiction import primary_tax_value
+    from app.modules.payroll.service import validate_organization_tax_identifier_edit
+
+    country = fields.get("country") or org.country
+    new_ids, changed, removed = validate_organization_tax_identifier_edit(
+        country, org.tax_identifiers, fields.pop("tax_identifiers"))
+    if not changed and not removed:
+        return None
+    fields["tax_identifiers"] = new_ids
+    if "tax_no" not in fields:
+        fields["tax_no"] = primary_tax_value(country, new_ids) or org.tax_no
+    return changed, removed
+
+
 @router.put("/me", response_model=OrganizationResponse)
 def update_my_organization(
     data: OrganizationUpdate,
@@ -150,10 +170,19 @@ def update_my_organization(
         block_reason = get_jurisdiction_change_block_reason(db, org.country, fields["country"], org.id)
         if block_reason:
             raise BadRequestException(block_reason)
+    # Registration IDs (TAN, PAN, GSTIN, ...): checked against the country's formats
+    # like sign-up, the main tax number kept in step, then copied into the Company
+    # Compliance record the reports read (only the IDs that changed).
+    tax_edit = _prepare_tax_identifier_edit(org, fields)
     for field, value in fields.items():
         setattr(org, field, value)
     db.commit()
     db.refresh(org)
+    if tax_edit:
+        from app.modules.payroll.service import sync_organization_tax_identifiers_to_company
+
+        sync_organization_tax_identifiers_to_company(db, org.id, *tax_edit)
+        db.refresh(org)
     return org
 
 
@@ -489,6 +518,7 @@ def update_organization(
         "phone": "Contact phone",
         "tax_no": "Tax number",
         "registration_number": "Registration number",
+        "tax_identifiers": "Tax registration IDs",
     }
     _old_values = {k: (str(getattr(org, k)) if getattr(org, k) is not None else None) for k in updates}
     if "country" in updates:
@@ -498,10 +528,19 @@ def update_organization(
         if block_reason:
             raise BadRequestException(block_reason)
 
+    # Registration IDs (TAN, PAN, GSTIN, ...): checked against the country's formats
+    # like sign-up, the main tax number kept in step, then copied into the Company
+    # Compliance record the reports read (only the IDs that changed).
+    tax_edit = _prepare_tax_identifier_edit(org, updates)
     for field, value in updates.items():
         setattr(org, field, value)
     db.commit()
     db.refresh(org)
+    if tax_edit:
+        from app.modules.payroll.service import sync_organization_tax_identifiers_to_company
+
+        sync_organization_tax_identifiers_to_company(db, org.id, *tax_edit)
+        db.refresh(org)
 
     logger.info("Super Admin %s updated organization %s", current_user.email, org.organization_code)
 
@@ -587,6 +626,11 @@ def create_organization(
     db.add(org)
     db.commit()
     db.refresh(org)
+    # The Company Compliance record the reports and forms read (TAN, PAN, ...),
+    # filled from the sign-up details now instead of on the page's first visit.
+    from app.modules.payroll.service import ensure_company_compliance_record
+
+    ensure_company_compliance_record(db, org.id)
     logger.info("Super Admin %s created organization %s (%s)", current_user.email, org.organization_name, code)
 
     try:

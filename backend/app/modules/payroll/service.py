@@ -14564,7 +14564,11 @@ def _india_employer_identity(db: Session, organization_id: int) -> dict:
     org = db.get(Organization, organization_id)
     import re as _re
 
-    identifiers = (company.tax_identifiers or {}) if company else {}
+    # Compliance values first; any ID it lacks (or no compliance record yet - an
+    # organisation that never opened that page) comes from the organisation's own
+    # sign-up / profile IDs. Read only.
+    identifiers = _merge_tax_identifiers((company.tax_identifiers or {}) if company else {},
+                                         getattr(org, "tax_identifiers", None) or {}) or {}
     legacy_tax_no = ((company.tax_no if company else None) or "").strip().upper()
     # The main tax number mirrors the GSTIN for most India organisations; a GSTIN
     # is never shown as the TAN (the form then says the TAN is missing instead).
@@ -46075,6 +46079,88 @@ def _merge_tax_identifiers(existing: dict | None, incoming: dict | None) -> dict
     return merged or None
 
 
+def ensure_company_compliance_record(db: Session, organization_id: int) -> None:
+    """Called right after an organisation is created (sign-up, trial sign-up, Super
+    Admin "New organization"): creates the Company Compliance record the reports and
+    forms read, filled from what the organisation already gave (the same thing the
+    Company Compliance page does on its first visit). It never marks the profile as
+    configured, so the onboarding step and the jurisdiction lock are unchanged.
+    Best effort: a failure is logged and never undoes the sign-up — the page creates
+    the record later, as before."""
+    try:
+        get_company_details(db, organization_id)
+    except Exception:  # noqa: BLE001 - never fail a sign-up over this
+        import logging
+
+        db.rollback()
+        logging.getLogger("zoiko").warning("Company compliance record not created for organization %s at sign-up", organization_id,
+                       exc_info=True)
+
+
+def validate_organization_tax_identifier_edit(country, current: Optional[dict], incoming: Optional[dict]) -> tuple:
+    """An "Edit organization" change to the registration IDs. `incoming` holds only
+    the fields the admin touched: a value sets it, a blank clears it. Every value is
+    checked against the country's formats (as at sign-up); the main ID (e.g. India's
+    GSTIN) can be changed but not cleared. Keys the country does not define are ignored.
+    Returns (new_identifiers_or_None, changed {key: value}, removed {keys})."""
+    from app.core.jurisdiction import get_jurisdiction_schema, get_primary_tax_field, validate_tax_identifiers_or_raise
+
+    schema = get_jurisdiction_schema(country)
+    current = dict(current or {})
+    if not schema or not isinstance(incoming, dict):
+        return (current or None), {}, set()
+    known = {f["key"] for f in schema["fields"]}
+    primary = (get_primary_tax_field(country) or {}).get("key")
+    values = {k: v for k, v in incoming.items() if k in known and str(v or "").strip()}
+    cleared = {k for k, v in incoming.items() if k in known and not str(v or "").strip()}
+    validated = validate_tax_identifiers_or_raise(country, values) if values else {}
+    if primary and primary in cleared and current.get(primary):
+        label = next((f["label"] for f in schema["fields"] if f["key"] == primary), primary)
+        raise BadRequestException(f"{label} is the organisation's main tax number and cannot be cleared — "
+                                  f"enter the correct value instead.")
+    changed = {k: v for k, v in validated.items() if current.get(k) != v}
+    removed = {k for k in cleared if current.get(k)}
+    merged = {**current, **validated}
+    for key in removed:
+        merged.pop(key, None)
+    return (merged or None), changed, removed
+
+
+def sync_organization_tax_identifiers_to_company(db: Session, organization_id: int, changed: dict,
+                                                 removed: set) -> None:
+    """Copies an "Edit organization" change into the Company Compliance record, so the
+    reports and forms use it. Only the IDs the admin changed are replaced or cleared;
+    every other ID and field of the compliance record stays as it is. Skipped (logged)
+    when the compliance record is set up for a different country."""
+    from app.core.jurisdiction import get_jurisdiction_code, primary_tax_value
+    from app.modules.organizations.models import Organization
+
+    if not changed and not removed:
+        return
+    org = db.get(Organization, organization_id)
+    row = get_company_details(db, organization_id)        # creates it (filled from the org) when missing
+    org_code = get_jurisdiction_code(org.country) if org else None
+    row_code = get_jurisdiction_code(row.jurisdiction_country) if row.jurisdiction_country else None
+    if row_code and org_code and row_code != org_code:
+        import logging
+
+        logging.getLogger("zoiko").warning("Org %s tax IDs not copied: compliance record is %s, organisation is %s",
+                       organization_id, row_code, org_code)
+        return
+    ids = dict(row.tax_identifiers or {})
+    ids.update(changed)
+    for key in removed:
+        ids.pop(key, None)
+    row.tax_identifiers = ids or None
+    if org_code == "UK":
+        row.paye_reference = ids.get("paye_reference")
+        row.accounts_office_reference = ids.get("accounts_office_reference")
+    primary = primary_tax_value(org_code, ids)
+    if primary:
+        row.tax_no = primary
+    db.commit()
+
+
 def _single_entitled_jurisdiction_code(db: Session, organization_id: int) -> Optional[str]:
     """The org's jurisdiction code when its country ledger holds exactly ONE active country, else None (never guessed)."""
     try:
@@ -46352,6 +46438,14 @@ def update_company_details(db: Session, organization_id: int, data: CompanyDetai
         # caller explicitly overrode taxNo in the same payload.
         if "taxNo" not in payload:
             row.tax_no = primary_tax_value(jurisdiction_code, validated) or row.tax_no
+        # Keep "My Organization" showing the same IDs (2026-12-18): the organisation
+        # record takes the saved set when it is the same country; never otherwise.
+        from app.modules.organizations.models import Organization as _Org
+
+        _org = db.get(_Org, organization_id)
+        if _org is not None and jurisdiction_code and get_jurisdiction_code(_org.country) == jurisdiction_code:
+            _org.tax_identifiers = validated or None
+            _org.tax_no = primary_tax_value(jurisdiction_code, validated) or _org.tax_no
     elif (row.jurisdiction_country or "").upper() == "UK" and (
         "payeReference" in payload or "accountsOfficeReference" in payload
     ):
