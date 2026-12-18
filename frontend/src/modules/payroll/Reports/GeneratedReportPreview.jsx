@@ -2,7 +2,9 @@ import { useState } from "react";
 import { Download, CheckCircle2, AlertTriangle, FileArchive } from "lucide-react";
 import { currency as formatCurrency } from "./pdfGenerators";
 import { buildReportSections, buildReportTable, downloadGeneratedReportAs, downloadReportSectionAs } from "./templateReportRenderer";
-import { downloadReportCertificatesZip } from "../../../service/payrollService";
+import { downloadIndiaFormPdf, downloadReportCertificatesZip } from "../../../service/payrollService";
+
+const INDIA_FORM_TYPES = ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138"];
 import { useToast } from "../ToastContext";
 
 // Detail sections (deductee rows, monthly TDS, challans, reconciliation,
@@ -128,10 +130,25 @@ function Row({ label, value }) {
 export default function GeneratedReportPreview({ report, currencyCode = "INR" }) {
   const { addToast } = useToast() || {};
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [downloadingForm, setDownloadingForm] = useState(false);
   if (!report) return null;
+  const isIndiaForm = INDIA_FORM_TYPES.includes(report.reportType);
   const { columns, rows, totals } = buildReportTable(report);
   const reconciliationOk = report.reconciliation?.status === "MATCH";
   const isPerEmployee = report.documentScope === "PER_EMPLOYEE";
+
+  async function handleDownloadFormPdf() {
+    setDownloadingForm(true);
+    try {
+      const name = [report.reportType.replace("FORM_", "form-"), report.reportingYear,
+                    report.reportType === "FORM_138" ? report.reportingPeriod : null].filter(Boolean).join("-");
+      await downloadIndiaFormPdf(report.id, `${name}.pdf`);
+    } catch (err) {
+      addToast?.(err.message || "Failed to download the form PDF.", "error");
+    } finally {
+      setDownloadingForm(false);
+    }
+  }
 
   async function handleDownloadZip() {
     setDownloadingZip(true);
@@ -149,6 +166,14 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
       <div className="flex items-center flex-wrap justify-between gap-3">
         <h3 className="text-[15px] font-bold text-foreground">Report Preview</h3>
         <div className="flex items-center gap-2">
+          {isIndiaForm && (
+            <button
+              onClick={handleDownloadFormPdf} disabled={downloadingForm} data-testid="india-form-pdf"
+              className="flex items-center gap-1.5 rounded-[12px] bg-primary text-white px-3.5 py-2 text-[13px] font-bold hover:bg-primary-hover disabled:opacity-50"
+            >
+              <Download size={12} /> {downloadingForm ? "Preparing…" : "Form PDF"}
+            </button>
+          )}
           {isPerEmployee ? (
             <button
               onClick={handleDownloadZip} disabled={downloadingZip}

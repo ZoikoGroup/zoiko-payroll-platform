@@ -3713,6 +3713,31 @@ def download_report_certificate(
 
 
 @payroll_router.get(
+    "/india/generated-reports/{generated_report_id}/form-pdf",
+    summary="Download an India Form 122 / 123 / 124 / 130 / 138 report as a form-style PDF (from the stored report)",
+)
+def download_india_form_pdf(
+    generated_report_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import india_form_pdf, retention_service
+
+    report = service.get_generated_report(db, current_user.organization_id, generated_report_id)
+    pdf_bytes = india_form_pdf.india_form_pdf_bytes(db, current_user.organization_id, report)
+    retention_service.log_report_download(db, current_user.organization_id, current_user.id, generated_report_id,
+                                          "DOWNLOAD_CERTIFICATE", request=request)   # HK only
+    number = report.report_type.replace("FORM_", "")
+    suffix = "-".join(str(p) for p in (report.reporting_year, report.reporting_period if number == "138" else None,
+                                       report.employee_id) if p)
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes), media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="form-{number}-{suffix or generated_report_id}.pdf"'},
+    )
+
+
+@payroll_router.get(
     "/generated-reports/{generated_report_id}/certificates.zip",
     summary="Download every employee's certificate PDF for a PER_EMPLOYEE-scoped generated report as one ZIP",
 )

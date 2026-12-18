@@ -3222,3 +3222,60 @@ def test_india_form_130_part_b_eighteen_lines_from_records_and_recorded_computat
     assert all(main[k] is None for k in ("4(a)", "5", "6", "8", "10", "14", "16", "18"))
     assert main["17"] == 1000.0
     assert not any(v["code"] == "PART_B_DIFFERS" for v in data["validation"])
+
+
+def test_india_form_pdfs_form_layout_full_pan_and_superseded_still_download(db, organization):
+    """Sample-PDF Phase 6: India Forms 130 / 138 as form-style PDFs read from the
+    stored report — header band, lettered sections, ₹ Indian grouping with Nil,
+    verification and the internal-copy footer. The employee's full PAN is on the
+    PDF only (the stored report keeps it masked). A superseded report still
+    downloads; another country's report is refused."""
+    import io
+
+    from pypdf import PdfReader
+    from app.modules.payroll import india_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+    from app.modules.payroll.india_form_pdf import inr
+
+    assert (inr(148200), inr(0), inr(None), inr(1234567.5), inr(-500)) == (
+        "₹ 1,48,200", "Nil", "-", "₹ 12,34,567.50", "(₹ 500)")
+
+    creator = _make_user(db, "creator_inpdf@test.example.com")
+    approver = _make_user(db, "approver_inpdf@test.example.com")
+    company = _make_company(db, organization.id, country="IN")
+    company.tax_identifiers = {**(company.tax_identifiers or {}), "signatory_name": "Lakshmi Rao",
+                               "signatory_designation": "Finance Manager", "signatory_place": "Hyderabad"}
+    employee = _in_employee(db, organization.id, "INPDF1", "Ravi Kumar")
+    employee.pan = "ABCDE1234F"
+    db.commit()
+    _in_payslip(db, organization.id, employee.id, date(2026, 7, 31), Decimal("148200"), gross=1100000,
+                name="Ravi Kumar", pan="ABCDE1234F")
+
+    f130 = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-PDF")
+    first = service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27")
+    stored = str(first.rendered_data)
+    assert "ABCDE1234F" not in stored                                  # masked everywhere it is stored
+
+    def text_of(report):
+        reader = PdfReader(io.BytesIO(india_form_pdf.india_form_pdf_bytes(db, organization.id, report)))
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+    text = text_of(first)
+    for expected in ("FORM 130", "Replaces Form 16", "2026-27", "ABCDE1234F", "A.", "B.", "Verification",
+                     "Lakshmi Rao", "Finance Manager", "Internal working copy", "1,48,200", "Nil"):
+        assert expected in text, expected
+
+    service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27")   # supersedes the first
+    db.refresh(first)
+    assert first.status == "Superseded" and "SUPERSEDED" in text_of(first)
+
+    f138 = _build_india_form_138_template(db, creator, approver, key="IN-FORM-138-PDF")
+    q2 = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q2")
+    text = text_of(q2)
+    for expected in ("FORM 138", "Replaces Form 24Q", "Q2", "Deductee-wise breakup", "ABCDE1234F", "Reconciliation"):
+        assert expected in text, expected
+
+    other = GeneratedReport(organization_id=organization.id, report_template_id=f130.id, template_version="1",
+                            report_type="P60", status="Generated", rendered_data={})
+    with pytest.raises(BadRequestException, match="not an India Form"):
+        india_form_pdf.india_form_pdf_bytes(db, organization.id, other)

@@ -344,6 +344,16 @@ def _in_company(db, organization_id):
     db.commit()
 
 
+def _pdf_text(db, organization_id, report):
+    import io
+
+    from pypdf import PdfReader
+    from app.modules.payroll import india_form_pdf
+
+    reader = PdfReader(io.BytesIO(india_form_pdf.india_form_pdf_bytes(db, organization_id, report)))
+    return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+
 def test_form_122_previous_employer_and_twelve_lines_without_changing_tds_inputs(db, organization):
     approver = _make_approver(db, "approver_p3f122@test.example.com")
     creator = _make_approver(db, "creator_p3f122@test.example.com")
@@ -384,6 +394,10 @@ def test_form_122_previous_employer_and_twelve_lines_without_changing_tds_inputs
         480000.0, 0.0, 480000.0, 420000.0, 368800.0, 4160.0, "Yes")
     assert block["previousEmployer"]["period"] == "2026-04-01 to 2026-09-30"
     assert not any(v["code"] == "BREAKDOWN_DIFFERS" for v in data["validation"])   # 420000 - 50000 - 1200 = 368800
+    text = _pdf_text(db, organization.id, service.generate_india_form_122(db, organization.id, f122.id, emp.id, "2026-27"))
+    for expected in ("FORM 122", "Replaces Form 12B", "Bluewave Software Ltd.", "BLRB04412E", "4,80,000", "Nil",
+                     "Income and tax details from the previous employer", "do hereby certify"):
+        assert expected in text, expected
 
 
 def test_form_122_breakdown_mismatch_warns_and_old_declaration_shows_dashes(db, organization):
@@ -438,6 +452,9 @@ def test_form_123_eight_rows_and_profits_in_lieu_singapore_types_untouched(db, o
     assert block["perquisiteTotals"] == {"valueAsPerRules": 63400.0, "amountRecovered": 1000.0, "chargeable": 62400.0}
     assert block["profitsInLieu"] == {"amount": 20000.0, "details": "Notice pay"}
     assert block["salarySummary"]["totalGrossSalary"] == 82400.0                             # no payroll + 62400 + 20000
+    text = _pdf_text(db, organization.id, service.generate_india_form_123(db, organization.id, f123.id, emp.id, "2026-27"))
+    for expected in ("FORM 123", "Replaces Form 12BA", "Company car, 1.6 L", "48,000", "Notice pay", "Verification"):
+        assert expected in text, expected
 
 
 def test_form_124_four_rows_landlord_and_chapter_via_breakup(db, organization):
@@ -482,3 +499,7 @@ def test_form_124_four_rows_landlord_and_chapter_via_breakup(db, organization):
     assert [b["section"] for b in block["chapterViaBreakup"]] == ["80C", "80C", "80CCD(1B)", "80D"]
     assert block["subtotal80c"]["declared"] == 176400.0 and block["subtotal80c"]["allowed"] == 150000.0
     assert block["lender"] is None
+    text = _pdf_text(db, organization.id, service.generate_india_form_124(db, organization.id, f124.id, emp.id, "2026-27"))
+    for expected in ("FORM 124", "Replaces Form 12BB", "Suresh Naidu", "26,000", "80CCD(1B)", "1,50,000"):
+        assert expected in text, expected
+    assert "ABCDE1234F" not in text                                                   # landlord PAN stays masked
