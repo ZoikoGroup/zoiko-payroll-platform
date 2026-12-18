@@ -195,3 +195,123 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
             ],
         })
     return {"formDetails": details, "formSections": sections}
+
+
+# ── Phase 4: employer-wide P32 and P11D / P11D(b) (UK/CA reports, 2026-12-18) ─
+def require_paye_reference(form_name: str, employer_ids: dict) -> str:
+    """The employer PAYE reference a P32 / P11D(b) is filed under; refuses that
+    report (never payroll) with where to add it when it isn't set."""
+    from app.modules.payroll.service import employer_reference_value
+
+    reference = employer_reference_value("paye_reference", employer_ids)
+    if not reference:
+        raise BadRequestException(
+            f"{form_name} can't be produced: your employer PAYE reference isn't set. HMRC identifies the employer by "
+            f"it on every {form_name}. Add it under {PAYE_REFERENCE_FIX}, then generate again. Payroll is not affected."
+        )
+    return reference
+
+
+def _round(value) -> float:
+    return round(float(value or 0), 2)
+
+
+def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of) -> dict:
+    """The employer payment record for a tax year: one line per tax month
+    (6th - 5th) with PAYE, student / postgraduate loans and Class 1 NIC from
+    finalized payslips paid in it, the amount due and its due date. EPS
+    offsets (Employment Allowance, recovered statutory pay, CIS) are declared
+    on the EPS and are not taken off here."""
+    months = {m: {"paye": 0.0, "loans": 0.0, "niEmployee": 0.0, "niEmployer": 0.0, "employees": set()}
+              for m in range(1, 13)}
+    for item, _run, when in rows:
+        bucket = months[tax_month_of(when)]
+        bucket["paye"] += float(item.tds or 0)
+        bucket["loans"] += float(item.study_loan_deduction or 0) + float(item.postgrad_loan_deduction or 0)
+        bucket["niEmployee"] += float(item.ni_employee or 0)
+        bucket["niEmployer"] += float(item.employer_ni or 0)
+        bucket["employees"].add(item.employee_id)
+    names = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr"]
+    table, totals = [], {"paye": 0.0, "loans": 0.0, "niEmployee": 0.0, "niEmployer": 0.0, "nic": 0.0, "due": 0.0}
+    for m in range(1, 13):
+        b = months[m]
+        nic = b["niEmployee"] + b["niEmployer"]
+        due = b["paye"] + b["loans"] + nic
+        row = {"taxMonth": f"M{m:02d} (6 {names[m - 1]} – 5 {names[m]})", "employees": len(b["employees"]),
+               "paye": _round(b["paye"]), "loans": _round(b["loans"]), "niEmployee": _round(b["niEmployee"]),
+               "niEmployer": _round(b["niEmployer"]), "nic": _round(nic), "due": _round(due),
+               "dueDate": due_date_of(tax_year, m).isoformat()}
+        for key in totals:
+            totals[key] += row[key]
+        table.append(row)
+    totals = {k: _round(v) for k, v in totals.items()}
+    table.append({"taxMonth": "Total for the year", "employees": None, **totals, "dueDate": None})
+    money = lambda key, label: [key, label, "currency"]
+    return {
+        "totals": totals,
+        "formSections": [{
+            "key": "months", "title": "Employer payment record (P32)", "kind": "table",
+            "columns": [["taxMonth", "Tax month", "text"], ["employees", "Employees paid", "number"],
+                        money("paye", "PAYE tax"), money("loans", "Student / postgraduate loans"),
+                        money("niEmployee", "Employee NI"), money("niEmployer", "Employer NI"),
+                        money("nic", "Total Class 1 NIC"), money("due", "Amount due"),
+                        ["dueDate", "Due (electronic)", "date"]],
+            "rows": table,
+            "note": "Employment Allowance, recovered statutory pay and CIS deductions are claimed on the EPS and "
+                    "are not taken off these amounts.",
+        }],
+    }
+
+
+def p11d_sections(benefits: list, employees: dict, class_1a: dict) -> dict:
+    """P11D lines per employee and the P11D(b) totals. `benefits` are active
+    UK_P11D_BENEFIT records (typed-in cash equivalents; nothing here values a
+    benefit); `class_1a` is the configured Class 1A charge on their total."""
+    from app.modules.payroll.employee_validation import mask_identifier
+    from app.modules.payroll.statutory_records import P11D_SECTIONS
+
+    lines, per_employee = [], {}
+    for record in benefits:
+        employee = employees.get(record.employee_id)
+        nino = ((getattr(employee, "compliance_fields", None) or {}).get("nino") or "").strip() if employee else ""
+        amount = _round((record.data or {}).get("cashEquivalent"))
+        section = (record.data or {}).get("section")
+        lines.append({
+            "employee": employee.name if employee else f"Employee #{record.employee_id}",
+            "employeeCode": getattr(employee, "employee_code", None), "nino": mask_identifier(nino) if nino else None,
+            "section": f"{section} – {P11D_SECTIONS.get(section, '')}".strip(" –"),
+            "description": (record.data or {}).get("description"), "cashEquivalent": amount,
+        })
+        per_employee[record.employee_id] = per_employee.get(record.employee_id, 0.0) + amount
+    lines.sort(key=lambda r: (r["employee"] or "", r["section"]))
+    total = _round(sum(per_employee.values()))
+    charge = class_1a.get("charge_amount") if class_1a.get("eligible") else None
+    by_employee = sorted(
+        ({"employee": (employees.get(eid).name if employees.get(eid) else f"Employee #{eid}"),
+          "employeeCode": getattr(employees.get(eid), "employee_code", None), "total": _round(v)}
+         for eid, v in per_employee.items()), key=lambda r: r["employee"])
+    p11db = [
+        {"key": "forms", "label": "Number of P11D forms", "value": len(per_employee)},
+        {"key": "totalBenefits", "label": "Total benefits liable to Class 1A NICs", "type": "currency", "value": total},
+        ({"key": "class1a", "label": "Class 1A NICs payable", "type": "currency", "value": float(charge)}
+         if charge is not None else
+         {"key": "class1a", "label": "Class 1A NICs payable", "value": f"Not available ({class_1a.get('reason')})"}),
+    ]
+    return {
+        "total": total, "employees": len(per_employee), "class1a": float(charge) if charge is not None else None,
+        "formSections": [
+            {"key": "benefits", "title": "P11D — benefits and expenses per employee", "kind": "table",
+             "columns": [["employee", "Employee", "text"], ["employeeCode", "Code", "text"], ["nino", "NI number", "text"],
+                         ["section", "Section", "text"], ["description", "Description", "text"],
+                         ["cashEquivalent", "Cash equivalent", "currency"]],
+             "rows": lines,
+             "note": "Cash equivalents are the values entered under Reports → UK → Statutory records → P11D benefit; "
+                     "this report does not value benefits."},
+            {"key": "byEmployee", "title": "Totals per employee", "kind": "table",
+             "columns": [["employee", "Employee", "text"], ["employeeCode", "Code", "text"],
+                         ["total", "Total cash equivalent", "currency"]],
+             "rows": by_employee},
+            {"key": "p11db", "title": "P11D(b) — employer return of Class 1A NICs", "kind": "rows",
+             "rows": p11db},
+        ],
+    }

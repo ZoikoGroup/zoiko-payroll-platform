@@ -212,7 +212,8 @@ def test_trinidad_and_tobago_forms_use_the_month_and_year_generators(db, organiz
 def test_united_kingdom_forms_use_their_own_generators(db, organization, monkeypatch):
     """Bugs 19 / 20 (2026-12-16): UK P45 / P60 / EPS fell through to the run panel."""
     monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("UK", ["UK"]))
-    for report_type in ("P45", "P60", "EPS", "UK_PAYE_PAYMENT", "UK_STATUTORY_PAY_RECORDS", "FPS", "UK_PENSION_AE"):
+    for report_type in ("P45", "P60", "EPS", "UK_PAYE_PAYMENT", "UK_STATUTORY_PAY_RECORDS", "FPS", "UK_PENSION_AE",
+                        "UK_P32", "UK_P11D"):
         _template(db, f"UK-{report_type}", "UK", report_type, year="2026-27", status="Active")
     db.commit()
     uk = _forms(service.list_report_catalog_for_org(db, organization.id), "UK")
@@ -220,6 +221,8 @@ def test_united_kingdom_forms_use_their_own_generators(db, organization, monkeyp
     assert uk["EPS"]["generator"] == "uk_eps"
     assert uk["UK_PAYE_PAYMENT"]["generator"] == "uk_tax_month"
     assert uk["UK_STATUTORY_PAY_RECORDS"]["generator"] == "uk_tax_year"
+    assert uk["UK_P32"]["generator"] == uk["UK_P11D"]["generator"] == "uk_tax_year"      # Phase 4 (2026-12-18)
+    assert service._catalog_generator("CA", "CA_T4_SUMMARY") == "ca_year"
     assert uk["FPS"]["generator"] == uk["UK_PENSION_AE"]["generator"] == "generic_run"
 
 

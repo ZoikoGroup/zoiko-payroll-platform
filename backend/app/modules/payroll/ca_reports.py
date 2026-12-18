@@ -237,3 +237,134 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                          "note": "Earnings are each period's gross pay from finalized payroll; remove any amount that "
                                  "is not insurable before filing on ROE Web."})
     return {"formDetails": details, "formSections": sections}
+
+
+# ── Phase 4: T4 Summary and the PD7A monthly breakdown (UK/CA reports, 2026-12-18) ─
+# QPP / QPIP of Québec employees is paid to Revenu Québec (RL-1 Summary), not to
+# the CRA: these columns of a Québec employee's payslip are left out of CRA totals,
+# exactly as their T4 slips leave them out (Phase 2).
+CRA_EXCLUDED_FOR_QC = ("social_security", "cpp2", "esi", "employer_social_security", "employer_cpp2", "employer_esi")
+CRA_REMITTED_COLUMNS = ("tds", "social_security", "employer_social_security", "cpp2", "employer_cpp2", "esi", "employer_esi")
+
+
+def cra_total(items, column, provinces: dict) -> float:
+    return round(sum(float(getattr(i, column, 0) or 0) for i in items
+                     if not (column in CRA_EXCLUDED_FOR_QC and (provinces.get(i.employee_id) or "").upper() == "QC")), 2)
+
+
+def require_payroll_account(form_name: str, employer_ids: dict) -> str:
+    """The CRA payroll account (BN + RP) a T4 Summary / PD7A is filed under;
+    refuses that report (never payroll) with where to add it."""
+    from app.modules.payroll.service import employer_reference_value
+
+    number = employer_reference_value("ca_payroll_account_number", employer_ids)
+    if not number:
+        label = "CRA payroll program account (RP)"
+        raise BadRequestException(
+            f"{form_name} can't be produced: your {label} isn't set. The CRA identifies the employer by it on every "
+            f"{form_name}. Add it under {_FIX.format(label=label)}, then generate again. Payroll is not affected."
+        )
+    return number
+
+
+def remittance_due_date(year: int, month: int) -> date:
+    """Regular remitter: deductions from pay made in a month are due on the 15th
+    of the next month; a weekend moves it to the next business day (public
+    holidays are not modelled)."""
+    due = date(year + (month == 12), month % 12 + 1, 15)
+    while due.weekday() >= 5:
+        due += timedelta(days=1)
+    return due
+
+
+def _payments_by_month(payments: list) -> dict:
+    out: dict = {}
+    for record in payments:
+        out.setdefault(record.period_key, []).append(record.data or {})
+    return out
+
+
+def monthly_remittance_rows(rows: list, provinces: dict, payments: list, months: list) -> list:
+    """One line per month (by pay date): what the CRA is owed from finalized
+    payroll, its due date, and the payments recorded for it (Not recorded when
+    none)."""
+    paid = _payments_by_month(payments)
+    out = []
+    for year, month in months:
+        items = [item for item, _run, when in rows if (when.year, when.month) == (year, month)]
+        owed = round(sum(cra_total(items, c, provinces) for c in CRA_REMITTED_COLUMNS), 2)
+        recorded = paid.get(f"{year}-{month:02d}")
+        amount_paid = round(sum(float(p.get("amount") or 0) for p in recorded), 2) if recorded else None
+        out.append({
+            "month": f"{year}-{month:02d}", "employees": len({i.employee_id for i in items}),
+            "tax": cra_total(items, "tds", provinces),
+            "cpp": round(sum(cra_total(items, c, provinces) for c in ("social_security", "cpp2", "employer_social_security", "employer_cpp2")), 2),
+            "ei": round(cra_total(items, "esi", provinces) + cra_total(items, "employer_esi", provinces), 2),
+            "owed": owed, "dueDate": remittance_due_date(year, month).isoformat(),
+            "paid": amount_paid if amount_paid is not None else NOT_RECORDED,
+            "paidOn": ", ".join(p.get("paidDate") or "" for p in recorded) if recorded else None,
+            "confirmation": ", ".join(p.get("confirmationNumber") or "" for p in recorded).strip(", ") or None if recorded else None,
+            "difference": round(owed - amount_paid, 2) if amount_paid is not None else None,
+        })
+    return out
+
+
+MONTHLY_COLUMNS = [["month", "Month", "text"], ["employees", "Employees paid", "number"],
+                   ["tax", "Income tax", "currency"], ["cpp", "CPP (employee + employer)", "currency"],
+                   ["ei", "EI (employee + employer)", "currency"], ["owed", "Remittance owed", "currency"],
+                   ["dueDate", "Due", "date"], ["paid", "Paid (recorded)", "currency"], ["paidOn", "Paid on", "text"],
+                   ["confirmation", "Confirmation", "text"], ["difference", "Owed – paid", "currency"]]
+
+PAYMENT_FIX = "Reports → Canada → Statutory records → CRA remittance payment"
+
+
+def t4_summary(rows: list, provinces: dict, payments: list, year: int) -> dict:
+    """T4 Summary boxes for a calendar year: totals of the year's T4 slips
+    (finalized payroll; Québec QPP / QPIP left out as on the slips) and box 82
+    from the CRA payments recorded for the year."""
+    items = [item for item, _run, _when in rows]
+    t = lambda column: cra_total(items, column, provinces)
+    boxes = {"88": len({i.employee_id for i in items}), "14": t("gross_pay"), "16": t("social_security"),
+             "16A": t("cpp2"), "27": t("employer_social_security"), "27A": t("employer_cpp2"), "18": t("esi"),
+             "19": t("employer_esi"), "20": t("employee_pension"), "22": t("tds")}
+    boxes["80"] = round(sum(boxes[b] for b in ("16", "16A", "27", "27A", "18", "19", "22")), 2)
+    months = [(year, m) for m in range(1, 13)]
+    monthly = monthly_remittance_rows(rows, provinces, payments, months)
+    recorded = [r["paid"] for r in monthly if r["paid"] != NOT_RECORDED]
+    boxes["82"] = round(sum(recorded), 2) if recorded else None
+    difference = round(boxes["80"] - boxes["82"], 2) if boxes["82"] is not None else None
+    boxes["84"] = -difference if difference is not None and difference < 0 else (0.0 if difference is not None else None)
+    boxes["86"] = difference if difference is not None and difference > 0 else (0.0 if difference is not None else None)
+    warnings = []
+    if boxes["82"] is None:
+        warnings.append({"level": "WARNING", "code": "REMITTANCES_NOT_RECORDED",
+                         "message": f"Box 82 is blank: no CRA payments are recorded for {year}, so the balance due / "
+                                    f"overpayment can't be worked out. Record them under {PAYMENT_FIX}."})
+    elif any(r["paid"] == NOT_RECORDED and r["owed"] for r in monthly):
+        missing = ", ".join(r["month"] for r in monthly if r["paid"] == NOT_RECORDED and r["owed"])
+        warnings.append({"level": "WARNING", "code": "REMITTANCE_MONTHS_MISSING",
+                         "message": f"No CRA payment is recorded for {missing}. Add them under {PAYMENT_FIX}."})
+    if any((provinces.get(i.employee_id) or "").upper() == "QC" for i in items):
+        warnings.append({"level": "INFO", "code": "QC_EMPLOYEES",
+                         "message": "Québec employees' QPP and QPIP are paid to Revenu Québec (RL-1 Summary) and are "
+                                    "not included in the CPP / EI boxes here."})
+    descriptions = [("14", "Employment income"),
+                    ("16", "Employees' CPP contributions"), ("16A", "Employees' second CPP contributions"),
+                    ("27", "Employer's CPP contributions"), ("27A", "Employer's second CPP contributions"),
+                    ("18", "Employees' EI premiums"), ("19", "Employer's EI premiums"),
+                    ("20", "Registered pension plan (RPP) contributions"), ("22", "Income tax deducted"),
+                    ("80", "Total deductions reported (16 + 16A + 27 + 27A + 18 + 19 + 22)"),
+                    ("82", "Minus: remittances"), ("84", "Overpayment"), ("86", "Balance due")]
+    table = [{"box": b, "description": d,
+              "amount": boxes[b] if boxes[b] is not None else NOT_RECORDED} for b, d in descriptions]
+    return {
+        "boxes": boxes, "warnings": warnings,
+        "formDetails": [{"key": "slips", "label": "Total number of T4 slips filed (box 88)", "value": boxes["88"]}],
+        "formSections": [
+            {"key": "boxes", "title": "T4 Summary", "kind": "table",
+             "columns": [["box", "Box", "text"], ["description", "Description", "text"], ["amount", "Amount", "currency"]],
+             "rows": table},
+            {"key": "months", "title": "Remittances by month", "kind": "table", "columns": MONTHLY_COLUMNS,
+             "rows": monthly, "note": f"Payments come from {PAYMENT_FIX}; months are by pay date."},
+        ],
+    }

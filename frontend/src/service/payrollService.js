@@ -2048,6 +2048,28 @@ export const generateUkStatutoryPayRecords = async (payload) => {
   });
 };
 
+// UK / Canada reports Phase 4: P32 and P11D / P11D(b) per tax year, the Canada T4 Summary per calendar year.
+export const generateUkP32 = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/p32", {
+    report_template_id: payload.reportTemplateId,
+    tax_year: payload.taxYear,
+  });
+};
+
+export const generateUkP11d = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/p11d", {
+    report_template_id: payload.reportTemplateId,
+    tax_year: payload.taxYear,
+  });
+};
+
+export const generateCaT4Summary = async (payload) => {
+  return await api.post("/api/payroll/canada/reports/t4-summary", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
 // France (Bugs 24/25): the PAS statement per month, the certificat de travail per employee who has left.
 export const generateFrPasStatement = async (payload) => {
   return await api.post("/api/payroll/france/reports/pas-statement", {

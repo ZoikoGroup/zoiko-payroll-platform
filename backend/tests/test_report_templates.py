@@ -2041,6 +2041,115 @@ def test_uk_ca_statutory_records_are_checked_reversed_not_edited_and_reach_the_r
         records.reverse(db, other.id, paid["active"][0]["id"], "not mine")
 
 
+def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(db, organization, monkeypatch):
+    """Phase 4: P32 and P11D / P11D(b) per UK tax year, the T4 Summary per
+    year and PD7A by pay date - finalized payroll only, Québec QPP / QPIP left
+    out of CRA totals, recorded payments in box 82, missing values explained."""
+    from decimal import Decimal
+
+    from app.modules.payroll import ca_reports, statutory_records as records, uk_reports
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    creator = _make_user(db, "creator_p4@test.example.com")
+    approver = _make_user(db, "approver_p4@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS, tax_identifiers=dict(CA_IDS["tax_identifiers"]))
+
+    # ── UK P32 ──
+    uk = _uk_employee(db, organization.id, "UKP4", "Priya Sharma", tax_code="1257L")
+    _uk_payslip(db, organization.id, uk, date(2026, 4, 27))
+    _uk_payslip(db, organization.id, uk, date(2026, 11, 27))
+    _uk_payslip(db, organization.id, uk, date(2026, 11, 28), status="Draft", tds=9999)
+    p32 = service.generate_uk_p32(db, organization.id, _seed_uk_template(db, "UK_P32", creator, approver).id,
+                                  "2026-27", actor_id=creator.id).rendered_data
+    months = {s["key"]: s for s in p32["formSections"]}["months"]["rows"]
+    assert (months[0]["due"], months[0]["dueDate"]) == (850.0, "2026-05-22")
+    assert months[7]["paye"] == 400.0 and months[1]["due"] == 0.0           # Draft ignored; empty months show nil
+    assert months[-1]["taxMonth"] == "Total for the year" and months[-1]["due"] == 1700.0
+    assert p32["employer"]["employer_paye_reference"] == "123/AB45678" and p32["employerTotals"]["total_paye"] == 800.0
+    with pytest.raises(BadRequestException, match="PAYE reference isn't set.*Payroll is not affected"):
+        uk_reports.require_paye_reference("P32", {})
+
+    # ── UK P11D / P11D(b) ──
+    p11d_template = _seed_uk_template(db, "UK_P11D", creator, approver)
+    empty = service.generate_uk_p11d(db, organization.id, p11d_template.id, "2026-27").rendered_data
+    assert [w["code"] for w in empty["validation"]] == ["NO_BENEFITS"] and empty["employerTotals"]["class_1a_nic"] == 0
+    for section, amount in (("F", 1680), ("I", 1350)):
+        records.record(db, organization.id, record_type="UK_P11D_BENEFIT", period_key="2026-27", employee_id=uk.id,
+                       data={"section": section, "description": "Benefit", "cashEquivalent": amount})
+    monkeypatch.setattr(service, "calculate_uk_class_1a_1b_charge",
+                        lambda db, org, kind, amount, as_of=None: {"eligible": False, "reason": "c1a_benefits_rate not configured",
+                                                                    "charge_amount": Decimal("0")})
+    missing = service.generate_uk_p11d(db, organization.id, p11d_template.id, "2026-27").rendered_data
+    assert [w["code"] for w in missing["validation"]] == ["CLASS_1A_RATE_MISSING"]
+    assert missing["employerTotals"]["total_benefits"] == 3030.0 and missing["employerTotals"]["class_1a_nic"] is None
+    monkeypatch.setattr(service, "calculate_uk_class_1a_1b_charge",
+                        lambda db, org, kind, amount, as_of=None: {"eligible": True, "reason": "",
+                                                                    "charge_amount": amount * Decimal("0.15")})
+    full = service.generate_uk_p11d(db, organization.id, p11d_template.id, "2026-27").rendered_data
+    sections = {s["key"]: s for s in full["formSections"]}
+    assert [r["section"] for r in sections["benefits"]["rows"]] == ["F – Cars and car fuel",
+                                                                     "I – Private medical treatment or insurance"]
+    assert sections["benefits"]["rows"][0]["nino"] == "Q****456C"
+    assert {r["key"]: r["value"] for r in sections["p11db"]["rows"]} == {"forms": 1, "totalBenefits": 3030.0,
+                                                                         "class1a": 454.5}
+    assert {d["key"]: d["value"] for d in full["formDetails"]}["class1aDue"] == "2027-07-22"
+
+    # ── Canada: one Ontario and one Québec employee, paid in January 2026 ──
+    def ca_pay(employee, pay_date, status="Approved", **values):
+        run = PayrollRun(organization_id=organization.id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                         period_end=pay_date, pay_date=pay_date, status=status)
+        db.add(run)
+        db.commit()
+        db.add(PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization.id,
+                           employee_name=employee.name, country_code="CA", net_pay=0, total_deductions=0, **values))
+        db.commit()
+
+    on = PayrollEmployee(organization_id=organization.id, employee_code="CAON", name="Aiden Campbell", country_code="CA",
+                         compliance_fields={"province": "ON"})
+    qc = PayrollEmployee(organization_id=organization.id, employee_code="CAQC", name="Léa Tremblay", country_code="CA",
+                         compliance_fields={"province": "QC"})
+    db.add_all([on, qc])
+    db.commit()
+    ca_pay(on, date(2026, 1, 15), gross_pay=5000, tds=800, social_security=250, employer_social_security=250,
+           esi=80, employer_esi=112)
+    ca_pay(qc, date(2026, 1, 15), gross_pay=4000, tds=600, social_security=260, employer_social_security=260,
+           esi=20, employer_esi=28)
+    ca_pay(on, date(2026, 1, 30), status="Review", gross_pay=9999, tds=9999)
+    records.record(db, organization.id, record_type="CA_REMITTANCE_PAYMENT", period_key="2026-01",
+                   data={"amount": 2000, "paidDate": "2026-02-13", "confirmationNumber": "CRA-1"})
+
+    t4s_template = service.upsert_report_template(db, ReportTemplateUpsert(
+        templateKey="CA-T4-SUMMARY-P4", name="T4 Summary", reportType="CA_T4_SUMMARY", jurisdictionCountry="CA",
+        reportingYear="2026", documentScope="AGGREGATE"), actor_id=creator.id)
+    totals = service.upsert_report_component(db, t4s_template.id, ReportTemplateComponentUpsert(
+        componentKey="totals", label="Totals"), actor_id=creator.id)
+    service.upsert_report_field(db, totals.id, ReportTemplateFieldUpsert(
+        fieldKey="balance_due", label="Balance due", fieldType="currency", dataSourceKind="PAYSLIP_ITEM",
+        sourceColumn="gross_pay"), actor_id=creator.id)
+    service.set_report_template_approver(db, t4s_template.id, actor_id=approver.id)
+    service.set_report_template_status(db, t4s_template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, t4s_template.id, "Active", actor_id=creator.id)
+    summary = service.generate_ca_t4_summary(db, organization.id, t4s_template.id, 2026).rendered_data
+    boxes = {r["box"]: r["amount"] for r in {s["key"]: s for s in summary["formSections"]}["boxes"]["rows"]}
+    assert (boxes["14"], boxes["16"], boxes["18"], boxes["22"]) == (9000.0, 250.0, 80.0, 1400.0)   # QC QPP / QPIP out
+    assert (boxes["80"], boxes["82"], boxes["84"], boxes["86"]) == (2092.0, 2000.0, 0.0, 92.0)
+    assert summary["employer"]["balance_due"] == 92.0 and summary["dueDate"] == "2027-03-01"   # 28 Feb 2027 is a Sunday
+    assert {d["key"]: d["value"] for d in summary["formDetails"]}["slips"] == 2
+    assert {w["code"] for w in summary["validation"]} == {"QC_EMPLOYEES"}
+    with pytest.raises(BadRequestException, match="no finalized Canadian payroll paid in 2025"):
+        service.generate_ca_t4_summary(db, organization.id, t4s_template.id, 2025)
+    with pytest.raises(BadRequestException, match="payroll program account.*Payroll is not affected"):
+        ca_reports.require_payroll_account("T4 Summary", {})
+
+    pd7a = service.generate_ca_pd7a(db, organization.id, _build_ca_pd7a_template(db, creator, approver, key="CA-PD7A-P4").id,
+                                    date(2026, 1, 1), date(2026, 2, 28)).rendered_data
+    assert (pd7a["employer"]["cpp_employee"], pd7a["employer"]["income_tax_withheld"], pd7a["totalRemittance"]) == \
+        (250.0, 1400.0, 2092.0)
+    jan, feb = {s["key"]: s for s in pd7a["formSections"]}["months"]["rows"]
+    assert (jan["owed"], jan["paid"], jan["difference"], jan["dueDate"]) == (2092.0, 2000.0, 92.0, "2026-02-16")
+    assert (feb["owed"], feb["paid"]) == (0.0, "Not recorded") and pd7a["validation"] == []
+
+
 def test_employer_reference_value_and_canada_id_formats():
     from app.core.jurisdiction import validate_tax_identifiers
 
@@ -2785,7 +2894,7 @@ def test_uk_seeded_templates_pass_the_allow_lists_and_fps_eps_p45_generate(db, o
     approver = _make_user(db, "approver_ukseed@test.example.com")
     _make_company(db, organization.id, country="UK", **UK_IDS)
     assert [t["report_type"] for t in _uk_templates()] == ["FPS", "EPS", "P45", "UK_PAYE_PAYMENT", "UK_PENSION_AE",
-                                                           "UK_STATUTORY_PAY_RECORDS"]
+                                                           "UK_STATUTORY_PAY_RECORDS", "UK_P32", "UK_P11D"]
     templates = {t["report_type"]: _seed_uk_template(db, t["report_type"], creator, approver) for t in _uk_templates()}
     assert all(t.status == "Active" and t.jurisdiction_country == "UK" for t in templates.values())
 

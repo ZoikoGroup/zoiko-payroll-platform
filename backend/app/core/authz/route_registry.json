@@ -5811,7 +5811,9 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -5887,6 +5889,29 @@
     "payroll_generated_reports",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/canada/reports/t4-summary",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "t4-summary",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
     "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
@@ -25557,6 +25582,48 @@
     "payroll_employees",
     "payroll_generated_reports",
     "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/uk/reports/p11d",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "p11d",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/uk/reports/p32",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "p32",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },

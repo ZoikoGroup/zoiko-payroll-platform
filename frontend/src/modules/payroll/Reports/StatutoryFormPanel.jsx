@@ -19,6 +19,9 @@ import {
   generateUkEps,
   generateUkPayePayment,
   generateUkStatutoryPayRecords,
+  generateUkP32,
+  generateUkP11d,
+  generateCaT4Summary,
   generateFrPasStatement,
   generateFrCertificatTravail,
   generateNlModelOpgaaf,
@@ -78,7 +81,8 @@ import INTdsLedgerPanel from "./INTdsLedgerPanel";
 //                             TSS payment, TSS novelties, INFOTEP)
 //   uk_employee               one UK P45 / P60 per employee (P60: tax-year end; P45: the employee's leaving date)
 //   uk_eps / uk_tax_month     one UK EPS / PAYE-NIC payment statement per tax month (6th - 5th)
-//   uk_tax_year               one UK statutory pay record per tax year
+//   uk_tax_year               one UK statutory pay record, P32 or P11D / P11D(b) per tax year
+//   ca_year                   one Canada T4 Summary per calendar year
 //   fr_month / fr_employee    France PAS statement per month / certificat de travail per employee who has left
 //   nl_employee               Netherlands Model opgaaf statement per employee
 //   bb_month / bb_year / bb_employee  Barbados TAMIS PAYE, NIS schedule, NIS payment per month / annual PAYE return per
@@ -359,6 +363,7 @@ const PERIOD_GENERATORS = {
   TT_NIBTT_DATA: ["month", generateTtNibttData],
   TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
   TT_PAYE_ANNUAL_RETURN: ["year", generateTtPayeAnnualReturn],
+  CA_T4_SUMMARY: ["year", generateCaT4Summary],
   FR_PAS_MONTHLY: ["month", generateFrPasStatement],
   BB_TAMIS_MONTHLY_PAYE: ["month", generateBbTamisMonthlyPaye],
   BB_NIS_EARNINGS_SCHEDULE: ["month", generateBbNisEarningsSchedule],
@@ -412,6 +417,10 @@ function UkPeriodFormPanel({ form, onGenerated }) {
         ? await generateUkEps({ ...base, periodKey: `M${String(taxMonth).padStart(2, "0")}`, ...flags, totalStatutoryPayRecovered: recovered })
         : form.generator === "uk_tax_month"
         ? await generateUkPayePayment({ ...base, taxMonth: Number(taxMonth) })
+        : form.reportType === "UK_P32"
+        ? await generateUkP32(base)
+        : form.reportType === "UK_P11D"
+        ? await generateUkP11d(base)
         : await generateUkStatutoryPayRecords(base);
       setStatus("done");
       setMessage(`Generated — report #${report.id}. It is listed in Report History.`);
@@ -559,7 +568,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

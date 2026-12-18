@@ -4194,6 +4194,36 @@ def generate_uk_statutory_pay_records(
     )
 
 
+@payroll_router.post(
+    "/uk/reports/p32", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the UK P32 employer payment record for one tax year (PAYE, loans and Class 1 NIC per tax month)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_uk_p32(
+    data: UKTaxYearReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_uk_p32(
+        db, current_user.organization_id, data.report_template_id, data.tax_year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/uk/reports/p11d", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the UK P11D lines and P11D(b) return for one tax year from the recorded P11D benefits",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_uk_p11d(
+    data: UKTaxYearReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_uk_p11d(
+        db, current_user.organization_id, data.report_template_id, data.tax_year, actor_id=current_user.id,
+    )
+
+
 # ── India: Form 130 (per-employee) + Form 138 (per-quarter) generation ──
 # (ZP-TAX-IN-2026-27-001 §6.2/§6.3, gap-closure Phase E, 2026-09-10).
 
@@ -4891,6 +4921,21 @@ def generate_ca_pd7a(
     return service.generate_ca_pd7a(
         db, current_user.organization_id, data.report_template_id, data.period_start, data.period_end,
         actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/canada/reports/t4-summary", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Canada T4 Summary for a calendar year (totals of the T4 slips, remittances and balance)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ca_t4_summary(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ca_t4_summary(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
     )
 
 

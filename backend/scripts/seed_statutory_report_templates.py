@@ -666,6 +666,23 @@ def _uk_templates():
                          "amount fixed at approval — the records behind the FPS payments and EPS recovery.",
              components=[("employer_info", "Employer Information", employer[2][:1]), ("totals", "Statutory Pay for the Tax Year", placeholders(
                  ("total_records", "Records", "number"), ("total_statutory_pay", "Total Statutory Pay", "currency")))]),
+        # UK/CA reports Phase 4 (2026-12-18): built by generate_uk_p32 / generate_uk_p11d.
+        dict(template_key="UK-P32", name="P32 - Employer Payment Record", report_type="UK_P32",
+             document_scope="AGGREGATE", regulatory_authority="HMRC",
+             description="Per tax year: PAYE, student / postgraduate loans and Class 1 NIC for each tax month from "
+                         "finalized payroll, the amount due and its due date (the 22nd, electronic).",
+             components=[employer, ("totals", "Payments Due for the Tax Year", placeholders(
+                 ("total_paye", "PAYE Tax", "currency"), ("total_student_loan", "Student / Postgraduate Loans", "currency"),
+                 ("total_ni_employee", "Employee NI", "currency"), ("total_ni_employer", "Employer NI", "currency"),
+                 ("total_due", "Total Due", "currency")))]),
+        dict(template_key="UK-P11D", name="P11D / P11D(b) - Benefits and Class 1A NICs", report_type="UK_P11D",
+             document_scope="AGGREGATE", regulatory_authority="HMRC",
+             description="Per tax year, due 6 July: each employee's benefits and expenses (cash equivalents entered "
+                         "under Statutory records) and the P11D(b) Class 1A NICs return (payment due 22 July).",
+             components=[employer, ("totals", "P11D(b) Totals", placeholders(
+                 ("total_p11d_forms", "Number of P11D Forms", "number"),
+                 ("total_benefits", "Total Benefits Liable to Class 1A", "currency"),
+                 ("class_1a_nic", "Class 1A NICs Payable", "currency")))]),
     ]
 
 
@@ -1102,6 +1119,35 @@ def run():
                 ]),
             ],
         )
+        print("Seeding Canada T4 Summary (aggregate, per calendar year)...")
+        _seed_template(
+            db, template_key="CA-T4-SUMMARY", name="T4 Summary - Summary of Remuneration Paid", report_type="CA_T4_SUMMARY",
+            country="CA", reporting_year="2026", document_scope="AGGREGATE",
+            components=[
+                ("employer_info", "Employer Information", [
+                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
+                ]),
+                ("totals", "T4 Summary Totals", [
+                    (k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in (
+                        ("total_slips", "Total Number of T4 Slips (88)", "number"),
+                        ("employment_income", "Employment Income (14)", "currency"),
+                        ("cpp_employee", "Employees' CPP Contributions (16)", "currency"),
+                        ("cpp2_employee", "Employees' Second CPP Contributions (16A)", "currency"),
+                        ("cpp_employer", "Employer's CPP Contributions (27)", "currency"),
+                        ("cpp2_employer", "Employer's Second CPP Contributions (27A)", "currency"),
+                        ("ei_employee", "Employees' EI Premiums (18)", "currency"),
+                        ("ei_employer", "Employer's EI Premiums (19)", "currency"),
+                        ("income_tax", "Income Tax Deducted (22)", "currency"),
+                        ("total_deductions", "Total Deductions Reported (80)", "currency"),
+                        ("remittances", "Remittances (82)", "currency"),
+                        ("overpayment", "Overpayment (84)", "currency"),
+                        ("balance_due", "Balance Due (86)", "currency"),
+                    )
+                ]),
+            ],
+        )
+
         # PD7A's own SUM_RUN fields are reinterpreted by generate_ca_pd7a as
         # "sum across every finalized CA payslip in the given date range,"
         # the same cross-run reinterpretation Form 138 uses for SUM_RUN
