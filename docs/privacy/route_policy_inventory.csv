@@ -1301,6 +1301,7 @@ POST,/api/payroll/tt/reports/nibtt-data,worker,create,nibtt-data,org_admin|payro
 POST,/api/payroll/tt/reports/nis-remittance,worker,create,nis-remittance,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/tt/reports/paye-annual-return,worker,create,paye-annual-return,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/tt/reports/td4,worker,create,td4,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
+GET,/api/payroll/uk-ca/generated-reports/{generated_report_id}/form-pdf,worker,read,form-pdf,org_admin|payroll_admin|support_temp,tenant,,,payroll_employees|payroll_generated_reports|payroll_personal_data_access_events,no,
 POST,/api/payroll/uk/advisory-fuel-rate,tenant_config,create,advisory-fuel-rate,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/uk/court-orders/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_court_ordered_deductions|payroll_employees,no,
 GET,/api/payroll/uk/employees/{employee_id}/court-orders,worker,read,court-orders,employee|org_admin|payroll_admin,tenant,,,payroll_court_ordered_deductions|payroll_employees,no,

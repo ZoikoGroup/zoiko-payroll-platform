@@ -6,6 +6,8 @@ import { downloadIndiaFormPdf, downloadReportCertificatesZip } from "../../../se
 
 const INDIA_FORM_TYPES = ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138"];
 import { useToast } from "../ToastContext";
+// UK / Canada forms with a form-style PDF (UK/CA reports Phase 6; backend uk_ca_form_pdf.FORMS).
+const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A"];
 
 // Detail sections (deductee rows, monthly TDS, challans, reconciliation,
 // annexure, Part B) and the backend's validation messages — shown as stored,
@@ -134,6 +136,7 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
   const [downloadingForm, setDownloadingForm] = useState(false);
   if (!report) return null;
   const isIndiaForm = INDIA_FORM_TYPES.includes(report.reportType);
+  const isUkCaForm = UK_CA_FORM_TYPES.includes(report.reportType);
   const { columns, rows, totals } = buildReportTable(report);
   const reconciliationOk = report.reconciliation?.status === "MATCH";
   const isPerEmployee = report.documentScope === "PER_EMPLOYEE";
@@ -143,7 +146,7 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
     try {
       const name = [report.reportType.replace("FORM_", "form-"), report.reportingYear,
                     report.reportType === "FORM_138" ? report.reportingPeriod : null].filter(Boolean).join("-");
-      await downloadIndiaFormPdf(report.id, `${name}.pdf`);
+      await downloadIndiaFormPdf(report.id, `${name}.pdf`, isUkCaForm ? "uk-ca" : "india");
     } catch (err) {
       addToast?.(err.message || "Failed to download the form PDF.", "error");
     } finally {
@@ -167,7 +170,7 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
       <div className="flex items-center flex-wrap justify-between gap-3">
         <h3 className="text-[15px] font-bold text-foreground">Report Preview</h3>
         <div className="flex items-center gap-2">
-          {isIndiaForm && (
+          {(isIndiaForm || isUkCaForm) && (
             <button
               onClick={handleDownloadFormPdf} disabled={downloadingForm} data-testid="india-form-pdf"
               className="flex items-center gap-1.5 rounded-[12px] bg-primary text-white px-3.5 py-2 text-[13px] font-bold hover:bg-primary-hover disabled:opacity-50"

@@ -277,6 +277,7 @@ def p11d_sections(benefits: list, employees: dict, class_1a: dict) -> dict:
         amount = _round((record.data or {}).get("cashEquivalent"))
         section = (record.data or {}).get("section")
         lines.append({
+            "employeeId": record.employee_id,
             "employee": employee.name if employee else f"Employee #{record.employee_id}",
             "employeeCode": getattr(employee, "employee_code", None), "nino": mask_identifier(nino) if nino else None,
             "section": f"{section} – {P11D_SECTIONS.get(section, '')}".strip(" –"),

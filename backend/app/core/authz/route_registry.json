@@ -25285,6 +25285,28 @@
    "overridden": false
   },
   {
+   "method": "GET",
+   "path": "/api/payroll/uk-ca/generated-reports/{generated_report_id}/form-pdf",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "form-pdf",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_personal_data_access_events"
+   ],
+   "overridden": false
+  },
+  {
    "method": "POST",
    "path": "/api/payroll/uk/advisory-fuel-rate",
    "data_class": "tenant_config",

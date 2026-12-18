@@ -2150,6 +2150,69 @@ def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(d
     assert (feb["owed"], feb["paid"]) == (0.0, "Not recorded") and pd7a["validation"] == []
 
 
+def test_uk_ca_form_pdfs_read_the_stored_report_and_print_the_full_ni_number_or_sin_only_there(db, organization):
+    """Phase 6: P60 / P32 / T4 form-style PDFs from the saved report; the full NI
+    number / SIN is on the PDF only (the saved report keeps it masked); a
+    superseded report still downloads, marked; other report types are refused."""
+    import io
+    import json
+    from types import SimpleNamespace
+
+    from pypdf import PdfReader
+
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    def text_of(report):
+        reader = PdfReader(io.BytesIO(uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)))
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+    creator = _make_user(db, "creator_p6@test.example.com")
+    approver = _make_user(db, "approver_p6@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS, tax_identifiers=dict(CA_IDS["tax_identifiers"]))
+    uk = _uk_employee(db, organization.id, "UKP6", "Priya Sharma", tax_code="1257L")
+    _uk_payslip(db, organization.id, uk, date(2026, 4, 27))
+
+    p60 = service.generate_uk_employee_report(db, organization.id, _build_uk_p60_template(db, creator, approver,
+                                              key="UK-P60-P6").id, uk.id, date(2027, 4, 5))
+    assert "QQ123456C" not in json.dumps(p60.rendered_data)                  # masked in the saved report
+    text = text_of(p60)
+    for expected in ("P60", "End of year certificate", "Tax year 2026-27", "QQ123456C", "£3,000.00", "Declaration",
+                     "Internal working copy - not the HMRC filing"):
+        assert expected in text, expected
+
+    p32_template = _seed_uk_template(db, "UK_P32", creator, approver)
+    first = service.generate_uk_p32(db, organization.id, p32_template.id, "2026-27")
+    service.generate_uk_p32(db, organization.id, p32_template.id, "2026-27")
+    db.refresh(first)
+    text = text_of(first)
+    assert first.status == "Superseded" and "SUPERSEDED" in text
+    assert "Employer payment record" in text and "£850.00" in text and "123/AB45678" in text
+
+    ca = PayrollEmployee(organization_id=organization.id, employee_code="CAP6", name="Aiden Campbell", country_code="CA",
+                         compliance_fields={"province": "ON", "sin": "046454286"})
+    db.add(ca)
+    db.commit()
+    run = PayrollRun(organization_id=organization.id, period_label="Jan", period_start=date(2026, 1, 1),
+                     period_end=date(2026, 1, 31), pay_date=date(2026, 1, 30), status="Approved")
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=ca.id, organization_id=organization.id, employee_name=ca.name,
+                       country_code="CA", gross_pay=5000, tds=800, social_security=250, esi=80, net_pay=3870,
+                       total_deductions=1130))
+    db.commit()
+    t4 = service.generate_uk_employee_report(db, organization.id, _build_ca_t4_template(db, creator, approver,
+                                             key="CA-T4-P6").id, ca.id, date(2026, 12, 31))
+    assert "046454286" not in json.dumps(t4.rendered_data)
+    text = text_of(t4)
+    for expected in ("T4", "Statement of remuneration paid", "046 454 286", "$5,000.00",
+                     "not the CRA / Revenu Québec / Service Canada filing"):
+        assert expected in text, expected
+
+    with pytest.raises(BadRequestException, match="not a UK or Canada form"):
+        uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, SimpleNamespace(report_type="FORM_130"))
+
+
 def test_employer_reference_value_and_canada_id_formats():
     from app.core.jurisdiction import validate_tax_identifiers
 

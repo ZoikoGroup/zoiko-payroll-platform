@@ -3738,6 +3738,28 @@ def download_india_form_pdf(
 
 
 @payroll_router.get(
+    "/uk-ca/generated-reports/{generated_report_id}/form-pdf",
+    summary="Download a UK P45 / P60 / P11D / P32 or Canada T4 / T4 Summary / RL-1 / ROE / PD7A report as a form-style PDF",
+)
+def download_uk_ca_form_pdf(
+    generated_report_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import retention_service, uk_ca_form_pdf
+
+    report = service.get_generated_report(db, current_user.organization_id, generated_report_id)
+    pdf_bytes = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, current_user.organization_id, report)
+    retention_service.log_report_download(db, current_user.organization_id, current_user.id, generated_report_id,
+                                          "DOWNLOAD_CERTIFICATE", request=request)   # HK only
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes), media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{uk_ca_form_pdf.filename(report)}"'},
+    )
+
+
+@payroll_router.get(
     "/generated-reports/{generated_report_id}/certificates.zip",
     summary="Download every employee's certificate PDF for a PER_EMPLOYEE-scoped generated report as one ZIP",
 )

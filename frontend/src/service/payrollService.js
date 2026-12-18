@@ -1596,10 +1596,12 @@ export const downloadReportCertificate = async (generatedReportId, employeeId, e
 // All employees' certificates for a PER_EMPLOYEE generated report, as one ZIP.
 // India Forms 122 / 123 / 124 / 130 / 138 as a form-style PDF, built by the
 // backend from the stored report (the employee's full PAN is on this PDF only).
-export const downloadIndiaFormPdf = async (generatedReportId, filename) => {
+// UK P45 / P60 / P11D / P32 and Canada T4 / T4 Summary / RL-1 / ROE / PD7A use the same download through their own
+// route (the full NI number / SIN is on this PDF only).
+export const downloadIndiaFormPdf = async (generatedReportId, filename, region = "india") => {
   const token = getAccessToken();
   const res = await fetch(
-    `${API_BASE_URL}/api/payroll/india/generated-reports/${generatedReportId}/form-pdf`,
+    `${API_BASE_URL}/api/payroll/${region}/generated-reports/${generatedReportId}/form-pdf`,
     { headers: token ? { Authorization: `Bearer ${token}` } : {} },
   );
   if (!res.ok) {
@@ -1611,7 +1613,7 @@ export const downloadIndiaFormPdf = async (generatedReportId, filename) => {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = filename || `india-form-${generatedReportId}.pdf`;
+  a.download = filename || `${region}-form-${generatedReportId}.pdf`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
