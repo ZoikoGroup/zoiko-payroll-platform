@@ -40,7 +40,9 @@ function formatDue(iso) {
 // years / filingCalendar come from the Super Admin report catalog (Reports
 // page); without them the panel keeps its original free-text year and the
 // standard quarter due dates.
-export default function INForm138Panel({ years = [], filingCalendar = [] } = {}) {
+// templates: the catalog's [{reportingYear, templateId}] — the Active template the
+// Reports page already found for each year; onGenerated refreshes Report History.
+export default function INForm138Panel({ years = [], templates = [], filingCalendar = [], onGenerated } = {}) {
   const [reportingYear, setReportingYear] = useState(() => {
     const current = currentIndiaTaxYear();
     return years.length && !years.includes(current) ? years[0] : current;
@@ -62,7 +64,10 @@ export default function INForm138Panel({ years = [], filingCalendar = [] } = {})
     setMessage("");
     setResult(null);
     try {
-      const { template } = await getApplicableReportTemplate({ reportingYear, reportType: "FORM_138", country: "IN" });
+      const fromCatalog = templates.find((t) => t.reportingYear === reportingYear && t.templateId);
+      const template = fromCatalog
+        ? { id: fromCatalog.templateId }
+        : (await getApplicableReportTemplate({ reportingYear, reportType: "FORM_138", country: "IN" })).template;
       if (!template) {
         setStatus("error");
         setMessage(`No Published/Active Form 138 template found for ${reportingYear} — a Super Admin needs to author and activate one first (Compliance > India > Report Templates).`);
@@ -71,7 +76,8 @@ export default function INForm138Panel({ years = [], filingCalendar = [] } = {})
       const generated = await generateIndiaForm138({ reportTemplateId: template.id, reportingYear, periodKey });
       setResult(generated);
       setStatus("done");
-      setMessage(`Generated — report #${generated.id}. Total TDS deducted this quarter: ₹${Number(generated.renderedData?.employer?.total_tds ?? 0).toLocaleString("en-IN")}.`);
+      setMessage(`Generated — report #${generated.id}. It is listed in Report History.`);
+      onGenerated?.(generated);
     } catch (err) {
       setStatus("error");
       setMessage(err.message || "Could not generate this statement.");
@@ -83,8 +89,9 @@ export default function INForm138Panel({ years = [], filingCalendar = [] } = {})
       <div className="rounded-[14px] border border-border bg-surface p-5">
         <h3 className="mb-1 text-[15px] font-bold text-foreground">Form 138 — Quarterly Salary TDS Statement</h3>
         <p className="mb-4 text-[12px] text-foreground-secondary">
-          Sums TDS across every finalized (Approved/Authorized/Paid/Closed — never Draft/Review) India payslip whose
-          pay period falls within the chosen quarter&apos;s real calendar date range, not just one payroll run.
+          One row per finalized (Approved/Authorized/Paid/Closed — never Draft/Review) India payslip whose pay date
+          falls in the quarter, the challans recorded in the TDS ledger below, and a reconciliation. Q4 adds the annual
+          salary annexure. Internal working report — file the statement through the Income Tax Department&apos;s utility.
         </p>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Reporting year (India FY)">
@@ -121,6 +128,25 @@ export default function INForm138Panel({ years = [], filingCalendar = [] } = {})
             {message}
           </p>
         )}
+        {result?.renderedData?.reconciliation && (
+          <div className="mt-3 grid grid-cols-3 gap-2 text-[12px]" data-testid="form138-reconciliation">
+            {[
+              ["TDS deducted", result.renderedData.reconciliation.employerTotalTds],
+              ["Deposited", result.renderedData.reconciliation.deposited],
+              ["Not yet deposited", result.renderedData.reconciliation.outstanding],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-[10px] bg-surface-muted px-3 py-2">
+                <p className="text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{label}</p>
+                <p className="font-semibold text-foreground">₹{Number(value ?? 0).toLocaleString("en-IN")}</p>
+              </div>
+            ))}
+          </div>
+        )}
+        {(result?.renderedData?.validation || []).map((v) => (
+          <p key={`${v.code}-${v.message}`} className={`mt-2 rounded-[10px] px-3 py-2 text-[12px] ${v.level === "ERROR" ? "bg-error/10 text-error" : "bg-warning/10 text-foreground"}`}>
+            {v.message}
+          </p>
+        ))}
       </div>
     </div>
   );

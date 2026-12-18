@@ -3017,6 +3017,10 @@ class FilingCalendarResponse(BaseModel):
     # NULL on every pre-existing row (see models.py's docstring).
     paymentDueDate:      Optional[date] = Field(None, validation_alias="payment_due_date", serialization_alias="paymentDueDate")
     variation:           Optional[str] = Field(None, validation_alias="variation", serialization_alias="variation")
+    # An authority's extension: dueDate is the date in force, originalDueDate the
+    # statutory one, adjustmentSource what moved it. NULL = not adjusted.
+    originalDueDate:     Optional[date] = Field(None, validation_alias="original_due_date", serialization_alias="originalDueDate")
+    adjustmentSource:    Optional[str] = Field(None, validation_alias="adjustment_source", serialization_alias="adjustmentSource")
     status:              str
     sourceDocumentId:    Optional[int] = Field(None, validation_alias="source_document_id", serialization_alias="sourceDocumentId")
     previousVersionId:   Optional[int] = Field(None, validation_alias="previous_version_id", serialization_alias="previousVersionId")
@@ -3040,6 +3044,8 @@ class FilingCalendarUpsert(BaseModel):
     # existing country's upsert payload behaves exactly as before.
     paymentDueDate: Optional[date] = None
     variation: Optional[str] = None
+    originalDueDate: Optional[date] = None
+    adjustmentSource: Optional[str] = Field(None, max_length=300)
     status: str = "Draft"
     sourceDocumentId: Optional[int] = None
     reason: Optional[str] = None
@@ -3233,6 +3239,36 @@ class IndiaForm123GenerateRequest(BaseModel):
     report_template_id: int
     employee_id: int
     tax_year: str  # e.g. "2026-27"
+
+
+class IndiaForm130GenerateRequest(BaseModel):
+    """Form 130 for one employee and tax year. `as_of_date` is the older way of
+    asking (any date inside the tax year, e.g. 31 March); `tax_year` wins when both
+    are sent."""
+    report_template_id: int
+    employee_id: int
+    tax_year: Optional[str] = None
+    as_of_date: Optional[date] = None
+
+
+class IndiaTdsLedgerBuildRequest(BaseModel):
+    year: int
+    month: int = Field(..., ge=1, le=12)
+
+
+class IndiaTdsChallanCreate(BaseModel):
+    bsr_code: str = Field(..., min_length=7, max_length=7)
+    challan_serial: str = Field(..., min_length=5, max_length=5)
+    deposit_date: date
+    tax_amount: Decimal
+    surcharge: Decimal = Decimal("0")
+    cess: Decimal = Decimal("0")
+    interest: Decimal = Decimal("0")
+    fee: Decimal = Decimal("0")
+
+
+class IndiaTdsChallanReverseRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=300)
 
 
 class CAEmployeeFormGenerateRequest(BaseModel):
@@ -4068,6 +4104,12 @@ class SalaryTdsDeclarationResponse(BaseModel):
     otherIncome: Decimal = Field(Decimal("0"), validation_alias="other_income", serialization_alias="otherIncome")
     housePropertyLoss: Decimal = Field(Decimal("0"), validation_alias="house_property_loss", serialization_alias="housePropertyLoss")
     status: str
+    versionNo: Optional[int] = Field(None, validation_alias="version_no", serialization_alias="versionNo")
+    previousVersionId: Optional[int] = Field(None, validation_alias="previous_version_id", serialization_alias="previousVersionId")
+    taxRegime: Optional[str] = Field(None, validation_alias="tax_regime", serialization_alias="taxRegime")
+    submittedAt: Optional[datetime] = Field(None, validation_alias="submitted_at", serialization_alias="submittedAt")
+    approvedById: Optional[int] = Field(None, validation_alias="approved_by_id", serialization_alias="approvedById")
+    approvedAt: Optional[datetime] = Field(None, validation_alias="approved_at", serialization_alias="approvedAt")
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
 
@@ -4155,11 +4197,20 @@ class SalaryTdsClaimResponse(BaseModel):
     evidenceReference: Optional[str] = Field(None, validation_alias="evidence_reference", serialization_alias="evidenceReference")
     status: str
     rejectionReason: Optional[str] = Field(None, validation_alias="rejection_reason", serialization_alias="rejectionReason")
+    approvedAmount: Optional[Decimal] = Field(None, validation_alias="approved_amount", serialization_alias="approvedAmount")
+    submittedAt: Optional[datetime] = Field(None, validation_alias="submitted_at", serialization_alias="submittedAt")
+    reviewedById: Optional[int] = Field(None, validation_alias="reviewed_by_id", serialization_alias="reviewedById")
+    reviewedAt: Optional[datetime] = Field(None, validation_alias="reviewed_at", serialization_alias="reviewedAt")
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
 
 class SalaryTdsClaimRejectRequest(BaseModel):
     reason: str
+
+
+class SalaryTdsClaimApproveRequest(BaseModel):
+    # What the reviewer accepted from the evidence; omitted = the whole claimed amount.
+    approved_amount: Optional[Decimal] = None
 
 
 class EmployeeBenefitValuationCreate(BaseModel):
@@ -4168,6 +4219,8 @@ class EmployeeBenefitValuationCreate(BaseModel):
     benefit_type: str
     taxable_value: Decimal
     description: Optional[str] = None
+    exempt_value: Optional[Decimal] = None
+    valuation_date: Optional[date] = None
 
 
 class EmployeeBenefitValuationResponse(BaseModel):
@@ -4178,6 +4231,9 @@ class EmployeeBenefitValuationResponse(BaseModel):
     taxableValue: Decimal = Field(..., validation_alias="taxable_value", serialization_alias="taxableValue")
     description: Optional[str] = None
     status: str
+    exemptValue: Optional[Decimal] = Field(None, validation_alias="exempt_value", serialization_alias="exemptValue")
+    valuationDate: Optional[date] = Field(None, validation_alias="valuation_date", serialization_alias="valuationDate")
+    taxability: Optional[str] = None
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
 

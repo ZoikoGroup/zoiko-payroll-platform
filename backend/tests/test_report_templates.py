@@ -1208,18 +1208,24 @@ def test_generate_india_form_130_via_widened_uk_employee_report(db, organization
     _make_company(db, organization.id, country="IN")
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     run.period_end = date(2026, 6, 15)
+    run.pay_date = date(2026, 6, 15)
     item.tds = 1200
+    item.pan = "ABCDE1234F"
     db.commit()
 
     template = _build_india_form_130_template(db, creator, approver)
+    # The old as-of-date route still works: 31 March 2027 means tax year 2026-27.
     generated = service.generate_uk_employee_report(
         db, organization.id, template.id, employee.id, date(2027, 3, 31), actor_id=creator.id,
     )
     assert generated.report_type == "FORM_130"
     assert generated.payroll_run_id is None
-    assert generated.scope_key == f"EMPLOYEE:{employee.id}"
+    # Stored per tax year, so next year's certificate never supersedes this one.
+    assert generated.scope_key == f"EMPLOYEE:{employee.id}:2026-27"
+    assert generated.reporting_year == "2026-27"
     values = generated.rendered_data["employees"][0]["values"]
     assert values["tds_ytd"] == 1200.0
+    assert values["tds"] == 1200.0
 
 
 def test_india_report_ytd_uses_april_fy_not_calendar_year(db, organization):
@@ -1251,6 +1257,7 @@ def test_india_report_ytd_uses_april_fy_not_calendar_year(db, organization):
         item = PayslipItem(
             payroll_run_id=run.id, employee_id=employee.id, organization_id=organization.id,
             employee_name=employee.name, gross_pay=50000, tds=tds, total_deductions=0, net_pay=50000,
+            pan="ABCDE1234F",
         )
         db.add(item)
         db.commit()
@@ -2683,3 +2690,244 @@ def test_fr_filing_calendar_2026_has_the_dsn_deadline():
     assert rows[("FR_DSN_SUMMARY", "2026-12")][1] == date(2027, 1, 15)
     assert "the 5th for M5 employers" in rows[("FR_DSN_SUMMARY", "2026-05")][0]
     assert all(d.weekday() < 5 for _label, d in rows.values())
+
+
+
+# ── India Forms 130 / 138, TDS deposit ledger and calendar (India Standard
+# Prompt, 2026-12-17) ──────────────────────────────────────────────────────
+
+def _in_payslip(db, organization_id, employee_id, pay_date, tds, status="Approved", pan="ABCDE1234F",
+                gross=50000, name="Quarter Employee", snapshot=None):
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status=status)
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    item = PayslipItem(payroll_run_id=run.id, employee_id=employee_id, organization_id=organization_id,
+                       employee_name=name, country_code="IN", pan=pan, gross_pay=gross, tds=tds,
+                       surcharge=Decimal("0"), cess=Decimal(str(tds)) * Decimal("0.04") / Decimal("1.04"),
+                       total_deductions=0, net_pay=gross, in_calculation_snapshot=snapshot)
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return run, item
+
+
+def _in_employee(db, organization_id, code, name=None):
+    from app.modules.payroll.models import PayrollEmployee
+
+    employee = PayrollEmployee(organization_id=organization_id, employee_code=code, name=name or f"Employee {code}",
+                               country_code="IN", pan="ABCDE1234F")
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    return employee
+
+
+def test_india_form_130_full_year_from_finalized_payslips_kept_per_year(db, organization):
+    from app.modules.payroll.models import PayslipRevision
+
+    creator = _make_user(db, "creator_in130full@test.example.com")
+    approver = _make_user(db, "approver_in130full@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "IN130", "Meera Iyer")
+    snapshot = {"regime": "new", "annualGross": "600000", "standardDeduction": "75000", "taxableIncome": "525000",
+                "taxBeforeRebate": "11250", "rebate87a": "11250", "annualTax": "0", "annualSurcharge": "0",
+                "annualCess": "0", "annualNetLiability": "0", "projectionMethod": "MONTHLY_GROSS_X12"}
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("1000"))
+    _in_payslip(db, organization.id, employee.id, date(2026, 5, 31), Decimal("1000"))
+    _r, cancelled = _in_payslip(db, organization.id, employee.id, date(2026, 6, 30), Decimal("7777"))
+    db.add(PayslipRevision(organization_id=organization.id, payslip_id=cancelled.id, action="cancelled",
+                           reason="Issued in error"))
+    db.commit()
+    _in_payslip(db, organization.id, employee.id, date(2026, 6, 30), Decimal("1200"), snapshot=snapshot)
+    _in_payslip(db, organization.id, employee.id, date(2026, 7, 31), Decimal("8888"), status="Draft")
+    _in_payslip(db, organization.id, employee.id, date(2027, 4, 30), Decimal("500"))   # tax year 2027-28
+
+    template = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-FULLYEAR")
+    first = service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27", actor_id=creator.id)
+    data = first.rendered_data["employees"][0]
+    # Draft run, the cancelled payslip and next year's payslip are all left out.
+    assert [m["month"] for m in data["partA"]["monthly"]] == ["2026-04", "2026-05", "2026-06"]
+    assert data["values"]["tds"] == 3200.0
+    assert data["partA"]["employeePan"] != "ABCDE1234F"          # masked
+    assert data["partB"]["taxableIncome"] == 525000.0
+    assert data["partB"]["regime"] == "new"
+    assert first.rendered_data["reconciliation"]["notDeposited"] == 3200.0   # no challans recorded yet
+    assert first.scope_key == f"EMPLOYEE:{employee.id}:2026-27"
+
+    second = service.generate_india_form_130(db, organization.id, template.id, employee.id, "2027-28", actor_id=creator.id)
+    db.refresh(first)
+    assert first.status == "Generated"          # a new year never supersedes the earlier one
+    assert second.rendered_data["employees"][0]["values"]["tds"] == 500.0
+    assert second.rendered_data["employees"][0]["partB"] is None
+    assert any(v["code"] == "PART_B_NOT_RECORDED" for v in second.rendered_data["validation"])
+
+    third = service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27", actor_id=creator.id)
+    db.refresh(first)
+    assert first.status == "Superseded" and third.status == "Generated"
+
+
+def test_india_form_130_refuses_missing_tan_pan_or_bad_year(db, organization):
+    from app.modules.payroll.models import CompanyComplianceDetails
+
+    creator = _make_user(db, "creator_in130tan@test.example.com")
+    approver = _make_user(db, "approver_in130tan@test.example.com")
+    company = _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "IN130T")
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("1000"), pan=None)
+    template = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-TAN")
+
+    with pytest.raises(BadRequestException, match="tax year"):
+        service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-28")
+    employee.pan = None
+    db.commit()
+    with pytest.raises(BadRequestException, match="no PAN"):
+        service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27")
+    company.tax_no = ""
+    company.tax_identifiers = {"pan": "ABCDE1234F"}
+    db.commit()
+    with pytest.raises(BadRequestException, match="TAN is missing"):
+        service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27")
+    company.tax_identifiers = {"tan": "BLRA12345B", "pan": "ABCDE1234F"}
+    employee.pan = "ABCDE1234F"
+    db.commit()
+    generated = service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27")
+    assert generated.rendered_data["employees"][0]["partA"]["employerTan"] == "BLRA12345B"
+    assert db.query(CompanyComplianceDetails).count() == 1
+
+
+def test_india_form_138_deductee_rows_deposits_reconciliation_and_q4_annexure(db, organization):
+    creator = _make_user(db, "creator_in138full@test.example.com")
+    approver = _make_user(db, "approver_in138full@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    asha = _in_employee(db, organization.id, "A138", "Asha")
+    ravi = _in_employee(db, organization.id, "R138", "Ravi")
+    _in_payslip(db, organization.id, asha.id, date(2026, 10, 31), Decimal("1000"), name="Asha")
+    _in_payslip(db, organization.id, ravi.id, date(2026, 10, 31), Decimal("2000"), name="Ravi", pan=None)
+    _in_payslip(db, organization.id, asha.id, date(2026, 5, 31), Decimal("700"), name="Asha")   # Q1, annexure only
+
+    service.build_india_tds_liability(db, organization.id, 2026, 10)
+    ledger = service.list_india_tds_ledger(db, organization.id, "2026-27")
+    october = next(m for m in ledger["months"] if m["periodKey"] == "2026-10")
+    service.record_india_tds_challan(db, organization.id, october["id"], bsr_code="0510308", challan_serial="00042",
+                                     deposit_date=date(2026, 11, 5), tax_amount=Decimal("2500"))
+
+    template = _build_india_form_138_template(db, creator, approver, key="IN-FORM-138-FULL")
+    generated = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q3", actor_id=creator.id)
+    data = generated.rendered_data
+    assert generated.reporting_year == "2026-27"
+    assert [(r["employeeName"], r["tds"]) for r in data["deducteeRows"]] == [("Asha", 1000.0), ("Ravi", 2000.0)]
+    assert data["employer"]["total_tds"] == 3000.0
+    assert data["reconciliation"]["deposited"] == 2500.0
+    assert data["reconciliation"]["outstanding"] == 500.0
+    assert data["challans"][0]["cin"] == "05103080511202600042"
+    assert {v["code"] for v in data["validation"]} >= {"PAN_MISSING", "TDS_NOT_FULLY_DEPOSITED"}
+    assert data["annexure"] is None
+
+    # Q4 carries the annual salary annexure: every employee paid in the tax year.
+    q4 = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q4")
+    annexure = {a["employeeName"]: a["tds"] for a in q4.rendered_data["annexure"]}
+    assert annexure == {"Asha": 1700.0, "Ravi": 2000.0}
+
+    q1 = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q1")
+    assert q1.rendered_data["annexure"] is None
+    assert q1.rendered_data["reconciliation"]["months"][1]["status"] == "LEDGER_NOT_BUILT"
+
+
+def test_india_form_138_figures_ignore_template_source_column(db, organization):
+    """Presentation only: a Super Admin who points a field at another column changes
+    its label / place, never the figure the backend computes."""
+    creator = _make_user(db, "creator_in138pres@test.example.com")
+    approver = _make_user(db, "approver_in138pres@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "P138")
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("1000"), gross=90000)
+    template = service.upsert_report_template(
+        db, ReportTemplateUpsert(templateKey="IN-FORM-138-PRES", name="Form 138", reportType="FORM_138",
+                                 jurisdictionCountry="IN", reportingYear="2026-27"), actor_id=creator.id)
+    tax = service.upsert_report_component(
+        db, template.id, ReportTemplateComponentUpsert(componentKey="tax", label="Tax"), actor_id=creator.id)
+    service.upsert_report_field(
+        db, tax.id, ReportTemplateFieldUpsert(fieldKey="total_tds", label="Renamed by Super Admin", fieldType="currency",
+                                              dataSourceKind="PAYSLIP_ITEM", sourceColumn="gross_pay"),
+        actor_id=creator.id)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    generated = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q1")
+    assert generated.rendered_data["employer"]["total_tds"] == 1000.0
+    labels = [f["label"] for c in generated.rendered_data["templateSnapshot"]["components"] for f in c["fields"]]
+    assert labels == ["Renamed by Super Admin"]
+
+
+def test_india_tds_ledger_accrues_once_records_and_reverses_challans(db, organization):
+    from app.modules.organizations.models import Organization
+
+    _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "L138")
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("1000"))
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("9999"), status="Review")
+
+    first = service.build_india_tds_liability(db, organization.id, 2026, 4)
+    again = service.build_india_tds_liability(db, organization.id, 2026, 4)
+    assert first["tdsDeducted"] == again["tdsDeducted"] == 1000.0     # never counted twice
+    assert first["dueDate"] == "2026-05-07" and first["status"] == "ACCRUED"
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("500"))   # a late finalized run
+    assert service.build_india_tds_liability(db, organization.id, 2026, 4)["tdsDeducted"] == 1500.0
+
+    with pytest.raises(BadRequestException, match="BSR"):
+        service.record_india_tds_challan(db, organization.id, first["id"], bsr_code="123", challan_serial="00001",
+                                         deposit_date=date(2026, 5, 6), tax_amount=Decimal("100"))
+    part = service.record_india_tds_challan(db, organization.id, first["id"], bsr_code="0510308", challan_serial="00001",
+                                            deposit_date=date(2026, 5, 9), tax_amount=Decimal("1000"))
+    assert part["status"] == "PART_PAID" and part["outstanding"] == 500.0
+    assert part["challans"][0]["late"] is True                         # after the 7 May due date
+    with pytest.raises(BadRequestException, match="already recorded"):
+        service.record_india_tds_challan(db, organization.id, first["id"], bsr_code="0510308", challan_serial="00001",
+                                         deposit_date=date(2026, 5, 9), tax_amount=Decimal("1000"))
+    reversed_view = service.reverse_india_tds_challan(db, organization.id, part["challans"][0]["id"], "Wrong amount")
+    assert reversed_view["deposited"] == 0.0 and reversed_view["status"] == "ACCRUED"
+    with pytest.raises(BadRequestException, match="already reversed"):
+        service.reverse_india_tds_challan(db, organization.id, part["challans"][0]["id"], "Again")
+    paid = service.record_india_tds_challan(db, organization.id, first["id"], bsr_code="0510308", challan_serial="00001",
+                                            deposit_date=date(2026, 5, 9), tax_amount=Decimal("1500"))
+    assert paid["status"] == "PAID" and paid["outstanding"] == 0.0
+
+    other = Organization(organization_name="Other Org", organization_code="OTHERIN")
+    db.add(other)
+    db.commit()
+    with pytest.raises(NotFoundException):
+        service.record_india_tds_challan(db, other.id, first["id"], bsr_code="0510308", challan_serial="00009",
+                                         deposit_date=date(2026, 5, 9), tax_amount=Decimal("1"))
+    assert service.list_india_tds_ledger(db, other.id, "2026-27")["months"] == []
+
+
+def test_india_tds_due_dates_follow_rule_218_without_weekend_moves():
+    assert service.india_tds_due_date(2026, 4) == date(2026, 5, 7)
+    assert service.india_tds_due_date(2026, 12) == date(2027, 1, 7)
+    assert service.india_tds_due_date(2027, 3) == date(2027, 4, 30)
+    assert service.india_tds_due_date(2026, 5) == date(2026, 6, 7)   # a Sunday, not moved
+    assert service.india_fy_bounds("2026-27") == (date(2026, 4, 1), date(2027, 3, 31))
+    with pytest.raises(BadRequestException):
+        service.india_fy_bounds("2026")
+
+
+def test_filing_calendar_upsert_saves_payment_date_variation_and_adjustment(db):
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
+    base = dict(jurisdictionCountry="IN", reportType="FORM_138", reportingYear="2026-27", periodKey="Q3",
+                periodLabel="October-December")
+    row = service.upsert_filing_calendar_entry(db, FilingCalendarUpsert(
+        **base, dueDate=date(2027, 2, 15), paymentDueDate=date(2027, 1, 7), variation="EXTENDED",
+        originalDueDate=date(2027, 1, 31), adjustmentSource="CBDT Circular (example)"))
+    assert (row.payment_due_date, row.variation) == (date(2027, 1, 7), "EXTENDED")
+    assert (row.original_due_date, row.adjustment_source) == (date(2027, 1, 31), "CBDT Circular (example)")
+    # A caller that does not send them (an older form, a seed) keeps what is stored.
+    again = service.upsert_filing_calendar_entry(db, FilingCalendarUpsert(**base, dueDate=date(2027, 2, 15)))
+    assert again.id == row.id and again.payment_due_date == date(2027, 1, 7) and again.original_due_date == date(2027, 1, 31)
+    with pytest.raises(BadRequestException, match="original statutory date"):
+        service.upsert_filing_calendar_entry(db, FilingCalendarUpsert(**base, dueDate=date(2027, 2, 15),
+                                                                      originalDueDate=date(2027, 1, 31)))

@@ -155,3 +155,95 @@ def test_india_tax_year_for_date():
     assert service.india_tax_year_for_date(date(2026, 6, 15)) == "2026-27"
     assert service.india_tax_year_for_date(date(2027, 3, 31)) == "2026-27"
     assert service.india_tax_year_for_date(date(2027, 4, 1)) == "2027-28"
+
+
+
+# ── India Standard Prompt (2026-12-17): versions, accepted amounts, valuation detail ──
+
+def test_declaration_versions_regime_and_latest_approved_wins(db, organization):
+    emp = _make_in_employee(db, organization.id, "V122")
+    approver = _make_approver(db, "approver_v122@test.example.com")
+    with pytest.raises(BadRequestException, match="negative"):
+        service.create_salary_tds_declaration(db, organization.id, emp.id, "2026-27", other_income=Decimal("-1"))
+    with pytest.raises(BadRequestException, match="tax year"):
+        service.create_salary_tds_declaration(db, organization.id, emp.id, "FY2026")
+
+    v1 = service.create_salary_tds_declaration(db, organization.id, emp.id, "2026-27", other_income=Decimal("1000"),
+                                               actor_id=approver.id)
+    service.submit_salary_tds_declaration(db, organization.id, v1.id)
+    service.approve_salary_tds_declaration(db, organization.id, v1.id, approver.id)
+    v2 = service.create_salary_tds_declaration(db, organization.id, emp.id, "2026-27", other_income=Decimal("4000"))
+    service.submit_salary_tds_declaration(db, organization.id, v2.id)
+    approved = service.approve_salary_tds_declaration(db, organization.id, v2.id, approver.id)
+    assert (v1.version_no, approved.version_no) == (1, 2)
+    assert approved.previous_version_id == v1.id
+    assert approved.tax_regime == "new"          # no regime on the employee = the default regime
+    assert v1.created_by_id == approver.id
+    assert service.get_india_salary_tds_inputs(db, organization.id, emp.id, "2026-27")["other_income_for_tds"] == Decimal("4000")
+
+
+def test_claim_approved_amount_drives_tds_and_reviewer_is_recorded(db, organization):
+    emp = _make_in_employee(db, organization.id, "C124")
+    approver = _make_approver(db, "approver_c124@test.example.com")
+    with pytest.raises(BadRequestException, match="more than zero"):
+        service.create_salary_tds_claim(db, organization.id, emp.id, "2026-27", "SECTION_80C", Decimal("0"))
+    claim = service.create_salary_tds_claim(db, organization.id, emp.id, "2026-27", "SECTION_80C", Decimal("150000"))
+    submitted = service.submit_salary_tds_claim(db, organization.id, claim.id)
+    assert submitted.submitted_at is not None
+    with pytest.raises(BadRequestException, match="more than the amount claimed"):
+        service.approve_salary_tds_claim(db, organization.id, claim.id, approver.id, approved_amount=Decimal("200000"))
+    approved = service.approve_salary_tds_claim(db, organization.id, claim.id, approver.id, approved_amount=Decimal("60000"))
+    assert approved.approved_amount == Decimal("60000") and approved.reviewed_by_id == approver.id
+    assert service.get_india_salary_tds_inputs(db, organization.id, emp.id, "2026-27")["claims_total"] == Decimal("60000")
+
+    other = service.create_salary_tds_claim(db, organization.id, emp.id, "2026-27", "LTA", Decimal("10000"))
+    service.submit_salary_tds_claim(db, organization.id, other.id)
+    rejected = service.reject_salary_tds_claim(db, organization.id, other.id, "No tickets", reviewer_id=approver.id)
+    assert rejected.reviewed_by_id == approver.id and rejected.reviewed_at is not None
+
+
+def test_india_benefit_valuation_detail_and_country_filter(db, organization):
+    emp = _make_in_employee(db, organization.id, "B123")
+    with pytest.raises(BadRequestException, match="Valuation date"):
+        service.create_employee_benefit_valuation(db, organization.id, emp.id, "2026-27", "CAR", Decimal("1000"),
+                                                  valuation_date=date(2027, 4, 1), india=True)
+    row = service.create_employee_benefit_valuation(db, organization.id, emp.id, "2026-27", "CAR", Decimal("0"),
+                                                    exempt_value=Decimal("24000"), valuation_date=date(2026, 6, 1),
+                                                    india=True)
+    assert (row.taxability, row.exempt_value) == ("EXEMPT", Decimal("24000"))
+    # The shared (Singapore) path keeps its calendar-year tax year and leaves the India fields empty.
+    sg_style = service.create_employee_benefit_valuation(db, organization.id, emp.id, "2026", "OTHER", Decimal("10"))
+    assert sg_style.taxability is None
+    sg_emp = PayrollEmployee(organization_id=organization.id, employee_code="SG1", name="SG", country_code="SG")
+    db.add(sg_emp)
+    db.commit()
+    service.create_employee_benefit_valuation(db, organization.id, sg_emp.id, "2026", "CAR", Decimal("5"))
+    listed = service.list_employee_benefit_valuations(db, organization.id, country_code="IN")
+    assert {v.employee_id for v in listed} == {emp.id}
+
+
+def test_form_123_states_no_benefits_and_pending_valuation(db, organization):
+    from app.modules.payroll.models import CompanyComplianceDetails
+    from app.modules.payroll.schemas import ReportTemplateComponentUpsert, ReportTemplateUpsert
+
+    approver = _make_approver(db, "approver_f123state@test.example.com")
+    creator = _make_approver(db, "creator_f123state@test.example.com")
+    db.add(CompanyComplianceDetails(organization_id=organization.id, name="Acme India", tax_no="BLRA12345B",
+                                    jurisdiction_country="IN", jurisdiction_state=""))
+    db.commit()
+    emp = _make_in_employee(db, organization.id, "S123")
+    template = service.upsert_report_template(db, ReportTemplateUpsert(
+        templateKey="IN-FORM-123-STATE", name="Form 123", reportType="FORM_123", jurisdictionCountry="IN",
+        reportingYear="2026-27", documentScope="PER_EMPLOYEE"), actor_id=creator.id)
+    service.upsert_report_component(db, template.id, ReportTemplateComponentUpsert(
+        componentKey="benefits", label="Perquisites"), actor_id=creator.id)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+
+    none = service.generate_india_form_123(db, organization.id, template.id, emp.id, "2026-27")
+    assert none.rendered_data["employees"][0]["benefitState"] == "NO_BENEFITS"
+    service.create_employee_benefit_valuation(db, organization.id, emp.id, "2026-27", "CAR", Decimal("1000"), india=True)
+    pending = service.generate_india_form_123(db, organization.id, template.id, emp.id, "2026-27")
+    assert pending.rendered_data["employees"][0]["benefitState"] == "PENDING_VALUATION"
+    assert pending.rendered_data["employees"][0]["benefits"] == []

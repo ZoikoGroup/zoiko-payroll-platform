@@ -292,3 +292,18 @@ def test_epf_esi_pt_classification_overrides_change_the_base_only_when_configure
     assert _classify_wage_base(ctx, {"basic": False}, default_included={"basic"}) == Decimal("0")
     # ESI/PT default (everything) = gross; excluding hra explicitly -> gross - hra.
     assert _classify_wage_base(ctx, {"hra": False}, default_included=None) == ctx.gross - ctx.hra
+
+
+
+def test_in_snapshot_records_computation_without_changing_tds():
+    """India Standard Prompt (2026-12-17): the payslip snapshot explains the TDS
+    (regime, standard deduction, taxable income, annual tax) and the TDS is the
+    same figure the engine always produced."""
+    ctx = PayrollContext(gross=Decimal("150000"), basic=Decimal("75000"), country="IN", rate_map={})
+    result = calculate_payroll(ctx, "standard")
+    snap = result.in_calculation_snapshot
+    assert snap["regime"] == "new"
+    assert Decimal(snap["annualGross"]) == Decimal("1800000")
+    assert Decimal(snap["monthlyTds"]) == result.tds
+    assert Decimal(snap["annualTax"]) == result.annual_tax
+    assert Decimal(snap["taxableIncome"]) == Decimal("1800000") - Decimal(snap["standardDeduction"])

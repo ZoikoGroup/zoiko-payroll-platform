@@ -124,7 +124,9 @@ from app.modules.payroll.schemas import (
     UKCourtOrderCalculateRequest, UKCourtOrderCalculateResponse,
     AUCourtOrderCalculateRequest,
     GratuityCalculateRequest, GratuityCalculateResponse,
-    IndiaForm138GenerateRequest, IndiaForm123GenerateRequest, CAEmployeeFormGenerateRequest, USW2GenerateRequest,
+    IndiaForm138GenerateRequest, IndiaForm123GenerateRequest, IndiaForm130GenerateRequest,
+    IndiaTdsLedgerBuildRequest, IndiaTdsChallanCreate, IndiaTdsChallanReverseRequest, SalaryTdsClaimApproveRequest,
+    CAEmployeeFormGenerateRequest, USW2GenerateRequest,
     USForm941GenerateRequest, USForm940GenerateRequest,
     HongKongBir56aGenerateRequest, HongKongIr56bGenerateRequest,
     HongKongIr56NotificationGenerateRequest, HongKongEmpfRemittanceGenerateRequest,
@@ -1849,7 +1851,7 @@ def create_salary_tds_declaration(
     return service.create_salary_tds_declaration(
         db, current_user.organization_id, data.employee_id, data.tax_year,
         prior_employer_salary=data.prior_employer_salary, prior_employer_tds_deducted=data.prior_employer_tds_deducted,
-        other_income=data.other_income, house_property_loss=data.house_property_loss,
+        other_income=data.other_income, house_property_loss=data.house_property_loss, actor_id=current_user.id,
     )
 
 
@@ -2053,10 +2055,14 @@ def submit_salary_tds_claim(
 )
 def approve_salary_tds_claim(
     claim_id: int,
+    data: Optional[SalaryTdsClaimApproveRequest] = None,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.approve_salary_tds_claim(db, current_user.organization_id, claim_id, current_user.id)
+    return service.approve_salary_tds_claim(
+        db, current_user.organization_id, claim_id, current_user.id,
+        approved_amount=data.approved_amount if data else None,
+    )
 
 
 @payroll_router.put(
@@ -2070,7 +2076,8 @@ def reject_salary_tds_claim(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.reject_salary_tds_claim(db, current_user.organization_id, claim_id, data.reason)
+    return service.reject_salary_tds_claim(db, current_user.organization_id, claim_id, data.reason,
+                                           reviewer_id=current_user.id)
 
 
 # ── India: Form 123 (employer-recorded perquisite/benefit valuation) ────
@@ -2088,6 +2095,7 @@ def create_employee_benefit_valuation(
     return service.create_employee_benefit_valuation(
         db, current_user.organization_id, data.employee_id, data.tax_year,
         data.benefit_type, data.taxable_value, description=data.description,
+        exempt_value=data.exempt_value, valuation_date=data.valuation_date, india=True,
     )
 
 
@@ -2100,7 +2108,8 @@ def list_employee_benefit_valuations(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.list_employee_benefit_valuations(db, current_user.organization_id, employee_id=employeeId, tax_year=taxYear)
+    return service.list_employee_benefit_valuations(db, current_user.organization_id, employee_id=employeeId, tax_year=taxYear,
+                                                    country_code="IN")
 
 
 @payroll_router.put(
@@ -4166,13 +4175,15 @@ def generate_uk_statutory_pay_records(
     dependencies=[Depends(get_current_payroll_operator)],
 )
 def generate_india_form_130(
-    data: UKEmployeeReportGenerateRequest,
+    data: IndiaForm130GenerateRequest,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.generate_uk_employee_report(
-        db, current_user.organization_id, data.report_template_id, data.employee_id,
-        data.as_of_date, actor_id=current_user.id,
+    # A missing year is refused by the generator's own tax-year check.
+    tax_year = data.tax_year or (service.india_tax_year_for_date(data.as_of_date) if data.as_of_date else None)
+    return service.generate_india_form_130(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, tax_year,
+        actor_id=current_user.id,
     )
 
 
@@ -4190,6 +4201,64 @@ def generate_india_form_138(
         db, current_user.organization_id, data.report_template_id, data.reporting_year, data.period_key,
         actor_id=current_user.id,
     )
+
+
+# ── India: salary TDS deposit ledger (Rule 218) ─────────────────────────
+# Month by month: TDS deducted (from finalized payslips), the due date, the
+# challans deposited and what is still outstanding.
+
+@payroll_router.get(
+    "/india/tds-ledger", summary="India salary TDS ledger for a tax year — deducted, deposited and outstanding by month",
+)
+def list_india_tds_ledger(
+    taxYear: str,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.list_india_tds_ledger(db, current_user.organization_id, taxYear)
+
+
+@payroll_router.post(
+    "/india/tds-ledger/build", summary="Accrue one month's India TDS from its finalized payslips (safe to repeat)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def build_india_tds_liability(
+    data: IndiaTdsLedgerBuildRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.build_india_tds_liability(db, current_user.organization_id, data.year, data.month)
+
+
+@payroll_router.post(
+    "/india/tds-ledger/{liability_id}/challans", summary="Record a TDS challan (deposit) against one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def record_india_tds_challan(
+    liability_id: int,
+    data: IndiaTdsChallanCreate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.record_india_tds_challan(
+        db, current_user.organization_id, liability_id, bsr_code=data.bsr_code, challan_serial=data.challan_serial,
+        deposit_date=data.deposit_date, tax_amount=data.tax_amount, surcharge=data.surcharge, cess=data.cess,
+        interest=data.interest, fee=data.fee, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/india/tds-ledger/challans/{challan_id}/reverse", summary="Reverse a recorded TDS challan (a reversal row; nothing is deleted)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def reverse_india_tds_challan(
+    challan_id: int,
+    data: IndiaTdsChallanReverseRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.reverse_india_tds_challan(db, current_user.organization_id, challan_id, data.reason,
+                                             actor_id=current_user.id)
 
 
 # ── Australia: SuperStream contribution message + state payroll-tax ────

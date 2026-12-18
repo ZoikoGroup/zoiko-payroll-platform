@@ -62,6 +62,7 @@ import {
   getEmployees,
 } from "../../../service/payrollService";
 import INForm138Panel from "./INForm138Panel";
+import INTdsLedgerPanel from "./INTdsLedgerPanel";
 
 // One statutory form from the Super Admin report catalog
 // (GET /payroll/report-templates/catalog), with its own generate panel:
@@ -135,6 +136,8 @@ function DueDates({ calendar, year }) {
         <span key={`${r.reportingYear}-${r.periodKey}`} className="inline-flex items-center gap-1.5 rounded-full bg-warning/10 px-2.5 py-1 text-[11px] font-semibold text-foreground">
           <CalendarClock size={12} className="text-warning" />
           {r.periodLabel || r.periodKey}: due {formatDueDate(r.dueDate)}
+          {r.paymentDueDate ? ` · pay by ${formatDueDate(r.paymentDueDate)}` : ""}
+          {r.originalDueDate ? ` (extended from ${formatDueDate(r.originalDueDate)})` : ""}
         </span>
       ))}
     </div>
@@ -273,7 +276,7 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
         ? await byEmployee[form.generator](base)
         : byTaxYear[form.generator]
         ? await byTaxYear[form.generator]({ ...base, taxYear: year })
-        : await generateIndiaForm130({ ...base, asOfDate: startYear ? `${startYear + 1}-03-31` : undefined });
+        : await generateIndiaForm130({ ...base, taxYear: year });
       setStatus("done");
       setMessage(`Generated — report #${report.id} for this employee. It is listed in Report History.`);
       onGenerated?.(report);
@@ -505,10 +508,15 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
 
   if (form.generator === "in_form_138") {
     return (
-      <INForm138Panel
-        years={form.years.map((y) => y.reportingYear)}
-        filingCalendar={form.filingCalendar}
-      />
+      <div className="space-y-4">
+        <INForm138Panel
+          years={form.years.map((y) => y.reportingYear)}
+          templates={form.years}
+          filingCalendar={form.filingCalendar}
+          onGenerated={onGenerated}
+        />
+        <INTdsLedgerPanel years={form.years.map((y) => y.reportingYear)} />
+      </div>
     );
   }
 

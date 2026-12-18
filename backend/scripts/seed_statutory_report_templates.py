@@ -924,109 +924,9 @@ def _bs_templates():
 def run():
     db = SessionLocal()
     try:
-        print("Seeding India Form 130 (Salary TDS Certificate, per-employee)...")
-        _seed_template(
-            db, template_key="IN-FORM-130", name="Salary TDS Certificate (Form 130)", report_type="FORM_130",
-            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                    ("employee_pan", "PAN", "text", "PAYSLIP_ITEM", "pan", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Gross Salary", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("tax", "Tax", [
-                    ("tds", "Tax Deducted at Source", "currency", "PAYSLIP_ITEM", "tds", None),
-                    ("surcharge", "Surcharge", "currency", "PAYSLIP_ITEM", "surcharge", None),
-                    ("cess", "Health & Education Cess", "currency", "PAYSLIP_ITEM", "cess", None),
-                ]),
-                ("ytd", "Year-to-Date", [
-                    ("tds_ytd", "TDS (Year-to-Date)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
-                ]),
-            ],
-        )
-
-        print("Seeding India Form 123 (Employer Perquisite Statement, per-employee)...")
-        _seed_template(
-            db, template_key="IN-FORM-123", name="Employer Perquisite Statement (Form 123)", report_type="FORM_123",
-            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-            ],
-        )
-        # Benefit-line content (car/accommodation/stock benefit/...) comes
-        # directly from Issued EmployeeBenefitValuation rows at generation
-        # time (service.generate_india_form_123), not from a component/
-        # field mapping — there's no PayslipItem column for a perquisite's
-        # value.
-
-        # Forms 122 and 124 are event-driven (no filing calendar): their
-        # body lines come from the employee's Approved Form 122 declaration
-        # / Form 124 claims at generation time (service.generate_india_
-        # form_122 / _124), like Form 123 above.
-        print("Seeding India Form 122 (Employee Salary TDS Particulars, per-employee)...")
-        _seed_template(
-            db, template_key="IN-FORM-122", name="Employee Salary TDS Particulars (Form 122)", report_type="FORM_122",
-            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-            ],
-        )
-
-        print("Seeding India Form 124 (Employee Salary TDS Claims & Evidence, per-employee)...")
-        _seed_template(
-            db, template_key="IN-FORM-124", name="Employee Salary TDS Claims & Evidence (Form 124)", report_type="FORM_124",
-            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-            ],
-        )
-
-        print("Seeding India Form 138 (Quarterly Salary TDS Statement, aggregate)...")
-        _seed_template(
-            db, template_key="IN-FORM-138", name="Quarterly Salary TDS Statement (Form 138)", report_type="FORM_138",
-            country="IN", reporting_year="2026-27", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("tax", "Tax", [
-                    ("total_tds", "Total TDS Deducted", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
-                ]),
-            ],
-        )
-
-        # India pack §6.3 Form 138 filing calendar — Q1-Q4 due dates,
-        # exactly as printed in the source document, never guessed.
-        print("Seeding India Form 138 filing calendar (Q1-Q4, per the India statutory pack section 6.3)...")
-        for period_key, period_label, due_date in [
-            ("Q1", "April-June", "2026-07-31"),
-            ("Q2", "July-September", "2026-10-31"),
-            ("Q3", "October-December", "2027-01-31"),
-            ("Q4", "January-March", "2027-05-31"),
-        ]:
-            entry = service.upsert_filing_calendar_entry(
-                db, FilingCalendarUpsert(
-                    jurisdictionCountry="IN", reportType="FORM_138", reportingYear="2026-27",
-                    periodKey=period_key, periodLabel=period_label, dueDate=due_date,
-                ), actor_id=None,
-            )
-            print(f"  seeded IN FORM_138 {period_key} due {due_date} (id={entry.id}, status={entry.status})")
+        # India Forms 122/123/124/130/138 + the TDS deposit / Form 130 / Form 138
+        # filing calendar (India Standard Prompt, 2026-12-17).
+        seed_india(db)
 
         print("Seeding UK P60 (End of Year Certificate, per-employee)...")
         _seed_template(
@@ -4528,6 +4428,190 @@ def seed_switzerland(db):
             db, FilingCalendarUpsert(jurisdictionCountry="CH", reportType=report_type, reportingYear="2026",
                                      periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
     print(f"  Switzerland filing calendar: {len(rows)} due dates (Draft, upserted).")
+    return seeded
+
+
+# ── India: Forms 122 / 123 / 124 / 130 / 138 + filing calendar ─────────────
+# Every value is computed by the backend generator (service.generate_india_form_*)
+# and matched to a field by its field_key; the source columns below are the
+# schema's required placeholders. Super Admin can relabel, reorder or hide a
+# field, never change the figure.
+
+_IN_SOURCE_RULES = "Income-tax Act 2025; Income-tax Rules 2026 (G.S.R. 198(E), 20 March 2026)"
+
+
+def _in_catalogue_templates():
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tax_no", "TAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+        ("employer_pan", "Employer PAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    employee = ("employee_info", "Employee Information", [
+        ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("employee_pan", "PAN (masked)", "text", "PAYSLIP_ITEM", "pan", None),
+        ("tax_year", "Tax Year", "text", "EMPLOYER_PROFILE", "name", None),
+    ])
+    return [
+        dict(template_key="IN-FORM-130", name="Salary TDS Certificate (Form 130)", report_type="FORM_130",
+             document_scope="PER_EMPLOYEE",
+             description="Annual salary TDS certificate for one employee and tax year (successor to Form 16): "
+                         "month-by-month TDS from finalized payroll, the challans that deposited it, and the "
+                         "salary and tax computation. Due by 15 June after the tax year. Internal working copy - "
+                         "Part A is downloaded from TRACES.",
+             components=[
+                 employer, employee,
+                 ("earnings", "Salary", [
+                     ("gross_pay", "Gross Salary Paid", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("tax", "Tax Deducted", [
+                     ("tds", "Total TDS Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("surcharge", "of which Surcharge", "currency", "PAYSLIP_ITEM", "surcharge", None),
+                     ("cess", "of which Health & Education Cess", "currency", "PAYSLIP_ITEM", "cess", None),
+                     ("tds_deposited", "TDS Deposited (challans)", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ]),
+                 ("part_b", "Part B - Salary and Tax Computation", [
+                     ("tax_regime", "Tax Regime", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("standard_deduction", "Standard Deduction", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("taxable_income", "Total Taxable Income", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("annual_tax", "Tax on Total Income (after rebate)", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("rebate_87a", "Rebate", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("total_tax_liability", "Total Tax incl. Surcharge and Cess", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ]),
+                 ("ytd", "Year-to-Date", [
+                     ("tds_ytd", "TDS (Year-to-Date)", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ]),
+             ]),
+        dict(template_key="IN-FORM-138", name="Quarterly Salary TDS Statement (Form 138)", report_type="FORM_138",
+             document_scope="AGGREGATE",
+             description="Quarterly salary TDS statement (successor to Form 24Q): a deductee row per finalized "
+                         "payslip, employer totals, the challans deposited and a reconciliation; Q4 adds the annual "
+                         "salary annexure. Due 31 Jul / 31 Oct / 31 Jan / 31 May. Internal working copy - file "
+                         "through the Income Tax Department's utility.",
+             components=[
+                 employer,
+                 ("tax", "Tax", [
+                     ("total_amount_paid", "Total Amount Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+                     ("total_tds", "Total TDS Deducted", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
+                     ("total_surcharge", "of which Surcharge", "currency", "PAYSLIP_ITEM", "surcharge", "SUM_RUN"),
+                     ("total_cess", "of which Cess", "currency", "PAYSLIP_ITEM", "cess", "SUM_RUN"),
+                     ("deductee_count", "Number of Deductees", "number", "PAYSLIP_ITEM", "tds", None),
+                 ]),
+                 ("reconciliation", "Deposits and Reconciliation", [
+                     ("total_deposited", "TDS Deposited (challans)", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("total_outstanding", "Not Yet Deposited", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ]),
+             ]),
+        dict(template_key="IN-FORM-123", name="Employer Perquisite Statement (Form 123)", report_type="FORM_123",
+             document_scope="PER_EMPLOYEE",
+             description="Perquisites and profits in lieu of salary for one employee and tax year, from the "
+                         "employer's issued valuations; states when there are none, only exempt ones, or valuations "
+                         "still pending.",
+             components=[
+                 employer, employee,
+                 ("benefits", "Perquisites & Benefits", [
+                     ("total_taxable_value", "Total Taxable Value", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_exempt_value", "Total Exempt Value", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("benefit_state", "Status", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ]),
+             ]),
+        dict(template_key="IN-FORM-122", name="Employee Salary TDS Particulars (Form 122)", report_type="FORM_122",
+             document_scope="PER_EMPLOYEE",
+             description="The employee's approved declaration of salary from a previous employer, TDS already "
+                         "deducted, other income and house-property loss, with its version and regime.",
+             components=[
+                 employer, employee,
+                 ("declaration", "Declared Particulars", [
+                     ("prior_employer_salary", "Salary from Previous Employer", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("prior_employer_tds", "TDS by Previous Employer", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("other_income", "Other Income", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("house_property_loss", "Loss from House Property", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("net_other_income", "Net Amount Used for TDS", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("declaration_version", "Declaration Version", "number", "PAYSLIP_ITEM", "tds", None),
+                     ("tax_regime", "Tax Regime", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ]),
+             ]),
+        dict(template_key="IN-FORM-124", name="Employee Salary TDS Claims & Evidence (Form 124)", report_type="FORM_124",
+             document_scope="PER_EMPLOYEE",
+             description="Every deduction / exemption claim of the tax year with its evidence, status, amount claimed "
+                         "and amount accepted; claims reduce TDS only under the old regime.",
+             components=[
+                 employer, employee,
+                 ("claims", "Claims & Evidence", [
+                     ("total_claimed", "Total Claimed", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_approved_claims", "Total Accepted", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("tax_regime", "Tax Regime", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ]),
+             ]),
+    ]
+
+
+# Official sources behind the India due dates. Seeded as unreviewed source
+# records; a Super Admin reviews them before activating the calendar rows.
+_IN_CALENDAR_SOURCES = {
+    "IN_TDS_DEPOSIT": ("CBDT", "Income-tax Rules 2026, rule 218 - time and mode of payment of tax deducted (FAQ: "
+                               "same timelines as old rule 30)", "Rule 218",
+                       "https://www.incometaxindia.gov.in/tax-calendar"),
+    "FORM_138": ("CBDT", "Income-tax Rules 2026, rule 219 - quarterly statement of TDS on salary (Form 138, "
+                         "successor to Form 24Q)", "Form 138",
+                 "https://www.incometaxindia.gov.in/documents/d/guest/fn-138"),
+    "FORM_130": ("CBDT", "Income-tax Rules 2026, rule 215 - certificate of TDS on salary (Form 130, successor to "
+                         "Form 16)", "Form 130", "https://www.incometaxindia.gov.in/tax-calendar"),
+}
+
+
+def in_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for India tax year 2026-27:
+    the monthly TDS deposit (rule 218: the 7th of the next month, March by 30 April
+    2027), the four Form 138 quarters and the Form 130 certificate (15 June 2027).
+    Statutory dates as written - India does not move them for weekends; an
+    extension is recorded as an adjusted date with its source. Forms 122 / 123 /
+    124 are event-driven and have no due date."""
+    from app.modules.payroll import service
+
+    rows = []
+    for year, month in [(2026, m) for m in range(4, 13)] + [(2027, m) for m in range(1, 4)]:
+        rows.append(("IN_TDS_DEPOSIT", f"{year}-{month:02d}",
+                     date(year, month, 1).strftime("%B %Y") + " - TDS deposit",
+                     service.india_tds_due_date(year, month)))
+    rows += [
+        ("FORM_138", "Q1", "April-June", date(2026, 7, 31)),
+        ("FORM_138", "Q2", "July-September", date(2026, 10, 31)),
+        ("FORM_138", "Q3", "October-December", date(2027, 1, 31)),
+        ("FORM_138", "Q4", "January-March", date(2027, 5, 31)),
+        ("FORM_130", "ANNUAL", "Tax year 2026-27 - salary TDS certificates", date(2027, 6, 15)),
+    ]
+    return rows
+
+
+def _in_source_artifact(db, report_type):
+    from app.modules.payroll.models import SourceArtifact
+
+    agency, title, form_number, url = _IN_CALENDAR_SOURCES[report_type]
+    row = db.query(SourceArtifact).filter(SourceArtifact.title == title).first()
+    if row is None:
+        row = SourceArtifact(agency=agency, title=title, form_number=form_number, source_url=url)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+    return row.id
+
+
+def seed_india(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
+    print("Seeding India Forms 122/123/124/130/138 report templates (Draft)...")
+    templates = {t["template_key"]: {"name": t["name"], "report_type": t["report_type"], "scope": t["document_scope"],
+                                     "components": t["components"], "description": t["description"]}
+                 for t in _in_catalogue_templates()}
+    seeded = _seed_country(db, "IN", "2026-27", "Income Tax Department (CBDT)", _IN_SOURCE_RULES, templates)
+    rows = in_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="IN", reportType=report_type, reportingYear="2026-27",
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due,
+                                     sourceDocumentId=_in_source_artifact(db, report_type)), actor_id=None)
+    print(f"  India filing calendar: {len(rows)} due dates (Draft, upserted, each linked to its source).")
     return seeded
 
 

@@ -64,3 +64,78 @@ export function downloadGeneratedReportAs(generatedReport, format = "pdf") {
   if (format === "xlsx") return exportToExcel(columns, rows, `${filenameBase}.xlsx`);
   return exportToPdf(generatedReport?.reportType || "Report", columns, rows, `${filenameBase}.pdf`);
 }
+
+// Detail sections some generators add next to the template fields (India
+// Forms 130/138: deductee rows, month-by-month TDS, challans, reconciliation,
+// the Q4 salary annexure, Part B). Same rule as buildReportTable: every value
+// is read from rendered_data exactly as the backend stored it.
+const SECTION_COLUMNS = {
+  deducteeRows: [
+    ["employeeName", "Employee", "text"], ["pan", "PAN", "text"], ["month", "Month", "text"],
+    ["deductionDate", "Deduction date", "text"], ["amountPaid", "Amount paid", "currency"],
+    ["tds", "TDS", "currency"], ["surcharge", "Surcharge", "currency"], ["cess", "Cess", "currency"],
+  ],
+  monthly: [
+    ["month", "Month", "text"], ["grossPay", "Gross", "currency"], ["tds", "TDS", "currency"],
+    ["surcharge", "Surcharge", "currency"], ["cess", "Cess", "currency"],
+  ],
+  deposits: [
+    ["month", "Month", "text"], ["tds", "TDS deducted", "currency"], ["covered", "Deposited (this employee)", "currency"],
+    ["status", "Status", "text"], ["dueDate", "Due date", "text"],
+  ],
+  challans: [
+    ["month", "Month", "text"], ["bsrCode", "BSR code", "text"], ["challanSerial", "Challan serial", "text"],
+    ["depositDate", "Deposit date", "text"], ["cin", "CIN", "text"], ["taxAmount", "Amount", "currency"],
+    ["status", "Status", "text"],
+  ],
+  reconciliationMonths: [
+    ["month", "Month", "text"], ["employeeRowsTds", "TDS (employee rows)", "currency"],
+    ["ledgerTdsDeducted", "TDS (ledger)", "currency"], ["deposited", "Deposited", "currency"],
+    ["outstanding", "Outstanding", "currency"], ["status", "Status", "text"], ["dueDate", "Due date", "text"],
+  ],
+  annexure: [
+    ["employeeName", "Employee", "text"], ["pan", "PAN", "text"], ["grossPay", "Gross", "currency"],
+    ["tds", "TDS", "currency"], ["surcharge", "Surcharge", "currency"], ["cess", "Cess", "currency"],
+  ],
+};
+
+const SECTION_TITLES = {
+  deducteeRows: "Deductee details", monthly: "Month-by-month TDS", deposits: "Tax deposited",
+  challans: "Challans", reconciliationMonths: "Reconciliation by month", annexure: "Annual salary annexure (Q4)",
+};
+
+function toColumns(spec) {
+  return spec.map(([key, label, fieldType]) => ({ key, label, fieldType, accessor: (row) => row[key] }));
+}
+
+export function buildReportSections(generatedReport) {
+  const rendered = generatedReport?.renderedData || {};
+  const first = (rendered.employees || [])[0] || {};
+  const sources = {
+    deducteeRows: rendered.deducteeRows,
+    monthly: first.partA?.monthly,
+    deposits: first.partA?.deposits,
+    challans: rendered.challans,
+    reconciliationMonths: rendered.reconciliation?.months,
+    annexure: rendered.annexure,
+  };
+  const sections = Object.entries(sources)
+    .filter(([, rows]) => Array.isArray(rows) && rows.length > 0)
+    .map(([key, rows]) => ({ key, title: SECTION_TITLES[key], columns: toColumns(SECTION_COLUMNS[key]), rows }));
+  const partB = first.partB
+    ? Object.entries(first.partB).map(([item, value]) => ({ item, value }))
+    : null;
+  return {
+    sections,
+    partB,
+    partBNotRecorded: (rendered.employees || []).length > 0 && "partA" in first && !first.partB,
+    validation: rendered.validation || [],
+    notes: rendered.notes || [],
+  };
+}
+
+export function downloadReportSectionAs(generatedReport, section, format = "csv") {
+  const filename = `${reportFilenameBase(generatedReport)}_${section.key}`;
+  if (format === "xlsx") return exportToExcel(section.columns, section.rows, `${filename}.xlsx`);
+  return exportToCsv(section.columns, section.rows, `${filename}.csv`);
+}

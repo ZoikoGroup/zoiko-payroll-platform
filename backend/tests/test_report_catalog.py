@@ -272,3 +272,21 @@ def test_sweden_forms_use_the_month_and_year_generators(db, organization, monkey
     se = _forms(service.list_report_catalog_for_org(db, organization.id), "SE")
     assert se["SE_AGI_MAIN"]["generator"] == se["SE_PENSION_PREMIUM"]["generator"] == "se_month"
     assert se["SE_SLP_ANNUAL"]["generator"] == "se_year"
+
+
+
+def test_india_filing_calendar_seed_rows_2026_27():
+    """India Standard Prompt (2026-12-17): monthly TDS deposits under rule 218, the
+    four Form 138 quarters and Form 130 — statutory dates, never moved for weekends."""
+    from scripts.seed_statutory_report_templates import _in_catalogue_templates, in_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in in_filing_calendar_2026()}
+    assert len(rows) == 17
+    assert sum(1 for k in rows if k[0] == "IN_TDS_DEPOSIT") == 12
+    assert rows[("IN_TDS_DEPOSIT", "2026-04")] == date(2026, 5, 7)
+    assert rows[("IN_TDS_DEPOSIT", "2026-05")] == date(2026, 6, 7)          # Sunday, unchanged
+    assert rows[("IN_TDS_DEPOSIT", "2027-03")] == date(2027, 4, 30)
+    assert rows[("FORM_138", "Q3")] == date(2027, 1, 31)
+    assert rows[("FORM_130", "ANNUAL")] == date(2027, 6, 15)
+    assert {t["report_type"] for t in _in_catalogue_templates()} == {"FORM_122", "FORM_123", "FORM_124", "FORM_130",
+                                                                      "FORM_138"}

@@ -2221,6 +2221,12 @@ class PayslipItem(Base):
     # contribution holiday, SMW segments, classification and every rule's
     # provenance. Never a Salaries Tax withholding. NULL for non-HK payslips.
     hk_calculation_trace = Column(JSON, nullable=True)
+    # India salary TDS snapshot — what the engine worked the TDS out from: regime,
+    # annual gross, standard deduction, claims, perquisites, other income,
+    # taxable income, rebate, annual tax / surcharge / cess (engine/countries/
+    # india.py). Read by Form 130 Part B and Form 138. NULL for every non-IN
+    # payslip and every IN payslip before this column existed.
+    in_calculation_snapshot = Column(JSON, nullable=True)
     # Switzerland calculation snapshot (CH spec) — same country-scoped JSON
     # column precedent as the SG/HK/AU traces: the frozen statutory inputs,
     # rates, bracket and YTD-ledger facts the CH payrun used. NULL for every
@@ -4042,6 +4048,12 @@ class StatutoryFilingCalendar(Base):
     # execution time (§27): the ADJUSTED date is stored here as content.
     payment_due_date = Column(Date, nullable=True)
     variation        = Column(String(50), nullable=True)
+    # When an authority moves a deadline (e.g. a CBDT extension circular),
+    # due_date holds the date now in force and original_due_date the statutory
+    # one; adjustment_source names what moved it. Both NULL = not adjusted.
+    # Never computed: a weekend or holiday does not move an India due date.
+    original_due_date = Column(Date, nullable=True)
+    adjustment_source = Column(String(300), nullable=True)
 
     status = Column(String(20), nullable=False, default="Draft")
     # Draft | Approved | Active | Superseded — same vocabulary as ReportTemplate.
@@ -6021,6 +6033,14 @@ class SalaryTdsDeclaration(Base):
     submitted_at   = Column(DateTime(timezone=True), nullable=True)
     approved_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     approved_at    = Column(DateTime(timezone=True), nullable=True)
+    # Versioning: 1 for the employee's first declaration of the tax year, then
+    # +1 each time; previous_version_id points at the Approved row this one
+    # replaced (set on approval). tax_regime is the employee's regime frozen at
+    # approval ("old" / "new"). NULL on rows created before these columns.
+    version_no          = Column(Integer, nullable=True)
+    previous_version_id = Column(Integer, ForeignKey("payroll_salary_tds_declarations.id"), nullable=True)
+    tax_regime          = Column(String(10), nullable=True)
+    created_by_id       = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
@@ -6058,6 +6078,13 @@ class SalaryTdsClaim(Base):
     rejection_reason  = Column(String(300), nullable=True)
     approved_by_id    = Column(Integer, ForeignKey("users.id"), nullable=True)
     approved_at       = Column(DateTime(timezone=True), nullable=True)
+    # The amount the reviewer accepted (may be less than claimed); NULL on an
+    # Approved row created before this column = the claimed amount was accepted.
+    # reviewed_by/at record whoever approved OR rejected the claim.
+    approved_amount   = Column(Numeric(14, 2), nullable=True)
+    submitted_at      = Column(DateTime(timezone=True), nullable=True)
+    reviewed_by_id    = Column(Integer, ForeignKey("users.id"), nullable=True)
+    reviewed_at       = Column(DateTime(timezone=True), nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
@@ -6089,6 +6116,12 @@ class EmployeeBenefitValuation(Base):
     benefit_type   = Column(String(50), nullable=False)   # "CAR" | "ACCOMMODATION" | "STOCK_BENEFIT" | "EMPLOYER_PAID_OBLIGATION" | "OTHER"
     description    = Column(String(300), nullable=True)
     taxable_value  = Column(Numeric(14, 2), nullable=False)
+    # India Form 123 detail (all nullable; Singapore shares this table and
+    # leaves them NULL): the exempt part of the benefit, the date the value was
+    # determined, and TAXABLE / EXEMPT.
+    exempt_value   = Column(Numeric(14, 2), nullable=True)
+    valuation_date = Column(Date, nullable=True)
+    taxability     = Column(String(10), nullable=True)
 
     status     = Column(String(20), nullable=False, default="Draft")   # Draft | Issued | Superseded
     issued_at  = Column(DateTime(timezone=True), nullable=True)
@@ -10917,6 +10950,78 @@ class PayrollMxAuthorityLiabilitySource(Base):
 
     __table_args__ = (
         UniqueConstraint("source_table", "source_row_id", name="uq_mx_liability_source_row"),
+    )
+
+
+class PayrollInTdsLiability(Base):
+    """India salary TDS owed to the government for one month (Rule 218: deposit
+    by the 7th of the next month; March by 30 April). Accrued only from
+    finalized payslips (PayrollInTdsLiabilitySource, one row per payslip, so
+    nothing is counted twice). Deposited / outstanding come from the challans
+    recorded against it — deducted, payable, deposited and outstanding are
+    never the same number by assumption."""
+    __tablename__ = "payroll_in_tds_liabilities"
+
+    id              = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    tax_year        = Column(String(20), nullable=False)    # "2026-27"
+    period_key      = Column(String(7), nullable=False)     # YYYY-MM of the pay (deduction) date
+    tds_deducted    = Column(Numeric(14, 2), nullable=False, default=0)   # includes surcharge + cess
+    surcharge       = Column(Numeric(14, 2), nullable=False, default=0)
+    cess            = Column(Numeric(14, 2), nullable=False, default=0)
+    payslip_count   = Column(Integer, nullable=False, default=0)
+    due_date        = Column(Date, nullable=True)
+    due_rule_ref    = Column(String(120), nullable=True)
+    created_at      = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at      = Column(DateTime(timezone=True), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("organization_id", "period_key", name="uq_in_tds_liability_org_period"),
+    )
+
+
+class PayrollInTdsLiabilitySource(Base):
+    """One finalized payslip inside an India TDS liability — unique per payslip."""
+    __tablename__ = "payroll_in_tds_liability_sources"
+
+    id              = Column(Integer, primary_key=True, index=True)
+    liability_id    = Column(Integer, ForeignKey("payroll_in_tds_liabilities.id", ondelete="CASCADE"), nullable=False, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    payroll_run_id  = Column(Integer, ForeignKey("payroll_runs.id", ondelete="RESTRICT"), nullable=False, index=True)
+    payslip_item_id = Column(Integer, ForeignKey("payslip_items.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    employee_id     = Column(Integer, ForeignKey("payroll_employees.id", ondelete="RESTRICT"), nullable=False, index=True)
+    tds             = Column(Numeric(14, 2), nullable=False, default=0)
+    surcharge       = Column(Numeric(14, 2), nullable=False, default=0)
+    cess            = Column(Numeric(14, 2), nullable=False, default=0)
+    created_at      = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class PayrollInTdsChallan(Base):
+    """A TDS deposit (challan) the employer made against one month's liability:
+    BSR code, challan serial number and deposit date identify it at the bank
+    (together they form the CIN). A mistake is corrected by a reversal row
+    (reverses_id) — a recorded challan is never edited or deleted."""
+    __tablename__ = "payroll_in_tds_challans"
+
+    id               = Column(Integer, primary_key=True, index=True)
+    organization_id  = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    liability_id     = Column(Integer, ForeignKey("payroll_in_tds_liabilities.id", ondelete="RESTRICT"), nullable=False, index=True)
+    bsr_code         = Column(String(7), nullable=False)
+    challan_serial   = Column(String(5), nullable=False)
+    deposit_date     = Column(Date, nullable=False)
+    tax_amount       = Column(Numeric(14, 2), nullable=False, default=0)   # TDS incl. surcharge + cess
+    surcharge        = Column(Numeric(14, 2), nullable=False, default=0)
+    cess             = Column(Numeric(14, 2), nullable=False, default=0)
+    interest         = Column(Numeric(14, 2), nullable=False, default=0)
+    fee              = Column(Numeric(14, 2), nullable=False, default=0)
+    status           = Column(String(10), nullable=False, default="RECORDED")   # RECORDED | REVERSED
+    reverses_id      = Column(Integer, ForeignKey("payroll_in_tds_challans.id", ondelete="RESTRICT"), nullable=True)
+    reason           = Column(String(300), nullable=True)
+    created_by_id    = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at       = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("status IN ('RECORDED', 'REVERSED')", name="ck_in_tds_challan_status"),
     )
 
 

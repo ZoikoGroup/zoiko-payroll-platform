@@ -5830,9 +5830,13 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -5851,9 +5855,13 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -5872,9 +5880,13 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -6375,9 +6387,13 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -8346,9 +8362,13 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -8447,9 +8467,13 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -9702,7 +9726,8 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
-    "payroll_employee_benefit_valuations"
+    "payroll_employee_benefit_valuations",
+    "payroll_employees"
    ],
    "overridden": false
   },
@@ -9782,8 +9807,7 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
-    "payroll_salary_tds_declarations",
-    "payslip_items"
+    "payroll_salary_tds_declarations"
    ],
    "overridden": false
   },
@@ -9804,8 +9828,7 @@
    "scan_worker_tables": [
     "payroll_employee_benefit_valuations",
     "payroll_employees",
-    "payroll_generated_reports",
-    "payslip_items"
+    "payroll_generated_reports"
    ],
    "overridden": false
   },
@@ -9826,8 +9849,7 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
-    "payroll_salary_tds_claims",
-    "payslip_items"
+    "payroll_salary_tds_claims"
    ],
    "overridden": false
   },
@@ -9846,9 +9868,13 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -9867,9 +9893,9 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
-    "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -10025,6 +10051,7 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
     "payroll_salary_tds_declarations"
    ],
    "overridden": false
@@ -10046,6 +10073,79 @@
    "scan_worker_tables": [
     "payroll_salary_tds_declarations"
    ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/india/tds-ledger",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "tds-ledger",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/india/tds-ledger/build",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "build",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_in_tds_liability_sources",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/india/tds-ledger/challans/{challan_id}/reverse",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "reverse",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/india/tds-ledger/{liability_id}/challans",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "challans",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
    "overridden": false
   },
   {
@@ -25000,9 +25100,13 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -25274,9 +25378,13 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },

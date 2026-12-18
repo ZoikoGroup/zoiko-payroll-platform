@@ -1676,8 +1676,11 @@ export const submitIndiaSalaryTdsClaim = async (id) => {
   return await api.put(`/api/payroll/india/salary-tds-claims/${id}/submit`);
 };
 
-export const approveIndiaSalaryTdsClaim = async (id) => {
-  return await api.put(`/api/payroll/india/salary-tds-claims/${id}/approve`);
+// approvedAmount: what the reviewer accepted from the evidence; omitted = the whole claimed amount.
+export const approveIndiaSalaryTdsClaim = async (id, approvedAmount) => {
+  const body = approvedAmount === undefined || approvedAmount === null || approvedAmount === ""
+    ? {} : { approved_amount: approvedAmount };
+  return await api.put(`/api/payroll/india/salary-tds-claims/${id}/approve`, body);
 };
 
 export const rejectIndiaSalaryTdsClaim = async (id, reason) => {
@@ -1703,6 +1706,8 @@ export const createIndiaEmployeeBenefitValuation = async (payload) => {
     benefit_type: payload.benefitType,
     taxable_value: payload.taxableValue,
     description: payload.description || null,
+    exempt_value: payload.exemptValue === "" || payload.exemptValue == null ? null : payload.exemptValue,
+    valuation_date: payload.valuationDate || null,
   });
 };
 
@@ -1713,12 +1718,41 @@ export const issueIndiaEmployeeBenefitValuation = async (id) => {
 // ── India: Form 130/138/123 generation (gap-closure Phase E) — these are
 // NOT run-scoped like the generic generateReport() above, so they use
 // their own dedicated endpoints, same as UK's P45/P60/EPS.
+// Form 130 is one certificate per employee and tax year ("2026-27").
 export const generateIndiaForm130 = async (payload) => {
   return await api.post("/api/payroll/india/reports/form130", {
     report_template_id: payload.reportTemplateId,
     employee_id: payload.employeeId,
-    as_of_date: payload.asOfDate,
+    tax_year: payload.taxYear || null,
+    as_of_date: payload.asOfDate || null,
   });
+};
+
+// ── India: salary TDS deposit ledger (rule 218) — deducted, deposited and
+// outstanding per month; challans are recorded or reversed, never edited.
+export const getIndiaTdsLedger = async (taxYear) => {
+  return await api.get(`/api/payroll/india/tds-ledger?taxYear=${encodeURIComponent(taxYear)}`);
+};
+
+export const buildIndiaTdsLiability = async (year, month) => {
+  return await api.post("/api/payroll/india/tds-ledger/build", { year, month });
+};
+
+export const recordIndiaTdsChallan = async (liabilityId, payload) => {
+  return await api.post(`/api/payroll/india/tds-ledger/${liabilityId}/challans`, {
+    bsr_code: payload.bsrCode,
+    challan_serial: payload.challanSerial,
+    deposit_date: payload.depositDate,
+    tax_amount: payload.taxAmount,
+    surcharge: payload.surcharge || 0,
+    cess: payload.cess || 0,
+    interest: payload.interest || 0,
+    fee: payload.fee || 0,
+  });
+};
+
+export const reverseIndiaTdsChallan = async (challanId, reason) => {
+  return await api.post(`/api/payroll/india/tds-ledger/challans/${challanId}/reverse`, { reason });
 };
 
 export const generateIndiaForm138 = async (payload) => {

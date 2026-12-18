@@ -287,6 +287,13 @@ function DeclarationSection({ employee, taxYear }) {
                 <div className="text-[12px] text-foreground-secondary">
                   <p>Prior-employer salary: ₹{Number(d.priorEmployerSalary).toLocaleString("en-IN")} · TDS deducted: ₹{Number(d.priorEmployerTdsDeducted).toLocaleString("en-IN")}</p>
                   <p>Other income: ₹{Number(d.otherIncome).toLocaleString("en-IN")} · House-property loss: ₹{Number(d.housePropertyLoss).toLocaleString("en-IN")}</p>
+                  {(d.versionNo || d.taxRegime) && (
+                    <p className="text-foreground-muted">
+                      {d.versionNo ? `Version ${d.versionNo}` : ""}
+                      {d.taxRegime ? ` · approved under the ${d.taxRegime} regime` : ""}
+                      {d.approvedAt ? ` · ${new Date(d.approvedAt).toLocaleDateString("en-IN")}` : ""}
+                    </p>
+                  )}
                 </div>
                 <StatusBadge status={d.status} />
               </div>
@@ -340,8 +347,8 @@ function DeclarationSection({ employee, taxYear }) {
 
       <GenerateCertificateBlock
         reportType="FORM_130" taxYear={taxYear} buttonLabel="Generate Form 130 Certificate"
-        hint={`Form 130 salary TDS certificate for ${taxYear}, as of FY-end (${fyEndDateFor(taxYear)}).`}
-        onGenerate={(templateId) => generateIndiaForm130({ reportTemplateId: templateId, employeeId: employee.id, asOfDate: fyEndDateFor(taxYear) })}
+        hint={`Form 130 salary TDS certificate for tax year ${taxYear} (1 April to ${fyEndDateFor(taxYear)}), from finalized payroll only.`}
+        onGenerate={(templateId) => generateIndiaForm130({ reportTemplateId: templateId, employeeId: employee.id, taxYear })}
       />
       <GenerateCertificateBlock
         reportType="FORM_122" taxYear={taxYear} buttonLabel="Generate Form 122 Statement"
@@ -367,6 +374,8 @@ function ClaimsSection({ employee, taxYear }) {
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ claimType: "SECTION_80C", claimedAmount: "", evidenceReference: "" });
+  // Amount the reviewer accepts per claim (blank = the whole claimed amount).
+  const [approvedAmounts, setApprovedAmounts] = useState({});
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState(null);
@@ -412,7 +421,11 @@ function ClaimsSection({ employee, taxYear }) {
 
   async function handleApprove(id) {
     setBusyId(id);
-    try { await approveIndiaSalaryTdsClaim(id); refresh(); }
+    try {
+      await approveIndiaSalaryTdsClaim(id, approvedAmounts[id]);
+      setApprovedAmounts((prev) => ({ ...prev, [id]: "" }));
+      refresh();
+    }
     catch (err) { setError(err.message || "Could not approve this claim."); }
     finally { setBusyId(null); }
   }
@@ -434,8 +447,9 @@ function ClaimsSection({ employee, taxYear }) {
   return (
     <div>
       <p className="mb-4 rounded-[12px] bg-info/10 px-3.5 py-2.5 text-[12px] text-foreground-secondary">
-        Chapter VIII claims/evidence for {taxYear} — Old Regime only, no per-claim-type ceiling is enforced here
-        (the statutory pack gives none). evidence_reference is a free-text pointer — no file upload.
+        Deduction and exemption claims with evidence for {taxYear}. They reduce TDS only under the old regime. The
+        amount you approve (it can be less than claimed) is what counts; no statutory limit per claim type is
+        configured, so none is applied. Evidence is a free-text reference — no file upload.
       </p>
       {error && <div className="mb-3 rounded-[12px] bg-error/10 px-4 py-3 text-[13px] text-error border border-error/20">{error}</div>}
       {loading ? (
@@ -452,6 +466,9 @@ function ClaimsSection({ employee, taxYear }) {
                     {CLAIM_TYPES.find((t) => t.value === c.claimType)?.label || c.claimType} — ₹{Number(c.claimedAmount).toLocaleString("en-IN")}
                   </p>
                   {c.evidenceReference && <p className="mt-0.5 text-[12px] text-foreground-muted">Evidence: {c.evidenceReference}</p>}
+                  {c.status === "Approved" && c.approvedAmount != null && (
+                    <p className="mt-0.5 text-[12px] text-success">Approved: ₹{Number(c.approvedAmount).toLocaleString("en-IN")}</p>
+                  )}
                   {c.rejectionReason && <p className="mt-0.5 text-[12px] text-error">Rejected: {c.rejectionReason}</p>}
                 </div>
                 <StatusBadge status={c.status} />
@@ -471,6 +488,11 @@ function ClaimsSection({ employee, taxYear }) {
                     </div>
                   ) : (
                     <div className="flex gap-2">
+                      <input
+                        type="number" min="0" step="0.01" className={inputClass} placeholder="Approved amount (blank = full)"
+                        value={approvedAmounts[c.id] ?? ""}
+                        onChange={(e) => setApprovedAmounts((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                      />
                       <button onClick={() => handleApprove(c.id)} disabled={busyId === c.id} className="rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-success hover:border-success disabled:opacity-50">Approve</button>
                       <button onClick={() => setRejectingId(c.id)} disabled={busyId === c.id} className="rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-error hover:border-error disabled:opacity-50">Reject</button>
                     </div>
@@ -535,7 +557,7 @@ function BenefitsSection({ employee, taxYear }) {
   const [benefits, setBenefits] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ benefitType: "CAR", taxableValue: "", description: "" });
+  const [form, setForm] = useState({ benefitType: "CAR", taxableValue: "", description: "", exemptValue: "", valuationDate: "" });
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState(null);
@@ -556,11 +578,11 @@ function BenefitsSection({ employee, taxYear }) {
 
   async function handleCreate() {
     setError("");
-    if (!form.taxableValue) { setError("Enter a taxable value."); return; }
+    if (form.taxableValue === "") { setError("Enter a taxable value (0 if the benefit is fully exempt)."); return; }
     setSubmitting(true);
     try {
       await createIndiaEmployeeBenefitValuation({ employeeId: employee.id, taxYear, ...form });
-      setForm({ benefitType: "CAR", taxableValue: "", description: "" });
+      setForm({ benefitType: "CAR", taxableValue: "", description: "", exemptValue: "", valuationDate: "" });
       setShowForm(false);
       refresh();
     } catch (err) {
@@ -599,6 +621,13 @@ function BenefitsSection({ employee, taxYear }) {
                     {BENEFIT_TYPES.find((t) => t.value === b.benefitType)?.label || b.benefitType} — ₹{Number(b.taxableValue).toLocaleString("en-IN")}
                   </p>
                   {b.description && <p className="mt-0.5 text-[12px] text-foreground-muted">{b.description}</p>}
+                  {(b.taxability || b.exemptValue != null || b.valuationDate) && (
+                    <p className="mt-0.5 text-[12px] text-foreground-muted">
+                      {b.taxability === "EXEMPT" ? "Exempt" : b.taxability === "TAXABLE" ? "Taxable" : ""}
+                      {b.exemptValue != null ? ` · exempt part ₹${Number(b.exemptValue).toLocaleString("en-IN")}` : ""}
+                      {b.valuationDate ? ` · valued on ${b.valuationDate}` : ""}
+                    </p>
+                  )}
                 </div>
                 <StatusBadge status={b.status} />
               </div>
@@ -628,6 +657,12 @@ function BenefitsSection({ employee, taxYear }) {
             </Field>
             <Field label="Taxable value">
               <input type="number" min="0" step="0.01" className={inputClass} value={form.taxableValue} onChange={(e) => setForm((p) => ({ ...p, taxableValue: e.target.value }))} />
+            </Field>
+            <Field label="Exempt value (optional)">
+              <input type="number" min="0" step="0.01" className={inputClass} value={form.exemptValue} onChange={(e) => setForm((p) => ({ ...p, exemptValue: e.target.value }))} />
+            </Field>
+            <Field label="Valuation date (optional)">
+              <input type="date" className={inputClass} value={form.valuationDate} onChange={(e) => setForm((p) => ({ ...p, valuationDate: e.target.value }))} />
             </Field>
             <div className="col-span-2">
               <Field label="Description (optional)">
