@@ -1009,6 +1009,7 @@ def run():
                 ), actor_id=None,
             )
         print(f"  seeded {len(uk_rows)} UK due dates (Draft).")
+        seed_uk_ca_calendars(db)
 
         print("Seeding Canada T4 (Statement of Remuneration Paid, per-employee)...")
         _seed_template(
@@ -4673,6 +4674,80 @@ _IN_CALENDAR_SOURCES = {
     "FORM_130": ("CBDT", "Income-tax Rules 2026, rule 215 - certificate of TDS on salary (Form 130, successor to "
                          "Form 16)", "Form 130", "https://www.incometaxindia.gov.in/tax-calendar"),
 }
+
+
+# UK / Canada reports Phase 5 (2026-12-18): the P11D / Class 1A dates and the Canada remittance and slip dates, each
+# linked to the official page that states it. Pages that could not be read when seeding (CRA T4 filing page, Revenu
+# Québec) are marked "pending verification" for the Super Admin who activates the row.
+_UK_CA_CALENDAR_SOURCES = {
+    ("UK", "UK_P11D"): ("HMRC", "Expenses and benefits for employers: deadlines (P11D, P11D(b), Class 1A)", "P11D(b)",
+                        "https://www.gov.uk/employer-reporting-expenses-benefits/deadlines", True),
+    ("CA", "PD7A"): ("CRA", "When to remit (pay) source deductions - regular remitters: the 15th of the next month",
+                     "PD7A", "https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/"
+                             "remitting-source-deductions/how-when-remit-due-dates.html", True),
+    ("CA", "T4"): ("CRA", "T4 - Information for employers (filing deadline)", "T4",
+                   "https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/"
+                   "completing-filing-information-returns/t4-information-employers.html", False),
+    ("CA", "CA_T4_SUMMARY"): ("CRA", "T4 - Information for employers (filing deadline)", "T4 Summary",
+                              "https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/"
+                              "completing-filing-information-returns/t4-information-employers.html", False),
+    ("CA", "RL1"): ("Revenu Québec", "RL-1 slips and RLZ-1.S summary (filing deadline)", "RL-1",
+                    "https://www.revenuquebec.ca/en/businesses/rl-slips-and-summaries/", False),
+}
+
+_PENDING_VERIFICATION = ("Pending verification against the official page (it could not be read when seeding): last day "
+                         "of February, moved to the next business day when that is a weekend.")
+
+
+def uk_ca_extra_calendar_rows():
+    """dict rows for FilingCalendarUpsert: UK P11D / P11D(b) for 2026-27 (6 July 2027, Class 1A paid by 22 July) and
+    Canada 2026: PD7A for each month (regular remitter, the 15th of the next month; a weekend moves to the next
+    business day, as the CRA accepts payment then), T4 / T4 Summary and RL-1 (last day of February 2027 - a Sunday,
+    so 1 March). ROE (within 5 days of the interruption) and FPS (each payday) have no fixed date."""
+    from app.modules.payroll import ca_reports, service
+
+    rows = [dict(country="UK", reportingYear="2026-27", reportType="UK_P11D", periodKey="ANNUAL",
+                 periodLabel="Tax year 2026-27 - P11D and P11D(b)", dueDate=date(2027, 7, 6),
+                 paymentDueDate=date(2027, 7, 22),
+                 variation="Class 1A NICs: pay by 22 July electronically (19 July by cheque).")]
+    for month in range(1, 13):
+        rows.append(dict(country="CA", reportingYear="2026", reportType="PD7A", periodKey=f"2026-{month:02d}",
+                         periodLabel=date(2026, month, 1).strftime("%B %Y") + " - source deductions",
+                         dueDate=ca_reports.remittance_due_date(2026, month),
+                         variation="Regular (monthly) remitter. Quarterly and accelerated remitters have other dates."))
+    slips_due = service.ca_t4_summary_due_date(2026)
+    for report_type, label in (("T4", "T4 slips for 2026"), ("CA_T4_SUMMARY", "T4 Summary for 2026"),
+                               ("RL1", "RL-1 slips and RLZ-1.S summary for 2026")):
+        rows.append(dict(country="CA", reportingYear="2026", reportType=report_type, periodKey="ANNUAL",
+                         periodLabel=label, dueDate=slips_due, variation=_PENDING_VERIFICATION))
+    return rows
+
+
+def _calendar_source_artifact(db, country, report_type):
+    from app.modules.payroll.models import SourceArtifact
+
+    agency, title, form_number, url, _verified = _UK_CA_CALENDAR_SOURCES[(country, report_type)]
+    row = db.query(SourceArtifact).filter(SourceArtifact.title == title).first()
+    if row is None:
+        row = SourceArtifact(agency=agency, title=title, form_number=form_number, source_url=url)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+    return row.id
+
+
+def seed_uk_ca_calendars(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
+    rows = uk_ca_extra_calendar_rows()
+    for row in rows:
+        country = row.pop("country")
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry=country, **row,
+                                     sourceDocumentId=_calendar_source_artifact(db, country, row["reportType"])),
+            actor_id=None)
+    print(f"  seeded {len(rows)} UK P11D / Canada PD7A, T4, T4 Summary and RL-1 due dates (Draft, each with its source).")
 
 
 def in_filing_calendar_2026():

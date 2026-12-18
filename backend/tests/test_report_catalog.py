@@ -209,6 +209,34 @@ def test_trinidad_and_tobago_forms_use_the_month_and_year_generators(db, organiz
     assert all(trinidad[t]["generator"] == "generic_run" for t in per_run)
 
 
+def test_uk_p11d_and_canada_due_dates_are_seeded_as_draft_with_their_source(db):
+    """UK / Canada reports Phase 5 (2026-12-18): P11D / Class 1A, PD7A per month,
+    T4 / T4 Summary / RL-1 - Draft, each linked to its source; unread pages
+    marked pending verification; reseeding adds nothing."""
+    from app.modules.payroll.models import SourceArtifact
+    from scripts.seed_statutory_report_templates import seed_uk_ca_calendars, uk_ca_extra_calendar_rows
+
+    rows = {(r["country"], r["reportType"], r["periodKey"]): r for r in uk_ca_extra_calendar_rows()}
+    assert len(rows) == 1 + 12 + 3
+    p11d = rows[("UK", "UK_P11D", "ANNUAL")]
+    assert (p11d["dueDate"], p11d["paymentDueDate"]) == (date(2027, 7, 6), date(2027, 7, 22))
+    assert rows[("CA", "PD7A", "2026-01")]["dueDate"] == date(2026, 2, 16)          # Sun 15 Feb -> Mon 16
+    assert rows[("CA", "PD7A", "2026-04")]["dueDate"] == date(2026, 5, 15)
+    assert rows[("CA", "PD7A", "2026-12")]["dueDate"] == date(2027, 1, 15)
+    assert rows[("CA", "T4", "ANNUAL")]["dueDate"] == rows[("CA", "CA_T4_SUMMARY", "ANNUAL")]["dueDate"] \
+        == rows[("CA", "RL1", "ANNUAL")]["dueDate"] == date(2027, 3, 1)               # 28 Feb 2027 is a Sunday
+    assert "Pending verification" in rows[("CA", "RL1", "ANNUAL")]["variation"]
+    assert "Pending" not in rows[("CA", "PD7A", "2026-01")]["variation"]
+
+    seed_uk_ca_calendars(db)
+    seed_uk_ca_calendars(db)
+    seeded = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country.in_(("UK", "CA"))).all()
+    assert len(seeded) == 16 and {r.status for r in seeded} == {"Draft"}
+    assert all(r.source_document_id for r in seeded)
+    urls = {db.get(SourceArtifact, r.source_document_id).source_url for r in seeded}
+    assert "https://www.gov.uk/employer-reporting-expenses-benefits/deadlines" in urls
+
+
 def test_united_kingdom_forms_use_their_own_generators(db, organization, monkeypatch):
     """Bugs 19 / 20 (2026-12-16): UK P45 / P60 / EPS fell through to the run panel."""
     monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("UK", ["UK"]))
