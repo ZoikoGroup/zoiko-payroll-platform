@@ -14723,6 +14723,124 @@ def _india_part_b(snapshot: Optional[dict]) -> Optional[dict]:
     return out
 
 
+# Form 124 claim types by where they sit in Part B. Together they are every
+# approved claim the TDS projection deducted (old regime), so lines 2 + 7(b) + 9
+# add up to the same claims total the engine used.
+_INDIA_PART_B_EXEMPT_ALLOWANCES = ("HRA_EXEMPTION", "LTA")
+_INDIA_PART_B_HOUSE_PROPERTY = ("HOME_LOAN_INTEREST",)
+
+
+def _india_part_b_lines(db: Session, organization_id: int, employee, tax_year: str, salary_paid: float,
+                        tds_part_a: float, part_b: Optional[dict]) -> tuple:
+    """Form 130 Part B in the specimen's 18 lines. Returns (lines, warning).
+
+    Lines 1-9 come from records and actual pay: finalized payslips (1(a)),
+    Issued Form 123 valuations (1(b), 1(c)), Approved Form 124 claims (2, 7(b), 9,
+    old regime only - as the TDS projection applied them) and the Approved
+    Form 122 declaration (7(a)); 4(a)/4(b) from the recorded computation. Lines
+    10-17 are the recorded computation (what TDS actually used); 18 is Part A's
+    TDS. A display line is plain arithmetic on the lines above it. When records
+    and the computation disagree the warning says so; no figure is changed.
+    Amounts that are not recorded are None ('not recorded'), never 0."""
+    inputs = get_india_salary_tds_inputs(db, organization_id, employee.id, tax_year)
+    regime = (part_b or {}).get("regime") or (getattr(employee, "tax_regime", None) or "new").strip().lower()
+    is_old = regime == "old"
+    benefits = (db.query(EmployeeBenefitValuation)
+                .filter(EmployeeBenefitValuation.organization_id == organization_id,
+                        EmployeeBenefitValuation.employee_id == employee.id,
+                        EmployeeBenefitValuation.tax_year == tax_year, EmployeeBenefitValuation.status == "Issued").all())
+    in_lieu = _in_money(sum((Decimal(str(b.taxable_value or 0)) for b in benefits
+                             if b.benefit_type == "PROFITS_IN_LIEU"), Decimal("0")))
+    perqs = round(_in_money(inputs["perquisites_total"]) - in_lieu, 2)
+    claims = (db.query(SalaryTdsClaim)
+              .filter(SalaryTdsClaim.organization_id == organization_id, SalaryTdsClaim.employee_id == employee.id,
+                      SalaryTdsClaim.tax_year == tax_year, SalaryTdsClaim.status == "Approved")
+              .order_by(SalaryTdsClaim.id).all())
+
+    def allowed(types=None, exclude=()):
+        if not is_old:
+            return 0.0
+        return _in_money(sum((_india_claim_accepted_amount(c) for c in claims
+                              if (types is None or c.claim_type in types) and c.claim_type not in exclude),
+                             Decimal("0")))
+
+    def add(*values):
+        return None if any(v is None for v in values) else round(sum(values), 2)
+
+    snap = part_b or {}
+    exempt = allowed(_INDIA_PART_B_EXEMPT_ALLOWANCES)
+    housing = allowed(_INDIA_PART_B_HOUSE_PROPERTY)
+    gross = add(salary_paid, perqs, in_lieu)
+    balance = add(gross, -exempt)
+    sd, pt = snap.get("standardDeduction"), snap.get("professionalTaxDeducted")
+    deductions_4 = add(sd, pt)
+    salaries = None if deductions_4 is None else add(balance, -deductions_4)
+    declared_other = _in_money(inputs["other_income_for_tds"])
+    gross_total = None if salaries is None else add(salaries, declared_other, -housing)
+
+    via_rows = []
+    if is_old:
+        by_section: dict = {}
+        for c in claims:
+            if c.claim_type in _INDIA_PART_B_EXEMPT_ALLOWANCES + _INDIA_PART_B_HOUSE_PROPERTY:
+                continue
+            label = _INDIA_VIA_LABELS.get(c.claim_type, c.claim_type)
+            by_section[label] = by_section.get(label, Decimal("0")) + _india_claim_accepted_amount(c)
+        via_rows = [{"no": "9", "particulars": f"Section {label}", "amount": _in_money(v), "sub": True}
+                    for label, v in by_section.items()]
+        via_total = allowed(exclude=_INDIA_PART_B_EXEMPT_ALLOWANCES + _INDIA_PART_B_HOUSE_PROPERTY)
+    else:
+        nps = snap.get("employerNpsExempt")
+        if nps:
+            via_rows = [{"no": "9", "particulars": "Section 80CCD(2) - employer contribution to NPS", "amount": nps,
+                         "sub": True}]
+        via_total = nps if part_b else None      # not recorded without a computation
+
+    tax_payable = snap.get("totalTaxLiability") if part_b else None
+    net_payable = snap.get("annualNetLiability")
+    lines = [
+        {"no": "1(a)", "particulars": "Salary paid (finalized payslips)", "amount": salary_paid},
+        {"no": "1(b)", "particulars": "Value of perquisites (Form 123)", "amount": perqs},
+        {"no": "1(c)", "particulars": "Profits in lieu of salary (Form 123)", "amount": in_lieu},
+        {"no": "1(d)", "particulars": "Total", "amount": gross, "total": True},
+        {"no": "2", "particulars": "Less: allowances exempt - HRA / LTA (Form 124)", "amount": exempt},
+        {"no": "3", "particulars": "Balance (1(d) - 2)", "amount": balance},
+        {"no": "4(a)", "particulars": "Standard deduction", "amount": sd},
+        {"no": "4(b)", "particulars": "Tax on employment (professional tax)", "amount": pt},
+        {"no": "5", "particulars": "Aggregate of 4", "amount": deductions_4},
+        {"no": "6", "particulars": 'Income chargeable under the head "Salaries" (3 - 5)', "amount": salaries,
+         "total": True},
+        {"no": "7(a)", "particulars": "Add: income declared on Form 122 (previous employer, other income, "
+                                      "less house-property loss)", "amount": declared_other},
+        {"no": "7(b)", "particulars": "Less: interest on housing loan (Form 124)", "amount": housing},
+        {"no": "8", "particulars": "Gross total income (6 + 7(a) - 7(b))", "amount": gross_total, "total": True},
+        *via_rows,
+        {"no": "9", "particulars": "Aggregate of deductions under Chapter VI-A", "amount": via_total},
+        {"no": "10", "particulars": "Total taxable income (as computed for TDS)", "amount": snap.get("taxableIncome"),
+         "total": True},
+        {"no": "11", "particulars": "Tax on total income", "amount": snap.get("taxBeforeRebate")},
+        {"no": "12(a)", "particulars": "Less: rebate under section 87A", "amount": snap.get("rebate87a")},
+        {"no": "12(b)", "particulars": "Surcharge", "amount": snap.get("annualSurcharge")},
+        {"no": "13", "particulars": "Health and education cess", "amount": snap.get("annualCess")},
+        {"no": "14", "particulars": "Tax payable", "amount": tax_payable, "total": True},
+        {"no": "15", "particulars": "Less: tax deducted by the previous employer (Form 122)",
+         "amount": snap.get("priorEmployerTds")},
+        {"no": "16", "particulars": "Net tax payable", "amount": net_payable, "total": True},
+        {"no": "17", "particulars": "Tax deducted at source (Part A)", "amount": tds_part_a},
+        {"no": "18", "particulars": "Tax payable / (refundable) (16 - 17)",
+         "amount": None if net_payable is None else round(net_payable - tds_part_a, 2), "total": True},
+    ]
+    warning = None
+    records_taxable = None if gross_total is None or via_total is None else round(gross_total - via_total, 2)
+    if part_b and records_taxable is not None and abs(records_taxable - (snap.get("taxableIncome") or 0)) > 1:
+        warning = {"level": "WARNING", "code": "PART_B_DIFFERS",
+                   "message": f"Lines 8 - 9 come to ₹{records_taxable:,.2f}, but the taxable income TDS was computed on "
+                              f"(line 10) is ₹{snap.get('taxableIncome') or 0:,.2f}. Usual reasons: the projection "
+                              "(monthly gross x 12) differs from the salary actually paid, a salary change during the "
+                              "year, or a claim / benefit approved after the last payroll. Line 10 is shown as recorded."}
+    return lines, warning
+
+
 def _india_ledger_by_month(db: Session, organization_id: int, month_keys) -> dict:
     """period_key -> ledger view (deducted / deposited / outstanding / challans) for the months already built."""
     month_keys = sorted(set(month_keys))
@@ -14893,6 +15011,16 @@ def generate_india_form_130(
             "standard_deduction": part_b["standardDeduction"], "annual_tax": part_b["annualTax"],
             "rebate_87a": part_b["rebate87a"], "total_tax_liability": part_b["totalTaxLiability"],
         })
+    part_b_lines, part_b_warning = _india_part_b_lines(db, organization_id, employee, tax_year, totals["grossPay"],
+                                                       totals["tds"], part_b)
+    if part_b_warning:
+        validation.append(part_b_warning)
+    line = {l["no"]: l["amount"] for l in part_b_lines if not l.get("sub")}
+    box_values.update({
+        "gross_salary_total": line["1(d)"], "income_under_salaries": line["6"], "gross_total_income": line["8"],
+        "chapter_via_total": line["9"], "tax_payable": line["14"], "net_tax_payable": line["16"],
+        "tds_per_part_a": line["17"], "tax_payable_or_refundable": line["18"],
+    })
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
     employee_block = {
         "employeeId": employee.id, "employeeName": employee.name, "values": values,
@@ -14909,6 +15037,7 @@ def generate_india_form_130(
                   "monthly": summary["monthly"], "deposits": deposits,
                   "quarters": quarters, "challans": challan_rows},
         "partB": part_b,
+        "partBLines": part_b_lines,
         "declarations": {k: _in_money(v) for k, v in inputs.items()},
     }
     rendered = {

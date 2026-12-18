@@ -116,6 +116,9 @@ const SECTION_COLUMNS = {
     ["taxableValue", "Chargeable to tax", "currency"], ["exemptValue", "Exempt value", "currency"],
     ["taxability", "Taxability", "text"], ["valuationDate", "Valuation date", "text"],
   ],
+  partBLines: [
+    ["no", "No.", "text"], ["particulars", "Particulars", "text"], ["amount", "Amount", "currency"],
+  ],
   incomeDetails: [
     ["no", "No.", "text"], ["particulars", "Particulars", "text"], ["value", "Amount", "currency"],
   ],
@@ -145,6 +148,7 @@ const SECTION_TITLES = {
   monthly: "Month-by-month TDS", deposits: "Tax deposited by month",
   challans: "Challans", reconciliationMonths: "Reconciliation by month", annexure: "Annual salary annexure (Q4)",
   benefits: "Perquisites and benefits", claims: "Particulars of claims",
+  partBLines: "Part B — details of salary paid and tax deducted",
   incomeDetails: "Income and tax details from the previous employer",
   perquisiteRows: "Value of perquisites (as per the prescribed rules)",
   claimRows: "Particulars of claims", chapterViaBreakup: "Chapter VI-A deductions — breakup",
@@ -228,15 +232,18 @@ export function buildReportSections(generatedReport) {
     incomeDetails: first.incomeDetails?.map((l) => ({ ...l, value: l.text !== undefined ? l.text : l.amount })),
     perquisiteRows: first.perquisiteRows,
     claimRows: first.claimRows,
+    // Section 9's per-section rows are indented under their total.
+    partBLines: first.partBLines?.map((l) => (l.sub ? { ...l, no: "", particulars: `   ${l.particulars}` } : l)),
     chapterViaBreakup: first.chapterViaBreakup,
   };
-  const order = ["deducteeSummary", "deducteeRows", "quarters", "challanWise", "monthly", "deposits", "challans",
+  const order = ["deducteeSummary", "deducteeRows", "quarters", "challanWise", "monthly", "deposits", "partBLines", "challans",
                  "reconciliationMonths", "annexure", "incomeDetails", "perquisiteRows", "benefits",
                  "claimRows", "chapterViaBreakup", "claims"];
   const sections = order.map((key) => [key, sources[key]])
     .filter(([, rows]) => Array.isArray(rows) && rows.length > 0)
     .map(([key, rows]) => ({ key, title: SECTION_TITLES[key], columns: toColumns(SECTION_COLUMNS[key]), rows }));
-  const partB = first.partB
+  // Reports made before the 18-line Part B keep their original key/value list.
+  const partB = first.partB && !first.partBLines
     ? Object.entries(first.partB).map(([item, value]) => ({ item, value }))
     : null;
   const detailSource = rendered.details || first.details || {};

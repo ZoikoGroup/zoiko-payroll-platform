@@ -3148,3 +3148,77 @@ def test_india_form_138_filing_receipts_recorded_reversed_and_shown_on_forms(db,
     assert [c["receiptNo"] for c in data["filing"]["corrections"]] == ["QVBTRK987654321"]
     q3 = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q3").rendered_data
     assert q3["details"]["originalReceiptNo"] is None and q3["filing"]["regular"] is None   # not filed: blank, no error
+
+
+def test_india_form_130_part_b_eighteen_lines_from_records_and_recorded_computation(db, organization):
+    """Sample-PDF Phase 5: Part B in 18 lines. Lines 1-9 from actual pay and the
+    Form 123 / 124 / 122 records, 10-17 as recorded on the payslip (what TDS
+    used), 18 = 16 - Part A. Records agreeing with the computation -> no warning;
+    a claim approved after the last payroll -> PART_B_DIFFERS, line 10 unchanged.
+    No recorded computation -> lines 4-6, 8, 10-16 'not recorded' (None), never 0."""
+    from app.modules.payroll.models import EmployeeBenefitValuation, SalaryTdsClaim
+
+    creator = _make_user(db, "creator_in130b@test.example.com")
+    approver = _make_user(db, "approver_in130b@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    ravi = _in_employee(db, organization.id, "IN130B", "Ravi")
+    ravi.tax_regime = "old"
+    db.add_all([
+        EmployeeBenefitValuation(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                                 benefit_type="CAR", taxable_value=Decimal("48000"), status="Issued"),
+        SalaryTdsClaim(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                       claim_type="HRA_EXEMPTION", claimed_amount=Decimal("312000"), approved_amount=Decimal("240000"),
+                       status="Approved"),
+        SalaryTdsClaim(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                       claim_type="SECTION_80C", claimed_amount=Decimal("150000"), status="Approved"),
+        SalaryTdsClaim(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                       claim_type="SECTION_80D", claimed_amount=Decimal("25000"), status="Approved"),
+        SalaryTdsClaim(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                       claim_type="SECTION_80E", claimed_amount=Decimal("9000"), status="Rejected"),
+    ])
+    db.commit()
+    snapshot = {"regime": "old", "projectionMethod": "MONTHLY_GROSS_X12", "annualGross": "1200000",
+                "perquisites": "48000", "standardDeduction": "50000", "professionalTaxDeducted": "2400",
+                "claimsDeducted": "415000", "employerNpsExempt": "0", "otherIncome": "0", "priorEmployerTds": "0",
+                "taxableIncome": "780600", "taxBeforeRebate": "68620", "rebate87a": "0", "annualTax": "68620",
+                "annualSurcharge": "0", "annualCess": "2744.80", "annualNetLiability": "71364.80"}
+    _in_payslip(db, organization.id, ravi.id, date(2026, 9, 30), Decimal("35000"), gross=600000, name="Ravi")
+    _in_payslip(db, organization.id, ravi.id, date(2026, 10, 31), Decimal("35000"), gross=600000, name="Ravi",
+                snapshot=snapshot)
+    template = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-PARTB18")
+
+    def generate():
+        data = service.generate_india_form_130(db, organization.id, template.id, ravi.id, "2026-27").rendered_data
+        return data, data["employees"][0]["partBLines"]
+
+    data, lines = generate()
+    main = {l["no"]: l["amount"] for l in lines if not l.get("sub")}
+    assert (main["1(a)"], main["1(b)"], main["1(c)"], main["1(d)"]) == (1200000.0, 48000.0, 0.0, 1248000.0)
+    assert (main["2"], main["3"], main["4(a)"], main["4(b)"], main["5"], main["6"]) == (
+        240000.0, 1008000.0, 50000.0, 2400.0, 52400.0, 955600.0)
+    assert (main["7(a)"], main["7(b)"], main["8"], main["9"]) == (0.0, 0.0, 955600.0, 175000.0)
+    assert [(l["particulars"], l["amount"]) for l in lines if l.get("sub")] == [("Section 80C", 150000.0),
+                                                                              ("Section 80D", 25000.0)]
+    assert (main["10"], main["11"], main["13"], main["14"], main["16"], main["17"], main["18"]) == (
+        780600.0, 68620.0, 2744.8, 71364.8, 71364.8, 70000.0, 1364.8)
+    assert not any(v["code"] == "PART_B_DIFFERS" for v in data["validation"])
+    assert (data["employerTotals"]["net_tax_payable"], data["employerTotals"]["tax_payable_or_refundable"]) == (71364.8, 1364.8)
+
+    # A claim approved after the last payroll: records move, the recorded computation does not.
+    db.add(SalaryTdsClaim(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                          claim_type="SECTION_80CCD_1B", claimed_amount=Decimal("50000"), status="Approved"))
+    db.commit()
+    data, lines = generate()
+    main = {l["no"]: l["amount"] for l in lines if not l.get("sub")}
+    assert main["9"] == 225000.0 and main["10"] == 780600.0
+    assert any(v["code"] == "PART_B_DIFFERS" for v in data["validation"])
+
+    # New regime, no recorded computation anywhere: claims don't apply, tax lines not recorded.
+    meera = _in_employee(db, organization.id, "IN130N", "Meera")
+    _in_payslip(db, organization.id, meera.id, date(2026, 10, 31), Decimal("1000"), gross=80000, name="Meera")
+    data = service.generate_india_form_130(db, organization.id, template.id, meera.id, "2026-27").rendered_data
+    main = {l["no"]: l["amount"] for l in data["employees"][0]["partBLines"] if not l.get("sub")}
+    assert (main["1(d)"], main["2"], main["9"]) == (80000.0, 0.0, None)
+    assert all(main[k] is None for k in ("4(a)", "5", "6", "8", "10", "14", "16", "18"))
+    assert main["17"] == 1000.0
+    assert not any(v["code"] == "PART_B_DIFFERS" for v in data["validation"])
