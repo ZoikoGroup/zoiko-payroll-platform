@@ -3952,17 +3952,90 @@ def _require_non_negative(**amounts) -> None:
             raise BadRequestException(f"{name.replace('_', ' ').capitalize()} cannot be negative.")
 
 
+# Optional India form particulars (sample-PDF Phase 3, 2026-12-18), per record.
+# Every key is optional and blank by default; none of them is read by the TDS
+# projection. kind: "text" (trimmed, max length), "money" (>= 0), "date",
+# "int" (min, max), "bool", "pan" / "tan" (format checked).
+_IN_PAN_RE = r"[A-Z]{5}[0-9]{4}[A-Z]"
+_IN_TAN_RE = r"[A-Z]{4}[0-9]{5}[A-Z]"
+_INDIA_DECLARATION_DETAILS = {
+    "prev_employer_name": ("text", 200), "prev_employer_tan": ("tan", None),
+    "prev_employer_address": ("text", 500), "prev_employment_from": ("date", None),
+    "prev_employment_to": ("date", None), "prev_salary_paid": ("money", None),
+    "prev_perquisites": ("money", None), "prev_profits_in_lieu": ("money", None),
+    "prev_hra_exempt": ("money", None), "prev_standard_deduction": ("money", None),
+    "prev_professional_tax": ("money", None), "prev_deductions_claimed": ("money", None),
+    "prev_pf_transferred": ("bool", None),
+}
+_INDIA_CLAIM_DETAILS = {
+    "description": ("text", 300), "rent_per_month": ("money", None), "rent_months": ("int", (1, 12)),
+    "landlord_name": ("text", 200), "landlord_pan": ("pan", None), "landlord_address": ("text", 500),
+    "lender_name": ("text", 200), "lender_pan": ("pan", None), "lender_address": ("text", 500),
+    "travel_details": ("text", 500),
+}
+_INDIA_BENEFIT_DETAILS = {"value_as_per_rules": ("money", None), "amount_recovered": ("money", None)}
+
+
+def _india_record_details(details: Optional[dict], spec: dict) -> dict:
+    """Checks the optional particulars against `spec` and returns the values to
+    store. Blank values are dropped (stored as NULL); an unknown key is refused."""
+    import re as _re
+
+    out: dict = {}
+    for key, raw in (details or {}).items():
+        if key not in spec:
+            raise BadRequestException(f"Unknown field {key!r}.")
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        kind, arg = spec[key]
+        label = key.replace("_", " ").capitalize()
+        if kind == "text":
+            value = str(raw).strip()
+            if len(value) > arg:
+                raise BadRequestException(f"{label} must be {arg} characters or fewer.")
+        elif kind in ("pan", "tan"):
+            value = str(raw).strip().upper()
+            if not _re.fullmatch(_IN_PAN_RE if kind == "pan" else _IN_TAN_RE, value):
+                raise BadRequestException(f"{label} is not a valid {kind.upper()} "
+                                          f"(e.g. {'ABCDE1234F' if kind == 'pan' else 'BLRA12345B'}).")
+        elif kind == "money":
+            value = Decimal(str(raw))
+            if value < 0:
+                raise BadRequestException(f"{label} cannot be negative.")
+        elif kind == "int":
+            value = int(raw)
+            if not arg[0] <= value <= arg[1]:
+                raise BadRequestException(f"{label} must be between {arg[0]} and {arg[1]}.")
+        elif kind == "date":
+            value = raw if isinstance(raw, date) else date.fromisoformat(str(raw)[:10])
+        else:  # bool
+            value = bool(raw)
+        out[key] = value
+    return out
+
+
 def create_salary_tds_declaration(
     db: Session, organization_id: int, employee_id: int, tax_year: str,
     prior_employer_salary: Decimal = Decimal("0"), prior_employer_tds_deducted: Decimal = Decimal("0"),
     other_income: Decimal = Decimal("0"), house_property_loss: Decimal = Decimal("0"),
-    actor_id: Optional[int] = None,
+    actor_id: Optional[int] = None, details: Optional[dict] = None,
 ) -> SalaryTdsDeclaration:
-    _get_employee_or_404(db, organization_id, employee_id)
-    india_fy_bounds(tax_year)
+    employee = _get_employee_or_404(db, organization_id, employee_id)
+    fy_start, fy_end = india_fy_bounds(tax_year)
     _require_non_negative(prior_employer_salary=prior_employer_salary,
                           prior_employer_tds_deducted=prior_employer_tds_deducted,
                           other_income=other_income, house_property_loss=house_property_loss)
+    extra = _india_record_details(details, _INDIA_DECLARATION_DETAILS)
+    period_from, period_to = extra.get("prev_employment_from"), extra.get("prev_employment_to")
+    for when in (period_from, period_to):
+        if when is not None and not fy_start <= when <= fy_end:
+            raise BadRequestException(f"The previous employment period must fall in tax year {tax_year}.")
+    if period_from and period_to and period_from > period_to:
+        raise BadRequestException("The previous employment 'from' date is after its 'to' date.")
+    joined = getattr(employee, "date_of_joining", None)
+    if period_to and joined and fy_start <= joined and period_to >= joined:
+        raise BadRequestException("The previous employment must end before the date of joining "
+                                  f"({joined.isoformat()}).")
     # Version 1 for the employee's first declaration of the year, then +1 each time.
     last_version = (
         db.query(sa_func.max(sa_func.coalesce(SalaryTdsDeclaration.version_no, 1)))
@@ -3974,7 +4047,7 @@ def create_salary_tds_declaration(
         employee_id=employee_id, organization_id=organization_id, tax_year=tax_year,
         prior_employer_salary=prior_employer_salary, prior_employer_tds_deducted=prior_employer_tds_deducted,
         other_income=other_income, house_property_loss=house_property_loss,
-        version_no=(last_version or 0) + 1, created_by_id=actor_id,
+        version_no=(last_version or 0) + 1, created_by_id=actor_id, **extra,
     )
     db.add(row)
     db.commit()
@@ -4043,12 +4116,17 @@ def list_salary_tds_declarations(
 
 # -- Form 124: Chapter VIII claims/evidence ------------------------------
 
-_SALARY_TDS_CLAIM_TYPES = ("SECTION_80C", "HRA_EXEMPTION", "HOME_LOAN_INTEREST", "LTA", "OTHER")
+_SALARY_TDS_CLAIM_TYPES = ("SECTION_80C", "HRA_EXEMPTION", "HOME_LOAN_INTEREST", "LTA", "OTHER",
+                           # Chapter VI-A sections shown separately on Form 124 (2026-12-18).
+                           # Same effect on TDS as before: an approved amount is added up.
+                           "SECTION_80CCD_1B", "SECTION_80D", "SECTION_80E", "SECTION_80G",
+                           "SECTION_80TTA_TTB", "OTHER_CHAPTER_VIA")
 
 
 def create_salary_tds_claim(
     db: Session, organization_id: int, employee_id: int, tax_year: str,
     claim_type: str, claimed_amount: Decimal, evidence_reference: Optional[str] = None,
+    details: Optional[dict] = None,
 ) -> SalaryTdsClaim:
     _get_employee_or_404(db, organization_id, employee_id)
     if claim_type not in _SALARY_TDS_CLAIM_TYPES:
@@ -4056,9 +4134,16 @@ def create_salary_tds_claim(
     india_fy_bounds(tax_year)
     if claimed_amount is None or Decimal(str(claimed_amount)) <= 0:
         raise BadRequestException("Claimed amount must be more than zero.")
+    extra = _india_record_details(details, _INDIA_CLAIM_DETAILS)
+    # Rent paid above ₹1,00,000 a year needs the landlord's PAN on Form 124 — a
+    # data check only (rent × months), never a tax figure.
+    rent = extra.get("rent_per_month")
+    if claim_type == "HRA_EXEMPTION" and rent is not None and extra.get("rent_months") \
+            and rent * extra["rent_months"] > Decimal("100000") and not extra.get("landlord_pan"):
+        raise BadRequestException("Rent above ₹1,00,000 a year needs the landlord's PAN.")
     row = SalaryTdsClaim(
         employee_id=employee_id, organization_id=organization_id, tax_year=tax_year,
-        claim_type=claim_type, claimed_amount=claimed_amount, evidence_reference=evidence_reference,
+        claim_type=claim_type, claimed_amount=claimed_amount, evidence_reference=evidence_reference, **extra,
     )
     db.add(row)
     db.commit()
@@ -4139,19 +4224,25 @@ def list_salary_tds_claims(
 # -- Form 123: employer-recorded perquisite/benefit valuation ------------
 
 _EMPLOYEE_BENEFIT_TYPES = ("CAR", "ACCOMMODATION", "STOCK_BENEFIT", "EMPLOYER_PAID_OBLIGATION", "OTHER")
+# India-only Form 123 rows (2026-12-18). Kept apart so Singapore's Appendix 8A
+# keeps its own five types; the existing five keep working for India too.
+_INDIA_ONLY_BENEFIT_TYPES = ("DOMESTIC_UTILITIES", "CONCESSIONAL_LOAN", "EDUCATION_MEDICAL", "MEALS_GIFTS",
+                             "PROFITS_IN_LIEU")
 
 
 def create_employee_benefit_valuation(
     db: Session, organization_id: int, employee_id: int, tax_year: str,
     benefit_type: str, taxable_value: Decimal, description: Optional[str] = None,
     exempt_value: Optional[Decimal] = None, valuation_date: Optional[date] = None, india: bool = False,
+    details: Optional[dict] = None,
 ) -> EmployeeBenefitValuation:
     """Shared by India Form 123 and Singapore Appendix 8A. `india=True` (the India
     endpoint) adds the India checks and fields: tax year "2026-27", valuation date
     inside it, exempt value and TAXABLE / EXEMPT. Singapore rows leave them NULL."""
     _get_employee_or_404(db, organization_id, employee_id)
-    if benefit_type not in _EMPLOYEE_BENEFIT_TYPES:
-        raise BadRequestException(f"Unknown benefit_type {benefit_type!r} — expected one of {_EMPLOYEE_BENEFIT_TYPES}.")
+    allowed = _EMPLOYEE_BENEFIT_TYPES + (_INDIA_ONLY_BENEFIT_TYPES if india else ())
+    if benefit_type not in allowed:
+        raise BadRequestException(f"Unknown benefit_type {benefit_type!r} — expected one of {allowed}.")
     _require_non_negative(taxable_value=taxable_value, exempt_value=exempt_value)
     taxable = Decimal(str(taxable_value or 0))
     india_fields = {}
@@ -4160,7 +4251,10 @@ def create_employee_benefit_valuation(
         if valuation_date is not None and not fy_start <= valuation_date <= fy_end:
             raise BadRequestException(f"Valuation date must fall in tax year {tax_year}.")
         india_fields = {"exempt_value": exempt_value, "valuation_date": valuation_date,
-                        "taxability": "TAXABLE" if taxable > 0 else "EXEMPT"}
+                        "taxability": "TAXABLE" if taxable > 0 else "EXEMPT",
+                        **_india_record_details(details, _INDIA_BENEFIT_DETAILS)}
+    elif details:
+        raise BadRequestException("These benefit details apply to India Form 123 only.")
     row = EmployeeBenefitValuation(
         employee_id=employee_id, organization_id=organization_id, tax_year=tax_year,
         benefit_type=benefit_type, taxable_value=taxable, description=description, **india_fields,
@@ -11517,7 +11611,8 @@ _REPORT_COMPONENTS_BY_TYPE = {
     # header components are mappable here.
     "FORM_122": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
-        ("declaration", "Declared Particulars"),
+        ("declaration", "Declared Particulars"), ("previous_employer", "Previous Employer"),
+        ("income_details", "Income and Tax Details from Previous Employer"),
     ],
     "FORM_123": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
@@ -15309,6 +15404,48 @@ def _india_employee_form_rendered(db: Session, template, employee, header: dict,
     }
 
 
+# ── Sample-PDF Phase 3 (2026-12-18): the fixed rows of Forms 122 / 123 / 124 ──
+# Built only from what was entered on the records; no tax figure is worked out.
+
+# Form 123 section C: the eight printed rows and the benefit types behind each.
+# The five original types (shared with Singapore) map onto rows 1, 2, 7 and 8.
+_INDIA_FORM_123_ROWS = (
+    (1, "Accommodation (rent-free / concessional)", ("ACCOMMODATION",)),
+    (2, "Cars / other automotive", ("CAR",)),
+    (3, "Domestic servants, gas, electricity, water supplied by employer", ("DOMESTIC_UTILITIES",)),
+    (4, "Interest-free / concessional loan", ("CONCESSIONAL_LOAN",)),
+    (5, "Free or concessional education / medical facilities", ("EDUCATION_MEDICAL",)),
+    (6, "Free or subsidised meals, gifts, vouchers above exempt limit", ("MEALS_GIFTS",)),
+    (7, "Stock options / sweat equity / employer contribution above limit", ("STOCK_BENEFIT", "EMPLOYER_PAID_OBLIGATION")),
+    (8, "Other benefits", ("OTHER",)),
+)
+
+
+def _india_form_123_sections(issued: list) -> dict:
+    """Section C (8 rows, Nil when empty) and section D (profits in lieu of
+    salary) from the Issued valuations. 'Value as per rules' falls back to the
+    chargeable value when the employer entered only that."""
+    def money(v):
+        return Decimal(str(v or 0))
+
+    rows = []
+    for no, nature, types in _INDIA_FORM_123_ROWS:
+        items = [b for b in issued if b.benefit_type in types]
+        rows.append({
+            "no": no, "nature": nature,
+            "valueAsPerRules": _in_money(sum((money(b.value_as_per_rules if b.value_as_per_rules is not None
+                                                     else b.taxable_value) for b in items), Decimal("0"))),
+            "amountRecovered": _in_money(sum((money(b.amount_recovered) for b in items), Decimal("0"))),
+            "chargeable": _in_money(sum((money(b.taxable_value) for b in items), Decimal("0"))),
+            "details": "; ".join(b.description for b in items if b.description) or None,
+        })
+    totals = {k: round(sum(r[k] for r in rows), 2) for k in ("valueAsPerRules", "amountRecovered", "chargeable")}
+    in_lieu = [b for b in issued if b.benefit_type == "PROFITS_IN_LIEU"]
+    profits = {"amount": _in_money(sum((money(b.taxable_value) for b in in_lieu), Decimal("0"))),
+               "details": "; ".join(b.description for b in in_lieu if b.description) or None}
+    return {"rows": rows, "totals": totals, "profitsInLieu": profits}
+
+
 def generate_india_form_123(
     db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
     actor_id: Optional[int] = None,
@@ -15355,21 +15492,78 @@ def generate_india_form_123(
     fy_start, fy_end = india_fy_bounds(tax_year)
     salary_paid = round(sum(_in_money(item.gross_pay) for item, _r, _w in
                             india_finalized_payslips(db, organization_id, fy_start, fy_end, employee_id=employee.id)), 2)
-    total_gross = round(salary_paid + total_taxable, 2)
+    sections = _india_form_123_sections(issued)
+    perquisites = sections["totals"]["chargeable"]
+    profits_in_lieu = sections["profitsInLieu"]["amount"]
+    total_gross = round(salary_paid + perquisites + profits_in_lieu, 2)
     extra = {"total_taxable_value": total_taxable, "total_exempt_value": total_exempt, "benefit_state": state,
              "totalTaxableValue": total_taxable, "salary_excluding_perquisites": salary_paid,
-             "total_gross_salary": total_gross}
+             "total_gross_salary": total_gross, "total_value_as_per_rules": sections["totals"]["valueAsPerRules"],
+             "total_amount_recovered": sections["totals"]["amountRecovered"],
+             "total_perquisites_chargeable": perquisites, "profits_in_lieu": profits_in_lieu}
     rendered = _india_employee_form_rendered(
         db, template, employee, header, extra,
         {"benefits": benefit_lines, "benefitState": state,
-         "salarySummary": {"salaryExcludingPerquisites": salary_paid, "perquisites": total_taxable,
-                           "totalGrossSalary": total_gross},
+         "perquisiteRows": sections["rows"], "perquisiteTotals": sections["totals"],
+         "profitsInLieu": sections["profitsInLieu"],
+         "salarySummary": {"salaryExcludingPerquisites": salary_paid, "perquisites": perquisites,
+                           "profitsInLieu": profits_in_lieu, "totalGrossSalary": total_gross},
          "pendingValuations": [{"benefitId": b.id, "benefitType": b.benefit_type} for b in pending]},
         tax_year, validation,
     )
     rendered["employees"][0]["values"] = {**rendered["employees"][0]["values"], "totalTaxableValue": total_taxable,
                                           "totalExemptValue": total_exempt, "benefitState": state}
     return _save_employee_form(db, organization_id, template, employee, tax_year, rendered, actor_id)
+
+
+def _india_form_122_sections(declaration) -> tuple:
+    """Form 122 B (previous employer) and C (the 12 lines) from the declaration.
+    Line 9 (income chargeable, used for TDS) and line 11 (TDS) are the two
+    amounts payroll reads; the others are the employee's breakdown, shown as
+    entered. When no breakdown was entered the breakdown lines show '—'."""
+    def money(v):
+        return None if v is None else _in_money(v)
+
+    entered = declaration.prev_salary_paid is not None
+
+    def part(v):          # a breakdown line: Nil when the breakdown was entered, '—' when it was not
+        return money(v) if v is not None else (0.0 if entered else None)
+
+    salary = money(declaration.prev_salary_paid)
+    perqs, in_lieu = part(declaration.prev_perquisites), part(declaration.prev_profits_in_lieu)
+    gross = round(salary + perqs + in_lieu, 2) if entered else None
+    hra = part(declaration.prev_hra_exempt)
+    balance = round(gross - hra, 2) if entered else None
+    sd, pt = part(declaration.prev_standard_deduction), part(declaration.prev_professional_tax)
+    chargeable = _in_money(declaration.prior_employer_salary)
+    breakdown = round(balance - sd - pt, 2) if entered else None
+    lines = [
+        {"no": "1", "particulars": "Salary as per provisions of salary definition (basic, HRA, allowances)", "amount": salary},
+        {"no": "2", "particulars": "Value of perquisites", "amount": perqs},
+        {"no": "3", "particulars": "Profits in lieu of salary", "amount": in_lieu},
+        {"no": "4", "particulars": "Gross salary (1+2+3)", "amount": gross, "total": True},
+        {"no": "5", "particulars": "Less: allowances exempt (HRA)", "amount": hra},
+        {"no": "6", "particulars": "Balance", "amount": balance},
+        {"no": "7", "particulars": "Less: standard deduction", "amount": sd},
+        {"no": "8", "particulars": "Less: professional tax", "amount": pt},
+        {"no": "9", "particulars": 'Income chargeable under the head "Salaries" (used for TDS)', "amount": chargeable,
+         "total": True},
+        {"no": "10", "particulars": "Deductions claimed from previous employer", "amount": part(declaration.prev_deductions_claimed)},
+        {"no": "11", "particulars": "Tax deducted at source by previous employer (incl. cess)",
+         "amount": _in_money(declaration.prior_employer_tds_deducted), "total": True},
+        {"no": "12", "particulars": "Provident fund balance transferred",
+         "text": None if declaration.prev_pf_transferred is None else ("Yes" if declaration.prev_pf_transferred else "No")},
+    ]
+    start, end = declaration.prev_employment_from, declaration.prev_employment_to
+    previous = {
+        "name": declaration.prev_employer_name, "tan": declaration.prev_employer_tan,
+        "address": declaration.prev_employer_address,
+        "periodFrom": start.isoformat() if start else None, "periodTo": end.isoformat() if end else None,
+        "period": f"{start.isoformat()} to {end.isoformat()}" if start and end else None,
+        "breakdownChargeable": breakdown,
+        "breakdownDiffers": breakdown is not None and abs(breakdown - chargeable) > 0.5,
+    }
+    return previous, lines
 
 
 # ── India: Form 122 employee salary TDS particulars (§6.2) ──────────────
@@ -15429,13 +15623,95 @@ def generate_india_form_122(
     # get_india_salary_tds_inputs feeds to the TDS projection.
     impact = {"incomeAddedToProjection": particulars["netOtherIncomeForTds"],
               "tdsCreditGiven": particulars["priorEmployerTdsDeducted"]}
+    previous, income_lines = _india_form_122_sections(declaration)
+    if previous["breakdownDiffers"]:
+        validation.append({
+            "level": "WARNING", "code": "BREAKDOWN_DIFFERS",
+            "message": f"The previous employer's breakdown works out to ₹{previous['breakdownChargeable']:,.2f}, but "
+                       f"₹{particulars['priorEmployerSalary']:,.2f} is the income used for TDS (line 9). Line 9 is "
+                       "what payroll uses; check the declaration.",
+        })
+    extra.update({
+        "prev_employer_name": previous["name"], "prev_employer_tan": previous["tan"],
+        "prev_employer_address": previous["address"], "prev_employment_period": previous["period"],
+        "prev_gross_salary": next(l["amount"] for l in income_lines if l["no"] == "4"),
+        "income_chargeable_salaries": particulars["priorEmployerSalary"],
+    })
     rendered = _india_employee_form_rendered(db, template, employee, header, extra,
-                                             {"declaration": particulars, "payrollImpact": impact},
+                                             {"declaration": particulars, "payrollImpact": impact,
+                                              "previousEmployer": previous, "incomeDetails": income_lines},
                                              tax_year, validation,
                                              details_extra={"declarationDate": particulars["submittedAt"],
                                                             "uan": header.get("uan")})
     rendered["employees"][0]["values"] = {**rendered["employees"][0]["values"], **particulars}
     return _save_employee_form(db, organization_id, template, employee, tax_year, rendered, actor_id)
+
+
+_INDIA_VIA_LABELS = {
+    "SECTION_80C": "80C", "SECTION_80CCD_1B": "80CCD(1B)", "SECTION_80D": "80D", "SECTION_80E": "80E",
+    "SECTION_80G": "80G", "SECTION_80TTA_TTB": "80TTA / 80TTB", "OTHER_CHAPTER_VIA": "Other Chapter VI-A",
+    "OTHER": "Other",
+}
+
+
+def _india_form_124_sections(claims: list, claim_lines: list) -> dict:
+    """Form 124 section B (the four printed rows), the landlord / lender blocks
+    and the Chapter VI-A breakup with its 80C subtotal. 'Declared' is what the
+    employee claimed; 'allowed' is what the reviewer approved ('—' until
+    reviewed). Rejected claims stay listed with their status but add nothing."""
+    def declared(lines):
+        return round(sum(l["claimedAmount"] for l in lines if l["status"] != "Rejected"), 2)
+
+    def allowed(lines):
+        return round(sum(l["approvedAmount"] or 0 for l in lines), 2)
+
+    by_type: dict = {}
+    for line in claim_lines:
+        by_type.setdefault(line["claimType"], []).append(line)
+    via_lines = [l for l in claim_lines if l["claimType"] in _INDIA_VIA_LABELS]
+    via_lines.sort(key=lambda l: list(_INDIA_VIA_LABELS).index(l["claimType"]))
+    hra = [c for c in claims if c.claim_type == "HRA_EXEMPTION"]
+    rent = next((c for c in hra if c.rent_per_month is not None), None)
+
+    def evidence(lines):
+        return "; ".join(l["evidenceReference"] for l in lines if l["evidenceReference"]) or None
+
+    rows = [
+        {"no": 1, "nature": "House Rent Allowance (rent paid to landlord)",
+         "declared": declared(by_type.get("HRA_EXEMPTION", [])), "allowed": allowed(by_type.get("HRA_EXEMPTION", [])),
+         "evidence": evidence(by_type.get("HRA_EXEMPTION", [])),
+         "detail": (f"₹{_in_money(rent.rent_per_month):,.0f} × {rent.rent_months} months"
+                    if rent and rent.rent_months else None)},
+        {"no": 2, "nature": "Leave Travel Allowance",
+         "declared": declared(by_type.get("LTA", [])), "allowed": allowed(by_type.get("LTA", [])),
+         "evidence": evidence(by_type.get("LTA", [])),
+         "detail": "; ".join(c.travel_details for c in claims if c.claim_type == "LTA" and c.travel_details) or None},
+        {"no": 3, "nature": "Interest payable on housing loan",
+         "declared": declared(by_type.get("HOME_LOAN_INTEREST", [])),
+         "allowed": allowed(by_type.get("HOME_LOAN_INTEREST", [])),
+         "evidence": evidence(by_type.get("HOME_LOAN_INTEREST", [])), "detail": None},
+        {"no": 4, "nature": "Chapter VI-A deductions (breakup below)", "declared": declared(via_lines),
+         "allowed": allowed(via_lines), "evidence": evidence(via_lines), "detail": None},
+    ]
+    landlord_claim = next((c for c in hra if c.landlord_name or c.landlord_pan), None)
+    lender_claim = next((c for c in claims if c.claim_type == "HOME_LOAN_INTEREST" and (c.lender_name or c.lender_pan)), None)
+    in_80c = [l for l in via_lines if l["claimType"] == "SECTION_80C"]
+    return {
+        "claimRows": rows,
+        "landlord": None if landlord_claim is None else {
+            "name": landlord_claim.landlord_name, "pan": mask_identifier(landlord_claim.landlord_pan),
+            "address": landlord_claim.landlord_address,
+            "rentPerMonth": _in_money(landlord_claim.rent_per_month) if landlord_claim.rent_per_month is not None else None,
+        },
+        "lender": None if lender_claim is None else {
+            "name": lender_claim.lender_name, "pan": mask_identifier(lender_claim.lender_pan),
+            "address": lender_claim.lender_address,
+        },
+        "chapterViaBreakup": [{"section": l["section"], "description": l["description"], "declared": l["claimedAmount"],
+                               "allowed": l["approvedAmount"], "status": l["status"]} for l in via_lines],
+        "subtotal80c": {"declared": declared(in_80c), "allowed": allowed(in_80c), "limitNote": "limit ₹1,50,000"},
+        "chapterViaTotals": {"declared": declared(via_lines), "allowed": allowed(via_lines)},
+    }
 
 
 # ── India: Form 124 employee claims/evidence (§6.2) ─────────────────────
@@ -15480,17 +15756,23 @@ def generate_india_form_124(
         }
         for c in claims
     ]
+    for line, c in zip(claim_lines, claims):
+        line.update({"description": c.description, "section": _INDIA_VIA_LABELS.get(c.claim_type)})
     total_approved = round(sum(line["approvedAmount"] or 0 for line in claim_lines), 2)
     total_claimed = round(sum(line["claimedAmount"] for line in claim_lines), 2)
+    sections = _india_form_124_sections(claims, claim_lines)
     applies = regime == "old"
     if not applies:
         validation.append({"level": "INFO", "code": "NEW_REGIME",
                            "message": "The employee is taxed under the new regime, where these claims do not reduce TDS."})
+    landlord = sections["landlord"] or {}
     extra = {"total_claimed": total_claimed, "total_approved_claims": total_approved, "tax_regime": regime,
-             "claims_reduce_tds": applies}
+             "claims_reduce_tds": applies, "landlord_name": landlord.get("name"), "landlord_pan": landlord.get("pan"),
+             "monthly_rent": landlord.get("rentPerMonth"),
+             "total_chapter_via": sections["chapterViaTotals"]["declared"]}
     rendered = _india_employee_form_rendered(
         db, template, employee, header, extra,
-        {"claims": claim_lines, "taxRegime": regime, "claimsReduceTds": applies}, tax_year, validation,
+        {"claims": claim_lines, "taxRegime": regime, "claimsReduceTds": applies, **sections}, tax_year, validation,
         details_extra={"taxRegime": "Old regime (opted in)" if applies else "New regime"},
     )
     rendered["employees"][0]["values"] = {**rendered["employees"][0]["values"], "totalApprovedClaims": total_approved,

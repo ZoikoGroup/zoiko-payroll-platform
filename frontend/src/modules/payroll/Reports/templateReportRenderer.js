@@ -116,6 +116,22 @@ const SECTION_COLUMNS = {
     ["taxableValue", "Chargeable to tax", "currency"], ["exemptValue", "Exempt value", "currency"],
     ["taxability", "Taxability", "text"], ["valuationDate", "Valuation date", "text"],
   ],
+  incomeDetails: [
+    ["no", "No.", "text"], ["particulars", "Particulars", "text"], ["value", "Amount", "currency"],
+  ],
+  perquisiteRows: [
+    ["no", "No.", "text"], ["nature", "Nature of perquisite", "text"], ["valueAsPerRules", "Value as per rules", "currency"],
+    ["amountRecovered", "Amount recovered from employee", "currency"], ["chargeable", "Amount chargeable to tax", "currency"],
+    ["details", "Details", "text"],
+  ],
+  claimRows: [
+    ["no", "No.", "text"], ["nature", "Nature of claim", "text"], ["declared", "Amount declared", "currency"],
+    ["allowed", "Amount allowed", "currency"], ["detail", "Details", "text"], ["evidence", "Evidence", "text"],
+  ],
+  chapterViaBreakup: [
+    ["section", "Section", "text"], ["description", "Description", "text"], ["declared", "Declared", "currency"],
+    ["allowed", "Allowed", "currency"], ["status", "Status", "text"],
+  ],
   claims: [
     ["claimType", "Nature of claim", "text"], ["claimedAmount", "Amount declared", "currency"],
     ["approvedAmount", "Amount allowed", "currency"], ["evidenceReference", "Evidence submitted", "text"],
@@ -129,6 +145,9 @@ const SECTION_TITLES = {
   monthly: "Month-by-month TDS", deposits: "Tax deposited by month",
   challans: "Challans", reconciliationMonths: "Reconciliation by month", annexure: "Annual salary annexure (Q4)",
   benefits: "Perquisites and benefits", claims: "Particulars of claims",
+  incomeDetails: "Income and tax details from the previous employer",
+  perquisiteRows: "Value of perquisites (as per the prescribed rules)",
+  claimRows: "Particulars of claims", chapterViaBreakup: "Chapter VI-A deductions — breakup",
 };
 
 // Identification details and single-record blocks the India generators store
@@ -143,6 +162,10 @@ const DETAIL_LABELS = {
   taxDepositedInWords: "Tax deposited (in words)", totalTdsInWords: "Total tax deducted (in words)",
 };
 const BLOCKS = [
+  ["previousEmployer", "Particulars of the previous employer", {
+    name: ["Name of employer", "text"], tan: ["TAN", "text"], address: ["Address", "text"],
+    period: ["Period of employment", "text"],
+  }],
   ["declaration", "Previous employer and other income (Form 122)", {
     priorEmployerSalary: ["Salary from previous employer", "currency"],
     priorEmployerTdsDeducted: ["TDS by previous employer", "currency"],
@@ -156,7 +179,28 @@ const BLOCKS = [
   }],
   ["salarySummary", "Salary paid or payable during the year", {
     salaryExcludingPerquisites: ["Gross salary (excluding perquisites)", "currency"],
-    perquisites: ["Value of perquisites", "currency"], totalGrossSalary: ["Total gross salary", "currency"],
+    perquisites: ["Value of perquisites", "currency"], profitsInLieu: ["Profits in lieu of salary", "currency"],
+    totalGrossSalary: ["Total gross salary", "currency"],
+  }],
+  ["perquisiteTotals", "Total value of perquisites", {
+    valueAsPerRules: ["Value as per rules", "currency"], amountRecovered: ["Amount recovered from employee", "currency"],
+    chargeable: ["Chargeable to tax", "currency"],
+  }],
+  ["profitsInLieu", "Profits in lieu of salary", {
+    amount: ["Amount", "currency"], details: ["Details", "text"],
+  }],
+  ["landlord", "House rent — landlord", {
+    name: ["Name of landlord", "text"], pan: ["PAN of landlord", "text"], address: ["Address", "text"],
+    rentPerMonth: ["Rent per month", "currency"],
+  }],
+  ["lender", "Housing loan — lender", {
+    name: ["Name of lender", "text"], pan: ["PAN of lender", "text"], address: ["Address", "text"],
+  }],
+  ["subtotal80c", "Section 80C (limit ₹1,50,000)", {
+    declared: ["Declared", "currency"], allowed: ["Allowed", "currency"],
+  }],
+  ["chapterViaTotals", "Total Chapter VI-A deductions", {
+    declared: ["Declared", "currency"], allowed: ["Allowed", "currency"],
   }],
 ];
 
@@ -179,9 +223,15 @@ export function buildReportSections(generatedReport) {
     challanWise: first.partA?.challans,
     benefits: first.benefits,
     claims: first.claims,
+    // Line 12 (PF transferred) is a Yes/No text, every other line an amount.
+    incomeDetails: first.incomeDetails?.map((l) => ({ ...l, value: l.text !== undefined ? l.text : l.amount })),
+    perquisiteRows: first.perquisiteRows,
+    claimRows: first.claimRows,
+    chapterViaBreakup: first.chapterViaBreakup,
   };
   const order = ["deducteeSummary", "deducteeRows", "quarters", "challanWise", "monthly", "deposits", "challans",
-                 "reconciliationMonths", "annexure", "benefits", "claims"];
+                 "reconciliationMonths", "annexure", "incomeDetails", "perquisiteRows", "benefits",
+                 "claimRows", "chapterViaBreakup", "claims"];
   const sections = order.map((key) => [key, sources[key]])
     .filter(([, rows]) => Array.isArray(rows) && rows.length > 0)
     .map(([key, rows]) => ({ key, title: SECTION_TITLES[key], columns: toColumns(SECTION_COLUMNS[key]), rows }));

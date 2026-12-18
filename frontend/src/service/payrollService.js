@@ -1634,6 +1634,12 @@ export const listIndiaSalaryTdsDeclarations = async (employeeId, taxYear) => {
   return await api.get(`/api/payroll/india/salary-tds-declarations${query}`);
 };
 
+// Optional particulars for Forms 122 / 123 / 124 (snake_case keys). Blank
+// entries are left out, so an older record simply has no value for them.
+const indiaFormDetails = (details) => Object.fromEntries(
+  Object.entries(details || {}).filter(([, v]) => v !== "" && v !== null && v !== undefined && v !== false),
+);
+
 export const createIndiaSalaryTdsDeclaration = async (payload) => {
   return await api.post("/api/payroll/india/salary-tds-declarations", {
     employee_id: payload.employeeId,
@@ -1642,6 +1648,7 @@ export const createIndiaSalaryTdsDeclaration = async (payload) => {
     prior_employer_tds_deducted: payload.priorEmployerTdsDeducted || 0,
     other_income: payload.otherIncome || 0,
     house_property_loss: payload.housePropertyLoss || 0,
+    ...indiaFormDetails(payload.details),
   });
 };
 
@@ -1669,6 +1676,7 @@ export const createIndiaSalaryTdsClaim = async (payload) => {
     claim_type: payload.claimType,
     claimed_amount: payload.claimedAmount,
     evidence_reference: payload.evidenceReference || null,
+    ...indiaFormDetails(payload.details),
   });
 };
 
@@ -1708,6 +1716,7 @@ export const createIndiaEmployeeBenefitValuation = async (payload) => {
     description: payload.description || null,
     exempt_value: payload.exemptValue === "" || payload.exemptValue == null ? null : payload.exemptValue,
     valuation_date: payload.valuationDate || null,
+    ...indiaFormDetails(payload.details),
   });
 };
 

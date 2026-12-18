@@ -4093,6 +4093,20 @@ class SalaryTdsDeclarationCreate(BaseModel):
     prior_employer_tds_deducted: Decimal = Decimal("0")
     other_income: Decimal = Decimal("0")
     house_property_loss: Decimal = Decimal("0")
+    # Optional Form 122 particulars (sample-PDF Phase 3) — information only.
+    prev_employer_name: Optional[str] = None
+    prev_employer_tan: Optional[str] = None
+    prev_employer_address: Optional[str] = None
+    prev_employment_from: Optional[date] = None
+    prev_employment_to: Optional[date] = None
+    prev_salary_paid: Optional[Decimal] = None
+    prev_perquisites: Optional[Decimal] = None
+    prev_profits_in_lieu: Optional[Decimal] = None
+    prev_hra_exempt: Optional[Decimal] = None
+    prev_standard_deduction: Optional[Decimal] = None
+    prev_professional_tax: Optional[Decimal] = None
+    prev_deductions_claimed: Optional[Decimal] = None
+    prev_pf_transferred: Optional[bool] = None
 
 
 class SalaryTdsDeclarationResponse(BaseModel):
@@ -4110,6 +4124,19 @@ class SalaryTdsDeclarationResponse(BaseModel):
     submittedAt: Optional[datetime] = Field(None, validation_alias="submitted_at", serialization_alias="submittedAt")
     approvedById: Optional[int] = Field(None, validation_alias="approved_by_id", serialization_alias="approvedById")
     approvedAt: Optional[datetime] = Field(None, validation_alias="approved_at", serialization_alias="approvedAt")
+    prevEmployerName: Optional[str] = Field(None, validation_alias="prev_employer_name", serialization_alias="prevEmployerName")
+    prevEmployerTan: Optional[str] = Field(None, validation_alias="prev_employer_tan", serialization_alias="prevEmployerTan")
+    prevEmployerAddress: Optional[str] = Field(None, validation_alias="prev_employer_address", serialization_alias="prevEmployerAddress")
+    prevEmploymentFrom: Optional[date] = Field(None, validation_alias="prev_employment_from", serialization_alias="prevEmploymentFrom")
+    prevEmploymentTo: Optional[date] = Field(None, validation_alias="prev_employment_to", serialization_alias="prevEmploymentTo")
+    prevSalaryPaid: Optional[Decimal] = Field(None, validation_alias="prev_salary_paid", serialization_alias="prevSalaryPaid")
+    prevPerquisites: Optional[Decimal] = Field(None, validation_alias="prev_perquisites", serialization_alias="prevPerquisites")
+    prevProfitsInLieu: Optional[Decimal] = Field(None, validation_alias="prev_profits_in_lieu", serialization_alias="prevProfitsInLieu")
+    prevHraExempt: Optional[Decimal] = Field(None, validation_alias="prev_hra_exempt", serialization_alias="prevHraExempt")
+    prevStandardDeduction: Optional[Decimal] = Field(None, validation_alias="prev_standard_deduction", serialization_alias="prevStandardDeduction")
+    prevProfessionalTax: Optional[Decimal] = Field(None, validation_alias="prev_professional_tax", serialization_alias="prevProfessionalTax")
+    prevDeductionsClaimed: Optional[Decimal] = Field(None, validation_alias="prev_deductions_claimed", serialization_alias="prevDeductionsClaimed")
+    prevPfTransferred: Optional[bool] = Field(None, validation_alias="prev_pf_transferred", serialization_alias="prevPfTransferred")
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
 
@@ -4186,6 +4213,17 @@ class SalaryTdsClaimCreate(BaseModel):
     claim_type: str
     claimed_amount: Decimal
     evidence_reference: Optional[str] = None
+    # Optional Form 124 particulars (sample-PDF Phase 3).
+    description: Optional[str] = None
+    rent_per_month: Optional[Decimal] = None
+    rent_months: Optional[int] = None
+    landlord_name: Optional[str] = None
+    landlord_pan: Optional[str] = None
+    landlord_address: Optional[str] = None
+    lender_name: Optional[str] = None
+    lender_pan: Optional[str] = None
+    lender_address: Optional[str] = None
+    travel_details: Optional[str] = None
 
 
 class SalaryTdsClaimResponse(BaseModel):
@@ -4201,6 +4239,16 @@ class SalaryTdsClaimResponse(BaseModel):
     submittedAt: Optional[datetime] = Field(None, validation_alias="submitted_at", serialization_alias="submittedAt")
     reviewedById: Optional[int] = Field(None, validation_alias="reviewed_by_id", serialization_alias="reviewedById")
     reviewedAt: Optional[datetime] = Field(None, validation_alias="reviewed_at", serialization_alias="reviewedAt")
+    description: Optional[str] = None
+    rentPerMonth: Optional[Decimal] = Field(None, validation_alias="rent_per_month", serialization_alias="rentPerMonth")
+    rentMonths: Optional[int] = Field(None, validation_alias="rent_months", serialization_alias="rentMonths")
+    landlordName: Optional[str] = Field(None, validation_alias="landlord_name", serialization_alias="landlordName")
+    landlordPan: Optional[str] = Field(None, validation_alias="landlord_pan", serialization_alias="landlordPan")
+    landlordAddress: Optional[str] = Field(None, validation_alias="landlord_address", serialization_alias="landlordAddress")
+    lenderName: Optional[str] = Field(None, validation_alias="lender_name", serialization_alias="lenderName")
+    lenderPan: Optional[str] = Field(None, validation_alias="lender_pan", serialization_alias="lenderPan")
+    lenderAddress: Optional[str] = Field(None, validation_alias="lender_address", serialization_alias="lenderAddress")
+    travelDetails: Optional[str] = Field(None, validation_alias="travel_details", serialization_alias="travelDetails")
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
 
@@ -4221,6 +4269,9 @@ class EmployeeBenefitValuationCreate(BaseModel):
     description: Optional[str] = None
     exempt_value: Optional[Decimal] = None
     valuation_date: Optional[date] = None
+    # Optional Form 123 columns (India only; sample-PDF Phase 3).
+    value_as_per_rules: Optional[Decimal] = None
+    amount_recovered: Optional[Decimal] = None
 
 
 class EmployeeBenefitValuationResponse(BaseModel):
@@ -4234,6 +4285,8 @@ class EmployeeBenefitValuationResponse(BaseModel):
     exemptValue: Optional[Decimal] = Field(None, validation_alias="exempt_value", serialization_alias="exemptValue")
     valuationDate: Optional[date] = Field(None, validation_alias="valuation_date", serialization_alias="valuationDate")
     taxability: Optional[str] = None
+    valueAsPerRules: Optional[Decimal] = Field(None, validation_alias="value_as_per_rules", serialization_alias="valueAsPerRules")
+    amountRecovered: Optional[Decimal] = Field(None, validation_alias="amount_recovered", serialization_alias="amountRecovered")
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
 

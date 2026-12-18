@@ -1852,6 +1852,7 @@ def create_salary_tds_declaration(
         db, current_user.organization_id, data.employee_id, data.tax_year,
         prior_employer_salary=data.prior_employer_salary, prior_employer_tds_deducted=data.prior_employer_tds_deducted,
         other_income=data.other_income, house_property_loss=data.house_property_loss, actor_id=current_user.id,
+        details=data.model_dump(include=set(service._INDIA_DECLARATION_DETAILS), exclude_none=True),
     )
 
 
@@ -2020,6 +2021,7 @@ def create_salary_tds_claim(
     return service.create_salary_tds_claim(
         db, current_user.organization_id, data.employee_id, data.tax_year,
         data.claim_type, data.claimed_amount, evidence_reference=data.evidence_reference,
+        details=data.model_dump(include=set(service._INDIA_CLAIM_DETAILS), exclude_none=True),
     )
 
 
@@ -2096,6 +2098,7 @@ def create_employee_benefit_valuation(
         db, current_user.organization_id, data.employee_id, data.tax_year,
         data.benefit_type, data.taxable_value, description=data.description,
         exempt_value=data.exempt_value, valuation_date=data.valuation_date, india=True,
+        details=data.model_dump(include=set(service._INDIA_BENEFIT_DETAILS), exclude_none=True),
     )
 
 

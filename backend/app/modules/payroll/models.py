@@ -6041,6 +6041,23 @@ class SalaryTdsDeclaration(Base):
     previous_version_id = Column(Integer, ForeignKey("payroll_salary_tds_declarations.id"), nullable=True)
     tax_regime          = Column(String(10), nullable=True)
     created_by_id       = Column(Integer, ForeignKey("users.id"), nullable=True)
+    # Form 122 as furnished by the employee (sample-PDF Phase 3, 2026-12-18):
+    # the previous employer and the breakdown from its records. Information
+    # only — the TDS projection keeps reading prior_employer_salary (income
+    # chargeable under Salaries) and prior_employer_tds_deducted above.
+    prev_employer_name        = Column(String(200), nullable=True)
+    prev_employer_tan         = Column(String(10), nullable=True)
+    prev_employer_address     = Column(String(500), nullable=True)
+    prev_employment_from      = Column(Date, nullable=True)
+    prev_employment_to        = Column(Date, nullable=True)
+    prev_salary_paid          = Column(Numeric(14, 2), nullable=True)   # line 1: basic, HRA, allowances
+    prev_perquisites          = Column(Numeric(14, 2), nullable=True)
+    prev_profits_in_lieu      = Column(Numeric(14, 2), nullable=True)
+    prev_hra_exempt           = Column(Numeric(14, 2), nullable=True)
+    prev_standard_deduction   = Column(Numeric(14, 2), nullable=True)
+    prev_professional_tax     = Column(Numeric(14, 2), nullable=True)
+    prev_deductions_claimed   = Column(Numeric(14, 2), nullable=True)   # e.g. PF under 80C with that employer
+    prev_pf_transferred       = Column(Boolean, nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
@@ -6085,6 +6102,17 @@ class SalaryTdsClaim(Base):
     submitted_at      = Column(DateTime(timezone=True), nullable=True)
     reviewed_by_id    = Column(Integer, ForeignKey("users.id"), nullable=True)
     reviewed_at       = Column(DateTime(timezone=True), nullable=True)
+    # Form 124 particulars (sample-PDF Phase 3): optional, shown on the form only.
+    description       = Column(String(300), nullable=True)
+    rent_per_month    = Column(Numeric(14, 2), nullable=True)   # HRA
+    rent_months       = Column(Integer, nullable=True)
+    landlord_name     = Column(String(200), nullable=True)
+    landlord_pan      = Column(String(10), nullable=True)
+    landlord_address  = Column(String(500), nullable=True)
+    lender_name       = Column(String(200), nullable=True)      # home-loan interest
+    lender_pan        = Column(String(10), nullable=True)
+    lender_address    = Column(String(500), nullable=True)
+    travel_details    = Column(String(500), nullable=True)      # LTA
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
@@ -6122,6 +6150,9 @@ class EmployeeBenefitValuation(Base):
     exempt_value   = Column(Numeric(14, 2), nullable=True)
     valuation_date = Column(Date, nullable=True)
     taxability     = Column(String(10), nullable=True)
+    # Form 123 columns (sample-PDF Phase 3; India only, NULL for Singapore):
+    value_as_per_rules = Column(Numeric(14, 2), nullable=True)
+    amount_recovered   = Column(Numeric(14, 2), nullable=True)
 
     status     = Column(String(20), nullable=False, default="Draft")   # Draft | Issued | Superseded
     issued_at  = Column(DateTime(timezone=True), nullable=True)

@@ -13,7 +13,7 @@ function ReportSections({ report, currencyCode }) {
   if (!sections.length && !details.length && !blocks.length && !partB && !partBNotRecorded && !validation.length
       && !notes.length) return null;
   // A missing amount (e.g. a claim not yet allowed) shows "—", never ₹0.
-  const show = (value, type) => (value == null || value === "" ? "—" : type === "currency" ? formatCurrency(value, currencyCode) : value);
+  const show = (value, type) => (value == null || value === "" ? "—" : type === "currency" && typeof value === "number" ? formatCurrency(value, currencyCode) : value);
   return (
     <div className="space-y-3" data-testid="report-sections">
       {notes.map((n) => (

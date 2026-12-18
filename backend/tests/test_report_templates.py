@@ -1514,9 +1514,11 @@ def _india_form_employee(db, organization_id, code):
 
 
 def test_india_forms_122_123_124_component_catalogs():
-    for report_type, body_key in (("FORM_122", "declaration"), ("FORM_123", "benefits"), ("FORM_124", "claims")):
+    expected = {"FORM_122": {"declaration", "previous_employer", "income_details"},   # Form 122 B/C (2026-12-18)
+                "FORM_123": {"benefits"}, "FORM_124": {"claims"}}
+    for report_type, body_keys in expected.items():
         keys = {c["key"] for c in service.get_available_report_components(report_type)}
-        assert keys == {"employer_info", "employee_info", body_key}
+        assert keys == {"employer_info", "employee_info"} | body_keys
 
 
 def test_generate_india_form_122_from_approved_declaration_and_supersedes(db, organization):

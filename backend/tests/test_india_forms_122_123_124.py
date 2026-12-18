@@ -294,7 +294,7 @@ def test_form_123_salary_summary_and_form_122_details_and_payroll_impact(db, org
     f123 = _active_in_template(db, "FORM_123", "IN-FORM-123-P1", creator, approver)
     data = service.generate_india_form_123(db, organization.id, f123.id, emp.id, "2026-27").rendered_data["employees"][0]
     assert data["salarySummary"] == {"salaryExcludingPerquisites": 130000.0, "perquisites": 48000.0,
-                                     "totalGrossSalary": 178000.0}
+                                     "profitsInLieu": 0.0, "totalGrossSalary": 178000.0}
     assert data["details"]["employeeCode"] == "SUN-1187"
     assert data["details"]["designation"] == "Engineer"
     assert data["details"]["employerAddress"] == "Plot 42, Hyderabad"
@@ -332,3 +332,153 @@ def test_form_124_never_shows_the_employer_signatory_form_123_does(db, organizat
     d123 = service.generate_india_form_123(db, organization.id, f123.id, emp.id, "2026-27").rendered_data
     assert d123["employees"][0]["details"]["signatoryName"] == "A. Kumar"
     assert d123["employees"][0]["details"]["signatoryPlace"] == "Pune"
+
+
+# ── Sample-PDF Phase 3 (2026-12-18): optional record detail on Forms 122 / 123 / 124 ──
+
+def _in_company(db, organization_id):
+    from app.modules.payroll.models import CompanyComplianceDetails
+
+    db.add(CompanyComplianceDetails(organization_id=organization_id, name="Acme India", tax_no="BLRA12345B",
+                                    jurisdiction_country="IN", jurisdiction_state=""))
+    db.commit()
+
+
+def test_form_122_previous_employer_and_twelve_lines_without_changing_tds_inputs(db, organization):
+    approver = _make_approver(db, "approver_p3f122@test.example.com")
+    creator = _make_approver(db, "creator_p3f122@test.example.com")
+    _in_company(db, organization.id)
+    emp = _make_in_employee(db, organization.id, "P3122")
+    emp.date_of_joining = date(2026, 10, 1)
+    db.commit()
+    details = {"prev_employer_name": "Bluewave Software Ltd.", "prev_employer_tan": "blrb04412e",
+               "prev_employer_address": "Outer Ring Road, Bengaluru", "prev_employment_from": date(2026, 4, 1),
+               "prev_employment_to": date(2026, 9, 30), "prev_salary_paid": Decimal("480000"),
+               "prev_hra_exempt": Decimal("60000"), "prev_standard_deduction": Decimal("50000"),
+               "prev_professional_tax": Decimal("1200"), "prev_deductions_claimed": Decimal("28800"),
+               "prev_pf_transferred": True}
+    with pytest.raises(BadRequestException, match="not a valid TAN"):
+        service.create_salary_tds_declaration(db, organization.id, emp.id, "2026-27",
+                                              details={**details, "prev_employer_tan": "BLR123"})
+    with pytest.raises(BadRequestException, match="before the date of joining"):
+        service.create_salary_tds_declaration(db, organization.id, emp.id, "2026-27",
+                                              details={**details, "prev_employment_to": date(2026, 10, 15)})
+    with pytest.raises(BadRequestException, match="Unknown field"):
+        service.create_salary_tds_declaration(db, organization.id, emp.id, "2026-27", details={"salary": 1})
+
+    row = service.create_salary_tds_declaration(db, organization.id, emp.id, "2026-27",
+                                                prior_employer_salary=Decimal("368800"),
+                                                prior_employer_tds_deducted=Decimal("4160"), details=details)
+    assert row.prev_employer_tan == "BLRB04412E" and row.prev_pf_transferred is True
+    service.submit_salary_tds_declaration(db, organization.id, row.id)
+    service.approve_salary_tds_declaration(db, organization.id, row.id, approver.id)
+    # The TDS projection reads exactly the same two amounts as before.
+    inputs = service.get_india_salary_tds_inputs(db, organization.id, emp.id, "2026-27")
+    assert (inputs["other_income_for_tds"], inputs["tds_already_deducted"]) == (Decimal("368800"), Decimal("4160"))
+
+    f122 = _active_in_template(db, "FORM_122", "IN-FORM-122-P3", creator, approver)
+    data = service.generate_india_form_122(db, organization.id, f122.id, emp.id, "2026-27").rendered_data
+    block = data["employees"][0]
+    lines = {l["no"]: l.get("amount", l.get("text")) for l in block["incomeDetails"]}
+    assert (lines["1"], lines["2"], lines["4"], lines["6"], lines["9"], lines["11"], lines["12"]) == (
+        480000.0, 0.0, 480000.0, 420000.0, 368800.0, 4160.0, "Yes")
+    assert block["previousEmployer"]["period"] == "2026-04-01 to 2026-09-30"
+    assert not any(v["code"] == "BREAKDOWN_DIFFERS" for v in data["validation"])   # 420000 - 50000 - 1200 = 368800
+
+
+def test_form_122_breakdown_mismatch_warns_and_old_declaration_shows_dashes(db, organization):
+    approver = _make_approver(db, "approver_p3mis@test.example.com")
+    creator = _make_approver(db, "creator_p3mis@test.example.com")
+    _in_company(db, organization.id)
+    emp = _make_in_employee(db, organization.id, "P3MIS")
+    old = service.create_salary_tds_declaration(db, organization.id, emp.id, "2026-27", prior_employer_salary=Decimal("1000"))
+    service.submit_salary_tds_declaration(db, organization.id, old.id)
+    service.approve_salary_tds_declaration(db, organization.id, old.id, approver.id)
+    f122 = _active_in_template(db, "FORM_122", "IN-FORM-122-P3M", creator, approver)
+    data = service.generate_india_form_122(db, organization.id, f122.id, emp.id, "2026-27").rendered_data
+    lines = {l["no"]: l.get("amount") for l in data["employees"][0]["incomeDetails"]}
+    assert lines["1"] is None and lines["4"] is None and lines["9"] == 1000.0     # no breakdown entered: '—'
+
+    new = service.create_salary_tds_declaration(db, organization.id, emp.id, "2026-27", prior_employer_salary=Decimal("1000"),
+                                                details={"prev_salary_paid": Decimal("5000")})
+    service.submit_salary_tds_declaration(db, organization.id, new.id)
+    service.approve_salary_tds_declaration(db, organization.id, new.id, approver.id)
+    data = service.generate_india_form_122(db, organization.id, f122.id, emp.id, "2026-27").rendered_data
+    assert any(v["code"] == "BREAKDOWN_DIFFERS" for v in data["validation"])
+    assert {l["no"]: l.get("amount") for l in data["employees"][0]["incomeDetails"]}["9"] == 1000.0   # never adjusted
+
+
+def test_form_123_eight_rows_and_profits_in_lieu_singapore_types_untouched(db, organization):
+    approver = _make_approver(db, "approver_p3f123@test.example.com")
+    creator = _make_approver(db, "creator_p3f123@test.example.com")
+    _in_company(db, organization.id)
+    emp = _make_in_employee(db, organization.id, "P3123")
+    with pytest.raises(BadRequestException, match="Unknown benefit_type"):     # Singapore path: India-only type refused
+        service.create_employee_benefit_valuation(db, organization.id, emp.id, "2026", "MEALS_GIFTS", Decimal("1"))
+    with pytest.raises(BadRequestException, match="India Form 123 only"):
+        service.create_employee_benefit_valuation(db, organization.id, emp.id, "2026", "CAR", Decimal("1"),
+                                                  details={"amount_recovered": Decimal("1")})
+    entries = [("CAR", Decimal("48000"), {"value_as_per_rules": Decimal("48000")}, "Company car, 1.6 L"),
+               ("CONCESSIONAL_LOAN", Decimal("9400"), {}, "Loan 2,35,000 at 4% below"),
+               ("EMPLOYER_PAID_OBLIGATION", Decimal("5000"), {"value_as_per_rules": Decimal("6000"),
+                                                             "amount_recovered": Decimal("1000")}, None),
+               ("PROFITS_IN_LIEU", Decimal("20000"), {}, "Notice pay")]
+    for btype, value, extra, desc in entries:
+        b = service.create_employee_benefit_valuation(db, organization.id, emp.id, "2026-27", btype, value,
+                                                      description=desc, india=True, details=extra)
+        service.issue_employee_benefit_valuation(db, organization.id, b.id)
+    f123 = _active_in_template(db, "FORM_123", "IN-FORM-123-P3", creator, approver)
+    block = service.generate_india_form_123(db, organization.id, f123.id, emp.id, "2026-27").rendered_data["employees"][0]
+    rows = {r["no"]: r for r in block["perquisiteRows"]}
+    assert len(rows) == 8
+    assert (rows[2]["valueAsPerRules"], rows[2]["chargeable"], rows[2]["details"]) == (48000.0, 48000.0, "Company car, 1.6 L")
+    assert (rows[4]["valueAsPerRules"], rows[4]["chargeable"]) == (9400.0, 9400.0)          # value falls back to chargeable
+    assert (rows[7]["valueAsPerRules"], rows[7]["amountRecovered"], rows[7]["chargeable"]) == (6000.0, 1000.0, 5000.0)
+    assert rows[1]["chargeable"] == 0.0 and rows[8]["chargeable"] == 0.0                     # Nil rows still printed
+    assert block["perquisiteTotals"] == {"valueAsPerRules": 63400.0, "amountRecovered": 1000.0, "chargeable": 62400.0}
+    assert block["profitsInLieu"] == {"amount": 20000.0, "details": "Notice pay"}
+    assert block["salarySummary"]["totalGrossSalary"] == 82400.0                             # no payroll + 62400 + 20000
+
+
+def test_form_124_four_rows_landlord_and_chapter_via_breakup(db, organization):
+    approver = _make_approver(db, "approver_p3f124@test.example.com")
+    creator = _make_approver(db, "creator_p3f124@test.example.com")
+    _in_company(db, organization.id)
+    emp = _make_in_employee(db, organization.id, "P3124")
+    emp.tax_regime = "old"
+    db.commit()
+    with pytest.raises(BadRequestException, match="landlord's PAN"):
+        service.create_salary_tds_claim(db, organization.id, emp.id, "2026-27", "HRA_EXEMPTION", Decimal("312000"),
+                                        details={"rent_per_month": Decimal("26000"), "rent_months": 12})
+
+    def claim(ctype, amount, approve=None, reject=False, **details):
+        c = service.create_salary_tds_claim(db, organization.id, emp.id, "2026-27", ctype, Decimal(amount),
+                                            evidence_reference=f"proof-{ctype}", details=details)
+        service.submit_salary_tds_claim(db, organization.id, c.id)
+        if reject:
+            service.reject_salary_tds_claim(db, organization.id, c.id, "No proof", reviewer_id=approver.id)
+        elif approve is not None:
+            service.approve_salary_tds_claim(db, organization.id, c.id, approver.id, approved_amount=Decimal(approve))
+        return c
+
+    claim("HRA_EXEMPTION", "312000", approve="240000", rent_per_month=Decimal("26000"), rent_months=12,
+          landlord_name="Suresh Naidu", landlord_pan="ABCDE1234F", landlord_address="Banjara Hills, Hyderabad")
+    claim("SECTION_80D", "25000", approve="25000", description="Health insurance - self and family")
+    claim("SECTION_80C", "86400", approve="86400", description="Employee provident fund")
+    claim("SECTION_80C", "90000", approve="63600", description="LIC + ELSS")
+    claim("SECTION_80CCD_1B", "50000", approve="50000", description="NPS Tier I")
+    claim("LTA", "10000", reject=True)
+    # The projection still adds up every approved amount — new types included.
+    assert service.get_india_salary_tds_inputs(db, organization.id, emp.id, "2026-27")["claims_total"] == Decimal("465000")
+
+    f124 = _active_in_template(db, "FORM_124", "IN-FORM-124-P3", creator, approver)
+    block = service.generate_india_form_124(db, organization.id, f124.id, emp.id, "2026-27").rendered_data["employees"][0]
+    rows = {r["no"]: r for r in block["claimRows"]}
+    assert (rows[1]["declared"], rows[1]["allowed"], rows[1]["detail"]) == (312000.0, 240000.0, "₹26,000 × 12 months")
+    assert (rows[2]["declared"], rows[2]["allowed"]) == (0.0, 0.0)                          # rejected LTA adds nothing
+    assert (rows[4]["declared"], rows[4]["allowed"]) == (251400.0, 225000.0)
+    assert block["landlord"]["name"] == "Suresh Naidu" and block["landlord"]["pan"] != "ABCDE1234F"   # masked
+    assert block["landlord"]["rentPerMonth"] == 26000.0
+    assert [b["section"] for b in block["chapterViaBreakup"]] == ["80C", "80C", "80CCD(1B)", "80D"]
+    assert block["subtotal80c"]["declared"] == 176400.0 and block["subtotal80c"]["allowed"] == 150000.0
+    assert block["lender"] is None
