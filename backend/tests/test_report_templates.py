@@ -7,7 +7,7 @@ allow-list enforcement, applicable-template resolution, actual report
 generation against real PayslipItem/PayrollRun data, the reconciliation
 check, and historical immutability across template versions.
 """
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -1874,6 +1874,80 @@ def test_uk_ca_certificates_refuse_with_the_fix_path_and_never_print_the_wrong_n
     with pytest.raises(BadRequestException, match="Revenu Québec identification number isn't set"):
         service.generate_uk_employee_report(db, organization.id, rl1.id, ca.id, date(2026, 12, 31))
     assert db.query(CompanyComplianceDetails).filter_by(organization_id=organization.id).one().tax_no == "123456789RP0001"
+
+
+def test_uk_ca_certificates_show_the_sample_sections_from_stored_payroll(db, organization):
+    """Phase 2: P60 / P45 / T4 / ROE sections as in the specimen PDFs, built from
+    finalized payslips and the employee record; anything not stored says
+    "Not recorded" (never 0)."""
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    creator = _make_user(db, "creator_p2@test.example.com")
+    approver = _make_user(db, "approver_p2@test.example.com")
+    company = _make_company(db, organization.id, country="UK", **UK_IDS,
+                            tax_identifiers={"signatory_name": "M. Hargreaves", "signatory_title": "Payroll Manager",
+                                             **CA_IDS["tax_identifiers"]})
+    company.address = "Unit 4, Brindley Court, Reading"
+    db.commit()
+    uk = _uk_employee(db, organization.id, "TVT-0087", "Daniel Chukwuemeka Okafor", tax_code="1257L",
+                      ni_category="A", date_of_birth=date(1991, 3, 12), date_of_leaving=date(2026, 11, 30),
+                      study_loan_plan="PLAN_2")
+    _uk_payslip(db, organization.id, uk, date(2026, 10, 27), tax_month=7)
+    _uk_payslip(db, organization.id, uk, date(2026, 11, 27), tax_month=8, employee_pension=100)
+    p60 = _build_uk_p60_template(db, creator, approver, key="UK-P60-P2")
+    report = service.generate_uk_employee_report(db, organization.id, p60.id, uk.id, date(2027, 4, 5)).rendered_data
+    details = {d["key"]: d["value"] for d in report["formDetails"]}
+    assert (details["surname"], details["forenames"], details["worksNumber"]) == ("Okafor", "Daniel Chukwuemeka", "TVT-0087")
+    assert details["payeReference"] == "123/AB45678" and details["employer"].endswith("Brindley Court, Reading")
+    sections = {s["key"]: s for s in report["formSections"]}
+    this_year = sections["payAndTax"]["rows"][1]
+    assert (this_year["pay"], this_year["tax"]) == (6000.0, 800.0)
+    assert sections["payAndTax"]["rows"][0]["pay"] == "Not recorded"
+    assert sections["niContributions"]["rows"][0] == {"niLetter": "A", "atLel": "Not recorded", "lelToPt": "Not recorded",
+                                                      "ptToUel": "Not recorded", "contributions": 300.0}
+    other = {r["key"]: r["value"] for r in sections["otherDetails"]["rows"]}
+    assert other["finalTaxCode"] == "1257L" and other["studentLoan"] == 40.0 and other["employeePension"] == 100.0
+
+    p45 = _build_uk_p60_template(db, creator, approver, key="UK-P45-P2", report_type="P45")
+    leaver = service.generate_uk_employee_report(db, organization.id, p45.id, uk.id, None).rendered_data
+    tax = {r["key"]: r["value"] for r in {s["key"]: s for s in leaver["formSections"]}["taxDetails"]["rows"]}
+    assert tax["lastPay"] == "2026-11-27 / Month 8" and tax["week1Month1"] == "No (cumulative)"
+    assert (tax["totalPay"], tax["totalTax"], tax["studentLoan"]) == (6000.0, 800.0, "Yes (PLAN_2)")
+    declaration = {s["key"]: s for s in leaver["formSections"]}["declaration"]["rows"][0]
+    assert declaration["value"] == "M. Hargreaves, Payroll Manager"
+
+    ca = PayrollEmployee(organization_id=organization.id, employee_code="MRT-014", name="Aiden Campbell",
+                         country_code="CA", work_state="ON", compliance_fields={"sin": "046454286"},
+                         date_of_joining=date(2025, 1, 6), designation="Support Specialist")
+    db.add(ca)
+    db.commit()
+    for n, (pay_date, recorded) in enumerate(((date(2026, 11, 13), True), (date(2026, 11, 27), True)), start=1):
+        run = PayrollRun(organization_id=organization.id, period_label=f"P{n}", period_start=pay_date - timedelta(days=13),
+                         period_end=pay_date - timedelta(days=6), pay_date=pay_date, status="Approved")
+        db.add(run)
+        db.commit()
+        before = (n - 1) * 2800
+        db.add(PayslipItem(payroll_run_id=run.id, employee_id=ca.id, organization_id=organization.id,
+                           employee_name=ca.name, country_code="CA", gross_pay=2800, social_security=158.59,
+                           esi=45.64, tds=459.85, net_pay=2135.92,
+                           ytd_snapshot={"cpp": {"ytd_before": str(before), "ytd_after": str(before + 2800)},
+                                         "ei": {"ytd_before": str(before), "ytd_after": str(before + 2800)}}))
+        db.commit()
+    t4 = _build_ca_t4_template(db, creator, approver, key="CA-T4-P2")
+    slip = service.generate_uk_employee_report(db, organization.id, t4.id, ca.id, date(2026, 12, 31)).rendered_data
+    boxes = {r["box"]: r["amount"] for r in slip["formSections"][0]["rows"]}
+    assert (boxes["14"], boxes["16"], boxes["18"], boxes["22"]) == (5600.0, 317.18, 91.28, 919.7)
+    assert (boxes["24"], boxes["26"], boxes["44"]) == (5600.0, 5600.0, "Not recorded")
+    t4_details = {d["key"]: d["value"] for d in slip["formDetails"]}
+    assert t4_details["sin"] == "XXX-XXX-286" and t4_details["province"] == "ON"
+    assert t4_details["account"] == "123456789RP0001"
+
+    roe = _build_ca_t4_template(db, creator, approver, key="CA-ROE-P2", report_type="ROE")
+    record = service.generate_uk_employee_report(db, organization.id, roe.id, ca.id, date(2026, 11, 27)).rendered_data
+    by_key = {s["key"]: s for s in record["formSections"]}
+    assert [p["periodEnding"] for p in by_key["block15c"]["rows"]] == ["2026-11-21", "2026-11-07"]
+    assert by_key["block15"]["rows"][1]["entry"] == "$5,600.00"
+    assert {d["key"]: d["value"] for d in record["formDetails"]}["firstDay"] == "2025-01-06"
 
 
 def test_employer_reference_value_and_canada_id_formats():

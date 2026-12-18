@@ -262,6 +262,16 @@ export function buildReportSections(generatedReport) {
       rows: Object.entries(fields).filter(([f]) => f in first[key])
         .map(([f, [label, type]]) => ({ key: f, label, type, value: first[key][f] })),
     }));
+  // UK / Canada certificates (P45, P60, T4, RL-1, ROE) describe their own
+  // details and sections, in the order of the official form.
+  (rendered.formDetails || []).forEach((d) => details.push({ key: d.key, label: d.label, type: d.type, value: d.value }));
+  (rendered.formSections || []).forEach((s) => {
+    if (s.kind === "rows") {
+      blocks.push({ key: s.key, title: s.title, rows: s.rows || [] });
+    } else if (Array.isArray(s.rows) && s.rows.length > 0) {
+      sections.push({ key: s.key, title: s.title, columns: toColumns(s.columns || []), rows: s.rows, note: s.note });
+    }
+  });
   return {
     sections,
     details,

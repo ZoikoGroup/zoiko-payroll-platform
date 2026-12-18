@@ -38,6 +38,8 @@ export const JURISDICTION_TAX_SCHEMAS = {
       { key: "vat_number", label: "VAT Number", pattern: "^\\s*(GB\\s*)?[0-9]{3}\\s?[0-9]{4}\\s?[0-9]{2}\\s*$", example: "GB 123 4567 89", primary: false },
       { key: "paye_reference", label: "Employer PAYE Reference", pattern: "^\\d{3}/[A-Za-z0-9]{1,10}$", example: "123/AB45678", primary: false },
       { key: "accounts_office_reference", label: "Accounts Office Reference", pattern: "^\\d{3}[Pp][A-Za-z]\\d{7}[A-Za-z0-9]$", example: "123PX00012345", primary: false },
+      { key: "signatory_name", label: "Authorised signatory (P45 declaration)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "M. Hargreaves", primary: false, complianceOnly: true },
+      { key: "signatory_title", label: "Signatory title", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Payroll Manager", primary: false, complianceOnly: true },
     ],
   },
   // Canada: all optional; RP account feeds T4 / PD7A / ROE, RQ ID feeds RL-1.

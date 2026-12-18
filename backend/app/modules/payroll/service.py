@@ -14532,6 +14532,13 @@ def _generate_uk_ca_certificate(db: Session, organization_id: int, template, emp
         "validation": warnings,
         **ctx["extra"],
     }
+    # Phase 2: the sample's sections (boxes, tax details, Block 15C ...) from the same finalized payslips.
+    from app.modules.organizations.models import Organization
+
+    org = db.query(Organization).filter(Organization.id == organization_id).first()
+    employer = {"name": (company.name if company and company.name else None) or (org.organization_name if org else None),
+                "address": (company.address if company and company.address else None)}
+    rendered_data.update(builder.form_sections(template.report_type, employee, rows, ctx, employer, ids))
     return _save_employee_form(db, organization_id, template, employee, ctx["yearLabel"], rendered_data, actor_id)
 
 

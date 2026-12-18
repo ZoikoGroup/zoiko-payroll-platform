@@ -104,6 +104,7 @@ function ReportSections({ report, currencyCode }) {
               </tbody>
             </table>
           </div>
+          {section.note && <p className="px-3 py-2 text-[11px] text-foreground-muted">{section.note}</p>}
           {section.rows.length > 12 && (
             <p className="px-3 py-2 text-[11px] text-foreground-disabled">+ {section.rows.length - 12} more — export for all rows.</p>
           )}

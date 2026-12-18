@@ -236,6 +236,23 @@ JURISDICTION_TAX_SCHEMAS = {
                 "example": "123PX00012345",
                 "primary": False,
             },
+            # P45 employer's declaration (optional; blank prints "—").
+            {
+                "key": "signatory_name",
+                "label": "Authorised signatory (P45 declaration)",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "M. Hargreaves",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_title",
+                "label": "Signatory title",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Payroll Manager",
+                "primary": False,
+                "compliance_only": True,
+            },
         ],
     },
     # Canada: every ID optional (a missing one never blocks sign-up or payroll;

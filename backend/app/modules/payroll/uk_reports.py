@@ -72,3 +72,112 @@ def certificate_context(report_type: str, employee, as_of_date: Optional[date], 
         "warnings": warnings,
         "extra": {"leavingDate": on.isoformat()} if report_type == "P45" else {},
     }
+
+
+# ── Phase 2: the sample's sections, from stored payroll / employee data ──────
+NOT_RECORDED = "Not recorded"
+
+
+def _money(items, column) -> float:
+    return round(sum(float(getattr(i, column, 0) or 0) for i in items), 2)
+
+
+def _split_name(name: str) -> tuple:
+    parts = (name or "").strip().split()
+    return (parts[-1], " ".join(parts[:-1])) if len(parts) > 1 else ((parts[0] if parts else ""), "")
+
+
+def _loan_plan(employee) -> Optional[str]:
+    plan = (getattr(employee, "study_loan_plan", None) or "").strip()
+    return None if not plan or plan.upper() in ("NONE", "NO", "0") else plan
+
+
+def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: dict, employer_ids: dict) -> dict:
+    """formDetails / formSections in the sample's order (P60 page 4, P45 page 5).
+    Every figure is a total of finalized payslips or a value already on the
+    employee record; anything not stored says "Not recorded", never 0."""
+    items = [item for item, _run, _when in rows]
+    surname, forenames = _split_name(employee.name)
+    tax_code = getattr(employee, "tax_code", None) or None
+    ni_letter = getattr(employee, "ni_category", None) or None
+    gross, tax = _money(items, "gross_pay"), _money(items, "tds")
+    refs = ctx["employerReferences"]
+    details = [
+        {"key": "surname", "label": "Surname", "value": surname},
+        {"key": "forenames", "label": "Forenames" if report_type == "P60" else "First names", "value": forenames},
+        {"key": "nino", "label": "National Insurance number", "value": ctx["employeeOverrides"].get("nino")},
+        {"key": "worksNumber", "label": "Works number", "value": getattr(employee, "employee_code", None)},
+        {"key": "payeReference", "label": "Employer's PAYE reference", "value": refs.get("paye_reference")},
+        {"key": "employer", "label": "Employer", "value": ", ".join(v for v in (employer.get("name"), employer.get("address")) if v) or None},
+    ]
+    sections = []
+    if report_type == "P60":
+        details.append({"key": "taxYear", "label": "Tax year to", "value": ctx["periodEnd"].strftime("%d %B %Y")})
+        sections.append({
+            "key": "payAndTax", "title": "Pay and Income Tax details", "kind": "table",
+            "columns": [["item", "", "text"], ["pay", "Pay", "currency"], ["tax", "Tax deducted", "currency"]],
+            "rows": [
+                {"item": "In previous employment(s)", "pay": NOT_RECORDED, "tax": NOT_RECORDED},
+                {"item": "In this employment", "pay": gross, "tax": tax},
+                {"item": "Total for year (this employment)", "pay": gross, "tax": tax},
+            ],
+        })
+        sections.append({
+            "key": "niContributions", "title": "National Insurance contributions in this employment", "kind": "table",
+            "columns": [["niLetter", "NI letter", "text"], ["atLel", "Earnings at the LEL", "currency"],
+                        ["lelToPt", "Earnings above LEL up to PT", "currency"],
+                        ["ptToUel", "Earnings above PT up to UEL", "currency"],
+                        ["contributions", "Employee's contributions", "currency"]],
+            # The LEL / PT / UEL earnings are not stored per payslip yet (Phase 3, D1).
+            "rows": [{"niLetter": ni_letter, "atLel": NOT_RECORDED, "lelToPt": NOT_RECORDED, "ptToUel": NOT_RECORDED,
+                      "contributions": _money(items, "ni_employee")}],
+        })
+        plan = _loan_plan(employee)
+        sections.append({
+            "key": "otherDetails", "title": "Other details", "kind": "rows",
+            "rows": [
+                {"key": "finalTaxCode", "label": "Final tax code", "value": tax_code},
+                {"key": "statutoryPayments", "label": "Statutory payments included in pay above", "value": NOT_RECORDED},
+                {"key": "studentLoan", "label": f"Student loan deductions{f' ({plan})' if plan else ''}", "type": "currency",
+                 "value": _money(items, "study_loan_deduction")},
+                {"key": "postgradLoan", "label": "Postgraduate loan deductions", "type": "currency",
+                 "value": _money(items, "postgrad_loan_deduction")},
+                {"key": "employeePension", "label": "Employee pension contributions", "type": "currency",
+                 "value": _money(items, "employee_pension")},
+                {"key": "employerNi", "label": "Employer National Insurance (for your records)", "type": "currency",
+                 "value": _money(items, "employer_ni")},
+            ],
+        })
+    else:
+        dob = getattr(employee, "date_of_birth", None)
+        details.append({"key": "dateOfBirth", "label": "Date of birth", "value": dob.isoformat() if dob else None})
+        details.append({"key": "leavingDate", "label": "Leaving date", "value": ctx["periodEnd"].isoformat()})
+        last = rows[-1] if rows else None
+        last_pay = (f"{last[2].isoformat()} / Month {last[0].tax_month}" if last and last[0].tax_month
+                    else (last[2].isoformat() if last else None))
+        code = (tax_code or "").upper().replace(" ", "")
+        week1 = None if not code else ("Yes" if code.endswith(("W1", "M1", "X")) else "No (cumulative)")
+        sections.append({
+            "key": "taxDetails", "title": "Tax details at leaving date", "kind": "rows",
+            "rows": [
+                {"key": "taxCode", "label": "Tax code at leaving date", "value": tax_code},
+                {"key": "week1Month1", "label": "Week 1 / Month 1 basis applies", "value": week1},
+                {"key": "lastPay", "label": "Last pay date / tax month in this employment", "value": last_pay},
+                {"key": "totalPay", "label": "Total pay to date in this employment", "type": "currency", "value": gross},
+                {"key": "totalTax", "label": "Total tax to date in this employment", "type": "currency", "value": tax},
+                {"key": "previous", "label": "Pay and tax in previous employment this tax year", "value": NOT_RECORDED},
+                {"key": "studentLoan", "label": "Student loan deductions to continue",
+                 "value": f"Yes ({_loan_plan(employee)})" if _loan_plan(employee) else "No"},
+                {"key": "postgradLoan", "label": "Postgraduate loan deductions to continue",
+                 "value": "Yes" if getattr(employee, "has_postgrad_loan", False) else "No"},
+            ],
+        })
+        signatory = ", ".join(v for v in (employer_ids.get("signatory_name"), employer_ids.get("signatory_title")) if v)
+        sections.append({
+            "key": "declaration", "title": "Employer's declaration", "kind": "rows",
+            "rows": [
+                {"key": "signatory", "label": "Employer", "value": signatory or None},
+                {"key": "date", "label": "Date", "value": date.today().isoformat()},
+            ],
+        })
+    return {"formDetails": details, "formSections": sections}
