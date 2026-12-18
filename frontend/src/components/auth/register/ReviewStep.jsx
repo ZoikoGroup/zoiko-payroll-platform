@@ -1,6 +1,6 @@
 import { Pencil } from "lucide-react";
 
-import { getJurisdictionTaxFields } from "../../../utils/jurisdictionTax";
+import { getRegistrationTaxFields } from "../../../utils/jurisdictionTax";
 import { StepHeading } from "./fields";
 
 function ReviewRow({ label, value }) {
@@ -30,7 +30,7 @@ function ReviewGroup({ title, onEdit, children }) {
 // Step 3: everything entered so far, grouped by the step it came from, each
 // with an Edit link back to that step (the data is kept).
 export default function ReviewStep({ form, phone, social, selectedPlan, onEditStep }) {
-  const taxFields = getJurisdictionTaxFields(form.country);
+  const taxFields = getRegistrationTaxFields(form.country);
   const fullName = `${form.firstName.trim()} ${form.lastName.trim()}`.trim();
   return (
     <div>

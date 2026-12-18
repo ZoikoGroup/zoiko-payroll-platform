@@ -138,7 +138,8 @@ const DETAIL_LABELS = {
   certificateNo: "Certificate no.", employerAddress: "Employer address", deductorCategory: "Category of deductor",
   employeeCode: "Employee ID", designation: "Designation", employeeAddress: "Employee address",
   dateOfJoining: "Date of joining", declarationDate: "Date of declaration", uan: "UAN",
-  periodWithEmployer: "Period with employer", taxRegime: "Tax regime",
+  periodWithEmployer: "Period with employer", taxRegime: "Tax regime", citTdsAddress: "CIT (TDS) address",
+  signatoryName: "Authorised signatory", signatoryDesignation: "Signatory designation", signatoryPlace: "Place",
   taxDepositedInWords: "Tax deposited (in words)", totalTdsInWords: "Total tax deducted (in words)",
 };
 const BLOCKS = [

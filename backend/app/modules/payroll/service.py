@@ -14467,8 +14467,15 @@ def _india_employer_identity(db: Session, organization_id: int) -> dict:
 
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
     org = db.get(Organization, organization_id)
+    import re as _re
+
     identifiers = (company.tax_identifiers or {}) if company else {}
-    tan = (identifiers.get("tan") or (company.tax_no if company else None) or "").strip().upper() or None
+    legacy_tax_no = ((company.tax_no if company else None) or "").strip().upper()
+    # The main tax number mirrors the GSTIN for most India organisations; a GSTIN
+    # is never shown as the TAN (the form then says the TAN is missing instead).
+    if _re.fullmatch(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", legacy_tax_no):
+        legacy_tax_no = ""
+    tan = (identifiers.get("tan") or legacy_tax_no or "").strip().upper() or None
     pan = (identifiers.get("pan") or "").strip().upper() or None
     # Address: the compliance profile's address when entered, else the organisation's
     # own address / city / state. Blank when neither has one — never invented.
@@ -14476,11 +14483,30 @@ def _india_employer_identity(db: Session, organization_id: int) -> dict:
     if not address and org is not None:
         address = ", ".join(p.strip() for p in (org.address, org.city, org.state) if p and p.strip())
     company_type = (company.type if company else None) or (org.company_type if org is not None else None)
+
+    def _setting(key):
+        value = identifiers.get(key)
+        return str(value).strip() if value and str(value).strip() else None
+
+    # Category: the employer's own setting when entered, else read from the
+    # company type (only clear matches), else blank.
+    category = _INDIA_DEDUCTOR_CATEGORY_LABELS.get(_setting("deductor_category") or "") \
+        or _india_deductor_category(company_type)
     return {
         "employer_name": company.name if company else None, "employer_tax_no": tan, "employer_pan": pan,
-        "employer_address": address or None, "deductor_category": _india_deductor_category(company_type),
+        "employer_address": address or None, "deductor_category": category,
         "organization_code": org.organization_code if org is not None else None,
+        # Form settings (Company Compliance → tax identifiers). Blank (None) until
+        # entered; no form refuses or warns without them.
+        "signatory_name": _setting("signatory_name"), "signatory_designation": _setting("signatory_designation"),
+        "signatory_place": _setting("signatory_place"), "cit_tds_address": _setting("cit_tds_address"),
     }
+
+
+_INDIA_DEDUCTOR_CATEGORY_LABELS = {
+    "COMPANY_NON_GOVERNMENT": "Company (non-government)", "GOVERNMENT": "Government", "FIRM": "Firm",
+    "INDIVIDUAL_HUF": "Individual / HUF", "OTHERS": "Others",
+}
 
 
 def _india_deductor_category(company_type: Optional[str]) -> Optional[str]:
@@ -14635,7 +14661,10 @@ def _india_details_block(employer: dict, details: Optional[dict], extra: Optiona
     """The identification details the India forms print beside the template
     fields (addresses, Employee ID, designation, dates). Values exactly as held;
     None when not on file."""
-    block = {"employerAddress": employer.get("employer_address")}
+    block = {"employerAddress": employer.get("employer_address"),
+             "signatoryName": employer.get("signatory_name"),
+             "signatoryDesignation": employer.get("signatory_designation"),
+             "signatoryPlace": employer.get("signatory_place")}
     if details is not None:
         block.update({
             "employeeCode": details.get("employee_code"), "designation": details.get("designation"),
@@ -14771,6 +14800,7 @@ def generate_india_form_130(
         "employeeId": employee.id, "employeeName": employee.name, "values": values,
         "details": _india_details_block(employer, details, extra={
             "certificateNo": certificate_no, "periodWithEmployer": box_values["period_with_employer"],
+            "citTdsAddress": employer["cit_tds_address"],
             "taxDepositedInWords": box_values["tds_deposited_in_words"],
         }),
         "partA": {"employerName": employer["employer_name"], "employerTan": employer["employer_tax_no"],
@@ -15265,11 +15295,16 @@ def _india_employee_form_header(db: Session, organization_id: int, report_templa
 def _india_employee_form_rendered(db: Session, template, employee, header: dict, extra_values: dict, body: dict,
                                   tax_year: str, validation: list, details_extra: Optional[dict] = None) -> dict:
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, {**header, **extra_values})
+    details = _india_details_block(header, header, details_extra)
+    if template.report_type in ("FORM_122", "FORM_124"):
+        # Declarations the employee signs — the employer's signatory is not on them.
+        for key in ("signatoryName", "signatoryDesignation", "signatoryPlace"):
+            details.pop(key, None)
     return {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
         "employer": values, "employerTotals": {**header, **extra_values},
         "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": values,
-                       "details": _india_details_block(header, header, details_extra), **body}],
+                       "details": details, **body}],
         "taxYear": tax_year, "validation": validation, "notes": [INDIA_INTERNAL_REPORT_NOTE],
     }
 

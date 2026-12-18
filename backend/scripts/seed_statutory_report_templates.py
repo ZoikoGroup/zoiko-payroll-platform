@@ -4441,12 +4441,23 @@ _IN_SOURCE_RULES = "Income-tax Act 2025; Income-tax Rules 2026 (G.S.R. 198(E), 2
 
 
 def _in_catalogue_templates():
-    employer = ("employer_info", "Employer Information", [
+    employer_fields = [
         ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
         ("employer_tax_no", "TAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
         ("employer_pan", "Employer PAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
         ("employer_address", "Employer Address", "text", "EMPLOYER_PROFILE", "name", None),
-    ])
+    ]
+    employer = ("employer_info", "Employer Information", employer_fields)
+    # The person responsible for deducting tax signs Forms 130 / 123 / 138
+    # (Company Compliance → tax identifiers; blank until entered).
+    signatory = [
+        ("signatory_name", "Authorised Signatory", "text", "EMPLOYER_PROFILE", "name", None),
+        ("signatory_designation", "Signatory Designation", "text", "EMPLOYER_PROFILE", "name", None),
+        ("signatory_place", "Place", "text", "EMPLOYER_PROFILE", "name", None),
+    ]
+
+    def employer_with(*extra):
+        return ("employer_info", "Employer Information", employer_fields + list(extra))
     employee_fields = [
         ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
         ("employee_pan", "PAN (masked)", "text", "PAYSLIP_ITEM", "pan", None),
@@ -4467,7 +4478,8 @@ def _in_catalogue_templates():
                          "salary and tax computation. Due by 15 June after the tax year. Internal working copy - "
                          "Part A is downloaded from TRACES.",
              components=[
-                 employer,
+                 employer_with(("cit_tds_address", "CIT (TDS) Address", "text", "EMPLOYER_PROFILE", "name", None),
+                               *signatory),
                  employee_with(
                      ("certificate_no", "Certificate No.", "text", "EMPLOYER_PROFILE", "name", None),
                      ("period_with_employer", "Period with Employer", "text", "EMPLOYER_PROFILE", "name", None),
@@ -4507,6 +4519,7 @@ def _in_catalogue_templates():
                      ("employer_pan", "PAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
                      ("employer_address", "Address", "text", "EMPLOYER_PROFILE", "name", None),
                      ("deductor_category", "Category of Deductor", "text", "EMPLOYER_PROFILE", "name", None),
+                     *signatory,
                  ]),
                  ("tax", "Tax", [
                      ("total_amount_paid", "Total Amount Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
@@ -4528,7 +4541,7 @@ def _in_catalogue_templates():
                          "employer's issued valuations; states when there are none, only exempt ones, or valuations "
                          "still pending.",
              components=[
-                 employer, employee,
+                 employer_with(*signatory), employee,
                  ("benefits", "Perquisites & Benefits", [
                      ("salary_excluding_perquisites", "Salary Paid (excluding perquisites)", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                      ("total_gross_salary", "Total Gross Salary", "currency", "PAYSLIP_ITEM", "gross_pay", None),

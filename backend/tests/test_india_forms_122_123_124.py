@@ -310,3 +310,25 @@ def test_form_123_salary_summary_and_form_122_details_and_payroll_impact(db, org
     assert data["details"]["dateOfJoining"] == "2026-10-01"
     assert data["details"]["uan"] == "101234567890"
     assert data["details"]["declarationDate"] is not None
+
+
+def test_form_124_never_shows_the_employer_signatory_form_123_does(db, organization):
+    """Forms 122 / 124 are signed by the employee; the employer's signatory
+    (Company Compliance setting) is shown on Form 123 only."""
+    from app.modules.payroll.models import CompanyComplianceDetails
+
+    approver = _make_approver(db, "approver_p2sig@test.example.com")
+    creator = _make_approver(db, "creator_p2sig@test.example.com")
+    db.add(CompanyComplianceDetails(organization_id=organization.id, name="Acme India", tax_no="BLRA12345B",
+                                    jurisdiction_country="IN", jurisdiction_state="",
+                                    tax_identifiers={"signatory_name": "A. Kumar", "signatory_place": "Pune"}))
+    db.commit()
+    emp = _make_in_employee(db, organization.id, "SIG124")
+    service.create_salary_tds_claim(db, organization.id, emp.id, "2026-27", "SECTION_80C", Decimal("1000"))
+    f124 = _active_in_template(db, "FORM_124", "IN-FORM-124-P2", creator, approver)
+    f123 = _active_in_template(db, "FORM_123", "IN-FORM-123-P2", creator, approver)
+    d124 = service.generate_india_form_124(db, organization.id, f124.id, emp.id, "2026-27").rendered_data
+    assert "signatoryName" not in d124["employees"][0]["details"]
+    d123 = service.generate_india_form_123(db, organization.id, f123.id, emp.id, "2026-27").rendered_data
+    assert d123["employees"][0]["details"]["signatoryName"] == "A. Kumar"
+    assert d123["employees"][0]["details"]["signatoryPlace"] == "Pune"

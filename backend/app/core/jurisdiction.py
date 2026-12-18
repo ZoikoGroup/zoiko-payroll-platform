@@ -125,6 +125,63 @@ JURISDICTION_TAX_SCHEMAS = {
                 "example": "U72200TG2020PTC123456",
                 "primary": False,
             },
+            # TAN — the Tax Deduction Account Number every salary TDS form
+            # (Forms 122-138) prints. Optional, like every ID above.
+            {
+                "key": "tan",
+                "label": "TAN",
+                "pattern": r"^[A-Z]{4}[0-9]{5}[A-Z]$",
+                "example": "BLRA12345B",
+                "primary": False,
+            },
+            # Salary TDS form settings (sample-PDF Phase 2, 2026-12-18): who signs
+            # the forms, where, the CIT (TDS) address and the deductor category.
+            # All optional and blank until entered — nothing requires them and no
+            # form refuses without them. compliance_only: kept off sign-up and
+            # never used as the organisation's main tax number. Free-text
+            # patterns refuse only markup characters, so normal punctuation in a
+            # name or address never stops the Company Compliance form saving.
+            {
+                "key": "signatory_name",
+                "label": "Authorised signatory (person responsible for TDS)",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "A. Kumar",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_designation",
+                "label": "Signatory designation",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Manager - Payroll",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_place",
+                "label": "Place of signing",
+                "pattern": r"^[^<>{}\r\n]{2,60}$",
+                "example": "Hyderabad",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "cit_tds_address",
+                "label": "CIT (TDS) address",
+                "pattern": r"^[^<>{}\r\n]{5,300}$",
+                "example": "Commissioner of Income-tax (TDS), Aayakar Bhavan, Hyderabad - 500004",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "deductor_category",
+                "label": "Category of deductor",
+                "pattern": r"^(COMPANY_NON_GOVERNMENT|GOVERNMENT|FIRM|INDIVIDUAL_HUF|OTHERS)$",
+                "example": "COMPANY_NON_GOVERNMENT",
+                "primary": False,
+                "compliance_only": True,
+                "options": ["COMPANY_NON_GOVERNMENT", "GOVERNMENT", "FIRM", "INDIVIDUAL_HUF", "OTHERS"],
+            },
         ],
     },
     "US": {
@@ -1050,9 +1107,13 @@ def primary_tax_value(country, identifiers) -> Optional[str]:
         value = identifiers.get(primary["key"])
         if value:
             return str(value).strip()
-    # Fallback: any non-empty value in field order.
-    for key in get_jurisdiction_field_keys(country):
-        value = identifiers.get(key)
+    # Fallback: any non-empty identifier in field order — never a form setting
+    # (compliance_only: e.g. India's signatory name), which is not a tax number.
+    schema = get_jurisdiction_schema(country)
+    for field in (schema["fields"] if schema else []):
+        if field.get("compliance_only"):
+            continue
+        value = identifiers.get(field["key"])
         if value:
             return str(value).strip()
     return None

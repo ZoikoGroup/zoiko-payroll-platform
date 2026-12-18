@@ -2918,6 +2918,70 @@ def test_india_form_138_one_row_per_employee_interest_and_match_status(db, organ
     assert again["reconciliation"]["matchStatus"] == "NOT_MATCHED"
 
 
+def test_india_form_settings_blank_by_default_then_shown_once_entered(db, organization):
+    """Sample-PDF Phase 2: signatory / place / CIT (TDS) address / category are
+    optional company settings. Blank: every form still generates, no warning
+    added. Entered: shown on Forms 130 and 138; an explicit category beats the
+    one read from the company type; a GSTIN in the main tax number is never the TAN."""
+    creator = _make_user(db, "creator_inp2@test.example.com")
+    approver = _make_user(db, "approver_inp2@test.example.com")
+    company = _make_company(db, organization.id, country="IN")
+    company.type = "Private Limited Company"
+    company.tax_identifiers = {"tan": "BLRA12345B"}
+    db.commit()
+    employee = _in_employee(db, organization.id, "INP2", "Asha")
+    _in_payslip(db, organization.id, employee.id, date(2026, 10, 31), Decimal("1000"), name="Asha")
+    f130 = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-P2")
+    f138 = _build_india_form_138_template(db, creator, approver, key="IN-FORM-138-P2")
+
+    blank = service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27").rendered_data
+    details = blank["employees"][0]["details"]
+    assert (details["signatoryName"], details["signatoryPlace"], details["citTdsAddress"]) == (None, None, None)
+    assert not any("signator" in v["message"].lower() for v in blank["validation"])
+    blank138 = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q3").rendered_data
+    assert blank138["details"]["deductorCategory"] == "Company (non-government)"   # from the company type
+
+    company.tax_identifiers = {"tan": "BLRA12345B", "signatory_name": "Meena Krishnan, CA",
+                               "signatory_designation": "Manager - Payroll", "signatory_place": "Hyderabad",
+                               "cit_tds_address": "Aayakar Bhavan, Hyderabad - 500004",
+                               "deductor_category": "OTHERS"}
+    db.commit()
+    filled = service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27").rendered_data
+    details = filled["employees"][0]["details"]
+    assert details["signatoryName"] == "Meena Krishnan, CA"
+    assert details["signatoryDesignation"] == "Manager - Payroll"
+    assert details["citTdsAddress"] == "Aayakar Bhavan, Hyderabad - 500004"
+    filled138 = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q3").rendered_data
+    assert filled138["details"]["deductorCategory"] == "Others"
+    assert filled138["details"]["signatoryPlace"] == "Hyderabad"
+
+    # A GSTIN mirrored into the main tax number is not a TAN.
+    company.tax_identifiers = {}
+    company.tax_no = "36AAACI1234F1Z9"
+    db.commit()
+    with pytest.raises(BadRequestException, match="TAN is missing"):
+        service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27")
+
+
+def test_india_tax_identifier_schema_tan_and_optional_form_settings():
+    from app.core.jurisdiction import primary_tax_value, validate_tax_identifiers
+
+    normalized, errors = validate_tax_identifiers("IN", {
+        "tan": "BLRA12345B", "signatory_name": "Meena Krishnan, CA", "signatory_place": "Hyderabad",
+        "cit_tds_address": "Aayakar Bhavan, Basheerbagh, Hyderabad - 500004", "deductor_category": "GOVERNMENT",
+    })
+    assert errors == []
+    assert normalized["tan"] == "BLRA12345B" and normalized["deductor_category"] == "GOVERNMENT"
+    # Blank settings are simply not stored — nothing is required.
+    assert validate_tax_identifiers("IN", {"signatory_name": "", "tan": ""}) == ({}, [])
+    _n, errors = validate_tax_identifiers("IN", {"tan": "BLR12345", "signatory_name": "<script>",
+                                                  "deductor_category": "PSU"})
+    assert {e["key"] for e in errors} == {"tan", "signatory_name", "deductor_category"}
+    # A form setting is never mirrored as the organisation's main tax number.
+    assert primary_tax_value("IN", {"signatory_name": "Meena Krishnan"}) is None
+    assert primary_tax_value("IN", {"tan": "BLRA12345B", "signatory_name": "Meena"}) == "BLRA12345B"
+
+
 def test_india_deductor_category_maps_only_clear_company_types():
     assert service._india_deductor_category("Private Limited Company") == "Company (non-government)"
     assert service._india_deductor_category("Central Government") == "Government"

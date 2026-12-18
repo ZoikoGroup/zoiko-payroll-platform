@@ -8,7 +8,7 @@ import {
 } from "../../service/orgAdminService";
 import { useOrganization } from "../../context/OrganizationContext";
 import { X, CheckCircle, AlertTriangle, RefreshCw, Upload } from "lucide-react";
-import { getJurisdictionTaxFields, getJurisdictionCode } from "../../utils/jurisdictionTax";
+import { getRegistrationTaxFields, getJurisdictionCode } from "../../utils/jurisdictionTax";
 import { getCurrencyForJurisdiction, getCurrencyInfo, getCurrencySelectOptions } from "../../utils/currency";
 
 const styles = `
@@ -616,7 +616,7 @@ export default function OrgAdminOrganizationPage() {
   // structured tax_identifiers (e.g. India GSTIN/PAN/CIN), show each labelled
   // row; otherwise fall back to the legacy single tax_no.
   const orgTaxIds = (org.tax_identifiers || {});
-  const orgTaxFields = getJurisdictionTaxFields(getJurisdictionCode(org.country));
+  const orgTaxFields = getRegistrationTaxFields(getJurisdictionCode(org.country));
   const orgTaxRows = orgTaxFields
     .map((f) => (orgTaxIds[f.key] ? { label: f.label, value: orgTaxIds[f.key] } : null))
     .filter(Boolean);

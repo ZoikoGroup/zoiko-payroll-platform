@@ -113,6 +113,7 @@ export default function CompliancePage() {
   const viewedMeta = getCountryMeta(viewedCountry);
   const countryMeta = getCountryMeta(companyDetails.jurisdictionCountry || defaultCountry);
   const taxIdsDisplay = getJurisdictionTaxFields(companyDetails.jurisdictionCountry)
+    .filter((f) => !f.complianceOnly)   // the summary lists IDs, not form settings
     .map((f) => (companyDetails.taxIdentifiers?.[f.key] ? `${f.label}: ${companyDetails.taxIdentifiers[f.key]}` : null))
     .filter(Boolean)
     .join(" · ");
