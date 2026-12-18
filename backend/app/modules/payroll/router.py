@@ -2306,6 +2306,29 @@ def payslip_summary(
 
 
 @payroll_router.get(
+    "/payslips/deduction-check", summary="This organization's payslips that carry a LOP deduction or an employee LWF",
+)
+def payslips_deduction_check_list(limit: int = Query(200, ge=1, le=500), db: Session = Depends(get_db),
+                                  current_user=Depends(get_current_user)):
+    """Read-only (QA 2026-12-15): the payslips whose Total Deductions include LOP / LWF, amounts and ids only."""
+    from app.modules.billing import qa_diagnostics
+
+    return qa_diagnostics.payslips_with_lop_or_lwf(db, organization_id=current_user.organization_id, limit=limit)
+
+
+@payroll_router.get(
+    "/payslips/{payslip_id}/deduction-check", summary="Which components make up one payslip's Total Deductions",
+)
+def payslip_deduction_check(payslip_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Read-only (QA 2026-12-15): is the old hidden gap now explained by LOP / LWF? Own organization's payslips only."""
+    from app.modules.billing import qa_diagnostics
+
+    result = qa_diagnostics.payslip_by_id(db, payslip_id, current_user.organization_id)
+    _payslip_audit(db, current_user, "viewed", [payslip_id])
+    return result
+
+
+@payroll_router.get(
     "/payslips/{payslip_id}", response_model=PayslipItemResponse, response_model_by_alias=True,
     summary="Get a single payslip",
 )

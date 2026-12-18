@@ -84,8 +84,8 @@ function CompanyLogoField({ addToast }) {
     e.target.value = "";
     if (!file) return;
     const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
-    if (!["image/jpeg", "image/jpg", "image/svg+xml"].includes(file.type) || ![".jpg", ".jpeg", ".svg"].includes(ext)) {
-      addToast?.("Logo must be a JPG or SVG image.", "error");
+    if (!["image/jpeg", "image/jpg", "image/png", "image/svg+xml"].includes(file.type) || ![".jpg", ".jpeg", ".png", ".svg"].includes(ext)) {
+      addToast?.("Logo must be a JPG, PNG or SVG image.", "error");
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
@@ -123,13 +123,13 @@ function CompanyLogoField({ addToast }) {
           {uploading ? "Uploading…" : organization?.logo_data_uri ? "Replace logo" : "Upload logo"}
           <input
             type="file"
-            accept="image/jpeg,image/jpg,.jpg,.jpeg,.svg,image/svg+xml"
+            accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png,.svg,image/svg+xml"
             onChange={handleLogoChange}
             disabled={uploading}
             style={{ display: "none" }}
           />
         </label>
-        <p className="text-[11px] text-foreground-muted mt-1.5">JPG or SVG only, up to 2 MB. Appears in the app header.</p>
+        <p className="text-[11px] text-foreground-muted mt-1.5">JPG, PNG or SVG, up to 2 MB. Appears in the app header.</p>
       </div>
     </div>
   );

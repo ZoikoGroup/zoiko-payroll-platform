@@ -347,7 +347,9 @@ def _ensure_stripe_price(db: Session, version: BillingPlanVersion, plan: Billing
             f"No published price exists in the catalog for plan {plan.code}. "
             "Run scripts/seed_price_catalog.py (or publish a price) before offering checkout."
         )
-    product_name = f"{plan.name} v{version.version}"
+    # What the customer sees on Stripe Checkout and on the invoice line is the Product name: the plan's own name
+    # ("Core"), never the internal plan-version suffix ("Core v2"). The version stays in the Product's metadata.
+    product_name = plan.name
 
     stripe.api_key = settings.STRIPE_SECRET_KEY
     try:
@@ -355,6 +357,7 @@ def _ensure_stripe_price(db: Session, version: BillingPlanVersion, plan: Billing
         # gets the SAME Product/Price back instead of minting duplicates.
         product = stripe.Product.create(
             name=product_name,
+            metadata={"plan_code": plan.code, "plan_version_id": str(version.id), "plan_version": str(version.version)},
             idempotency_key=idem_key("product", version.id, product_name),
         )
         price = stripe.Price.create(

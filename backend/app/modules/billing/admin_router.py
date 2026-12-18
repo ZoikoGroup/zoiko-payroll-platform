@@ -501,6 +501,30 @@ def send_billing_email_test(body: BillingEmailTest, current_user=Depends(get_cur
     return {"sent_to": current_user.email, "ok": bool(ok)}
 
 
+# ── QA 2026-12-15 diagnostics (read-only) ───────────────────────────────────
+
+@router.get("/diagnostics/country-mismatch")
+def diagnostics_country_mismatch(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Organizations whose registered country disagrees with their entitled (primary) country (Bug 44 exposure)."""
+    from app.modules.billing import qa_diagnostics
+
+    return qa_diagnostics.country_mismatch_orgs(db)
+
+
+@router.get("/diagnostics/plan-changes-before-fix")
+def diagnostics_plan_changes_before_fix(cutover: Optional[str] = Query(None, description="ISO time; default = the pay-first fix"),
+                                        current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Plan changes applied before the pay-first fix, with the invoices issued since (Bug 46 exposure)."""
+    from datetime import datetime as _dt
+    from app.modules.billing import qa_diagnostics
+
+    try:
+        when = _dt.fromisoformat(cutover) if cutover else None
+    except ValueError:
+        raise BadRequestException("cutover must be an ISO date/time, e.g. 2026-12-16T05:39:00")
+    return qa_diagnostics.plan_changes_before_fix(db, when)
+
+
 @router.get("/organizations/{organization_id}/invoices")
 def list_organization_invoices(
     organization_id: int,

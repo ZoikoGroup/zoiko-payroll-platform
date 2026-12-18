@@ -755,6 +755,11 @@ export const getPayslipById = async (id) => {
   return await api.get(`/api/payroll/payslips/${id}`);
 };
 
+/** Read-only: what makes up one payslip's Total Deductions (own organization only). */
+export const getPayslipDeductionCheck = (id) => api.get(`/api/payroll/payslips/${id}/deduction-check`);
+/** Read-only: this organization's payslips that carry a LOP deduction or an employee LWF. */
+export const getPayslipsDeductionCheckList = () => api.get("/api/payroll/payslips/deduction-check");
+
 // Opens the payslip PDF in a new tab (the browser's own viewer prints it).
 export const openPayslipPdf = async (payslip) => {
   const token = getAccessToken();
