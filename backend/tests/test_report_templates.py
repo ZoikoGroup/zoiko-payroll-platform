@@ -1950,6 +1950,97 @@ def test_uk_ca_certificates_show_the_sample_sections_from_stored_payroll(db, org
     assert {d["key"]: d["value"] for d in record["formDetails"]}["firstDay"] == "2025-01-06"
 
 
+def test_uk_ca_statutory_records_are_checked_reversed_not_edited_and_reach_the_reports(db, organization):
+    """Phase 3: the typed-in records (previous employment, P11D benefit, ROE
+    details, CRA payment) are checked, one active per employee + period for
+    previous employment / ROE, corrected only by reversal, kept per
+    organisation, and read by the P60 / P45 / ROE."""
+    from app.modules.organizations.models import Organization
+    from app.modules.payroll import statutory_records as records
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem, PayrollStatutoryRecord
+
+    creator = _make_user(db, "creator_p3@test.example.com")
+    approver = _make_user(db, "approver_p3@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS, tax_identifiers=dict(CA_IDS["tax_identifiers"]))
+    uk = _uk_employee(db, organization.id, "UKP3", "Priya Sharma", tax_code="1257L")
+    _uk_payslip(db, organization.id, uk, date(2026, 11, 27))
+    ca = PayrollEmployee(organization_id=organization.id, employee_code="CAP3", name="Noah Bergeron", country_code="CA")
+    db.add(ca)
+    db.commit()
+
+    with pytest.raises(BadRequestException, match="written like 2026-27"):
+        records.record(db, organization.id, record_type="UK_PREVIOUS_EMPLOYMENT", period_key="2026",
+                       employee_id=uk.id, data={"pay": 1000, "tax": 100})
+    with pytest.raises(BadRequestException, match="is not a UK employee"):
+        records.record(db, organization.id, record_type="UK_PREVIOUS_EMPLOYMENT", period_key="2026-27",
+                       employee_id=ca.id, data={"pay": 1000, "tax": 100})
+    with pytest.raises(BadRequestException, match="at least 0"):
+        records.record(db, organization.id, record_type="UK_PREVIOUS_EMPLOYMENT", period_key="2026-27",
+                       employee_id=uk.id, data={"pay": -5, "tax": 0})
+    first = records.record(db, organization.id, record_type="UK_PREVIOUS_EMPLOYMENT", period_key="2026-27",
+                           employee_id=uk.id, data={"pay": "4000", "tax": "300.5", "employerName": "Old Co"})
+    assert first["active"][0]["data"]["pay"] == 4000.0 and first["active"][0]["employeeName"] == "Priya Sharma"
+    with pytest.raises(BadRequestException, match="Reverse it first"):
+        records.record(db, organization.id, record_type="UK_PREVIOUS_EMPLOYMENT", period_key="2026-27",
+                       employee_id=uk.id, data={"pay": 5000, "tax": 400})
+
+    p60 = _build_uk_p60_template(db, creator, approver, key="UK-P60-P3")
+    rows = {r["item"]: r for r in {s["key"]: s for s in service.generate_uk_employee_report(
+        db, organization.id, p60.id, uk.id, date(2027, 4, 5)).rendered_data["formSections"]}["payAndTax"]["rows"]}
+    assert (rows["In previous employment(s)"]["pay"], rows["Total for year"]["pay"]) == (4000.0, 7000.0)
+    assert rows["Total for year"]["tax"] == 700.5
+
+    reversed_view = records.reverse(db, organization.id, first["active"][0]["id"], "Typed the wrong year")
+    assert reversed_view["active"] == [] and [h["status"] for h in reversed_view["history"]] == ["RECORDED", "REVERSED"]
+    with pytest.raises(BadRequestException, match="already reversed"):
+        records.reverse(db, organization.id, first["active"][0]["id"], "again")
+    assert db.query(PayrollStatutoryRecord).count() == 2                         # nothing deleted
+
+    with pytest.raises(BadRequestException, match="letter from A to N"):
+        records.record(db, organization.id, record_type="UK_P11D_BENEFIT", period_key="2026-27", employee_id=uk.id,
+                       data={"section": "Z", "cashEquivalent": 1680})
+    records.record(db, organization.id, record_type="UK_P11D_BENEFIT", period_key="2026-27", employee_id=uk.id,
+                   data={"section": "f", "description": "Electric car", "cashEquivalent": 1680})
+    records.record(db, organization.id, record_type="UK_P11D_BENEFIT", period_key="2026-27", employee_id=uk.id,
+                   data={"section": "I", "description": "Private medical", "cashEquivalent": 1350})
+    assert len(records.active_records(db, organization.id, "UK_P11D_BENEFIT", "2026-27", uk.id)) == 2
+
+    run = PayrollRun(organization_id=organization.id, period_label="Nov", period_start=date(2026, 11, 8),
+                     period_end=date(2026, 11, 21), pay_date=date(2026, 11, 27), status="Paid")
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=ca.id, organization_id=organization.id,
+                       employee_name=ca.name, country_code="CA", gross_pay=2400, net_pay=2000))
+    db.commit()
+    with pytest.raises(BadRequestException, match="reason code"):
+        records.record(db, organization.id, record_type="CA_ROE_DETAILS", period_key="2026-11-20", employee_id=ca.id,
+                       data={"reasonCode": "X"})
+    records.record(db, organization.id, record_type="CA_ROE_DETAILS", period_key="2026-11-20", employee_id=ca.id,
+                   data={"serialNumber": "A12345678", "reasonCode": "e", "recall": "NOT_RETURNING",
+                         "totalInsurableHours": 2080, "hoursByPeriod": ["80"], "vacationPay": 2496,
+                         "comments": "Relocating"})
+    roe = _build_ca_t4_template(db, creator, approver, key="CA-ROE-P3", report_type="ROE")
+    record = service.generate_uk_employee_report(db, organization.id, roe.id, ca.id, date(2026, 11, 20)).rendered_data
+    details = {d["key"]: d["value"] for d in record["formDetails"]}
+    assert (details["serial"], details["recall"]) == ("A12345678", "Not returning")
+    blocks = {r["block"]: r["entry"] for r in {s["key"]: s for s in record["formSections"]}["block15"]["rows"]}
+    assert (blocks["15A"], blocks["16"], blocks["17A"], blocks["18"]) == ("2,080", "E – Quit", "$2,496.00", "Relocating")
+
+    with pytest.raises(BadRequestException, match="cannot be in the future"):
+        records.record(db, organization.id, record_type="CA_REMITTANCE_PAYMENT", period_key="2026-11",
+                       data={"amount": 6211.22, "paidDate": "2099-01-01"})
+    paid = records.record(db, organization.id, record_type="CA_REMITTANCE_PAYMENT", period_key="2026-11",
+                          data={"amount": 6211.22, "paidDate": "2026-12-14", "confirmationNumber": "CA-9847"})
+    assert paid["active"][0]["employeeId"] is None
+
+    other = Organization(organization_name="Other Org", organization_code="OTHERP3", country="Canada")
+    db.add(other)
+    db.commit()
+    assert records.list_records(db, other.id, "CA_REMITTANCE_PAYMENT", "2026-11")["active"] == []
+    with pytest.raises(NotFoundException):
+        records.reverse(db, other.id, paid["active"][0]["id"], "not mine")
+
+
 def test_employer_reference_value_and_canada_id_formats():
     from app.core.jurisdiction import validate_tax_identifiers
 

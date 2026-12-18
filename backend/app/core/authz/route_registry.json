@@ -5835,6 +5835,7 @@
     "payroll_generated_reports",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
    ],
@@ -5860,6 +5861,7 @@
     "payroll_generated_reports",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
    ],
@@ -5885,6 +5887,7 @@
     "payroll_generated_reports",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
    ],
@@ -6392,6 +6395,7 @@
     "payroll_generated_reports",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
    ],
@@ -8367,6 +8371,7 @@
     "payroll_generated_reports",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
    ],
@@ -8472,6 +8477,7 @@
     "payroll_generated_reports",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
    ],
@@ -21412,6 +21418,7 @@
    "note": "token-scoped single-employee payslip link; hashed token is the capability, no enumeration",
    "scan_worker_tables": [
     "payroll_employees",
+    "payroll_statutory_records",
     "payslip_access_events",
     "payslip_audit_events",
     "payslip_items",
@@ -21432,6 +21439,8 @@
    "retired_reason": null,
    "note": "token-scoped acknowledgement of receipt; never proof of payment",
    "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_statutory_records",
     "payslip_access_events",
     "payslip_audit_events",
     "payslip_items",
@@ -21454,6 +21463,7 @@
     "payroll_employees",
     "payroll_mx_cfdi_documents",
     "payroll_mx_payment_items",
+    "payroll_statutory_records",
     "payslip_access_events",
     "payslip_audit_events",
     "payslip_items",
@@ -24233,6 +24243,67 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/statutory-records",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "statutory-records",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_statutory_records"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/statutory-records",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "statutory-records",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_statutory_records"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/statutory-records/{record_id}/reverse",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "reverse",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_statutory_records"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/sweden/leave-ledgers",
    "data_class": "worker",
    "action": "read",
@@ -25182,6 +25253,7 @@
     "payroll_generated_reports",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
    ],
@@ -25460,6 +25532,7 @@
     "payroll_generated_reports",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
    ],

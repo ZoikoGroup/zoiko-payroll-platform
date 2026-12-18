@@ -1,0 +1,232 @@
+"""UK / Canada statutory records (reports Phase 3, 2026-12-18).
+
+Facts the P45 / P60 / P11D / ROE / T4 Summary need that payroll does not
+produce, typed in by the payroll operator from the source document:
+
+- UK_PREVIOUS_EMPLOYMENT  pay and tax from a previous job this tax year (P45 part 3)
+- UK_P11D_BENEFIT         one benefit in kind, as its cash equivalent (Zoiko does not value benefits)
+- CA_ROE_DETAILS          the ROE facts for one interruption of earnings
+- CA_REMITTANCE_PAYMENT   a payment made to the CRA for a month's source deductions
+
+Recorded only: a wrong entry is corrected by a reversal row (reverses_id),
+never edited or deleted. Nothing here is read by the tax calculation, and a
+missing record never blocks payroll - the report shows "Not recorded".
+"""
+import re
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from typing import Optional
+
+from sqlalchemy.orm import Session
+
+from app.core.authz.scopes import organization_scoped
+from app.core.exceptions import BadRequestException, NotFoundException
+from app.modules.payroll.models import PayrollEmployee, PayrollStatutoryRecord
+
+UK_TAX_YEAR = re.compile(r"(\d{4})-(\d{2})")
+
+# ROE Block 16 reason codes (Service Canada).
+ROE_REASON_CODES = {
+    "A": "Shortage of work / end of contract or season", "B": "Strike or lockout", "C": "Return to school",
+    "D": "Illness or injury", "E": "Quit", "F": "Maternity", "G": "Retirement", "H": "Work-sharing",
+    "J": "Apprentice training", "K": "Other", "M": "Dismissal or suspension", "N": "Leave of absence",
+    "P": "Parental", "Z": "Compassionate care / family caregiver",
+}
+
+# P11D sections A-N (HMRC).
+P11D_SECTIONS = {
+    "A": "Assets transferred", "B": "Payments made on behalf of employee", "C": "Vouchers and credit cards",
+    "D": "Living accommodation", "E": "Mileage allowance payments", "F": "Cars and car fuel", "G": "Vans",
+    "H": "Loans", "I": "Private medical treatment or insurance", "J": "Qualifying relocation expenses",
+    "K": "Services supplied", "L": "Assets placed at employee's disposal", "M": "Other items",
+    "N": "Expenses payable by the employer",
+}
+
+RECORD_TYPES = {
+    # type: (country, needs an employee, period key description)
+    "UK_PREVIOUS_EMPLOYMENT": ("UK", True, "UK tax year, e.g. 2026-27"),
+    "UK_P11D_BENEFIT": ("UK", True, "UK tax year, e.g. 2026-27"),
+    "CA_ROE_DETAILS": ("CA", True, "last day for which paid, e.g. 2026-11-20"),
+    "CA_REMITTANCE_PAYMENT": ("CA", False, "remittance month, e.g. 2026-11"),
+}
+
+
+def _amount(data: dict, key: str, label: str, *, required: bool = True, positive: bool = False) -> Optional[float]:
+    raw = data.get(key)
+    if raw in (None, ""):
+        if required:
+            raise BadRequestException(f"{label} is required.")
+        return None
+    try:
+        value = Decimal(str(raw))
+    except (InvalidOperation, ValueError):
+        raise BadRequestException(f"{label} must be a number.")
+    if value < 0 or (positive and value == 0):
+        raise BadRequestException(f"{label} must be {'more than' if positive else 'at least'} 0.")
+    return float(round(value, 2))
+
+
+def _text(data: dict, key: str, limit: int = 200) -> Optional[str]:
+    value = str(data.get(key) or "").strip()
+    if re.search(r"[<>{}]", value):
+        raise BadRequestException(f"{key} contains characters that are not allowed.")
+    return value[:limit] or None
+
+
+def _iso_date(value, label: str, *, required: bool = True) -> Optional[str]:
+    if value in (None, ""):
+        if required:
+            raise BadRequestException(f"{label} is required.")
+        return None
+    try:
+        parsed = value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+    except ValueError:
+        raise BadRequestException(f"{label} must be a date (YYYY-MM-DD).")
+    return parsed.isoformat()
+
+
+def _check_period(record_type: str, period_key: str) -> str:
+    key = (period_key or "").strip()
+    if record_type.startswith("UK_"):
+        match = UK_TAX_YEAR.fullmatch(key)
+        if not match or (int(match.group(1)) + 1) % 100 != int(match.group(2)):
+            raise BadRequestException("The tax year must be written like 2026-27.")
+    elif record_type == "CA_REMITTANCE_PAYMENT":
+        if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", key):
+            raise BadRequestException("The remittance month must be written like 2026-11.")
+    else:
+        key = _iso_date(key, "The last day for which paid")
+    return key
+
+
+def _clean_data(record_type: str, data: dict) -> dict:
+    data = data or {}
+    if record_type == "UK_PREVIOUS_EMPLOYMENT":
+        return {"pay": _amount(data, "pay", "Pay in previous employment"),
+                "tax": _amount(data, "tax", "Tax in previous employment"),
+                "employerName": _text(data, "employerName"), "payeReference": _text(data, "payeReference", 20),
+                "leavingDate": _iso_date(data.get("leavingDate"), "Leaving date", required=False)}
+    if record_type == "UK_P11D_BENEFIT":
+        section = str(data.get("section") or "").strip().upper()
+        if section not in P11D_SECTIONS:
+            raise BadRequestException("The P11D section must be a letter from A to N.")
+        return {"section": section, "description": _text(data, "description", 300),
+                "cashEquivalent": _amount(data, "cashEquivalent", "Cash equivalent", positive=True)}
+    if record_type == "CA_ROE_DETAILS":
+        reason = str(data.get("reasonCode") or "").strip().upper()
+        if reason not in ROE_REASON_CODES:
+            raise BadRequestException("The ROE reason code (Block 16) must be one of "
+                                      + ", ".join(ROE_REASON_CODES) + ".")
+        recall = str(data.get("recall") or "UNKNOWN").strip().upper()
+        if recall not in ("UNKNOWN", "NOT_RETURNING"):
+            recall = _iso_date(recall, "Expected date of recall")
+        hours = data.get("hoursByPeriod") or []
+        if not isinstance(hours, list):
+            raise BadRequestException("Hours by pay period must be a list.")
+        return {"serialNumber": _text(data, "serialNumber", 20), "reasonCode": reason, "recall": recall,
+                "totalInsurableHours": _amount(data, "totalInsurableHours", "Total insurable hours", required=False),
+                "hoursByPeriod": [_amount({"h": h}, "h", "Hours in a pay period") for h in hours][:53],
+                "vacationPay": _amount(data, "vacationPay", "Vacation pay", required=False),
+                "comments": _text(data, "comments", 300)}
+    return {"amount": _amount(data, "amount", "Amount remitted", positive=True),
+            "paidDate": _iso_date(data.get("paidDate"), "Date paid"),
+            "confirmationNumber": _text(data, "confirmationNumber", 40)}
+
+
+def _view(row: PayrollStatutoryRecord, employee_names: dict) -> dict:
+    return {"id": row.id, "recordType": row.record_type, "country": row.country, "periodKey": row.period_key,
+            "employeeId": row.employee_id, "employeeName": employee_names.get(row.employee_id),
+            "data": row.data, "status": row.status, "reversesId": row.reverses_id, "reason": row.reason,
+            "createdAt": row.created_at.isoformat() if row.created_at else None}
+
+
+def active_records(db: Session, organization_id: int, record_type: str, period_key: Optional[str] = None,
+                   employee_id: Optional[int] = None) -> list:
+    """RECORDED rows with no reversal - what the reports read."""
+    query = organization_scoped(db, PayrollStatutoryRecord, organization_id).filter(
+        PayrollStatutoryRecord.record_type == record_type)
+    if period_key is not None:
+        query = query.filter(PayrollStatutoryRecord.period_key == period_key)
+    if employee_id is not None:
+        query = query.filter(PayrollStatutoryRecord.employee_id == employee_id)
+    rows = query.order_by(PayrollStatutoryRecord.created_at, PayrollStatutoryRecord.id).all()
+    reversed_ids = {rid for (rid,) in organization_scoped(db, PayrollStatutoryRecord, organization_id)
+                    .filter(PayrollStatutoryRecord.record_type == record_type,
+                            PayrollStatutoryRecord.reverses_id.isnot(None))
+                    .with_entities(PayrollStatutoryRecord.reverses_id).all()}
+    return [r for r in rows if r.status == "RECORDED" and r.id not in reversed_ids]
+
+
+def list_records(db: Session, organization_id: int, record_type: str, period_key: Optional[str] = None,
+                 employee_id: Optional[int] = None) -> dict:
+    if record_type not in RECORD_TYPES:
+        raise BadRequestException(f"Unknown record type {record_type!r}.")
+    query = organization_scoped(db, PayrollStatutoryRecord, organization_id).filter(
+        PayrollStatutoryRecord.record_type == record_type)
+    if period_key:
+        query = query.filter(PayrollStatutoryRecord.period_key == period_key.strip())
+    if employee_id:
+        query = query.filter(PayrollStatutoryRecord.employee_id == employee_id)
+    rows = query.order_by(PayrollStatutoryRecord.created_at, PayrollStatutoryRecord.id).all()
+    names = dict(organization_scoped(db, PayrollEmployee, organization_id)
+                 .filter(PayrollEmployee.id.in_({r.employee_id for r in rows if r.employee_id} or {0}))
+                 .with_entities(PayrollEmployee.id, PayrollEmployee.name).all())
+    active = {r.id for r in active_records(db, organization_id, record_type, period_key.strip() if period_key else None,
+                                           employee_id)}
+    return {"recordType": record_type, "active": [_view(r, names) for r in rows if r.id in active],
+            "history": [_view(r, names) for r in rows],
+            "options": {"roeReasonCodes": ROE_REASON_CODES, "p11dSections": P11D_SECTIONS},
+            "notes": ["Recorded from your own documents - Zoiko does not file these. A wrong entry is "
+                      "corrected by reversing it; nothing is deleted. Payroll never depends on these records."]}
+
+
+def record(db: Session, organization_id: int, *, record_type: str, period_key: str, data: dict,
+           employee_id: Optional[int] = None, actor_id: Optional[int] = None) -> dict:
+    from app.modules.payroll.service import _normalize_country, _resolve_employee_country
+
+    if record_type not in RECORD_TYPES:
+        raise BadRequestException(f"Unknown record type {record_type!r}.")
+    country, needs_employee, _period_text = RECORD_TYPES[record_type]
+    period_key = _check_period(record_type, period_key)
+    if needs_employee:
+        employee = (organization_scoped(db, PayrollEmployee, organization_id)
+                    .filter(PayrollEmployee.id == employee_id).first() if employee_id else None)
+        if employee is None:
+            raise NotFoundException("Choose the employee this record is for.")
+        employee_country = _resolve_employee_country(db, organization_id, getattr(employee, "country_code", None))
+        if _normalize_country(employee_country) != country:
+            raise BadRequestException(f"{employee.name} is not a {country} employee ({employee_country}).")
+    else:
+        employee_id = None
+    clean = _clean_data(record_type, data)
+    if record_type in ("UK_PREVIOUS_EMPLOYMENT", "CA_ROE_DETAILS") and active_records(
+            db, organization_id, record_type, period_key, employee_id):
+        raise BadRequestException("A record already exists for this employee and period. Reverse it first, "
+                                  "then record the corrected one.")
+    if record_type == "CA_REMITTANCE_PAYMENT" and date.fromisoformat(clean["paidDate"]) > date.today():
+        raise BadRequestException("The payment date cannot be in the future.")
+    db.add(PayrollStatutoryRecord(organization_id=organization_id, employee_id=employee_id, country=country,
+                                  record_type=record_type, period_key=period_key, data=clean, status="RECORDED",
+                                  created_by_id=actor_id))
+    db.commit()
+    return list_records(db, organization_id, record_type, period_key)
+
+
+def reverse(db: Session, organization_id: int, record_id: int, reason: str, actor_id: Optional[int] = None) -> dict:
+    original = (organization_scoped(db, PayrollStatutoryRecord, organization_id)
+                .filter(PayrollStatutoryRecord.id == record_id).first())
+    if original is None:
+        raise NotFoundException(f"Record {record_id} not found.")
+    if original.status != "RECORDED":
+        raise BadRequestException("Only a recorded entry can be reversed.")
+    if organization_scoped(db, PayrollStatutoryRecord, organization_id).filter(
+            PayrollStatutoryRecord.reverses_id == original.id).first() is not None:
+        raise BadRequestException("This entry is already reversed.")
+    if not (reason or "").strip():
+        raise BadRequestException("Give a reason for the reversal.")
+    db.add(PayrollStatutoryRecord(organization_id=organization_id, employee_id=original.employee_id,
+                                  country=original.country, record_type=original.record_type,
+                                  period_key=original.period_key, data=original.data, status="REVERSED",
+                                  reverses_id=original.id, reason=reason.strip()[:300], created_by_id=actor_id))
+    db.commit()
+    return list_records(db, organization_id, original.record_type, original.period_key)

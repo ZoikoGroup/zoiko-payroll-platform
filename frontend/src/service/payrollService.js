@@ -1816,6 +1816,28 @@ export const reverseIndiaForm138Filing = async (filingId, reason) => {
   return await api.post(`/api/payroll/india/form138-filings/${filingId}/reverse`, { reason });
 };
 
+// UK / Canada statutory records (previous employment, P11D benefit, ROE details,
+// CRA remittance payment) — recorded only, reversed rather than edited.
+export const listStatutoryRecords = async ({ recordType, periodKey, employeeId } = {}) => {
+  const params = new URLSearchParams({ recordType });
+  if (periodKey) params.set("periodKey", periodKey);
+  if (employeeId) params.set("employeeId", String(employeeId));
+  return await api.get(`/api/payroll/statutory-records?${params.toString()}`);
+};
+
+export const recordStatutoryRecord = async ({ recordType, periodKey, employeeId, data }) => {
+  return await api.post("/api/payroll/statutory-records", {
+    record_type: recordType,
+    period_key: periodKey,
+    ...(employeeId ? { employee_id: Number(employeeId) } : {}),
+    data: data || {},
+  });
+};
+
+export const reverseStatutoryRecord = async (recordId, reason) => {
+  return await api.post(`/api/payroll/statutory-records/${recordId}/reverse`, { reason });
+};
+
 export const generateIndiaForm123 = async (payload) => {
   return await api.post("/api/payroll/india/reports/form123", {
     report_template_id: payload.reportTemplateId,

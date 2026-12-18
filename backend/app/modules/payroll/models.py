@@ -11085,6 +11085,38 @@ class PayrollInForm138Filing(Base):
     )
 
 
+class PayrollStatutoryRecord(Base):
+    """Facts a UK / Canada statutory report needs that payroll does not
+    produce, typed in by the payroll operator from the source document (UK/CA
+    reports Phase 3): UK pay / tax from a previous employment (P45 part 3) and
+    P11D benefits (cash equivalent - Zoiko does not value benefits), Canada ROE
+    details (serial, reason code, hours, recall, vacation pay) and CRA
+    remittance payments. Recorded only: a wrong entry is corrected by a
+    reversal row (reverses_id), never edited or deleted. Never read by the tax
+    calculation."""
+    __tablename__ = "payroll_statutory_records"
+
+    id               = Column(Integer, primary_key=True, index=True)
+    organization_id  = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    employee_id      = Column(Integer, ForeignKey("payroll_employees.id", ondelete="CASCADE"), nullable=True, index=True)
+    country          = Column(String(2), nullable=False)             # UK | CA
+    record_type      = Column(String(30), nullable=False)
+    period_key       = Column(String(10), nullable=False)            # "2026-27", "2026-11" or "2026-11-27"
+    data             = Column(JSON, nullable=False)
+    status           = Column(String(10), nullable=False, default="RECORDED")   # RECORDED | REVERSED
+    reverses_id      = Column(Integer, ForeignKey("payroll_statutory_records.id", ondelete="RESTRICT"), nullable=True)
+    reason           = Column(String(300), nullable=True)
+    created_by_id    = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at       = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint("status IN ('RECORDED', 'REVERSED')", name="ck_statutory_record_status"),
+        sa.CheckConstraint("record_type IN ('UK_PREVIOUS_EMPLOYMENT', 'UK_P11D_BENEFIT', 'CA_ROE_DETAILS', "
+                           "'CA_REMITTANCE_PAYMENT')", name="ck_statutory_record_type"),
+        sa.Index("ix_payroll_statutory_records_org_type_period", "organization_id", "record_type", "period_key"),
+    )
+
+
 class PayrollMxSuaPeriod(Base):
     """SUA reconciliation of one IMSS registration × month (B4, MX-033 /
     MX-042): Zoiko's per-worker × per-branch totals against the figures the

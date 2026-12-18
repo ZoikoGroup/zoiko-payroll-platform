@@ -92,7 +92,16 @@ def _loan_plan(employee) -> Optional[str]:
     return None if not plan or plan.upper() in ("NONE", "NO", "0") else plan
 
 
-def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: dict, employer_ids: dict) -> dict:
+def _previous(records: list) -> tuple:
+    """(pay, tax) from the recorded previous employment(s) of the tax year; None when nothing is recorded."""
+    if not records:
+        return None, None
+    return (round(sum(float(r.get("pay") or 0) for r in records), 2),
+            round(sum(float(r.get("tax") or 0) for r in records), 2))
+
+
+def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: dict, employer_ids: dict,
+                  records: Optional[list] = None) -> dict:
     """formDetails / formSections in the sample's order (P60 page 4, P45 page 5).
     Every figure is a total of finalized payslips or a value already on the
     employee record; anything not stored says "Not recorded", never 0."""
@@ -101,6 +110,7 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
     tax_code = getattr(employee, "tax_code", None) or None
     ni_letter = getattr(employee, "ni_category", None) or None
     gross, tax = _money(items, "gross_pay"), _money(items, "tds")
+    prev_pay, prev_tax = _previous(records or [])
     refs = ctx["employerReferences"]
     details = [
         {"key": "surname", "label": "Surname", "value": surname},
@@ -117,9 +127,11 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
             "key": "payAndTax", "title": "Pay and Income Tax details", "kind": "table",
             "columns": [["item", "", "text"], ["pay", "Pay", "currency"], ["tax", "Tax deducted", "currency"]],
             "rows": [
-                {"item": "In previous employment(s)", "pay": NOT_RECORDED, "tax": NOT_RECORDED},
+                {"item": "In previous employment(s)", "pay": NOT_RECORDED if prev_pay is None else prev_pay,
+                 "tax": NOT_RECORDED if prev_tax is None else prev_tax},
                 {"item": "In this employment", "pay": gross, "tax": tax},
-                {"item": "Total for year (this employment)", "pay": gross, "tax": tax},
+                {"item": "Total for year" if prev_pay is not None else "Total for year (this employment only)",
+                 "pay": round(gross + (prev_pay or 0), 2), "tax": round(tax + (prev_tax or 0), 2)},
             ],
         })
         sections.append({
@@ -165,7 +177,9 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                 {"key": "lastPay", "label": "Last pay date / tax month in this employment", "value": last_pay},
                 {"key": "totalPay", "label": "Total pay to date in this employment", "type": "currency", "value": gross},
                 {"key": "totalTax", "label": "Total tax to date in this employment", "type": "currency", "value": tax},
-                {"key": "previous", "label": "Pay and tax in previous employment this tax year", "value": NOT_RECORDED},
+                {"key": "previous", "label": "Pay and tax in previous employment this tax year",
+                 "value": NOT_RECORDED if prev_pay is None
+                 else ("Nil" if not (prev_pay or prev_tax) else f"Pay £{prev_pay:,.2f} / tax £{prev_tax:,.2f}")},
                 {"key": "studentLoan", "label": "Student loan deductions to continue",
                  "value": f"Yes ({_loan_plan(employee)})" if _loan_plan(employee) else "No"},
                 {"key": "postgradLoan", "label": "Postgraduate loan deductions to continue",

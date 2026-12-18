@@ -321,9 +321,9 @@ GET,/api/payroll/brazil/runs/{run_id}/fingerprint,worker,read,fingerprint,org_ad
 GET,/api/payroll/brazil/runs/{run_id}/preflight,worker,read,preflight,org_admin|payroll_admin,tenant,,,payroll_employee_statutory_profiles|payroll_employees|payslip_items,no,
 POST,/api/payroll/canada/reports/employee-form,worker,create,employee-form,org_admin|payroll_admin,tenant,,,payroll_employee_establishments|payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/canada/reports/pd7a,worker,create,pd7a,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
-POST,/api/payroll/canada/reports/rl1,worker,create,rl1,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payslip_items|payslip_revisions,no,
-POST,/api/payroll/canada/reports/roe,worker,create,roe,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payslip_items|payslip_revisions,no,
-POST,/api/payroll/canada/reports/t4,worker,create,t4,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payslip_items|payslip_revisions,no,
+POST,/api/payroll/canada/reports/rl1,worker,create,rl1,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
+POST,/api/payroll/canada/reports/roe,worker,create,roe,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
+POST,/api/payroll/canada/reports/t4,worker,create,t4,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/canada/retiring-allowance/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_employee_establishments|payroll_employees,no,
 POST,/api/payroll/canada/special-payment/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_employee_establishments|payroll_employees,no,
 POST,/api/payroll/canada/td1x-commission/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_employee_establishments|payroll_employees,no,
@@ -350,7 +350,7 @@ GET,/api/payroll/dashboard/breakdowns,worker,read,breakdowns,org_admin|payroll_a
 GET,/api/payroll/dashboard/summary,worker,read,summary,org_admin|payroll_admin|support_temp,tenant,,,payroll_employees|payslip_items,no,
 GET,/api/payroll/dashboard/trend,worker,read,trend,org_admin|payroll_admin|support_temp,tenant,,,payslip_items,no,
 POST,/api/payroll/do/reports/infotep,worker,create,infotep,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
-POST,/api/payroll/do/reports/ir13,worker,create,ir13,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payslip_items|payslip_revisions,no,
+POST,/api/payroll/do/reports/ir13,worker,create,ir13,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/do/reports/ir3,worker,create,ir3,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/do/reports/ir4,worker,create,ir4,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/do/reports/tss-novelties,worker,create,tss-novelties,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports,no,
@@ -452,12 +452,12 @@ POST,/api/payroll/germany/elster-transmissions,tenant_config,create,elster-trans
 GET,/api/payroll/germany/elster-transmissions/{transmission_id},tenant_config,read,elster-transmissions,org_admin|payroll_admin|support_temp,tenant,,,,no,
 POST,/api/payroll/germany/elster-transmissions/{transmission_id}/transmit,tenant_config,create,transmit,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/germany/elster-transmissions/{transmission_id}/validate,tenant_config,create,validate,org_admin|payroll_admin,tenant,,,,no,
-POST,/api/payroll/germany/reports/lohnsteuerbescheinigung,worker,create,lohnsteuerbescheinigung,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payslip_items|payslip_revisions,no,
+POST,/api/payroll/germany/reports/lohnsteuerbescheinigung,worker,create,lohnsteuerbescheinigung,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
 GET,/api/payroll/germany/reports/summary,worker,read,summary,org_admin|payroll_admin|support_temp,tenant,,,payslip_items,no,
 GET,/api/payroll/germany/statutory-configuration-readiness,tenant_config,read,statutory-configuration-readiness,org_admin|payroll_admin|support_temp,tenant,,,,no,
 POST,/api/payroll/guyana/reports/form2,worker,create,form2,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/guyana/reports/form5,worker,create,form5,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
-POST,/api/payroll/guyana/reports/form7b,worker,create,form7b,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payslip_items|payslip_revisions,no,
+POST,/api/payroll/guyana/reports/form7b,worker,create,form7b,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/guyana/reports/nis-schedule,worker,create,nis-schedule,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 GET,/api/payroll/holidays,tenant_config,read,holidays,org_admin|payroll_admin|support_temp,tenant,,,,no,
 POST,/api/payroll/holidays/bulk,tenant_config,create,bulk,org_admin|payroll_admin,tenant,,,,no,
@@ -1114,9 +1114,9 @@ PUT,/api/payroll/pr/withholding-certificates/{certificate_id}/approve,worker,upd
 PUT,/api/payroll/pr/withholding-certificates/{certificate_id}/submit,worker,update,submit,org_admin|payroll_admin,tenant,,,payroll_pr_withholding_certificates,no,
 GET,/api/payroll/public/employee-forms/{token},public,read,employee-forms,,public,,,payroll_employees|payroll_update_form_sends,yes,"token-scoped single-employee public form; the emailed token is the capability, no enumeration"
 POST,/api/payroll/public/employee-forms/{token}/submit,public,approve,submit,,public,,,payroll_employees|payroll_update_form_sends,yes,token-scoped single-employee public form submission; token is the capability
-GET,/api/payroll/public/payslips/{token},public,read,payslips,,public,,,payroll_employees|payslip_access_events|payslip_audit_events|payslip_items|payslip_requests|payslip_revisions,yes,"token-scoped single-employee payslip link; hashed token is the capability, no enumeration"
-POST,/api/payroll/public/payslips/{token}/payslips/{payslip_id}/acknowledge,public,create,acknowledge,,public,,,payslip_access_events|payslip_audit_events|payslip_items|payslip_revisions,yes,token-scoped acknowledgement of receipt; never proof of payment
-GET,/api/payroll/public/payslips/{token}/payslips/{payslip_id}/pdf,public,export,pdf,,public,,,payroll_employees|payroll_mx_cfdi_documents|payroll_mx_payment_items|payslip_access_events|payslip_audit_events|payslip_items|payslip_revisions,yes,token-scoped single-employee payslip PDF; only the link employee's published payslips
+GET,/api/payroll/public/payslips/{token},public,read,payslips,,public,,,payroll_employees|payroll_statutory_records|payslip_access_events|payslip_audit_events|payslip_items|payslip_requests|payslip_revisions,yes,"token-scoped single-employee payslip link; hashed token is the capability, no enumeration"
+POST,/api/payroll/public/payslips/{token}/payslips/{payslip_id}/acknowledge,public,create,acknowledge,,public,,,payroll_employees|payroll_statutory_records|payslip_access_events|payslip_audit_events|payslip_items|payslip_revisions,yes,token-scoped acknowledgement of receipt; never proof of payment
+GET,/api/payroll/public/payslips/{token}/payslips/{payslip_id}/pdf,public,export,pdf,,public,,,payroll_employees|payroll_mx_cfdi_documents|payroll_mx_payment_items|payroll_statutory_records|payslip_access_events|payslip_audit_events|payslip_items|payslip_revisions,yes,token-scoped single-employee payslip PDF; only the link employee's published payslips
 POST,/api/payroll/public/payslips/{token}/requests,public,create,requests,,public,,,payslip_items|payslip_requests|payslip_revisions,yes,token-scoped employee payslip request; capped open requests per employee
 GET,/api/payroll/readiness,worker,read,readiness,org_admin|payroll_admin,tenant,,,,yes,per-employee missing payroll facts; registry-driven checks hide the tables from the scan
 GET,/api/payroll/report-templates/applicable,tenant_config,read,applicable,org_admin|payroll_admin|support_temp,tenant,,,,no,
@@ -1248,6 +1248,9 @@ POST,/api/payroll/south-africa/sars-payments/{payment_id}/reverse,tenant_config,
 GET,/api/payroll/south-africa/test-data/plan,tenant_config,read,plan,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/south-africa/test-data/profiles,tenant_config,create,profiles,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/south-africa/variances/{variance_id}/approve,tenant_config,approve,approve,org_admin|payroll_admin,tenant,,,,no,
+GET,/api/payroll/statutory-records,worker,read,statutory-records,org_admin|payroll_admin|support_temp,tenant,,,payroll_employees|payroll_statutory_records,no,
+POST,/api/payroll/statutory-records,worker,create,statutory-records,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_statutory_records,no,
+POST,/api/payroll/statutory-records/{record_id}/reverse,worker,create,reverse,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_statutory_records,no,
 GET,/api/payroll/sweden/leave-ledgers,worker,read,leave-ledgers,org_admin|payroll_admin|support_temp,tenant,,,payroll_sweden_leave_ledgers,no,
 POST,/api/payroll/sweden/leave-ledgers,worker,create,leave-ledgers,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_sweden_leave_ledgers,no,
 POST,/api/payroll/sweden/reports/agi-main,worker,create,agi-main,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payslip_items,no,
@@ -1296,7 +1299,7 @@ POST,/api/payroll/tt/reports/monthly-return,worker,create,monthly-return,org_adm
 POST,/api/payroll/tt/reports/nibtt-data,worker,create,nibtt-data,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/tt/reports/nis-remittance,worker,create,nis-remittance,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/tt/reports/paye-annual-return,worker,create,paye-annual-return,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items,no,
-POST,/api/payroll/tt/reports/td4,worker,create,td4,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payslip_items|payslip_revisions,no,
+POST,/api/payroll/tt/reports/td4,worker,create,td4,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/uk/advisory-fuel-rate,tenant_config,create,advisory-fuel-rate,org_admin|payroll_admin,tenant,,,,no,
 POST,/api/payroll/uk/court-orders/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_court_ordered_deductions|payroll_employees,no,
 GET,/api/payroll/uk/employees/{employee_id}/court-orders,worker,read,court-orders,employee|org_admin|payroll_admin,tenant,,,payroll_court_ordered_deductions|payroll_employees,no,
@@ -1310,7 +1313,7 @@ POST,/api/payroll/uk/employer-charges/employment-allowance,worker,create,employm
 GET,/api/payroll/uk/employer-charges/summary,worker,read,summary,org_admin|payroll_admin,tenant,,,organization_ytd_accumulators,no,
 POST,/api/payroll/uk/mileage/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_employees,no,
 POST,/api/payroll/uk/nmw/validate,worker,create,validate,org_admin|payroll_admin,tenant,,,payroll_attendance_records|payroll_employees|payroll_ni_relief_facts,no,
-POST,/api/payroll/uk/reports/employee,worker,create,employee,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payslip_items|payslip_revisions,no,
+POST,/api/payroll/uk/reports/employee,worker,create,employee,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/uk/reports/eps,worker,create,eps,org_admin|payroll_admin,tenant,,,organization_ytd_accumulators|payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/uk/reports/paye-payment,worker,create,paye-payment,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/uk/reports/statutory-pay-records,worker,create,statutory-pay-records,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_leave_requests,no,

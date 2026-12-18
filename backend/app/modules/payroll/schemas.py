@@ -3283,6 +3283,19 @@ class IndiaForm138FilingReverseRequest(BaseModel):
     reason: str = Field(..., min_length=1, max_length=300)
 
 
+class StatutoryRecordCreate(BaseModel):
+    """UK / Canada statutory record (P45 previous employment, P11D benefit, ROE
+    details, CRA remittance payment) - see statutory_records.py."""
+    record_type: str = Field(..., min_length=1, max_length=30)
+    period_key: str = Field(..., min_length=1, max_length=10)
+    employee_id: Optional[int] = None
+    data: dict = Field(default_factory=dict)
+
+
+class StatutoryRecordReverseRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=300)
+
+
 class CAEmployeeFormGenerateRequest(BaseModel):
     """Canada TD1 / provincial TD1 / TD1X / TP-1015.3-V / CPT30 /
     additional-tax statement — the template's report type picks the form."""

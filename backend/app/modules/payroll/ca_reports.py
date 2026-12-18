@@ -76,6 +76,8 @@ def certificate_context(report_type: str, employee, as_of_date: Optional[date], 
 
 # ── Phase 2: the sample's sections, from stored payroll / employee data ──────
 NOT_RECORDED = "Not recorded"
+# Block 16 wording: the same list the ROE record is checked against.
+from app.modules.payroll.statutory_records import ROE_REASON_CODES as ROE_REASON_TEXT  # noqa: E402
 
 
 def _money(items, column) -> float:
@@ -116,7 +118,8 @@ def _province(employee) -> Optional[str]:
             or getattr(employee, "work_state", None) or None)
 
 
-def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: dict, employer_ids: dict) -> dict:
+def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: dict, employer_ids: dict,
+                  records: Optional[list] = None) -> dict:
     """formDetails / formSections in the sample's order (T4 page 7, ROE page 6)
     and RL-1's boxes. Figures are totals of finalized payslips; pensionable /
     insurable earnings come from what each payslip's calculation recorded."""
@@ -185,10 +188,15 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                          "columns": [["box", "Box", "text"], ["description", "Description", "text"],
                                      ["amount", "Amount", "currency"]], "rows": boxes})
     else:  # ROE
+        roe = (records or [None])[-1] or {}
+        recall = roe.get("recall")
+        recall_text = (NOT_RECORDED if not roe else {"NOT_RETURNING": "Not returning", "UNKNOWN": "Unknown"}.get(recall, recall))
+        reason = roe.get("reasonCode")
+        hours = roe.get("hoursByPeriod") or []
         last = rows[-1] if rows else None
         joined = getattr(employee, "date_of_joining", None)
         details = [
-            {"key": "serial", "label": "Serial number", "value": NOT_RECORDED},
+            {"key": "serial", "label": "Serial number", "value": roe.get("serialNumber") or NOT_RECORDED},
             {"key": "issued", "label": "Date issued", "value": date.today().isoformat()},
             {"key": "employer", "label": "Employer (Block 6)", "value": employer_line},
             {"key": "account", "label": "Payroll business number (Block 5)", "value": refs.get("payroll_account_number")},
@@ -199,22 +207,27 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
             {"key": "finalPeriod", "label": "Final pay period ending date (Block 12)",
              "value": last[1].period_end.isoformat() if last and last[1].period_end else None},
             {"key": "occupation", "label": "Occupation (Block 13)", "value": getattr(employee, "designation", None)},
-            {"key": "recall", "label": "Expected date of recall (Block 14)", "value": NOT_RECORDED},
+            {"key": "recall", "label": "Expected date of recall (Block 14)", "value": recall_text},
             {"key": "payPeriodType", "label": "Pay period type", "value": getattr(employee, "pay_frequency", None)},
         ]
         periods = [{"no": n, "periodEnding": run.period_end.isoformat() if run.period_end else when.isoformat(),
-                    "hours": NOT_RECORDED, "earnings": round(float(item.gross_pay or 0), 2)}
+                    "hours": hours[n - 1] if n <= len(hours) else NOT_RECORDED,
+                    "earnings": round(float(item.gross_pay or 0), 2)}
                    for n, (item, run, when) in enumerate(reversed(rows), start=1)][:53]
         sections.append({"key": "block15", "title": "Insurable hours and earnings (Block 15)", "kind": "table",
                          "columns": [["block", "Block", "text"], ["description", "Description", "text"],
                                      ["entry", "Entry", "text"]],
                          "rows": [
-                             {"block": "15A", "description": "Total insurable hours", "entry": NOT_RECORDED},
+                             {"block": "15A", "description": "Total insurable hours",
+                              "entry": NOT_RECORDED if roe.get("totalInsurableHours") is None
+                              else f"{roe['totalInsurableHours']:,g}"},
                              {"block": "15B", "description": "Total insurable earnings",
                               "entry": f"${sum(p['earnings'] for p in periods):,.2f}"},
-                             {"block": "16", "description": "Reason for issuing ROE", "entry": NOT_RECORDED},
-                             {"block": "17A", "description": "Vacation pay paid on final pay period", "entry": NOT_RECORDED},
-                             {"block": "18", "description": "Comments", "entry": None},
+                             {"block": "16", "description": "Reason for issuing ROE",
+                              "entry": f"{reason} – {ROE_REASON_TEXT.get(reason, '')}" if reason else NOT_RECORDED},
+                             {"block": "17A", "description": "Vacation pay paid on final pay period",
+                              "entry": NOT_RECORDED if roe.get("vacationPay") is None else f"${roe['vacationPay']:,.2f}"},
+                             {"block": "18", "description": "Comments", "entry": roe.get("comments")},
                          ]})
         sections.append({"key": "block15c", "title": "Block 15C – earnings by pay period (most recent first)",
                          "kind": "table",

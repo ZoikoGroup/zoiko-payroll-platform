@@ -125,7 +125,7 @@ from app.modules.payroll.schemas import (
     AUCourtOrderCalculateRequest,
     GratuityCalculateRequest, GratuityCalculateResponse,
     IndiaForm138GenerateRequest, IndiaForm123GenerateRequest, IndiaForm130GenerateRequest,
-    IndiaTdsLedgerBuildRequest, IndiaTdsChallanCreate, IndiaTdsChallanReverseRequest, IndiaForm138FilingCreate, IndiaForm138FilingReverseRequest, SalaryTdsClaimApproveRequest,
+    IndiaTdsLedgerBuildRequest, IndiaTdsChallanCreate, IndiaTdsChallanReverseRequest, IndiaForm138FilingCreate, IndiaForm138FilingReverseRequest, StatutoryRecordCreate, StatutoryRecordReverseRequest, SalaryTdsClaimApproveRequest,
     CAEmployeeFormGenerateRequest, USW2GenerateRequest,
     USForm941GenerateRequest, USForm940GenerateRequest,
     HongKongBir56aGenerateRequest, HongKongIr56bGenerateRequest,
@@ -4332,6 +4332,56 @@ def reverse_india_form138_filing(
 ):
     return service.reverse_india_form138_filing(db, current_user.organization_id, filing_id, data.reason,
                                                 actor_id=current_user.id)
+
+
+# ── UK / Canada: statutory records (reports Phase 3) ────────────────────
+# Facts a P45 / P60 / P11D / ROE / T4 Summary needs that payroll does not
+# produce, typed in from the source document. Recorded only; never read by the
+# tax calculation; a wrong entry is reversed, never edited or deleted.
+
+@payroll_router.get(
+    "/statutory-records", summary="UK / Canada statutory records of one type (active entries and history)",
+)
+def list_statutory_records(
+    recordType: str,
+    periodKey: Optional[str] = None,
+    employeeId: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import statutory_records
+    return statutory_records.list_records(db, current_user.organization_id, recordType, periodKey, employeeId)
+
+
+@payroll_router.post(
+    "/statutory-records", summary="Record a UK / Canada statutory fact (previous employment, P11D benefit, ROE details, CRA payment)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def record_statutory_record(
+    data: StatutoryRecordCreate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import statutory_records
+    return statutory_records.record(db, current_user.organization_id, record_type=data.record_type,
+                                    period_key=data.period_key, data=data.data, employee_id=data.employee_id,
+                                    actor_id=current_user.id)
+
+
+@payroll_router.post(
+    "/statutory-records/{record_id}/reverse",
+    summary="Reverse a UK / Canada statutory record (a reversal row; nothing is deleted)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def reverse_statutory_record(
+    record_id: int,
+    data: StatutoryRecordReverseRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import statutory_records
+    return statutory_records.reverse(db, current_user.organization_id, record_id, data.reason,
+                                     actor_id=current_user.id)
 
 
 # ── Australia: SuperStream contribution message + state payroll-tax ────
