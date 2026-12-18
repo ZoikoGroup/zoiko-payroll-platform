@@ -9,9 +9,11 @@ import { useToast } from "../ToastContext";
 // annexure, Part B) and the backend's validation messages — shown as stored,
 // each with its own CSV / Excel export.
 function ReportSections({ report, currencyCode }) {
-  const { sections, partB, partBNotRecorded, validation, notes } = buildReportSections(report);
-  if (!sections.length && !partB && !partBNotRecorded && !validation.length && !notes.length) return null;
-  const show = (value, type) => (type === "currency" ? formatCurrency(value, currencyCode) : (value ?? "—"));
+  const { sections, details, blocks, partB, partBNotRecorded, validation, notes } = buildReportSections(report);
+  if (!sections.length && !details.length && !blocks.length && !partB && !partBNotRecorded && !validation.length
+      && !notes.length) return null;
+  // A missing amount (e.g. a claim not yet allowed) shows "—", never ₹0.
+  const show = (value, type) => (value == null || value === "" ? "—" : type === "currency" ? formatCurrency(value, currencyCode) : value);
   return (
     <div className="space-y-3" data-testid="report-sections">
       {notes.map((n) => (
@@ -22,6 +24,32 @@ function ReportSections({ report, currencyCode }) {
            className={`rounded-[12px] px-3.5 py-2.5 text-[12px] ${v.level === "ERROR" ? "bg-error/10 text-error" : v.level === "INFO" ? "bg-primary/10 text-foreground" : "bg-warning/10 text-foreground"}`}>
           {v.message}
         </p>
+      ))}
+      {details.length > 0 && (
+        <div className="grid grid-cols-1 gap-x-4 gap-y-2 rounded-[12px] border border-border-light px-3 py-2.5 sm:grid-cols-2"
+             data-testid="report-details">
+          {details.map((d) => (
+            <div key={d.key}>
+              <p className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted">{d.label}</p>
+              <p className="text-[12px] font-medium text-foreground">{show(d.value, d.type)}</p>
+            </div>
+          ))}
+        </div>
+      )}
+      {blocks.map((block) => (
+        <div key={block.key} className="rounded-[12px] border border-border-light">
+          <p className="px-3 py-2 text-[12px] font-bold text-foreground">{block.title}</p>
+          <table className="w-full text-[12px]">
+            <tbody className="divide-y divide-border-light">
+              {block.rows.map((r) => (
+                <tr key={r.key}>
+                  <td className="px-3 py-1.5 text-foreground-secondary">{r.label}</td>
+                  <td className="px-3 py-1.5 text-right font-medium text-foreground">{show(r.value, r.type)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ))}
       {partB && (
         <div className="rounded-[12px] border border-border-light">

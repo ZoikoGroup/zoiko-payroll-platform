@@ -97,12 +97,67 @@ const SECTION_COLUMNS = {
     ["employeeName", "Employee", "text"], ["pan", "PAN", "text"], ["grossPay", "Gross", "currency"],
     ["tds", "TDS", "currency"], ["surcharge", "Surcharge", "currency"], ["cess", "Cess", "currency"],
   ],
+  quarters: [
+    ["quarter", "Quarter", "text"], ["months", "Months", "text"], ["form138ReceiptNo", "Form 138 receipt no.", "text"],
+    ["amountPaid", "Amount paid / credited", "currency"], ["tdsDeducted", "Tax deducted", "currency"],
+    ["tdsDeposited", "Tax deposited", "currency"],
+  ],
+  challanWise: [
+    ["month", "Month of deduction", "text"], ["depositDate", "Date of deposit", "text"], ["bsrCode", "BSR code", "text"],
+    ["challanSerial", "Challan serial no.", "text"], ["taxDeposited", "Tax deposited", "currency"],
+  ],
+  deducteeSummary: [
+    ["employeeName", "Name of employee", "text"], ["pan", "PAN", "text"], ["employeeCode", "Emp. ID", "text"],
+    ["amountPaid", "Amount paid / credited", "currency"], ["tds", "Tax deducted", "currency"],
+    ["surcharge", "Surcharge", "currency"], ["cess", "Cess", "currency"],
+  ],
+  benefits: [
+    ["benefitType", "Nature of perquisite", "text"], ["description", "Details", "text"],
+    ["taxableValue", "Chargeable to tax", "currency"], ["exemptValue", "Exempt value", "currency"],
+    ["taxability", "Taxability", "text"], ["valuationDate", "Valuation date", "text"],
+  ],
+  claims: [
+    ["claimType", "Nature of claim", "text"], ["claimedAmount", "Amount declared", "currency"],
+    ["approvedAmount", "Amount allowed", "currency"], ["evidenceReference", "Evidence submitted", "text"],
+    ["status", "Status", "text"], ["rejectionReason", "Reason", "text"],
+  ],
 };
 
 const SECTION_TITLES = {
-  deducteeRows: "Deductee details", monthly: "Month-by-month TDS", deposits: "Tax deposited",
+  deducteeSummary: "Deductee-wise breakup (Annexure I)", deducteeRows: "Deductee details (per payslip)",
+  quarters: "Summary of amount paid and tax deducted (quarter-wise)", challanWise: "Tax deposited (challan-wise)",
+  monthly: "Month-by-month TDS", deposits: "Tax deposited by month",
   challans: "Challans", reconciliationMonths: "Reconciliation by month", annexure: "Annual salary annexure (Q4)",
+  benefits: "Perquisites and benefits", claims: "Particulars of claims",
 };
+
+// Identification details and single-record blocks the India generators store
+// next to the template fields (addresses, Employee ID, certificate number,
+// Form 122 particulars, Form 123 salary summary) — shown exactly as stored.
+const DETAIL_LABELS = {
+  certificateNo: "Certificate no.", employerAddress: "Employer address", deductorCategory: "Category of deductor",
+  employeeCode: "Employee ID", designation: "Designation", employeeAddress: "Employee address",
+  dateOfJoining: "Date of joining", declarationDate: "Date of declaration", uan: "UAN",
+  periodWithEmployer: "Period with employer", taxRegime: "Tax regime",
+  taxDepositedInWords: "Tax deposited (in words)", totalTdsInWords: "Total tax deducted (in words)",
+};
+const BLOCKS = [
+  ["declaration", "Previous employer and other income (Form 122)", {
+    priorEmployerSalary: ["Salary from previous employer", "currency"],
+    priorEmployerTdsDeducted: ["TDS by previous employer", "currency"],
+    otherIncome: ["Other income", "currency"], housePropertyLoss: ["Loss from house property", "currency"],
+    netOtherIncomeForTds: ["Net amount used for TDS", "currency"], version: ["Declaration version", "text"],
+    taxRegime: ["Tax regime", "text"], approvedAt: ["Approved on", "text"],
+  }],
+  ["payrollImpact", "Impact on current payroll", {
+    incomeAddedToProjection: ["Income added to the TDS projection", "currency"],
+    tdsCreditGiven: ["TDS already deducted (credit given)", "currency"],
+  }],
+  ["salarySummary", "Salary paid or payable during the year", {
+    salaryExcludingPerquisites: ["Gross salary (excluding perquisites)", "currency"],
+    perquisites: ["Value of perquisites", "currency"], totalGrossSalary: ["Total gross salary", "currency"],
+  }],
+];
 
 function toColumns(spec) {
   return spec.map(([key, label, fieldType]) => ({ key, label, fieldType, accessor: (row) => row[key] }));
@@ -118,15 +173,40 @@ export function buildReportSections(generatedReport) {
     challans: rendered.challans,
     reconciliationMonths: rendered.reconciliation?.months,
     annexure: rendered.annexure,
+    deducteeSummary: rendered.deducteeSummary,
+    quarters: first.partA?.quarters,
+    challanWise: first.partA?.challans,
+    benefits: first.benefits,
+    claims: first.claims,
   };
-  const sections = Object.entries(sources)
+  const order = ["deducteeSummary", "deducteeRows", "quarters", "challanWise", "monthly", "deposits", "challans",
+                 "reconciliationMonths", "annexure", "benefits", "claims"];
+  const sections = order.map((key) => [key, sources[key]])
     .filter(([, rows]) => Array.isArray(rows) && rows.length > 0)
     .map(([key, rows]) => ({ key, title: SECTION_TITLES[key], columns: toColumns(SECTION_COLUMNS[key]), rows }));
   const partB = first.partB
     ? Object.entries(first.partB).map(([item, value]) => ({ item, value }))
     : null;
+  const detailSource = rendered.details || first.details || {};
+  const details = Object.entries(DETAIL_LABELS)
+    .filter(([key]) => key in detailSource)
+    .map(([key, label]) => ({ key, label, value: detailSource[key] }));
+  const recon = rendered.reconciliation;
+  if (recon && "matchStatus" in recon) {
+    details.push({ key: "matchStatus", label: "Reconciliation", value: recon.matchStatus === "MATCHED" ? "Matched" : "Not matched" });
+    details.push({ key: "interestFeePaid", label: "Interest / late fee paid", type: "currency",
+                   value: (recon.interestPaid || 0) + (recon.feePaid || 0) });
+  }
+  const blocks = BLOCKS.filter(([key]) => first[key])
+    .map(([key, title, fields]) => ({
+      key, title,
+      rows: Object.entries(fields).filter(([f]) => f in first[key])
+        .map(([f, [label, type]]) => ({ key: f, label, type, value: first[key][f] })),
+    }));
   return {
     sections,
+    details,
+    blocks,
     partB,
     partBNotRecorded: (rendered.employees || []).length > 0 && "partA" in first && !first.partB,
     validation: rendered.validation || [],

@@ -9828,7 +9828,9 @@
    "scan_worker_tables": [
     "payroll_employee_benefit_valuations",
     "payroll_employees",
-    "payroll_generated_reports"
+    "payroll_generated_reports",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -9893,6 +9895,7 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
     "payroll_generated_reports",
     "payslip_items",
     "payslip_revisions"

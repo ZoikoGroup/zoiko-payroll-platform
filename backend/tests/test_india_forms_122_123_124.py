@@ -247,3 +247,66 @@ def test_form_123_states_no_benefits_and_pending_valuation(db, organization):
     pending = service.generate_india_form_123(db, organization.id, template.id, emp.id, "2026-27")
     assert pending.rendered_data["employees"][0]["benefitState"] == "PENDING_VALUATION"
     assert pending.rendered_data["employees"][0]["benefits"] == []
+
+
+# ── Sample-PDF Phase 1 (2026-12-18): details and summaries shown on 122 / 123 ──
+
+def _active_in_template(db, report_type, key, creator, approver, component="employer_info"):
+    from app.modules.payroll.schemas import ReportTemplateComponentUpsert, ReportTemplateUpsert
+
+    template = service.upsert_report_template(db, ReportTemplateUpsert(
+        templateKey=key, name=report_type, reportType=report_type, jurisdictionCountry="IN",
+        reportingYear="2026-27", documentScope="PER_EMPLOYEE"), actor_id=creator.id)
+    service.upsert_report_component(db, template.id, ReportTemplateComponentUpsert(
+        componentKey=component, label="Main"), actor_id=creator.id)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_form_123_salary_summary_and_form_122_details_and_payroll_impact(db, organization):
+    from app.modules.payroll.models import CompanyComplianceDetails, PayrollRun, PayslipItem
+
+    approver = _make_approver(db, "approver_p1forms@test.example.com")
+    creator = _make_approver(db, "creator_p1forms@test.example.com")
+    db.add(CompanyComplianceDetails(organization_id=organization.id, name="Acme India", tax_no="BLRA12345B",
+                                    jurisdiction_country="IN", jurisdiction_state="", address="Plot 42, Hyderabad"))
+    db.commit()
+    emp = _make_in_employee(db, organization.id, "SUN-1187")
+    emp.designation = "Engineer"
+    emp.date_of_joining = date(2026, 10, 1)
+    emp.uan = "101234567890"
+    db.commit()
+    for status, gross in (("Approved", 130000), ("Draft", 99999)):     # a Draft run never counts
+        run = PayrollRun(organization_id=organization.id, period_label="Oct 2026", period_start=date(2026, 10, 1),
+                         period_end=date(2026, 10, 31), pay_date=date(2026, 10, 31), status=status)
+        db.add(run)
+        db.commit()
+        db.add(PayslipItem(payroll_run_id=run.id, employee_id=emp.id, organization_id=organization.id,
+                           employee_name=emp.name, country_code="IN", gross_pay=gross, tds=0, total_deductions=0,
+                           net_pay=gross))
+        db.commit()
+    car = service.create_employee_benefit_valuation(db, organization.id, emp.id, "2026-27", "CAR", Decimal("48000"),
+                                                    india=True)
+    service.issue_employee_benefit_valuation(db, organization.id, car.id)
+
+    f123 = _active_in_template(db, "FORM_123", "IN-FORM-123-P1", creator, approver)
+    data = service.generate_india_form_123(db, organization.id, f123.id, emp.id, "2026-27").rendered_data["employees"][0]
+    assert data["salarySummary"] == {"salaryExcludingPerquisites": 130000.0, "perquisites": 48000.0,
+                                     "totalGrossSalary": 178000.0}
+    assert data["details"]["employeeCode"] == "SUN-1187"
+    assert data["details"]["designation"] == "Engineer"
+    assert data["details"]["employerAddress"] == "Plot 42, Hyderabad"
+
+    declaration = service.create_salary_tds_declaration(
+        db, organization.id, emp.id, "2026-27", prior_employer_salary=Decimal("368800"),
+        prior_employer_tds_deducted=Decimal("4160"))
+    service.submit_salary_tds_declaration(db, organization.id, declaration.id)
+    service.approve_salary_tds_declaration(db, organization.id, declaration.id, approver.id)
+    f122 = _active_in_template(db, "FORM_122", "IN-FORM-122-P1", creator, approver)
+    data = service.generate_india_form_122(db, organization.id, f122.id, emp.id, "2026-27").rendered_data["employees"][0]
+    assert data["payrollImpact"] == {"incomeAddedToProjection": 368800.0, "tdsCreditGiven": 4160.0}
+    assert data["details"]["dateOfJoining"] == "2026-10-01"
+    assert data["details"]["uan"] == "101234567890"
+    assert data["details"]["declarationDate"] is not None

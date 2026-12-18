@@ -2837,6 +2837,96 @@ def test_india_form_138_deductee_rows_deposits_reconciliation_and_q4_annexure(db
     assert q1.rendered_data["reconciliation"]["months"][1]["status"] == "LEDGER_NOT_BUILT"
 
 
+def test_india_form_130_part_a_certificate_period_quarters_and_challan_rows(db, organization):
+    """Sample-PDF Phase 1: certificate no., period with employer (joined mid-year),
+    the quarter-wise summary, and the challan-wise table that splits a month's
+    deposit across its challans and adds up exactly."""
+    creator = _make_user(db, "creator_in130pa@test.example.com")
+    approver = _make_user(db, "approver_in130pa@test.example.com")
+    company = _make_company(db, organization.id, country="IN")
+    company.address = "Plot 42, HITEC City Road, Hyderabad"
+    db.commit()
+    employee = _in_employee(db, organization.id, "IN130P", "Ravi Reddy")
+    employee.designation = "Senior Software Engineer"
+    employee.address_line1 = "Flat 302, Green Valley"
+    employee.address_town = "Hyderabad"
+    employee.date_of_joining = date(2026, 7, 1)
+    db.commit()
+    _in_payslip(db, organization.id, employee.id, date(2026, 7, 31), Decimal("1000"), name="Ravi Reddy")
+    _in_payslip(db, organization.id, employee.id, date(2026, 10, 31), Decimal("1000"), name="Ravi Reddy")
+    service.build_india_tds_liability(db, organization.id, 2026, 7)
+    july = next(m for m in service.list_india_tds_ledger(db, organization.id, "2026-27")["months"]
+                if m["periodKey"] == "2026-07")
+    service.record_india_tds_challan(db, organization.id, july["id"], bsr_code="0510308", challan_serial="00162",
+                                     deposit_date=date(2026, 8, 6), tax_amount=Decimal("600"))
+    service.record_india_tds_challan(db, organization.id, july["id"], bsr_code="0510308", challan_serial="00163",
+                                     deposit_date=date(2026, 8, 7), tax_amount=Decimal("400"))
+
+    template = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-PARTA")
+    generated = service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27")
+    data = generated.rendered_data["employees"][0]
+    part_a = data["partA"]
+    assert part_a["certificateNo"] == f"{organization.organization_code}/130/2026-27/IN130P"
+    assert (part_a["periodFrom"], part_a["periodTo"]) == ("2026-07-01", "2027-03-31")
+    quarters = {q["quarter"]: q for q in part_a["quarters"]}
+    assert list(quarters) == ["Q1", "Q2", "Q3", "Q4"]
+    assert (quarters["Q2"]["tdsDeducted"], quarters["Q2"]["tdsDeposited"]) == (1000.0, 1000.0)
+    assert (quarters["Q3"]["tdsDeducted"], quarters["Q3"]["tdsDeposited"]) == (1000.0, 0.0)
+    assert quarters["Q1"]["amountPaid"] == 0.0 and quarters["Q2"]["form138ReceiptNo"] is None
+    assert [(c["challanSerial"], c["taxDeposited"]) for c in part_a["challans"]] == [("00162", 600.0), ("00163", 400.0)]
+    assert data["details"]["employeeCode"] == "IN130P"
+    assert data["details"]["designation"] == "Senior Software Engineer"
+    assert data["details"]["employeeAddress"] == "Flat 302, Green Valley, Hyderabad"
+    assert data["details"]["employerAddress"] == "Plot 42, HITEC City Road, Hyderabad"
+    assert data["details"]["taxDepositedInWords"] == "Rupees One Thousand Only"
+
+
+def test_india_form_138_one_row_per_employee_interest_and_match_status(db, organization):
+    creator = _make_user(db, "creator_in138sum@test.example.com")
+    approver = _make_user(db, "approver_in138sum@test.example.com")
+    company = _make_company(db, organization.id, country="IN")
+    company.type = "Private Limited Company"
+    db.commit()
+    asha = _in_employee(db, organization.id, "SUN-1042", "Asha")
+    ravi = _in_employee(db, organization.id, "SUN-1015", "Ravi")
+    _in_payslip(db, organization.id, asha.id, date(2026, 10, 31), Decimal("1000"), name="Asha")
+    _in_payslip(db, organization.id, asha.id, date(2026, 11, 30), Decimal("1000"), name="Asha")
+    _in_payslip(db, organization.id, ravi.id, date(2026, 10, 31), Decimal("2000"), name="Ravi")
+    for month in (10, 11):
+        service.build_india_tds_liability(db, organization.id, 2026, month)
+    months = {m["periodKey"]: m for m in service.list_india_tds_ledger(db, organization.id, "2026-27")["months"]}
+    service.record_india_tds_challan(db, organization.id, months["2026-10"]["id"], bsr_code="0510308",
+                                     challan_serial="00173", deposit_date=date(2026, 11, 6), tax_amount=Decimal("3000"),
+                                     interest=Decimal("50"))
+    service.record_india_tds_challan(db, organization.id, months["2026-11"]["id"], bsr_code="0510308",
+                                     challan_serial="00096", deposit_date=date(2026, 12, 7), tax_amount=Decimal("1000"))
+
+    template = _build_india_form_138_template(db, creator, approver, key="IN-FORM-138-SUMMARY")
+    data = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q3").rendered_data
+    summary = {(s["employeeName"], s["employeeCode"]): (s["tds"], s["payslipCount"]) for s in data["deducteeSummary"]}
+    assert summary == {("Asha", "SUN-1042"): (2000.0, 2), ("Ravi", "SUN-1015"): (2000.0, 1)}
+    assert len(data["deducteeRows"]) == 3                       # the per-payslip detail stays
+    assert data["reconciliation"]["matchStatus"] == "MATCHED"
+    assert data["reconciliation"]["difference"] == 0.0
+    assert data["reconciliation"]["interestPaid"] == 50.0
+    assert data["details"]["deductorCategory"] == "Company (non-government)"
+    assert data["details"]["totalTdsInWords"] == "Rupees Four Thousand Only"
+
+    # Nothing deposited for the quarter -> not matched.
+    _in_payslip(db, organization.id, ravi.id, date(2026, 12, 31), Decimal("500"), name="Ravi")
+    again = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q3").rendered_data
+    assert again["reconciliation"]["matchStatus"] == "NOT_MATCHED"
+
+
+def test_india_deductor_category_maps_only_clear_company_types():
+    assert service._india_deductor_category("Private Limited Company") == "Company (non-government)"
+    assert service._india_deductor_category("Central Government") == "Government"
+    assert service._india_deductor_category("Non-government organisation") is None
+    assert service._india_deductor_category("LLP") == "Firm"
+    assert service._india_deductor_category("Trust") is None
+    assert service._india_deductor_category(None) is None
+
+
 def test_india_form_138_figures_ignore_template_source_column(db, organization):
     """Presentation only: a Super Admin who points a field at another column changes
     its label / place, never the figure the backend computes."""

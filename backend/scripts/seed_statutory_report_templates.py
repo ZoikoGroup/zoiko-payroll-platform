@@ -4445,12 +4445,20 @@ def _in_catalogue_templates():
         ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
         ("employer_tax_no", "TAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
         ("employer_pan", "Employer PAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+        ("employer_address", "Employer Address", "text", "EMPLOYER_PROFILE", "name", None),
     ])
-    employee = ("employee_info", "Employee Information", [
+    employee_fields = [
         ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
         ("employee_pan", "PAN (masked)", "text", "PAYSLIP_ITEM", "pan", None),
+        ("employee_code", "Employee ID", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("designation", "Designation", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("employee_address", "Employee Address", "text", "PAYSLIP_ITEM", "employee_name", None),
         ("tax_year", "Tax Year", "text", "EMPLOYER_PROFILE", "name", None),
-    ])
+    ]
+    employee = ("employee_info", "Employee Information", employee_fields)
+
+    def employee_with(*extra):
+        return ("employee_info", "Employee Information", employee_fields + list(extra))
     return [
         dict(template_key="IN-FORM-130", name="Salary TDS Certificate (Form 130)", report_type="FORM_130",
              document_scope="PER_EMPLOYEE",
@@ -4459,7 +4467,11 @@ def _in_catalogue_templates():
                          "salary and tax computation. Due by 15 June after the tax year. Internal working copy - "
                          "Part A is downloaded from TRACES.",
              components=[
-                 employer, employee,
+                 employer,
+                 employee_with(
+                     ("certificate_no", "Certificate No.", "text", "EMPLOYER_PROFILE", "name", None),
+                     ("period_with_employer", "Period with Employer", "text", "EMPLOYER_PROFILE", "name", None),
+                 ),
                  ("earnings", "Salary", [
                      ("gross_pay", "Gross Salary Paid", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                  ]),
@@ -4468,6 +4480,7 @@ def _in_catalogue_templates():
                      ("surcharge", "of which Surcharge", "currency", "PAYSLIP_ITEM", "surcharge", None),
                      ("cess", "of which Health & Education Cess", "currency", "PAYSLIP_ITEM", "cess", None),
                      ("tds_deposited", "TDS Deposited (challans)", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("tds_deposited_in_words", "TDS Deposited (in words)", "text", "PAYSLIP_ITEM", "employee_name", None),
                  ]),
                  ("part_b", "Part B - Salary and Tax Computation", [
                      ("tax_regime", "Tax Regime", "text", "PAYSLIP_ITEM", "employee_name", None),
@@ -4488,7 +4501,13 @@ def _in_catalogue_templates():
                          "salary annexure. Due 31 Jul / 31 Oct / 31 Jan / 31 May. Internal working copy - file "
                          "through the Income Tax Department's utility.",
              components=[
-                 employer,
+                 ("employer_info", "Deductor Information", [
+                     ("employer_name", "Name of Deductor", "text", "EMPLOYER_PROFILE", "name", None),
+                     ("employer_tax_no", "TAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                     ("employer_pan", "PAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                     ("employer_address", "Address", "text", "EMPLOYER_PROFILE", "name", None),
+                     ("deductor_category", "Category of Deductor", "text", "EMPLOYER_PROFILE", "name", None),
+                 ]),
                  ("tax", "Tax", [
                      ("total_amount_paid", "Total Amount Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
                      ("total_tds", "Total TDS Deducted", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
@@ -4499,6 +4518,8 @@ def _in_catalogue_templates():
                  ("reconciliation", "Deposits and Reconciliation", [
                      ("total_deposited", "TDS Deposited (challans)", "currency", "PAYSLIP_ITEM", "tds", None),
                      ("total_outstanding", "Not Yet Deposited", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("interest_fee_paid", "Interest / Late Fee Paid", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("match_status", "Reconciliation Status", "text", "PAYSLIP_ITEM", "employee_name", None),
                  ]),
              ]),
         dict(template_key="IN-FORM-123", name="Employer Perquisite Statement (Form 123)", report_type="FORM_123",
@@ -4509,6 +4530,8 @@ def _in_catalogue_templates():
              components=[
                  employer, employee,
                  ("benefits", "Perquisites & Benefits", [
+                     ("salary_excluding_perquisites", "Salary Paid (excluding perquisites)", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_gross_salary", "Total Gross Salary", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                      ("total_taxable_value", "Total Taxable Value", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                      ("total_exempt_value", "Total Exempt Value", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                      ("benefit_state", "Status", "text", "PAYSLIP_ITEM", "employee_name", None),
@@ -4519,7 +4542,12 @@ def _in_catalogue_templates():
              description="The employee's approved declaration of salary from a previous employer, TDS already "
                          "deducted, other income and house-property loss, with its version and regime.",
              components=[
-                 employer, employee,
+                 employer,
+                 employee_with(
+                     ("date_of_joining", "Date of Joining", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("declaration_date", "Date of Declaration", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("uan", "UAN", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ),
                  ("declaration", "Declared Particulars", [
                      ("prior_employer_salary", "Salary from Previous Employer", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                      ("prior_employer_tds", "TDS by Previous Employer", "currency", "PAYSLIP_ITEM", "tds", None),

@@ -14463,11 +14463,74 @@ def _india_employer_identity(db: Session, organization_id: int) -> dict:
     """Employer name, TAN and PAN for the India forms. TAN is the `tan` tax
     identifier (Company compliance → tax identifiers); an organisation that
     stored it as the main tax number before the TAN field existed still works."""
+    from app.modules.organizations.models import Organization
+
     company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+    org = db.get(Organization, organization_id)
     identifiers = (company.tax_identifiers or {}) if company else {}
     tan = (identifiers.get("tan") or (company.tax_no if company else None) or "").strip().upper() or None
     pan = (identifiers.get("pan") or "").strip().upper() or None
-    return {"employer_name": company.name if company else None, "employer_tax_no": tan, "employer_pan": pan}
+    # Address: the compliance profile's address when entered, else the organisation's
+    # own address / city / state. Blank when neither has one — never invented.
+    address = (company.address or "").strip() if company else ""
+    if not address and org is not None:
+        address = ", ".join(p.strip() for p in (org.address, org.city, org.state) if p and p.strip())
+    company_type = (company.type if company else None) or (org.company_type if org is not None else None)
+    return {
+        "employer_name": company.name if company else None, "employer_tax_no": tan, "employer_pan": pan,
+        "employer_address": address or None, "deductor_category": _india_deductor_category(company_type),
+        "organization_code": org.organization_code if org is not None else None,
+    }
+
+
+def _india_deductor_category(company_type: Optional[str]) -> Optional[str]:
+    """Form 138 'category of deductor' read from the company type already on file.
+    Only clear matches are mapped; anything else is left blank (None) for the
+    employer to set, never guessed."""
+    text = (company_type or "").strip().lower()
+    if not text:
+        return None
+    if "government" in text and "non" not in text:
+        return "Government"
+    if "llp" in text or "partnership" in text or "firm" in text:
+        return "Firm"
+    if "proprietor" in text or "individual" in text or "huf" in text:
+        return "Individual / HUF"
+    if "company" in text or "limited" in text or "pvt" in text or "ltd" in text or "corporation" in text:
+        return "Company (non-government)"
+    return None
+
+
+def _india_employee_details(employee) -> dict:
+    """Employee ID, designation, address, joining / leaving dates and UAN as held
+    on the employee record — shown on the India forms exactly as stored."""
+    address = ", ".join(
+        str(p).strip() for p in (getattr(employee, "address_line1", None), getattr(employee, "address_line2", None),
+                                 getattr(employee, "address_town", None), getattr(employee, "address_county", None),
+                                 getattr(employee, "address_postcode", None)) if p and str(p).strip()
+    )
+    joined = getattr(employee, "date_of_joining", None)
+    left = getattr(employee, "date_of_leaving", None)
+    return {
+        "employee_code": getattr(employee, "employee_code", None),
+        "designation": getattr(employee, "designation", None),
+        "employee_address": address or None,
+        "date_of_joining": joined.isoformat() if joined else None,
+        "date_of_leaving": left.isoformat() if left else None,
+        "uan": getattr(employee, "uan", None),
+    }
+
+
+def _india_amount_in_words(value) -> str:
+    """'Rupees One Lakh Forty Eight Thousand Two Hundred Only' — same wording as the India payslip."""
+    return f"Rupees {_amount_to_words(value)} Only"
+
+
+def _india_quarter_of(month_key: str) -> str:
+    """'2026-05' -> 'Q1' (India tax year: Q1 Apr-Jun, Q2 Jul-Sep, Q3 Oct-Dec, Q4 Jan-Mar)."""
+    month = int(month_key[5:7])
+    return {4: "Q1", 5: "Q1", 6: "Q1", 7: "Q2", 8: "Q2", 9: "Q2",
+            10: "Q3", 11: "Q3", 12: "Q3", 1: "Q4", 2: "Q4", 3: "Q4"}[month]
 
 
 def _in_money(value) -> float:
@@ -14568,6 +14631,59 @@ def _india_deposit_lines(ledger: dict, monthly: list) -> list:
     return lines
 
 
+def _india_details_block(employer: dict, details: Optional[dict], extra: Optional[dict] = None) -> dict:
+    """The identification details the India forms print beside the template
+    fields (addresses, Employee ID, designation, dates). Values exactly as held;
+    None when not on file."""
+    block = {"employerAddress": employer.get("employer_address")}
+    if details is not None:
+        block.update({
+            "employeeCode": details.get("employee_code"), "designation": details.get("designation"),
+            "employeeAddress": details.get("employee_address"), "dateOfJoining": details.get("date_of_joining"),
+        })
+    block.update(extra or {})
+    return block
+
+
+def _india_form_130_quarters(monthly: list, deposits: list) -> list:
+    """Form 130 Part A quarter-wise summary: the month-by-month figures grouped
+    into Q1-Q4. Receipt numbers of the Form 138 statements are not recorded yet."""
+    covered = {d["month"]: d["covered"] for d in deposits}
+    labels = {"Q1": "Apr-Jun", "Q2": "Jul-Sep", "Q3": "Oct-Dec", "Q4": "Jan-Mar"}
+    out = {q: {"quarter": q, "months": labels[q], "amountPaid": 0.0, "tdsDeducted": 0.0, "tdsDeposited": 0.0,
+               "form138ReceiptNo": None} for q in labels}
+    for m in monthly:
+        q = out[_india_quarter_of(m["month"])]
+        q["amountPaid"] += m["grossPay"]
+        q["tdsDeducted"] += m["tds"]
+        q["tdsDeposited"] += covered.get(m["month"], 0.0)
+    for q in out.values():
+        for k in ("amountPaid", "tdsDeducted", "tdsDeposited"):
+            q[k] = round(q[k], 2)
+    return list(out.values())
+
+
+def _india_form_130_challan_rows(deposits: list) -> list:
+    """Form 130 Part A challan-wise table: one row per recorded challan, with the
+    part of this employee's TDS it covers. When a month was paid by more than one
+    challan the employee's covered amount is split in proportion to each challan
+    (the last one takes the rounding remainder, so the rows add up exactly)."""
+    rows = []
+    for d in deposits:
+        challans = d.get("challans") or []
+        if not challans or not d["covered"]:
+            continue
+        total = sum(c["taxAmount"] for c in challans) or 0.0
+        remaining = d["covered"]
+        for i, c in enumerate(challans):
+            share = remaining if i == len(challans) - 1 else (
+                round(d["covered"] * c["taxAmount"] / total, 2) if total else 0.0)
+            remaining = round(remaining - share, 2)
+            rows.append({"month": d["month"], "depositDate": c["depositDate"], "bsrCode": c["bsrCode"],
+                         "challanSerial": c["challanSerial"], "cin": c["cin"], "taxDeposited": round(share, 2)})
+    return rows
+
+
 def generate_india_form_130(
     db: Session, organization_id: int, report_template_id: int, employee_id: int, tax_year: str,
     actor_id: Optional[int] = None,
@@ -14623,12 +14739,26 @@ def generate_india_form_130(
                            "message": f"₹{reconciliation['notDeposited']:,.2f} of this employee's TDS has no recorded "
                                       "challan. Record the deposits in the India TDS ledger."})
     inputs = get_india_salary_tds_inputs(db, organization_id, employee.id, tax_year)
+    details = _india_employee_details(employee)
+    # Period with this employer inside the tax year: from the later of 1 April and
+    # the joining date, to the earlier of 31 March and the leaving date.
+    joined = getattr(employee, "date_of_joining", None)
+    left = getattr(employee, "date_of_leaving", None)
+    period_from = max(fy_start, joined) if joined and joined <= fy_end else fy_start
+    period_to = min(fy_end, left) if left and left >= fy_start else fy_end
+    certificate_no = "/".join(str(p) for p in (employer.get("organization_code") or "ORG", "130", tax_year,
+                                                 details["employee_code"] or employee.id))
+    quarters = _india_form_130_quarters(summary["monthly"], deposits)
+    challan_rows = _india_form_130_challan_rows(deposits)
     box_values = {
-        **employer,
+        **employer, **details,
         "employee_name": employee.name, "employee_pan": mask_identifier(pan), "tax_year": tax_year,
-        "period_from": fy_start.isoformat(), "period_to": fy_end.isoformat(),
+        "period_from": period_from.isoformat(), "period_to": period_to.isoformat(),
+        "period_with_employer": f"{period_from.isoformat()} to {period_to.isoformat()}",
+        "certificate_no": certificate_no,
         "gross_pay": totals["grossPay"], "tds": totals["tds"], "surcharge": totals["surcharge"],
         "cess": totals["cess"], "tds_ytd": totals["tds"], "tds_deposited": deposited,
+        "tds_deposited_in_words": _india_amount_in_words(deposited),
     }
     if part_b:
         box_values.update({
@@ -14639,10 +14769,17 @@ def generate_india_form_130(
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
     employee_block = {
         "employeeId": employee.id, "employeeName": employee.name, "values": values,
+        "details": _india_details_block(employer, details, extra={
+            "certificateNo": certificate_no, "periodWithEmployer": box_values["period_with_employer"],
+            "taxDepositedInWords": box_values["tds_deposited_in_words"],
+        }),
         "partA": {"employerName": employer["employer_name"], "employerTan": employer["employer_tax_no"],
                   "employerPan": employer["employer_pan"], "employeePan": mask_identifier(pan),
-                  "periodFrom": fy_start.isoformat(), "periodTo": fy_end.isoformat(),
-                  "monthly": summary["monthly"], "deposits": deposits},
+                  "employerAddress": employer["employer_address"], "employeeAddress": details["employee_address"],
+                  "employeeCode": details["employee_code"], "certificateNo": certificate_no,
+                  "periodFrom": period_from.isoformat(), "periodTo": period_to.isoformat(),
+                  "monthly": summary["monthly"], "deposits": deposits,
+                  "quarters": quarters, "challans": challan_rows},
         "partB": part_b,
         "declarations": {k: _in_money(v) for k, v in inputs.items()},
     }
@@ -14754,6 +14891,34 @@ def generate_india_form_138(
         validation.append({"level": "WARNING", "code": "LEDGER_OUT_OF_DATE",
                            "message": "The TDS ledger differs from the payslips for " + ", ".join(m["month"] for m in differences)
                                       + ". Rebuild those months in the TDS ledger."})
+    # Interest / late fee actually paid on the quarter's challans (reversals net
+    # out). What is owed is not worked out here — only what was paid.
+    reconciliation["interestPaid"] = round(sum(c["interest"] for c in challans), 2)
+    reconciliation["feePaid"] = round(sum(c["fee"] for c in challans), 2)
+    reconciliation["difference"] = round(totals["tds"] - deposited, 2)
+    reconciliation["matchStatus"] = (
+        "MATCHED" if abs(reconciliation["difference"]) < 0.005 and not differences else "NOT_MATCHED"
+    )
+
+    # Annexure I as in the statement: one row per employee for the quarter (the
+    # per-payslip rows above stay as the detail behind it).
+    employee_ids = sorted({d["employeeId"] for d in deductees if d["employeeId"] is not None})
+    codes = {}
+    if employee_ids:
+        from app.core.authz.scopes import organization_scoped
+        codes = {e.id: e.employee_code for e in organization_scoped(db, PayrollEmployee, organization_id)
+                 .filter(PayrollEmployee.id.in_(employee_ids)).all()}
+    by_employee: dict = {}
+    for d in deductees:
+        s = by_employee.setdefault(d["employeeId"], {
+            "employeeId": d["employeeId"], "employeeName": d["employeeName"], "pan": d["pan"],
+            "employeeCode": codes.get(d["employeeId"]), "amountPaid": 0.0, "tds": 0.0, "surcharge": 0.0,
+            "cess": 0.0, "payslipCount": 0,
+        })
+        for k in ("amountPaid", "tds", "surcharge", "cess"):
+            s[k] = round(s[k] + d[k], 2)
+        s["payslipCount"] += 1
+    deductee_summary = sorted(by_employee.values(), key=lambda s: (s["employeeName"] or "", s["employeeId"] or 0))
 
     annexure = None
     if period_key == "Q4":
@@ -14776,7 +14941,9 @@ def generate_india_form_138(
                   "total_surcharge": totals["surcharge"], "total_cess": totals["cess"],
                   "total_deposited": deposited, "total_outstanding": reconciliation["outstanding"],
                   "deductee_count": len({d["employeeId"] for d in deductees}), "reporting_year": reporting_year,
-                  "period_key": period_key}
+                  "period_key": period_key, "match_status": reconciliation["matchStatus"],
+                  "interest_fee_paid": round(reconciliation["interestPaid"] + reconciliation["feePaid"], 2),
+                  "total_tds_in_words": _india_amount_in_words(totals["tds"])}
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
@@ -14786,8 +14953,12 @@ def generate_india_form_138(
             "periodStart": quarter_start.isoformat(), "periodEnd": quarter_end.isoformat(),
         },
         "employeeCount": len({d["employeeId"] for d in deductees}),
-        "deducteeRows": deductees, "challans": challans, "reconciliation": reconciliation,
-        "annexure": annexure, "validation": validation, "notes": [INDIA_INTERNAL_REPORT_NOTE],
+        "deducteeRows": deductees, "deducteeSummary": deductee_summary, "challans": challans,
+        "reconciliation": reconciliation, "annexure": annexure,
+        "details": _india_details_block(employer, None, extra={
+            "deductorCategory": employer["deductor_category"], "totalTdsInWords": box_values["total_tds_in_words"],
+        }),
+        "validation": validation, "notes": [INDIA_INTERNAL_REPORT_NOTE],
     }
 
     scope_key = f"PERIOD:{reporting_year}:{period_key}"
@@ -15085,18 +15256,20 @@ def _india_employee_form_header(db: Session, organization_id: int, report_templa
                            "message": "The employer's TAN is missing (Company Compliance → Tax identifiers)."})
     if not pan:
         validation.append({"level": "WARNING", "code": "PAN_MISSING", "message": f"{employee.name} has no PAN on file."})
-    header = {**employer, "employee_name": employee.name, "employee_pan": mask_identifier(pan), "tax_year": tax_year,
+    header = {**employer, **_india_employee_details(employee),
+              "employee_name": employee.name, "employee_pan": mask_identifier(pan), "tax_year": tax_year,
               "period_from": fy_start.isoformat(), "period_to": fy_end.isoformat()}
     return template, employee, header, validation
 
 
 def _india_employee_form_rendered(db: Session, template, employee, header: dict, extra_values: dict, body: dict,
-                                  tax_year: str, validation: list) -> dict:
+                                  tax_year: str, validation: list, details_extra: Optional[dict] = None) -> dict:
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, {**header, **extra_values})
     return {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
         "employer": values, "employerTotals": {**header, **extra_values},
-        "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": values, **body}],
+        "employees": [{"employeeId": employee.id, "employeeName": employee.name, "values": values,
+                       "details": _india_details_block(header, header, details_extra), **body}],
         "taxYear": tax_year, "validation": validation, "notes": [INDIA_INTERNAL_REPORT_NOTE],
     }
 
@@ -15142,11 +15315,20 @@ def generate_india_form_123(
         state = "TAXABLE"
     else:
         state = "EXEMPT_ONLY"
+    # Section B: salary paid in the year from finalized payroll (perquisites are
+    # not paid through payroll, so this is the salary excluding perquisites).
+    fy_start, fy_end = india_fy_bounds(tax_year)
+    salary_paid = round(sum(_in_money(item.gross_pay) for item, _r, _w in
+                            india_finalized_payslips(db, organization_id, fy_start, fy_end, employee_id=employee.id)), 2)
+    total_gross = round(salary_paid + total_taxable, 2)
     extra = {"total_taxable_value": total_taxable, "total_exempt_value": total_exempt, "benefit_state": state,
-             "totalTaxableValue": total_taxable}
+             "totalTaxableValue": total_taxable, "salary_excluding_perquisites": salary_paid,
+             "total_gross_salary": total_gross}
     rendered = _india_employee_form_rendered(
         db, template, employee, header, extra,
         {"benefits": benefit_lines, "benefitState": state,
+         "salarySummary": {"salaryExcludingPerquisites": salary_paid, "perquisites": total_taxable,
+                           "totalGrossSalary": total_gross},
          "pendingValuations": [{"benefitId": b.id, "benefitType": b.benefit_type} for b in pending]},
         tax_year, validation,
     )
@@ -15206,9 +15388,17 @@ def generate_india_form_122(
         "other_income": particulars["otherIncome"], "house_property_loss": particulars["housePropertyLoss"],
         "net_other_income": particulars["netOtherIncomeForTds"], "declaration_version": declaration.version_no,
         "tax_regime": declaration.tax_regime, "approved_at": particulars["approvedAt"],
+        "declaration_date": particulars["submittedAt"],
     }
-    rendered = _india_employee_form_rendered(db, template, employee, header, extra, {"declaration": particulars},
-                                             tax_year, validation)
+    # What the current payroll does with this declaration — the same two figures
+    # get_india_salary_tds_inputs feeds to the TDS projection.
+    impact = {"incomeAddedToProjection": particulars["netOtherIncomeForTds"],
+              "tdsCreditGiven": particulars["priorEmployerTdsDeducted"]}
+    rendered = _india_employee_form_rendered(db, template, employee, header, extra,
+                                             {"declaration": particulars, "payrollImpact": impact},
+                                             tax_year, validation,
+                                             details_extra={"declarationDate": particulars["submittedAt"],
+                                                            "uan": header.get("uan")})
     rendered["employees"][0]["values"] = {**rendered["employees"][0]["values"], **particulars}
     return _save_employee_form(db, organization_id, template, employee, tax_year, rendered, actor_id)
 
@@ -15266,6 +15456,7 @@ def generate_india_form_124(
     rendered = _india_employee_form_rendered(
         db, template, employee, header, extra,
         {"claims": claim_lines, "taxRegime": regime, "claimsReduceTds": applies}, tax_year, validation,
+        details_extra={"taxRegime": "Old regime (opted in)" if applies else "New regime"},
     )
     rendered["employees"][0]["values"] = {**rendered["employees"][0]["values"], "totalApprovedClaims": total_approved,
                                           "totalClaimed": total_claimed}
