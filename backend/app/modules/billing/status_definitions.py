@@ -87,3 +87,14 @@ def plan_wording(*, segment: str, effective_name: Optional[str], chosen_name: Op
         base = f"Trial ({effective_name})" if effective_name else "Trial"
         return f"{base} · chose {chosen_name}" if chosen_name else f"{base} · plan not chosen"
     return effective_name or "—"
+
+
+def pick_billing_currency(*candidates) -> Optional[str]:
+    """B5: ONE rule for "what currency is this organization billed in", used by Subscriptions & Billing and Revenue &
+    Collections. In order: the currency of the price it pays / will pay, the currency of the plan it chose, the currency
+    of its latest invoice. Never the payroll currency. None when nothing says (shown as "no billing currency")."""
+    for c in candidates:
+        c = (str(c).strip().upper() if c else "")
+        if c:
+            return c
+    return None

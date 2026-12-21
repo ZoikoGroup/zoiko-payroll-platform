@@ -89,9 +89,9 @@ function money(amount, currency) {
   if (amount === null || amount === undefined || amount === "") return "—";
   const n = Number(amount);
   if (!Number.isFinite(n)) return "—";
-  if (!currency) return n.toFixed(2);
+  // B7: one money format everywhere ($0.00, never "0.00"); an amount with no currency is shown in the platform's USD.
   try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(n);
+    return new Intl.NumberFormat(undefined, { style: "currency", currency: currency || "USD" }).format(n);
   } catch {
     return `${currency} ${n.toFixed(2)}`;
   }
@@ -206,8 +206,8 @@ function OrgCell({ name, code, country, test }) {
   );
 }
 
-const TH = "px-4 py-3 font-medium";
-const TH_R = "px-4 py-3 text-right font-medium";
+const TH = "whitespace-nowrap px-4 py-3 font-medium";
+const TH_R = "whitespace-nowrap px-4 py-3 text-right font-medium";
 
 function TrialTable({ title, subtitle, rows, emptyText, ended }) {
   return (
@@ -948,6 +948,9 @@ export default function RevenueCollectionsPage() {
                         <td className="px-4 py-3">
                           <span className="font-medium text-foreground">{row.jurisdiction}</span>
                           <span className="ml-1.5 text-xs text-foreground-muted">{row.currency || "no billing currency"}</span>
+                          {row.no_billing_currency_orgs > 0 && (
+                            <span className="block text-xs text-foreground-muted">+ {row.no_billing_currency_orgs} org{row.no_billing_currency_orgs === 1 ? "" : "s"} with no billing currency</span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums">{row.organizations}</td>
                         <td className="px-4 py-3 text-right tabular-nums">{row.paying}</td>

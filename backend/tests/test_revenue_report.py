@@ -404,3 +404,44 @@ def test_b6_ended_trials_are_segmented_apart_from_running_ones():
     assert ended["segment_counts"]["in_trial"] == 0 and ended["segment_counts"]["trial_ended"] == 1
     assert ended["trial_pipeline"]["trials"] == 0 and ended["trial_pipeline"]["by_currency"] == []   # not in the pipeline
     assert ended["trials"][0]["segment"] == "trial_ended"
+
+
+def test_b4_per_org_invoice_counts_and_collected_match_the_invoice_list():
+    org = _org("Testland B4")
+    sub = _sub(org, _business, stripe_id="sub_B4")
+    _invoice(org, sub, "PAID", "200.00", days_ago=2, stripe_id="in_b4_1")
+    _invoice(org, sub, "PAID", "200.00", days_ago=3, stripe_id="in_b4_2")
+    _invoice(org, sub, "OPEN", "200.00", days_ago=1, stripe_id="in_b4_3")
+
+    for kw in ({}, {"status": "PAID"}, {"currency": "USD"}):
+        r = _report(jurisdiction="Testland B4", **kw)
+        [row] = r["paying_subscriptions"]
+        listed = [i for i in r["invoices"] if i["organization_id"] == org.id]
+        assert row["invoices_in_period"] == len(listed), kw
+        listed_paid = sum(Decimal(i["total"]) for i in listed if i["status"] in ("PAID", "PARTIALLY_REFUNDED"))
+        collected = sum(Decimal(m["total"]) for m in row["collected_in_period"])
+        assert collected == listed_paid, kw
+    r = _report(jurisdiction="Testland B4")
+    assert r["paying_subscriptions"][0]["invoices_in_period"] == 3 and r["paying_subscriptions"][0]["invoices_total"] == 3
+    assert r["paying_subscriptions"][0]["collected_in_period"][0]["total"] == "400.00"
+
+
+def test_b5_one_country_row_and_a_subline_for_orgs_without_billing_currency():
+    from app.modules.super_admin.command_center_router import list_all_subscriptions
+
+    paying = _org("Testland B5")
+    _sub(paying, _business, stripe_id="sub_B5")
+    nothing = _org("Testland B5")                 # no subscription, no invoice: no billing currency
+
+    r = _report(jurisdiction="Testland B5")
+    rows = [x for x in r["revenue_by_jurisdiction"] if x["jurisdiction"] == "Testland B5"]
+    assert len(rows) == 1 and rows[0]["currency"] == "USD"          # not a second "no currency" row
+    assert rows[0]["no_billing_currency_orgs"] == 1
+
+    # One source of truth: Subscriptions & Billing shows the same currency (not the payroll currency).
+    kw = dict(status=None, workspace_type=None, billing_classification=None, charge_enabled=None, dunning_stage=None,
+              country_limit=None, renewal=None, signup_path=None, include_test=False, db=_db, _admin=_super)
+    [row] = list_all_subscriptions(search=paying.organization_code, **kw)["subscriptions"]
+    assert row["billing_currency"] == "USD"
+    [row] = list_all_subscriptions(search=nothing.organization_code, **kw)["subscriptions"]
+    assert row["billing_currency"] is None and row["payroll_currency"]

@@ -153,6 +153,13 @@ def list_all_subscriptions(
         }
         for row in invoice_stats_rows
     }
+    latest_currency: dict[int, str] = {}
+    for oid, cur in (db.query(BillingInvoice.organization_id, BillingInvoice.currency)
+                     .filter(BillingInvoice.currency.isnot(None))
+                     .order_by(BillingInvoice.issued_at.asc(), BillingInvoice.id.asc()).all()):
+        latest_currency[oid] = cur
+    for oid, cur in latest_currency.items():
+        invoice_stats.setdefault(oid, {"invoice_count": 0, "paid_invoice_count": 0, "last_invoice_at": None})["last_invoice_currency"] = cur
 
     pairs = q.order_by(Organization.organization_name.asc()).all()
     org_ids = [org.id for org, _ in pairs]
@@ -246,7 +253,10 @@ def _build_subscription_registry_row(*, org, sub, comm, country_usage, dunning_r
         "organization_created_at": _z(org.created_at),
         "duplicate_name_count": duplicate_name_count,
         "jurisdiction": org.country,
-        "billing_currency": _organization_billing_currency(org),
+        # B5: the currency actually billed (same rule as Revenue & Collections); the payroll currency is separate.
+        "billing_currency": status_definitions.pick_billing_currency(
+            effective_plan.get("currency"), scheduled_plan.get("currency"), (invoice_stats or {}).get("last_invoice_currency")),
+        "payroll_currency": _organization_billing_currency(org),
         "invoice_count": inv.get("invoice_count", 0),
         "paid_invoice_count": inv.get("paid_invoice_count", 0),
         "last_invoice_at": _z(inv.get("last_invoice_at")),
@@ -306,6 +316,9 @@ def get_subscription_registry_row(db: Session, organization_id: int) -> Optional
         "invoice_count": int(getattr(inv_row, "invoice_count", 0) or 0),
         "paid_invoice_count": int(getattr(inv_row, "paid_invoice_count", 0) or 0),
         "last_invoice_at": getattr(inv_row, "last_invoice_at", None),
+        "last_invoice_currency": (db.query(BillingInvoice.currency).filter(
+            BillingInvoice.organization_id == organization_id, BillingInvoice.currency.isnot(None))
+            .order_by(BillingInvoice.issued_at.desc(), BillingInvoice.id.desc()).limit(1).scalar()),
     }
     dup = (
         db.query(func.count(Organization.id))

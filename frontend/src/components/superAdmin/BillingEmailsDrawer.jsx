@@ -77,7 +77,12 @@ function formatDateTime(iso) {
 
 function money(amount, currency) {
   const n = Number(amount);
-  return Number.isFinite(n) ? `${currency || ""} ${n.toFixed(2)}`.trim() : "—";
+  if (!Number.isFinite(n)) return "—";
+  try {
+    return new Intl.NumberFormat(undefined, { style: "currency", currency: currency || "USD" }).format(n);   // B7: one money format
+  } catch {
+    return `${currency} ${n.toFixed(2)}`;
+  }
 }
 
 function resultNote(results) {

@@ -675,8 +675,8 @@ export default function SubscriptionsBillingPage() {
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums text-foreground-secondary">
                       <div>{row.invoice_count ?? 0}</div>
-                      {(row.invoice_count ?? 0) === 0 && row.billing_route === "manual" && <div className="text-[11px] text-foreground-muted">billed manually</div>}
-                      {(row.invoice_count ?? 0) === 0 && row.billing_route === "order_form" && <div className="text-[11px] text-foreground-muted">per contract</div>}
+                      {(row.invoice_count ?? 0) === 0 && row.segment === "contract" && <div className="text-[11px] text-foreground-muted">billed manually · per contract</div>}
+                      {(row.invoice_count ?? 0) === 0 && !["contract", "free_plan", "no_subscription"].includes(row.segment) && <div className="text-[11px] text-foreground-muted">Not billed yet</div>}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex justify-end gap-2">

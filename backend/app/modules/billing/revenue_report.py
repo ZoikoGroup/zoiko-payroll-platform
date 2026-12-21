@@ -268,6 +268,13 @@ def build_revenue_report(
         included_orgs[org.id] = org
         org_billing_currency[org.id] = billing_currency
 
+        # B4: the per-organization counts use exactly the rules of the invoice list below (same status / currency
+        # filters), so "Invoices (period / all)" and "Collected" always add up to what that list shows.
+        def _listed(inv, _cur=billing_currency) -> bool:
+            inv_cur = (inv.currency or _cur or "").upper() or None
+            return (not currency or inv_cur == currency) and (not status or inv.status == status)
+
+        org_invoices = [i for i in org_invoices if _listed(i)]
         period_invoices = [i for i in org_invoices if in_period(i)]
         collected: dict[str, Decimal] = {}
         for inv in period_invoices:
@@ -461,6 +468,19 @@ def build_revenue_report(
         }
         for code, b in sorted(plan_buckets.items())
     ]
+    # B5: one row per country and billing currency. Organizations with no billing currency are NOT a second
+    # "United States" row: they are a sub-line on the country's main row (or their own row when nothing else exists).
+    merged: dict[tuple, dict] = {}
+    no_currency: dict[str, dict] = {}
+    for (country, cur), b in country_rows.items():
+        (merged if cur else no_currency)[(country, cur) if cur else country] = b
+    for country, b in no_currency.items():
+        homes = [k for k in merged if k[0] == country]
+        if not homes:
+            merged[(country, None)] = b
+            continue
+        home = max(homes, key=lambda k: len(merged[k]["organization_ids"]))
+        merged[home].setdefault("no_currency_ids", set()).update(b["organization_ids"])
     revenue_by_jurisdiction = [
         {
             "jurisdiction": country,
@@ -472,8 +492,9 @@ def build_revenue_report(
             "billed": str(b["billed"]),
             "paid": str(b["paid"]),
             "outstanding": str(b["outstanding"]),
+            "no_billing_currency_orgs": len(b.get("no_currency_ids", set()) - b["organization_ids"]) if cur else 0,
         }
-        for (country, cur), b in sorted(country_rows.items(), key=lambda kv: (kv[0][0], kv[0][1] or ""))
+        for (country, cur), b in sorted(merged.items(), key=lambda kv: (kv[0][0], kv[0][1] or ""))
     ]
     catalog_currencies = {(i.currency or "").upper() for items in items_by_plan.values() for i in items if i.currency}
     mrr_rows = _money_rows(mrr, subscriptions=mrr_subs, invoices=paid_counts)

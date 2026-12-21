@@ -330,7 +330,7 @@ export default function OrderFormsPage() {
   const openRow = rows.find((r) => r.organization_id === openOrgId) || null;
   const moneyLines = (byCurrency) => {
     const entries = Object.entries(byCurrency);
-    return entries.length ? entries.map(([c, v]) => <span key={c} className="block">{money(v, c)}</span>) : "—";
+    return entries.length ? entries.map(([c, v]) => <span key={c} className="block">{money(v, c)}</span>) : money(0, "USD");   // B7: "0", never "—"
   };
 
   return (
