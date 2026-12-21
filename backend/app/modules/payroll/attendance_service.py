@@ -41,7 +41,8 @@ class _Rules:
         db.info.pop("_overtime_ctx", None)      # keyed by object id: never reuse an entry left by an earlier call on this session
         self.policy = get_active_policy(db, organization_id)
         self.categories = {c.category: c for c in (self.policy.employee_categories or [])}
-        self.weekly_off = service._attendance_policy_settings(db, organization_id)["weeklyOffDays"]
+        self.settings = service._attendance_policy_settings(db, organization_id)
+        self.weekly_off = self.settings["weeklyOffDays"]       # the organization's (grid header); per employee use off_days()
         self.holidays = service._holiday_countries(db, organization_id, start, end)
         self.org_country = (service._resolve_org_country(db, organization_id) or "").strip().upper()
         self.today = service._org_today(db, organization_id)
@@ -52,6 +53,10 @@ class _Rules:
 
     def country(self, employee) -> str:
         return (employee.country_code or self.org_country or "").strip().upper()
+
+    def off_days(self, employee) -> List[int]:
+        from app.modules.payroll import service
+        return service._weekly_off_for(self.settings, self.country(employee))
 
     def category(self, employee):
         return self.categories.get(calc.category_key(employee.employment_type))
@@ -64,7 +69,7 @@ class _Rules:
         end = min(end, employee.date_of_leaving or end)
         key = (self.country(employee), start, end)
         if key not in self._working:
-            self._working[key] = len(calc.working_days(start, end, self.weekly_off, key[0], self.holidays))
+            self._working[key] = len(calc.working_days(start, end, self.off_days(employee), key[0], self.holidays))
         return self._working[key]
 
     def _pack(self, country: str) -> dict:
@@ -254,7 +259,7 @@ def preview_attendance(db: Session, data, organization_id: int) -> dict:
             needs_approval = bool((rules.overtime(emp)["context"] or {}).get("approvalRequired"))
             for day, plan in sorted(plans.items()):
                 record, extra = after[day], overtime.get(day) or {}
-                cell = calc.day_cell(record, day, category=category, weekly_off=rules.weekly_off,
+                cell = calc.day_cell(record, day, category=category, weekly_off=rules.off_days(emp),
                                      holiday=calc.is_holiday(day, country, rules.holidays), today=today)
                 cell["overtimeMinutes"] = extra.get("minutes", 0)
                 calc.add_cell(emp_totals, cell)
@@ -346,7 +351,7 @@ def _build_grid(db: Session, organization_id: int, start: date, end: date, *, st
         totals, cells = _new_totals(), []
         for day in days:
             record, employed, extra = by_day.get(day), rules.employed(emp, day), overtime.get(day)
-            cell = calc.day_cell(record, day, category=category, weekly_off=rules.weekly_off, holiday=calc.is_holiday(day, country, rules.holidays),
+            cell = calc.day_cell(record, day, category=category, weekly_off=rules.off_days(emp), holiday=calc.is_holiday(day, country, rules.holidays),
                                  today=rules.today, employed=employed)
             cell["overtimeMinutes"] = extra["minutes"] if extra else 0
             cell["notRecorded"] = not cell["code"] and employed and day in past

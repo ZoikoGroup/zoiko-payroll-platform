@@ -69,3 +69,55 @@ export function describePreviewFailure(err) {
   const detail = `${code ? `[${code}] ` : ""}${message}${suffix}`;
   return { code, status: err?.status || null, requestId, unexpected: false, detail, text: `Payroll calculation could not run: ${detail}` };
 }
+
+// Bug 16 (2026-12-16): an employee the attendance check lists as missing days is NOT "Ready" with full pay.
+// Payroll is deduct-on-absence (a day with no row is paid as present), so the preview figures assume every
+// missing day was worked. Until the admin override is given, such a row shows "Attendance missing", the
+// recorded/expected days and no figures, and its pay is taken out of the totals. With a valid override the
+// figures (what will be paid) are shown again. `missingById`: {employeeId: readiness.missing row}.
+export function withAttendanceGate(rows, missingById, overrideActive, selectedIds) {
+  const missing = missingById || {};
+  const selected = new Set((selectedIds || []).map(String));
+  return rows.map((row) => {
+    const gap = missing[row.id] ?? missing[String(row.id)];
+    if (!gap) return row;
+    if (overrideActive && selected.has(String(row.id))) return { ...row, attendanceOverridden: true };
+    return {
+      ...row,
+      attendanceMissing: {
+        recordedDays: gap.recordedDays, expectedDays: gap.expectedDays,
+        // what the server counted in its totals (blocked / not calculated rows are not in them)
+        counted: !(row.blocked || row.notCalculated),
+        gross: Number(row.monthlyGross) || 0, tax: Number(row.monthlyTax) || 0,
+        contributions: Number(row.monthlyContributions) || 0, net: Number(row.monthlyNet) || 0,
+      },
+      monthlyGross: null, monthlyTax: null, monthlyContributions: null, monthlyNet: null,
+      federalIncomeTax: null, stateIncomeTax: null,
+    };
+  });
+}
+
+// The run totals without the pay of rows withAttendanceGate held back.
+export function totalsWithoutAttendanceGaps(totals, rows) {
+  const held = rows.filter((r) => r.attendanceMissing?.counted).map((r) => r.attendanceMissing);
+  if (!totals || !held.length) return totals;
+  const minus = (value, key) => Math.round(((Number(value) || 0) - held.reduce((s, h) => s + h[key], 0)) * 100) / 100;
+  return {
+    ...totals,
+    count: Math.max(0, (Number(totals.count) || 0) - held.length),
+    totalGross: minus(totals.totalGross, "gross"),
+    totalTax: minus(totals.totalTax, "tax"),
+    totalContributions: minus(totals.totalContributions, "contributions"),
+    totalNet: minus(totals.totalNet, "net"),
+  };
+}
+
+// Merge one attendance check into what is known for this calculation: the employees it checked are
+// replaced (dropped when complete), the others keep their last result, so an unticked employee still
+// shows "Attendance missing". A report-only policy (not required) never holds pay back.
+export function mergeAttendanceMissing(prev, checkedIds, report) {
+  const next = { ...(prev || {}) };
+  for (const id of checkedIds || []) delete next[id];
+  if (report?.required) for (const row of report.missing || []) next[row.employeeId] = row;
+  return next;
+}

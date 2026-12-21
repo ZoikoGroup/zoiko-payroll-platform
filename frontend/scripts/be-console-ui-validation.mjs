@@ -287,7 +287,7 @@ check("B3: the run panels and the payslip are wired for BE only", () => {
   assert(/=== "BE"\)\s*&& \["Approved", "Authorized", "Paid", "Closed"\]\.includes\(\(detail \|\| run\)\.status\)\s*&& <BEPaymentPanel/
     .test(panel), "payment panel only for a committed run");
   const stub = read("modules/payroll/PaySlips/PayslipStub.jsx");
-  assert(stub.includes('=== "BE" ? payslip.beCalculationSnapshot : null') && stub.includes("beEmployeeLines(beSnapshot)"),
+  assert(stub.includes('=== "BE" ? payslip.beCalculationSnapshot : null') && stub.includes("beDeductionRows(beSnapshot, payslip.totalDeductions"),
     "payslip stub BE branch");
   assert(stub.includes("beSnapshot.identifierMasked"), "masked national number on the payslip");
 });

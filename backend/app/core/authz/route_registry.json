@@ -3633,10 +3633,73 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/barbados/reports/annual-paye-return",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "annual-paye-return",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/barbados/reports/nis-earnings-schedule",
    "data_class": "worker",
    "action": "create",
    "resource": "nis-earnings-schedule",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/barbados/reports/nis-payment-record",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "nis-payment-record",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/barbados/reports/nis-termination-certificate",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "nis-termination-certificate",
    "principals": [
     "org_admin",
     "payroll_admin"
@@ -5748,7 +5811,9 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -5767,9 +5832,14 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -5788,9 +5858,14 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -5809,9 +5884,37 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/canada/reports/t4-summary",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "t4-summary",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -6278,10 +6381,10 @@
   },
   {
    "method": "POST",
-   "path": "/api/payroll/do/reports/ir13",
+   "path": "/api/payroll/do/reports/infotep",
    "data_class": "worker",
    "action": "create",
-   "resource": "ir13",
+   "resource": "infotep",
    "principals": [
     "org_admin",
     "payroll_admin"
@@ -6299,10 +6402,98 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/do/reports/ir13",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "ir13",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/do/reports/ir3",
    "data_class": "worker",
    "action": "create",
    "resource": "ir3",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/do/reports/ir4",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "ir4",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/do/reports/tss-novelties",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "tss-novelties",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/do/reports/tss-payment",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "tss-payment",
    "principals": [
     "org_admin",
     "payroll_admin"
@@ -7641,6 +7832,48 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/payroll/france/reports/certificat-de-travail",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "certificat-de-travail",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/france/reports/pas-statement",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "pas-statement",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/payroll/generated-reports",
    "data_class": "worker",
@@ -8158,9 +8391,14 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -8259,9 +8497,14 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -9514,7 +9757,8 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
-    "payroll_employee_benefit_valuations"
+    "payroll_employee_benefit_valuations",
+    "payroll_employees"
    ],
    "overridden": false
   },
@@ -9558,6 +9802,80 @@
    "overridden": false
   },
   {
+   "method": "GET",
+   "path": "/api/payroll/india/form138-filings",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "form138-filings",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/india/form138-filings",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "form138-filings",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/india/form138-filings/{filing_id}/reverse",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "reverse",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/india/generated-reports/{generated_report_id}/form-pdf",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "form-pdf",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_personal_data_access_events"
+   ],
+   "overridden": false
+  },
+  {
    "method": "POST",
    "path": "/api/payroll/india/gratuity/calculate",
    "data_class": "worker",
@@ -9594,8 +9912,7 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
-    "payroll_salary_tds_declarations",
-    "payslip_items"
+    "payroll_salary_tds_declarations"
    ],
    "overridden": false
   },
@@ -9617,7 +9934,8 @@
     "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -9638,8 +9956,7 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
-    "payroll_salary_tds_claims",
-    "payslip_items"
+    "payroll_salary_tds_claims"
    ],
    "overridden": false
   },
@@ -9658,9 +9975,13 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -9681,7 +10002,8 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -9837,6 +10159,7 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
     "payroll_salary_tds_declarations"
    ],
    "overridden": false
@@ -9857,6 +10180,161 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_salary_tds_declarations"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/india/tds-ledger",
+   "data_class": "tenant_config",
+   "action": "read",
+   "resource": "tds-ledger",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/india/tds-ledger/build",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "build",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_in_tds_liability_sources",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/india/tds-ledger/challans/{challan_id}/reverse",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "reverse",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/india/tds-ledger/{liability_id}/challans",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "challans",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/ireland/reports/liability-payment-record",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "liability-payment-record",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/ireland/reports/monthly-return",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "monthly-return",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/ireland/reports/revenue-statement",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "revenue-statement",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/ireland/reports/rpn-record",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "rpn-record",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_ie_rpn_snapshots",
+    "payslip_items"
    ],
    "overridden": false
   },
@@ -11151,6 +11629,29 @@
     "payroll_jp_social_insurance_events",
     "payroll_mx_annual_isr_adjustments",
     "payroll_mx_run_corrections",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/japan/reports/declaration-record",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "declaration-record",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_jp_worker_tax_profiles",
+    "payroll_jp_yea_declarations",
     "payslip_items"
    ],
    "overridden": false
@@ -16550,6 +17051,28 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/payroll/netherlands/reports/model-opgaaf",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "model-opgaaf",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_nl_tax_credit_instructions",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/payroll/netherlands/runs/{run_id}/fingerprint",
    "data_class": "worker",
@@ -20961,6 +21484,7 @@
    "note": "token-scoped single-employee payslip link; hashed token is the capability, no enumeration",
    "scan_worker_tables": [
     "payroll_employees",
+    "payroll_statutory_records",
     "payslip_access_events",
     "payslip_audit_events",
     "payslip_items",
@@ -20981,6 +21505,8 @@
    "retired_reason": null,
    "note": "token-scoped acknowledgement of receipt; never proof of payment",
    "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_statutory_records",
     "payslip_access_events",
     "payslip_audit_events",
     "payslip_items",
@@ -21003,6 +21529,7 @@
     "payroll_employees",
     "payroll_mx_cfdi_documents",
     "payroll_mx_payment_items",
+    "payroll_statutory_records",
     "payslip_access_events",
     "payslip_audit_events",
     "payslip_items",
@@ -21953,6 +22480,112 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/saudi-arabia/reports/final-settlement-statement",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "final-settlement-statement",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_sa_final_settlements",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/saudi-arabia/reports/gosi-joiner-leaver",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "gosi-joiner-leaver",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/saudi-arabia/reports/gosi-register",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "gosi-register",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_statutory_profiles",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/saudi-arabia/reports/gosi-wage-amendment",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "gosi-wage-amendment",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/saudi-arabia/reports/wps-wage-file",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "wps-wage-file",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_sa_wps_observations",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/saudi-arabia/runs/{run_id}/eos-accrual",
    "data_class": "worker",
    "action": "create",
@@ -22504,6 +23137,27 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/singapore/reports/appendix-8a",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "appendix-8a",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports"
    ],
@@ -23655,6 +24309,67 @@
   },
   {
    "method": "GET",
+   "path": "/api/payroll/statutory-records",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "statutory-records",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_statutory_records"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/statutory-records",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "statutory-records",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_statutory_records"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/statutory-records/{record_id}/reverse",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "reverse",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_statutory_records"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/payroll/sweden/leave-ledgers",
    "data_class": "worker",
    "action": "read",
@@ -23690,6 +24405,66 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_sweden_leave_ledgers"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/sweden/reports/agi-main",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "agi-main",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/sweden/reports/pension-premium",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "pension-premium",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/sweden/reports/slp-annual",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "slp-annual",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
    ],
    "overridden": false
   },
@@ -24234,6 +25009,75 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/payroll/switzerland/reports/ahv-fak-annual",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "ahv-fak-annual",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_ch_family_allowance_entitlements",
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/switzerland/reports/qst-declaration",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "qst-declaration",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_ch_family_allowance_entitlements",
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/switzerland/reports/uvg-ktg-annual",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "uvg-ktg-annual",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_ch_family_allowance_entitlements",
+    "payroll_employee_statutory_profiles",
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/payroll/switzerland/rules/effective",
    "data_class": "tenant_config",
@@ -24415,6 +25259,48 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/tt/reports/nis-remittance",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "nis-remittance",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/tt/reports/paye-annual-return",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "paye-annual-return",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/tt/reports/td4",
    "data_class": "worker",
    "action": "create",
@@ -24428,9 +25314,36 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/payroll/uk-ca/generated-reports/{generated_report_id}/form-pdf",
+   "data_class": "worker",
+   "action": "read",
+   "resource": "form-pdf",
+   "principals": [
+    "org_admin",
+    "payroll_admin",
+    "support_temp"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_personal_data_access_events"
    ],
    "overridden": false
   },
@@ -24702,9 +25615,14 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations",
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -24727,6 +25645,89 @@
     "payroll_employees",
     "payroll_generated_reports",
     "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/uk/reports/p11d",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "p11d",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_statutory_records"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/uk/reports/p32",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "p32",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/uk/reports/paye-payment",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "paye-payment",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payslip_items"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/uk/reports/statutory-pay-records",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "statutory-pay-records",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payroll_leave_requests"
    ],
    "overridden": false
   },

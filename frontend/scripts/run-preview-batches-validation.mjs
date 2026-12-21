@@ -106,7 +106,8 @@ check("registration asterisk follows `required`", step.includes("required={Boole
 // by plain node), so its required-ID rule is checked by source here.
 const regValidation = read("components/auth/register/registerValidation.js");
 check("the registration step refuses an empty required ID",
-  regValidation.includes("for (const field of getJurisdictionTaxFields(form.country))")
+  // getRegistrationTaxFields = the same list minus Company-Compliance-only settings (2026-12-18).
+  regValidation.includes("for (const field of getRegistrationTaxFields(form.country))")
   && regValidation.includes("if (field.required && !String(form.taxIdentifiers?.[field.key] || \"\").trim())"));
 check("Compliance form pre-fills the primary field only from a matching legacy tax no.",
   read("modules/payroll/Compliances/ComplianceForm.jsx").includes("isJurisdictionTaxValueValid(f, legacyTaxNo)"));

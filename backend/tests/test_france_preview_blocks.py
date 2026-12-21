@@ -195,6 +195,12 @@ def test_the_personalised_rate_is_the_one_applied(db, fr):
     assert rated["monthlyContributions"] == zero["monthlyContributions"]            # the PAS is not in "other deductions"
     extra = Decimal(str(rated["monthlyTax"])) - Decimal(str(zero["monthlyTax"]))    # it is in the PAS (income tax) column
     assert extra > 0 and Decimal(str(rated["monthlyNet"])) == Decimal(str(zero["monthlyNet"])) - extra
+    # Bug 19 (2026-12-16): the run review gets each employee contribution as a named line (not one "Other deductions" figure);
+    # the lines add up to the social contributions.
+    for row in (zero, rated):
+        labels = [l["label"] for l in row["deductionLines"]]
+        assert "Old-Age Capped" in labels and "CSG Deductible" in labels and all(l["code"].startswith("snapshot_fr_") for l in row["deductionLines"])
+        assert round(sum(l["amount"] for l in row["deductionLines"]), 2) == round(row["monthlyContributions"], 2)
 
 
 # (iv) the region name resolves (or is ignored) without breaking the preview ──────────────────────────────────

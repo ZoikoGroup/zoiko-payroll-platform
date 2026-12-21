@@ -243,3 +243,95 @@ def test_generate_bb_nis_earnings_schedule_rejects_wrong_report_type(db, organiz
     template = _build_template(db, creator, approver, country="BB", version="bbnis-neg")
     with pytest.raises(BadRequestException):
         service.generate_bb_nis_earnings_schedule(db, organization.id, template.id, 2026, 9)
+
+
+# ── Bugs 28 / 29 (2026-12-16): annual PAYE return, NIS payment record, NIS termination certificate, calendar ────────
+
+def _seed_bb_template(db, report_type, creator, approver):
+    from scripts.seed_statutory_report_templates import _bb_templates, _seed_template
+
+    (definition,) = [t for t in _bb_templates() if t["report_type"] == report_type]
+    template = _seed_template(db, country="BB", reporting_year="2026", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_bb_seeded_templates_pass_the_allow_lists(db, organization):
+    from scripts.seed_statutory_report_templates import _bb_templates
+
+    creator = _make_user(db, "creator_bbseed@test.example.com")
+    approver = _make_user(db, "approver_bbseed@test.example.com")
+    assert [t["report_type"] for t in _bb_templates()] == ["BB_ANNUAL_PAYE_RETURN", "BB_NIS_PAYMENT_RECORD",
+                                                           "BB_NIS_TERMINATION_CERTIFICATE"]
+    for t in _bb_templates():
+        assert _seed_bb_template(db, t["report_type"], creator, approver).status == "Active"
+
+
+def test_bb_annual_paye_return_sums_the_year_from_finalized_payslips(db, organization):
+    creator = _make_user(db, "creator_bbannual@test.example.com")
+    approver = _make_user(db, "approver_bbannual@test.example.com")
+    _make_company(db, organization.id, country="BB")
+    a = _make_bb_employee(db, organization.id, code="BBA1", name="Keisha Clarke")
+    b = _make_bb_employee(db, organization.id, code="BBA2", name="Andre Holder")
+    _make_bb_run_with_payslip(db, organization.id, a.id, date(2026, 1, 31), employee_name="Keisha Clarke")
+    _make_bb_run_with_payslip(db, organization.id, a.id, date(2026, 2, 28), employee_name="Keisha Clarke")
+    _make_bb_run_with_payslip(db, organization.id, b.id, date(2026, 6, 30), gross_pay=50000, tds=5000, employee_name="Andre Holder")
+    _make_bb_run_with_payslip(db, organization.id, b.id, date(2026, 7, 31), status="Draft", employee_name="Andre Holder")
+    _make_bb_run_with_payslip(db, organization.id, b.id, date(2027, 1, 31), employee_name="Andre Holder")
+    report = service.generate_bb_annual_paye_return(
+        db, organization.id, _seed_bb_template(db, "BB_ANNUAL_PAYE_RETURN", creator, approver).id, 2026, actor_id=creator.id)
+    rows = {r["employeeName"]: r for r in report.rendered_data["employeeRows"]}
+    assert rows["Keisha Clarke"]["payeTaxDeducted"] == 30000.0 and rows["Andre Holder"]["totalRemuneration"] == 50000.0
+    assert report.rendered_data["employerTotals"]["total_remuneration"] == 250000.0
+    assert report.rendered_data["dueDate"] == "2027-03-31"
+
+
+def test_bb_nis_payment_record_amounts_and_due_date(db, organization):
+    creator = _make_user(db, "creator_bbnis@test.example.com")
+    approver = _make_user(db, "approver_bbnis@test.example.com")
+    _make_company(db, organization.id, country="BB")
+    employee = _make_bb_employee(db, organization.id, code="BBN1", name="Keisha Clarke")
+    _make_bb_run_with_payslip(db, organization.id, employee.id, date(2026, 1, 30), employee_name="Keisha Clarke")
+    record = service.generate_bb_nis_payment_record(
+        db, organization.id, _seed_bb_template(db, "BB_NIS_PAYMENT_RECORD", creator, approver).id, 2026, 1, actor_id=creator.id)
+    assert record.rendered_data["amountDue"] == {"nisEmployee": 3000.0, "nisEmployer": 3000.0, "total": 6000.0, "employeeCount": 1}
+    assert record.rendered_data["dueDate"] == "2026-02-16"                      # Sun 15 Feb -> Mon 16 Feb
+    assert record.rendered_data["payment"]["receiptReference"] is None
+
+
+def test_bb_nis_termination_certificate_covers_twelve_months_and_needs_a_leaving_date(db, organization):
+    creator = _make_user(db, "creator_bbcert@test.example.com")
+    approver = _make_user(db, "approver_bbcert@test.example.com")
+    _make_company(db, organization.id, country="BB")
+    template = _seed_bb_template(db, "BB_NIS_TERMINATION_CERTIFICATE", creator, approver)
+    still = _make_bb_employee(db, organization.id, code="BBC1", name="Andre Holder", country_code="BB")
+    with pytest.raises(BadRequestException, match="no leaving date"):
+        service.generate_bb_nis_termination_certificate(db, organization.id, template.id, still.id, actor_id=creator.id)
+
+    left = _make_bb_employee(db, organization.id, code="BBC2", name="Keisha Clarke", country_code="BB",
+                             date_of_joining=date(2024, 5, 1), date_of_leaving=date(2026, 10, 15),
+                             compliance_fields={"nis_number": "123456789"})
+    _make_bb_run_with_payslip(db, organization.id, left.id, date(2025, 10, 31), employee_name="Keisha Clarke")   # in window
+    _make_bb_run_with_payslip(db, organization.id, left.id, date(2025, 9, 30), employee_name="Keisha Clarke")    # before it
+    _make_bb_run_with_payslip(db, organization.id, left.id, date(2026, 9, 30), gross_pay=60000, social_security=1800,
+                              employee_name="Keisha Clarke")
+    report = service.generate_bb_nis_termination_certificate(db, organization.id, template.id, left.id, actor_id=creator.id)
+    assert report.rendered_data["period"] == {"from": "2025-11-01", "to": "2026-10-15"}
+    assert [r["month"] for r in report.rendered_data["earningsByMonth"]] == ["2026-09"]
+    assert report.rendered_data["totals"]["insurableEarnings"] == 60000.0
+    assert report.rendered_data["employee"]["nisNumber"] == "1****6789"
+    assert report.rendered_data["employment"] == {"startDate": "2024-05-01", "endDate": "2026-10-15"}
+
+
+def test_bb_filing_calendar_2026_has_the_confirmed_due_dates():
+    """Bug 29: no Barbados due dates were seeded at all."""
+    from scripts.seed_statutory_report_templates import bb_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in bb_filing_calendar_2026()}
+    assert len(rows) == 12 * 3 + 1
+    assert rows[("BB_TAMIS_MONTHLY_PAYE", "2026-01")] == rows[("BB_NIS_PAYMENT_RECORD", "2026-01")] == date(2026, 2, 16)
+    assert rows[("BB_NIS_EARNINGS_SCHEDULE", "2026-04")] == date(2026, 5, 15)
+    assert rows[("BB_ANNUAL_PAYE_RETURN", "ANNUAL")] == date(2027, 3, 31)
+    assert all(d.weekday() < 5 for d in rows.values())

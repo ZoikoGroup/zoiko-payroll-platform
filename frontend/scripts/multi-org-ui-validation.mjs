@@ -30,7 +30,7 @@ need("switch needing MFA clears the session and finishes on the sign-in page",
   /clearSession\(\);[\s\S]*\/login#\$\{fragment/.test(switcher));
 need("create posts to /api/auth/organizations", /"\/api\/auth\/organizations", \{\s*method: "POST"/.test(switcher));
 
-need("create form shows the country's tax-ID fields (same as sign-up)", /getJurisdictionTaxFields\(country\)/.test(switcher)
+need("create form shows the country's tax-ID fields (same as sign-up)", /getRegistrationTaxFields\(country\)/.test(switcher)
   && /taxFields\.map\(\(field\)/.test(switcher));
 need("create form sends tax_identifiers and checks their format first", /tax_identifiers: hasTaxIdentifiers/.test(switcher)
   && /validateJurisdictionTaxIds\(country, taxIds\)/.test(switcher));

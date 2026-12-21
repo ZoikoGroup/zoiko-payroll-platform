@@ -1385,6 +1385,10 @@ class PayrollResult:
     # the calculation used (pinned on PayslipItem.employee_statutory_profile_id).
     hk_calculation_trace: dict = None
     hk_statutory_profile_id: int = None
+    # India: what the salary TDS was worked out from (regime, taxable income, standard
+    # deduction, rebate, annual tax ...) — persisted verbatim on
+    # PayslipItem.in_calculation_snapshot. None for every non-IN calculation.
+    in_calculation_snapshot: dict = None
 
     # Guyana PAYE statutory credit (GY-010) — remaining unconsumed credit
     # balance AFTER this period (calculated liability minus whatever

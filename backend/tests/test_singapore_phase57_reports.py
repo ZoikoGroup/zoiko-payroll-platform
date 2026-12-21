@@ -427,7 +427,7 @@ def test_ir21_register_is_tenant_isolated(db, organization):
 
 # ── Generic generator still refuses the three types ────────────────────────
 
-@pytest.mark.parametrize("report_type", ["SG_PWM_COMPLIANCE", "SG_LQS_COMPLIANCE", "SG_IR21_REGISTER"])
+@pytest.mark.parametrize("report_type", ["SG_PWM_COMPLIANCE", "SG_LQS_COMPLIANCE", "SG_IR21_REGISTER", "SG_APPENDIX_8A"])
 def test_generic_generator_refuses_dedicated_sg_types(db, organization, report_type):
     from app.core.exceptions import BadRequestException
     from app.modules.payroll import service
@@ -486,8 +486,56 @@ def test_summary_exposes_template_lifecycle_evidence(db, monkeypatch):
     assert all(r["officialCertification"] is False for r in rows.values())
     section = next(s for s in service.get_sg_statutory_summary(db, date(2026, 9, 25))["sections"]
                    if s["key"] == "reportTemplates")
-    assert (section["values"]["present"], section["values"]["active"], section["values"]["generatorTypes"]) == (11, 1, 11)
+    assert (section["values"]["present"], section["values"]["active"], section["values"]["generatorTypes"]) == (13, 1, 13)
     # Seed re-run leaves the Active template untouched (never demoted).
     seed.run()
     db.refresh(t)
     assert (t.status, t.approved_by_id) == ("Active", CHECKER)
+
+
+# ── Bugs 35 / 36 (2026-12-17): Appendix 8A, itemised payslip, CPF / SDL / SHG filing calendar ─────────────────────────
+
+def test_appendix_8a_lists_issued_benefits_per_employee(db, organization):
+    from app.modules.payroll import service
+
+    a, b = _employee(db, organization.id, "SG8A1", name="Tan Wei Ming"), _employee(db, organization.id, "SG8A2", name="Lim Hui Ling")
+    car = service.create_sg_benefit_valuation(db, organization.id, a.id, "2026", "CAR", D("12000"), description="Company car")
+    house = service.create_sg_benefit_valuation(db, organization.id, a.id, "2026", "ACCOMMODATION", D("18000"))
+    draft = service.create_sg_benefit_valuation(db, organization.id, b.id, "2026", "OTHER", D("500"))
+    other_year = service.create_sg_benefit_valuation(db, organization.id, b.id, "2025", "CAR", D("9000"))
+    for v in (car, house, other_year):
+        v.status = "Issued"
+    db.commit()
+    template = _template(db, "SG-APPENDIX-8A-T", "SG_APPENDIX_8A")
+    report = service.generate_sg_appendix_8a(db, organization.id, template.id, 2026, actor_id=None)
+    rows = report.rendered_data["employeeRows"]
+    assert [(r["employeeName"], r["totalTaxableValue"]) for r in rows] == [("Tan Wei Ming", 30000.0)]   # draft / 2025 left out
+    assert [x["benefitType"] for x in rows[0]["benefits"]] == ["CAR", "ACCOMMODATION"]
+    assert report.rendered_data["totalsByBenefitType"] == {"CAR": 12000.0, "ACCOMMODATION": 18000.0}
+    assert report.rendered_data["dueDate"] == "2027-03-01" and report.rendered_data["period"]["yearOfAssessment"] == 2027
+    assert draft.status != "Issued"
+
+
+def test_itemised_payslip_template_is_per_employee_and_generic(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.engine.jurisdictions.singapore.statutory_summary import (
+        SG_DEDICATED_GENERATOR_REPORT_TYPES, template_catalog_entry,
+    )
+
+    entry = template_catalog_entry("SG-PAYSLIP")
+    assert entry["reportType"] == "SG_PAYSLIP" and "SG_PAYSLIP" not in SG_DEDICATED_GENERATOR_REPORT_TYPES
+    assert service._catalog_generator("SG", "SG_PAYSLIP") == "generic_run"
+    assert service._catalog_generator("SG", "SG_APPENDIX_8A") == "sg_year"
+
+
+def test_sg_monthly_filing_calendar_uses_the_14th():
+    """Bug 36: the CPF / SDL / SHG reports had no due dates (only IR8A did)."""
+    from scripts.seed_singapore_canonical_pack import SG_MONTHLY_CALENDAR_REPORT_TYPES, sg_monthly_filing_calendar
+
+    rows = {(r[0], r[1]): (r[2], r[3]) for r in sg_monthly_filing_calendar(2026)}
+    assert len(rows) == 12 * len(SG_MONTHLY_CALENDAR_REPORT_TYPES) == 48
+    assert rows[("SG_CPF_CONTRIBUTION", "2026-01")][1] == date(2026, 2, 16)      # Sat 14 Feb -> Mon 16 Feb
+    assert rows[("SG_SHG_MONTHLY", "2026-03")][1] == date(2026, 4, 14)
+    assert rows[("SG_CPF_EZPAY", "2026-12")][1] == date(2027, 1, 14)
+    assert "no late-payment interest if paid by the 14th" in rows[("SG_SDL_MONTHLY", "2026-05")][0]
+    assert all(d.weekday() < 5 for _label, d in rows.values())

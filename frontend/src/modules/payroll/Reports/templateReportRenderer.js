@@ -64,3 +64,227 @@ export function downloadGeneratedReportAs(generatedReport, format = "pdf") {
   if (format === "xlsx") return exportToExcel(columns, rows, `${filenameBase}.xlsx`);
   return exportToPdf(generatedReport?.reportType || "Report", columns, rows, `${filenameBase}.pdf`);
 }
+
+// Detail sections some generators add next to the template fields (India
+// Forms 130/138: deductee rows, month-by-month TDS, challans, reconciliation,
+// the Q4 salary annexure, Part B). Same rule as buildReportTable: every value
+// is read from rendered_data exactly as the backend stored it.
+const SECTION_COLUMNS = {
+  deducteeRows: [
+    ["employeeName", "Employee", "text"], ["pan", "PAN", "text"], ["month", "Month", "text"],
+    ["deductionDate", "Deduction date", "text"], ["amountPaid", "Amount paid", "currency"],
+    ["tds", "TDS", "currency"], ["surcharge", "Surcharge", "currency"], ["cess", "Cess", "currency"],
+  ],
+  monthly: [
+    ["month", "Month", "text"], ["grossPay", "Gross", "currency"], ["tds", "TDS", "currency"],
+    ["surcharge", "Surcharge", "currency"], ["cess", "Cess", "currency"],
+  ],
+  deposits: [
+    ["month", "Month", "text"], ["tds", "TDS deducted", "currency"], ["covered", "Deposited (this employee)", "currency"],
+    ["status", "Status", "text"], ["dueDate", "Due date", "text"],
+  ],
+  challans: [
+    ["month", "Month", "text"], ["bsrCode", "BSR code", "text"], ["challanSerial", "Challan serial", "text"],
+    ["depositDate", "Deposit date", "text"], ["cin", "CIN", "text"], ["taxAmount", "Amount", "currency"],
+    ["status", "Status", "text"],
+  ],
+  reconciliationMonths: [
+    ["month", "Month", "text"], ["employeeRowsTds", "TDS (employee rows)", "currency"],
+    ["ledgerTdsDeducted", "TDS (ledger)", "currency"], ["deposited", "Deposited", "currency"],
+    ["outstanding", "Outstanding", "currency"], ["status", "Status", "text"], ["dueDate", "Due date", "text"],
+  ],
+  annexure: [
+    ["employeeName", "Employee", "text"], ["pan", "PAN", "text"], ["grossPay", "Gross", "currency"],
+    ["tds", "TDS", "currency"], ["surcharge", "Surcharge", "currency"], ["cess", "Cess", "currency"],
+  ],
+  quarters: [
+    ["quarter", "Quarter", "text"], ["months", "Months", "text"], ["form138ReceiptNo", "Form 138 receipt no.", "text"],
+    ["amountPaid", "Amount paid / credited", "currency"], ["tdsDeducted", "Tax deducted", "currency"],
+    ["tdsDeposited", "Tax deposited", "currency"],
+  ],
+  challanWise: [
+    ["month", "Month of deduction", "text"], ["depositDate", "Date of deposit", "text"], ["bsrCode", "BSR code", "text"],
+    ["challanSerial", "Challan serial no.", "text"], ["taxDeposited", "Tax deposited", "currency"],
+  ],
+  deducteeSummary: [
+    ["employeeName", "Name of employee", "text"], ["pan", "PAN", "text"], ["employeeCode", "Emp. ID", "text"],
+    ["amountPaid", "Amount paid / credited", "currency"], ["tds", "Tax deducted", "currency"],
+    ["surcharge", "Surcharge", "currency"], ["cess", "Cess", "currency"],
+  ],
+  benefits: [
+    ["benefitType", "Nature of perquisite", "text"], ["description", "Details", "text"],
+    ["taxableValue", "Chargeable to tax", "currency"], ["exemptValue", "Exempt value", "currency"],
+    ["taxability", "Taxability", "text"], ["valuationDate", "Valuation date", "text"],
+  ],
+  partBLines: [
+    ["no", "No.", "text"], ["particulars", "Particulars", "text"], ["amount", "Amount", "currency"],
+  ],
+  incomeDetails: [
+    ["no", "No.", "text"], ["particulars", "Particulars", "text"], ["value", "Amount", "currency"],
+  ],
+  perquisiteRows: [
+    ["no", "No.", "text"], ["nature", "Nature of perquisite", "text"], ["valueAsPerRules", "Value as per rules", "currency"],
+    ["amountRecovered", "Amount recovered from employee", "currency"], ["chargeable", "Amount chargeable to tax", "currency"],
+    ["details", "Details", "text"],
+  ],
+  claimRows: [
+    ["no", "No.", "text"], ["nature", "Nature of claim", "text"], ["declared", "Amount declared", "currency"],
+    ["allowed", "Amount allowed", "currency"], ["detail", "Details", "text"], ["evidence", "Evidence", "text"],
+  ],
+  chapterViaBreakup: [
+    ["section", "Section", "text"], ["description", "Description", "text"], ["declared", "Declared", "currency"],
+    ["allowed", "Allowed", "currency"], ["status", "Status", "text"],
+  ],
+  claims: [
+    ["claimType", "Nature of claim", "text"], ["claimedAmount", "Amount declared", "currency"],
+    ["approvedAmount", "Amount allowed", "currency"], ["evidenceReference", "Evidence submitted", "text"],
+    ["status", "Status", "text"], ["rejectionReason", "Reason", "text"],
+  ],
+};
+
+const SECTION_TITLES = {
+  deducteeSummary: "Deductee-wise breakup (Annexure I)", deducteeRows: "Deductee details (per payslip)",
+  quarters: "Summary of amount paid and tax deducted (quarter-wise)", challanWise: "Tax deposited (challan-wise)",
+  monthly: "Month-by-month TDS", deposits: "Tax deposited by month",
+  challans: "Challans", reconciliationMonths: "Reconciliation by month", annexure: "Annual salary annexure (Q4)",
+  benefits: "Perquisites and benefits", claims: "Particulars of claims",
+  partBLines: "Part B — details of salary paid and tax deducted",
+  incomeDetails: "Income and tax details from the previous employer",
+  perquisiteRows: "Value of perquisites (as per the prescribed rules)",
+  claimRows: "Particulars of claims", chapterViaBreakup: "Chapter VI-A deductions — breakup",
+};
+
+// Identification details and single-record blocks the India generators store
+// next to the template fields (addresses, Employee ID, certificate number,
+// Form 122 particulars, Form 123 salary summary) — shown exactly as stored.
+const DETAIL_LABELS = {
+  certificateNo: "Certificate no.", employerAddress: "Employer address", deductorCategory: "Category of deductor",
+  employeeCode: "Employee ID", designation: "Designation", employeeAddress: "Employee address",
+  dateOfJoining: "Date of joining", declarationDate: "Date of declaration", uan: "UAN",
+  periodWithEmployer: "Period with employer", taxRegime: "Tax regime", citTdsAddress: "CIT (TDS) address",
+  signatoryName: "Authorised signatory", signatoryDesignation: "Signatory designation", signatoryPlace: "Place",
+  taxDepositedInWords: "Tax deposited (in words)", totalTdsInWords: "Total tax deducted (in words)",
+  originalReceiptNo: "Receipt no. of original statement", originalFilingDate: "Original statement filed on",
+};
+const BLOCKS = [
+  ["previousEmployer", "Particulars of the previous employer", {
+    name: ["Name of employer", "text"], tan: ["TAN", "text"], address: ["Address", "text"],
+    period: ["Period of employment", "text"],
+  }],
+  ["declaration", "Previous employer and other income (Form 122)", {
+    priorEmployerSalary: ["Salary from previous employer", "currency"],
+    priorEmployerTdsDeducted: ["TDS by previous employer", "currency"],
+    otherIncome: ["Other income", "currency"], housePropertyLoss: ["Loss from house property", "currency"],
+    netOtherIncomeForTds: ["Net amount used for TDS", "currency"], version: ["Declaration version", "text"],
+    taxRegime: ["Tax regime", "text"], approvedAt: ["Approved on", "text"],
+  }],
+  ["payrollImpact", "Impact on current payroll", {
+    incomeAddedToProjection: ["Income added to the TDS projection", "currency"],
+    tdsCreditGiven: ["TDS already deducted (credit given)", "currency"],
+  }],
+  ["salarySummary", "Salary paid or payable during the year", {
+    salaryExcludingPerquisites: ["Gross salary (excluding perquisites)", "currency"],
+    perquisites: ["Value of perquisites", "currency"], profitsInLieu: ["Profits in lieu of salary", "currency"],
+    totalGrossSalary: ["Total gross salary", "currency"],
+  }],
+  ["perquisiteTotals", "Total value of perquisites", {
+    valueAsPerRules: ["Value as per rules", "currency"], amountRecovered: ["Amount recovered from employee", "currency"],
+    chargeable: ["Chargeable to tax", "currency"],
+  }],
+  ["profitsInLieu", "Profits in lieu of salary", {
+    amount: ["Amount", "currency"], details: ["Details", "text"],
+  }],
+  ["landlord", "House rent — landlord", {
+    name: ["Name of landlord", "text"], pan: ["PAN of landlord", "text"], address: ["Address", "text"],
+    rentPerMonth: ["Rent per month", "currency"],
+  }],
+  ["lender", "Housing loan — lender", {
+    name: ["Name of lender", "text"], pan: ["PAN of lender", "text"], address: ["Address", "text"],
+  }],
+  ["subtotal80c", "Section 80C (limit ₹1,50,000)", {
+    declared: ["Declared", "currency"], allowed: ["Allowed", "currency"],
+  }],
+  ["chapterViaTotals", "Total Chapter VI-A deductions", {
+    declared: ["Declared", "currency"], allowed: ["Allowed", "currency"],
+  }],
+];
+
+function toColumns(spec) {
+  return spec.map(([key, label, fieldType]) => ({ key, label, fieldType, accessor: (row) => row[key] }));
+}
+
+export function buildReportSections(generatedReport) {
+  const rendered = generatedReport?.renderedData || {};
+  const first = (rendered.employees || [])[0] || {};
+  const sources = {
+    deducteeRows: rendered.deducteeRows,
+    monthly: first.partA?.monthly,
+    deposits: first.partA?.deposits,
+    challans: rendered.challans,
+    reconciliationMonths: rendered.reconciliation?.months,
+    annexure: rendered.annexure,
+    deducteeSummary: rendered.deducteeSummary,
+    quarters: first.partA?.quarters,
+    challanWise: first.partA?.challans,
+    benefits: first.benefits,
+    claims: first.claims,
+    // Line 12 (PF transferred) is a Yes/No text, every other line an amount.
+    incomeDetails: first.incomeDetails?.map((l) => ({ ...l, value: l.text !== undefined ? l.text : l.amount })),
+    perquisiteRows: first.perquisiteRows,
+    claimRows: first.claimRows,
+    // Section 9's per-section rows are indented under their total.
+    partBLines: first.partBLines?.map((l) => (l.sub ? { ...l, no: "", particulars: `   ${l.particulars}` } : l)),
+    chapterViaBreakup: first.chapterViaBreakup,
+  };
+  const order = ["deducteeSummary", "deducteeRows", "quarters", "challanWise", "monthly", "deposits", "partBLines", "challans",
+                 "reconciliationMonths", "annexure", "incomeDetails", "perquisiteRows", "benefits",
+                 "claimRows", "chapterViaBreakup", "claims"];
+  const sections = order.map((key) => [key, sources[key]])
+    .filter(([, rows]) => Array.isArray(rows) && rows.length > 0)
+    .map(([key, rows]) => ({ key, title: SECTION_TITLES[key], columns: toColumns(SECTION_COLUMNS[key]), rows }));
+  // Reports made before the 18-line Part B keep their original key/value list.
+  const partB = first.partB && !first.partBLines
+    ? Object.entries(first.partB).map(([item, value]) => ({ item, value }))
+    : null;
+  const detailSource = rendered.details || first.details || {};
+  const details = Object.entries(DETAIL_LABELS)
+    .filter(([key]) => key in detailSource)
+    .map(([key, label]) => ({ key, label, value: detailSource[key] }));
+  const recon = rendered.reconciliation;
+  if (recon && "matchStatus" in recon) {
+    details.push({ key: "matchStatus", label: "Reconciliation", value: recon.matchStatus === "MATCHED" ? "Matched" : "Not matched" });
+    details.push({ key: "interestFeePaid", label: "Interest / late fee paid", type: "currency",
+                   value: (recon.interestPaid || 0) + (recon.feePaid || 0) });
+  }
+  const blocks = BLOCKS.filter(([key]) => first[key])
+    .map(([key, title, fields]) => ({
+      key, title,
+      rows: Object.entries(fields).filter(([f]) => f in first[key])
+        .map(([f, [label, type]]) => ({ key: f, label, type, value: first[key][f] })),
+    }));
+  // UK / Canada certificates (P45, P60, T4, RL-1, ROE) describe their own
+  // details and sections, in the order of the official form.
+  (rendered.formDetails || []).forEach((d) => details.push({ key: d.key, label: d.label, type: d.type, value: d.value }));
+  (rendered.formSections || []).forEach((s) => {
+    if (s.kind === "rows") {
+      blocks.push({ key: s.key, title: s.title, rows: s.rows || [] });
+    } else if (Array.isArray(s.rows) && s.rows.length > 0) {
+      sections.push({ key: s.key, title: s.title, columns: toColumns(s.columns || []), rows: s.rows, note: s.note });
+    }
+  });
+  return {
+    sections,
+    details,
+    blocks,
+    partB,
+    partBNotRecorded: (rendered.employees || []).length > 0 && "partA" in first && !first.partB,
+    validation: rendered.validation || [],
+    notes: rendered.notes || [],
+  };
+}
+
+export function downloadReportSectionAs(generatedReport, section, format = "csv") {
+  const filename = `${reportFilenameBase(generatedReport)}_${section.key}`;
+  if (format === "xlsx") return exportToExcel(section.columns, section.rows, `${filename}.xlsx`);
+  return exportToCsv(section.columns, section.rows, `${filename}.csv`);
+}

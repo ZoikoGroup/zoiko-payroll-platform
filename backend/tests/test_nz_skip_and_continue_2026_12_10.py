@@ -37,3 +37,39 @@ def test_the_engine_calculates_paye_on_the_fallback_without_an_employer_profile(
     assert result["taxCode"] == "M"
     with_profile = engine.calculate(ctx())["nz_result"]                 # the helper's recorded M profile
     assert result["obligations"] == with_profile["obligations"]            # same PAYE / ACC as a recorded M code
+
+
+def test_a_generated_run_calculates_like_the_preview_without_a_tax_profile(db, organization, signed, monkeypatch):
+    """Bug 15 (2026-12-16): run generation loaded the NZ inputs but never passed them to the engine, so every generated NZ
+    payslip failed NZ_TAX_PROFILE_MISSING while the preview calculated (PAYE 1,203.79 / net 4,629.54 on 70,000 a year).
+    Drives the same path as "Approve & Continue" (preview, then create_payroll_run). Synthetic data only."""
+    from decimal import Decimal
+
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayrollEmployee, PayslipItem
+    from app.modules.payroll.schemas import PayrollRunCreate
+
+    raw = db.connection().connection.dbapi_connection
+    if hasattr(raw, "create_function"):                       # SQLite: the business-code generator's Postgres advisory lock
+        raw.create_function("pg_advisory_xact_lock", 1, lambda key: 1)
+    rate_map, slabs = signed
+    monkeypatch.setattr(service, "_resolve_effective_rate_inputs", lambda *a, **k: (rate_map, slabs, None, None))
+    monkeypatch.setattr(service, "_assert_jurisdiction_ready", lambda *a, **k: None)
+    monkeypatch.setattr(service, "enforce_attendance_readiness", lambda *a, **k: None)
+    organization.country = "NZ"
+    emp = PayrollEmployee(organization_id=organization.id, employee_code="NZ-RUN", name="Synthetic NZ", country_code="NZ",
+                          ctc=Decimal("70000"), status="Active", compliance_fields={}, pay_frequency="Monthly",
+                          date_of_birth=date(1990, 1, 1))
+    db.add(emp)
+    db.commit()
+    start, end, pay = date(2026, 9, 1), date(2026, 9, 30), date(2026, 10, 1)
+
+    row = service.preview_payroll_run(db, organization.id, [emp.id], "NZ", period_start=start, period_end=end,
+                                      pay_date=pay)["employees"][0]
+    assert not row.get("blocked") and row["monthlyTax"] > 0
+    run = service.create_payroll_run(db, None, PayrollRunCreate(periodStart=start, periodEnd=end, payDate=pay,
+                                     periodLabel="Sep 1-30, 2026", employeeIds=[emp.id]), organization.id)
+    item = db.query(PayslipItem).filter(PayslipItem.payroll_run_id == run.id).one()
+    assert not str(item.status).upper().endswith("FAILED"), item.notes
+    assert float(item.tds) == row["monthlyTax"] and float(item.net_pay) == row["monthlyNet"]
+    assert item.nz_calculation_snapshot["frozenContext"]["records"]["nz_tax_profile"]["fallback"] is True

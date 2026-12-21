@@ -103,3 +103,52 @@ def test_hong_kong_from_registration_to_one_payroll_run(http, db):
     import re
 
     assert not re.search(r"^-[\d,]+\.\d\d$", text, re.M)
+
+
+@pytest.fixture()
+def real_business_codes():
+    """The real generate_business_code, captured before the `http` fixture stubs it (request this fixture first)."""
+    import app.core.code_generation as code_generation
+
+    return code_generation.generate_business_code
+
+
+def test_a_run_after_a_deleted_run_gets_new_numbers_not_used_ones(real_business_codes, http, db, monkeypatch):
+    """Bug 22 (2026-12-16): Hong Kong "Approve & Continue" answered 500 ("Something went wrong on the server"). Payslip numbers
+    were "count this month + 1": Jul run 1-3, Aug run 4-6, delete Jul -> count 3 -> the Sep run's first number was 4 (Aug's) and
+    the insert failed on the unique payslip number. The next number is now the highest used + 1. Real generator (no stub)."""
+    import app.core.code_generation as code_generation
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+    from scripts.seed_hong_kong_canonical_pack import seed_hong_kong_all
+
+    monkeypatch.setattr(code_generation, "generate_business_code", real_business_codes)
+    headers, _user = _register(http, db, "Hong Kong", "numbers@muster-ltd.example")
+    for p in seed_hong_kong_all(db):
+        p.status = "Active"
+    db.commit()
+    ids = []
+    for i, (hkid, ctc) in enumerate([("A123456(3)", "300000"), ("B111111(1)", "520000"), ("C222222(A)", "180000")]):
+        r = http.post("/api/payroll/employees", headers=headers, json={
+            "employee_code": f"HK-N{i}", "name": f"Emp {i}", "email": f"n{i}@muster-ltd.example", "countryCode": "HK",
+            "dateOfJoining": "2025-01-06", "dateOfBirth": "1990-03-03", "ctc": ctc,
+            "complianceFields": {"hkid": hkid, "mpf_member_account": f"MB-N{i}"}})
+        assert r.status_code == 200, r.text
+        ids.append(r.json()["id"])
+
+    def run(start, end, pay):
+        r = http.post("/api/payroll/runs", headers=headers, json={"employeeIds": ids, "periodStart": start, "periodEnd": end,
+                                                                   "payDate": pay, "attendanceOverrideReason": "no attendance in test"})
+        assert r.status_code == 200, r.text
+        return r.json()["id"]
+
+    jul = run("2026-07-01", "2026-07-31", "2026-08-01")
+    aug = run("2026-08-01", "2026-08-31", "2026-09-01")
+    assert http.delete(f"/api/payroll/runs/{jul}", headers=headers).status_code == 200
+    sep = run("2026-09-01", "2026-09-30", "2026-10-01")                  # was 500
+
+    def tails(run_id):
+        return sorted(int(n[-5:]) for (n,) in db.query(PayslipItem.payslip_number).filter(PayslipItem.payroll_run_id == run_id))
+
+    assert tails(aug) == [4, 5, 6] and tails(sep) == [7, 8, 9]          # numbers are never reused
+    codes = [c for (c,) in db.query(PayrollRun.run_code).filter(PayrollRun.id.in_([aug, sep])).order_by(PayrollRun.id)]
+    assert len(set(codes)) == 2 and int(codes[1][-3:]) == int(codes[0][-3:]) + 1   # run codes too

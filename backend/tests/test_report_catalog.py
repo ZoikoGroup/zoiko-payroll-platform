@@ -175,3 +175,149 @@ def test_puerto_rico_forms_use_their_own_generators(db, organization, monkeypatc
     puerto_rico = _forms(service.list_report_catalog_for_org(db, organization.id), "PR")
     assert {rt: f["generator"] for rt, f in puerto_rico.items()} == expected
     assert [c["dueDate"] for c in puerto_rico["PR_499R3"]["filingCalendar"]] == ["2027-03-01"]
+
+
+def test_dominican_republic_monthly_forms_use_the_month_generator(db, organization, monkeypatch):
+    """Bugs 15 / 16 (2026-12-16): DO IR-3 / TSS-SUIR went to the run panel although they are monthly; the new monthly
+    forms use the same month panel and the per-run records the run panel."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("DO", ["DO"]))
+    monthly = ("DO_IR3", "DO_IR4", "DO_TSS_SUIR", "DO_TSS_PAYMENT", "DO_TSS_NOVELTIES", "DO_INFOTEP")
+    per_run = ("DO_PAYSLIP", "DO_BANK_PAYMENT", "DO_PAYROLL_JOURNAL")
+    for report_type in monthly + per_run:
+        _template(db, report_type.replace("_", "-"), "DO", report_type, year="2026", status="Active")
+    db.add(StatutoryFilingCalendar(jurisdiction_country="DO", report_type="DO_IR3", reporting_year="2026",
+                                   period_key="2026-08", period_label="August 2026", due_date=date(2026, 9, 10),
+                                   status="Active"))
+    db.commit()
+    dominican = _forms(service.list_report_catalog_for_org(db, organization.id), "DO")
+    assert all(dominican[t]["generator"] == "do_month" for t in monthly)
+    assert all(dominican[t]["generator"] == "generic_run" for t in per_run)
+    assert [c["dueDate"] for c in dominican["DO_IR3"]["filingCalendar"]] == ["2026-09-10"]
+
+
+def test_trinidad_and_tobago_forms_use_the_month_and_year_generators(db, organization, monkeypatch):
+    """Bugs 17 / 18 (2026-12-16): TT's monthly forms went to the run panel; the annual return is per year."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("TT", ["TT"]))
+    monthly = ("TT_MONTHLY_RETURN", "TT_NIBTT_DATA", "TT_NIS_REMITTANCE")
+    per_run = ("TT_PAYSLIP", "TT_BANK_PAYMENT", "TT_PAYROLL_JOURNAL", "TT_PAYE_HS_NIS")
+    for report_type in monthly + per_run + ("TT_PAYE_ANNUAL_RETURN",):
+        _template(db, report_type.replace("_", "-"), "TT", report_type, year="2026", status="Active")
+    db.commit()
+    trinidad = _forms(service.list_report_catalog_for_org(db, organization.id), "TT")
+    assert all(trinidad[t]["generator"] == "tt_month" for t in monthly)
+    assert trinidad["TT_PAYE_ANNUAL_RETURN"]["generator"] == "tt_year"
+    assert all(trinidad[t]["generator"] == "generic_run" for t in per_run)
+
+
+def test_uk_p11d_and_canada_due_dates_are_seeded_as_draft_with_their_source(db):
+    """UK / Canada reports Phase 5 (2026-12-18): P11D / Class 1A, PD7A per month,
+    T4 / T4 Summary / RL-1 - Draft, each linked to its source; unread pages
+    marked pending verification; reseeding adds nothing."""
+    from app.modules.payroll.models import SourceArtifact
+    from scripts.seed_statutory_report_templates import seed_uk_ca_calendars, uk_ca_extra_calendar_rows
+
+    rows = {(r["country"], r["reportType"], r["periodKey"]): r for r in uk_ca_extra_calendar_rows()}
+    assert len(rows) == 1 + 12 + 3
+    p11d = rows[("UK", "UK_P11D", "ANNUAL")]
+    assert (p11d["dueDate"], p11d["paymentDueDate"]) == (date(2027, 7, 6), date(2027, 7, 22))
+    assert rows[("CA", "PD7A", "2026-01")]["dueDate"] == date(2026, 2, 16)          # Sun 15 Feb -> Mon 16
+    assert rows[("CA", "PD7A", "2026-04")]["dueDate"] == date(2026, 5, 15)
+    assert rows[("CA", "PD7A", "2026-12")]["dueDate"] == date(2027, 1, 15)
+    assert rows[("CA", "T4", "ANNUAL")]["dueDate"] == rows[("CA", "CA_T4_SUMMARY", "ANNUAL")]["dueDate"] \
+        == rows[("CA", "RL1", "ANNUAL")]["dueDate"] == date(2027, 3, 1)               # 28 Feb 2027 is a Sunday
+    assert "Pending verification" in rows[("CA", "RL1", "ANNUAL")]["variation"]
+    assert "Pending" not in rows[("CA", "PD7A", "2026-01")]["variation"]
+
+    seed_uk_ca_calendars(db)
+    seed_uk_ca_calendars(db)
+    seeded = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country.in_(("UK", "CA"))).all()
+    assert len(seeded) == 16 and {r.status for r in seeded} == {"Draft"}
+    assert all(r.source_document_id for r in seeded)
+    urls = {db.get(SourceArtifact, r.source_document_id).source_url for r in seeded}
+    assert "https://www.gov.uk/employer-reporting-expenses-benefits/deadlines" in urls
+
+
+def test_united_kingdom_forms_use_their_own_generators(db, organization, monkeypatch):
+    """Bugs 19 / 20 (2026-12-16): UK P45 / P60 / EPS fell through to the run panel."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("UK", ["UK"]))
+    for report_type in ("P45", "P60", "EPS", "UK_PAYE_PAYMENT", "UK_STATUTORY_PAY_RECORDS", "FPS", "UK_PENSION_AE",
+                        "UK_P32", "UK_P11D"):
+        _template(db, f"UK-{report_type}", "UK", report_type, year="2026-27", status="Active")
+    db.commit()
+    uk = _forms(service.list_report_catalog_for_org(db, organization.id), "UK")
+    assert uk["P45"]["generator"] == uk["P60"]["generator"] == "uk_employee"
+    assert uk["EPS"]["generator"] == "uk_eps"
+    assert uk["UK_PAYE_PAYMENT"]["generator"] == "uk_tax_month"
+    assert uk["UK_STATUTORY_PAY_RECORDS"]["generator"] == "uk_tax_year"
+    assert uk["UK_P32"]["generator"] == uk["UK_P11D"]["generator"] == "uk_tax_year"      # Phase 4 (2026-12-18)
+    assert service._catalog_generator("CA", "CA_T4_SUMMARY") == "ca_year"
+    assert uk["FPS"]["generator"] == uk["UK_PENSION_AE"]["generator"] == "generic_run"
+
+
+def test_france_pas_statement_and_certificat_use_their_own_generators(db, organization, monkeypatch):
+    """Bugs 24 / 25 (2026-12-16)."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("FR", ["FR"]))
+    for report_type in ("FR_PAS_MONTHLY", "FR_CERTIFICAT_TRAVAIL", "FR_PAYSLIP", "FR_DSN_SUMMARY"):
+        _template(db, f"FR-{report_type}", "FR", report_type, year="2026", status="Active")
+    db.commit()
+    france = _forms(service.list_report_catalog_for_org(db, organization.id), "FR")
+    assert france["FR_PAS_MONTHLY"]["generator"] == "fr_month"
+    assert france["FR_CERTIFICAT_TRAVAIL"]["generator"] == "fr_employee"
+    assert france["FR_PAYSLIP"]["generator"] == france["FR_DSN_SUMMARY"]["generator"] == "generic_run"
+
+
+def test_barbados_forms_use_the_month_year_and_employee_generators(db, organization, monkeypatch):
+    """Bugs 28 / 29 (2026-12-16): the TAMIS return and NIS schedule went to the run panel."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("BB", ["BB"]))
+    for report_type in ("BB_TAMIS_MONTHLY_PAYE", "BB_NIS_EARNINGS_SCHEDULE", "BB_NIS_PAYMENT_RECORD", "BB_ANNUAL_PAYE_RETURN",
+                        "BB_NIS_TERMINATION_CERTIFICATE", "BB_PAYE_NIS"):
+        _template(db, report_type.replace("_", "-"), "BB", report_type, year="2026", status="Active")
+    db.commit()
+    bb = _forms(service.list_report_catalog_for_org(db, organization.id), "BB")
+    assert all(bb[t]["generator"] == "bb_month" for t in ("BB_TAMIS_MONTHLY_PAYE", "BB_NIS_EARNINGS_SCHEDULE", "BB_NIS_PAYMENT_RECORD"))
+    assert bb["BB_ANNUAL_PAYE_RETURN"]["generator"] == "bb_year"
+    assert bb["BB_NIS_TERMINATION_CERTIFICATE"]["generator"] == "bb_employee"
+    assert bb["BB_PAYE_NIS"]["generator"] == "generic_run"
+
+
+def test_ireland_revenue_forms_use_the_month_and_employee_generators(db, organization, monkeypatch):
+    """Bugs 30 / 31 (2026-12-16)."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("IE", ["IE"]))
+    for report_type in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN", "IE_LIABILITY_PAYMENT_RECORD", "IE_RPN_RECORD",
+                        "IE_PAYROLL_SUBMISSION"):
+        _template(db, report_type.replace("_", "-"), "IE", report_type, year="2026", status="Active")
+    db.commit()
+    ie = _forms(service.list_report_catalog_for_org(db, organization.id), "IE")
+    assert all(ie[t]["generator"] == "ie_month" for t in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN",
+                                                          "IE_LIABILITY_PAYMENT_RECORD"))
+    assert ie["IE_RPN_RECORD"]["generator"] == "ie_employee"
+    assert ie["IE_PAYROLL_SUBMISSION"]["generator"] == "generic_run"
+
+
+def test_sweden_forms_use_the_month_and_year_generators(db, organization, monkeypatch):
+    """Bug 34 (2026-12-16)."""
+    monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("SE", ["SE"]))
+    for report_type in ("SE_AGI_MAIN", "SE_PENSION_PREMIUM", "SE_SLP_ANNUAL", "AGI"):
+        _template(db, f"SE-{report_type}", "SE", report_type, year="2026", status="Active")
+    db.commit()
+    se = _forms(service.list_report_catalog_for_org(db, organization.id), "SE")
+    assert se["SE_AGI_MAIN"]["generator"] == se["SE_PENSION_PREMIUM"]["generator"] == "se_month"
+    assert se["SE_SLP_ANNUAL"]["generator"] == "se_year"
+
+
+
+def test_india_filing_calendar_seed_rows_2026_27():
+    """India Standard Prompt (2026-12-17): monthly TDS deposits under rule 218, the
+    four Form 138 quarters and Form 130 — statutory dates, never moved for weekends."""
+    from scripts.seed_statutory_report_templates import _in_catalogue_templates, in_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in in_filing_calendar_2026()}
+    assert len(rows) == 17
+    assert sum(1 for k in rows if k[0] == "IN_TDS_DEPOSIT") == 12
+    assert rows[("IN_TDS_DEPOSIT", "2026-04")] == date(2026, 5, 7)
+    assert rows[("IN_TDS_DEPOSIT", "2026-05")] == date(2026, 6, 7)          # Sunday, unchanged
+    assert rows[("IN_TDS_DEPOSIT", "2027-03")] == date(2027, 4, 30)
+    assert rows[("FORM_138", "Q3")] == date(2027, 1, 31)
+    assert rows[("FORM_130", "ANNUAL")] == date(2027, 6, 15)
+    assert {t["report_type"] for t in _in_catalogue_templates()} == {"FORM_122", "FORM_123", "FORM_124", "FORM_130",
+                                                                      "FORM_138"}

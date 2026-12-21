@@ -2,7 +2,7 @@ import { Building, Factory, FileText, Landmark, MapPin } from "lucide-react";
 
 import { getStatesForCountryName } from "../../../utils/registrationRegions";
 import { useOpenRegistrationCountries } from "../../../utils/pausedCountries";
-import { getJurisdictionTaxFields, getJurisdictionTaxSchema } from "../../../utils/jurisdictionTax";
+import { getRegistrationTaxFields, getJurisdictionTaxSchema } from "../../../utils/jurisdictionTax";
 import CountrySelect from "../../jurisdiction/CountrySelect";
 import { DIAL_CODES } from "../PhoneInput";
 import { Field, IconInput, IconSelect, StepHeading, errorId } from "./fields";
@@ -28,7 +28,7 @@ export const INDUSTRIES = [
 export default function OrganizationStep({ form, errors, onChange, onCountryChange, onTaxChange }) {
   const COUNTRY_OPTIONS = countryOptions(useOpenRegistrationCountries());
   const states = getStatesForCountryName(form.country);
-  const taxFields = getJurisdictionTaxFields(form.country);
+  const taxFields = getRegistrationTaxFields(form.country);
   const taxSchema = getJurisdictionTaxSchema(form.country);
   const statePlaceholder = !form.country ? "Select country first" : states.length === 0 ? "Not applicable" : "Select state";
 

@@ -827,26 +827,33 @@ def _apply_ca_federal_tax_adjustments(annual_federal_tax: Decimal, work_state: O
 #    case (that switch off/unconfigured), a disclosed approximation only
 #    when BOTH switches are active together with genuinely different
 #    per-program taxable wages (an untested combination).
-# 2. K2/K3 CPP/EI federal credits (_CA_CPP_EI_FEDERAL_CREDIT_ENABLED_
-#    COUNTRIES, itself dormant) are NOT applied under Option 2 — that
-#    credit's own formula hardcodes MONTHS_PER_YEAR to annualize a
-#    single period's CPP/EI contribution, which would be wrong for a
-#    non-monthly pay frequency under Option 2's own periods_per_year;
-#    fixing that cross-dormant-switch interaction is deferred rather
-#    than silently using the wrong multiplier.
+# 2. K2/K3 CPP/EI federal credits ARE applied under Option 2, the same
+#    as Option 1 (QA bug 2, 2026-12-15: leaving them out withheld about
+#    C$117 a month too much federal tax on an Ontario C$11,250 salary).
+#    _calculate_annual_tax_ca annualizes the period's CPP/EI with
+#    MONTHS_PER_YEAR, so the amounts are passed scaled by
+#    periods_per_year / MONTHS_PER_YEAR: the annual credit is then
+#    period contribution x periods_per_year for every pay frequency,
+#    and exactly Option 1's figure for monthly pay.
 # 3. Territorial payroll tax (NWT/Nunavut) and TD1X additional
 #    withholding are NOT affected by Option 2 — CRA's Option 1/Option 2
 #    split is specifically an income-tax-withholding methodology, not a
 #    territorial-tax or employee-declared-flat-amount one.
-def _calculate_ca_option2_income_tax(ctx: PayrollContext, rate_map: dict, state_rate_map: dict, is_quebec: bool) -> tuple:
+def _calculate_ca_option2_income_tax(ctx: PayrollContext, rate_map: dict, state_rate_map: dict, is_quebec: bool,
+                                     period_cpp_contribution: Decimal = Decimal("0"),
+                                     period_ei_contribution: Decimal = Decimal("0")) -> tuple:
     periods_per_year = resolve_periods_per_year(ctx.pay_frequency)
     cumulative_gross_after = ctx.option2_cumulative_gross_before + ctx.gross
     periods_elapsed_after = ctx.option2_periods_elapsed_before + 1
     average_period_gross = cumulative_gross_after / periods_elapsed_after
     estimated_annual_gross = average_period_gross * periods_per_year
 
+    # K2/K3: see disclosed simplification 2 above for the periods_per_year / MONTHS_PER_YEAR scaling.
+    credit_scale = Decimal(periods_per_year) / MONTHS_PER_YEAR
     annual_federal_tax = _calculate_annual_tax_ca(
         estimated_annual_gross, ctx.slabs, rate_map, ctx.td1_claim_amount,
+        period_cpp_contribution=period_cpp_contribution * credit_scale,
+        period_ei_contribution=period_ei_contribution * credit_scale,
         lsvcc_investment_amount=ctx.lsvcc_investment_amount,
     )
     annual_federal_tax = _apply_ca_federal_tax_adjustments(annual_federal_tax, ctx.work_state, rate_map, is_quebec)
@@ -1138,7 +1145,9 @@ def calculate(ctx: PayrollContext) -> dict:
             federal_income_tax, state_income_tax, annual_federal_tax, annual_provincial_tax,
             option2_cumulative_gross_after, option2_periods_elapsed_after,
             option2_federal_tax_withheld_after, option2_provincial_tax_withheld_after,
-        ) = _calculate_ca_option2_income_tax(ctx, rate_map, state_rate_map, is_quebec)
+        ) = _calculate_ca_option2_income_tax(ctx, rate_map, state_rate_map, is_quebec,
+                                             period_cpp_contribution=social_security + cpp2,
+                                             period_ei_contribution=employee_esi)
     else:
         option2_cumulative_gross_after = None
         option2_periods_elapsed_after = None

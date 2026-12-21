@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { Download, Eye, CheckCircle2, AlertTriangle, FileArchive } from "lucide-react";
 import { getGeneratedReports, downloadReportCertificatesZip } from "../../../service/payrollService";
 import { downloadGeneratedReportAs } from "./templateReportRenderer";
@@ -18,6 +18,24 @@ export default function GeneratedReportsHistoryTable({ refreshKey, onView, count
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [downloadingId, setDownloadingId] = useState(null);
+  // Client-side filters over the loaded history: form type, status, year, period, employee.
+  const [filters, setFilters] = useState({ type: "", status: "", year: "", period: "", employee: "" });
+  const setFilter = (key) => (e) => setFilters((f) => ({ ...f, [key]: e.target.value }));
+  const employeeNameOf = (r) => r.renderedData?.employees?.length === 1 ? r.renderedData.employees[0].employeeName : "";
+  const options = useMemo(() => {
+    const uniq = (pick) => [...new Set(reports.map(pick).filter(Boolean))].sort();
+    return {
+      type: uniq((r) => r.reportType), status: uniq((r) => r.status),
+      year: uniq((r) => r.reportingYear), period: uniq((r) => r.reportingPeriod),
+    };
+  }, [reports]);
+  const shown = useMemo(() => reports.filter((r) =>
+    (!filters.type || r.reportType === filters.type)
+    && (!filters.status || r.status === filters.status)
+    && (!filters.year || r.reportingYear === filters.year)
+    && (!filters.period || r.reportingPeriod === filters.period)
+    && (!filters.employee || (employeeNameOf(r) || "").toLowerCase().includes(filters.employee.toLowerCase()))
+  ), [reports, filters]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -73,13 +91,25 @@ export default function GeneratedReportsHistoryTable({ refreshKey, onView, count
     );
   }
 
+  const filterClass = "rounded-[10px] border border-border bg-background px-2.5 py-1.5 text-[12px] text-foreground";
   return (
     <div className="overflow-x-auto">
+      <div className="mb-3 flex flex-wrap gap-2" data-testid="report-history-filters">
+        {[["type", "All forms"], ["status", "All statuses"], ["year", "All years"], ["period", "All periods"]].map(([key, label]) => (
+          <select key={key} className={filterClass} value={filters[key]} onChange={setFilter(key)}>
+            <option value="">{label}</option>
+            {options[key].map((v) => <option key={v} value={v}>{v}</option>)}
+          </select>
+        ))}
+        <input className={filterClass} placeholder="Employee name" value={filters.employee} onChange={setFilter("employee")} />
+      </div>
+      {shown.length === 0 && <p className="py-6 text-center text-[13px] text-foreground-muted">No reports match these filters.</p>}
       <table className="w-full text-[13px]">
         <thead>
           <tr className="border-b border-border">
             <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Report</th>
             {!country && <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Country</th>}
+            <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Year</th>
             <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Period</th>
             <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Template Version</th>
             <th className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Status</th>
@@ -88,14 +118,18 @@ export default function GeneratedReportsHistoryTable({ refreshKey, onView, count
           </tr>
         </thead>
         <tbody className="divide-y divide-border">
-          {reports.map((r) => {
+          {shown.map((r) => {
             const reconciled = r.reconciliation?.status === "MATCH";
             return (
               <tr key={r.id} className="hover:bg-background dark:hover:bg-surface-muted transition-colors duration-150">
-                <td className="px-4 py-3 font-semibold text-foreground">{r.reportType}</td>
+                <td className="px-4 py-3 font-semibold text-foreground">
+                  {r.reportType}
+                  {employeeNameOf(r) && <span className="block text-[11px] font-normal text-foreground-muted">{employeeNameOf(r)}</span>}
+                </td>
                 {!country && (
                   <td className="px-4 py-3 text-foreground-muted">{getCountryNameFromCode(r.jurisdictionCountry) || r.jurisdictionCountry || "—"}</td>
                 )}
+                <td className="px-4 py-3 text-foreground-muted">{r.reportingYear || "—"}</td>
                 <td className="px-4 py-3 text-foreground-muted">{r.reportingPeriod || "—"}</td>
                 <td className="px-4 py-3 text-foreground-muted">v{r.templateVersion}</td>
                 <td className="px-4 py-3">

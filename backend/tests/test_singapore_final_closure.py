@@ -275,7 +275,7 @@ def test_reseeding_never_demotes_reapproves_or_rewrites_a_promoted_sg_template(d
     seed.run()
     after = {t.template_key: (t.id, t.status, t.approved_by_id, t.description, t.updated_at)
              for t in db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "SG")}
-    assert len(after) == 11
+    assert len(after) == 13   # + Bug 35 (Appendix 8A, itemised payslip)
     for key in promoted:
         assert after[key] == before[key], key
 

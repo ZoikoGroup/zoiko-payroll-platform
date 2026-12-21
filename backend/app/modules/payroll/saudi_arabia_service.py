@@ -1465,6 +1465,32 @@ def _with_due_date(db: Session, row: SaGosiLiability) -> SaGosiLiability:
     return row
 
 
+def sa_committed_statuses() -> list:
+    """Run statuses this module treats as committed: APPROVED or later."""
+    return [st.value for st in PAYROLL_STATUS_ORDER[PAYROLL_STATUS_ORDER.index(PayrollStatus.APPROVED):]]
+
+
+def sa_gosi_month_items(db: Session, organization_id: int, month: date) -> list:
+    """(PayslipItem, GOSI snapshot totals) for every committed Saudi payslip of one contribution month: the payslips the
+    GOSI liability is built from, shared with the GOSI contribution register so the two always agree. A payslip whose
+    snapshot is not a GOSI result, or carries another contribution month, is left out."""
+    month_key = month.strftime("%Y-%m")
+    runs = [r for r in db.query(PayrollRun).filter(PayrollRun.organization_id == organization_id,
+                                                   PayrollRun.status.in_(sa_committed_statuses())).all()
+            if _run_contribution_month(r) == month]
+    items = (db.query(PayslipItem)
+             .filter(PayslipItem.payroll_run_id.in_([r.id for r in runs]),
+                     PayslipItem.country_code == SA)
+             .order_by(PayslipItem.employee_id, PayslipItem.id).all()) if runs else []
+    out = []
+    for item in items:
+        snap = _gosi_snapshot_totals(item.sa_calculation_snapshot)
+        if snap is None or (snap["contribution_month"] and snap["contribution_month"] != month_key):
+            continue
+        out.append((item, snap))
+    return out
+
+
 def build_sa_gosi_liability(db: Session, organization_id: int, run_id: int,
                             actor_id: Optional[int] = None) -> SaGosiLiability:
     """(Re)build the org's GOSI liability for the contribution month of one
@@ -1477,22 +1503,12 @@ def build_sa_gosi_liability(db: Session, organization_id: int, run_id: int,
         _assert_committed(run)
         month = _run_contribution_month(run)
         month_key = month.strftime("%Y-%m")
-        committed = [st.value for st in PAYROLL_STATUS_ORDER[PAYROLL_STATUS_ORDER.index(PayrollStatus.APPROVED):]]
-        runs = [r for r in db.query(PayrollRun).filter(PayrollRun.organization_id == organization_id,
-                                                       PayrollRun.status.in_(committed)).all()
-                if _run_contribution_month(r) == month]
 
         totals = dict(total_wages=Decimal("0"), contributory_wages=Decimal("0"),
                       pension_employee=Decimal("0"), pension_employer=Decimal("0"),
                       saned_employee=Decimal("0"), saned_employer=Decimal("0"),
                       occupational_hazard_employer=Decimal("0"))
-        items = (db.query(PayslipItem)
-                 .filter(PayslipItem.payroll_run_id.in_([r.id for r in runs]),
-                         PayslipItem.country_code == SA).all()) if runs else []
-        for item in items:
-            snap = _gosi_snapshot_totals(item.sa_calculation_snapshot)
-            if snap is None or (snap["contribution_month"] and snap["contribution_month"] != month_key):
-                continue
+        for item, snap in sa_gosi_month_items(db, organization_id, month):
             totals["total_wages"] += Decimal(str(item.gross_pay or 0))
             totals["contributory_wages"] += snap["contributory_wage"]
             totals["pension_employee"] += snap["pension_employee"]

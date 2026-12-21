@@ -514,3 +514,73 @@ def test_elm_settlement_is_unique_per_receiver_not_per_domain(db, ch):  # noqa: 
     svc.transition_ch_elm_submission(db, ch.org.id, qst["submissionId"], "RECEIVE", actor_id=AUTHORIZER)
     received = svc.transition_ch_elm_submission(db, ch.org.id, other.id, "RECEIVE", actor_id=AUTHORIZER)
     assert received["authorityAckStatus"] == "RECEIVED"                 # a second canton is not a duplicate
+
+
+# ── Bugs 42/43 (2026-12-17): QST declaration, AHV/FAK and UVG/KTG reports ────────────────────────────────────────────
+
+def _ch_template(db, report_type):
+    from app.modules.payroll.models import ReportTemplate
+
+    t = ReportTemplate(template_key=report_type.replace("_", "-"), name=report_type, report_type=report_type,
+                       jurisdiction_country="CH", reporting_year="2026", version="1.0", status="Active",
+                       document_scope="AGGREGATE")
+    db.add(t)
+    db.commit()
+    db.refresh(t)
+    return t
+
+
+def _snapshot_sum(db, ch, keys):
+    items = db.query(PayslipItem).filter_by(employee_id=ch.emp.id).all()
+    return round(sum(float(D(str((i.ch_calculation_snapshot or {}).get("totalsAll", {}).get(k, 0))))
+                     for i in items for k in keys), 2)
+
+
+def test_qst_declaration_is_per_canton_from_committed_payslips_with_the_elm_status(db, ch):  # noqa: F811
+    template = _ch_template(db, "CH_QST_DECLARATION")
+    _approve(db, ch, 3)
+    _run(db, ch.org, 5)                                               # a Draft run never counts
+    data = service.generate_ch_qst_declaration(db, ch.org.id, template.id, 2026, 3).rendered_data
+    canton = data["cantons"][0]
+    assert [c["receiver"] for c in data["cantons"]] == ["CANTON:CH-ZH"]
+    assert canton["totals"] == {"ch_qst_total": "640"} and canton["headcount"] == 1
+    assert "tariffCode" in canton["employees"][0]["qst"]
+    assert canton["elm"] is None and data["dueDate"] == "2026-04-30"
+    assert data["employerTotals"]["total_qst_withheld"] == 640.0
+
+    svc.build_ch_elm_submissions(db, ch.org.id, 2026, month=3, actor_id=AUTHORIZER)
+    db.commit()
+    data = service.generate_ch_qst_declaration(db, ch.org.id, template.id, 2026, 3).rendered_data
+    assert data["cantons"][0]["elm"]["authorityAckStatus"] == "PENDING"
+    assert service.generate_ch_qst_declaration(db, ch.org.id, template.id, 2026, 5).rendered_data["cantons"] == []
+
+
+def test_ahv_fak_and_uvg_ktg_annual_reports_sum_the_year(db, ch):  # noqa: F811
+    _approve(db, ch, 3)
+    _approve(db, ch, 4)
+    ahv_keys = ("ch_ahv_employee", "ch_iv_employee", "ch_eo_employee", "ch_alv_employee")
+    data = service.generate_ch_ahv_fak_annual(db, ch.org.id, _ch_template(db, "CH_AHV_FAK_ANNUAL").id, 2026).rendered_data
+    office = data["compensationOffices"][0]
+    assert office["receiver"] == "SVA-TEST" and office["mapped"] is True and office["headcount"] == 1
+    assert data["employerTotals"]["total_ahv_employee"] == _snapshot_sum(db, ch, ahv_keys) > 0
+    assert data["dueDate"] == "2027-02-01"                            # Sat 30 Jan 2027 -> Mon 1 Feb
+
+    uvg = service.generate_ch_uvg_ktg_annual(db, ch.org.id, _ch_template(db, "CH_UVG_KTG_ANNUAL").id, 2026).rendered_data
+    uvg_total = uvg["employerTotals"]["total_uvg_employee"] + uvg["employerTotals"]["total_uvg_employer"]
+    assert uvg_total == _snapshot_sum(db, ch, ("ch_uvg_employee", "ch_uvg_employer")) > 0
+    assert uvg["ktgInsurers"] == []                                   # the fixture employee has no KTG
+    assert len(uvg["uvgInsurers"]) + len(uvg["unmappedEmployees"]) >= 1
+
+
+def test_ch_filing_calendar_and_generators():
+    from scripts.seed_statutory_report_templates import _ch_catalogue_templates, ch_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in ch_filing_calendar_2026()}
+    assert len(rows) == 13
+    assert rows[("CH_QST_DECLARATION", "2026-01")] == date(2026, 3, 2)          # 1 Mar is a Sunday
+    assert rows[("CH_QST_DECLARATION", "2026-03")] == date(2026, 4, 30)
+    assert rows[("CH_AHV_FAK_ANNUAL", "ANNUAL")] == date(2027, 2, 1)
+    assert set(_ch_catalogue_templates()) == {"CH-QST-DECLARATION", "CH-AHV-FAK-ANNUAL", "CH-UVG-KTG-ANNUAL"}
+    assert service._catalog_generator("CH", "CH_QST_DECLARATION") == "ch_month"
+    assert service._catalog_generator("CH", "CH_AHV_FAK_ANNUAL") == "ch_year"
+    assert service._catalog_generator("CH", svc.CH_LOHNAUSWEIS_REPORT_TYPE) == "dedicated"

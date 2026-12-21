@@ -163,6 +163,8 @@ def test_generic_payslip_pdf_uses_the_countrys_own_currency(db, organization, co
     style = service._COUNTRY_MONEY_STYLE.get(country)
     if style:                                       # QA bug 11: the country's own money style
         assert service._styled_money(1500, symbol, style) in text, f"{country}: amounts in the country's own style"
+    elif code in service._WHOLE_UNIT_CURRENCIES:     # Bug 13: yen has no minor unit
+        assert f"{symbol} 1,500" in text and "1,500.00" not in text
     else:
         assert f"{symbol} 1,500.00" in text or "1,500.00" in text
     spec = payslip_profile.CURRENCIES[code]
@@ -379,3 +381,170 @@ def test_netherlands_payslip_masks_the_bsn_like_the_screen():
     out = payslip_profile.safe_compliance_fields({"bsn": "123456789", "iban": "NL00TEST0000000000"}, "NL")
     assert out["bsn"] == "1****6789"
     assert payslip_profile.safe_compliance_fields({"bsn": "123456789"}, "BE")["bsn"] == "123456789"   # NL only
+
+
+def test_south_africa_pdf_matches_the_screen_and_nothing_overlaps(db, organization):
+    """Bug 20 (2026-12-16), Zanele Ndlovu Jul 2026: the PDF wrote 32,500.00 (screen and run review: R 32 500,00), printed the
+    SARS tax number in full (screen: 9*****7402), "SARS Tax Number" touched its value and the amount in words ran off the page."""
+    import io
+
+    import pdfplumber
+
+    from app.modules.payroll import payslip_profile, service
+
+    assert payslip_profile.safe_compliance_fields({"tax_number": "9007407402"}, "ZA")["tax_number"] == "9*****7402"
+    assert payslip_profile.safe_compliance_fields({"tax_number": "9007407402"}, "NG")["tax_number"] == "9007407402"   # ZA only
+    item, _run = _payslip_item(db, organization, "ZA", tds=Decimal("5359.75"), esi=Decimal("177.12"),
+                               total_deductions=Decimal("5536.87"), net_pay=Decimal("26963.13"),
+                               compliance_fields={"tax_number": "9007407402"})
+    item.basic_salary = item.gross_pay = Decimal("32500.00")
+    db.commit()
+    pdf = service.generate_payslip_pdf_bytes(db, item.id, organization.id)
+    with pdfplumber.open(io.BytesIO(pdf)) as doc:
+        page = doc.pages[0]
+        text = page.extract_text() or ""
+        words = page.extract_words()
+        right_edge = page.width - 14 * 72 / 25.4 + 1
+    assert "R 32 500,00" in text and "R 26 963,13" in text and "5 359,75" in text and "32,500.00" not in text
+    assert "9*****7402" in text and "9007407402" not in text
+    label_end = [w for w in words if w["text"] == "Number"][0]
+    value = [w for w in words if w["text"] == "9*****7402"][0]
+    assert value["x0"] - label_end["x1"] >= 2 * 72 / 25.4                 # a visible gap between label and value
+    in_words = [w for w in words if w["text"] in ("Rand", "Cents", "Only", "Only.")]
+    assert in_words and all(w["x1"] <= right_edge for w in in_words), in_words
+
+
+# Florian Schmidt, Oct 2026 (QA Bug 21): Lohnsteuer 890,08; RV 511,50; KV 481,25; AV 71,50; PV 132,00; total 2 086,33.
+_DE_SNAPSHOT = {"resolved": {"rv": {"employee": "511.50"}, "gkv": {"employee": "481.25"}, "alv": {"employee": "71.50"},
+                             "pv": {"employee": "132.00"}}}
+_DE_BRANCHES = ["Pension insurance (RV)", "Health insurance (KV)", "Unemployment insurance (AV)", "Long-term care insurance (PV)"]
+
+
+def test_germany_deduction_names_are_the_same_on_pdf_screen_and_run_review(db, organization):
+    """Bug 21 (2026-12-16): the PDF listed RV / KV / AV / PV, the screen "Pension Insurance" + "Social Insurance (Health /
+    Unemployment / Care)" and the run review "Pension" + "Social Insurance". One set of lines now, and the Steuer-ID is masked."""
+    import io
+
+    import pdfplumber
+
+    from app.modules.payroll import service
+
+    # run review: the preview row's lines come from the same helper and cover the combined fields
+    lines = service._de_social_insurance_lines(service._de_split_from_snapshot(_DE_SNAPSHOT, 511.50, 684.75))
+    assert [label for _c, label, _a in lines] == _DE_BRANCHES and round(sum(a for _c, _l, a in lines), 2) == 1196.25
+    assert service._de_split_from_snapshot(_DE_SNAPSHOT, 511.50, 600.00) is None          # does not add up: combined lines kept
+
+    item, run = _payslip_item(db, organization, "DE", tds=Decimal("890.08"), pf=Decimal("511.50"), esi=Decimal("684.75"),
+                              total_deductions=Decimal("2086.33"), net_pay=Decimal("3413.67"),
+                              germany_calculation_snapshot=_DE_SNAPSHOT, compliance_fields={"steuer_id": "79653287101"})
+    item.basic_salary = item.gross_pay = Decimal("5500.00")
+    db.commit()
+    data = service._serialize_payslip(item, run, country="DE")
+    assert [l["label"] for l in data["snapshotDeductionLines"]] == _DE_BRANCHES                  # the on-screen payslip
+    assert data["complianceFields"]["steuer_id"] == "7******7101"
+    pdf = service.generate_payslip_pdf_bytes(db, item.id, organization.id)
+    with pdfplumber.open(io.BytesIO(pdf)) as doc:
+        text = doc.pages[0].extract_text() or ""
+    for label in ["Lohnsteuer"] + _DE_BRANCHES:
+        assert label in text, label
+    assert "Social Insurance (Health" not in text and "79653287101" not in text and "7******7101" in text
+
+    # without the breakdown the combined lines have the same names on the PDF and the screen
+    _earn, ded = service.payslip_line_items({"basicPay": 5500, "hra": 0, "specialAllowance": 0, "tds": 890.08, "pf": 511.50, "esi": 684.75}, "DE")
+    assert ("Pension insurance (RV)", 511.50) in ded and ("Social Insurance (Health / Unemployment / Care)", 684.75) in ded
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    assert 'PF_LABELS = { DE: "Pension insurance (RV)" }' in (root / "utils" / "jurisdictionLabels.js").read_text(encoding="utf-8")
+    assert 'DE: "Social Insurance (Health / Unemployment / Care)"' in (root / "utils" / "jurisdictionLabels.js").read_text(encoding="utf-8")
+
+
+def test_japanese_pay_is_whole_yen_and_the_split_adds_up():
+    """Bug 13 (2026-12-16): ¥9,040,000 CTC paid ¥753,333.33 (Basic 301,333.33 / Housing 150,666.67), which the screen showed
+    as ¥753,333 and the PDF as ¥753,333.33. Japanese pay is whole yen; other countries keep two decimals."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from app.modules.payroll import service
+
+    emp = SimpleNamespace(basic=3616000, hra=1808000, ctc=9040000)
+    assert service._monthly_gross_for(None, None, emp, "JP", {}, []) == Decimal("753333")
+    basic, hra, special, _items, allowances = service._split_period_salary(
+        None, None, emp, "JP", Decimal("753333.33"), Decimal("12"), [])
+    assert (basic, hra, special) == (Decimal("301333"), Decimal("150667"), Decimal("301333"))
+    assert basic + hra + special + allowances == Decimal("753333")
+    _b, _h, _s, items, total = service._split_period_salary(
+        None, None, SimpleNamespace(basic=None, hra=None, ctc=9040000), "JP", Decimal("753333.33"), Decimal("12"),
+        [{"key": "commute", "label": "Commuting Allowance", "pct": "3.33"}])
+    assert items[0]["amount"] == Decimal("25086") and _b + total == Decimal("753333")
+    assert service._monthly_gross_for(None, None, SimpleNamespace(ctc=40000), "UK", {}, []) == Decimal("3333.33")
+
+
+def test_japanese_preview_rows_carry_the_named_deduction_lines():
+    """Bug 13: the run review showed Withholding plus one "Other deductions" figure for Japan; the preview row now carries the same
+    named lines as the payslip, and the response schema keeps them."""
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import PayrollRunPreviewEmployee
+
+    jp_result = {"jp_health_employee": "36375", "jp_care_employee": "0", "jp_epi_employee": "59475",
+                 "jp_child_support_employee": "862", "jp_ei_employee": "3767", "jp_resident_tax": "0"}
+    lines = service._jp_deduction_lines({"jpCalculationSnapshot": jp_result})
+    assert [(label, amount) for _c, label, amount in lines] == [
+        ("Health Insurance", 36375.0), ("Employees' Pension Insurance", 59475.0), ("Child-Support Contribution", 862.0),
+        ("Employment Insurance", 3767.0)]
+    assert "deductionLines" in PayrollRunPreviewEmployee.model_fields
+    row = PayrollRunPreviewEmployee(employeeId=1, employeeName="Daiki Mori", deductionLines=[{"code": c, "label": l, "amount": a} for c, l, a in lines])
+    assert [ln["label"] for ln in row.model_dump()["deductionLines"]][0] == "Health Insurance"     # not stripped
+    import inspect
+
+    assert '"deductionLines": ([{"code": code, "label": label, "amount": amount}' in inspect.getsource(service)
+
+
+def test_japanese_pdf_amounts_have_no_decimals():
+    from app.modules.payroll import service
+
+    assert service._get_currency_code("JP") in service._WHOLE_UNIT_CURRENCIES
+    assert service._get_currency_code("UK") not in service._WHOLE_UNIT_CURRENCIES
+
+
+def test_professional_tax_field_names_are_identical_on_pdf_and_screen():
+    """Bug 14A (2026-12-16): Singapore's SHG fund rides the professional_tax field; the PDF said "SHG Contribution" while the
+    on-screen payslip and the run review said India's "Professional Tax". One name list on each side, kept identical here."""
+    import re
+    from pathlib import Path
+
+    from app.modules.payroll import service
+
+    js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "utils" / "jurisdictionLabels.js").read_text(encoding="utf-8")
+    block = js.split("const PROFESSIONAL_TAX_LABELS = {", 1)[1].split("};", 1)[0]
+    assert dict(re.findall(r'\b([A-Z]{2}):\s*"([^"]+)"', block)) == service._PROFESSIONAL_TAX_LABELS
+    assert service._PROFESSIONAL_TAX_LABELS["SG"] == "SHG Contribution"
+    _earnings, deductions = service.payslip_line_items(
+        {"basicPay": 2200, "hra": 1100, "specialAllowance": 2200, "professionalTax": 19.5, "salary": 5500}, "SG")
+    assert ("SHG Contribution", 19.5) in [(label, float(amount)) for label, amount in deductions]
+
+
+def test_singapore_shg_is_named_by_fund_on_the_pdf_and_the_screen():
+    """Bug 14B (2026-12-16): the payslip printed "SHG Contribution" without the fund; the frozen trace names it. Lines that do
+    not add up to the stored SHG amount are never shown (the single line stays)."""
+    from decimal import Decimal
+
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import PayslipItemResponse
+
+    trace = {"shg": {"funds": {"MBMF": {"amount": "19.50", "basis": "BAND"}}, "total": "19.50"}}
+    assert service.sg_shg_fund_lines(trace, Decimal("19.50")) == [("MBMF", Decimal("19.50"))]
+    assert service.sg_shg_fund_lines(trace, Decimal("20.00")) == []                       # does not add up -> single line
+    assert service.sg_shg_fund_lines({}, Decimal("19.50")) == [] and service.sg_shg_fund_lines(None, 0) == []
+    two = {"shg": {"funds": {"SINDA": {"amount": "3.00"}, "MBMF": {"amount": "10.00"}}}}
+    assert service.sg_shg_fund_lines(two, "13.00") == [("MBMF", Decimal("10.00")), ("SINDA", Decimal("3.00"))]
+
+    data = {"basicPay": 2200, "hra": 1100, "specialAllowance": 2200, "professionalTax": 19.5, "salary": 5500,
+            "sgpCalculationTrace": trace}
+    _earnings, deductions = service.payslip_line_items(dict(data), "SG")
+    assert ("SHG Contribution (MBMF)", 19.5) in [(label, float(amount)) for label, amount in deductions]
+    assert "SHG Contribution" not in [label for label, _a in deductions]
+    _e, coded = service.payslip_line_items_coded({**data, "sgpCalculationTrace": two, "professionalTax": 13.0}, "SG")
+    assert [c for c, label, _a in coded if label.startswith("SHG")] == ["professional_tax_mbmf", "professional_tax_sinda"]
+    _e, plain = service.payslip_line_items({**data, "sgpCalculationTrace": None}, "SG")
+    assert ("SHG Contribution", 19.5) in [(label, float(amount)) for label, amount in plain]       # no trace -> unchanged
+    assert "sgShgLines" in PayslipItemResponse.model_fields

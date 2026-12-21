@@ -1462,6 +1462,12 @@ def register_enterprise(db: Session, data: RegisterRequest, background_tasks: Op
 
     # Consume the pending token now that the account exists, so the
     # one-time registration hold can't be reused.
+    # The Company Compliance record the reports and forms read (TAN, PAN, ...),
+    # filled from the sign-up details now instead of on the page's first visit.
+    from app.modules.payroll.service import ensure_company_compliance_record
+
+    ensure_company_compliance_record(db, org.id)
+
     if is_google:
         _consume_google_pending(db, data.google_pending_token)
     elif social_profile is not None:
@@ -1705,6 +1711,11 @@ def register_trial(db: Session, data: TrialRegisterRequest, background_tasks: Op
     db.commit()
     db.refresh(admin)
     db.refresh(org)
+    # The Company Compliance record the reports and forms read (TAN, PAN, ...),
+    # filled from the sign-up details now instead of on the page's first visit.
+    from app.modules.payroll.service import ensure_company_compliance_record
+
+    ensure_company_compliance_record(db, org.id)
 
     logger.info("New evaluation organization %s registered by %s", org.organization_code, data.email)
 

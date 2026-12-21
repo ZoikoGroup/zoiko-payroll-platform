@@ -477,3 +477,127 @@ def test_approval_fingerprint_changes_with_the_payslip(db, organization):
     item.net_pay = item.net_pay + 1
     db.flush()
     assert svc.sa_approval_fingerprint(db, run)["fingerprint"] != first
+
+
+# ── Bugs 40/41 (2026-12-17): catalogue reports read the ledgers above ────────────────────────────────────────────────
+def _sa_template(db, report_type, scope="AGGREGATE"):
+    from app.modules.payroll.models import ReportTemplate
+
+    t = ReportTemplate(template_key=report_type.replace("_", "-"), name=report_type, report_type=report_type,
+                       jurisdiction_country="SA", reporting_year="2026", version="1.0", status="Active",
+                       document_scope=scope)
+    db.add(t)
+    db.commit()
+    db.refresh(t)
+    return t
+
+
+def test_gosi_register_matches_the_liability_and_shows_the_due_date(db, organization):
+    from app.modules.payroll import service
+
+    _pack(db)
+    run = _run(db, organization)
+    a, b = _employee(db, organization, code="A"), _employee(db, organization, code="B")
+    _payslip(db, organization, run, a)
+    _payslip(db, organization, run, b, snapshot=_gosi_snapshot(pension_ee="475", pension_er="525", saned_ee="37.5",
+                                                               saned_er="37.5", oh_er="100", contributory="5000"))
+    _payslip(db, organization, _run(db, organization, status="Draft"), a)     # an uncommitted run never counts
+    liability = svc.build_sa_gosi_liability(db, organization.id, run.id)
+    svc.create_sa_employer_profile(db, organization.id, {"effectiveFrom": "2026-01-01", "gosiEmployerCode": "G-77",
+                                                         "branchCode": "RIYADH"})
+
+    report = service.generate_sa_gosi_register(db, organization.id, _sa_template(db, "SA_GOSI_REGISTER").id, 2026, 3)
+    data = report.rendered_data
+    assert [r["employeeName"] for r in data["employeeRows"]] == ["Emp A", "Emp B"]
+    assert data["employeeRows"][0]["branch"] == "RIYADH"
+    assert data["employeeRows"][0]["employeeShare"] == 1025.0 and data["employeeRows"][0]["employerShare"] == 1325.0
+    assert data["totals"]["totalDue"] == float(liability.total_due) == 3525.0
+    assert data["liability"]["matchesRegister"] is True
+    assert data["dueDate"] == "2026-04-15"
+    assert data["employerTotals"]["gosi_employer_code"] == "G-77"
+
+
+def test_gosi_due_date_moves_a_saudi_weekend_back_to_thursday():
+    from app.modules.payroll import service
+    from scripts.seed_statutory_report_templates import sa_filing_calendar_2026
+
+    assert service.sa_gosi_due_date(2026, 4) == date(2026, 5, 14)       # Fri 15 May -> Thu 14 May
+    assert service.sa_gosi_due_date(2026, 7) == date(2026, 8, 13)       # Sat 15 Aug -> Thu 13 Aug
+    assert service.sa_gosi_due_date(2026, 1) == date(2026, 2, 15)       # Sunday is a Saudi working day
+    rows = sa_filing_calendar_2026()
+    assert len(rows) == 12 and {r[0] for r in rows} == {"SA_GOSI_REGISTER"}
+    assert rows[-1][3] == date(2027, 1, 14)
+    assert service._catalog_generator("SA", "SA_WPS_WAGE_FILE") == "sa_month"
+    assert service._catalog_generator("SA", "SA_FINAL_SETTLEMENT") == "sa_employee"
+
+
+def test_wps_wage_file_lists_committed_net_pay_masked_with_the_wps_status(db, organization):
+    from app.modules.payroll import service
+
+    run = _run(db, organization)
+    emp = _employee(db, organization)
+    item = _payslip(db, organization, run, emp, net="8000")
+    item.compliance_fields = {"iban": "SA0000000000000000007519", "bank_code": "80"}
+    db.flush()
+    _payslip(db, organization, _run(db, organization, status="Draft"), emp, net="999")   # a preview never counts
+    svc.build_sa_wps_file(db, organization.id, run.id)
+
+    data = service.generate_sa_wps_wage_file(db, organization.id, _sa_template(db, "SA_WPS_WAGE_FILE").id,
+                                             2026, 3).rendered_data
+    assert [r["netPay"] for r in data["employeeRows"]] == [8000.0]
+    assert data["employeeRows"][0]["iban"] == "SAXXXXXXXXXXXXXXXXXX7519"
+    assert "0000000000000000007519" not in json.dumps(data)
+    assert data["runs"][0]["wpsStatus"] == "UPLOADED" and data["issues"] == []
+    assert data["employerTotals"]["total_net_pay"] == 8000.0
+
+
+def test_joiner_leaver_and_wage_amendment_read_employee_records(db, organization):
+    from app.modules.payroll import service
+    from app.modules.payroll.models import EmployeeStatutoryProfile
+
+    joiner = _employee(db, organization, code="J", joining=date(2026, 3, 10))
+    leaver = _employee(db, organization, code="L")
+    leaver.date_of_leaving = date(2026, 3, 20)
+    db.add_all([
+        EmployeeStatutoryProfile(employee_id=joiner.id, organization_id=organization.id, country_code="SA",
+                                 effective_from=date(2026, 3, 10), sa_gosi_registration_status="PENDING",
+                                 sa_contributory_wage=Decimal("8000")),
+        EmployeeStatutoryProfile(employee_id=leaver.id, organization_id=organization.id, country_code="SA",
+                                 effective_from=date(2025, 1, 1), effective_to=date(2026, 2, 28),
+                                 sa_gosi_registration_status="REGISTERED", sa_contributory_wage=Decimal("9000")),
+        EmployeeStatutoryProfile(employee_id=leaver.id, organization_id=organization.id, country_code="SA",
+                                 effective_from=date(2026, 3, 1), sa_gosi_registration_status="REGISTERED",
+                                 sa_contributory_wage=Decimal("9500"), sa_contributory_wage_gosi_ref="GOSI-AMD-1"),
+    ])
+    db.commit()
+    events = service.generate_sa_gosi_joiner_leaver(
+        db, organization.id, _sa_template(db, "SA_GOSI_JOINER_LEAVER").id, 2026, 3).rendered_data["events"]
+    assert [(e["employeeName"], e["event"], e["actionNeeded"]) for e in events] == [
+        ("Emp J", "JOINER", "Register the worker with GOSI"), ("Emp L", "LEAVER", "End the worker's GOSI registration")]
+    amendments = service.generate_sa_gosi_wage_amendment(
+        db, organization.id, _sa_template(db, "SA_GOSI_WAGE_AMENDMENT").id, 2026, 3).rendered_data["amendments"]
+    assert [(a["employeeName"], a["previousWage"], a["newWage"], a["gosiReference"]) for a in amendments] == [
+        ("Emp L", 9000.0, 9500.0, "GOSI-AMD-1")]                   # the joiner's first wage is not an amendment
+
+
+def test_final_settlement_statement_prints_the_recorded_settlement(db, organization):
+    from app.core.exceptions import BadRequestException
+    from app.modules.payroll import service
+
+    _pack(db)
+    emp = _employee(db, organization, joining=date(2020, 1, 1))
+    template = _sa_template(db, "SA_FINAL_SETTLEMENT", "PER_EMPLOYEE")
+    with pytest.raises(BadRequestException):                      # nothing recorded yet
+        service.generate_sa_final_settlement_statement(db, organization.id, template.id, emp.id)
+    svc.create_sa_contract_version(db, organization.id, emp.id, {
+        "effectiveFrom": "2026-01-01", "contractType": "UNLIMITED", "basicWage": "10000"})
+    row = svc.build_sa_final_settlement(db, organization.id, {
+        "employeeId": emp.id, "terminationDate": "2026-02-01", "terminationType": "TERMINATION",
+        "unusedLeaveDays": 5, "unusedLeavePay": "1500"})
+
+    data = service.generate_sa_final_settlement_statement(db, organization.id, template.id, emp.id).rendered_data
+    s = data["settlement"]
+    assert s["lines"][0]["amount"] == float(row.eos_award)
+    assert s["lines"][1] == {"label": "Unused leave (5 days)", "amount": 1500.0}
+    assert s["netPayable"] == float(row.net_payable) and s["deadline"] == "2026-02-08"
+    assert s["status"] == "DRAFT" and s["paidLate"] is False

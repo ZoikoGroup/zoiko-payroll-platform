@@ -296,3 +296,132 @@ def test_generate_do_ir13_sums_ytd_via_generic_mapper(db, organization):
     values = generated.rendered_data["employees"][0]["values"]
     assert values["employee_name"] == "Yolanda Peña"
     assert values["tds_ytd"] == 24000.0
+
+
+# ── Bugs 15 / 16 (2026-12-16): IR-4, TSS novelties, TSS payment, INFOTEP, payslip / bank / journal, filing calendar ──
+
+def _seed_do_template(db, report_type, creator, approver):
+    from scripts.seed_statutory_report_templates import _do_templates, _seed_template
+
+    (definition,) = [t for t in _do_templates() if t["report_type"] == report_type]
+    template = _seed_template(db, country="DO", reporting_year="2026", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def test_do_seeded_templates_pass_the_component_and_field_allow_lists(db, organization):
+    from scripts.seed_statutory_report_templates import _do_templates
+
+    creator = _make_user(db, "creator_doseed@test.example.com")
+    approver = _make_user(db, "approver_doseed@test.example.com")
+    types = [t["report_type"] for t in _do_templates()]
+    assert types == ["DO_IR4", "DO_TSS_NOVELTIES", "DO_TSS_PAYMENT", "DO_INFOTEP", "DO_PAYSLIP", "DO_BANK_PAYMENT",
+                     "DO_PAYROLL_JOURNAL"]
+    for report_type in types:
+        template = _seed_do_template(db, report_type, creator, approver)
+        assert template.status == "Active" and template.jurisdiction_country == "DO"
+
+
+def test_do_ir4_is_the_per_employee_detail_ir3_totals(db, organization):
+    creator = _make_user(db, "creator_doir4@test.example.com")
+    approver = _make_user(db, "approver_doir4@test.example.com")
+    _make_company(db, organization.id, country="DO")
+    emp1 = _make_do_employee(db, organization.id, code="DOIR4A", name="Yolanda Peña")
+    emp2 = _make_do_employee(db, organization.id, code="DOIR4B", name="Rafael Cruz")
+    _make_do_run_with_payslip(db, organization.id, emp1.id, date(2026, 3, 14), gross_pay=50000, tds=6000, employee_name="Yolanda Peña")
+    _make_do_run_with_payslip(db, organization.id, emp2.id, date(2026, 3, 21), gross_pay=120000, tds=18000, employee_name="Rafael Cruz")
+    _make_do_run_with_payslip(db, organization.id, emp2.id, date(2026, 3, 28), status="Draft", employee_name="Rafael Cruz")
+
+    ir4 = service.generate_do_ir4(db, organization.id, _seed_do_template(db, "DO_IR4", creator, approver).id, 2026, 3,
+                                  actor_id=creator.id)
+    ir3 = service.generate_do_ir3(db, organization.id, _build_do_ir3_template(db, creator, approver).id, 2026, 3,
+                                  actor_id=creator.id)
+    totals = ir4.rendered_data["employerTotals"]
+    assert totals["total_gross_pay"] == ir3.rendered_data["employerTotals"]["total_gross_pay"] == 170000.0
+    assert totals["total_isr_withheld"] == ir3.rendered_data["employerTotals"]["total_isr_withheld"] == 24000.0
+    rows = {r["employeeName"]: r for r in ir4.rendered_data["employeeRows"]}
+    assert rows["Yolanda Peña"]["taxableBase"] == 50000 - 3800 - 2870        # gross - SFS - pension (the engine's ISR base)
+    assert ir4.rendered_data["dueDate"] == "2026-04-10"
+    assert ir4.rendered_data["employer"]["total_taxable_base"] == totals["total_taxable_base"]
+
+
+def test_do_tss_novelties_lists_hires_and_exits_with_the_next_business_day(db, organization):
+    creator = _make_user(db, "creator_donov@test.example.com")
+    approver = _make_user(db, "approver_donov@test.example.com")
+    _make_company(db, organization.id, country="DO")
+    _make_do_employee(db, organization.id, code="DONOV1", name="Ana Hire", country_code="DO", date_of_joining=date(2026, 5, 8))   # Friday
+    _make_do_employee(db, organization.id, code="DONOV2", name="Luis Exit", country_code="DO", date_of_joining=date(2024, 1, 2),
+                      date_of_leaving=date(2026, 5, 20))                                                                     # Wednesday
+    _make_do_employee(db, organization.id, code="DONOV3", name="Old Hire", country_code="DO", date_of_joining=date(2026, 4, 30))
+    _make_do_employee(db, organization.id, code="DONOV4", name="Other Country", country_code="JM", date_of_joining=date(2026, 5, 4))
+
+    generated = service.generate_do_tss_novelties(
+        db, organization.id, _seed_do_template(db, "DO_TSS_NOVELTIES", creator, approver).id, 2026, 5, actor_id=creator.id)
+    assert [(r["employeeName"], r["event"], r["eventDate"], r["reportBy"]) for r in generated.rendered_data["novelties"]] == [
+        ("Ana Hire", "HIRE", "2026-05-08", "2026-05-11"),          # Friday -> Monday
+        ("Luis Exit", "EXIT", "2026-05-20", "2026-05-21"),
+    ]
+    assert generated.rendered_data["employerTotals"]["total_hires"] == 1
+    assert generated.rendered_data["employerTotals"]["total_exits"] == 1
+
+
+def test_do_tss_payment_equals_tss_suir_and_is_due_the_third_business_day(db, organization):
+    creator = _make_user(db, "creator_dopay@test.example.com")
+    approver = _make_user(db, "approver_dopay@test.example.com")
+    _make_company(db, organization.id, country="DO")
+    employee = _make_do_employee(db, organization.id, code="DOPAY1", name="Yolanda Peña")
+    _make_do_run_with_payslip(db, organization.id, employee.id, date(2026, 7, 28), employee_name="Yolanda Peña")
+    tss = service.generate_do_tss_suir(db, organization.id, _build_do_tss_suir_template(db, creator, approver).id, 2026, 7,
+                                       actor_id=creator.id)
+    pay = service.generate_do_tss_payment(
+        db, organization.id, _seed_do_template(db, "DO_TSS_PAYMENT", creator, approver).id, 2026, 7, actor_id=creator.id)
+    due = pay.rendered_data["amountDue"]
+    t = tss.rendered_data["employerTotals"]
+    assert due["sfsEmployee"] + due["sfsEmployer"] == t["total_sfs_employee"] + t["total_sfs_employer"]
+    assert due["total"] == 3800 + 3800 + 2870 + 2870 + 1780 + 1000
+    assert pay.rendered_data["dueDate"] == "2026-08-05"                 # Mon 3, Tue 4, Wed 5 August
+    assert pay.rendered_data["tssSuir"]["reportId"] == tss.id
+    assert pay.rendered_data["payment"] == {"paidOn": None, "amountPaid": None, "receiptReference": None, "paidBy": None}
+
+
+def test_do_infotep_is_the_employer_one_percent(db, organization):
+    creator = _make_user(db, "creator_doinf@test.example.com")
+    approver = _make_user(db, "approver_doinf@test.example.com")
+    _make_company(db, organization.id, country="DO")
+    employee = _make_do_employee(db, organization.id, code="DOINF1", name="Yolanda Peña")
+    _make_do_run_with_payslip(db, organization.id, employee.id, date(2026, 2, 27), gross_pay=100000, employer_ni=1000,
+                              employee_name="Yolanda Peña")
+    generated = service.generate_do_infotep(
+        db, organization.id, _seed_do_template(db, "DO_INFOTEP", creator, approver).id, 2026, 2, actor_id=creator.id)
+    (row,) = generated.rendered_data["employeeRows"]
+    assert row["infotepEmployer"] == 1000.0 == row["grossPay"] * 0.01
+    assert generated.rendered_data["employerTotals"]["total_infotep_employer"] == 1000.0
+    assert generated.rendered_data["dueDate"] == "2026-03-04"
+
+
+def test_do_monthly_generators_refuse_other_template_types(db, organization):
+    creator = _make_user(db, "creator_dowrong@test.example.com")
+    approver = _make_user(db, "approver_dowrong@test.example.com")
+    ir3 = _build_do_ir3_template(db, creator, approver)
+    for generate in (service.generate_do_ir4, service.generate_do_tss_novelties, service.generate_do_tss_payment,
+                     service.generate_do_infotep):
+        with pytest.raises(BadRequestException):
+            generate(db, organization.id, ir3.id, 2026, 3, actor_id=creator.id)
+
+
+def test_do_filing_calendar_2026_has_the_catalogue_due_dates():
+    """Bug 16: no Dominican Republic due dates were seeded at all."""
+    from scripts.seed_statutory_report_templates import do_filing_calendar_2026
+
+    rows = {(r[0], r[1]): r[3] for r in do_filing_calendar_2026()}
+    assert len(rows) == 12 * 5 + 1
+    assert rows[("DO_IR3", "2026-01")] == rows[("DO_IR4", "2026-01")] == date(2026, 2, 10)
+    assert rows[("DO_IR3", "2026-09")] == date(2026, 10, 12)                       # Sat 10 Oct -> Mon 12
+    assert rows[("DO_TSS_SUIR", "2026-07")] == rows[("DO_TSS_PAYMENT", "2026-07")] == rows[("DO_INFOTEP", "2026-07")] \
+        == date(2026, 8, 5)
+    assert rows[("DO_TSS_SUIR", "2026-12")] == date(2027, 1, 5)
+    assert rows[("IR13", "ANNUAL")] == date(2027, 3, 1)                            # Sun 28 Feb 2027 -> Mon 1 Mar
+    assert all(d.weekday() < 5 for d in rows.values())
+    assert not any(k[0] == "DO_TSS_NOVELTIES" for k in rows)                       # event-driven

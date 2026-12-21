@@ -285,6 +285,552 @@ def _pr_templates():
     ]
 
 
+def do_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for the Dominican Republic's 2026 filings (ZP-DO-ENG-001 §10,
+    consolidated catalogue; Bug 16, 2026-12-16): IR-3 and IR-4 for month M by the 10th of M+1; TSS/SUIR, the TSS
+    payment and INFOTEP by the 3rd business day of M+1; IR-13 by 28 February 2027. Weekend dates move to the next
+    business day (public holidays are not modelled). TSS novelties are event-driven, so they have no calendar rows.
+    The dates come from the same service helpers the reports print."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        for report_type in ("DO_IR3", "DO_IR4"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.do_ir3_due_date(2026, month)))
+        for report_type in ("DO_TSS_SUIR", "DO_TSS_PAYMENT", "DO_INFOTEP"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.do_tss_payment_due_date(2026, month)))
+    rows.append(("IR13", "ANNUAL", "Calendar year 2026", _next_business_day(date(2027, 2, 28))))
+    return rows
+
+
+def _do_templates():
+    """Dominican Republic outputs added for the consolidated catalogue (Bug 15, 2026-12-16). IR-4, TSS novelties, TSS
+    payment and INFOTEP are monthly (their own generators; source columns are real-column placeholders, the same
+    convention as DO-IR3); payslip, bank payment and journal are per payroll run (generic payslip-column generator),
+    the same as The Bahamas. Not built (need data the platform does not store): IR-10 election record, final pay /
+    termination statement, Christmas salary record, profit participation statement."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_rnc", "RNC", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    employee = ("employee_info", "Employee Information", [
+        ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("designation", "Designation", "text", "PAYSLIP_ITEM", "designation", None),
+    ])
+    period = [
+        ("period_label", "Pay Period", "text", "PAYROLL_RUN", "period_label", None),
+        ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None),
+    ]
+    run_totals = ("totals", "Run Totals", [
+        ("total_gross", "Total Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+        ("total_isr", "Total ISR", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
+        ("total_sfs_employee", "Total SFS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+        ("total_pension_employee", "Total Pension (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", "SUM_RUN"),
+        ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", "SUM_RUN"),
+        ("total_net_pay", "Total Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+        ("total_sfs_employer", "Total SFS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", "SUM_RUN"),
+        ("total_pension_employer", "Total Pension (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", "SUM_RUN"),
+        ("total_srl_employer", "Total SRL (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", "SUM_RUN"),
+        ("total_infotep_employer", "Total INFOTEP (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", "SUM_RUN"),
+    ])
+
+    def placeholders(*fields):      # (key, label, type): values computed by the DO generator; column is a placeholder
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    return [
+        dict(template_key="DO-IR4", name="DGII IR-4 — Monthly Salary Withholding Detail", report_type="DO_IR4",
+             document_scope="AGGREGATE", regulatory_authority="DGII",
+             description="Monthly, before IR-3 (due the 10th of the next month): per-employee gross, SFS and pension "
+                         "deducted, taxable base and ISR withheld — the detail IR-3 totals.",
+             components=[employer, ("totals", "Employer Totals (ISR Withholding Detail)", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_gross_pay", "Total Gross Pay", "currency"),
+                 ("total_sfs_employee", "Total SFS (Employee)", "currency"),
+                 ("total_pension_employee", "Total Pension (Employee)", "currency"),
+                 ("total_taxable_base", "Total Taxable Base", "currency"), ("total_isr_withheld", "Total ISR Withheld", "currency")))]),
+        dict(template_key="DO-TSS-NOVELTIES", name="TSS Novelties — Hires and Exits", report_type="DO_TSS_NOVELTIES",
+             document_scope="AGGREGATE", regulatory_authority="TSS",
+             description="Hires and exits in the month, each to be reported to TSS by the next business day after the event.",
+             components=[employer, ("totals", "Hires and Exits", placeholders(
+                 ("total_hires", "Hires", "number"), ("total_exits", "Exits", "number")))]),
+        dict(template_key="DO-TSS-PAYMENT", name="TSS Notification and Payment", report_type="DO_TSS_PAYMENT",
+             document_scope="AGGREGATE", regulatory_authority="TSS",
+             description="Monthly: SFS, pension, SRL and INFOTEP due, the due date (3rd business day of the next month) "
+                         "and lines for the payment date and TSS receipt reference.",
+             components=[employer, ("totals", "TSS Due for the Month", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_sfs", "SFS (Employee + Employer)", "currency"),
+                 ("total_pension", "Pension (Employee + Employer)", "currency"), ("total_srl", "SRL (Employer)", "currency"),
+                 ("total_infotep", "INFOTEP (Employer)", "currency"), ("total_due", "Total TSS Due", "currency")))]),
+        dict(template_key="DO-INFOTEP", name="INFOTEP Contribution Statement", report_type="DO_INFOTEP",
+             document_scope="AGGREGATE", regulatory_authority="INFOTEP",
+             description="Monthly: the employer's 1% INFOTEP contribution per employee and in total.",
+             components=[employer, ("totals", "INFOTEP (Employer 1%)", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_gross_pay", "Total Gross Pay", "currency"),
+                 ("total_infotep_employer", "Total INFOTEP (Employer)", "currency")))]),
+        dict(template_key="DO-PAYSLIP", name="Employee Payslip", report_type="DO_PAYSLIP", document_scope="PER_EMPLOYEE",
+             regulatory_authority="Ministerio de Trabajo",
+             description="Every pay run: pay period, gross pay, ISR, SFS and pension deducted, net pay and the employer's "
+                         "SFS / pension / SRL / INFOTEP.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("earnings", "Earnings", [
+                     ("basic_salary", "Basic Pay", "currency", "PAYSLIP_ITEM", "basic_salary", None),
+                     ("overtime", "Overtime", "currency", "PAYSLIP_ITEM", "overtime", None),
+                     ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("deductions", "ISR, SFS and Pension (Employee)", [
+                     ("tds", "ISR", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("social_security", "SFS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                     ("employee_pension", "Pension / SVDS (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                 ]),
+                 ("employer_contributions", "SFS / Pension / SRL / INFOTEP (Employer)", [
+                     ("employer_social_security", "SFS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                     ("employer_pension", "Pension / SVDS (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                     ("employer_payroll_tax", "SRL (Employer)", "currency", "PAYSLIP_ITEM", "employer_payroll_tax", None),
+                     ("employer_ni", "INFOTEP (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
+                 ]),
+                 ("net_pay", "Deductions and Net Pay", [
+                     ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
+                     ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+             ]),
+        dict(template_key="DO-BANK-PAYMENT", name="Employee Bank Payment File", report_type="DO_BANK_PAYMENT",
+             document_scope="AGGREGATE", regulatory_authority="Employer",
+             description="Every pay run: net pay per employee and the bank paid into (account masked to the last 4 digits). "
+                         "Bank-specific file layouts are not specified.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("payment", "Payment", [
+                     ("bank_name", "Bank", "text", "PAYSLIP_ITEM", "bank_name", None),
+                     ("bank_account", "Account (last 4)", "text", "PAYSLIP_ITEM", "bank_account", None),
+                     ("net_pay", "Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+                 ("totals", "Run Totals", [
+                     ("total_net_pay", "Total Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+                 ]),
+             ]),
+        dict(template_key="DO-PAYROLL-JOURNAL", name="Payroll Accounting Journal", report_type="DO_PAYROLL_JOURNAL",
+             document_scope="AGGREGATE", regulatory_authority="Employer",
+             description="Every committed pay run: totals for the accounting journal — gross pay, ISR, employee and "
+                         "employer SFS / pension, SRL, INFOTEP and net pay.",
+             components=[("employer_info", "Employer Information", employer[2] + period), run_totals]),
+    ]
+
+
+def tt_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Trinidad and Tobago's 2026 filings (ZP-TT-ENG-001 §9,
+    consolidated catalogue; Bug 18, 2026-12-16): the monthly PAYE / Health Surcharge return, NIBTT contribution data
+    and the NIS remittance for month M by the 15th of M+1; the PAYE annual return / TD4 summary and the TD4
+    certificates by the end of February 2027. Weekend dates move to the Monday (public holidays are not modelled).
+    TD1 (on hire / change) and the per-run statement have no due date. Same dates as the reports print."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        for report_type in ("TT_MONTHLY_RETURN", "TT_NIBTT_DATA", "TT_NIS_REMITTANCE"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.tt_monthly_due_date(2026, month)))
+    for report_type in ("TT_PAYE_ANNUAL_RETURN", "TD4"):
+        rows.append((report_type, "ANNUAL", "Calendar year 2026", service.tt_annual_due_date(2026)))
+    return rows
+
+
+def _tt_templates():
+    """Trinidad and Tobago outputs added for the consolidated catalogue (Bug 17, 2026-12-16). The PAYE annual return /
+    TD4 summary (yearly) and the NIS remittance (monthly) have their own generators (source columns are real-column
+    placeholders, the same convention as TT-MONTHLY-RETURN); payslip, bank payment and journal are per payroll run
+    (generic payslip-column generator), the same as The Bahamas. Not built (data not stored / content not specified):
+    TD1 declaration, IT76, NI184 / NI187."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_bir_number", "BIR File Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    employee = ("employee_info", "Employee Information", [
+        ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("designation", "Designation", "text", "PAYSLIP_ITEM", "designation", None),
+    ])
+    period = [
+        ("period_label", "Pay Period", "text", "PAYROLL_RUN", "period_label", None),
+        ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None),
+    ]
+
+    def placeholders(*fields):      # (key, label, type): values computed by the TT generator; column is a placeholder
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    return [
+        dict(template_key="TT-PAYE-ANNUAL-RETURN", name="PAYE Annual Return / TD4 Summary", report_type="TT_PAYE_ANNUAL_RETURN",
+             document_scope="AGGREGATE", regulatory_authority="Board of Inland Revenue",
+             description="Annual, due by the end of February: one row per employee (emoluments, PAYE, Health Surcharge, "
+                         "NIS) — the TD4 figures — and the employer totals.",
+             components=[employer, ("totals", "Employer Totals for the Year", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_salary_wages", "Total Salary / Wages", "currency"),
+                 ("total_paye_tax_deducted", "Total PAYE Tax Deducted", "currency"),
+                 ("total_health_surcharge", "Total Health Surcharge", "currency"),
+                 ("total_nis_employee", "Total NIS (Employee)", "currency"),
+                 ("total_nis_employer", "Total NIS (Employer)", "currency")))]),
+        dict(template_key="TT-NIS-REMITTANCE", name="NIS Remittance", report_type="TT_NIS_REMITTANCE",
+             document_scope="AGGREGATE", regulatory_authority="National Insurance Board of Trinidad and Tobago",
+             description="Monthly: NIS employee and employer amounts due, the due date (month end, grace to the 15th of "
+                         "the next month) and lines for the payment date and NIBTT receipt reference.",
+             components=[("employer_info", "Employer Information", employer[2][:1]), ("totals", "NIS Due for the Month", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_nis_employee", "NIS (Employee)", "currency"),
+                 ("total_nis_employer", "NIS (Employer)", "currency"), ("total_nis_due", "Total NIS Due", "currency")))]),
+        dict(template_key="TT-PAYSLIP", name="Employee Payslip", report_type="TT_PAYSLIP", document_scope="PER_EMPLOYEE",
+             regulatory_authority="Ministry of Labour",
+             description="Every pay run: pay period, gross pay, PAYE, Health Surcharge and NIS deducted, net pay and the "
+                         "employer's NIS.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("earnings", "Earnings", [
+                     ("basic_salary", "Basic Pay", "currency", "PAYSLIP_ITEM", "basic_salary", None),
+                     ("overtime", "Overtime", "currency", "PAYSLIP_ITEM", "overtime", None),
+                     ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("deductions", "PAYE, Health Surcharge and NIS (Employee)", [
+                     ("tds", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("professional_tax", "Health Surcharge", "currency", "PAYSLIP_ITEM", "professional_tax", None),
+                     ("social_security", "NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", None),
+                 ]),
+                 ("employer_contributions", "NIS (Employer)", [
+                     ("employer_social_security", "NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", None),
+                 ]),
+                 ("net_pay", "Deductions and Net Pay", [
+                     ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
+                     ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+             ]),
+        dict(template_key="TT-BANK-PAYMENT", name="Employee Bank Payment File", report_type="TT_BANK_PAYMENT",
+             document_scope="AGGREGATE", regulatory_authority="Employer",
+             description="Every pay run: net pay per employee and the bank paid into (account masked to the last 4 digits). "
+                         "Bank-specific file layouts are not specified.",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + period),
+                 employee,
+                 ("payment", "Payment", [
+                     ("bank_name", "Bank", "text", "PAYSLIP_ITEM", "bank_name", None),
+                     ("bank_account", "Account (last 4)", "text", "PAYSLIP_ITEM", "bank_account", None),
+                     ("net_pay", "Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                 ]),
+                 ("totals", "Run Totals", [
+                     ("total_net_pay", "Total Net Pay Paid", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+                 ]),
+             ]),
+        dict(template_key="TT-PAYROLL-JOURNAL", name="Payroll Accounting Journal", report_type="TT_PAYROLL_JOURNAL",
+             document_scope="AGGREGATE", regulatory_authority="Employer",
+             description="Every committed pay run: totals for the accounting journal — gross pay, PAYE, Health Surcharge, "
+                         "NIS employee and employer, deductions and net pay.",
+             components=[("employer_info", "Employer Information", employer[2] + period), ("totals", "Run Totals", [
+                 ("total_gross", "Total Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+                 ("total_paye", "Total PAYE", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
+                 ("total_health_surcharge", "Total Health Surcharge", "currency", "PAYSLIP_ITEM", "professional_tax", "SUM_RUN"),
+                 ("total_nis_employee", "Total NIS (Employee)", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+                 ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", "SUM_RUN"),
+                 ("total_net_pay", "Total Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", "SUM_RUN"),
+                 ("total_nis_employer", "Total NIS (Employer)", "currency", "PAYSLIP_ITEM", "employer_social_security", "SUM_RUN"),
+             ])]),
+    ]
+
+
+def uk_filing_calendar_2026_27():
+    """(report_type, period_key, period_label, due_date) for the UK 2026-27 tax year (ZP-TAX-UK-2026-27-001 §18,
+    consolidated catalogue; Bug 20, 2026-12-16): EPS by the 19th and the PAYE / NIC payment (electronic) by the 22nd
+    after each tax month (a payment due on a weekend moves EARLIER, to the last working day before; bank holidays
+    are not modelled); P60s by 31 May 2027. FPS (on or before each payday) and P45 (on leaving) have no fixed date.
+    The dates come from the same service helpers the reports print."""
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        start, end = service.uk_tax_month_range("2026-27", month)
+        label = f"Tax month {month} ({start:%d %b} - {end:%d %b %Y})"
+        rows.append(("EPS", f"M{month:02d}", label, service.uk_eps_due_date("2026-27", month)))
+        rows.append(("UK_PAYE_PAYMENT", f"M{month:02d}", label, service.uk_paye_payment_due_date("2026-27", month)))
+    rows.append(("P60", "ANNUAL", "Tax year 2026-27", service.uk_p60_due_date("2026-27")))
+    return rows
+
+
+def _uk_templates():
+    """UK outputs from the consolidated catalogue (Bug 19, 2026-12-16). FPS, EPS and P45 already had generators
+    (generate_report_from_template / generate_uk_eps / generate_uk_employee_report) and RTI XML output but were never
+    seeded; the PAYE / NIC payment (per tax month) and statutory pay records (per tax year) have their own generators;
+    the pension auto-enrolment schedule is per payroll run. Not built: Class 1A / 1B (no benefits-in-kind / PSA records
+    are stored) and tax-code notices (inbound HMRC instructions, not an output)."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_paye_reference", "Employer PAYE Reference", "text", "EMPLOYER_PROFILE", "paye_reference", None),
+    ])
+
+    def placeholders(*fields):      # (key, label, type): values computed by the UK generator; column is a placeholder
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    return [
+        dict(template_key="UK-FPS", name="Full Payment Submission (FPS)", report_type="FPS", document_scope="AGGREGATE",
+             regulatory_authority="HMRC",
+             description="On or before every payday: each employee's pay, PAYE, National Insurance and year-to-date "
+                         "figures for the pay run (RTI XML available from Report History).",
+             components=[
+                 employer,
+                 ("employee_info", "Employee Information", [
+                     ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                     ("nino", "National Insurance Number", "text", "PAYROLL_EMPLOYEE", "nino", None),
+                     ("tax_code", "Tax Code", "text", "PAYROLL_EMPLOYEE", "tax_code", None),
+                     ("ni_category", "NI Category", "text", "PAYROLL_EMPLOYEE", "ni_category", None),
+                     ("start_date", "Start Date", "date", "PAYROLL_EMPLOYEE", "date_of_joining", None),
+                     ("leaving_date", "Leaving Date", "date", "PAYROLL_EMPLOYEE", "date_of_leaving", None),
+                     ("starter_declaration", "Starter Declaration", "text", "PAYROLL_EMPLOYEE", "starter_declaration", None),
+                 ]),
+                 ("earnings", "Earnings", [
+                     ("taxable_pay", "Taxable Pay in Period", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("tax", "Tax", [
+                     ("paye", "Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("student_loan", "Student Loan Deduction", "currency", "PAYSLIP_ITEM", "study_loan_deduction", None),
+                     ("postgraduate_loan", "Postgraduate Loan Deduction", "currency", "PAYSLIP_ITEM", "postgrad_loan_deduction", None),
+                 ]),
+                 ("contributions", "National Insurance", [
+                     ("ni_employee", "Employee NICs", "currency", "PAYSLIP_ITEM", "ni_employee", None),
+                 ]),
+                 ("employer_contributions", "Employer Contributions", [
+                     ("employer_ni", "Employer NICs", "currency", "PAYSLIP_ITEM", "employer_ni", None),
+                 ]),
+                 ("ytd", "Year-to-Date", [
+                     ("taxable_pay_ytd", "Taxable Pay (Year-to-Date)", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                     ("paye_ytd", "Tax Deducted (Year-to-Date)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+                     ("ni_employee_ytd", "Employee NICs (Year-to-Date)", "currency", "PAYSLIP_ITEM", "ni_employee", "SUM_YTD"),
+                 ]),
+             ]),
+        dict(template_key="UK-EPS", name="Employer Payment Summary (EPS)", report_type="EPS", document_scope="AGGREGATE",
+             regulatory_authority="HMRC",
+             description="By the 19th after a tax month where applicable: Employment Allowance claim, statutory pay "
+                         "recovered, no employees paid, final submission for the year (RTI XML available).",
+             components=[employer]),
+        dict(template_key="UK-P45", name="P45 - Details of Employee Leaving Work", report_type="P45",
+             document_scope="PER_EMPLOYEE", regulatory_authority="HMRC",
+             description="When an employee leaves: leaving date, tax code and pay and tax to date in this employment.",
+             components=[
+                 employer,
+                 ("employee_info", "Employee Information", [
+                     ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                     ("nino", "National Insurance Number", "text", "PAYROLL_EMPLOYEE", "nino", None),
+                     ("leaving_date", "Leaving Date", "date", "PAYROLL_EMPLOYEE", "date_of_leaving", None),
+                 ]),
+                 ("tax", "Tax", [
+                     ("tax_code", "Tax Code at Leaving", "text", "PAYROLL_EMPLOYEE", "tax_code", None),
+                 ]),
+                 ("ytd", "Year-to-Date", [
+                     ("total_pay_ytd", "Total Pay to Date", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                     ("total_tax_ytd", "Total Tax to Date", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+                 ]),
+             ]),
+        dict(template_key="UK-PAYE-PAYMENT", name="HMRC PAYE / NIC Payment", report_type="UK_PAYE_PAYMENT",
+             document_scope="AGGREGATE", regulatory_authority="HMRC",
+             description="Every tax month (6th - 5th): PAYE, employee and employer NICs and student loan deductions due, "
+                         "the due date (22nd, electronic) and lines for the payment date and reference.",
+             components=[employer, ("totals", "PAYE / NIC Due for the Tax Month", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_paye", "PAYE", "currency"),
+                 ("total_ni_employee", "Employee NICs", "currency"), ("total_ni_employer", "Employer NICs", "currency"),
+                 ("total_student_loan", "Student / Postgraduate Loan", "currency"), ("total_due", "Total Due", "currency")))]),
+        dict(template_key="UK-PENSION-AE", name="Pension Auto-Enrolment Contribution Schedule", report_type="UK_PENSION_AE",
+             document_scope="AGGREGATE", regulatory_authority="The Pensions Regulator",
+             description="Every pay period: each employee's auto-enrolment status, pay and employee / employer pension "
+                         "contributions for the pension provider (the provider's own file / API format is not specified).",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + [
+                     ("period_label", "Pay Period", "text", "PAYROLL_RUN", "period_label", None),
+                     ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None),
+                 ]),
+                 ("employee_info", "Employee Information", [
+                     ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("auto_enrolment_status", "Auto-Enrolment Status", "text", "PAYSLIP_ITEM", "auto_enrolment_status", None),
+                 ]),
+                 ("contributions", "Pension Contributions", [
+                     ("gross_pay", "Pay in Period", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("employee_pension", "Employee Contribution", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                     ("employer_pension", "Employer Contribution", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                 ]),
+                 ("totals", "Run Totals", [
+                     ("total_employee_pension", "Total Employee Contributions", "currency", "PAYSLIP_ITEM", "employee_pension", "SUM_RUN"),
+                     ("total_employer_pension", "Total Employer Contributions", "currency", "PAYSLIP_ITEM", "employer_pension", "SUM_RUN"),
+                 ]),
+             ]),
+        dict(template_key="UK-STATUTORY-PAY-RECORDS", name="Statutory Pay Records", report_type="UK_STATUTORY_PAY_RECORDS",
+             document_scope="AGGREGATE", regulatory_authority="HMRC",
+             description="Per tax year: every SMP / SPP / SAP / ShPP / SPBP / SNCP claim with its dates, status and the "
+                         "amount fixed at approval — the records behind the FPS payments and EPS recovery.",
+             components=[("employer_info", "Employer Information", employer[2][:1]), ("totals", "Statutory Pay for the Tax Year", placeholders(
+                 ("total_records", "Records", "number"), ("total_statutory_pay", "Total Statutory Pay", "currency")))]),
+        # UK/CA reports Phase 4 (2026-12-18): built by generate_uk_p32 / generate_uk_p11d.
+        dict(template_key="UK-P32", name="P32 - Employer Payment Record", report_type="UK_P32",
+             document_scope="AGGREGATE", regulatory_authority="HMRC",
+             description="Per tax year: PAYE, student / postgraduate loans and Class 1 NIC for each tax month from "
+                         "finalized payroll, the amount due and its due date (the 22nd, electronic).",
+             components=[employer, ("totals", "Payments Due for the Tax Year", placeholders(
+                 ("total_paye", "PAYE Tax", "currency"), ("total_student_loan", "Student / Postgraduate Loans", "currency"),
+                 ("total_ni_employee", "Employee NI", "currency"), ("total_ni_employer", "Employer NI", "currency"),
+                 ("total_due", "Total Due", "currency")))]),
+        dict(template_key="UK-P11D", name="P11D / P11D(b) - Benefits and Class 1A NICs", report_type="UK_P11D",
+             document_scope="AGGREGATE", regulatory_authority="HMRC",
+             description="Per tax year, due 6 July: each employee's benefits and expenses (cash equivalents entered "
+                         "under Statutory records) and the P11D(b) Class 1A NICs return (payment due 22 July).",
+             components=[employer, ("totals", "P11D(b) Totals", placeholders(
+                 ("total_p11d_forms", "Number of P11D Forms", "number"),
+                 ("total_benefits", "Total Benefits Liable to Class 1A", "currency"),
+                 ("class_1a_nic", "Class 1A NICs Payable", "currency")))]),
+    ]
+
+
+def bb_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Barbados' 2026 filings (Bug 29, 2026-12-16; dates confirmed
+    by the owner): the TAMIS monthly PAYE return, NIS earnings schedule and NIS payment record for month M by the 15th of
+    M+1; the annual PAYE third-party return by 31 March 2027. Weekend dates move to the next working day. Same dates as
+    the reports print."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        for report_type in ("BB_TAMIS_MONTHLY_PAYE", "BB_NIS_EARNINGS_SCHEDULE", "BB_NIS_PAYMENT_RECORD"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.bb_monthly_due_date(2026, month)))
+    rows.append(("BB_ANNUAL_PAYE_RETURN", "ANNUAL", "Calendar year 2026", service.bb_annual_due_date(2026)))
+    return rows
+
+
+def _bb_templates():
+    """Barbados outputs added for the catalogue (Bug 28, 2026-12-16): the annual PAYE third-party return (per year), the
+    NIS contribution payment record (per month) and the NIS termination / layoff certificate (per employee), each with
+    its own generator (source columns are real-column placeholders, the same convention as BB-TAMIS-MONTHLY-PAYE). Not
+    built: the employee tax declaration / tax-code record (no declaration fields are stored)."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tamis_tin", "TAMIS TIN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+
+    def placeholders(*fields):
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    return [
+        dict(template_key="BB-ANNUAL-PAYE-RETURN", name="Annual PAYE Third-Party Return", report_type="BB_ANNUAL_PAYE_RETURN",
+             document_scope="AGGREGATE", regulatory_authority="Barbados Revenue Authority",
+             description="Annually, by 31 March: one row per employee (TAMIS TIN, remuneration, PAYE, NIS) and the "
+                         "employer totals for the year.",
+             components=[employer, ("totals", "Employer Totals for the Year", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_remuneration", "Total Remuneration", "currency"),
+                 ("total_paye_tax_deducted", "Total PAYE Deducted", "currency"),
+                 ("total_nis_employee", "Total NIS (Employee)", "currency"),
+                 ("total_nis_employer", "Total NIS (Employer)", "currency")))]),
+        dict(template_key="BB-NIS-PAYMENT-RECORD", name="NIS Contribution Payment Record", report_type="BB_NIS_PAYMENT_RECORD",
+             document_scope="AGGREGATE", regulatory_authority="National Insurance and Social Security Service",
+             description="Monthly: NIS employee and employer amounts due, the due date (15th of the next month) and lines "
+                         "for the payment date and NISSS receipt reference.",
+             components=[("employer_info", "Employer Information", employer[2][:1]), ("totals", "NIS Due for the Month", placeholders(
+                 ("total_employee_count", "Employee Count", "number"), ("total_nis_employee", "NIS (Employee)", "currency"),
+                 ("total_nis_employer", "NIS (Employer)", "currency"), ("total_nis_due", "Total NIS Due", "currency")))]),
+        dict(template_key="BB-NIS-TERMINATION-CERTIFICATE", name="NIS Termination / Layoff Certificate",
+             report_type="BB_NIS_TERMINATION_CERTIFICATE", document_scope="PER_EMPLOYEE",
+             regulatory_authority="National Insurance and Social Security Service",
+             description="When employment ends: employment dates and the insurable earnings and NIS contributions for the "
+                         "12 months to the leaving date.",
+             components=[employer, ("employee_info", "Employee Information", [
+                 ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                 ("start_date", "Start Date", "date", "PAYROLL_EMPLOYEE", "date_of_joining", None),
+                 ("leaving_date", "Leaving Date", "date", "PAYROLL_EMPLOYEE", "date_of_leaving", None)])]),
+    ]
+
+
+def ie_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Ireland's 2026 Revenue deadlines (Bug 31, 2026-12-16;
+    owner-confirmed): the monthly statement, the employer monthly return and the liability payment for month M by the
+    23rd of M+1 via ROS (the 14th otherwise), a weekend moving to the next working day. The payroll submission (on or
+    before each payday) and the RPN record (received from Revenue) have no calendar date."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026") + \
+            " — by the 23rd via ROS (the 14th otherwise)"
+        for report_type in ("IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN", "IE_LIABILITY_PAYMENT_RECORD"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.ie_monthly_due_date(2026, month)))
+    return rows
+
+
+def _ie_templates():
+    """Ireland forms under Revenue's catalogue names (Bug 30, 2026-12-16). The monthly statement, monthly return and
+    liability payment record (per month) and the RPN record (per employee) have their own generators (source columns
+    are real-column placeholders); the payroll submission is per pay run (generic payslip-column generator). Not built:
+    the ROS submission file itself (no Revenue spec in the repository) and correction / replacement submissions (no
+    submission records are stored)."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tax_no", "Revenue PAYE Reference / Employer Number", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    snap = "ie_calculation_snapshot."
+
+    def monthly(key, name, report_type, description):
+        return dict(template_key=key, name=name, report_type=report_type, document_scope="AGGREGATE",
+                    regulatory_authority="Revenue", description=description,
+                    components=[employer, ("totals", "Revenue Liability for the Month", [
+                        (k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in (
+                            ("total_employee_count", "Employee Count", "number"), ("total_paye", "PAYE", "currency"),
+                            ("total_usc", "USC", "currency"), ("total_prsi", "PRSI (Employee + Employer)", "currency"),
+                            ("total_lpt", "LPT", "currency"), ("total_revenue_liability", "Total Revenue Liability", "currency"))])])
+
+    return [
+        dict(template_key="IE-PAYROLL-SUBMISSION", name="Revenue Payroll Submission", report_type="IE_PAYROLL_SUBMISSION",
+             document_scope="AGGREGATE", regulatory_authority="Revenue",
+             description="Every employee payment: each employee's pay, the RPN applied, PAYE, USC, PRSI and LPT for the "
+                         "pay run (the ROS submission file itself is filed through ROS).",
+             components=[
+                 ("employer_info", "Employer Information", employer[2] + [
+                     ("period_label", "Period", "text", "PAYROLL_RUN", "period_label", None),
+                     ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None)]),
+                 ("employee_info", "Employee Information", [
+                     ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("rpn_number", "RPN Applied", "text", "PAYSLIP_ITEM_JSON", snap + "rpn.rpn_number", None),
+                     ("paye_basis", "Calculation Basis", "text", "PAYSLIP_ITEM_JSON", snap + "paye.basis", None)]),
+                 ("earnings", "Pay", [("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None)]),
+                 ("deductions", "PAYE, USC, PRSI and LPT", [
+                     ("paye", "PAYE", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("usc", "USC", "currency", "PAYSLIP_ITEM_JSON", snap + "usc.amount", None),
+                     ("prsi_employee", "PRSI (Employee)", "currency", "PAYSLIP_ITEM_JSON", snap + "prsi.employee", None),
+                     ("lpt", "LPT", "currency", "PAYSLIP_ITEM_JSON", snap + "lpt.amount", None)]),
+                 ("employer_contributions", "Employer PRSI", [
+                     ("prsi_employer", "PRSI (Employer)", "currency", "PAYSLIP_ITEM_JSON", snap + "prsi.employer", None)]),
+                 ("totals", "Run Totals", [
+                     ("total_paye", "Total PAYE", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
+                     ("total_usc", "Total USC", "currency", "PAYSLIP_ITEM_JSON", snap + "usc.amount", "SUM_RUN"),
+                     ("total_prsi_employee", "Total PRSI (Employee)", "currency", "PAYSLIP_ITEM_JSON", snap + "prsi.employee", "SUM_RUN"),
+                     ("total_prsi_employer", "Total PRSI (Employer)", "currency", "PAYSLIP_ITEM_JSON", snap + "prsi.employer", "SUM_RUN"),
+                     ("total_lpt", "Total LPT", "currency", "PAYSLIP_ITEM_JSON", snap + "lpt.amount", "SUM_RUN")]),
+             ]),
+        dict(template_key="IE-RPN-RECORD", name="Revenue Payroll Notification (RPN) Record", report_type="IE_RPN_RECORD",
+             document_scope="PER_EMPLOYEE", regulatory_authority="Revenue",
+             description="On onboarding and whenever Revenue updates it: every RPN held for the employee (tax credits, "
+                         "rate band, calculation basis, LPT), the current one marked.",
+             components=[employer, ("employee_info", "Employee Information", [
+                 ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None)])]),
+        monthly("IE-REVENUE-STATEMENT-MONTHLY", "Revenue Monthly Statement", "IE_REVENUE_STATEMENT_MONTHLY",
+                "Monthly: the employer's PAYE, USC, PRSI and LPT liability from the month's payroll, to compare with "
+                "Revenue's own statement in ROS (by the 23rd of the next month via ROS, the 14th otherwise)."),
+        monthly("IE-MONTHLY-RETURN", "Employer Monthly Statutory Return", "IE_MONTHLY_RETURN",
+                "Monthly: confirms the employer's statutory liability against Revenue's statement (lines to accept or "
+                "amend it)."),
+        monthly("IE-LIABILITY-PAYMENT-RECORD", "Revenue Liability Payment Record", "IE_LIABILITY_PAYMENT_RECORD",
+                "Monthly: the PAYE, USC, PRSI and LPT due, the due date and lines for the payment date, amount and ROS "
+                "reference (quarterly / annual remitters combine months)."),
+    ]
+
+
 def _bs_templates():
     """The Bahamas records and payment outputs (ZP-BS-ENG-001 §1, items 3-7).
     Items 3, 4, 6 and 7 are per payroll run (generic payslip-column
@@ -395,109 +941,9 @@ def _bs_templates():
 def run():
     db = SessionLocal()
     try:
-        print("Seeding India Form 130 (Salary TDS Certificate, per-employee)...")
-        _seed_template(
-            db, template_key="IN-FORM-130", name="Salary TDS Certificate (Form 130)", report_type="FORM_130",
-            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                    ("employee_pan", "PAN", "text", "PAYSLIP_ITEM", "pan", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Gross Salary", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("tax", "Tax", [
-                    ("tds", "Tax Deducted at Source", "currency", "PAYSLIP_ITEM", "tds", None),
-                    ("surcharge", "Surcharge", "currency", "PAYSLIP_ITEM", "surcharge", None),
-                    ("cess", "Health & Education Cess", "currency", "PAYSLIP_ITEM", "cess", None),
-                ]),
-                ("ytd", "Year-to-Date", [
-                    ("tds_ytd", "TDS (Year-to-Date)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
-                ]),
-            ],
-        )
-
-        print("Seeding India Form 123 (Employer Perquisite Statement, per-employee)...")
-        _seed_template(
-            db, template_key="IN-FORM-123", name="Employer Perquisite Statement (Form 123)", report_type="FORM_123",
-            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-            ],
-        )
-        # Benefit-line content (car/accommodation/stock benefit/...) comes
-        # directly from Issued EmployeeBenefitValuation rows at generation
-        # time (service.generate_india_form_123), not from a component/
-        # field mapping — there's no PayslipItem column for a perquisite's
-        # value.
-
-        # Forms 122 and 124 are event-driven (no filing calendar): their
-        # body lines come from the employee's Approved Form 122 declaration
-        # / Form 124 claims at generation time (service.generate_india_
-        # form_122 / _124), like Form 123 above.
-        print("Seeding India Form 122 (Employee Salary TDS Particulars, per-employee)...")
-        _seed_template(
-            db, template_key="IN-FORM-122", name="Employee Salary TDS Particulars (Form 122)", report_type="FORM_122",
-            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-            ],
-        )
-
-        print("Seeding India Form 124 (Employee Salary TDS Claims & Evidence, per-employee)...")
-        _seed_template(
-            db, template_key="IN-FORM-124", name="Employee Salary TDS Claims & Evidence (Form 124)", report_type="FORM_124",
-            country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-            ],
-        )
-
-        print("Seeding India Form 138 (Quarterly Salary TDS Statement, aggregate)...")
-        _seed_template(
-            db, template_key="IN-FORM-138", name="Quarterly Salary TDS Statement (Form 138)", report_type="FORM_138",
-            country="IN", reporting_year="2026-27", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_tax_no", "Tax Registration Number (TAN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
-                ]),
-                ("tax", "Tax", [
-                    ("total_tds", "Total TDS Deducted", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
-                ]),
-            ],
-        )
-
-        # India pack §6.3 Form 138 filing calendar — Q1-Q4 due dates,
-        # exactly as printed in the source document, never guessed.
-        print("Seeding India Form 138 filing calendar (Q1-Q4, per the India statutory pack section 6.3)...")
-        for period_key, period_label, due_date in [
-            ("Q1", "April-June", "2026-07-31"),
-            ("Q2", "July-September", "2026-10-31"),
-            ("Q3", "October-December", "2027-01-31"),
-            ("Q4", "January-March", "2027-05-31"),
-        ]:
-            entry = service.upsert_filing_calendar_entry(
-                db, FilingCalendarUpsert(
-                    jurisdictionCountry="IN", reportType="FORM_138", reportingYear="2026-27",
-                    periodKey=period_key, periodLabel=period_label, dueDate=due_date,
-                ), actor_id=None,
-            )
-            print(f"  seeded IN FORM_138 {period_key} due {due_date} (id={entry.id}, status={entry.status})")
+        # India Forms 122/123/124/130/138 + the TDS deposit / Form 130 / Form 138
+        # filing calendar (India Standard Prompt, 2026-12-17).
+        seed_india(db)
 
         print("Seeding UK P60 (End of Year Certificate, per-employee)...")
         _seed_template(
@@ -506,9 +952,11 @@ def run():
             components=[
                 ("employer_info", "Employer Information", [
                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_paye_reference", "Employer PAYE Reference", "text", "EMPLOYER_PROFILE", "paye_reference", None),
                 ]),
                 ("employee_info", "Employee Information", [
                     ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+                    ("nino", "National Insurance Number", "text", "PAYROLL_EMPLOYEE", "nino", None),
                 ]),
                 ("earnings", "Earnings", [
                     ("gross_pay", "Total Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
@@ -546,6 +994,23 @@ def run():
             ],
         )
 
+        print("Seeding UK FPS, EPS, P45, PAYE / NIC payment, pension auto-enrolment schedule and statutory pay records...")
+        for t in _uk_templates():
+            _seed_template(db, country="UK", reporting_year="2026-27", **t)
+
+        # Bug 20 (2026-12-16): UK 2026-27 due dates, seeded as Draft for a Super Admin to check and activate.
+        print("Seeding UK 2026-27 filing calendar (EPS, PAYE / NIC payment, P60)...")
+        uk_rows = uk_filing_calendar_2026_27()
+        for report_type, period_key, period_label, due in uk_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="UK", reportType=report_type, reportingYear="2026-27",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  seeded {len(uk_rows)} UK due dates (Draft).")
+        seed_uk_ca_calendars(db)
+
         print("Seeding Canada T4 (Statement of Remuneration Paid, per-employee)...")
         _seed_template(
             db, template_key="CA-T4", name="T4 - Statement of Remuneration Paid", report_type="T4",
@@ -553,7 +1018,7 @@ def run():
             components=[
                 ("employer_info", "Employer Information", [
                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                    ("employer_bn", "Employer's Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
                 ]),
                 ("employee_info", "Employee Information", [
                     ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
@@ -589,7 +1054,7 @@ def run():
             components=[
                 ("employer_info", "Employer Information", [
                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Quebec Enterprise Number (NEQ)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                    ("employer_bn", "Revenu Québec Identification Number", "text", "EMPLOYER_PROFILE", "ca_rq_identification_number", None),
                 ]),
                 ("employee_info", "Employee Information", [
                     ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
@@ -618,7 +1083,7 @@ def run():
             components=[
                 ("employer_info", "Employer Information", [
                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                    ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
                 ]),
                 ("employee_info", "Employee Information", [
                     ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
@@ -642,7 +1107,7 @@ def run():
             components=[
                 ("employer_info", "Employer Information", [
                     ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                    ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
                 ]),
                 ("remittance", "Remittance Totals (Period)", [
                     ("income_tax_withheld", "Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
@@ -655,6 +1120,35 @@ def run():
                 ]),
             ],
         )
+        print("Seeding Canada T4 Summary (aggregate, per calendar year)...")
+        _seed_template(
+            db, template_key="CA-T4-SUMMARY", name="T4 Summary - Summary of Remuneration Paid", report_type="CA_T4_SUMMARY",
+            country="CA", reporting_year="2026", document_scope="AGGREGATE",
+            components=[
+                ("employer_info", "Employer Information", [
+                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
+                ]),
+                ("totals", "T4 Summary Totals", [
+                    (k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in (
+                        ("total_slips", "Total Number of T4 Slips (88)", "number"),
+                        ("employment_income", "Employment Income (14)", "currency"),
+                        ("cpp_employee", "Employees' CPP Contributions (16)", "currency"),
+                        ("cpp2_employee", "Employees' Second CPP Contributions (16A)", "currency"),
+                        ("cpp_employer", "Employer's CPP Contributions (27)", "currency"),
+                        ("cpp2_employer", "Employer's Second CPP Contributions (27A)", "currency"),
+                        ("ei_employee", "Employees' EI Premiums (18)", "currency"),
+                        ("ei_employer", "Employer's EI Premiums (19)", "currency"),
+                        ("income_tax", "Income Tax Deducted (22)", "currency"),
+                        ("total_deductions", "Total Deductions Reported (80)", "currency"),
+                        ("remittances", "Remittances (82)", "currency"),
+                        ("overpayment", "Overpayment (84)", "currency"),
+                        ("balance_due", "Balance Due (86)", "currency"),
+                    )
+                ]),
+            ],
+        )
+
         # PD7A's own SUM_RUN fields are reinterpreted by generate_ca_pd7a as
         # "sum across every finalized CA payslip in the given date range,"
         # the same cross-run reinterpretation Form 138 uses for SUM_RUN
@@ -682,7 +1176,7 @@ def run():
                 components=[
                     ("employer_info", "Employer Information", [
                         ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                        ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                        ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "ca_business_number", None),
                     ]),
                 ],
             )
@@ -941,6 +1435,22 @@ def run():
             ],
         )
 
+        print("Seeding Barbados annual PAYE return, NIS payment record and NIS termination certificate...")
+        for t in _bb_templates():
+            _seed_template(db, country="BB", reporting_year="2026", **t)
+
+        # Bug 29 (2026-12-16): Barbados due dates (owner-confirmed), seeded as Draft for a Super Admin to activate.
+        print("Seeding Barbados 2026 filing calendar (TAMIS PAYE, NIS schedule, NIS payment, annual return)...")
+        bb_rows = bb_filing_calendar_2026()
+        for report_type, period_key, period_label, due in bb_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="BB", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  Barbados filing calendar: {len(bb_rows)} due dates (Draft, upserted).")
+
         print("Seeding Cayman Islands pension statement, per-employee (no personal income tax)...")
         _seed_template(
             db, template_key="KY-PENSION", name="Mandatory Pension Statement", report_type="KY_PENSION_STATEMENT",
@@ -1100,6 +1610,23 @@ def run():
                 ]),
             ],
         )
+
+        print("Seeding Dominican Republic IR-4, TSS novelties, TSS payment, INFOTEP, payslip, bank payment and journal...")
+        for t in _do_templates():
+            _seed_template(db, country="DO", reporting_year="2026", **t)
+
+        # Bug 16 (2026-12-16): due dates from the DO consolidated catalogue, seeded as Draft for a Super Admin to check
+        # and activate.
+        print("Seeding Dominican Republic 2026 filing calendar (IR-3, IR-4, TSS/SUIR, TSS payment, INFOTEP, IR-13)...")
+        do_rows = do_filing_calendar_2026()
+        for report_type, period_key, period_label, due in do_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="DO", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  seeded {len(do_rows)} Dominican Republic due dates (Draft).")
 
         print("Seeding Guyana PAYE + NIS statement, per-employee...")
         _seed_template(
@@ -1555,12 +2082,42 @@ def run():
                     ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
                 ]),
             ],
+            # Bug 35 (2026-12-17). Appendix 8A: values computed by generate_sg_appendix_8a (column is a placeholder).
+            "SG-APPENDIX-8A": [
+                employer,
+                ("totals", "Benefits-in-Kind for the Income Year", [
+                    ("total_employees", "Employees with Benefits", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                    ("total_taxable_value", "Total Taxable Value", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ]),
+            ],
+            "SG-PAYSLIP": [
+                (employer[0], employer[1], employer[2] + period), employee,
+                ("earnings", "Earnings", [
+                    ("basic_salary", "Basic Pay", "currency", "PAYSLIP_ITEM", "basic_salary", None),
+                    ("allowances", "Allowances", "currency", "PAYSLIP_ITEM", "special_allowance", None),
+                    ("overtime", "Overtime Pay", "currency", "PAYSLIP_ITEM", "overtime", None),
+                    ("additional_compensation", "Other Additional Payments", "currency", "PAYSLIP_ITEM", "additional_compensation", None),
+                    ("gross_pay", "Gross Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                ]),
+                ("contributions", "CPF / SHG (Employee)", [
+                    ("employee_cpf", "CPF (Employee)", "currency", "PAYSLIP_ITEM", "employee_pension", None),
+                    ("shg", "SHG Contribution", "currency", "PAYSLIP_ITEM", "professional_tax", None),
+                ]),
+                ("deductions", "Deductions and Net Pay", [
+                    ("total_deductions", "Total Deductions", "currency", "PAYSLIP_ITEM", "total_deductions", None),
+                    ("net_pay", "Net Pay", "currency", "PAYSLIP_ITEM", "net_pay", None),
+                ]),
+                ("employer_contributions", "CPF (Employer)", [
+                    ("employer_cpf", "CPF (Employer)", "currency", "PAYSLIP_ITEM", "employer_pension", None),
+                ]),
+            ],
         }
         for key, components in sg_templates.items():
             entry = sg_catalog.template_catalog_entry(key)
             _seed_template(
                 db, template_key=key, name=entry["name"], report_type=entry["reportType"],
-                country="SG", reporting_year="2026", document_scope="AGGREGATE", components=components,
+                country="SG", reporting_year="2026",
+                document_scope="PER_EMPLOYEE" if key == "SG-PAYSLIP" else "AGGREGATE", components=components,
                 description=f"[{entry['classification']}] {entry['description']}",
                 regulatory_authority=entry["regulatoryAuthority"], effective_from=date(2026, 1, 1),
                 source_references="Internal Zoiko template (Phase 5.6) — no official form layout; figures are the "
@@ -1721,6 +2278,23 @@ def run():
                 ]),
             ],
         )
+
+        print("Seeding Trinidad and Tobago PAYE annual return, NIS remittance, payslip, bank payment and journal...")
+        for t in _tt_templates():
+            _seed_template(db, country="TT", reporting_year="2026", **t)
+
+        # Bug 18 (2026-12-16): due dates from the TT consolidated catalogue, seeded as Draft for a Super Admin to check
+        # and activate.
+        print("Seeding Trinidad and Tobago 2026 filing calendar (monthly return, NIBTT data, NIS, annual return, TD4)...")
+        tt_rows = tt_filing_calendar_2026()
+        for report_type, period_key, period_label, due in tt_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="TT", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  seeded {len(tt_rows)} Trinidad and Tobago due dates (Draft).")
 
         print("Seeding Puerto Rico Withholding + Social Security/Medicare + SINOT statement, per-employee...")
         # Same "generic PER_EMPLOYEE statement, no bespoke generator"
@@ -1959,6 +2533,7 @@ def run():
         seed_south_africa(db)
         for seed_country in SEED_COMING_SOON_COUNTRIES:
             seed_country(db)
+        seed_switzerland(db)        # Bugs 42/43 (2026-12-17): QST / AHV-FAK / UVG-KTG templates + filing calendar
         # ------------------------------------------------------------------
         # Ireland (ZP-IE-ENG-001) — Revenue Online System (ROS) templates.
         # ------------------------------------------------------------------
@@ -2144,6 +2719,21 @@ def run():
                 ]),
             ],
         )
+
+        # Bug 30 / 31 (2026-12-16): Revenue's catalogue forms (seeded from a list, so the six ROS calls above stay
+        # what test_ireland_statutory_catalog checks) and the monthly ROS deadlines, Draft.
+        print("Seeding Ireland Revenue payroll submission, RPN record, monthly statement, monthly return, payment record...")
+        for t in _ie_templates():
+            _seed_template(db, country="IE", reporting_year="2026", **t)
+        ie_rows = ie_filing_calendar_2026()
+        for report_type, period_key, period_label, due in ie_rows:
+            service.upsert_filing_calendar_entry(
+                db, FilingCalendarUpsert(
+                    jurisdictionCountry="IE", reportType=report_type, reportingYear="2026",
+                    periodKey=period_key, periodLabel=period_label, dueDate=due,
+                ), actor_id=None,
+            )
+        print(f"  Ireland filing calendar: {len(ie_rows)} due dates (Draft, upserted).")
 
         print("\nDone. All templates are in Draft status — a Super Admin still needs to review, Approve, Publish, and Activate each one before Organizations can generate against it.")
     finally:
@@ -2829,7 +3419,66 @@ def _nl_templates():
     }
 
 
+def _nl_catalogue_templates():
+    """Bug 26 (2026-12-16): the Netherlands catalogue forms under their own names. The Loonaangifte, its correction, the
+    Nihilaangifte / Nulaangifte and the Jaaropgaaf are produced by the NL filing module (NL Compliance Centre), so their
+    templates carry the employer block only; the Model opgaaf statement is built by generate_nl_model_opgaaf."""
+    employer = ("employer_info", "Employer", [
+        ("employer_name", "Employer", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tax_no", "Loonheffingennummer / KVK", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    filing = "Built from committed payroll in the NL Compliance Centre (Loonaangifte)."
+    return {
+        "NL-LOONAANGIFTE": dict(
+            name="Loonaangifte (payroll tax return)", report_type="NL_LOONAANGIFTE", scope="AGGREGATE",
+            description="Monthly or 4-weekly: employee wages, payroll tax, insurance premiums and Zvw reported to the "
+                        "Belastingdienst, due with the payment by the last day of the following month. " + filing,
+            components=[employer]),
+        "NL-MODEL-OPGAAF": dict(
+            name="Model opgaaf gegevens voor de loonheffingen", report_type="NL_MODEL_OPGAAF", scope="PER_EMPLOYEE",
+            description="On joining and when details change: the employee's payroll-tax details and instruction to apply "
+                        "the payroll-tax credit (every instruction on file, the current one marked).",
+            components=[employer, ("employee_info", "Employee", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                ("date_of_joining", "Start Date", "date", "PAYROLL_EMPLOYEE", "date_of_joining", None)])]),
+        "NL-JAAROPGAAF": dict(
+            name="Jaaropgaaf (annual income statement)", report_type="NL_JAAROPGAAF", scope="PER_EMPLOYEE",
+            description="Annually: fiscal wage, wage tax withheld, credits applied and Zvw wage / contribution from "
+                        "committed year-to-date totals. Generated in the NL Compliance Centre.",
+            components=[employer]),
+        "NL-LOONAANGIFTE-CORRECTION": dict(
+            name="Correctie loonaangifte (correction return)", report_type="NL_LOONAANGIFTE_CORRECTION", scope="AGGREGATE",
+            description="When required: replaces the period data of a filed return with the latest committed corrected "
+                        "position. " + filing,
+            components=[employer]),
+        "NL-NIHILAANGIFTE": dict(
+            name="Nihilaangifte / Nulaangifte (nil / zero return)", report_type="NL_NIHILAANGIFTE", scope="AGGREGATE",
+            description="When required: a return with no wages for a filing period (same deadline as the loonaangifte). "
+                        + filing,
+            components=[employer]),
+    }
+
+
+def nl_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for the Netherlands' 2026 monthly loonaangifte (Bug 27,
+    2026-12-16): the last day of the following month, return and payment — the same date the NL filing module gives
+    each return (netherlands_filing_service.due_dates_for, which does not move a weekend date). Model opgaaf,
+    corrections and nil returns are event-driven; the Jaaropgaaf has no date in the catalogue."""
+    import calendar as _calendar
+
+    from app.modules.payroll.netherlands_filing_service import due_dates_for
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026")
+        rows.append(("NL_LOONAANGIFTE", f"2026{month:02d}", label, due_dates_for(2026, date(2026, month, 1), "MONTH")[0]))
+    return rows
+
+
 def seed_netherlands(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
     print("Seeding Netherlands report templates (ZP-NL-ENG-001, Draft)...")
     seeded = []
     for key, t in _nl_templates().items():
@@ -2838,6 +3487,18 @@ def seed_netherlands(db):
             reporting_year=NL_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"],
             description=t["description"], regulatory_authority="Belastingdienst",
             source_references="ZP-NL-ENG-001 v1.0 §16 (S19 payslip content)"))
+    for key, t in _nl_catalogue_templates().items():
+        seeded.append(_seed_template(
+            db, template_key=key, name=t["name"], report_type=t["report_type"], country="NL",
+            reporting_year=NL_TEMPLATE_YEAR, document_scope=t["scope"], components=t["components"],
+            description=t["description"], regulatory_authority="Belastingdienst",
+            source_references="ZP-NL-ENG-001 v1.0"))
+    rows = nl_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="NL", reportType=report_type, reportingYear=NL_TEMPLATE_YEAR,
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
+    print(f"  Netherlands filing calendar: {len(rows)} due dates (Draft, upserted).")
     return seeded
 
 
@@ -3124,9 +3785,84 @@ def _fr_templates():
     }
 
 
+def _fr_catalogue_templates():
+    """Bug 24 (2026-12-16): France catalogue outputs, kept apart from the generic register / run summary / YTD preview
+    set above (those follow the "coming soon" template rules). The PAS statement (per month) and certificat de travail
+    (per employee) are built by generate_fr_pas_statement / generate_fr_certificat_travail; the bulletin de paie is per
+    run. Not built: solde de tout compte, attestation employeur, DSN signalements / CRM / corrections."""
+    tax_label = "SIRET / SIREN"
+    pas = _fr("pas_withheld", "PAS Withheld", "pas.withheld")
+    employee_total = _fr("employee_total", "Employee Contributions incl. PAS", "employee_total")
+    employer_total = _fr("employer_total", "Employer Contributions after RGDU (Employer)", "employer_total")
+    return {
+        "FR-PAS-MONTHLY": dict(
+            name="PAS statement (prélèvement à la source)", report_type="FR_PAS_MONTHLY", scope="AGGREGATE",
+            description="Monthly: per employee the net imposable, PAS base, rate type and rate and PAS withheld, and the "
+                        "totals declared in the DSN (by the 15th of the next month, the 5th for M5 employers).",
+            components=[("employer_info", "Employer", [
+                            ("employer_name", "Employer", "text", "EMPLOYER_PROFILE", "name", None),
+                            ("employer_tax_no", tax_label, "text", "EMPLOYER_PROFILE", "tax_no", None)]),
+                        # Real-column placeholders only: values computed by generate_fr_pas_statement.
+                        ("totals", "PAS for the Month", [
+                            ("total_employee_count", "Employees", "number", "PAYSLIP_ITEM", "gross_pay", None),
+                            ("total_net_imposable", "Net Imposable", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                            ("total_pas_base", "PAS Base", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                            ("total_pas_withheld", "PAS Withheld", "currency", "PAYSLIP_ITEM", "tds", None)])]),
+        "FR-BULLETIN-DE-PAIE": dict(
+            name="Bulletin de paie", report_type="FR_PAYSLIP", scope="PER_EMPLOYEE",
+            description="Every payroll: the employee's gross pay, contributions, PAS, net social and net à payer (the "
+                        "payslip PDF with its French details page is also available from Payslips).",
+            components=[_employer(tax_label), _EMPLOYEE,
+                        ("earnings", "Earnings", [_GROSS, _fr("net_imposable", "Net Imposable", "net_imposable")]),
+                        ("deductions", "Employee Deductions", [employee_total, pas,
+                                                                _fr("net_social", "Net Social", "net_social"),
+                                                                _fr("net_a_payer", "Net à Payer", "net_a_payer")]),
+                        ("employer_contributions", "Employer Contributions", [employer_total])]),
+        "FR-CERTIFICAT-DE-TRAVAIL": dict(
+            name="Certificat de travail", report_type="FR_CERTIFICAT_TRAVAIL", scope="PER_EMPLOYEE",
+            description="When employment ends: the employer, the employee, the employment start and end dates and the "
+                        "job title.",
+            components=[("employer_info", "Employer", [
+                            ("employer_name", "Employer", "text", "EMPLOYER_PROFILE", "name", None),
+                            ("employer_tax_no", tax_label, "text", "EMPLOYER_PROFILE", "tax_no", None)]),
+                        ("employee_info", "Employee", [
+                            ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+                            ("start_date", "Start Date", "date", "PAYROLL_EMPLOYEE", "date_of_joining", None),
+                            ("end_date", "End Date", "date", "PAYROLL_EMPLOYEE", "date_of_leaving", None)])]),
+    }
+
+
+def fr_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for France's 2026 monthly DSN deadline (Bug 25, 2026-12-16):
+    the DSN run summary and the PAS statement for month M by the 15th of M+1 — the 5th for M5 employers, whose own DSN
+    submission uses that date — a weekend moving to the next working day. Same dates as the reports print."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026") + \
+            " — by the 15th (the 5th for M5 employers)"
+        for report_type in ("FR_DSN_SUMMARY", "FR_PAS_MONTHLY"):
+            rows.append((report_type, f"2026-{month:02d}", label, service.fr_dsn_due_date(2026, month)))
+    return rows
+
+
 def seed_france(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
     print("Seeding France report templates (ZP-FR-ENG-001, Draft)...")
-    return _seed_country(db, "FR", "2026", "URSSAF / DGFiP", "ZP-FR-ENG-001 v1.0", _fr_templates())
+    seeded = _seed_country(db, "FR", "2026", "URSSAF / DGFiP", "ZP-FR-ENG-001 v1.0", _fr_templates())
+    _seed_country(db, "FR", "2026", "URSSAF / DGFiP", "ZP-FR-ENG-001 v1.0", _fr_catalogue_templates())
+    rows = fr_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="FR", reportType=report_type, reportingYear="2026",
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
+    print(f"  France filing calendar: {len(rows)} due dates (Draft, upserted).")
+    return seeded
 
 
 # Italy ───────────────────────────────────────────────────────────────────────
@@ -3227,10 +3963,67 @@ def _jp_templates():
     }
 
 
+def _jp_catalogue_templates():
+    """Bug 39 (2026-12-17): the Japan catalogue's employee tax declarations, built by generate_jp_declaration_record
+    (per employee and tax year), kept apart from the generic register / summary / Gensen preview set. Not built: the
+    basic-exemption and income-adjustment declarations (no such declarations are stored)."""
+    employer = ("employer_info", "Employer", [("employer_name", "Employer", "text", "EMPLOYER_PROFILE", "name", None)])
+    employee = ("employee_info", "Employee", [("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None)])
+
+    def form(key, name, report_type, description):
+        return {key: dict(name=name, report_type=report_type, scope="PER_EMPLOYEE", description=description,
+                          components=[employer, employee])}
+
+    return {
+        **form("JP-DEPENDENTS-DECLARATION", "Application for (Change in) Exemption for Dependents (扶養控除等申告書)",
+               "JP_DEPENDENTS_DECLARATION",
+               "On onboarding and when circumstances change: residency, primary / secondary declaration, date received "
+               "and dependants — every effective-dated version, the approved one marked."),
+        **form("JP-SPOUSE-DECLARATION", "Application for Exemption for Spouse (配偶者控除等申告書)", "JP_SPOUSE_DECLARATION",
+               "Annual / change-driven: the spouse income declared for the year-end adjustment, every version."),
+        **form("JP-INSURANCE-DECLARATION", "Application for Deduction for Insurance Premiums (保険料控除申告書)",
+               "JP_INSURANCE_DECLARATION",
+               "Annual year-end adjustment: life, earthquake and social insurance premiums declared, every version."),
+        **form("JP-HOUSING-LOAN-DECLARATION", "Application for Special Credit for Loans Related to a Dwelling "
+               "(住宅借入金等特別控除申告書)", "JP_HOUSING_LOAN_DECLARATION",
+               "Annual, where eligible: the housing-loan special credit declared, every version."),
+    }
+
+
+def jp_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Japan's 2026 deadlines with a fixed legal rule (Bug 39,
+    2026-12-17): withholding income tax deducted in month M by the 10th of M+1, shown on the withholding / social
+    insurance run summary; the withholding slips / salary payment reports by 31 January 2027, shown on the Gensen
+    preview. Weekend dates move to the next working day (public holidays are not modelled). Draft for review — the
+    obligations module keeps due_on empty until its rule is signed."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = []
+    for month in range(1, 13):
+        label = date(2026, month, _calendar.monthrange(2026, month)[1]).strftime("%B 2026") + " — withholding tax"
+        rows.append(("JP_WHT_SI_SUMMARY", f"2026-{month:02d}", label, service.jp_withholding_due_date(2026, month)))
+    rows.append(("JP_GENSEN_PREVIEW", "ANNUAL", "Calendar year 2026 — withholding slips / salary payment reports",
+                 service.do_next_business_day(date(2027, 1, 31))))
+    return rows
+
+
 def seed_japan(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
     print("Seeding Japan report templates (ZP-JP-ENG-001, Draft)...")
-    return _seed_country(db, "JP", "2026", "National Tax Agency / Japan Pension Service", "ZP-JP-ENG-001 v1.0",
-                         _jp_templates())
+    seeded = _seed_country(db, "JP", "2026", "National Tax Agency / Japan Pension Service", "ZP-JP-ENG-001 v1.0",
+                           _jp_templates())
+    _seed_country(db, "JP", "2026", "National Tax Agency", "ZP-JP-ENG-001 v1.0", _jp_catalogue_templates())
+    rows = jp_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="JP", reportType=report_type, reportingYear="2026",
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
+    print(f"  Japan filing calendar: {len(rows)} due dates (Draft, upserted).")
+    return seeded
 
 
 # Malaysia ────────────────────────────────────────────────────────────────────
@@ -3384,9 +4177,114 @@ def _sa_templates():
     }
 
 
+def _sa_catalogue_templates():
+    """Bug 40 (2026-12-17): the Saudi catalogue's outputs, kept apart from the generic register / GOSI summary /
+    statement set. The WPS wage file, GOSI register, joiner / leaver notice and wage amendment record are monthly
+    (their own generators; totals columns are placeholders the generator fills, the same convention as the Dominican
+    Republic); the final settlement statement is per employee; the payslip is per payroll run (generic generator)."""
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tax_no", "GOSI Establishment No. / CR", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+    month_employer = ("employer_info", "Employer Information", employer[2] + [
+        ("gosi_employer_code", "GOSI Employer Code", "text", "PAYSLIP_ITEM", "gross_pay", None),
+        ("gosi_branch_code", "GOSI Branch", "text", "PAYSLIP_ITEM", "gross_pay", None),
+    ])
+
+    def placeholders(*fields):      # (key, label, type): values computed by the SA generator; column is a placeholder
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    def month(key, name, report_type, description, totals_label, *totals):
+        return {key: dict(name=name, report_type=report_type, scope="AGGREGATE", description=description,
+                          components=[month_employer, ("totals", totals_label, placeholders(*totals))])}
+
+    return {
+        **month("SA-WPS-WAGE-FILE", "WPS / Mudad Wage File", "SA_WPS_WAGE_FILE",
+                "Per wage month: net pay per employee from committed payroll only (never a preview), bank details "
+                "masked, and the WPS file status and observations recorded for each run.",
+                "Wage Month Totals", ("total_employee_count", "Employees", "number"), ("total_runs", "Payroll Runs", "number"),
+                ("total_gross_pay", "Total Gross Pay", "currency"), ("total_net_pay", "Total Net Pay", "currency")),
+        **month("SA-GOSI-REGISTER", "GOSI Monthly Contribution Register / Liability", "SA_GOSI_REGISTER",
+                "Monthly, due within the first 15 days of the following month (paid via SADAD): employee and employer "
+                "shares by branch and employee — annuities, SANED and occupational hazards.",
+                "GOSI Contributions for the Month", ("total_employee_count", "Employees", "number"),
+                ("total_contributory_wage", "Total Contributory Wage", "currency"),
+                ("total_employee_share", "Employee Share", "currency"),
+                ("total_employer_share", "Employer Share", "currency"), ("total_due", "Total GOSI Due", "currency")),
+        **month("SA-GOSI-JOINER-LEAVER", "GOSI Joiner / Leaver Notice", "SA_GOSI_JOINER_LEAVER",
+                "On event: workers who joined or left in the month and their GOSI registration status — an operational "
+                "task, payroll commit does not register a worker.",
+                "Joiners and Leavers", ("total_joiners", "Joiners", "number"), ("total_leavers", "Leavers", "number")),
+        **month("SA-GOSI-WAGE-AMENDMENT", "GOSI Wage Amendment Record", "SA_GOSI_WAGE_AMENDMENT",
+                "On event: each change of the registered contributory wage, effective-dated with the GOSI reference.",
+                "Contributory Wage Changes", ("total_amendments", "Wage Amendments", "number"),
+                ("total_missing_reference", "Without GOSI Reference", "number")),
+        "SA-PAYSLIP": dict(
+            name="Payslip", report_type="SA_PAYSLIP", scope="PER_EMPLOYEE",
+            description="Every pay run (Arabic / English capable): basic, housing, variable pay, deductions, employee "
+                        "GOSI and net pay, plus the employer's GOSI cost.",
+            components=[
+                ("employer_info", "Employer Information", employer[2] + [
+                    ("period_label", "Pay Period", "text", "PAYROLL_RUN", "period_label", None),
+                    ("pay_date", "Pay Date", "date", "PAYROLL_RUN", "pay_date", None)]),
+                ("employee_info", "Employee Information", [
+                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+                    ("designation", "Designation", "text", "PAYSLIP_ITEM", "designation", None)]),
+                ("earnings", "Earnings", [
+                    _col("basic_salary", "Basic Salary", "basic_salary"),
+                    _col("housing_allowance", "Housing Allowance", "hra"),
+                    _col("other_allowances", "Other Allowances", "special_allowance"),
+                    _col("overtime", "Overtime", "overtime"),
+                    _col("variable_pay", "Variable Pay", "additional_compensation"),
+                    _col("gross_pay", "Gross Pay", "gross_pay")]),
+                ("contributions", "GOSI (Employee)", [
+                    _col("annuities_employee", "GOSI Annuities (Employee)", "employee_pension"),
+                    _col("saned_employee", "SANED Unemployment Insurance (Employee)", "social_security")]),
+                ("deductions", "Deductions and Net Pay", [
+                    _col("total_deductions", "Total Deductions", "total_deductions"),
+                    _col("net_pay", "Net Pay", "net_pay")]),
+                ("employer_contributions", "Employer Cost (GOSI)", [
+                    _col("annuities_employer", "GOSI Annuities (Employer)", "employer_pension"),
+                    _col("saned_employer", "SANED Unemployment Insurance (Employer)", "employer_social_security"),
+                    _col("occupational_hazard", "Occupational Hazards (Employer)", "employer_occupational_hazard")]),
+            ]),
+        "SA-FINAL-SETTLEMENT": dict(
+            name="Final Settlement Statement", report_type="SA_FINAL_SETTLEMENT", scope="PER_EMPLOYEE",
+            description="On event: salary, leave and end-of-service award from the recorded final settlement — within one "
+                        "week of an employer termination, two weeks of a resignation.",
+            components=[employer, ("employee_info", "Employee", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None)])]),
+    }
+
+
+def sa_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Saudi Arabia's 2026 GOSI contributions (Bug 41,
+    2026-12-17): month M by the 15th of M+1, a Friday / Saturday moving back to the Thursday (owner decision: within the
+    first 15 days). Shown on the GOSI register. WPS has no fixed date in the catalogue, so it has no rows. Draft for
+    review."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    return [("SA_GOSI_REGISTER", f"2026-{m:02d}",
+             date(2026, m, _calendar.monthrange(2026, m)[1]).strftime("%B 2026") + " — GOSI contributions",
+             service.sa_gosi_due_date(2026, m)) for m in range(1, 13)]
+
+
 def seed_saudi_arabia(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
     print("Seeding Saudi Arabia report templates (ZP-SA-ENG-001, Draft)...")
-    return _seed_country(db, "SA", "2026", "GOSI", "ZP-SA-ENG-001 v1.0", _sa_templates())
+    seeded = _seed_country(db, "SA", "2026", "GOSI", "ZP-SA-ENG-001 v1.0", _sa_templates())
+    _seed_country(db, "SA", "2026", "GOSI / MHRSD", "ZP-SA-ENG-001 v1.0", _sa_catalogue_templates())
+    rows = sa_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="SA", reportType=report_type, reportingYear="2026",
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
+    print(f"  Saudi Arabia filing calendar: {len(rows)} due dates (Draft, upserted).")
+    return seeded
 
 
 # United Arab Emirates ───────────────────────────────────────────────────────
@@ -3503,6 +4401,409 @@ def _es_templates():
 def seed_spain(db):
     print("Seeding Spain report templates (ZP-ES-ENG-001, Draft)...")
     return _seed_country(db, "ES", "2026", "TGSS / AEAT", "ZP-ES-ENG-001 v1.0", _es_templates())
+
+
+# Switzerland ─────────────────────────────────────────────────────────────────
+# The Lohnausweis keeps its own dedicated template (CH-LOHNAUSWEIS, Ziffern 1-15); these are the catalogue's ELM-domain
+# reports (Bugs 42/43, 2026-12-17). Totals columns are placeholders the generator fills, the same convention as the
+# Dominican Republic. Not built: statistics / other ELM receivers (feature-gated in the catalogue).
+
+def _ch_catalogue_templates():
+    employer = ("employer_info", "Employer Information", [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_uid", "UID (CHE-)", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+
+    def placeholders(*fields):
+        return [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in fields]
+
+    def form(key, name, report_type, description, totals_label, *totals):
+        return {key: dict(name=name, report_type=report_type, scope="AGGREGATE", description=description,
+                          components=[employer, ("totals", totals_label, placeholders(*totals))])}
+
+    return {
+        **form("CH-QST-DECLARATION", "QST (Tax-at-Source) Declaration per Canton", "CH_QST_DECLARATION",
+               "Monthly (or the canton's annual model), only for employees subject to tax at source: QST withheld per "
+               "canton with the tariff code and version, corrections linked to the original month, and each canton's "
+               "ELM acknowledgement.",
+               "Source Tax for the Month", ("total_cantons", "Cantons", "number"),
+               ("total_employee_count", "Employees Subject to QST", "number"),
+               ("total_qst_withheld", "Total QST Withheld", "currency")),
+        **form("CH-AHV-FAK-ANNUAL", "AHV / FAK Compensation-Office Report", "CH_AHV_FAK_ANNUAL",
+               "Annual compensation-office output: AHV / IV / EO / ALV employee and employer contributions per "
+               "compensation office, FAK contributions and family allowances per fund, with the ELM status.",
+               "AHV / FAK for the Year", ("total_employee_count", "Employees", "number"),
+               ("total_ahv_employee", "AHV / IV / EO / ALV (Employee)", "currency"),
+               ("total_ahv_employer", "AHV / IV / EO / ALV (Employer)", "currency"),
+               ("total_fak_contributions", "FAK Contributions", "currency"),
+               ("total_family_allowances", "Family Allowances Paid", "currency")),
+        **form("CH-UVG-KTG-ANNUAL", "UVG / KTG Accident and Sickness Insurance Report", "CH_UVG_KTG_ANNUAL",
+               "Conditional, insurer-facing: UVG and KTG premiums per insurer, only once the insurer's policy receiver "
+               "is mapped; employees without a mapped policy are listed as unmapped.",
+               "UVG / KTG for the Year", ("total_uvg_employee", "UVG (Employee)", "currency"),
+               ("total_uvg_employer", "UVG (Employer)", "currency"), ("total_ktg_employee", "KTG (Employee)", "currency"),
+               ("total_ktg_employer", "KTG (Employer)", "currency"),
+               ("total_unmapped", "Employees Without a Mapped Insurer", "number")),
+    }
+
+
+def ch_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for Switzerland's 2026 deadlines (Bug 43, 2026-12-17; owner
+    decision): the QST declaration for month M within 30 days after the month ends, and the AHV / FAK annual wage
+    statement by 30 January 2027. Weekend dates move to the Monday. Draft for review — cantons with an annual QST
+    model, and public holidays, are not modelled."""
+    import calendar as _calendar
+
+    from app.modules.payroll import service
+
+    rows = [("CH_QST_DECLARATION", f"2026-{m:02d}",
+             date(2026, m, _calendar.monthrange(2026, m)[1]).strftime("%B 2026") + " - QST declaration",
+             service.ch_qst_due_date(2026, m)) for m in range(1, 13)]
+    rows.append(("CH_AHV_FAK_ANNUAL", "ANNUAL", "Calendar year 2026 - AHV / FAK annual wage statement",
+                 service.ch_ahv_annual_due_date(2026)))
+    return rows
+
+
+def seed_switzerland(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
+    print("Seeding Switzerland QST / AHV-FAK / UVG-KTG report templates (Draft)...")
+    seeded = _seed_country(db, "CH", "2026", "Cantonal tax offices / compensation offices", "ZP-CH-ENG-001 v1.0",
+                           _ch_catalogue_templates())
+    rows = ch_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="CH", reportType=report_type, reportingYear="2026",
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due), actor_id=None)
+    print(f"  Switzerland filing calendar: {len(rows)} due dates (Draft, upserted).")
+    return seeded
+
+
+# ── India: Forms 122 / 123 / 124 / 130 / 138 + filing calendar ─────────────
+# Every value is computed by the backend generator (service.generate_india_form_*)
+# and matched to a field by its field_key; the source columns below are the
+# schema's required placeholders. Super Admin can relabel, reorder or hide a
+# field, never change the figure.
+
+_IN_SOURCE_RULES = "Income-tax Act 2025; Income-tax Rules 2026 (G.S.R. 198(E), 20 March 2026)"
+
+
+def _in_catalogue_templates():
+    employer_fields = [
+        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tax_no", "TAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+        ("employer_pan", "Employer PAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+        ("employer_address", "Employer Address", "text", "EMPLOYER_PROFILE", "name", None),
+    ]
+    employer = ("employer_info", "Employer Information", employer_fields)
+    # The person responsible for deducting tax signs Forms 130 / 123 / 138
+    # (Company Compliance → tax identifiers; blank until entered).
+    signatory = [
+        ("signatory_name", "Authorised Signatory", "text", "EMPLOYER_PROFILE", "name", None),
+        ("signatory_designation", "Signatory Designation", "text", "EMPLOYER_PROFILE", "name", None),
+        ("signatory_place", "Place", "text", "EMPLOYER_PROFILE", "name", None),
+    ]
+
+    def employer_with(*extra):
+        return ("employer_info", "Employer Information", employer_fields + list(extra))
+    employee_fields = [
+        ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("employee_pan", "PAN (masked)", "text", "PAYSLIP_ITEM", "pan", None),
+        ("employee_code", "Employee ID", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("designation", "Designation", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("employee_address", "Employee Address", "text", "PAYSLIP_ITEM", "employee_name", None),
+        ("tax_year", "Tax Year", "text", "EMPLOYER_PROFILE", "name", None),
+    ]
+    employee = ("employee_info", "Employee Information", employee_fields)
+
+    def employee_with(*extra):
+        return ("employee_info", "Employee Information", employee_fields + list(extra))
+    return [
+        dict(template_key="IN-FORM-130", name="Salary TDS Certificate (Form 130)", report_type="FORM_130",
+             document_scope="PER_EMPLOYEE",
+             description="Annual salary TDS certificate for one employee and tax year (successor to Form 16): "
+                         "month-by-month TDS from finalized payroll, the challans that deposited it, and the "
+                         "salary and tax computation. Due by 15 June after the tax year. Internal working copy - "
+                         "Part A is downloaded from TRACES.",
+             components=[
+                 employer_with(("cit_tds_address", "CIT (TDS) Address", "text", "EMPLOYER_PROFILE", "name", None),
+                               *signatory),
+                 employee_with(
+                     ("certificate_no", "Certificate No.", "text", "EMPLOYER_PROFILE", "name", None),
+                     ("period_with_employer", "Period with Employer", "text", "EMPLOYER_PROFILE", "name", None),
+                 ),
+                 ("earnings", "Salary", [
+                     ("gross_pay", "Gross Salary Paid", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                 ]),
+                 ("tax", "Tax Deducted", [
+                     ("tds", "Total TDS Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("surcharge", "of which Surcharge", "currency", "PAYSLIP_ITEM", "surcharge", None),
+                     ("cess", "of which Health & Education Cess", "currency", "PAYSLIP_ITEM", "cess", None),
+                     ("tds_deposited", "TDS Deposited (challans)", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("tds_deposited_in_words", "TDS Deposited (in words)", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ]),
+                 ("part_b", "Part B - Salary and Tax Computation", [
+                     ("tax_regime", "Tax Regime", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("standard_deduction", "Standard Deduction", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("taxable_income", "Total Taxable Income", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("annual_tax", "Tax on Total Income (after rebate)", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("rebate_87a", "Rebate", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("total_tax_liability", "Total Tax incl. Surcharge and Cess", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("gross_salary_total", "1(d) Gross Salary (incl. perquisites)", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("income_under_salaries", "6 Income under the head Salaries", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("gross_total_income", "8 Gross Total Income", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("chapter_via_total", "9 Deductions under Chapter VI-A", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("tax_payable", "14 Tax Payable", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("net_tax_payable", "16 Net Tax Payable", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("tds_per_part_a", "17 Tax Deducted at Source (Part A)", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("tax_payable_or_refundable", "18 Tax Payable / (Refundable)", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ]),
+                 ("ytd", "Year-to-Date", [
+                     ("tds_ytd", "TDS (Year-to-Date)", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ]),
+             ]),
+        dict(template_key="IN-FORM-138", name="Quarterly Salary TDS Statement (Form 138)", report_type="FORM_138",
+             document_scope="AGGREGATE",
+             description="Quarterly salary TDS statement (successor to Form 24Q): a deductee row per finalized "
+                         "payslip, employer totals, the challans deposited and a reconciliation; Q4 adds the annual "
+                         "salary annexure. Due 31 Jul / 31 Oct / 31 Jan / 31 May. Internal working copy - file "
+                         "through the Income Tax Department's utility.",
+             components=[
+                 ("employer_info", "Deductor Information", [
+                     ("employer_name", "Name of Deductor", "text", "EMPLOYER_PROFILE", "name", None),
+                     ("employer_tax_no", "TAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                     ("employer_pan", "PAN", "text", "EMPLOYER_PROFILE", "tax_no", None),
+                     ("employer_address", "Address", "text", "EMPLOYER_PROFILE", "name", None),
+                     ("deductor_category", "Category of Deductor", "text", "EMPLOYER_PROFILE", "name", None),
+                     *signatory,
+                 ]),
+                 ("tax", "Tax", [
+                     ("total_amount_paid", "Total Amount Paid", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_RUN"),
+                     ("total_tds", "Total TDS Deducted", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
+                     ("total_surcharge", "of which Surcharge", "currency", "PAYSLIP_ITEM", "surcharge", "SUM_RUN"),
+                     ("total_cess", "of which Cess", "currency", "PAYSLIP_ITEM", "cess", "SUM_RUN"),
+                     ("deductee_count", "Number of Deductees", "number", "PAYSLIP_ITEM", "tds", None),
+                 ]),
+                 ("reconciliation", "Deposits and Reconciliation", [
+                     ("total_deposited", "TDS Deposited (challans)", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("total_outstanding", "Not Yet Deposited", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("interest_fee_paid", "Interest / Late Fee Paid", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("match_status", "Reconciliation Status", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ]),
+             ]),
+        dict(template_key="IN-FORM-123", name="Employer Perquisite Statement (Form 123)", report_type="FORM_123",
+             document_scope="PER_EMPLOYEE",
+             description="Perquisites and profits in lieu of salary for one employee and tax year, from the "
+                         "employer's issued valuations; states when there are none, only exempt ones, or valuations "
+                         "still pending.",
+             components=[
+                 employer_with(*signatory), employee,
+                 ("benefits", "Perquisites & Benefits", [
+                     ("salary_excluding_perquisites", "Salary Paid (excluding perquisites)", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_perquisites_chargeable", "Value of Perquisites (chargeable)", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("profits_in_lieu", "Profits in Lieu of Salary", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_gross_salary", "Total Gross Salary", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_value_as_per_rules", "Total Value as per Rules", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_amount_recovered", "Total Recovered from Employee", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_taxable_value", "Total Taxable Value", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_exempt_value", "Total Exempt Value", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("benefit_state", "Status", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ]),
+             ]),
+        dict(template_key="IN-FORM-122", name="Employee Salary TDS Particulars (Form 122)", report_type="FORM_122",
+             document_scope="PER_EMPLOYEE",
+             description="The employee's approved declaration of salary from a previous employer, TDS already "
+                         "deducted, other income and house-property loss, with its version and regime.",
+             components=[
+                 employer,
+                 employee_with(
+                     ("date_of_joining", "Date of Joining", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("declaration_date", "Date of Declaration", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("uan", "UAN", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ),
+                 ("declaration", "Declared Particulars", [
+                     ("prior_employer_salary", "Salary from Previous Employer", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("prior_employer_tds", "TDS by Previous Employer", "currency", "PAYSLIP_ITEM", "tds", None),
+                     ("other_income", "Other Income", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("house_property_loss", "Loss from House Property", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("net_other_income", "Net Amount Used for TDS", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("declaration_version", "Declaration Version", "number", "PAYSLIP_ITEM", "tds", None),
+                     ("tax_regime", "Tax Regime", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ]),
+                 ("previous_employer", "Previous Employer", [
+                     ("prev_employer_name", "Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("prev_employer_tan", "TAN", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("prev_employer_address", "Address", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("prev_employment_period", "Period of Employment", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ]),
+                 ("income_details", "Income and Tax Details from Previous Employer", [
+                     ("prev_gross_salary", "Gross Salary", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("income_chargeable_salaries", "Income Chargeable under Salaries (used for TDS)", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("prior_employer_tds", "Tax Deducted by Previous Employer", "currency", "PAYSLIP_ITEM", "tds", None),
+                 ]),
+             ]),
+        dict(template_key="IN-FORM-124", name="Employee Salary TDS Claims & Evidence (Form 124)", report_type="FORM_124",
+             document_scope="PER_EMPLOYEE",
+             description="Every deduction / exemption claim of the tax year with its evidence, status, amount claimed "
+                         "and amount accepted; claims reduce TDS only under the old regime.",
+             components=[
+                 employer, employee,
+                 ("claims", "Claims & Evidence", [
+                     ("total_claimed", "Total Claimed", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_approved_claims", "Total Accepted", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("total_chapter_via", "Total Chapter VI-A Declared", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("landlord_name", "Name of Landlord", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("landlord_pan", "PAN of Landlord (masked)", "text", "PAYSLIP_ITEM", "employee_name", None),
+                     ("monthly_rent", "Rent per Month", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+                     ("tax_regime", "Tax Regime", "text", "PAYSLIP_ITEM", "employee_name", None),
+                 ]),
+             ]),
+    ]
+
+
+# Official sources behind the India due dates. Seeded as unreviewed source
+# records; a Super Admin reviews them before activating the calendar rows.
+_IN_CALENDAR_SOURCES = {
+    "IN_TDS_DEPOSIT": ("CBDT", "Income-tax Rules 2026, rule 218 - time and mode of payment of tax deducted (FAQ: "
+                               "same timelines as old rule 30)", "Rule 218",
+                       "https://www.incometaxindia.gov.in/tax-calendar"),
+    "FORM_138": ("CBDT", "Income-tax Rules 2026, rule 219 - quarterly statement of TDS on salary (Form 138, "
+                         "successor to Form 24Q)", "Form 138",
+                 "https://www.incometaxindia.gov.in/documents/d/guest/fn-138"),
+    "FORM_130": ("CBDT", "Income-tax Rules 2026, rule 215 - certificate of TDS on salary (Form 130, successor to "
+                         "Form 16)", "Form 130", "https://www.incometaxindia.gov.in/tax-calendar"),
+}
+
+
+# UK / Canada reports Phase 5 (2026-12-18): the P11D / Class 1A dates and the Canada remittance and slip dates, each
+# linked to the official page that states it. Pages that could not be read when seeding (CRA T4 filing page, Revenu
+# Québec) are marked "pending verification" for the Super Admin who activates the row.
+_UK_CA_CALENDAR_SOURCES = {
+    ("UK", "UK_P11D"): ("HMRC", "Expenses and benefits for employers: deadlines (P11D, P11D(b), Class 1A)", "P11D(b)",
+                        "https://www.gov.uk/employer-reporting-expenses-benefits/deadlines", True),
+    ("CA", "PD7A"): ("CRA", "When to remit (pay) source deductions - regular remitters: the 15th of the next month",
+                     "PD7A", "https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/"
+                             "remitting-source-deductions/how-when-remit-due-dates.html", True),
+    ("CA", "T4"): ("CRA", "T4 - Information for employers (filing deadline)", "T4",
+                   "https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/"
+                   "completing-filing-information-returns/t4-information-employers.html", False),
+    ("CA", "CA_T4_SUMMARY"): ("CRA", "T4 - Information for employers (filing deadline)", "T4 Summary",
+                              "https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/"
+                              "completing-filing-information-returns/t4-information-employers.html", False),
+    ("CA", "RL1"): ("Revenu Québec", "RL-1 slips and RLZ-1.S summary (filing deadline)", "RL-1",
+                    "https://www.revenuquebec.ca/en/businesses/rl-slips-and-summaries/", False),
+}
+
+_PENDING_VERIFICATION = ("Pending verification against the official page (it could not be read when seeding): last day "
+                         "of February, moved to the next business day when that is a weekend.")
+
+
+def uk_ca_extra_calendar_rows():
+    """dict rows for FilingCalendarUpsert: UK P11D / P11D(b) for 2026-27 (6 July 2027, Class 1A paid by 22 July) and
+    Canada 2026: PD7A for each month (regular remitter, the 15th of the next month; a weekend moves to the next
+    business day, as the CRA accepts payment then), T4 / T4 Summary and RL-1 (last day of February 2027 - a Sunday,
+    so 1 March). ROE (within 5 days of the interruption) and FPS (each payday) have no fixed date."""
+    from app.modules.payroll import ca_reports, service
+
+    rows = [dict(country="UK", reportingYear="2026-27", reportType="UK_P11D", periodKey="ANNUAL",
+                 periodLabel="Tax year 2026-27 - P11D and P11D(b)", dueDate=date(2027, 7, 6),
+                 paymentDueDate=date(2027, 7, 22),
+                 variation="Class 1A NICs: pay by 22 July electronically (19 July by cheque).")]
+    for month in range(1, 13):
+        rows.append(dict(country="CA", reportingYear="2026", reportType="PD7A", periodKey=f"2026-{month:02d}",
+                         periodLabel=date(2026, month, 1).strftime("%B %Y") + " - source deductions",
+                         dueDate=ca_reports.remittance_due_date(2026, month),
+                         variation="Regular (monthly) remitter. Quarterly and accelerated remitters have other dates."))
+    slips_due = service.ca_t4_summary_due_date(2026)
+    for report_type, label in (("T4", "T4 slips for 2026"), ("CA_T4_SUMMARY", "T4 Summary for 2026"),
+                               ("RL1", "RL-1 slips and RLZ-1.S summary for 2026")):
+        rows.append(dict(country="CA", reportingYear="2026", reportType=report_type, periodKey="ANNUAL",
+                         periodLabel=label, dueDate=slips_due, variation=_PENDING_VERIFICATION))
+    return rows
+
+
+def _calendar_source_artifact(db, country, report_type):
+    from app.modules.payroll.models import SourceArtifact
+
+    agency, title, form_number, url, _verified = _UK_CA_CALENDAR_SOURCES[(country, report_type)]
+    row = db.query(SourceArtifact).filter(SourceArtifact.title == title).first()
+    if row is None:
+        row = SourceArtifact(agency=agency, title=title, form_number=form_number, source_url=url)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+    return row.id
+
+
+def seed_uk_ca_calendars(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
+    rows = uk_ca_extra_calendar_rows()
+    for row in rows:
+        country = row.pop("country")
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry=country, **row,
+                                     sourceDocumentId=_calendar_source_artifact(db, country, row["reportType"])),
+            actor_id=None)
+    print(f"  seeded {len(rows)} UK P11D / Canada PD7A, T4, T4 Summary and RL-1 due dates (Draft, each with its source).")
+
+
+def in_filing_calendar_2026():
+    """(report_type, period_key, period_label, due_date) for India tax year 2026-27:
+    the monthly TDS deposit (rule 218: the 7th of the next month, March by 30 April
+    2027), the four Form 138 quarters and the Form 130 certificate (15 June 2027).
+    Statutory dates as written - India does not move them for weekends; an
+    extension is recorded as an adjusted date with its source. Forms 122 / 123 /
+    124 are event-driven and have no due date."""
+    from app.modules.payroll import service
+
+    rows = []
+    for year, month in [(2026, m) for m in range(4, 13)] + [(2027, m) for m in range(1, 4)]:
+        rows.append(("IN_TDS_DEPOSIT", f"{year}-{month:02d}",
+                     date(year, month, 1).strftime("%B %Y") + " - TDS deposit",
+                     service.india_tds_due_date(year, month)))
+    rows += [
+        ("FORM_138", "Q1", "April-June", date(2026, 7, 31)),
+        ("FORM_138", "Q2", "July-September", date(2026, 10, 31)),
+        ("FORM_138", "Q3", "October-December", date(2027, 1, 31)),
+        ("FORM_138", "Q4", "January-March", date(2027, 5, 31)),
+        ("FORM_130", "ANNUAL", "Tax year 2026-27 - salary TDS certificates", date(2027, 6, 15)),
+    ]
+    return rows
+
+
+def _in_source_artifact(db, report_type):
+    from app.modules.payroll.models import SourceArtifact
+
+    agency, title, form_number, url = _IN_CALENDAR_SOURCES[report_type]
+    row = db.query(SourceArtifact).filter(SourceArtifact.title == title).first()
+    if row is None:
+        row = SourceArtifact(agency=agency, title=title, form_number=form_number, source_url=url)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+    return row.id
+
+
+def seed_india(db):
+    from app.modules.payroll import service
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
+    print("Seeding India Forms 122/123/124/130/138 report templates (Draft)...")
+    templates = {t["template_key"]: {"name": t["name"], "report_type": t["report_type"], "scope": t["document_scope"],
+                                     "components": t["components"], "description": t["description"]}
+                 for t in _in_catalogue_templates()}
+    seeded = _seed_country(db, "IN", "2026-27", "Income Tax Department (CBDT)", _IN_SOURCE_RULES, templates)
+    rows = in_filing_calendar_2026()
+    for report_type, period_key, period_label, due in rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(jurisdictionCountry="IN", reportType=report_type, reportingYear="2026-27",
+                                     periodKey=period_key, periodLabel=period_label, dueDate=due,
+                                     sourceDocumentId=_in_source_artifact(db, report_type)), actor_id=None)
+    print(f"  India filing calendar: {len(rows)} due dates (Draft, upserted, each linked to its source).")
+    return seeded
 
 
 SEED_COMING_SOON_COUNTRIES = (seed_belgium, seed_france, seed_italy, seed_japan, seed_malaysia, seed_new_zealand,

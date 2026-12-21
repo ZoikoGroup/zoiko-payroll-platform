@@ -216,11 +216,58 @@ function GratuitySection({ employee }) {
 
 // ── Form 122: Salary TDS Declaration ─────────────────────────────────────
 
+// ── Optional Form 122 / 123 / 124 particulars (sample-PDF Phase 3) ────────
+// Every field is optional; blanks are never sent. Keys match the API.
+const EMPTY_DECLARATION_DETAILS = {
+  prev_employer_name: "", prev_employer_tan: "", prev_employer_address: "", prev_employment_from: "",
+  prev_employment_to: "", prev_salary_paid: "", prev_perquisites: "", prev_profits_in_lieu: "",
+  prev_hra_exempt: "", prev_standard_deduction: "", prev_professional_tax: "", prev_deductions_claimed: "",
+  prev_pf_transferred: false,
+};
+const EMPTY_CLAIM_DETAILS = {
+  description: "", rent_per_month: "", rent_months: "", landlord_name: "", landlord_pan: "", landlord_address: "",
+  lender_name: "", lender_pan: "", lender_address: "", travel_details: "",
+};
+const EMPTY_BENEFIT_DETAILS = { value_as_per_rules: "", amount_recovered: "" };
+const CLAIM_TYPE_DETAIL_KEYS = {
+  HRA_EXEMPTION: ["rent_per_month", "rent_months", "landlord_name", "landlord_pan", "landlord_address"],
+  HOME_LOAN_INTEREST: ["lender_name", "lender_pan", "lender_address"],
+  LTA: ["travel_details"],
+};
+
+// Only the description plus the fields that belong to the chosen claim type are sent.
+function claimDetailsFor(claimType, details) {
+  const keys = ["description", ...(CLAIM_TYPE_DETAIL_KEYS[claimType] || [])];
+  return Object.fromEntries(keys.map((k) => [k, details[k]]));
+}
+
+function OptionalGroup({ title, children }) {
+  return (
+    <div className="mt-4 rounded-[12px] border border-border-light bg-surface-muted p-3">
+      <p className="mb-2 text-[12px] font-semibold text-foreground-secondary">{title}</p>
+      {children}
+    </div>
+  );
+}
+
+function DetailInput({ label, k, values, onChange, type = "text", placeholder }) {
+  return (
+    <Field label={label}>
+      <input
+        type={type} min={type === "number" ? "0" : undefined} step={type === "number" ? "0.01" : undefined}
+        className={inputClass} placeholder={placeholder} value={values[k] ?? ""}
+        onChange={(e) => onChange((p) => ({ ...p, [k]: e.target.value }))}
+      />
+    </Field>
+  );
+}
+
 function DeclarationSection({ employee, taxYear }) {
   const [declarations, setDeclarations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ priorEmployerSalary: "", priorEmployerTdsDeducted: "", otherIncome: "", housePropertyLoss: "" });
+  const [details, setDetails] = useState(EMPTY_DECLARATION_DETAILS);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState(null);
@@ -243,8 +290,9 @@ function DeclarationSection({ employee, taxYear }) {
     setError("");
     setSubmitting(true);
     try {
-      await createIndiaSalaryTdsDeclaration({ employeeId: employee.id, taxYear, ...form });
+      await createIndiaSalaryTdsDeclaration({ employeeId: employee.id, taxYear, ...form, details });
       setForm({ priorEmployerSalary: "", priorEmployerTdsDeducted: "", otherIncome: "", housePropertyLoss: "" });
+      setDetails(EMPTY_DECLARATION_DETAILS);
       setShowForm(false);
       refresh();
     } catch (err) {
@@ -287,6 +335,20 @@ function DeclarationSection({ employee, taxYear }) {
                 <div className="text-[12px] text-foreground-secondary">
                   <p>Prior-employer salary: ₹{Number(d.priorEmployerSalary).toLocaleString("en-IN")} · TDS deducted: ₹{Number(d.priorEmployerTdsDeducted).toLocaleString("en-IN")}</p>
                   <p>Other income: ₹{Number(d.otherIncome).toLocaleString("en-IN")} · House-property loss: ₹{Number(d.housePropertyLoss).toLocaleString("en-IN")}</p>
+                  {d.prevEmployerName && (
+                    <p>
+                      Previous employer: {d.prevEmployerName}
+                      {d.prevEmployerTan ? ` (TAN ${d.prevEmployerTan})` : ""}
+                      {d.prevEmploymentFrom && d.prevEmploymentTo ? ` · ${d.prevEmploymentFrom} to ${d.prevEmploymentTo}` : ""}
+                    </p>
+                  )}
+                  {(d.versionNo || d.taxRegime) && (
+                    <p className="text-foreground-muted">
+                      {d.versionNo ? `Version ${d.versionNo}` : ""}
+                      {d.taxRegime ? ` · approved under the ${d.taxRegime} regime` : ""}
+                      {d.approvedAt ? ` · ${new Date(d.approvedAt).toLocaleDateString("en-IN")}` : ""}
+                    </p>
+                  )}
                 </div>
                 <StatusBadge status={d.status} />
               </div>
@@ -316,7 +378,7 @@ function DeclarationSection({ employee, taxYear }) {
       ) : (
         <div className="rounded-[14px] border border-border p-4">
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Prior-employer salary this year">
+            <Field label="Income chargeable under Salaries (used for TDS)" hint="Salary from the previous employer this year, after its exemptions and deductions.">
               <input type="number" min="0" step="0.01" className={inputClass} value={form.priorEmployerSalary} onChange={(e) => setForm((p) => ({ ...p, priorEmployerSalary: e.target.value }))} />
             </Field>
             <Field label="Prior-employer TDS already deducted">
@@ -329,6 +391,31 @@ function DeclarationSection({ employee, taxYear }) {
               <input type="number" min="0" step="0.01" className={inputClass} value={form.housePropertyLoss} onChange={(e) => setForm((p) => ({ ...p, housePropertyLoss: e.target.value }))} />
             </Field>
           </div>
+          <OptionalGroup title="Previous employer (optional — shown on Form 122)">
+            <div className="grid grid-cols-2 gap-3">
+              <DetailInput label="Employer name" k="prev_employer_name" values={details} onChange={setDetails} />
+              <DetailInput label="TAN" k="prev_employer_tan" values={details} onChange={setDetails} placeholder="e.g. BLRB04412E" />
+              <div className="col-span-2"><DetailInput label="Address" k="prev_employer_address" values={details} onChange={setDetails} /></div>
+              <DetailInput label="Employed from" k="prev_employment_from" type="date" values={details} onChange={setDetails} />
+              <DetailInput label="Employed to" k="prev_employment_to" type="date" values={details} onChange={setDetails} />
+            </div>
+          </OptionalGroup>
+          <OptionalGroup title="Breakdown as per the previous employer's records (optional — information only)">
+            <div className="grid grid-cols-2 gap-3">
+              <DetailInput label="Salary paid (gross)" k="prev_salary_paid" type="number" values={details} onChange={setDetails} />
+              <DetailInput label="Perquisites" k="prev_perquisites" type="number" values={details} onChange={setDetails} />
+              <DetailInput label="Profits in lieu of salary" k="prev_profits_in_lieu" type="number" values={details} onChange={setDetails} />
+              <DetailInput label="HRA exempt" k="prev_hra_exempt" type="number" values={details} onChange={setDetails} />
+              <DetailInput label="Standard deduction" k="prev_standard_deduction" type="number" values={details} onChange={setDetails} />
+              <DetailInput label="Professional tax" k="prev_professional_tax" type="number" values={details} onChange={setDetails} />
+              <DetailInput label="Deductions claimed there (80C etc.)" k="prev_deductions_claimed" type="number" values={details} onChange={setDetails} />
+              <label className="flex items-center gap-2 pt-6 text-[13px] text-foreground">
+                <input type="checkbox" checked={!!details.prev_pf_transferred} onChange={(e) => setDetails((p) => ({ ...p, prev_pf_transferred: e.target.checked }))} />
+                Provident fund transferred
+              </label>
+            </div>
+            <p className="mt-2 text-[11px] text-foreground-muted">These figures are printed on Form 122 only. TDS keeps using the amount entered above.</p>
+          </OptionalGroup>
           <div className="mt-4 flex justify-end gap-2">
             <button onClick={() => setShowForm(false)} className="rounded-lg border border-border px-4 py-2 text-sm text-foreground-secondary hover:bg-surface-muted">Cancel</button>
             <button onClick={handleCreate} disabled={submitting} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50">
@@ -340,8 +427,8 @@ function DeclarationSection({ employee, taxYear }) {
 
       <GenerateCertificateBlock
         reportType="FORM_130" taxYear={taxYear} buttonLabel="Generate Form 130 Certificate"
-        hint={`Form 130 salary TDS certificate for ${taxYear}, as of FY-end (${fyEndDateFor(taxYear)}).`}
-        onGenerate={(templateId) => generateIndiaForm130({ reportTemplateId: templateId, employeeId: employee.id, asOfDate: fyEndDateFor(taxYear) })}
+        hint={`Form 130 salary TDS certificate for tax year ${taxYear} (1 April to ${fyEndDateFor(taxYear)}), from finalized payroll only.`}
+        onGenerate={(templateId) => generateIndiaForm130({ reportTemplateId: templateId, employeeId: employee.id, taxYear })}
       />
       <GenerateCertificateBlock
         reportType="FORM_122" taxYear={taxYear} buttonLabel="Generate Form 122 Statement"
@@ -356,6 +443,12 @@ function DeclarationSection({ employee, taxYear }) {
 
 const CLAIM_TYPES = [
   { value: "SECTION_80C", label: "Section 80C" },
+  { value: "SECTION_80CCD_1B", label: "Section 80CCD(1B) — NPS" },
+  { value: "SECTION_80D", label: "Section 80D — Health insurance" },
+  { value: "SECTION_80E", label: "Section 80E — Education loan interest" },
+  { value: "SECTION_80G", label: "Section 80G — Donations" },
+  { value: "SECTION_80TTA_TTB", label: "Section 80TTA / 80TTB — Interest" },
+  { value: "OTHER_CHAPTER_VIA", label: "Other Chapter VI-A" },
   { value: "HRA_EXEMPTION", label: "HRA Exemption" },
   { value: "HOME_LOAN_INTEREST", label: "Home Loan Interest" },
   { value: "LTA", label: "LTA" },
@@ -367,6 +460,9 @@ function ClaimsSection({ employee, taxYear }) {
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ claimType: "SECTION_80C", claimedAmount: "", evidenceReference: "" });
+  const [details, setDetails] = useState(EMPTY_CLAIM_DETAILS);
+  // Amount the reviewer accepts per claim (blank = the whole claimed amount).
+  const [approvedAmounts, setApprovedAmounts] = useState({});
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState(null);
@@ -392,7 +488,8 @@ function ClaimsSection({ employee, taxYear }) {
     if (!form.claimedAmount) { setError("Enter a claimed amount."); return; }
     setSubmitting(true);
     try {
-      await createIndiaSalaryTdsClaim({ employeeId: employee.id, taxYear, ...form });
+      await createIndiaSalaryTdsClaim({ employeeId: employee.id, taxYear, ...form, details: claimDetailsFor(form.claimType, details) });
+      setDetails(EMPTY_CLAIM_DETAILS);
       setForm({ claimType: "SECTION_80C", claimedAmount: "", evidenceReference: "" });
       setShowForm(false);
       refresh();
@@ -412,7 +509,11 @@ function ClaimsSection({ employee, taxYear }) {
 
   async function handleApprove(id) {
     setBusyId(id);
-    try { await approveIndiaSalaryTdsClaim(id); refresh(); }
+    try {
+      await approveIndiaSalaryTdsClaim(id, approvedAmounts[id]);
+      setApprovedAmounts((prev) => ({ ...prev, [id]: "" }));
+      refresh();
+    }
     catch (err) { setError(err.message || "Could not approve this claim."); }
     finally { setBusyId(null); }
   }
@@ -434,8 +535,9 @@ function ClaimsSection({ employee, taxYear }) {
   return (
     <div>
       <p className="mb-4 rounded-[12px] bg-info/10 px-3.5 py-2.5 text-[12px] text-foreground-secondary">
-        Chapter VIII claims/evidence for {taxYear} — Old Regime only, no per-claim-type ceiling is enforced here
-        (the statutory pack gives none). evidence_reference is a free-text pointer — no file upload.
+        Deduction and exemption claims with evidence for {taxYear}. They reduce TDS only under the old regime. The
+        amount you approve (it can be less than claimed) is what counts; no statutory limit per claim type is
+        configured, so none is applied. Evidence is a free-text reference — no file upload.
       </p>
       {error && <div className="mb-3 rounded-[12px] bg-error/10 px-4 py-3 text-[13px] text-error border border-error/20">{error}</div>}
       {loading ? (
@@ -451,7 +553,13 @@ function ClaimsSection({ employee, taxYear }) {
                   <p className="text-[13px] font-bold text-foreground">
                     {CLAIM_TYPES.find((t) => t.value === c.claimType)?.label || c.claimType} — ₹{Number(c.claimedAmount).toLocaleString("en-IN")}
                   </p>
+                  {c.description && <p className="mt-0.5 text-[12px] text-foreground-muted">{c.description}</p>}
                   {c.evidenceReference && <p className="mt-0.5 text-[12px] text-foreground-muted">Evidence: {c.evidenceReference}</p>}
+                  {c.landlordName && <p className="mt-0.5 text-[12px] text-foreground-muted">Landlord: {c.landlordName}{c.rentPerMonth != null ? ` · ₹${Number(c.rentPerMonth).toLocaleString("en-IN")} × ${c.rentMonths || "?"} months` : ""}</p>}
+                  {c.lenderName && <p className="mt-0.5 text-[12px] text-foreground-muted">Lender: {c.lenderName}</p>}
+                  {c.status === "Approved" && c.approvedAmount != null && (
+                    <p className="mt-0.5 text-[12px] text-success">Approved: ₹{Number(c.approvedAmount).toLocaleString("en-IN")}</p>
+                  )}
                   {c.rejectionReason && <p className="mt-0.5 text-[12px] text-error">Rejected: {c.rejectionReason}</p>}
                 </div>
                 <StatusBadge status={c.status} />
@@ -471,6 +579,11 @@ function ClaimsSection({ employee, taxYear }) {
                     </div>
                   ) : (
                     <div className="flex gap-2">
+                      <input
+                        type="number" min="0" step="0.01" className={inputClass} placeholder="Approved amount (blank = full)"
+                        value={approvedAmounts[c.id] ?? ""}
+                        onChange={(e) => setApprovedAmounts((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                      />
                       <button onClick={() => handleApprove(c.id)} disabled={busyId === c.id} className="rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-success hover:border-success disabled:opacity-50">Approve</button>
                       <button onClick={() => setRejectingId(c.id)} disabled={busyId === c.id} className="rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-error hover:border-error disabled:opacity-50">Reject</button>
                     </div>
@@ -498,11 +611,39 @@ function ClaimsSection({ employee, taxYear }) {
               <input type="number" min="0" step="0.01" className={inputClass} value={form.claimedAmount} onChange={(e) => setForm((p) => ({ ...p, claimedAmount: e.target.value }))} />
             </Field>
             <div className="col-span-2">
+              <DetailInput label="Description (optional)" k="description" values={details} onChange={setDetails} placeholder="e.g. LIC policy, ELSS" />
+            </div>
+            <div className="col-span-2">
               <Field label="Evidence reference (optional)" hint="Receipt number/description — no file attachment in this build.">
                 <input className={inputClass} value={form.evidenceReference} onChange={(e) => setForm((p) => ({ ...p, evidenceReference: e.target.value }))} />
               </Field>
             </div>
           </div>
+          {form.claimType === "HRA_EXEMPTION" && (
+            <OptionalGroup title="Rent and landlord (landlord's PAN is needed when yearly rent is over ₹1,00,000)">
+              <div className="grid grid-cols-2 gap-3">
+                <DetailInput label="Rent per month" k="rent_per_month" type="number" values={details} onChange={setDetails} />
+                <DetailInput label="Number of months" k="rent_months" type="number" values={details} onChange={setDetails} />
+                <DetailInput label="Landlord name" k="landlord_name" values={details} onChange={setDetails} />
+                <DetailInput label="Landlord PAN" k="landlord_pan" values={details} onChange={setDetails} placeholder="e.g. ABCDE1234F" />
+                <div className="col-span-2"><DetailInput label="Landlord address" k="landlord_address" values={details} onChange={setDetails} /></div>
+              </div>
+            </OptionalGroup>
+          )}
+          {form.claimType === "HOME_LOAN_INTEREST" && (
+            <OptionalGroup title="Lender">
+              <div className="grid grid-cols-2 gap-3">
+                <DetailInput label="Lender name" k="lender_name" values={details} onChange={setDetails} />
+                <DetailInput label="Lender PAN" k="lender_pan" values={details} onChange={setDetails} />
+                <div className="col-span-2"><DetailInput label="Lender address" k="lender_address" values={details} onChange={setDetails} /></div>
+              </div>
+            </OptionalGroup>
+          )}
+          {form.claimType === "LTA" && (
+            <OptionalGroup title="Travel">
+              <DetailInput label="Travel details" k="travel_details" values={details} onChange={setDetails} placeholder="e.g. Hyderabad – Goa – Hyderabad, family of 3" />
+            </OptionalGroup>
+          )}
           <div className="mt-4 flex justify-end gap-2">
             <button onClick={() => setShowForm(false)} className="rounded-lg border border-border px-4 py-2 text-sm text-foreground-secondary hover:bg-surface-muted">Cancel</button>
             <button onClick={handleCreate} disabled={submitting} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50">
@@ -528,6 +669,11 @@ const BENEFIT_TYPES = [
   { value: "ACCOMMODATION", label: "Accommodation" },
   { value: "STOCK_BENEFIT", label: "Stock Benefit" },
   { value: "EMPLOYER_PAID_OBLIGATION", label: "Employer-Paid Obligation" },
+  { value: "DOMESTIC_UTILITIES", label: "Domestic help / utilities" },
+  { value: "CONCESSIONAL_LOAN", label: "Interest-free or concessional loan" },
+  { value: "EDUCATION_MEDICAL", label: "Education / medical" },
+  { value: "MEALS_GIFTS", label: "Meals, gifts, vouchers" },
+  { value: "PROFITS_IN_LIEU", label: "Profits in lieu of salary" },
   { value: "OTHER", label: "Other" },
 ];
 
@@ -535,7 +681,8 @@ function BenefitsSection({ employee, taxYear }) {
   const [benefits, setBenefits] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ benefitType: "CAR", taxableValue: "", description: "" });
+  const [form, setForm] = useState({ benefitType: "CAR", taxableValue: "", description: "", exemptValue: "", valuationDate: "" });
+  const [details, setDetails] = useState(EMPTY_BENEFIT_DETAILS);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState(null);
@@ -556,11 +703,12 @@ function BenefitsSection({ employee, taxYear }) {
 
   async function handleCreate() {
     setError("");
-    if (!form.taxableValue) { setError("Enter a taxable value."); return; }
+    if (form.taxableValue === "") { setError("Enter a taxable value (0 if the benefit is fully exempt)."); return; }
     setSubmitting(true);
     try {
-      await createIndiaEmployeeBenefitValuation({ employeeId: employee.id, taxYear, ...form });
-      setForm({ benefitType: "CAR", taxableValue: "", description: "" });
+      await createIndiaEmployeeBenefitValuation({ employeeId: employee.id, taxYear, ...form, details });
+      setDetails(EMPTY_BENEFIT_DETAILS);
+      setForm({ benefitType: "CAR", taxableValue: "", description: "", exemptValue: "", valuationDate: "" });
       setShowForm(false);
       refresh();
     } catch (err) {
@@ -599,6 +747,19 @@ function BenefitsSection({ employee, taxYear }) {
                     {BENEFIT_TYPES.find((t) => t.value === b.benefitType)?.label || b.benefitType} — ₹{Number(b.taxableValue).toLocaleString("en-IN")}
                   </p>
                   {b.description && <p className="mt-0.5 text-[12px] text-foreground-muted">{b.description}</p>}
+                  {(b.taxability || b.exemptValue != null || b.valuationDate) && (
+                    <p className="mt-0.5 text-[12px] text-foreground-muted">
+                      {b.taxability === "EXEMPT" ? "Exempt" : b.taxability === "TAXABLE" ? "Taxable" : ""}
+                      {b.exemptValue != null ? ` · exempt part ₹${Number(b.exemptValue).toLocaleString("en-IN")}` : ""}
+                      {b.valuationDate ? ` · valued on ${b.valuationDate}` : ""}
+                    </p>
+                  )}
+                  {(b.valueAsPerRules != null || b.amountRecovered != null) && (
+                    <p className="mt-0.5 text-[12px] text-foreground-muted">
+                      {b.valueAsPerRules != null ? `Value as per rules ₹${Number(b.valueAsPerRules).toLocaleString("en-IN")}` : ""}
+                      {b.amountRecovered != null ? ` · recovered ₹${Number(b.amountRecovered).toLocaleString("en-IN")}` : ""}
+                    </p>
+                  )}
                 </div>
                 <StatusBadge status={b.status} />
               </div>
@@ -626,9 +787,17 @@ function BenefitsSection({ employee, taxYear }) {
                 {BENEFIT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
               </select>
             </Field>
-            <Field label="Taxable value">
+            <Field label="Taxable (chargeable) value">
               <input type="number" min="0" step="0.01" className={inputClass} value={form.taxableValue} onChange={(e) => setForm((p) => ({ ...p, taxableValue: e.target.value }))} />
             </Field>
+            <Field label="Exempt value (optional)">
+              <input type="number" min="0" step="0.01" className={inputClass} value={form.exemptValue} onChange={(e) => setForm((p) => ({ ...p, exemptValue: e.target.value }))} />
+            </Field>
+            <Field label="Valuation date (optional)">
+              <input type="date" className={inputClass} value={form.valuationDate} onChange={(e) => setForm((p) => ({ ...p, valuationDate: e.target.value }))} />
+            </Field>
+            <DetailInput label="Value as per rules (optional)" k="value_as_per_rules" type="number" values={details} onChange={setDetails} />
+            <DetailInput label="Amount recovered from employee (optional)" k="amount_recovered" type="number" values={details} onChange={setDetails} />
             <div className="col-span-2">
               <Field label="Description (optional)">
                 <input className={inputClass} value={form.description} onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))} />

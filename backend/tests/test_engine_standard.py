@@ -5530,6 +5530,53 @@ def test_ca_option2_first_period_matches_option1_for_monthly_frequency():
     assert option2_result.option2_cumulative_gross_after == Decimal("3000")
 
 
+_CA_CPP_EI_RATES = {
+    "cpp": Rate("cpp", Decimal("5.95"), Decimal("5.95")),
+    "ei": Rate("ei", Decimal("1.63"), Decimal("2.282")),
+}
+_OPTION2_FIRST_PERIOD = dict(
+    option2_cumulative_gross_before=Decimal("0"), option2_periods_elapsed_before=0,
+    option2_federal_tax_withheld_before=Decimal("0"), option2_provincial_tax_withheld_before=Decimal("0"),
+)
+
+
+def test_ca_option2_applies_the_cpp_ei_federal_credit_like_option1():
+    # QA bug 2 (2026-12-15): Option 2 left out the K2/K3 credit for CPP/EI premiums, so the run preview withheld
+    # (CPP + EI) x 12 x 14% / 12 more federal tax a month than the payslip (C$116.95 on an Ontario C$11,250 salary).
+    shared._CA_OPTION2_WITHHOLDING_ENABLED_COUNTRIES.add("CA")
+    option1 = calc("CA", 11250, _CA_CPP_EI_RATES, _CA_FEDERAL_2026_SLABS)
+    option2 = calc("CA", 11250, _CA_CPP_EI_RATES, _CA_FEDERAL_2026_SLABS, **_OPTION2_FIRST_PERIOD)
+    assert option2.social_security > 0 and option2.employee_esi > 0
+    assert option2.federal_income_tax == option1.federal_income_tax
+
+    original = set(shared._CA_CPP_EI_FEDERAL_CREDIT_ENABLED_COUNTRIES)
+    try:
+        shared._CA_CPP_EI_FEDERAL_CREDIT_ENABLED_COUNTRIES.discard("CA")
+        without_credit = calc("CA", 11250, _CA_CPP_EI_RATES, _CA_FEDERAL_2026_SLABS, **_OPTION2_FIRST_PERIOD)
+    finally:
+        shared._CA_CPP_EI_FEDERAL_CREDIT_ENABLED_COUNTRIES.clear()
+        shared._CA_CPP_EI_FEDERAL_CREDIT_ENABLED_COUNTRIES.update(original)
+    monthly_credit = (option2.social_security + option2.cpp2 + option2.employee_esi) * Decimal("0.14")
+    assert abs((without_credit.federal_income_tax - option2.federal_income_tax) - monthly_credit) <= Decimal("0.01")
+
+
+def test_ca_option2_cpp_ei_credit_uses_the_pay_frequency_not_twelve():
+    # Weekly under Option 2: the annual credit is this week's CPP/EI x 52 (not x 12), so per week it is CPP/EI x 14%.
+    shared._CA_OPTION2_WITHHOLDING_ENABLED_COUNTRIES.add("CA")
+    with_credit = calc("CA", 2500, _CA_CPP_EI_RATES, _CA_FEDERAL_2026_SLABS, pay_frequency="Weekly", **_OPTION2_FIRST_PERIOD)
+    original = set(shared._CA_CPP_EI_FEDERAL_CREDIT_ENABLED_COUNTRIES)
+    try:
+        shared._CA_CPP_EI_FEDERAL_CREDIT_ENABLED_COUNTRIES.discard("CA")
+        without_credit = calc("CA", 2500, _CA_CPP_EI_RATES, _CA_FEDERAL_2026_SLABS, pay_frequency="Weekly",
+                              **_OPTION2_FIRST_PERIOD)
+    finally:
+        shared._CA_CPP_EI_FEDERAL_CREDIT_ENABLED_COUNTRIES.clear()
+        shared._CA_CPP_EI_FEDERAL_CREDIT_ENABLED_COUNTRIES.update(original)
+    weekly_credit = (with_credit.social_security + with_credit.cpp2 + with_credit.employee_esi) * Decimal("0.14")
+    assert with_credit.employee_esi > 0
+    assert abs((without_credit.federal_income_tax - with_credit.federal_income_tax) - weekly_credit) <= Decimal("0.01")
+
+
 def test_ca_option2_steady_state_withholds_the_same_amount_each_period():
     # Identical gross every period -> the cumulative average never
     # changes -> each period's incremental withholding must be identical

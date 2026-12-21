@@ -381,3 +381,75 @@ def test_migration_is_idempotent_by_construction():
     for table in ("payroll_collective_agreements", "payroll_sweden_sick_episodes", "payroll_sweden_leave_ledgers"):
         assert f"if not _has_table('{table}')" in upgrade
     assert "op.add_column(" not in upgrade   # every column add goes through the _add_column guard
+
+
+# ── Bug 34 (2026-12-16): AGI main statement, pension premium export, SLP reconciliation, AGI calendar ────────────────
+
+def _activate_se(db, report_type):
+    from app.modules.payroll.models import ReportTemplate
+    from tests.test_report_templates import _make_user
+
+    template = db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "SE",
+                                               ReportTemplate.report_type == report_type).one()
+    creator = _make_user(db, f"creator_se_{report_type.lower()}@test.example.com")
+    approver = _make_user(db, f"approver_se_{report_type.lower()}@test.example.com")
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    return service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+
+
+def _se_payslip(db, org, employee, pay_date, *, status="Approved", gross=40000, tax=9000, cohort="STANDARD",
+                er_amount=12568, plan=None, pension_ee=0, pension_er=0, slp=0):
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=org.id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status=status)
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=org.id, employee_name=employee.name,
+                       country_code="SE", gross_pay=gross, net_pay=gross - tax, total_deductions=tax,
+                       se_calculation_snapshot={"withholding": {"amount": tax}, "slp": slp,
+                                                "employer": {"amount": er_amount, "base": gross, "cohort": cohort},
+                                                "pension": {"plan": plan, "employee": pension_ee, "employer": pension_er}}))
+    db.commit()
+
+
+def test_seed_adds_the_catalogue_templates_and_agi_main_calendar(db, seeded):
+    from app.modules.payroll.models import ReportTemplate, StatutoryFilingCalendar
+
+    types = {t.report_type for t in db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "SE")}
+    assert {"AGI", "SE_AGI_MAIN", "SE_PENSION_PREMIUM", "SE_SLP_ANNUAL"} <= types
+    rows = {r.period_key: r.due_date for r in db.query(StatutoryFilingCalendar).filter(
+        StatutoryFilingCalendar.jurisdiction_country == "SE", StatutoryFilingCalendar.report_type == "SE_AGI_MAIN")}
+    agi = {r.period_key: r.due_date for r in db.query(StatutoryFilingCalendar).filter(
+        StatutoryFilingCalendar.jurisdiction_country == "SE", StatutoryFilingCalendar.report_type == "AGI")}
+    assert len(rows) == 12 and rows == agi                                      # the same declaration, the same dates
+    assert rows["2026-12"].month == 1 and rows["2026-12"].day >= 17             # January: the 17th (or later)
+
+
+def test_agi_main_statement_totals_and_stored_due_date(db, seeded, organization):
+    employee_a, employee_b = _se_employee(db, organization, "SEM1"), _se_employee(db, organization, "SEM2")
+    _se_payslip(db, organization, employee_a, date(2026, 3, 25))
+    _se_payslip(db, organization, employee_b, date(2026, 3, 25), gross=20000, tax=3000, cohort="YOUTH", er_amount=2096)
+    _se_payslip(db, organization, employee_b, date(2026, 3, 10), status="Draft")
+    template = _activate_se(db, "SE_AGI_MAIN")
+    report = service.generate_se_agi_main(db, organization.id, template.id, 2026, 3, actor_id=None)
+    totals = report.rendered_data["employerTotals"]
+    assert totals["total_payees"] == 2 and totals["total_cash_remuneration"] == 60000.0
+    assert totals["total_employer_contributions"] == 14664.0 and totals["total_preliminary_tax"] == 12000.0
+    assert [c["cohort"] for c in report.rendered_data["employerContributionsByCohort"]] == ["STANDARD", "YOUTH"]
+    assert report.rendered_data["dueDate"] == dict(seed.agi_due_dates(2026))[3].isoformat()
+
+
+def test_pension_premium_and_slp_reconciliation(db, seeded, organization):
+    employee = _se_employee(db, organization, "SEP1")
+    other = _se_employee(db, organization, "SEP2")
+    _se_payslip(db, organization, employee, date(2026, 3, 25), plan="ITP1", pension_ee=0, pension_er=1800, slp=436.68)
+    _se_payslip(db, organization, employee, date(2026, 4, 25), plan="ITP1", pension_ee=0, pension_er=1800, slp=436.68)
+    _se_payslip(db, organization, other, date(2026, 3, 25))                     # no plan: not in either report
+    premium = service.generate_se_pension_premium(db, organization.id, _activate_se(db, "SE_PENSION_PREMIUM").id, 2026, 3,
+                                                  actor_id=None)
+    assert [(r["plan"], r["employer"]) for r in premium.rendered_data["employeeRows"]] == [("ITP1", 1800.0)]
+    slp = service.generate_se_slp_annual(db, organization.id, _activate_se(db, "SE_SLP_ANNUAL").id, 2026, actor_id=None)
+    assert slp.rendered_data["employerTotals"]["total_pension_cost"] == 3600.0
+    assert slp.rendered_data["employerTotals"]["total_slp"] == 873.36

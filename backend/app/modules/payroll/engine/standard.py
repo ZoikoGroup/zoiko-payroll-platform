@@ -716,6 +716,7 @@ class StandardStrategy(PayrollStrategy):
             ytd_cpf_aw_paid_after=deductions.get("ytd_cpf_aw_paid_after"),
             sgp_calculation_trace=deductions.get("sgp_calculation_trace"),
             hk_calculation_trace=deductions.get("hk_calculation_trace"),
+            in_calculation_snapshot=deductions.get("in_calculation_snapshot"),
             hk_statutory_profile_id=deductions.get("_hk_statutory_profile_id"),
             ytd_gy_paye_credit_after=deductions.get("ytd_gy_paye_credit_after"),
             ytd_pr_ss_wages_after=deductions.get("ytd_pr_ss_wages_after"),
