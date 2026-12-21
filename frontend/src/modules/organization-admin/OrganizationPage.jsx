@@ -906,7 +906,7 @@ export default function OrgAdminOrganizationPage() {
                     />
                   </label>
                 </div>
-                <p style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 8 }}>JPG, PNG or SVG, up to 2 MB.</p>
+                <p style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 8 }}>PNG, JPG or SVG, up to 2 MB.</p>
               </div>
               <EditField label="Organization Name" value={editForm.name} onChange={(v) => setEditForm({ ...editForm, name: v })} />
               <EditField label="Company Type" value={editForm.companyType} onChange={(v) => setEditForm({ ...editForm, companyType: v })} />
