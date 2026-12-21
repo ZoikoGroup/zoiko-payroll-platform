@@ -1365,6 +1365,8 @@ PUT,/api/super-admin/billing/price-catalog/items/{item_id}/status,platform,updat
 POST,/api/super-admin/billing/stripe-products/rename,platform,create,rename,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/stripe-products/renames,platform,read,renames,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/subscriptions,platform,read,subscriptions,super_admin,platform,,,,no,
+GET,/api/super-admin/billing/tax-rules,platform,read,tax-rules,super_admin,platform,,,,no,
+PUT,/api/super-admin/billing/tax-rules,platform,update,tax-rules,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/trial-expiry-run,platform,create,trial-expiry-run,super_admin,platform,,,,no,
 GET,/api/super-admin/commercial/revenue-collections,platform,read,revenue-collections,super_admin,platform,,,,no,
 GET,/api/super-admin/compliance/active-tax-configuration,platform,read,active-tax-configuration,super_admin,platform,,,,no,

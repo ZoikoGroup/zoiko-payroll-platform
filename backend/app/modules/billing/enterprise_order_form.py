@@ -558,11 +558,15 @@ def issue_contract_invoice(
     if not currency:
         raise BadRequestException("Choose the invoice currency.")
     sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
+    from app.modules.billing import tax_rules
+    from app.modules.organizations.models import Organization
+    _org = db.query(Organization).filter(Organization.id == organization_id).first()
+    _entity, _rule, tax = tax_rules.for_organization(db, _org, currency, amount)   # H2: the Super Admin's rule, never invented
     description = (f"Enterprise contract {form.contract_reference} - "
                    f"{period_start.strftime('%d %b %Y')} to {period_end.strftime('%d %b %Y')}")
     invoice = BillingInvoice(
         organization_id=organization_id, subscription_id=sub.id if sub else None, stripe_invoice_id=None,
-        status="OPEN", total=amount, tax_amount=Decimal("0"), subtotal=amount, currency=currency,
+        status="OPEN", total=amount + tax, tax_amount=tax, subtotal=amount, currency=currency,
         issued_at=datetime.utcnow(),
         # Issue date + the order form's terms (else the Super Admin default, 30 days); the admin can set an explicit date.
         due_date=due_date or payment_terms.due_date_for(db, date.today(), form),
@@ -575,12 +579,14 @@ def issue_contract_invoice(
         organization_id=organization_id, actor_user_id=actor_user_id, event_type="CONTRACT_INVOICE_ISSUED",
         payload={"invoice_id": invoice.id, "contract_reference": form.contract_reference,
                  "period_start": period_start.isoformat(), "period_end": period_end.isoformat(),
-                 "amount": str(amount), "currency": currency},
+                 "amount": str(amount), "tax_amount": str(tax), "currency": currency},
     ))
     db.commit()
     document = documents.issue_document(
         db, organization_id=organization_id, kind=BillingDocumentKind.INVOICE.value, currency=currency,
         lines=[{"description": description, "quantity": 1, "amount": amount}], reference=form.contract_reference,
+        tax_amount=tax, tax_name=_rule["name"] if _rule else None, tax_rate=_rule["rate"] if _rule else None,
+        tax_note=_rule["note"] if _rule else None,
         note=(note or "").strip() or "Payable per the terms of the signed order form.",
         billing_invoice_id=invoice.id, order_form_id=form.id, actor_user_id=actor_user_id,
     )

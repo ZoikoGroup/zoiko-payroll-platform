@@ -180,6 +180,29 @@ def get_issuing_entity(current_user=Depends(get_current_super_admin), db: Sessio
             "set_by": _last_change(db, "ISSUING_ENTITY_UPDATED")}
 
 
+class TaxRulesUpdate(BaseModel):
+    rules: list
+    reason: str
+
+
+@router.get("/tax-rules")
+def get_tax_rules(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """H1: the tax rules a Super Admin entered. Empty = documents show "Tax (not configured)" at 0."""
+    from app.modules.billing import issuing_entity, tax_rules
+
+    return {"rules": tax_rules.list_rules(db), "entities": [{"id": e["id"], "legal_name": e["legal_name"], "countries": e["countries"]}
+                                                           for e in issuing_entity.entities(db)],
+            "set_by": _last_change(db, "TAX_RULES_UPDATED")}
+
+
+@router.put("/tax-rules")
+def update_tax_rules(body: TaxRulesUpdate, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Replace the rule list. Reason required; audited. Applies only to documents issued from now on."""
+    from app.modules.billing import tax_rules
+
+    return {"rules": tax_rules.save_rules(db, body.rules, actor_user_id=current_user.id, reason=body.reason)}
+
+
 class IssuingEntitiesUpdate(BaseModel):
     entities: list
     reason: str

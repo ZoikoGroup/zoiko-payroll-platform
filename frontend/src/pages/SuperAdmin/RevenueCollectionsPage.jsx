@@ -36,8 +36,8 @@ import { parseUtc } from "../../utils/time";
 const DEFINITIONS = {
   mrr: "Paying (active) subscriptions only: each one's monthly catalog price. An Enterprise order form counts with its contract fee per month (annual / 12, quarterly / 3, a one-time fee spread over the term). Trials and pending payments are not included.",
   pipeline: "Organizations in a free trial (in trial or grace): the monthly price of the plan they move to at their first charge. Not revenue yet.",
-  collected: "Paid invoices issued in the selected period.",
-  outstanding: "Open, past-due and failed invoices issued in the selected period.",
+  collected: "Paid invoices issued in the selected period, NOT including tax. Tax collected is shown on its own line.",
+  outstanding: "Open, past-due and failed invoices issued in the selected period, not including tax.",
   churn: "Subscriptions cancelled in the period ÷ (paying + cancelled).",
   currency: "Billing currency: the currency an organization is charged in (its subscription price), not its payroll currency. Currencies are never added together and no exchange rate is applied.",
 };
@@ -627,6 +627,12 @@ export default function RevenueCollectionsPage() {
                   : "No invoices were issued in this period.")}
             >
               <Amounts rows={totals} field="paid" empty="Nothing collected" />
+              {totals.some((r) => Number(r.tax_billed) > 0) && (
+                <p className="mt-1 text-xs text-foreground-muted" data-testid="tax-collected">
+                  Tax collected (not revenue): {totals.filter((r) => Number(r.tax_billed) > 0).map((r) => money(r.tax_collected, r.currency)).join(", ")}
+                  {" · "}tax invoiced: {totals.filter((r) => Number(r.tax_billed) > 0).map((r) => money(r.tax_billed, r.currency)).join(", ")}
+                </p>
+              )}
             </Kpi>
             <Kpi
               title="Outstanding"

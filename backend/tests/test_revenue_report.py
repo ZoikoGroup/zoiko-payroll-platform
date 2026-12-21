@@ -233,11 +233,29 @@ def test_collected_and_outstanding_by_invoice_status():
     _invoice(org, sub, "VOID", "50.00")
     r = _report(jurisdiction="Testland Invoices")
     assert r["invoice_totals_by_currency"] == [
-        {"currency": "USD", "billed": "200.00", "paid": "100.00", "outstanding": "50.00", "overdue": "0"}
+        {"currency": "USD", "billed": "200.00", "paid": "100.00", "outstanding": "50.00", "overdue": "0",
+         "tax_billed": "0", "tax_collected": "0"}
     ]
     [row] = r["paying_subscriptions"]
     assert row["invoices_in_period"] == 5 and row["collected_in_period"] == [{"currency": "USD", "total": "100.00"}]
     assert {"PARTIALLY_REFUNDED", "DISPUTED"} <= set(r["filter_options"]["invoice_statuses"])
+
+
+def test_h3_revenue_is_net_of_tax_and_tax_is_shown_separately():
+    org = _org("Testland Taxed")
+    sub = _sub(org, _pro, stripe_id="sub_TAX")
+    for status in ("PAID", "OPEN"):
+        inv = BillingInvoice(organization_id=org.id, subscription_id=sub.id, status=status, total=Decimal("118.00"),
+                             subtotal=Decimal("100.00"), tax_amount=Decimal("18.00"), currency="USD",
+                             issued_at=datetime.utcnow() - timedelta(days=1))
+        _db.add(inv)
+    _db.commit()
+    r = _report(jurisdiction="Testland Taxed")
+    [t] = r["invoice_totals_by_currency"]
+    assert (t["billed"], t["paid"], t["outstanding"]) == ("200.00", "100.00", "100.00")        # net of the 18.00 tax each
+    assert (t["tax_billed"], t["tax_collected"]) == ("36.00", "18.00")
+    [row] = r["paying_subscriptions"]
+    assert row["collected_in_period"] == [{"currency": "USD", "total": "100.00"}]
 
 
 def test_failed_invoice_later_paid_becomes_paid():

@@ -279,7 +279,7 @@ def build_revenue_report(
         collected: dict[str, Decimal] = {}
         for inv in period_invoices:
             if inv.status in PAID_STATUSES:
-                _add(collected, (inv.currency or "").upper(), inv.total)
+                _add(collected, (inv.currency or "").upper(), Decimal(inv.total or 0) - Decimal(inv.tax_amount or 0))   # H3: net of tax
         last_invoice = max((i.issued_at for i in org_invoices if i.issued_at), default=None)
 
         country_key = (org.country or UNASSIGNED_COUNTRY, billing_currency)
@@ -425,13 +425,18 @@ def build_revenue_report(
         if inv.status in NOT_BILLED_STATUSES or not inv_currency:
             continue
         t = totals.setdefault(inv_currency, {"billed": Decimal("0"), "paid": Decimal("0"), "outstanding": Decimal("0"),
-                                             "overdue": Decimal("0")})
+                                             "overdue": Decimal("0"), "tax_billed": Decimal("0"), "tax_collected": Decimal("0")})
         crow = country_rows.setdefault((org.country or UNASSIGNED_COUNTRY, inv_currency), {
             "organization_ids": set(), "paying": 0, "in_trial": 0, "mrr": Decimal("0"),
             "billed": Decimal("0"), "paid": Decimal("0"), "outstanding": Decimal("0"),
         })
         crow["organization_ids"].add(org.id)
-        amount = Decimal(inv.total or 0)
+        # H3: revenue is NET of tax; the tax is a liability to the tax authority, shown on its own line.
+        tax_part = Decimal(inv.tax_amount or 0)
+        amount = Decimal(inv.total or 0) - tax_part
+        t["tax_billed"] += tax_part
+        if inv.status in PAID_STATUSES:
+            t["tax_collected"] += tax_part
         t["billed"] += amount
         crow["billed"] += amount
         if inv.status in PAID_STATUSES:

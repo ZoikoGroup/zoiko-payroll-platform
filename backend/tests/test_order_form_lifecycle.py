@@ -485,3 +485,103 @@ def test_a5_priced_or_complimentary_forms_pass(db, organization, actor):
                                 {"currency": "USD", "amount": 1200, "billing_frequency": "annual"},
                                 date.today(), None, actor.id)
     assert eof.send_order_form(db, organization.id, actor_user_id=actor.id).acceptance_status == "SENT"
+
+
+# ── H: tax rules entered by the Super Admin; the app never invents a rate ────────────────────────────────────────────
+def _setup_tax(db, actor, organization, *, country="India", rules=None, tax_no=None):
+    from app.modules.billing import issuing_entity, tax_rules
+    organization.country, organization.tax_no = country, tax_no
+    db.commit()
+    ents = issuing_entity.save_entities(db, [
+        {"legal_name": "Zoiko India Pvt Ltd", "address_lines": ["1 Road"], "tax_id": "GSTIN-123", "countries": ["India"],
+         "currencies": ["USD"], "is_default": True}], actor_user_id=actor.id, reason="set up for tax tests")
+    eid = ents[0]["id"]
+    if rules is not None:
+        tax_rules.save_rules(db, [{"entity_id": eid, **r} for r in rules], actor_user_id=actor.id, reason="tax rules for tests")
+    return eid
+
+
+def _pdf_text(document):
+    import io
+    from pypdf import PdfReader
+    return PdfReader(io.BytesIO(document.pdf_bytes)).pages[0].extract_text()
+
+
+def _issue(db, contract, actor, amount="1000.00"):
+    return eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id, amount=Decimal(amount),
+                                      currency="USD", period_start=contract.term_start,
+                                      period_end=contract.term_start + timedelta(days=29), send_email=False)
+
+
+def test_h2_no_matching_rule_means_tax_not_configured_at_zero(db, contract, actor, organization):
+    _setup_tax(db, actor, organization, rules=[])
+    inv, doc = _issue(db, contract, actor)
+    assert inv.tax_amount == 0 and inv.total == Decimal("1000.00") and inv.subtotal == Decimal("1000.00")
+    assert "Tax (not configured)" in _pdf_text(doc)
+
+
+def test_h2_a_matching_rule_adds_tax_and_shows_name_rate_total_and_entity_tax_id(db, contract, actor, organization):
+    _setup_tax(db, actor, organization, rules=[{"customer_country": "India", "tax_name": "GST", "rate_percent": "18",
+                                                "applies_to": "same_country", "reverse_charge_note": "", "effective_from": "2020-01-01"}])
+    inv, doc = _issue(db, contract, actor)
+    assert (inv.subtotal, inv.tax_amount, inv.total) == (Decimal("1000.00"), Decimal("180.00"), Decimal("1180.00"))
+    text = _pdf_text(doc)
+    assert "Tax (GST 18%)" in text and "1,180.00" in text and "GSTIN-123" in text and "not configured" not in text
+
+
+def test_h1_effective_date_future_rules_do_not_apply_and_changes_never_touch_issued_invoices(db, contract, actor, organization):
+    future = (date.today() + timedelta(days=10)).isoformat()
+    _setup_tax(db, actor, organization, rules=[{"customer_country": "*", "tax_name": "VAT", "rate_percent": "20", "applies_to": "all",
+                                                "reverse_charge_note": "", "effective_from": future}])
+    first, first_doc = _issue(db, contract, actor)
+    assert first.tax_amount == 0                                                      # not effective yet
+    from app.modules.billing import issuing_entity, tax_rules
+    eid = issuing_entity.entities(db)[0]["id"]
+    tax_rules.save_rules(db, [{"entity_id": eid, "customer_country": "*", "tax_name": "VAT", "rate_percent": "20", "applies_to": "all",
+                               "reverse_charge_note": "", "effective_from": "2020-01-01"}], actor_user_id=actor.id, reason="rule now effective")
+    second, _ = _issue(db, contract, actor)
+    assert second.tax_amount == Decimal("200.00")
+    db.refresh(first)
+    assert first.tax_amount == 0 and first.total == Decimal("1000.00")                # not retroactive
+
+
+def test_h1_same_country_only_rule_gives_a_cross_border_customer_no_tax_and_the_reverse_charge_note(db, contract, actor, organization):
+    _setup_tax(db, actor, organization, country="Germany", tax_no="DE123456789", rules=[
+        {"customer_country": "*", "tax_name": "GST", "rate_percent": "18", "applies_to": "same_country",
+         "reverse_charge_note": "Reverse charge: the customer accounts for the tax.", "effective_from": "2020-01-01"}])
+    inv, doc = _issue(db, contract, actor)
+    assert inv.tax_amount == 0 and inv.total == Decimal("1000.00")
+    assert "Reverse charge" in _pdf_text(doc)
+
+
+def test_h1_rule_validation_reason_and_audit(db, actor, organization):
+    from app.modules.billing import tax_rules
+    eid = _setup_tax(db, actor, organization, rules=None)
+    ok = {"entity_id": eid, "customer_country": "India", "tax_name": "GST", "rate_percent": "18", "applies_to": "all",
+          "reverse_charge_note": "", "effective_from": "2026-01-01"}
+    for bad in ({**ok, "rate_percent": "-1"}, {**ok, "rate_percent": "101"}, {**ok, "rate_percent": "abc"}, {**ok, "tax_name": ""},
+                {**ok, "applies_to": "some"}, {**ok, "effective_from": "soon"}, {**ok, "entity_id": 999}):
+        with pytest.raises(Exception):
+            tax_rules.save_rules(db, [bad], actor_user_id=actor.id, reason="a valid reason")
+    with pytest.raises(Exception):
+        tax_rules.save_rules(db, [ok], actor_user_id=actor.id, reason="x")            # reason required
+    tax_rules.save_rules(db, [ok], actor_user_id=actor.id, reason="GST registered from January")
+    ev = db.query(BillingCommercialAuditEvent).filter_by(event_type="TAX_RULES_UPDATED").order_by(BillingCommercialAuditEvent.id.desc()).first()
+    assert ev.payload["reason"] == "GST registered from January" and ev.payload["after"][0]["tax_name"] == "GST"
+
+
+def test_h2_a_credit_note_reverses_tax_proportionally_and_cannot_exceed_what_is_left(db, contract, actor, organization):
+    from app.modules.billing import documents, tax_rules
+    _setup_tax(db, actor, organization, rules=[{"customer_country": "India", "tax_name": "GST", "rate_percent": "18",
+                                                "applies_to": "all", "reverse_charge_note": "", "effective_from": "2020-01-01"}])
+    inv, _ = _issue(db, contract, actor)                                              # 1000 + 180 = 1180
+    assert tax_rules.credit_split(inv.total, inv.tax_amount, Decimal("590.00")) == (Decimal("500.00"), Decimal("90.00"))
+    from app.modules.billing.models import BillingCreditNote
+    note = BillingCreditNote(invoice_id=inv.id, reason="Half refund", amount=Decimal("590.00"), approved_by_user_id=actor.id)
+    db.add(note)
+    db.flush()
+    doc = documents.issue_credit_note_document(db, note, inv, actor_user_id=actor.id)
+    assert (doc.subtotal, doc.tax_amount, doc.total) == (Decimal("500.00"), Decimal("90.00"), Decimal("590.00"))
+    # the cap works on the tax-inclusive total (the rule used by the credit-note endpoint)
+    from app.modules.billing.admin_router import credit_note_remaining_cents
+    assert credit_note_remaining_cents(db, inv) == 118000

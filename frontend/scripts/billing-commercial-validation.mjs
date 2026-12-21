@@ -90,6 +90,13 @@ need("G3: switching notices ON asks first and names the overdue organizations", 
 need("G1: Set by <Super Admin> on <date> is shown", /Set by/.test(read("components/superAdmin/SetByLine.jsx")) && /SetByLine/.test(termsDlg) && /SetByLine/.test(dunDlg));
 need("G1: no 'pending finance' wording left in the Super Admin screens", ![dunDlg, termsDlg, wordDlg, emailSw, subsPage].some((t) => /pending finance|finance approval/i.test(t)));
 
+// ── H ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+const taxDlg = read("components/superAdmin/TaxRulesDialog.jsx");
+need("H1: tax rules dialog (entity, country, name, rate, applies to, reverse-charge note, effective date, reason)", ["Issuing entity", "Customer country", "Tax name", "Rate (%)", "Applies to", "Reverse-charge note", "Effective from", "Reason for change"].every((t) => taxDlg.includes(t)));
+need("H1: reachable from Billing settings", /TaxRulesDialog/.test(subsPage) && /label: "Tax rules"/.test(subsPage));
+need("G2: issuing entities menu entry", /Issuing entities/.test(subsPage));
+need("H3: revenue page shows tax collected separately and says revenue excludes tax", /Tax collected \(not revenue\)/.test(read("pages/SuperAdmin/RevenueCollectionsPage.jsx")) && /NOT including tax/.test(read("pages/SuperAdmin/RevenueCollectionsPage.jsx")));
+
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
   process.exit(1);

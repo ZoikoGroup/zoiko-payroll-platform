@@ -333,3 +333,8 @@ export const sendDunningWordingTest = (kind) =>
 export const getIssuingEntities = () => apiFetch("/api/super-admin/billing/issuing-entities");
 export const updateIssuingEntities = (entities, reason) =>
   apiFetch("/api/super-admin/billing/issuing-entities", { method: "PUT", body: { entities, reason } });
+
+// H1: tax rules entered by the Super Admin (per issuing entity + customer country).
+export const getTaxRules = () => apiFetch("/api/super-admin/billing/tax-rules");
+export const updateTaxRules = (rules, reason) =>
+  apiFetch("/api/super-admin/billing/tax-rules", { method: "PUT", body: { rules, reason } });

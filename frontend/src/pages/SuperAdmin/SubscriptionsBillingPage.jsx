@@ -28,6 +28,7 @@ import PaymentTermsDialog from "../../components/superAdmin/PaymentTermsDialog";
 import BillingEmailSettingsDialog from "../../components/superAdmin/BillingEmailSettingsDialog";
 import OrganizationDetailDrawer from "../../components/superAdmin/OrganizationDetailDrawer";
 import SubscriptionOverview from "../../components/superAdmin/SubscriptionOverview";
+import TaxRulesDialog from "../../components/superAdmin/TaxRulesDialog";
 import ToolbarMenu from "../../components/superAdmin/ToolbarMenu";
 import QaDiagnosticsDialog from "../../components/superAdmin/QaDiagnosticsDialog";
 import DunningPolicyDialog from "../../components/superAdmin/DunningPolicyDialog";
@@ -254,6 +255,7 @@ export default function SubscriptionsBillingPage() {
   const [lastUpdated, setLastUpdated] = useState(null);
   const [emailsDrawer, setEmailsDrawer] = useState(null);
   const [orgDrawerId, setOrgDrawerId] = useState(null);
+  const [taxOpen, setTaxOpen] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [sort, setSort] = useState({ key: "attention", dir: "asc" });
   const [now, setNow] = useState(() => Date.now());
@@ -440,6 +442,7 @@ export default function SubscriptionsBillingPage() {
           <ToolbarMenu label="Billing settings" icon={Settings} items={[
             { key: "entity", label: "Issuing entities", icon: Building2, onClick: () => setEntityOpen(true) },
             { key: "dunning", label: "Dunning policy", icon: Settings, onClick: () => setPolicyOpen(true) },
+            { key: "tax", label: "Tax rules", icon: Settings, onClick: () => setTaxOpen(true) },
             { key: "terms", label: "Payment terms", icon: Settings, onClick: () => setTermsOpen(true) },
             { key: "emails", label: "Billing emails", icon: Mail, onClick: () => setEmailSettingsOpen(true) },
           ]} />
@@ -744,6 +747,7 @@ export default function SubscriptionsBillingPage() {
             overview={orgRow ? <SubscriptionOverview row={orgRow} addToast={addToast} onChanged={load} /> : null} />
         );
       })()}
+      {taxOpen && <TaxRulesDialog onClose={() => setTaxOpen(false)} onSaved={() => addToast?.("Tax rules saved.", "success")} />}
       {emailsDrawer && <BillingEmailsDrawer organization={emailsDrawer.org} onClose={() => setEmailsDrawer(null)} />}
       {/* Modal has no `open` prop: it is shown only while rendered. */}
       {syncTarget && (
