@@ -1346,6 +1346,7 @@ POST,/api/super-admin/billing/organizations/{organization_id}/order-form/draft,p
 POST,/api/super-admin/billing/organizations/{organization_id}/order-form/end,platform,create,end,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/organizations/{organization_id}/order-form/history,platform,read,history,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/order-form/invoice,platform,create,invoice,super_admin,platform,,,,no,
+GET,/api/super-admin/billing/organizations/{organization_id}/order-form/invoice-preview,platform,read,invoice-preview,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/order-form/send,platform,create,send,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/order-form/signed-contract,platform,create,signed-contract,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/refund,platform,create,refund,super_admin,platform,,,,no,

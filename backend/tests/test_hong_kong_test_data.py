@@ -35,7 +35,7 @@ def test_a_non_test_organization_is_refused_and_nothing_is_written(db, organizat
 
     _emp(db, organization, "HK1")
     for call in (lambda: router.hk_test_data_plan(db=db, current_user=_user(organization)),
-                 lambda: router.hk_test_data_create(db=db, current_user=_user(organization))):
+                 lambda: router.hk_test_data_create(confirm_org_name=organization.organization_name, db=db, current_user=_user(organization))):
         with pytest.raises(ForbiddenException, match="NOT marked as a test organization"):
             call()
     assert db.query(EmployeeStatutoryProfile).count() == 0
@@ -58,7 +58,7 @@ def test_the_filler_records_the_specified_default_profile_and_skips_existing(db,
     plan = router.hk_test_data_plan(db=db, current_user=_user(organization))
     assert sorted(i["employeeCode"] for i in plan["create"]) == ["HK1", "HK2"] and [i["employeeCode"] for i in plan["skip"]] == ["HK3"]
 
-    out = router.hk_test_data_create(db=db, current_user=_user(organization))
+    out = router.hk_test_data_create(confirm_org_name=organization.organization_name, db=db, current_user=_user(organization))
     assert out["created"] == 2
     p1 = hk.worker_facts(db, fresh, date(2026, 6, 30))
     assert p1["employmentRelationship"] == "EMPLOYEE" and p1["payBasis"] == "MONTHLY" and p1["contractualWeeklyHours"] in ("40", "40.00")
@@ -73,7 +73,7 @@ def test_the_filler_records_the_specified_default_profile_and_skips_existing(db,
     prof = db.query(EmployeeStatutoryProfile).filter(EmployeeStatutoryProfile.employee_id == fresh.id).first()
     assert "TEST" in (prof.reason or "")
 
-    again = router.hk_test_data_create(db=db, current_user=_user(organization))
+    again = router.hk_test_data_create(confirm_org_name=organization.organization_name, db=db, current_user=_user(organization))
     assert again["created"] == 0                                                           # idempotent
 
 
@@ -83,7 +83,7 @@ def test_an_existing_date_of_birth_is_never_overwritten_and_the_fill_is_audited(
 
     _flag(db, organization)
     e = _emp(db, organization, "HK1", date_of_birth=date(1979, 9, 9))
-    router.hk_test_data_create(db=db, current_user=_user(organization))
+    router.hk_test_data_create(confirm_org_name=organization.organization_name, db=db, current_user=_user(organization))
     db.refresh(e)
     assert e.date_of_birth == date(1979, 9, 9)
     rows = db.query(TaxConfigurationAudit).filter(TaxConfigurationAudit.entity_type == "hk_test_profiles", TaxConfigurationAudit.action == "test_data_fill").all()
@@ -97,5 +97,5 @@ def test_a_filled_employee_is_no_longer_missing_a_profile_in_readiness(db, organ
     e = _emp(db, organization, "HK1")
     args = (db, organization.id, "HK", (date(2026, 4, 1), date(2026, 4, 30)))
     assert any(f["key"] == "hk.employee.statutory_profile" for f in readiness.payroll_readiness(*args)["employees"])
-    router.hk_test_data_create(db=db, current_user=_user(organization))
+    router.hk_test_data_create(confirm_org_name=organization.organization_name, db=db, current_user=_user(organization))
     assert not any(f["key"] == "hk.employee.statutory_profile" and f["employeeId"] == e.id for f in readiness.payroll_readiness(*args)["employees"])

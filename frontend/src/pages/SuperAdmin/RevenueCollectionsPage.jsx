@@ -52,8 +52,8 @@ const PERIODS = [
 const INVOICE_STATUS = {
   PAID: { pill: "active", label: "Paid" },
   PARTIALLY_REFUNDED: { pill: "active", label: "Partly refunded" },
-  OPEN: { pill: "pending", label: "Open" },
-  PAST_DUE: { pill: "suspended", label: "Past due" },
+  OPEN: { pill: "pending", label: "Outstanding" },
+  PAST_DUE: { pill: "suspended", label: "Overdue" },
   OVERDUE: { pill: "suspended", label: "Overdue" },
   FAILED: { pill: "rejected", label: "Payment failed" },
   REFUNDED: { pill: "inactive", label: "Refunded" },
@@ -61,6 +61,7 @@ const INVOICE_STATUS = {
   DISPUTED: { pill: "on_hold", label: "Disputed" },
   DISPUTE_WON: { pill: "active", label: "Dispute won" },
   DISPUTE_LOST: { pill: "rejected", label: "Dispute lost" },
+  CREDITED: { pill: "approved", label: "Credited" },
   VOID: { pill: "deactivated", label: "Void" },
   DRAFT: { pill: "inactive", label: "Draft" },
 };
@@ -854,7 +855,9 @@ export default function RevenueCollectionsPage() {
               </thead>
               <tbody className="divide-y divide-border-light">
                 {invoices.length ? invoices.map((inv) => {
-                  const meta = INVOICE_STATUS[inv.status] || { pill: "inactive", label: inv.status };
+                  // E7: one set of labels (Outstanding / Paid / Overdue / Credited); an open invoice past its due date reads Overdue.
+                  const meta = (inv.status === "OPEN" && inv.due_date && inv.due_date < new Date().toISOString().slice(0, 10))
+                    ? { pill: "suspended", label: "Overdue" } : (INVOICE_STATUS[inv.status] || { pill: "inactive", label: inv.status });
                   return (
                     <tr key={inv.invoice_id} className="hover:bg-surface-muted/40">
                       <td className="whitespace-nowrap px-4 py-3 text-foreground-secondary">{formatDate(inv.issued_at)}</td>

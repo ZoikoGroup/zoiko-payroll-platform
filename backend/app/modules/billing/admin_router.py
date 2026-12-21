@@ -1087,6 +1087,32 @@ def end_enterprise_order_form(
             "term_end": form.term_end.isoformat() if form.term_end else None}
 
 
+@router.get("/organizations/{organization_id}/order-form/invoice-preview")
+def preview_enterprise_contract_invoice(
+    organization_id: int,
+    amount: Optional[Decimal] = Query(None, gt=0),
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """E5: what the invoice would look like - default amount/currency, due date and terms, the tax line from the Super
+    Admin's rules, and the issuing entity. Nothing is created or sent."""
+    from datetime import date as _date
+    from app.modules.billing import enterprise_order_form as eof, payment_terms, tax_rules
+    from app.modules.organizations.models import Organization
+
+    form = eof._get_form(db, organization_id)
+    currency, default_amount = eof.invoice_amount_for_period(form)
+    use = amount if amount is not None else default_amount
+    org = db.query(Organization).filter(Organization.id == organization_id).first()
+    entity, rule, tax = tax_rules.for_organization(db, org, currency or "USD", use or 0)
+    due = payment_terms.due_date_for(db, _date.today(), form)
+    return {"currency": currency, "default_amount": str(default_amount) if default_amount is not None else None,
+            "amount": str(use) if use is not None else None, "due_date": due.isoformat(), "terms_days": (due - _date.today()).days,
+            "tax": {"name": rule["name"] if rule else None, "rate": str(rule["rate"]) if rule else None,
+                    "amount": str(tax), "note": rule["note"] if rule else None, "configured": rule is not None},
+            "total": str((use or 0) + tax), "issuing_entity": entity["legal_name"] if entity else None}
+
+
 @router.post("/organizations/{organization_id}/order-form/invoice")
 def issue_enterprise_contract_invoice(
     organization_id: int,
@@ -1104,7 +1130,7 @@ def issue_enterprise_contract_invoice(
     invoice, document = issue_contract_invoice(
         db, organization_id, actor_user_id=current_user.id, period_start=data.period_start,
         period_end=data.period_end, amount=data.amount, currency=data.currency, note=data.note or "",
-        due_date=data.due_date, send_email=data.send_email,
+        due_date=data.due_date, send_email=data.send_email, due_date_reason=data.due_date_reason or "",
     )
     return {"invoice_id": invoice.id, "status": invoice.status, "document": documents.document_summary(document)}
 
@@ -1121,9 +1147,10 @@ def mark_manual_invoice_paid(
     Card invoices are settled by Stripe and refused here."""
     from app.modules.billing.enterprise_order_form import mark_invoice_paid
 
-    invoice = mark_invoice_paid(db, organization_id, invoice_id, actor_user_id=current_user.id,
-                                paid_on=data.paid_on, payment_reference=data.payment_reference or "")
-    return {"invoice_id": invoice.id, "status": invoice.status}
+    invoice, receipt = mark_invoice_paid(
+        db, organization_id, invoice_id, actor_user_id=current_user.id, paid_on=data.paid_on, method=data.method,
+        payment_reference=data.payment_reference or "", reason=data.reason, send_email=data.send_email)
+    return {"invoice_id": invoice.id, "status": invoice.status, "receiptDocumentId": receipt.id, "receiptNumber": receipt.number}
 
 
 @router.post("/organizations/{organization_id}/order-form/signed-contract")

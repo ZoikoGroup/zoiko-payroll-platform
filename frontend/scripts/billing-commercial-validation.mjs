@@ -97,6 +97,21 @@ need("H1: reachable from Billing settings", /TaxRulesDialog/.test(subsPage) && /
 need("G2: issuing entities menu entry", /Issuing entities/.test(subsPage));
 need("H3: revenue page shows tax collected separately and says revenue excludes tax", /Tax collected \(not revenue\)/.test(read("pages/SuperAdmin/RevenueCollectionsPage.jsx")) && /NOT including tax/.test(read("pages/SuperAdmin/RevenueCollectionsPage.jsx")));
 
+// ── E ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+const cDrawer = read("components/superAdmin/orderForms/ContractDrawer.jsx");
+const ofPageSrc = read("pages/SuperAdmin/OrderFormsPage.jsx");
+need("E1: Draft and Sent filter chips", /key: "draft", label: "Draft"/.test(ofPageSrc) && /Sent \(awaiting signature\)/.test(ofPageSrc));
+need("E2: org picker hides test orgs by default and shows the reason", /Include test organizations/.test(ofPageSrc) && /block_reason/.test(ofPageSrc));
+need("E3: the ZP-OF number is the main contract ID; customer reference is separate and optional", /order_form_number/.test(ofPageSrc) && /Customer ref/.test(ofPageSrc) && /\(optional\)/.test(read("components/superAdmin/orderForms/ContractTermsForm.jsx")));
+need("E4/E8: needs-attention bar, uninvoiced count, Signed PDF missing chip", /uninvoiced contract/.test(ofPageSrc) && /Signed PDF missing/.test(ofPageSrc) && /Invoice due/.test(ofPageSrc));
+need("E5: issue-invoice modal shows due terms, locked currency, differs warning, tax preview, recipients", /Differs from contract price/.test(cDrawer) && /readOnly/.test(cDrawer) && /Tax \(not configured\)/.test(cDrawer) && /Will be emailed to/.test(cDrawer) && /-day terms/.test(cDrawer));
+need("E6: invoice rows have Number, Issued, Due, Amount, Paid on, Status and View/Download/Resend/Mark paid/Credit note", ["Number", "Issued", "Due", "Paid on", "Status"].every((h) => cDrawer.includes(`>${h}</th>`)) && ["View", "Resend", "Mark paid", "Credit note"].every((t) => cDrawer.includes(t)));
+need("E7: mark paid asks date, method, reference, reason and offers the receipt email through the confirm dialog", /Payment date/.test(cDrawer) && /Method/.test(cDrawer) && /Reason \(required, audited\)/.test(cDrawer) && /Mark paid &amp; email receipt/.test(cDrawer));
+need("E7: statuses read Outstanding / Paid / Overdue / Credited", ["Outstanding", "Overdue", "Credited", "Paid"].every((w) => read("components/superAdmin/orderForms/orderFormTerms.js").includes(`"${w}"`)));
+
+need("E9: the ended-contract drawer says what the organization became", /org_status_after/.test(cDrawer) && /After the contract ended/.test(cDrawer));
+need("E10: every drawer action reloads the drawer and the list", /const done = \(\) => \{ setDialog\(null\); load\(\); onChanged\?\.\(\); \}/.test(cDrawer));
+
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
   process.exit(1);

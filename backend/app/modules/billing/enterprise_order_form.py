@@ -537,7 +537,7 @@ def end_order_form(db: Session, organization_id: int, *, actor_user_id: int, rea
 def issue_contract_invoice(
     db: Session, organization_id: int, *, actor_user_id: int, period_start: date, period_end: date,
     amount: Optional[Decimal] = None, currency: Optional[str] = None, note: str = "",
-    due_date: Optional[date] = None, send_email: bool = True,
+    due_date: Optional[date] = None, send_email: bool = True, due_date_reason: str = "",
 ):
     """A Zoiko invoice (ZP-INV) for one contract period: a BillingInvoice row
     (OPEN - outstanding until marked paid) plus its numbered PDF, emailed to
@@ -552,6 +552,13 @@ def issue_contract_invoice(
         raise BadRequestException("The period end must not be before the period start.")
     default_currency, default_amount = invoice_amount_for_period(form)
     amount = _decimal(amount) if amount is not None else default_amount
+    # E5: an amount that is not the contract's price for the period needs a note saying why; a due date that is not the
+    # normal terms needs a reason. Both are kept in the audit row.
+    if amount is not None and default_amount is not None and amount != default_amount and not (note or "").strip():
+        raise BadRequestException(f"The amount differs from the contract price ({default_amount}). Add a note saying why.")
+    default_due = payment_terms.due_date_for(db, date.today(), form)
+    if due_date is not None and due_date != default_due and len((due_date_reason or "").strip()) < 5:
+        raise BadRequestException(f"The due date differs from the normal terms ({default_due.isoformat()}). Give a reason.")
     currency = (currency or default_currency or "").upper() or None
     if amount is None or amount <= 0:
         raise BadRequestException("Enter the invoice amount: the contract has no readable price.")
@@ -562,14 +569,15 @@ def issue_contract_invoice(
     from app.modules.organizations.models import Organization
     _org = db.query(Organization).filter(Organization.id == organization_id).first()
     _entity, _rule, tax = tax_rules.for_organization(db, _org, currency, amount)   # H2: the Super Admin's rule, never invented
-    description = (f"Enterprise contract {form.contract_reference} - "
+    _ref = form.contract_reference if (form.contract_reference or "-").strip() not in ("", "-") else "order form"
+    description = (f"Enterprise contract {_ref} - "
                    f"{period_start.strftime('%d %b %Y')} to {period_end.strftime('%d %b %Y')}")
     invoice = BillingInvoice(
         organization_id=organization_id, subscription_id=sub.id if sub else None, stripe_invoice_id=None,
         status="OPEN", total=amount + tax, tax_amount=tax, subtotal=amount, currency=currency,
         issued_at=datetime.utcnow(),
         # Issue date + the order form's terms (else the Super Admin default, 30 days); the admin can set an explicit date.
-        due_date=due_date or payment_terms.due_date_for(db, date.today(), form),
+        due_date=due_date or default_due,
     )
     db.add(invoice)
     db.flush()
@@ -579,7 +587,9 @@ def issue_contract_invoice(
         organization_id=organization_id, actor_user_id=actor_user_id, event_type="CONTRACT_INVOICE_ISSUED",
         payload={"invoice_id": invoice.id, "contract_reference": form.contract_reference,
                  "period_start": period_start.isoformat(), "period_end": period_end.isoformat(),
-                 "amount": str(amount), "tax_amount": str(tax), "currency": currency},
+                 "amount": str(amount), "tax_amount": str(tax), "currency": currency,
+                 "differs_from_contract_price": bool(default_amount is not None and amount != default_amount),
+                 "due_date": (due_date or default_due).isoformat(), "due_date_reason": (due_date_reason or "").strip() or None},
     ))
     db.commit()
     document = documents.issue_document(
@@ -600,10 +610,19 @@ def issue_contract_invoice(
     return invoice, document
 
 
+PAYMENT_METHODS = {"bank_transfer": "Bank transfer", "card": "Card", "other": "Other"}
+
+
 def mark_invoice_paid(db: Session, organization_id: int, invoice_id: int, *, actor_user_id: int,
-                      paid_on: Optional[date] = None, payment_reference: str = ""):
-    """A manually billed invoice (no Stripe id) was paid: OPEN -> PAID."""
-    from app.modules.billing.models import BillingInvoice
+                      paid_on: Optional[date] = None, payment_reference: str = "", method: Optional[str] = None,
+                      reason: str = "", send_email: Optional[bool] = None):
+    """A manually billed invoice (no Stripe id) was paid: OPEN -> PAID (E7).
+
+    Needs the payment date, method and a reason (reference is required for a bank transfer). It sets the paid date,
+    issues a ZP-RCT receipt (kept in Documents), rings the bell for the org admins and - only when `send_email` is True -
+    emails the receipt. Returns (invoice, receipt_document)."""
+    from app.modules.billing import documents, inapp, notifications
+    from app.modules.billing.models import BillingDocumentKind, BillingInvoice
 
     invoice = (db.query(BillingInvoice)
                .filter(BillingInvoice.id == invoice_id, BillingInvoice.organization_id == organization_id).first())
@@ -615,17 +634,49 @@ def mark_invoice_paid(db: Session, organization_id: int, invoice_id: int, *, act
         raise BadRequestException("This invoice is already paid.")
     if invoice.status not in ("OPEN", "PAST_DUE", "OVERDUE"):
         raise BadRequestException(f"An invoice in status {invoice.status} cannot be marked paid.")
+    if paid_on is None:
+        raise BadRequestException("Enter the date the payment was received.")
+    if paid_on > date.today():
+        raise BadRequestException("The payment date cannot be in the future.")
+    if invoice.issued_at and paid_on < invoice.issued_at.date():
+        raise BadRequestException("The payment date cannot be before the invoice was issued.")
+    if method not in PAYMENT_METHODS:
+        raise BadRequestException("Choose how it was paid: bank transfer, card or other.")
+    reference = (payment_reference or "").strip()[:200]
+    if method == "bank_transfer" and not reference:
+        raise BadRequestException("Enter the bank transfer reference.")
+    reason = (reason or "").strip()
+    if len(reason) < 5:
+        raise BadRequestException("Give a reason (for example how the payment was confirmed), at least 5 characters.")
+    if send_email is None:
+        raise BadRequestException("Say explicitly whether to email the receipt: send_email must be true or false.")
+
     invoice.status = "PAID"
-    invoice.paid_at = (datetime.combine(paid_on, datetime.min.time()) if paid_on else datetime.utcnow())
+    invoice.paid_at = datetime.combine(paid_on, datetime.min.time())
     db.add(invoice)
     db.add(BillingCommercialAuditEvent(
         organization_id=organization_id, actor_user_id=actor_user_id, event_type="CONTRACT_INVOICE_PAID",
-        payload={"invoice_id": invoice.id, "paid_on": (paid_on or date.today()).isoformat(),
-                 "payment_reference": (payment_reference or "").strip()[:200]},
+        payload={"invoice_id": invoice.id, "paid_on": paid_on.isoformat(), "method": method,
+                 "payment_reference": reference, "reason": reason, "receipt_emailed": bool(send_email)},
     ))
     db.commit()
+    net = Decimal(str(invoice.total or 0)) - Decimal(str(invoice.tax_amount or 0))
+    receipt = documents.issue_document(
+        db, organization_id=organization_id, kind=BillingDocumentKind.RECEIPT.value, currency=invoice.currency,
+        lines=[{"description": f"Payment received for invoice {invoice.number or '#' + str(invoice.id)}", "quantity": 1, "amount": net}],
+        tax_amount=Decimal(str(invoice.tax_amount or 0)), issued_at=datetime.utcnow(),
+        reference=invoice.number, note=f"Paid on {paid_on.strftime('%d %b %Y')} by {PAYMENT_METHODS[method]}"
+        + (f". Reference: {reference}" if reference else "") + ".",
+        billing_invoice_id=invoice.id, actor_user_id=actor_user_id,
+    )
+    inapp.notify_org_admins(db, organization_id, kind="payment_received", title=f"Payment received: {invoice.currency} {invoice.total}",
+                            body=f"Invoice {invoice.number or '#' + str(invoice.id)} is paid. Receipt {receipt.number}.",
+                            link="/organization-admin/subscription", dedupe_key=f"receipt:{invoice.id}")
+    db.commit()
+    if send_email:
+        notifications.safe_notify(notifications.notify_payment_receipt, db, receipt, invoice, actor_user_id=actor_user_id)
     db.refresh(invoice)
-    return invoice
+    return invoice, receipt
 
 
 # ── Signed contract file ─────────────────────────────────────────────────
@@ -693,6 +744,40 @@ def _money(value) -> Optional[str]:
     return str(value) if value is not None else None
 
 
+def _ended_org_status(sub) -> dict:
+    """E9: what the organization became when its contract ended. A cancelled subscription blocks adding employees and running
+    payroll (require_active_subscription) until the customer chooses a plan or starts the free evaluation."""
+    st = (sub.status if sub is not None else "NONE")
+    return {"subscription_status": st, "restricted": st not in ("ACTIVE", "PAST_DUE", "INCOMPLETE", "TRIALING"),
+            "text": ("Subscription cancelled. The workspace is restricted: the customer must choose a plan (or start the free evaluation) "
+                     "to add employees and run payroll again." if st not in ("ACTIVE", "PAST_DUE", "INCOMPLETE", "TRIALING")
+                     else f"Subscription is {st.lower().replace('_', ' ')}.")}
+
+
+_FREQUENCY_MONTHS = {"monthly": 1, "quarterly": 3, "annual": 12, "yearly": 12}
+
+
+def _invoice_due_reason(form, status, terms, org_invoices, today: date) -> Optional[str]:
+    """E4: an accepted, running contract with a price that needs its next invoice. "never_invoiced" = nothing issued since the
+    term started; "period_elapsed" = the last invoice's billing period (per the billing frequency) is over."""
+    if form.acceptance_status not in (None, ACCEPTED) or status in (STATUS_ENDED, STATUS_NOT_STARTED):
+        return None
+    if not terms.get("amount") or Decimal(str(terms["amount"])) <= 0 or not form.term_start or form.term_start > today:
+        return None
+    real = [i for i in org_invoices if i.status not in ("VOID",)]
+    if not real:
+        return "never_invoiced"
+    months = _FREQUENCY_MONTHS.get(terms.get("frequency") or "")
+    if not months:
+        return None
+    last = max((i.issued_at for i in real if i.issued_at), default=None)
+    if last is None:
+        return None
+    m = last.month - 1 + months
+    covered_until = date(last.year + m // 12, m % 12 + 1, min(last.day, 28))
+    return "period_elapsed" if covered_until <= today and (form.term_end is None or covered_until < form.term_end) else None
+
+
 def order_form_summaries(db: Session, today: Optional[date] = None, include_test: bool = False) -> list[dict]:
     """Every order form with its contract status, value, invoices and the
     name of whoever recorded it - newest first."""
@@ -717,6 +802,11 @@ def order_form_summaries(db: Session, today: Optional[date] = None, include_test
                                                   BillingDocument.organization_id.in_(org_ids)).all()
                                           if org_ids else [])}
     names = _user_names(db, [form.signed_by for form, _ in rows])
+    of_numbers: dict[int, str] = {}                                    # E3: newest ZP-OF number per order form
+    for d in (db.query(BillingDocument).filter(BillingDocument.kind == "order_form", BillingDocument.number.isnot(None),
+                                               BillingDocument.order_form_id.in_([f.id for f, _ in rows]))
+              .order_by(BillingDocument.id.asc()).all() if rows else []):
+        of_numbers[d.order_form_id] = d.number
     out = []
     for form, org in rows:
         status, days_left = contract_status(form, subs.get(form.organization_id), today)
@@ -729,13 +819,20 @@ def order_form_summaries(db: Session, today: Optional[date] = None, include_test
             if inv.status in ("OPEN", "PAST_DUE", "OVERDUE"):
                 cur = (inv.currency or "").upper()
                 outstanding[cur] = outstanding.get(cur, Decimal("0")) + Decimal(inv.total or 0)
+        due_reason = _invoice_due_reason(form, status, terms, org_invoices, today or date.today())
         out.append({
             "id": form.id,
             "organization_id": form.organization_id,
             "organization_name": org.organization_name,
             "organization_code": org.organization_code,
             "is_test_org": bool(org.is_test_org),
-            "contract_reference": form.contract_reference,
+            "contract_reference": form.contract_reference,             # the customer's own reference (optional text)
+            "order_form_number": of_numbers.get(form.id),              # E3: the ZP-OF-YYYY-NNNNNN number = the contract ID
+            "invoice_due": due_reason is not None,                 # E4
+            "invoice_due_reason": due_reason,
+            "uninvoiced": due_reason == "never_invoiced",
+            "org_status_after": (_ended_org_status(subs.get(form.organization_id)) if status == STATUS_ENDED else None),   # E9
+            "signed_pdf_missing": form.acceptance_status in (None, ACCEPTED) and form.organization_id not in signed,   # E8
             "negotiated_scale_limits": form.negotiated_scale_limits or {},
             "negotiated_price_terms": form.negotiated_price_terms or {},
             "term_start": form.term_start.isoformat() if form.term_start else None,
@@ -773,11 +870,11 @@ def order_form_history(db: Session, organization_id: int) -> dict:
                 .filter(BillingInvoice.organization_id == organization_id, BillingInvoice.stripe_invoice_id.is_(None))
                 .order_by(BillingInvoice.issued_at.desc()).all())
     inv_docs = {d.billing_invoice_id: d for d in db.query(BillingDocument)
-                .filter(BillingDocument.organization_id == organization_id,
+                .filter(BillingDocument.organization_id == organization_id, BillingDocument.kind == "invoice",
                         BillingDocument.billing_invoice_id.isnot(None)).all()}
     docs = (db.query(BillingDocument)
             .filter(BillingDocument.organization_id == organization_id,
-                    BillingDocument.kind.in_(("order_form", SIGNED_CONTRACT_KIND, "invoice")),
+                    BillingDocument.kind.in_(("order_form", SIGNED_CONTRACT_KIND, "invoice", "receipt", "credit_note")),
                     BillingDocument.source != "stripe")
             .order_by(BillingDocument.issued_at.desc(), BillingDocument.id.desc()).all())
     return {
@@ -788,6 +885,10 @@ def order_form_history(db: Session, organization_id: int) -> dict:
         } for e in events],
         "invoices": [{
             "id": i.id, "status": i.status, "total": str(i.total), "currency": i.currency,
+            "subtotal": str(i.subtotal if i.subtotal is not None else i.total), "tax_amount": str(i.tax_amount or 0),
+            "amount_credited": str(i.amount_credited or 0),
+            "due_date": i.due_date.isoformat() if i.due_date else None,
+            "paid_at": i.paid_at.isoformat() + "Z" if i.paid_at else None,
             "issued_at": i.issued_at.isoformat() + "Z" if i.issued_at else None,
             "document_id": inv_docs[i.id].id if i.id in inv_docs else None,
             "document_number": inv_docs[i.id].number if i.id in inv_docs else None,
@@ -846,7 +947,7 @@ def list_order_form_eligibility(db: Session) -> list[dict]:
     from app.modules.organizations.models import Organization
 
     subs = {s.organization_id: s for s in db.query(BillingSubscription).all()}
-    forms = {f.organization_id for f in db.query(Eof).all()}
+    forms = {f.organization_id: f for f in db.query(Eof).all()}
     countries_in_use: dict[int, int] = {}
     for (org_id,) in db.query(OrganizationJurisdiction.organization_id).filter(
             OrganizationJurisdiction.status == OrganizationJurisdictionStatus.ACTIVE.value).all():
@@ -856,7 +957,14 @@ def list_order_form_eligibility(db: Session) -> list[dict]:
     for org in db.query(Organization).order_by(Organization.organization_name).all():
         reason = None
         if org.id in forms:
-            reason = "Already has an Enterprise Order Form on file."
+            f = forms[org.id]
+            if f.acceptance_status in (DRAFT, SENT):
+                reason = f"Already has a {f.acceptance_status.lower()} order form ({f.contract_reference}). Open it from the list."
+            else:
+                st, _days = contract_status(f, subs.get(org.id), date.today())
+                reason = (f"Active contract until {f.term_end.strftime('%d %b %Y')} ({f.contract_reference})." if st != STATUS_ENDED and f.term_end
+                          else f"Has an order form on file ({f.contract_reference}); open it from the list to amend or renew."
+                          if st != STATUS_ENDED else f"Contract {f.contract_reference} has ended; renew it from the list.")
         else:
             sub = subs.get(org.id)
             if sub is not None and sub.billing_authority != BillingAuthority.ENTERPRISE_ORDER_FORM.value:
@@ -869,6 +977,7 @@ def list_order_form_eligibility(db: Session) -> list[dict]:
                 "organization_id": org.id,
                 "organization_name": org.organization_name,
                 "organization_code": org.organization_code,
+                "is_test_org": bool(org.is_test_org),
                 "country": org.country,
                 "currency": org.currency,
                 "countries_in_use": max(1, countries_in_use.get(org.id, 0)),

@@ -34,16 +34,16 @@ export default function ContractTermsForm({ value, onChange, errors = {}, warnin
 
   return (
     <div className="space-y-4">
-      <Section title="Contract" subtitle="As written on the signed order form.">
+      <Section title="Contract" subtitle="The contract ID is the ZP-OF number Zoiko issues automatically. Add the customer's own reference only if they have one.">
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block sm:col-span-2">
-            <span className={labelCls}>Contract reference *</span>
+            <span className={labelCls}>Customer&apos;s own reference (optional)</span>
             <input
               type="text"
               value={value.contract_reference}
               onChange={(e) => set({ contract_reference: e.target.value })}
               maxLength={100}
-              placeholder="e.g. OF-2026-0001"
+              placeholder="Their PO or contract number, if they have one"
               className={inputCls}
               aria-invalid={Boolean(errors.contract_reference)}
             />

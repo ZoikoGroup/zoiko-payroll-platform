@@ -105,7 +105,7 @@ export function emptyTerms(defaults = {}) {
 export function termsFromOrderForm(row) {
   const limits = row?.negotiated_scale_limits || {};
   const state = emptyTerms();
-  state.contract_reference = row?.contract_reference || "";
+  state.contract_reference = row?.contract_reference && row.contract_reference !== "-" ? row.contract_reference : "";
   state.term_start = row?.term_start || state.term_start;
   state.term_end = row?.term_end || "";
   state.open_ended = !row?.term_end;
@@ -154,7 +154,6 @@ export function readPrice(terms) {
 // Problems that would make the contract wrong - shown before submit.
 export function validateTerms(state, { countriesInUse } = {}) {
   const errors = {};
-  if (!state.contract_reference.trim()) errors.contract_reference = "Enter the contract reference.";
   if (!state.term_start) errors.term_start = "Choose the start date.";
   if (!state.open_ended) {
     if (!state.term_end) errors.term_end = "Choose the end date, or mark the contract as open-ended.";
@@ -195,7 +194,7 @@ export function payloadFromTerms(state) {
     ? { complimentary: true, complimentary_reason: state.complimentary_reason.trim() }
     : { amount: Number(state.amount), currency: state.currency, billing_frequency: state.frequency };
   return {
-    contract_reference: state.contract_reference.trim(),
+    contract_reference: state.contract_reference.trim() || "-",    // E3: the customer's own reference is optional
     negotiated_scale_limits: limits,
     negotiated_price_terms: price,
     term_start: state.term_start,
@@ -269,4 +268,14 @@ export function statusDetail(row) {
   if (d < 0) return `Ended ${Math.abs(d)} day${Math.abs(d) === 1 ? "" : "s"} ago`;
   if (d === 0) return "Ends today";
   return `Ends in ${d} day${d === 1 ? "" : "s"}`;
+}
+
+export function invoiceStatus(inv, today = new Date().toISOString().slice(0, 10)) {
+  const st = (inv.status || "").toUpperCase();
+  if (st === "PAID") return { label: "Paid", pill: "active" };
+  if (st === "CREDITED") return { label: "Credited", pill: "approved" };
+  if (st === "VOID") return { label: "Void", pill: "inactive" };
+  if (st === "FAILED") return { label: "Payment failed", pill: "rejected" };
+  const overdue = st === "PAST_DUE" || st === "OVERDUE" || (inv.due_date && inv.due_date < today);
+  return overdue ? { label: "Overdue", pill: "rejected", red: true } : { label: "Outstanding", pill: "pending" };
 }

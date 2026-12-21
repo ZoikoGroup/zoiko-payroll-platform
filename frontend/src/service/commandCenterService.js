@@ -338,3 +338,7 @@ export const updateIssuingEntities = (entities, reason) =>
 export const getTaxRules = () => apiFetch("/api/super-admin/billing/tax-rules");
 export const updateTaxRules = (rules, reason) =>
   apiFetch("/api/super-admin/billing/tax-rules", { method: "PUT", body: { rules, reason } });
+
+// E5: what a contract invoice would look like (due date, tax line, issuing entity). Nothing is created or sent.
+export const getInvoicePreview = (organizationId, amount) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/invoice-preview`, { params: { amount } });

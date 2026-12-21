@@ -25868,6 +25868,22 @@
    "overridden": false
   },
   {
+   "method": "GET",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/invoice-preview",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "invoice-preview",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "POST",
    "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/send",
    "data_class": "platform",

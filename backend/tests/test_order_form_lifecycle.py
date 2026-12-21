@@ -173,12 +173,21 @@ def test_contract_invoice_is_outstanding_until_marked_paid(db, contract, actor):
     assert document.number.startswith("ZP-INV-") and document.billing_invoice_id == invoice.id
     assert document.order_form_id == contract.id
 
-    paid = eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id,
-                                 payment_reference="TRX-1")
-    assert paid.status == "PAID"
-    assert _events(db, contract.organization_id, "CONTRACT_INVOICE_PAID")[0].payload["payment_reference"] == "TRX-1"
+    ok = dict(actor_user_id=actor.id, paid_on=date.today(), method="bank_transfer", payment_reference="TRX-1",
+              reason="Bank statement checked", send_email=False)
+    for bad in (dict(ok, paid_on=None), dict(ok, paid_on=date.today() + timedelta(days=1)), dict(ok, method=None),
+                dict(ok, method="cheque"), dict(ok, payment_reference=""), dict(ok, reason="no"), dict(ok, send_email=None)):
+        with pytest.raises(AppException):                                      # E7: date, method, reference, reason, explicit send flag
+            eof.mark_invoice_paid(db, contract.organization_id, invoice.id, **bad)
+    db.refresh(invoice)
+    assert invoice.status == "OPEN"
+    paid, receipt = eof.mark_invoice_paid(db, contract.organization_id, invoice.id, **ok)
+    assert paid.status == "PAID" and paid.paid_at.date() == date.today()
+    assert receipt.kind == "receipt" and receipt.number.startswith("ZP-RCT-") and receipt.billing_invoice_id == invoice.id
+    ev = _events(db, contract.organization_id, "CONTRACT_INVOICE_PAID")[0].payload
+    assert ev["payment_reference"] == "TRX-1" and ev["method"] == "bank_transfer" and ev["reason"] == "Bank statement checked"
     with pytest.raises(AppException):
-        eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id)
+        eof.mark_invoice_paid(db, contract.organization_id, invoice.id, **ok)
 
 
 def test_card_invoices_cannot_be_marked_paid(db, contract, actor):
@@ -187,7 +196,8 @@ def test_card_invoices_cannot_be_marked_paid(db, contract, actor):
     db.add(card)
     db.commit()
     with pytest.raises(AppException):
-        eof.mark_invoice_paid(db, contract.organization_id, card.id, actor_user_id=actor.id)
+        eof.mark_invoice_paid(db, contract.organization_id, card.id, actor_user_id=actor.id, paid_on=date.today(),
+                              method="other", reason="should not be allowed", send_email=False)
 
 
 def test_invoice_without_a_readable_price_needs_an_amount(db, organization, actor):
@@ -287,8 +297,9 @@ def test_contract_invoice_carries_number_due_date_paid_date_and_rings_the_bell(d
     assert invoice.due_date == due and invoice.subtotal == invoice.total and invoice.paid_at is None
     bell = db.query(InAppNotification).filter_by(user_id=admin.id).all()
     assert len(bell) == 1 and bell[0].kind == "invoice_issued" and invoice.number in bell[0].title
-    eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id, paid_on=date(2026, 12, 2))
-    assert invoice.paid_at.date() == date(2026, 12, 2)
+    eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id, paid_on=date.today(),
+                          method="other", reason="Confirmed by phone", send_email=False)
+    assert invoice.paid_at.date() == date.today()
     with pytest.raises(ValueError, match="credit note"):          # issued invoices are credited, never edited
         invoice.total = Decimal("1")
         db.commit()
@@ -509,7 +520,7 @@ def _pdf_text(document):
 
 def _issue(db, contract, actor, amount="1000.00"):
     return eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id, amount=Decimal(amount),
-                                      currency="USD", period_start=contract.term_start,
+                                      currency="USD", period_start=contract.term_start, note="Test amount",
                                       period_end=contract.term_start + timedelta(days=29), send_email=False)
 
 
@@ -585,3 +596,51 @@ def test_h2_a_credit_note_reverses_tax_proportionally_and_cannot_exceed_what_is_
     # the cap works on the tax-inclusive total (the rule used by the credit-note endpoint)
     from app.modules.billing.admin_router import credit_note_remaining_cents
     assert credit_note_remaining_cents(db, inv) == 118000
+
+
+# ── E4 / E8: invoice-due alert, uninvoiced contracts, signed PDF missing ─────────────────────────────────────────────
+def _summary(db, contract):
+    return next(r for r in eof.order_form_summaries(db) if r["id"] == contract.id)
+
+
+def test_e4_e8_uninvoiced_contract_is_flagged_and_clears_after_the_first_invoice(db, contract, actor):
+    row = _summary(db, contract)
+    assert row["uninvoiced"] is True and row["invoice_due"] is True and row["invoice_due_reason"] == "never_invoiced"
+    assert row["signed_pdf_missing"] is True                                   # no signed PDF stored yet
+    eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id, send_email=False,
+                               period_start=contract.term_start, period_end=contract.term_start + timedelta(days=364))
+    row = _summary(db, contract)
+    assert row["uninvoiced"] is False and row["invoice_due"] is False          # annual invoice covers the next 12 months
+    eof.store_signed_contract(db, contract.organization_id, data=b"%PDF-1.4 test", filename="signed.pdf", actor_user_id=actor.id)
+    assert _summary(db, contract)["signed_pdf_missing"] is False
+
+
+def test_e2_e3_picker_reason_names_the_active_contract_and_the_zp_of_number_is_the_contract_id(db, contract, organization):
+    row = next(r for r in eof.order_form_summaries(db) if r["id"] == contract.id)
+    assert row["order_form_number"] and row["order_form_number"].startswith("ZP-OF-")
+    item = next(i for i in eof.list_order_form_eligibility(db) if i["organization_id"] == organization.id)
+    assert item["eligible"] is False and "Active contract until" in item["block_reason"] and "is_test_org" in item
+
+
+def test_e5_a_changed_amount_needs_a_note_and_a_changed_due_date_needs_a_reason(db, contract, actor):
+    base = dict(actor_user_id=actor.id, period_start=contract.term_start, period_end=contract.term_start + timedelta(days=364), send_email=False)
+    with pytest.raises(AppException):                                          # differs from the contract price, no note
+        eof.issue_contract_invoice(db, contract.organization_id, amount=Decimal("5.00"), **base)
+    with pytest.raises(AppException):                                          # due date differs from the 30-day terms, no reason
+        eof.issue_contract_invoice(db, contract.organization_id, due_date=date.today() + timedelta(days=90), **base)
+    inv, _ = eof.issue_contract_invoice(db, contract.organization_id, amount=Decimal("5.00"), note="Pro-rated first period",
+                                        due_date=date.today() + timedelta(days=90), due_date_reason="Customer asked for 90 days", **base)
+    assert inv.due_date == date.today() + timedelta(days=90)
+    ev = _events(db, contract.organization_id, "CONTRACT_INVOICE_ISSUED")[0].payload
+    assert ev["differs_from_contract_price"] is True and ev["due_date_reason"] == "Customer asked for 90 days"
+
+
+def test_e9_an_ended_contract_leaves_the_org_restricted_not_with_full_access_and_no_plan(db, contract, actor, organization):
+    from app.core.exceptions import ForbiddenException
+    from app.modules.billing import entitlements
+    eof.end_order_form(db, contract.organization_id, actor_user_id=actor.id, reason="Customer left")
+    row = next(r for r in eof.order_form_summaries(db) if r["id"] == contract.id)
+    assert row["status"] == "ended" and row["org_status_after"]["restricted"] is True
+    assert row["org_status_after"]["subscription_status"] == "CANCELLED" and "choose a plan" in row["org_status_after"]["text"]
+    with pytest.raises(ForbiddenException):                                   # the real gate: no employees / payroll runs
+        entitlements.require_active_subscription(organization_id=organization.id, db=db)
