@@ -2,7 +2,7 @@
 -- Run against the target database and review each row by hand (Stripe dashboard + the org's audit trail). A row is a lead, not proof.
 -- "Paid plan" = the plan has a PUBLISHED catalog price above 0. Contract (order form) organizations are excluded on purpose.
 
--- 1. Orgs ACTIVE or TRIALING on a paid plan with NO Stripe subscription, NO paid invoice in the current period and NO order form. expect 0 rows
+-- 1. Orgs ACTIVE or PAST_DUE on a paid plan (a trial is free by design and not listed) with NO Stripe subscription, NO paid invoice in the current period and NO order form. expect 0 rows
 SELECT o.id AS organization_id, o.organization_name, s.status, p.code AS plan_code, s.stripe_subscription_id,
        s.current_period_start, s.current_period_end, s.billing_authority
 FROM billing_subscriptions s
