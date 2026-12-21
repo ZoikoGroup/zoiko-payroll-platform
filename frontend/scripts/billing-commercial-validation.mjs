@@ -53,6 +53,15 @@ need("B1: Subscriptions CSV exports the server segment", /key: "segment", label:
 need("B1: Revenue CSV derives its status from the server segment", /p\.segment === "free_plan"/.test(rev) && /p\.segment === "contract"/.test(rev));
 need("B1: Revenue trial lists split by the server segment", /t\.segment !== "trial_ended"/.test(rev) && /t\.segment === "trial_ended"/.test(rev));
 
+// ── C1: no "Not set" in the plan forms; every limit is a number or Unlimited; features are On/Off switches ──────────
+const plans = read("pages/SuperAdmin/PlansEntitlementsPage.jsx");
+need("C1: no 'Not set' option or placeholder", !/Not set/.test(plans.replace(/\/\/[^\n]*/g, "")));
+need("C1: limits are number-or-Unlimited and required", /required=\{v\.mode === "number"\}/.test(plans) && /Unlimited/.test(plans));
+need("C1: features are On/Off switches", /role="switch"/.test(plans));
+need("C1: the payload sends 'unlimited' / 'on' / 'off', never null", /"unlimited" : Number/.test(plans) && /"on" : "off"/.test(plans));
+need("C1: the form refuses to submit with a missing limit", (plans.match(/Every limit needs a number or Unlimited/g) || []).length >= 2);
+need("A4: the raw 'Add entitlement flag' panel is gone", !/Add Entitlement Flag/.test(plans) && !/Plan Version ID/.test(plans));
+
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
   process.exit(1);

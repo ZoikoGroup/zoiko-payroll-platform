@@ -50,6 +50,8 @@ def build_entitlement_matrix(db: Session) -> dict:
     all_keys: dict[str, Optional[str]] = {}
     for f in db.query(BillingEntitlementFlag).all():
         flags_by_version.setdefault(f.plan_version_id, {})[f.feature_key] = f.limit_value
+    # C2/C3: legacy spellings (max_payroll_schedules) are the same entitlement as the canonical key.
+    flags_by_version = {vid: feature_keys.canonical_flags(flags) for vid, flags in flags_by_version.items()}
 
     keys = []
     seen = set()

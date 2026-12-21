@@ -130,9 +130,15 @@ def headers2(client):
 _BASE = "/api/super-admin/billing"
 
 
+def _flags(**over):
+    """C1: the Create-plan form sends EVERY limit (a number or "unlimited") and EVERY feature ("on"/"off")."""
+    return {"max_entities": 2, "max_jurisdictions": 1, "max_schedules": 2, "max_billable_worker_months": "unlimited",
+            "multi_entity": "on", "multi_currency": "off", "api_access": "off", "assist": "off", "payroll_runs": "on",
+            **over}
+
+
 def _create(client, headers, code="STARTER_X", **over):
-    body = {"code": code, "name": "Starter X", "monthly_price": "19.00", "currency": "USD",
-            "flags": {"max_entities": 2, "max_jurisdictions": 1, "multi_entity": None, "api_access": 0}, **over}
+    body = {"code": code, "name": "Starter X", "monthly_price": "19.00", "currency": "USD", "flags": _flags(), **over}
     return client.post(f"{_BASE}/plans/with-draft", json=body, headers=headers)
 
 
@@ -153,8 +159,8 @@ def test_create_plan_form_makes_plan_draft_version_limits_and_draft_price(client
 def test_create_plan_rejects_bad_code_duplicate_unknown_feature_and_bad_limit(client, headers):
     assert _create(client, headers, code="bad code").status_code == 400
     assert _create(client, headers, code="STARTER_X").status_code in (400, 409)        # duplicate (after test above)
-    assert _create(client, headers, code="STARTER_Y", flags={"nonsense": 1}).status_code == 400
-    assert _create(client, headers, code="STARTER_Z", flags={"max_entities": -3}).status_code == 400
+    assert _create(client, headers, code="STARTER_Y", flags=_flags(nonsense=1)).status_code == 400
+    assert _create(client, headers, code="STARTER_Z", flags=_flags(max_entities=-3)).status_code == 400
 
 
 def test_second_admin_approves_and_publishes_version_and_price_not_the_author(client, headers, headers2):
@@ -177,7 +183,7 @@ def test_edit_makes_a_new_draft_copy_and_what_changed_lists_only_the_differences
     v1 = out["version"]["id"]
     client.put(f"{_BASE}/plan-versions/{v1}/status", json={"status": "APPROVED"}, headers=headers2)
     client.put(f"{_BASE}/plan-versions/{v1}/status", json={"status": "PUBLISHED"}, headers=headers2)
-    r = client.post(f"{_BASE}/plan-versions/{v1}/clone", json={"changes": {"max_entities": 5, "assist": None}}, headers=headers)
+    r = client.post(f"{_BASE}/plan-versions/{v1}/clone", json={"changes": {"max_entities": 5, "assist": "on"}}, headers=headers)
     assert r.status_code == 200, r.text
     v2 = r.json()
     assert v2["version"] == 2 and v2["status"] == "DRAFT"
@@ -185,7 +191,7 @@ def test_edit_makes_a_new_draft_copy_and_what_changed_lists_only_the_differences
     diff = client.get(f"{_BASE}/plan-versions/{v2['id']}/changes", headers=headers).json()
     assert diff["compared_with"] == 1
     got = {c["key"]: (c["from"], c["to"]) for c in diff["changes"]}
-    assert got == {"max_entities": (2, 5), "assist": ("absent", None)}         # nothing else changed
+    assert got == {"max_entities": (2, 5), "assist": (0, None)}         # nothing else changed
     assert all(c["label"] for c in diff["changes"])
 
 
@@ -200,3 +206,36 @@ def test_create_plan_is_all_or_nothing_a_failing_price_leaves_no_plan_or_version
     finally:
         s.close()
     assert _create(client, headers, code="ATOMIC_X").status_code == 200        # the code is still free
+
+
+def test_c1_an_empty_limit_or_feature_is_refused_never_saved_as_unlimited(client, headers):
+    """NULL in the entitlement table means unlimited, so an empty field must be a 400, not a silent unlimited."""
+    for i, bad in enumerate([None, "", "  ", "abc", 1.5, True]):
+        r = _create(client, headers, code=f"C1_EMPTY_{i}", flags=_flags(max_entities=bad))
+        assert r.status_code == 400, (bad, r.text)
+        assert "max_entities" in r.text or "Legal entities" in r.text
+    assert _create(client, headers, code="C1_FEAT", flags=_flags(assist=None)).status_code == 400
+    assert _create(client, headers, code="C1_FEAT2", flags=_flags(assist="maybe")).status_code == 400
+    # a missing field is refused too (every limit and feature is required)
+    partial = {k: v for k, v in _flags().items() if k != "max_jurisdictions"}
+    r = _create(client, headers, code="C1_MISSING", flags=partial)
+    assert r.status_code == 400 and "Missing" in r.text
+    # nothing was created by any refused attempt
+    s = SessionLocal()
+    try:
+        from app.modules.billing.models import BillingPlan as _P
+        assert s.query(_P).filter(_P.code.like("C1_%")).count() == 0
+    finally:
+        s.close()
+    # an explicit Unlimited is accepted and stored as unlimited
+    assert _create(client, headers, code="C1_OK", flags=_flags(max_entities="unlimited")).status_code == 200
+    col = next(c for c in client.get(f"{_BASE}/entitlement-matrix", headers=headers).json()["columns"] if c["plan_code"] == "C1_OK")
+    assert col["cells"]["max_entities"]["state"] == "unlimited"
+
+
+def test_c1_edit_draft_refuses_an_empty_field(client, headers, headers2):
+    v1 = _create(client, headers, code="C1_EDIT").json()["version"]["id"]
+    for bad in (None, ""):
+        r = client.post(f"{_BASE}/plan-versions/{v1}/clone", json={"changes": {"max_entities": bad}}, headers=headers)
+        assert r.status_code == 400, (bad, r.text)
+    assert client.post(f"{_BASE}/plan-versions/{v1}/clone", json={"changes": {"max_entities": 7}}, headers=headers).status_code == 200

@@ -15,6 +15,33 @@ MAX_JURISDICTIONS = "max_jurisdictions"
 MAX_SCHEDULES = "max_schedules"
 MAX_BWM = "max_billable_worker_months"
 
+# C2/C3: keys that older seeds wrote under a different name. ONE key is the truth ("max_schedules"); the old
+# spelling is read as the same entitlement everywhere (matrix, /billing/plans, enforcement) so the same plan can
+# never show "Up to 2 payroll schedules" on one screen and a cross on another.
+LEGACY_KEY_ALIASES = {"max_payroll_schedules": MAX_SCHEDULES}
+
+
+def canonical_key(key: str) -> str:
+    return LEGACY_KEY_ALIASES.get(key, key)
+
+
+def key_spellings(key: str) -> tuple:
+    """The canonical key followed by every legacy spelling that means the same entitlement."""
+    canon = canonical_key(key)
+    return (canon, *[old for old, new in LEGACY_KEY_ALIASES.items() if new == canon])
+
+
+def canonical_flags(flags: dict) -> dict:
+    """{key: limit} with legacy spellings folded into the canonical key (the canonical row wins if both exist)."""
+    out: dict = {}
+    for key, value in flags.items():
+        if canonical_key(key) == key:
+            out[key] = value
+    for key, value in flags.items():
+        out.setdefault(canonical_key(key), value)
+    return out
+
+
 # Boolean capability toggles (limit_value=None means "on"; limit_value=0
 # means "explicitly off" — see entitlements.py's _resolve_entitlement).
 MULTI_ENTITY = "multi_entity"
@@ -33,7 +60,7 @@ ENTITLEMENT_REGISTRY = {
                    "help": "How many legal entities an organization can create."},
     MAX_JURISDICTIONS: {"label": "Countries / jurisdictions (max)", "kind": "limit", "enforced": True,
                         "help": "How many countries an organization can run payroll in."},
-    MAX_SCHEDULES: {"label": "Pay schedules (max)", "kind": "limit", "enforced": False,
+    MAX_SCHEDULES: {"label": "Payroll schedules (max)", "kind": "limit", "enforced": False,
                     "help": "Pay schedules per organization. Not enforced yet."},
     MAX_BWM: {"label": "Billable workers per month (max)", "kind": "limit", "enforced": True,
               "help": "Employees paid in a month, used for plan limits and usage billing."},

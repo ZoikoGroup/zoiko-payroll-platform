@@ -473,3 +473,29 @@ def test_a4_flags_cannot_change_on_published_retired_or_approved_versions():
     plan_catalog.retire_plan_version(_db, version.id, actor_user_id=_super.id)
     with pytest.raises(BadRequestException):                                                        # retired
         plan_catalog.add_entitlement_flag(_db, version.id, "api_access", 1, actor_user_id=_super.id)
+
+
+def test_c2_c3_legacy_schedule_key_is_the_same_entitlement_everywhere():
+    """C2/C3: a plan seeded with max_payroll_schedules=2 reads as max_schedules=2 in the matrix, /billing/plans data
+    and enforcement - one row, one value; adding the legacy spelling to a draft stores the canonical key."""
+    from app.modules.billing import entitlement_matrix, entitlements, feature_keys
+    from app.modules.billing.models import BillingEntitlementFlag
+
+    plan = plan_catalog.create_plan(db=_db, code="C3PLAN", name="C3 plan", actor_user_id=_super.id)
+    version = plan_catalog.create_plan_version(db=_db, plan_id=plan.id, feature_set={}, scale_limits={},
+                                               actor_user_id=_super.id)
+    _db.add(BillingEntitlementFlag(plan_version_id=version.id, feature_key="max_payroll_schedules", limit_value=2))
+    _db.commit()                                                          # as scripts/seed_core_plan.py wrote it
+    assert plan_catalog.list_entitlement_flags(_db, version.id)[feature_keys.MAX_SCHEDULES] == 2
+    assert "max_payroll_schedules" not in plan_catalog.list_entitlement_flags(_db, version.id)
+
+    matrix = entitlement_matrix.build_entitlement_matrix(_db)
+    assert "max_payroll_schedules" not in [k["key"] for k in matrix["keys"]]          # no duplicate "Max payroll schedules" row
+    col = next(c for c in matrix["columns"] if c["plan_version_id"] == version.id)
+    assert col["cells"][feature_keys.MAX_SCHEDULES] == {"state": "limit", "value": 2}
+
+    assert feature_keys.key_spellings("max_schedules") == ("max_schedules", "max_payroll_schedules")
+    flag = plan_catalog.add_entitlement_flag(_db, plan_catalog.create_plan_version(
+        db=_db, plan_id=plan.id, feature_set={}, scale_limits={}, actor_user_id=_super.id).id,
+        "max_payroll_schedules", 5, actor_user_id=_super.id)
+    assert flag.feature_key == "max_schedules"

@@ -67,38 +67,85 @@ function MatrixCell({ cell }) {
 
 const fmtLimit = (v) => (v === "absent" ? "not set" : v === null ? "included / unlimited" : v === 0 ? "not included" : String(v));
 
-// One control per entitlement: booleans pick included/not; limits take a number (0 = none) or "Unlimited". Untouched = not set / keep as is.
-function LimitFields({ keys, values, onChange, current }) {
+// C1/C5: every limit is a number OR Unlimited, every feature is On or Off, and ALL of them are required - there is no
+// "Not set" (an empty value must never be saved as unlimited). Laid out as Limits | Features in two aligned columns.
+// `values[key]` = { mode: "number" | "unlimited", value } for a limit, true / false for a feature.
+function defaultFor(k, cell) {
+  if (k.kind === "boolean") return cell ? cell.state === "yes" : false;
+  if (!cell || cell.state === "na") return { mode: "number", value: "" };
+  if (cell.state === "unlimited") return { mode: "unlimited", value: "" };
+  if (cell.state === "limit") return { mode: "number", value: String(cell.value) };
+  return { mode: "number", value: "0" };
+}
+const initialPlanValues = (keys, cells) => Object.fromEntries(keys.map((k) => [k.key, defaultFor(k, cells?.[k.key])]));
+const valueOf = (k, values) => (values[k.key] === undefined ? defaultFor(k, null) : values[k.key]);
+const limitMissing = (k, values) => { const v = valueOf(k, values); return v.mode === "number" && String(v.value).trim() === ""; };
+
+function planPayload(keys, values) {
+  const out = {};
+  for (const k of keys) {
+    const v = valueOf(k, values);
+    if (k.kind === "boolean") out[k.key] = v ? "on" : "off";
+    else out[k.key] = v.mode === "unlimited" ? "unlimited" : Number(v.value);
+  }
+  return out;
+}
+
+function LimitFields({ keys, values, onChange }) {
   const set = (key, v) => onChange({ ...values, [key]: v });
+  const limits = keys.filter((k) => k.kind !== "boolean");
+  const features = keys.filter((k) => k.kind === "boolean");
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {keys.map((k) => (
-        <div key={k.key}>
-          <label htmlFor={`lf-${k.key}`} className="block text-xs text-foreground-muted mb-1" title={k.help || undefined}>{k.label}</label>
-          {k.kind === "boolean" ? (
-            <select id={`lf-${k.key}`} value={values[k.key] === undefined ? "" : values[k.key] === "0" ? "0" : "on"}
-              onChange={(e) => { const v = e.target.value; if (v === "") { const { [k.key]: _drop, ...rest } = values; onChange(rest); } else set(k.key, v === "0" ? "0" : ""); }}
-              className={`${inputCls} w-full`}>
-              <option value="">{current ? "Keep as is" : "Not set"}</option>
-              <option value="on">Included</option>
-              <option value="0">Not included</option>
-            </select>
-          ) : (
-            <div className="flex items-center gap-2">
-              <input id={`lf-${k.key}`} type="number" min="0" disabled={values[k.key] === ""}
-                placeholder={current ? "Keep as is" : "Not set"}
-                value={values[k.key] === "" ? "" : (values[k.key] ?? "")}
-                onChange={(e) => { if (e.target.value === "") { const { [k.key]: _drop, ...rest } = values; onChange(rest); } else set(k.key, e.target.value); }}
-                className={`${inputCls} w-28`} />
-              <label className="inline-flex items-center gap-1 text-xs text-foreground-muted">
-                <input type="checkbox" checked={values[k.key] === ""}
-                  onChange={(e) => { if (e.target.checked) set(k.key, ""); else { const { [k.key]: _drop, ...rest } = values; onChange(rest); } }} />
-                Unlimited
-              </label>
-            </div>
-          )}
+    <div className="grid gap-6 md:grid-cols-2">
+      <fieldset>
+        <legend className="mb-2 text-xs font-semibold uppercase tracking-wider text-foreground-muted">Limits</legend>
+        <p className="mb-3 text-xs text-foreground-muted">A whole number (0 = none) or Unlimited. Required.</p>
+        <div className="space-y-3">
+          {limits.map((k) => {
+            const v = valueOf(k, values);
+            return (
+              <div key={k.key} className="grid grid-cols-[1fr_auto] items-center gap-3">
+                <label htmlFor={`lf-${k.key}`} className="text-sm text-foreground" title={k.help || undefined}>
+                  {k.label}
+                  {k.help && <span className="block text-xs text-foreground-muted">{k.help}</span>}
+                </label>
+                <div className="flex items-center gap-2">
+                  <input id={`lf-${k.key}`} type="number" min="0" step="1" required={v.mode === "number"} disabled={v.mode === "unlimited"}
+                    value={v.mode === "unlimited" ? "" : v.value} placeholder={v.mode === "unlimited" ? "∞" : "Number"}
+                    onChange={(e) => set(k.key, { mode: "number", value: e.target.value })}
+                    className={`${inputCls} w-24 ${limitMissing(k, values) ? "border-error" : ""}`} />
+                  <label className="inline-flex items-center gap-1 text-xs text-foreground-secondary">
+                    <input type="checkbox" checked={v.mode === "unlimited"}
+                      onChange={(e) => set(k.key, e.target.checked ? { mode: "unlimited", value: "" } : { mode: "number", value: "" })} />
+                    Unlimited
+                  </label>
+                </div>
+              </div>
+            );
+          })}
         </div>
-      ))}
+      </fieldset>
+      <fieldset>
+        <legend className="mb-2 text-xs font-semibold uppercase tracking-wider text-foreground-muted">Features</legend>
+        <p className="mb-3 text-xs text-foreground-muted">On or Off. Required.</p>
+        <div className="space-y-3">
+          {features.map((k) => {
+            const on = valueOf(k, values) === true;
+            return (
+              <div key={k.key} className="grid grid-cols-[1fr_auto] items-center gap-3">
+                <span className="text-sm text-foreground" title={k.help || undefined}>
+                  {k.label}
+                  {k.help && <span className="block text-xs text-foreground-muted">{k.help}</span>}
+                </span>
+                <button type="button" role="switch" aria-checked={on} aria-label={`${k.label}: ${on ? "On" : "Off"}`} onClick={() => set(k.key, !on)}
+                  className={`relative h-6 w-11 rounded-full transition-colors ${on ? "bg-primary" : "bg-border"}`}>
+                  <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${on ? "left-[22px]" : "left-0.5"}`} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </fieldset>
     </div>
   );
 }
@@ -155,19 +202,12 @@ export default function PlansEntitlementsPage() {
     }
   }
 
-  // Limit/feature controls: "" = unlimited / included, "0" = not included, "N" = cap.
-  const limitsPayload = (limits) => {
-    const out = {};
-    for (const k of matrix.keys) {
-      const raw = limits[k.key];
-      if (raw === undefined) continue;                           // untouched: leave out (not part of the plan)
-      out[k.key] = raw === "" ? null : Number(raw);
-    }
-    return out;
-  };
+  const limitsPayload = (limits) => planPayload(matrix.keys, limits);
+  const anyMissing = (limits) => matrix.keys.some((k) => k.kind !== "boolean" && limitMissing(k, limits));
 
   function handleCreatePlan(e) {
     e.preventDefault();
+    if (anyMissing(newPlan.limits)) { addToast?.("Every limit needs a number or Unlimited.", "error"); return; }
     withBusy(async () => {
       await createPlanWithDraft({
         code: newPlan.code.trim().toUpperCase(), name: newPlan.name.trim(),
@@ -198,6 +238,7 @@ export default function PlansEntitlementsPage() {
 
   function saveEdit(e) {
     e.preventDefault();
+    if (anyMissing(editing.limits)) { addToast?.("Every limit needs a number or Unlimited.", "error"); return; }
     withBusy(async () => {
       await clonePlanVersion(editing.column.plan_version_id, limitsPayload(editing.limits));
       addToast?.("New draft version created. A different Super Admin must approve and publish it.", "success");
@@ -373,7 +414,8 @@ export default function PlansEntitlementsPage() {
 
       <SectionCard title="Create plan">
         <form onSubmit={handleCreatePlan} className="space-y-4">
-          <div className="flex flex-wrap items-end gap-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground-muted">Basics</h3>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div>
               <label htmlFor="np-name" className="block text-xs text-foreground-muted mb-1">Name</label>
               <input id="np-name" required minLength={2} placeholder="Display name" value={newPlan.name}
@@ -398,7 +440,7 @@ export default function PlansEntitlementsPage() {
           <LimitFields keys={matrix.keys} values={newPlan.limits} onChange={(limits) => setNewPlan({ ...newPlan, limits })} />
           <div className="flex items-center gap-3">
             <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Create plan (draft)</button>
-            <p className="text-xs text-foreground-muted">Nothing goes live until a different Super Admin approves and publishes the version and its price.</p>
+            <p className="text-xs text-foreground-muted">Two-person rule: you cannot approve or publish your own plan, version or price change. A second Super Admin account must do it (if there is only one, create a second account first). Nothing goes live before that.</p>
           </div>
         </form>
       </SectionCard>
@@ -445,7 +487,7 @@ export default function PlansEntitlementsPage() {
                       <div className="flex flex-wrap gap-2">
                         {c.status === "DRAFT" && <button type="button" disabled={busy || !!blocked} title={blocked || undefined} onClick={() => step(c, "APPROVED")} className="rounded border border-border px-2 py-1 text-xs disabled:opacity-40">Approve</button>}
                         {c.status === "APPROVED" && <button type="button" disabled={busy || !!blocked} title={blocked || undefined} onClick={() => step(c, "PUBLISHED")} className="rounded border border-border px-2 py-1 text-xs disabled:opacity-40">Publish</button>}
-                        {c.status !== "RETIRED" && <button type="button" disabled={busy} onClick={() => setEditing({ column: c, limits: {} })} className="rounded border border-border px-2 py-1 text-xs">Edit (new draft)</button>}
+                        {c.status !== "RETIRED" && <button type="button" disabled={busy} onClick={() => setEditing({ column: c, limits: initialPlanValues(matrix.keys, c.cells) })} className="rounded border border-border px-2 py-1 text-xs">Edit (new draft)</button>}
                         <button type="button" disabled={busy} onClick={() => showChanges(c)} className="rounded border border-border px-2 py-1 text-xs">What changed</button>
                       </div>
                     </td>
@@ -458,8 +500,8 @@ export default function PlansEntitlementsPage() {
         {editing && (
           <form onSubmit={saveEdit} className="mt-4 space-y-3 rounded-lg border border-border p-4">
             <h3 className="text-sm font-semibold text-foreground">Edit {editing.column.plan_name} v{editing.column.version}: creates a new draft version</h3>
-            <p className="text-xs text-foreground-muted">Only fill in what you want to change; everything else is copied. The live version stays as it is.</p>
-            <LimitFields keys={matrix.keys} values={editing.limits} current={editing.column.cells} onChange={(limits) => setEditing({ ...editing, limits })} />
+            <p className="text-xs text-foreground-muted">Every value starts as the current one. Change what you need; the live version stays as it is until a second Super Admin approves the new draft.</p>
+            <LimitFields keys={matrix.keys} values={editing.limits} onChange={(limits) => setEditing({ ...editing, limits })} />
             <div className="flex gap-2">
               <button type="submit" disabled={busy} className={btnCls}>Create new draft</button>
               <button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-border px-3 py-2 text-sm">Cancel</button>

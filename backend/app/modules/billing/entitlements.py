@@ -136,14 +136,18 @@ def _resolve_entitlement(
             return False, 0
         return True, limit_value
 
-    flag = (
+    from app.modules.billing.feature_keys import key_spellings
+
+    spellings = key_spellings(feature_key)
+    candidates = (
         db.query(BillingEntitlementFlag)
         .filter(
             BillingEntitlementFlag.plan_version_id == subscription.plan_version_id,
-            BillingEntitlementFlag.feature_key == feature_key,
+            BillingEntitlementFlag.feature_key.in_(spellings),
         )
-        .first()
+        .all()
     )
+    flag = min(candidates, key=lambda f: spellings.index(f.feature_key)) if candidates else None   # canonical wins
     if flag is None:
         return False, None
     if flag.limit_value == 0:

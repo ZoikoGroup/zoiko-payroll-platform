@@ -62,7 +62,9 @@ def list_entitlement_flags(db: Session, plan_version_id: int) -> dict:
         .filter(BillingEntitlementFlag.plan_version_id == plan_version_id)
         .all()
     )
-    return {row.feature_key: row.limit_value for row in rows}
+    from app.modules.billing.feature_keys import canonical_flags
+
+    return canonical_flags({row.feature_key: row.limit_value for row in rows})
 
 
 def retire_plan_version(
@@ -307,6 +309,9 @@ def add_entitlement_flag(
     if version is None:
         raise NotFoundException("Plan version", plan_version_id)
 
+    from app.modules.billing.feature_keys import canonical_key
+
+    feature_key = canonical_key(feature_key)           # C2: one spelling per entitlement
     if version.status != PlanVersionStatus.DRAFT.value:
         # A4: only a DRAFT can change. PUBLISHED / RETIRED are history customers bought; APPROVED is already
         # checked by a second Super Admin, so editing it would skip the checker.
@@ -545,14 +550,41 @@ def list_price_items(db: Session):
 
 # ── Create plan (with price + limits), edit = new draft version, what changed ──
 
-def _clean_flags(flags: Optional[dict]) -> dict:
-    """{feature_key: limit_value} where None = on / unlimited and 0 = off. Unknown keys are refused."""
-    from app.modules.billing.feature_keys import ENTITLEMENT_REGISTRY
+def _clean_flags(flags: Optional[dict], *, strict: bool = False) -> dict:
+    """{feature_key: limit_value} where None = on / unlimited and 0 = off. Unknown keys are refused.
+
+    strict (the Create-plan form and Edit-draft): NULL in the table means UNLIMITED, so an empty field must never
+    save as unlimited by accident. Strict input says what it means: a limit is a whole number or "unlimited"; a
+    feature is "on"/"off" (or true/false). null / "" / missing is refused."""
+    from app.modules.billing.feature_keys import ENTITLEMENT_REGISTRY, canonical_key
 
     out = {}
     for key, value in (flags or {}).items():
+        key = canonical_key(key)
         if key not in ENTITLEMENT_REGISTRY:
             raise BadRequestException(f"Unknown feature or limit: {key}.")
+        if strict:
+            kind = ENTITLEMENT_REGISTRY[key]["kind"]
+            label = ENTITLEMENT_REGISTRY[key]["label"]
+            if value is None or (isinstance(value, str) and not value.strip()):
+                raise BadRequestException(
+                    f"{label} is empty. Enter a number or choose Unlimited" if kind == "limit"
+                    else f"{label} is empty. Choose On or Off.")
+            if kind == "boolean":
+                if value in (True, "on", "On", "ON"):
+                    out[key] = None
+                elif value in (False, "off", "Off", "OFF"):
+                    out[key] = 0
+                else:
+                    raise BadRequestException(f"{label} must be On or Off.")
+                continue
+            if isinstance(value, str) and value.strip().lower() == "unlimited":
+                out[key] = None
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise BadRequestException(f"{label} must be a whole number (0 or more) or Unlimited.")
+            out[key] = value
+            continue
         if value is None:
             out[key] = None
         elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -567,7 +599,11 @@ def create_plan_with_draft(db: Session, *, code: str, name: str, flags: Optional
     """The 'Create plan' form: the plan, its first DRAFT version with the chosen limits/features, and (when a
     price is given) a DRAFT price for a second admin to approve. Nothing is live until a different Super Admin
     approves and publishes the version and the price."""
-    clean = _clean_flags(flags)
+    clean = _clean_flags(flags, strict=True)
+    from app.modules.billing.feature_keys import ENTITLEMENT_REGISTRY
+    missing = [m["label"] for k, m in ENTITLEMENT_REGISTRY.items() if k not in clean]
+    if missing:                                         # C1: every limit and feature is required
+        raise BadRequestException("Every limit and feature must be set. Missing: " + ", ".join(missing) + ".")
     # ONE transaction: the helpers below each commit, so for this call a commit only flushes; the single real commit
     # is at the end, and any failure rolls the plan, version, limits and price back together.
     real_commit = db.commit
@@ -596,14 +632,17 @@ def _flags_of(db: Session, version_id: int) -> dict:
             db.query(BillingEntitlementFlag).filter(BillingEntitlementFlag.plan_version_id == version_id).all()}
 
 
+from app.modules.billing.feature_keys import canonical_flags  # noqa: E402
+
+
 def clone_version(db: Session, plan_version_id: int, *, changes: Optional[dict], actor_user_id: int) -> BillingPlanVersion:
     """'Edit' a plan: a NEW draft version that starts as a copy of this one with `changes` applied (a PUBLISHED
     version is never edited). The author of the new version is the caller, so a different admin must approve it."""
     source = db.query(BillingPlanVersion).filter(BillingPlanVersion.id == plan_version_id).first()
     if source is None:
         raise NotFoundException("Plan version", plan_version_id)
-    clean = _clean_flags(changes)
-    flags = {**_flags_of(db, source.id), **clean}
+    clean = _clean_flags(changes, strict=True)           # an empty field is refused, never saved as unlimited
+    flags = {**canonical_flags(_flags_of(db, source.id)), **clean}
     version = create_plan_version(db, source.plan_id, dict(source.feature_set or {}), dict(source.scale_limits or {}),
                                   actor_user_id)
     for key, value in flags.items():
