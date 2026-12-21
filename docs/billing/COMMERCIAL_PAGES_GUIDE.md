@@ -33,7 +33,7 @@ Order Forms (Enterprise) ------+-->  Subscriptions & Billing  - who has what, an
 | Term | Meaning |
 |---|---|
 | **Plan** | Core, Professional, Business, Enterprise. Each plan has **versions**; customers stay on the version they bought. |
-| **Entitlement** | Something a plan allows: a feature (Assist, API access, multiple currencies…) or a limit (countries, entities, worker-months). |
+| **Entitlement** | Something a plan allows: a feature (Assist, API access, multiple entities…) or a limit (countries, entities, worker-months). |
 | **Effective plan / Scheduled plan** | The plan the organization has **now**, and the plan it **moves to** (a trial runs on Core; its chosen plan starts at the first charge). |
 | **Sign-up path** | How the organization started: **Trial**, **Paid immediately** (card at sign-up), or **Order form** (Enterprise contract). |
 | **Billing route** | How it is billed: **Card** (Stripe), **Manual**, or **Order form**. |
@@ -69,7 +69,7 @@ Plans are versioned, so existing customers are never changed by accident.
    nobody can buy it yet.
 2. **Add Entitlement Flag** to the draft for each feature or limit. Use the feature keys:
    `max_jurisdictions`, `max_entities`, `max_billable_worker_months`, `multi_entity`,
-   `multi_currency`, `api_access`, `assist`. Leave *Limit Value* empty for "included, no limit";
+   `api_access`, `assist`. Leave *Limit Value* empty for "included, no limit";
    enter a number for a cap; enter `0` for "off".
 3. **Approve** it (DRAFT → APPROVED), then **Publish** it (APPROVED → PUBLISHED). Only published
    versions are offered to new customers.
@@ -228,7 +228,7 @@ contract (terms, invoices, signed PDF, history) is managed here.
 4. **What the contract includes**:
    - **Countries**, **Companies / entities**, **Billable worker-months**: *Up to N*,
      *Unlimited*, or *Not included*.
-   - Feature switches: Multiple entities, Multiple currencies, API access, Zoiko Assist. They
+   - Feature switches: Multiple entities, API access, Zoiko Assist. They
      **start switched on**; switch off only what the contract excludes.
 
    **Anything switched off is not available to the customer.**

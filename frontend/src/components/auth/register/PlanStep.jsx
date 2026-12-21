@@ -37,7 +37,6 @@ const PLAN_ORDER = ["CORE", "PROFESSIONAL", "BUSINESS"];
 const CAPABILITY_LABELS = [
   ["payroll_runs", "Payroll runs"],
   ["multi_entity", "Multi-entity payroll"],
-  ["multi_currency", "Multi-currency"],
   ["assist", "Zoiko Payroll Assist"],
 ];
 

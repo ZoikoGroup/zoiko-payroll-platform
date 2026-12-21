@@ -51,6 +51,8 @@ BILLING_LOG_EVENTS = (
     EVENT_PAYMENT_SUCCEEDED, EVENT_INVOICE_ISSUED, EVENT_PAYMENT_FAILED, EVENT_RENEWAL_UPCOMING,
     EVENT_TRIAL_ENDING, EVENT_ORDER_FORM_ISSUED, EVENT_CREDIT_NOTE_ISSUED,
     EVENT_CONTRACT_INVOICE, EVENT_CONTRACT_EXPIRING, EVENT_DUNNING_NOTICE,
+    "billing.subscription_started", "billing.trial_ended", "billing.plan_changed", "billing.subscription_renewed",
+    "billing.cancellation_scheduled", "billing.plan_ending", "billing.subscription_ended", "billing.order_form_accepted",
     "commercial.organization_created", "commercial.evaluation_created",
 )
 
@@ -258,6 +260,7 @@ def notify_invoice_paid(
                     email=rcpt, organization_name=org_name, plan_name=plan, amount_display=amount,
                     transaction_id=f["transaction_id"], paid_at=f"{_fmt_ts(f['paid_at'])} UTC",
                     invoice_number=f["number"], receipt_url=f["hosted_invoice_url"], organization_id=organization_id,
+                    invoice_pdf_url=f["invoice_pdf"],
                 ),
                 organization_id=organization_id, actor_user_id=actor_user_id, db=db,
             )
@@ -276,7 +279,21 @@ def notify_invoice_paid(
                 organization_id=organization_id, actor_user_id=actor_user_id, db=db,
             )
             count += 1
+    if "receipt" in kinds:
+        _bell(db, organization_id, EVENT_PAYMENT_SUCCEEDED, f"Payment received: {amount}", plan, obj)
     return count
+
+
+def _bell(db, organization_id, event, title, body, obj):
+    """The in-app bell that goes with a billing email (never fails the email)."""
+    try:
+        from app.modules.billing import lifecycle_emails
+
+        lifecycle_emails.bell(db, organization_id, event, title=title, body=body or "", obj=obj)
+        db.commit()
+    except Exception:  # noqa: BLE001
+        logger.exception("[billing-email] bell failed for %s", event)
+        db.rollback()
 
 
 def notify_payment_failed(
@@ -309,6 +326,7 @@ def notify_payment_failed(
             ),
             organization_id=organization_id, actor_user_id=actor_user_id, db=db,
         )
+    _bell(db, organization_id, EVENT_PAYMENT_FAILED, f"Payment failed: {amount}", "Update your card in Subscription.", obj)
     return len(to)
 
 
@@ -340,6 +358,7 @@ def notify_upcoming_renewal(db: Session, organization_id: int, invoice, *, plan_
             ),
             organization_id=organization_id, db=db,
         )
+    _bell(db, organization_id, EVENT_RENEWAL_UPCOMING, f"Your plan renews on {renewal_date}", f"Expected charge {amount}", obj)
     return len(to)
 
 
@@ -567,6 +586,9 @@ def notify_trial_ending(db: Session, organization_id: int, *, days_left: int,
             organization_id=organization_id, actor_user_id=actor_user_id, db=db,
         )
         count += 1
+    if count:
+        _bell(db, organization_id, EVENT_TRIAL_ENDING, f"Your trial ends in {days_left} day(s)",
+              "Choose a plan to keep full access.", obj)
     return count
 
 
@@ -625,6 +647,8 @@ def notify_order_form_issued(db: Session, document, order_form, *, recipients: O
             organization_id=document.organization_id, actor_user_id=actor_user_id, db=db,
             billing_document_id=document.id,
         )
+    _bell(db, document.organization_id, EVENT_ORDER_FORM_ISSUED, f"Order form {document.number}", "Open Subscription > Documents.",
+          f"doc:{document.number}")
     return len(to)
 
 
@@ -660,6 +684,8 @@ def notify_credit_note_issued(db: Session, document, credit_note, *, recipients:
             organization_id=document.organization_id, actor_user_id=actor_user_id, db=db,
             billing_document_id=document.id,
         )
+    _bell(db, document.organization_id, EVENT_CREDIT_NOTE_ISSUED, f"Credit note {document.number}",
+          f"{_money_display(document.total, document.currency)} credited.", f"doc:{document.number}")
     return len(to)
 
 
@@ -726,6 +752,9 @@ def notify_contract_expiring(db: Session, form, *, days_left: int) -> int:
             organization_id=form.organization_id if audience == "customer" else None, db=db,
         )
         count += 1
+    if count:
+        _bell(db, form.organization_id, EVENT_CONTRACT_EXPIRING, f"Your contract ends in {days_left} days ({end_label})",
+              "Contact your Zoiko account manager about renewal.", obj)
     return count
 
 

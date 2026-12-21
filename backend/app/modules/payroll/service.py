@@ -42552,6 +42552,8 @@ def payslip_line_items_coded(data: dict, country: str):
         (other_labels.get("employeePension", "Workplace Pension"), "employeePension"),
         (other_labels.get("studyLoanDeduction", "Student Loan Deduction"), "studyLoanDeduction"),
         ("Postgraduate Loan Deduction", "postgradLoanDeduction"),
+        # India: the employee Labour Welfare Fund is summed into total_deductions by the engine; it had no line (QA 2026-12-15).
+        ("Labour Welfare Fund (LWF)", "employeeLwf"),
     ]:
         v = float(data.get(key, 0) or 0)
         if v > 0:
@@ -42696,7 +42698,7 @@ _LINE_CODES = {
     "socialSecurity": "social_security", "medicare": "medicare", "niEmployee": "ni_employee",
     "employeePension": "employee_pension", "studyLoanDeduction": "study_loan",
     "postgradLoanDeduction": "postgrad_loan", "stateDisabilityInsurance": "state_disability_insurance",
-    "stateProgramDeductions": "state_program_deductions",
+    "stateProgramDeductions": "state_program_deductions", "employeeLwf": "employee_lwf",
 }
 
 

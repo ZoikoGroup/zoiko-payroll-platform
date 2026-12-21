@@ -348,6 +348,7 @@ class Settings(BaseSettings):
     # Idempotent: each (trial, N) is emailed once however often the job runs.
     # Also off whenever TRIAL_SWEEP_ENABLED is off (same trial automation).
     TRIAL_REMINDER_ENABLED: bool = True
+    LIFECYCLE_EMAIL_ENABLED: bool = True      # the daily date-based billing email job
     TRIAL_REMINDER_DAYS: str = "7,1"
     TRIAL_REMINDER_INTERVAL_HOURS: int = 6
 

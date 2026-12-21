@@ -250,6 +250,13 @@ export const previewBillingEmail = (params) =>
 //   sandbox_target, emails_leave_this_server, delivered_status_available, problems }
 export const getEmailHealth = () => apiFetch("/api/super-admin/platform/email-health");
 
+// ── Billing emails: on/off switches and test sends (billing/lifecycle_emails.py) ─
+export const getBillingEmailSettings = () => apiFetch("/api/super-admin/billing/billing-email-settings");
+export const updateBillingEmailSetting = (key, enabled, reason) =>
+  apiFetch("/api/super-admin/billing/billing-email-settings", { method: "PUT", body: { key, enabled, reason } });
+export const sendBillingEmailTest = (key) =>
+  apiFetch("/api/super-admin/billing/billing-email-settings/test", { method: "POST", body: { key } });
+
 // ── Default payment terms (billing/payment_terms.py) ────────────────────
 export const getPaymentTerms = () => apiFetch("/api/super-admin/billing/payment-terms");
 export const updatePaymentTerms = (days, reason) =>
@@ -264,3 +271,7 @@ export const updateDunningPolicy = (policy, reason) =>
 export const getIssuingEntity = () => apiFetch("/api/super-admin/billing/issuing-entity");
 export const updateIssuingEntity = (entity, reason) =>
   apiFetch("/api/super-admin/billing/issuing-entity", { method: "PUT", body: { entity, reason } });
+
+// ── QA 2026-12-15 diagnostics (read-only; billing/qa_diagnostics.py) ─────────────
+export const getCountryMismatchOrgs = () => apiFetch("/api/super-admin/billing/diagnostics/country-mismatch");
+export const getPlanChangesBeforeFix = () => apiFetch("/api/super-admin/billing/diagnostics/plan-changes-before-fix");

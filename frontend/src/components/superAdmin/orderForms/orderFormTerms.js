@@ -29,7 +29,6 @@ export const NUMERIC_LIMITS = [
 
 export const FEATURES = [
   { key: "multi_entity", label: "Multiple entities", help: "More than one company in the workspace" },
-  { key: "multi_currency", label: "Multiple currencies", help: "A currency other than the country default" },
   { key: "api_access", label: "API access", help: "Integrations through the Zoiko Payroll API" },
   { key: "assist", label: "Zoiko Assist", help: "The in-app assistant" },
 ];

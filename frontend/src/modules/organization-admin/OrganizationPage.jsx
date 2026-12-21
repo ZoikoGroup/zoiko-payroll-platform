@@ -367,7 +367,7 @@ const StatTile = ({ glowColor, label, value, sub, valueColor }) => (
   </div>
 );
 
-const EditField = ({ label, value, onChange, textarea, mono }) => {
+const EditField = ({ label, value, onChange, textarea, mono, disabled, hint }) => {
   const Tag = textarea ? "textarea" : "input";
   return (
     <div className="form-field">
@@ -378,7 +378,9 @@ const EditField = ({ label, value, onChange, textarea, mono }) => {
         onChange={(e) => onChange(e.target.value)}
         rows={textarea ? 3 : undefined}
         className={mono ? "mono" : undefined}
+        disabled={disabled}
       />
+      {hint && <p style={{ fontSize: 11, color: "var(--ink-faint)", marginTop: 4 }}>{hint}</p>}
     </div>
   );
 };
@@ -526,7 +528,11 @@ export default function OrgAdminOrganizationPage() {
         const now = String((editForm.taxIds || {})[f.key] || "").trim();
         if (now !== String(before[f.key] || "").trim()) taxIdentifiers[f.key] = now;
       });
-      await updateOrganizationDetails({ ...editForm, taxIdentifiers });
+      const payload = { ...editForm, taxIdentifiers };
+      // Country and currency are fixed after creation; the server refuses a change, so they are not sent.
+      if (org.country) delete payload.country;
+      if (org.country || org.currency) delete payload.currency;
+      await updateOrganizationDetails(payload);
       setShowEdit(false);
       setToast({ msg: "Organization updated successfully.", type: "success" });
       fetchAll();
@@ -543,8 +549,8 @@ export default function OrgAdminOrganizationPage() {
     e.target.value = "";
     if (!file) return;
     const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
-    if (!["image/jpeg", "image/jpg", "image/svg+xml"].includes(file.type) || ![".jpg", ".jpeg", ".svg"].includes(ext)) {
-      setToast({ msg: "Logo must be a JPG or SVG image.", type: "error" });
+    if (!["image/jpeg", "image/jpg", "image/png", "image/svg+xml"].includes(file.type) || ![".jpg", ".jpeg", ".png", ".svg"].includes(ext)) {
+      setToast({ msg: "Logo must be a JPG, PNG or SVG image.", type: "error" });
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
@@ -906,14 +912,14 @@ export default function OrgAdminOrganizationPage() {
                     {uploadingLogo ? "Uploading…" : "Upload logo"}
                     <input
                       type="file"
-                      accept="image/jpeg,image/jpg,.jpg,.jpeg,.svg,image/svg+xml"
+                      accept="image/jpeg,image/jpg,image/png,.jpg,.jpeg,.png,.svg,image/svg+xml"
                       onChange={handleLogoChange}
                       disabled={uploadingLogo}
                       style={{ display: "none" }}
                     />
                   </label>
                 </div>
-                <p style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 8 }}>JPG or SVG only, up to 2 MB.</p>
+                <p style={{ fontSize: 11.5, color: "var(--ink-faint)", marginTop: 8 }}>JPG, PNG or SVG, up to 2 MB.</p>
               </div>
               <EditField label="Organization Name" value={editForm.name} onChange={(v) => setEditForm({ ...editForm, name: v })} />
               <EditField label="Company Type" value={editForm.companyType} onChange={(v) => setEditForm({ ...editForm, companyType: v })} />
@@ -923,12 +929,19 @@ export default function OrgAdminOrganizationPage() {
                 <EditField label="City" value={editForm.city} onChange={(v) => setEditForm({ ...editForm, city: v })} />
                 <EditField label="State" value={editForm.state} onChange={(v) => setEditForm({ ...editForm, state: v })} />
               </div>
-              <EditField label="Country" value={editForm.country} onChange={(v) => setEditForm({ ...editForm, country: v })} />
+              <EditField
+                label="Country"
+                value={editForm.country}
+                onChange={(v) => setEditForm({ ...editForm, country: v })}
+                disabled={Boolean(org.country)}
+                hint={org.country ? "Fixed when the organization was created. Contact support if it was registered wrongly." : undefined}
+              />
               <div className="form-field">
                 <label>Currency</label>
                 <select
                   value={editForm.currency || ""}
                   onChange={(e) => setEditForm({ ...editForm, currency: e.target.value })}
+                  disabled={Boolean(org.country || org.currency)}
                   className="mono"
                   style={{
                     width: "100%", fontFamily: "'IBM Plex Mono', monospace", fontSize: 13,

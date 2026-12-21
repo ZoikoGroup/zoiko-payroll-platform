@@ -65,7 +65,6 @@ const COUNT_LIMIT_NOUNS = {
 // On/off features (any non-zero value means included).
 const FEATURE_NAMES = {
   multi_entity: "Multiple legal entities",
-  multi_currency: "Multi-currency payroll",
   assist: "Zoiko Assist",
 };
 

@@ -79,8 +79,10 @@ def list_jurisdiction_tax_schemas():
 # in production, local disk under UPLOAD_BASE_DIR in dev) — only the
 # reference is stored on the Organization row; bytes never touch the DB.
 _LOGO_SUBDIR = "organization_logos"
-_LOGO_ALLOWED_MIME = {"image/jpeg", "image/jpg", "image/svg+xml"}
-_LOGO_ALLOWED_EXT = {".jpg", ".jpeg", ".svg"}
+_LOGO_ALLOWED_MIME = {"image/jpeg", "image/jpg", "image/png", "image/svg+xml"}
+_LOGO_ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".svg"}
+_LOGO_MIME_BY_EXT = {".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _LOGO_MAX_BYTES = 2 * 1024 * 1024  # 2 MB
 
 
@@ -101,9 +103,38 @@ def _read_logo_data_uri(logo_ref: str | None) -> str | None:
         logger.warning("Could not load org logo %s: %s", logo_ref, exc)
         return None
     ext = os.path.splitext(logo_ref)[1].lower()
-    mime = "image/svg+xml" if ext == ".svg" else "image/jpeg"
+    mime = _LOGO_MIME_BY_EXT.get(ext, "image/jpeg")
     encoded = base64.b64encode(data).decode("ascii")
     return f"data:{mime};base64,{encoded}"
+
+
+def _refuse_country_currency_change(org, fields: dict) -> None:
+    """Country and currency are fixed once the organization has them: statutory packs, compliance records and employer
+    registrations are all built for that country. Sending the value it already has is accepted (the edit form posts the
+    whole record); setting one that is still empty is the initial setup. A different value is refused."""
+    if "country" in fields:
+        new = (fields["country"] or "").strip()
+        have = (org.country or "").strip()
+        if have and new and new.lower() != have.lower():
+            raise BadRequestException(
+                "The organization's country cannot be changed after it is created. Contact support if the country "
+                "was registered wrongly.")
+        if not new or have:          # empty, or the same country as it already has: nothing to write
+            fields.pop("country")
+    if "currency" in fields:
+        new = (fields["currency"] or "").strip().upper()
+        current = (org.currency or "").strip().upper()
+        if not current and (org.country or "").strip():
+            from app.core.jurisdiction import get_jurisdiction_code
+            from app.modules.payroll.service import get_currency_for_jurisdiction
+
+            current = (get_currency_for_jurisdiction(get_jurisdiction_code(org.country)) or "").upper()
+        if new and current and new != current:
+            raise BadRequestException(
+                "The organization's currency cannot be changed after it is created. It follows the organization's "
+                "country.")
+        if not new or current:       # empty, or the currency it already has: nothing to write
+            fields.pop("currency")
 
 
 # ── Org-scoped (own organization only) ──────────────────────────────────────
@@ -163,6 +194,8 @@ def update_my_organization(
     # not when it's absent from the request or being cleared back to None.
     if fields.get("currency"):
         require_entitlement(MULTI_CURRENCY)(current_user=current_user, db=db)
+
+    _refuse_country_currency_change(org, fields)
 
     if "country" in fields:
         from app.modules.payroll.engine.tax_resolver import get_jurisdiction_change_block_reason
@@ -262,11 +295,13 @@ async def upload_my_organization_logo(
 
     ext = os.path.splitext(file.filename or "")[1].lower()
     if file.content_type not in _LOGO_ALLOWED_MIME or ext not in _LOGO_ALLOWED_EXT:
-        raise BadRequestException("Logo must be a JPG or SVG image.")
+        raise BadRequestException("Logo must be a JPG, PNG or SVG image.")
 
     contents = await file.read()
     if len(contents) > _LOGO_MAX_BYTES:
         raise BadRequestException("Logo must be smaller than 2 MB.")
+    if ext == ".png" and not contents.startswith(_PNG_SIGNATURE):
+        raise BadRequestException("That file is not a valid PNG image.")
 
     from app.core import object_storage
 
@@ -505,6 +540,7 @@ def update_organization(
     if org is None:
         raise NotFoundException("Organization", "id")
     updates = data.model_dump(exclude_unset=True)
+    _refuse_country_currency_change(org, updates)
 
     _org_change_labels = {
         "organization_name": "Organization name",

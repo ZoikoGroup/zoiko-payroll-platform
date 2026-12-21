@@ -334,6 +334,14 @@ def dispatch_email(
         # Billing document emails link to their document (billing_documents).
         audit_fields["billing_document_id"] = billing_document_id
     try:
+        # Billing emails can be switched off per type (Super Admin > Billing emails); an OFF type sends nothing.
+        if module == "billing" or event_type.startswith("commercial."):
+            from app.modules.billing import lifecycle_emails
+
+            if not lifecycle_emails.is_enabled(db, event_type):
+                logger.info("[communications] module=%s event=%s recipient=%s switched OFF; not sent",
+                            module, event_type, recipient_email)
+                return False
         row_id = _claim_row(db, **audit_fields)
         if row_id is _DUPLICATE:
             _record_duplicate(db, **audit_fields)

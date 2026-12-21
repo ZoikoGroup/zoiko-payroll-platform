@@ -2182,8 +2182,46 @@ def _billing_send(email: str, template_name: str, context: dict, organization_id
         return False
     context.setdefault("accent_bar", accent)
     context.setdefault("support_email", "")
+    context.setdefault("issuer_footer", _issuer_footer(db))
     return send_approval_email(email, template_name, context, db=db, organization_id=organization_id,
                                attachments=attachments, from_display_name_override=BILLING_SENDER)
+
+
+def _issuer_footer(db) -> str:
+    """Billing emails' footer line: the issuing entity setting (legal name, address, tax id). Empty when not configured,
+    so nothing is invented."""
+    try:
+        from app.modules.billing import issuing_entity
+
+        own = db is None
+        if own:
+            from app.database import SessionLocal
+            db = SessionLocal()
+        try:
+            entity = issuing_entity.get_entity(db)
+        finally:
+            if own:
+                db.close()
+        return _html.escape(" | ".join(issuing_entity.seller_lines(entity))) if entity else ""
+    except Exception:  # noqa: BLE001
+        logger.exception("[email] could not read the issuing entity for the footer")
+        return ""
+
+
+def send_billing_lifecycle_email(
+    email: str, subject: str, heading: str, intro: str, rows, cta_label: str = "Open Subscription & Billing",
+    accent: str = "", organization_id=None, db=None, attachments=None,
+) -> bool:
+    """BIL-011..BIL-018: the one template behind the billing lifecycle emails (billing_lifecycle.html)."""
+    return _billing_send(email, "billing_lifecycle.html", {
+        "subject": subject,
+        "preheader": intro[:120],
+        "heading": heading,
+        "intro": _html.escape(intro),
+        "cta_url": _subscription_url(),
+        "cta_label": cta_label,
+        "details_panel": _details_rows(rows),
+    }, organization_id=organization_id, db=db, accent=PALETTE.get(accent, accent), attachments=attachments)
 
 
 def _subscription_url() -> str:
@@ -2214,8 +2252,12 @@ def fetch_invoice_pdf(url: str) -> Optional[bytes]:
 def send_payment_succeeded_email(
     email: str, organization_name: str, plan_name: str, amount_display: str, transaction_id: str,
     paid_at: str, invoice_number: str = "", receipt_url: str = "", organization_id=None, db=None,
+    invoice_pdf_url: str = "",
 ) -> bool:
-    """BIL-001: payment receipt (amount, currency, plan, transaction ID, date)."""
+    """BIL-001: payment receipt (amount, currency, plan, transaction ID, date). Stripe's paid-invoice PDF is attached
+    as the receipt when it downloads; the link is always there."""
+    pdf = fetch_invoice_pdf(invoice_pdf_url) if invoice_pdf_url else None
+    safe_number = re.sub(r"[^A-Za-z0-9_-]", "", invoice_number or "") or "receipt"
     return _billing_send(email, "payment_succeeded.html", {
         "subject": f"Payment received — {amount_display} | Zoiko Payroll",
         "preheader": f"Your {plan_name} plan payment was successful.",
@@ -2233,7 +2275,8 @@ def send_payment_succeeded_email(
             ("Invoice", invoice_number or "—"),
             ("Date (UTC)", paid_at),
         ]),
-    }, organization_id=organization_id, db=db, accent=PALETTE["success"])
+    }, organization_id=organization_id, db=db, accent=PALETTE["success"],
+        attachments=[(f"Receipt-{safe_number}.pdf", pdf)] if pdf else None)
 
 
 def send_invoice_email(

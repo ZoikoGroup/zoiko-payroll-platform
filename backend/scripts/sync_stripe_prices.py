@@ -37,7 +37,7 @@ def main():
         for v in versions:
             plan = db.query(BillingPlan).filter(BillingPlan.id == v.plan_id).first()
             
-            product_name = f"{plan.name} v{v.version}"
+            product_name = plan.name   # the customer-facing name; the version is not part of it
 
             # Step 7 — the amount comes from the PUBLISHED price catalog
             # (billing_price_catalog_items), never from a hardcoded mapping.
@@ -59,7 +59,7 @@ def main():
                     return
 
                 print(f"Creating Stripe Product '{product_name}'...")
-                product = stripe.Product.create(name=product_name)
+                product = stripe.Product.create(name=product_name, metadata={"plan_code": plan.code, "plan_version_id": str(v.id), "plan_version": str(v.version)})
                 
                 print(f"Creating Stripe Price for '{product_name}'...")
                 price = stripe.Price.create(

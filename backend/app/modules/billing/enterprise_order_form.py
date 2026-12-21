@@ -186,18 +186,21 @@ def _sync_subscription(db: Session, form: EnterpriseOrderForm) -> BillingSubscri
 
 
 def _issue_order_form_document(db: Session, form: EnterpriseOrderForm, actor_user_id: Optional[int],
-                               note_prefix: str = "") -> None:
+                               note_prefix: str = "", send_email: bool = True):
     """ZP-OF document + BIL-006 email, after the contract change committed:
     a document or email failure is logged and never undoes the change."""
     try:
         from app.modules.billing import documents, notifications
 
         document = documents.issue_order_form_document(db, form, actor_user_id=actor_user_id, note_prefix=note_prefix)
-        notifications.safe_notify(notifications.notify_order_form_issued, db, document, form,
-                                  actor_user_id=actor_user_id)
+        if send_email:
+            notifications.safe_notify(notifications.notify_order_form_issued, db, document, form,
+                                      actor_user_id=actor_user_id)
+        return document
     except Exception:  # noqa: BLE001
         db.rollback()
         logger.exception("[order-form] document/email failed for organization_id=%s", form.organization_id)
+        return None
 
 
 def _get_form(db: Session, organization_id: int) -> EnterpriseOrderForm:
@@ -373,7 +376,10 @@ def accept_order_form(db: Session, organization_id: int, *, actor_user_id: int) 
         payload={"contract_reference": form.contract_reference, "after": _snapshot(form)}))
     db.commit()
     db.refresh(form)
-    _issue_order_form_document(db, form, actor_user_id, note_prefix="Accepted: ")
+    # One email: the confirmation, with the accepted order form attached (not the document email as well).
+    document = _issue_order_form_document(db, form, actor_user_id, note_prefix="Accepted: ", send_email=False)
+    from app.modules.billing import lifecycle_emails, notifications as _n
+    _n.safe_notify(lifecycle_emails.notify_order_form_accepted, db, form, document)
     return form
 
 
@@ -450,8 +456,15 @@ def change_order_form(
                                             reason=f"enterprise_order_form_{change.lower()}")
     db.commit()
     db.refresh(form)
-    _issue_order_form_document(db, form, actor_user_id,
-                               note_prefix="Amended" if change == CHANGE_AMENDED else "Renewed")
+    document = _issue_order_form_document(db, form, actor_user_id,
+                                          note_prefix="Amended" if change == CHANGE_AMENDED else "Renewed",
+                                          send_email=(change != CHANGE_RENEWED))
+    if change == CHANGE_RENEWED:   # one email: "Renewed" with the renewed order form attached
+        from app.modules.billing import lifecycle_emails, notifications as _n
+        renewed_sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
+        if renewed_sub is not None:
+            _n.safe_notify(lifecycle_emails.notify_renewed, db, renewed_sub, obj_suffix=f":form{form.id}",
+                       document=document, contract=True)
     return form
 
 
@@ -494,6 +507,9 @@ def end_order_form(db: Session, organization_id: int, *, actor_user_id: int, rea
     ))
     db.commit()
     db.refresh(form)
+    from app.modules.billing import lifecycle_emails, notifications as _n
+    _n.safe_notify(lifecycle_emails.notify_subscription_ended, db, organization_id, date.today(),
+                   obj=f"form:{form.id}:ended:{date.today().isoformat()}")
     return form
 
 
