@@ -3,7 +3,7 @@ import { ArrowLeftRight, Check, Plus } from "lucide-react";
 import { apiFetch, clearSession, getRefreshToken, setSession } from "../api/client";
 import { ROLE_DEFAULT_REDIRECT, ROLE_LABELS } from "../config/roles";
 import { useOpenRegistrationCountries } from "../utils/pausedCountries";
-import { getJurisdictionTaxFields, primaryTaxValue, validateJurisdictionTaxIds } from "../utils/jurisdictionTax";
+import { getRegistrationTaxFields, primaryTaxValue, validateJurisdictionTaxIds } from "../utils/jurisdictionTax";
 import { getDefaultTimezoneForCountry } from "../utils/registrationRegions";
 import Modal from "./Modal";
 
@@ -45,7 +45,7 @@ function CreateOrganizationModal({ onClose, onCreated }) {
   const [taxIds, setTaxIds] = useState({});
   const [taxNo, setTaxNo] = useState("");
   const [terms, setTerms] = useState(false);
-  const taxFields = getJurisdictionTaxFields(country);
+  const taxFields = getRegistrationTaxFields(country);
   const missingRequired = taxFields.some((f) => f.required && !(taxIds[f.key] || "").trim());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);

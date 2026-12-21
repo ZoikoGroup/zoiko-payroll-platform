@@ -1,0 +1,242 @@
+import { useEffect, useState } from "react";
+import {
+  getEmployees, listStatutoryRecords, recordStatutoryRecord, reverseStatutoryRecord,
+} from "../../../service/payrollService";
+
+// UK / Canada statutory records (reports Phase 3). Facts the P45 / P60 / P11D /
+// ROE / T4 Summary need that payroll does not produce, typed in from your own
+// documents. Optional — payroll never waits for them; a report without one
+// says "Not recorded". A wrong entry is reversed, never edited.
+const inputClass =
+  "w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground placeholder:text-foreground-muted focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200";
+
+function currentUkTaxYear() {
+  const now = new Date();
+  const m = now.getMonth() + 1;
+  const startYear = m > 4 || (m === 4 && now.getDate() >= 6) ? now.getFullYear() : now.getFullYear() - 1;
+  return `${startYear}-${String(startYear + 1).slice(-2)}`;
+}
+
+const thisMonth = () => new Date().toISOString().slice(0, 7);
+
+// fields: [key, label, kind] — kind: "money" | "text" | "date" | "select:<optionsKey>" | "hours"
+const TYPES = {
+  UK: [
+    {
+      type: "UK_PREVIOUS_EMPLOYMENT", label: "Previous employment (P45 part 3)", employee: true,
+      period: ["Tax year", currentUkTaxYear, "2026-27"],
+      help: "Pay and tax from the employee's previous job this tax year, from their P45. Shown on the P45 and P60.",
+      fields: [["pay", "Pay to date", "money"], ["tax", "Tax to date", "money"], ["employerName", "Previous employer", "text"],
+               ["payeReference", "Previous employer PAYE reference", "text"], ["leavingDate", "Leaving date", "date"]],
+      summary: (d) => `Pay ${d.pay} / tax ${d.tax}${d.employerName ? ` — ${d.employerName}` : ""}`,
+    },
+    {
+      type: "UK_P11D_BENEFIT", label: "P11D benefit", employee: true,
+      period: ["Tax year", currentUkTaxYear, "2026-27"],
+      help: "One benefit in kind, as its cash equivalent worked out under HMRC's rules (Zoiko does not value benefits).",
+      fields: [["section", "P11D section", "select:p11dSections"], ["description", "Description", "text"],
+               ["cashEquivalent", "Cash equivalent", "money"]],
+      summary: (d) => `${d.section} — ${d.description || ""} ${d.cashEquivalent}`,
+    },
+  ],
+  CA: [
+    {
+      type: "CA_ROE_DETAILS", label: "ROE details", employee: true,
+      period: ["Last day for which paid (Block 11)", () => "", "2026-11-20"], periodKind: "date",
+      help: "The ROE facts payroll does not hold. The ROE generated for the same last day paid shows them.",
+      fields: [["serialNumber", "Serial number", "text"], ["reasonCode", "Reason code (Block 16)", "select:roeReasonCodes"],
+               ["recall", "Expected recall (date, UNKNOWN or NOT_RETURNING)", "text"],
+               ["totalInsurableHours", "Total insurable hours (15A)", "money"],
+               ["hoursByPeriod", "Hours per pay period, latest first (e.g. 80, 80, 72)", "hours"],
+               ["vacationPay", "Vacation pay on final pay period (17A)", "money"], ["comments", "Comments (Block 18)", "text"]],
+      summary: (d) => `Reason ${d.reasonCode}${d.serialNumber ? ` · serial ${d.serialNumber}` : ""}${d.totalInsurableHours != null ? ` · ${d.totalInsurableHours} h` : ""}`,
+    },
+    {
+      type: "CA_REMITTANCE_PAYMENT", label: "CRA remittance payment", employee: false,
+      period: ["Remittance month", thisMonth, "2026-11"],
+      help: "A payment you made to the CRA for a month's source deductions (CPP, EI, income tax). Used by the T4 Summary.",
+      fields: [["amount", "Amount remitted", "money"], ["paidDate", "Date paid", "date"],
+               ["confirmationNumber", "Confirmation number", "text"]],
+      summary: (d) => `${d.amount} paid ${d.paidDate}${d.confirmationNumber ? ` · ${d.confirmationNumber}` : ""}`,
+    },
+  ],
+};
+
+function Field({ label, children }) {
+  return (
+    <label className="block">
+      <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-widest text-foreground-muted">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+export default function StatutoryRecordsPanel({ country }) {
+  const types = TYPES[country] || [];
+  const [typeKey, setTypeKey] = useState(types[0]?.type || "");
+  const spec = types.find((t) => t.type === typeKey) || types[0];
+  const [periodKey, setPeriodKey] = useState(spec ? spec.period[1]() : "");
+  const [employees, setEmployees] = useState([]);
+  const [employeeId, setEmployeeId] = useState("");
+  const [values, setValues] = useState({});
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [reversing, setReversing] = useState(null);   // { id, reason }
+
+  useEffect(() => {
+    let alive = true;
+    getEmployees({ limit: 1000 }).then((list) => {
+      if (alive) setEmployees((list || []).filter((e) => (e.countryCode || "").toUpperCase() === country));
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [country]);
+
+  useEffect(() => {
+    if (!spec) return undefined;
+    let alive = true;
+    listStatutoryRecords({ recordType: spec.type, periodKey: periodKey || undefined })
+      .then((d) => { if (alive) { setData(d); setError(""); } })
+      .catch((err) => { if (alive) { setData(null); setError(err.message || "Could not load the records."); } });
+    return () => { alive = false; };
+  }, [spec, periodKey]);
+
+  if (!spec) return null;
+
+  function changeType(next) {
+    const nextSpec = types.find((t) => t.type === next);
+    setTypeKey(next);
+    setValues({});
+    setPeriodKey(nextSpec ? nextSpec.period[1]() : "");
+  }
+
+  function payload() {
+    const out = {};
+    spec.fields.forEach(([key, , kind]) => {
+      const raw = values[key];
+      if (raw === undefined || raw === "") return;
+      out[key] = kind === "hours"
+        ? String(raw).split(",").map((h) => h.trim()).filter(Boolean)
+        : raw;
+    });
+    return out;
+  }
+
+  async function handleRecord() {
+    setSaving(true);
+    setError("");
+    try {
+      setData(await recordStatutoryRecord({ recordType: spec.type, periodKey, employeeId: spec.employee ? employeeId : null,
+                                            data: payload() }));
+      setValues({});
+    } catch (err) {
+      setError(err.message || "Could not record this entry.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleReverse() {
+    setSaving(true);
+    setError("");
+    try {
+      setData(await reverseStatutoryRecord(reversing.id, reversing.reason));
+      setReversing(null);
+    } catch (err) {
+      setError(err.message || "Could not reverse this entry.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const options = data?.options || {};
+  const active = data?.active || [];
+  return (
+    <div className="rounded-[14px] border border-border bg-surface p-5" data-testid="statutory-records">
+      <h3 className="mb-1 text-[15px] font-bold text-foreground">Statutory records</h3>
+      <p className="mb-4 text-[12px] text-foreground-secondary">
+        Optional. Facts from your own documents that the reports print but payroll does not hold. Payroll never waits
+        for them; a report without one says &quot;Not recorded&quot;. A wrong entry is reversed, not edited.
+      </p>
+      <div className="mb-4 grid grid-cols-2 gap-3">
+        <Field label="Record">
+          <select className={inputClass} value={spec.type} onChange={(e) => changeType(e.target.value)}>
+            {types.map((t) => <option key={t.type} value={t.type}>{t.label}</option>)}
+          </select>
+        </Field>
+        <Field label={spec.period[0]}>
+          <input className={inputClass} type={spec.periodKind === "date" ? "date" : "text"} value={periodKey}
+                 placeholder={spec.period[2]} onChange={(e) => setPeriodKey(e.target.value)} />
+        </Field>
+      </div>
+      <p className="mb-3 text-[12px] text-foreground-muted">{spec.help}</p>
+      {active.length > 0 ? (
+        <table className="mb-4 w-full text-[12px]">
+          <thead>
+            <tr className="text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">
+              {spec.employee && <th className="py-1.5">Employee</th>}<th>Period</th><th>Details</th><th />
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border-light">
+            {active.map((r) => (
+              <tr key={r.id}>
+                {spec.employee && <td className="py-1.5 font-semibold text-foreground">{r.employeeName || r.employeeId}</td>}
+                <td className="text-foreground-secondary">{r.periodKey}</td>
+                <td className="text-foreground-secondary">{spec.summary(r.data || {})}</td>
+                <td className="text-right">
+                  <button onClick={() => setReversing({ id: r.id, reason: "" })} className="text-[12px] font-semibold text-error hover:underline">
+                    Reverse
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        data && <p className="mb-4 text-[12px] text-foreground-muted">Nothing recorded{periodKey ? ` for ${periodKey}` : ""}.</p>
+      )}
+      {reversing && (
+        <div className="mb-4 flex gap-2">
+          <input className={inputClass} placeholder="Reason for the reversal" value={reversing.reason}
+                 onChange={(e) => setReversing((p) => ({ ...p, reason: e.target.value }))} />
+          <button onClick={handleReverse} disabled={saving || !reversing.reason.trim()}
+                  className="rounded-lg border border-error px-3 py-1.5 text-[12px] font-semibold text-error disabled:opacity-50">Confirm</button>
+          <button onClick={() => setReversing(null)} className="rounded-lg border border-border px-3 py-1.5 text-[12px] text-foreground-secondary">Cancel</button>
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-3">
+        {spec.employee && (
+          <Field label="Employee">
+            <select className={inputClass} value={employeeId} onChange={(e) => setEmployeeId(e.target.value)}>
+              <option value="">Choose…</option>
+              {employees.map((e) => <option key={e.id} value={e.id}>{e.name}{e.employeeCode ? ` (${e.employeeCode})` : ""}</option>)}
+            </select>
+          </Field>
+        )}
+        {spec.fields.map(([key, label, kind]) => (
+          <Field key={key} label={label}>
+            {kind.startsWith("select:") ? (
+              <select className={inputClass} value={values[key] || ""} onChange={(e) => setValues((p) => ({ ...p, [key]: e.target.value }))}>
+                <option value="">Choose…</option>
+                {Object.entries(options[kind.slice(7)] || {}).map(([code, text]) => (
+                  <option key={code} value={code}>{code} — {text}</option>
+                ))}
+              </select>
+            ) : (
+              <input className={inputClass} type={kind === "date" ? "date" : kind === "money" ? "number" : "text"}
+                     step={kind === "money" ? "0.01" : undefined} value={values[key] || ""}
+                     onChange={(e) => setValues((p) => ({ ...p, [key]: e.target.value }))} />
+            )}
+          </Field>
+        ))}
+      </div>
+      <div className="mt-4 flex justify-end">
+        <button onClick={handleRecord} disabled={saving || !periodKey || (spec.employee && !employeeId)}
+                className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50">
+          {saving ? "Saving…" : "Record"}
+        </button>
+      </div>
+      {error && <p className="mt-3 rounded-[12px] bg-error/10 px-3.5 py-2.5 text-[12px] text-error">{error}</p>}
+    </div>
+  );
+}

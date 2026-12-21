@@ -1,9 +1,120 @@
 import { useState } from "react";
 import { Download, CheckCircle2, AlertTriangle, FileArchive } from "lucide-react";
 import { currency as formatCurrency } from "./pdfGenerators";
-import { buildReportTable, downloadGeneratedReportAs } from "./templateReportRenderer";
-import { downloadReportCertificatesZip } from "../../../service/payrollService";
+import { buildReportSections, buildReportTable, downloadGeneratedReportAs, downloadReportSectionAs } from "./templateReportRenderer";
+import { downloadIndiaFormPdf, downloadReportCertificatesZip } from "../../../service/payrollService";
+
+const INDIA_FORM_TYPES = ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138"];
 import { useToast } from "../ToastContext";
+// UK / Canada forms with a form-style PDF (UK/CA reports Phase 6; backend uk_ca_form_pdf.FORMS).
+const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A"];
+
+// Detail sections (deductee rows, monthly TDS, challans, reconciliation,
+// annexure, Part B) and the backend's validation messages — shown as stored,
+// each with its own CSV / Excel export.
+function ReportSections({ report, currencyCode }) {
+  const { sections, details, blocks, partB, partBNotRecorded, validation, notes } = buildReportSections(report);
+  if (!sections.length && !details.length && !blocks.length && !partB && !partBNotRecorded && !validation.length
+      && !notes.length) return null;
+  // A missing amount (e.g. a claim not yet allowed) shows "—", never ₹0.
+  const show = (value, type) => (value == null || value === "" ? "—" : type === "currency" && typeof value === "number" ? formatCurrency(value, currencyCode) : value);
+  return (
+    <div className="space-y-3" data-testid="report-sections">
+      {notes.map((n) => (
+        <p key={n} className="rounded-[12px] bg-surface-muted px-3.5 py-2.5 text-[12px] text-foreground-secondary">{n}</p>
+      ))}
+      {validation.map((v) => (
+        <p key={`${v.code}-${v.message}`}
+           className={`rounded-[12px] px-3.5 py-2.5 text-[12px] ${v.level === "ERROR" ? "bg-error/10 text-error" : v.level === "INFO" ? "bg-primary/10 text-foreground" : "bg-warning/10 text-foreground"}`}>
+          {v.message}
+        </p>
+      ))}
+      {details.length > 0 && (
+        <div className="grid grid-cols-1 gap-x-4 gap-y-2 rounded-[12px] border border-border-light px-3 py-2.5 sm:grid-cols-2"
+             data-testid="report-details">
+          {details.map((d) => (
+            <div key={d.key}>
+              <p className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted">{d.label}</p>
+              <p className="text-[12px] font-medium text-foreground">{show(d.value, d.type)}</p>
+            </div>
+          ))}
+        </div>
+      )}
+      {blocks.map((block) => (
+        <div key={block.key} className="rounded-[12px] border border-border-light">
+          <p className="px-3 py-2 text-[12px] font-bold text-foreground">{block.title}</p>
+          <table className="w-full text-[12px]">
+            <tbody className="divide-y divide-border-light">
+              {block.rows.map((r) => (
+                <tr key={r.key}>
+                  <td className="px-3 py-1.5 text-foreground-secondary">{r.label}</td>
+                  <td className="px-3 py-1.5 text-right font-medium text-foreground">{show(r.value, r.type)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+      {partB && (
+        <div className="rounded-[12px] border border-border-light">
+          <p className="px-3 py-2 text-[12px] font-bold text-foreground">Part B — salary and tax computation</p>
+          <table className="w-full text-[12px]">
+            <tbody className="divide-y divide-border-light">
+              {partB.map((r) => (
+                <tr key={r.item}>
+                  <td className="px-3 py-1.5 text-foreground-secondary">{r.item}</td>
+                  <td className="px-3 py-1.5 text-right font-medium text-foreground">
+                    {typeof r.value === "number" ? formatCurrency(r.value, currencyCode) : (r.value ?? "—")}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {partBNotRecorded && (
+        <p className="rounded-[12px] bg-warning/10 px-3.5 py-2.5 text-[12px] text-foreground">Part B: not recorded.</p>
+      )}
+      {sections.map((section) => (
+        <div key={section.key} className="rounded-[12px] border border-border-light">
+          <div className="flex items-center justify-between px-3 py-2">
+            <p className="text-[12px] font-bold text-foreground">{section.title} ({section.rows.length})</p>
+            <div className="flex gap-2">
+              <button onClick={() => downloadReportSectionAs(report, section, "xlsx")}
+                      className="flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline">
+                <Download size={11} /> Excel
+              </button>
+              <button onClick={() => downloadReportSectionAs(report, section, "csv")}
+                      className="flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline">
+                <Download size={11} /> CSV
+              </button>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[12px]">
+              <thead className="bg-surface-muted">
+                <tr>{section.columns.map((c) => <th key={c.key} className="px-3 py-2 text-left font-bold text-foreground-muted whitespace-nowrap">{c.label}</th>)}</tr>
+              </thead>
+              <tbody className="divide-y divide-border-light">
+                {section.rows.slice(0, 12).map((row, i) => (
+                  <tr key={row.payslipId ?? row.id ?? `${section.key}-${i}`}>
+                    {section.columns.map((c) => (
+                      <td key={c.key} className="px-3 py-2 whitespace-nowrap text-foreground-secondary">{show(c.accessor(row), c.fieldType)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {section.note && <p className="px-3 py-2 text-[11px] text-foreground-muted">{section.note}</p>}
+          {section.rows.length > 12 && (
+            <p className="px-3 py-2 text-[11px] text-foreground-disabled">+ {section.rows.length - 12} more — export for all rows.</p>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function Row({ label, value }) {
   return (
@@ -22,10 +133,26 @@ function Row({ label, value }) {
 export default function GeneratedReportPreview({ report, currencyCode = "INR" }) {
   const { addToast } = useToast() || {};
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [downloadingForm, setDownloadingForm] = useState(false);
   if (!report) return null;
+  const isIndiaForm = INDIA_FORM_TYPES.includes(report.reportType);
+  const isUkCaForm = UK_CA_FORM_TYPES.includes(report.reportType);
   const { columns, rows, totals } = buildReportTable(report);
   const reconciliationOk = report.reconciliation?.status === "MATCH";
   const isPerEmployee = report.documentScope === "PER_EMPLOYEE";
+
+  async function handleDownloadFormPdf() {
+    setDownloadingForm(true);
+    try {
+      const name = [report.reportType.replace("FORM_", "form-"), report.reportingYear,
+                    report.reportType === "FORM_138" ? report.reportingPeriod : null].filter(Boolean).join("-");
+      await downloadIndiaFormPdf(report.id, `${name}.pdf`, isUkCaForm ? "uk-ca" : "india");
+    } catch (err) {
+      addToast?.(err.message || "Failed to download the form PDF.", "error");
+    } finally {
+      setDownloadingForm(false);
+    }
+  }
 
   async function handleDownloadZip() {
     setDownloadingZip(true);
@@ -43,6 +170,14 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
       <div className="flex items-center flex-wrap justify-between gap-3">
         <h3 className="text-[15px] font-bold text-foreground">Report Preview</h3>
         <div className="flex items-center gap-2">
+          {(isIndiaForm || isUkCaForm) && (
+            <button
+              onClick={handleDownloadFormPdf} disabled={downloadingForm} data-testid="india-form-pdf"
+              className="flex items-center gap-1.5 rounded-[12px] bg-primary text-white px-3.5 py-2 text-[13px] font-bold hover:bg-primary-hover disabled:opacity-50"
+            >
+              <Download size={12} /> {downloadingForm ? "Preparing…" : "Form PDF"}
+            </button>
+          )}
           {isPerEmployee ? (
             <button
               onClick={handleDownloadZip} disabled={downloadingZip}
@@ -79,7 +214,7 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
         <Row label="Jurisdiction" value={`${report.jurisdictionCountry}${report.jurisdictionState ? ` / ${report.jurisdictionState}` : ""}`} />
         <Row label="Reporting Year" value={report.reportingYear} />
         <Row label="Reporting Period" value={report.reportingPeriod} />
-        <Row label="Payroll Run" value={`#${report.payrollRunId}`} />
+        <Row label="Payroll Run" value={report.payrollRunId ? `#${report.payrollRunId}` : "Not tied to one run"} />
         <Row label="Template Version" value={`v${report.templateVersion}`} />
         <Row label="Generated" value={report.generatedAt ? new Date(report.generatedAt).toLocaleString() : "—"} />
         <Row label="Status" value={report.status} />
@@ -154,6 +289,8 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
           )}
         </div>
       )}
+
+      <ReportSections report={report} currencyCode={currencyCode} />
     </div>
   );
 }

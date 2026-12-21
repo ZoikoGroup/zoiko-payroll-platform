@@ -3897,6 +3897,68 @@ def build_ch_elm_submissions(db: Session, organization_id: int, year: int, month
             "submissions": [_ch_elm_view(s) for s in emissions], "transmitEnabled": CH_ELM_TRANSMIT_ENABLED}
 
 
+def ch_domain_breakdown(db: Session, organization_id: int, year: int, month: Optional[int], domain: str) -> dict:
+    """Report view of one ELM domain for a month (or, month=None, the year): the same committed payslips, latest-wins
+    correction rule and receiver grouping as build_ch_elm_submissions, plus each receiver's ELM submission status.
+    Unlike the envelope builder it never refuses: only employees with an amount in the domain are grouped (a worker
+    not subject to QST never needs a QST canton), and an employee whose receiver is not mapped is reported as such.
+    Returns {"receivers": [...], "corrections": [...], "periodKey": ...}."""
+    from calendar import monthrange
+
+    from app.modules.payroll.models import ChElmSubmission
+
+    if month is None:
+        period_key, on_from, on_to = str(year), date(year, 1, 1), date(year, 12, 31)
+    else:
+        period_key, on_from, on_to = f"{year}-{month:02d}", date(year, month, 1), date(year, month, monthrange(year, month)[1])
+    rows = [(item, run) for item, run in _ch_committed_rows(db, organization_id, year=year)
+            if on_from <= (run.pay_date or on_from) <= on_to]
+    keys = CH_ELM_DOMAIN_KEYS[domain]
+    effective = [e for e in _ch_effective_periods(rows)
+                 if any(_ch_snapshot_totals(e["snapshot"]).get(k) for k in keys)]
+    profile = _ch_entity_profile_row(db, organization_id)
+    groups = _ch_elm_groups(db, organization_id, profile, effective, domain) if effective else {}
+    corrections = []
+    for e in effective:
+        if e["isCorrection"]:
+            attrs = ((e["snapshot"] or {}).get("frozenContext") or {}).get("attrs") or {}
+            corrections.append({"employeeId": e["employeeId"], "name": e["item"].employee_name,
+                                "originalPeriodStart": e["periodStart"], "correctionSequence": e["sequence"],
+                                "qstTariffCode": attrs.get("ch_qst_tariff_code"),
+                                "qstTariffFileId": attrs.get("ch_qst_tariff_file_id")})
+    tariffs: dict = {}
+    if domain == "QST":
+        for e in effective:
+            attrs = ((e["snapshot"] or {}).get("frozenContext") or {}).get("attrs") or {}
+            tariffs[e["employeeId"]] = {"tariffCode": attrs.get("ch_qst_tariff_code"),
+                                        "tariffFileId": attrs.get("ch_qst_tariff_file_id")}
+    receivers = []
+    for receiver, group in sorted(groups.items()):
+        sub = (db.query(ChElmSubmission)
+               .filter(ChElmSubmission.organization_id == organization_id, ChElmSubmission.domain == domain,
+                       ChElmSubmission.period_key == period_key, ChElmSubmission.receiver_id == receiver)
+               .order_by(ChElmSubmission.id.desc()).first())
+        employees = []
+        for employee_id in sorted(group["employees"]):
+            emp = group["employees"][employee_id]
+            employees.append({"employeeId": emp["employeeId"], "name": emp["name"], "canton": emp.get("canton"),
+                              **({"qst": tariffs.get(employee_id)} if domain == "QST" else {}),
+                              "amounts": {k: _exact(v) for k, v in sorted(emp["amounts"].items())}})
+        receivers.append({
+            "receiver": receiver, "canton": group["canton"], "headcount": group["headcount"],
+            # a receiver key the builder falls back to (no scheme mapped) is flagged, never presented as an office
+            "mapped": not receiver.startswith(("EMP:", "ORG:", "FAK:")),
+            "totals": {k: _exact(v) for k, v in sorted(group["totals"].items())},
+            "employees": employees,
+            "elm": None if sub is None else {
+                "submissionId": sub.id, "transportStatus": sub.transport_status,
+                "receiverValidationStatus": sub.receiver_validation_status,
+                "authorityAckStatus": sub.authority_ack_status, "settlementStatus": sub.settlement_status,
+                "receiptReference": sub.receipt_reference, "correctionOfId": sub.correction_of_id},
+        })
+    return {"periodKey": period_key, "receivers": receivers, "corrections": corrections}
+
+
 def list_ch_elm_submissions(db: Session, organization_id: int, domain: Optional[str] = None,
                             period_key: Optional[str] = None, receiver_id: Optional[str] = None) -> list:
     from app.modules.payroll.models import ChElmSubmission

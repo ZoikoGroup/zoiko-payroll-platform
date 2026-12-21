@@ -124,7 +124,9 @@ from app.modules.payroll.schemas import (
     UKCourtOrderCalculateRequest, UKCourtOrderCalculateResponse,
     AUCourtOrderCalculateRequest,
     GratuityCalculateRequest, GratuityCalculateResponse,
-    IndiaForm138GenerateRequest, IndiaForm123GenerateRequest, CAEmployeeFormGenerateRequest, USW2GenerateRequest,
+    IndiaForm138GenerateRequest, IndiaForm123GenerateRequest, IndiaForm130GenerateRequest,
+    IndiaTdsLedgerBuildRequest, IndiaTdsChallanCreate, IndiaTdsChallanReverseRequest, IndiaForm138FilingCreate, IndiaForm138FilingReverseRequest, StatutoryRecordCreate, StatutoryRecordReverseRequest, SalaryTdsClaimApproveRequest,
+    CAEmployeeFormGenerateRequest, USW2GenerateRequest,
     USForm941GenerateRequest, USForm940GenerateRequest,
     HongKongBir56aGenerateRequest, HongKongIr56bGenerateRequest,
     HongKongIr56NotificationGenerateRequest, HongKongEmpfRemittanceGenerateRequest,
@@ -138,7 +140,7 @@ from app.modules.payroll.schemas import (
     PRChristmasBonusCalculateRequest, PRChristmasBonusCalculateResponse,
     SalaryTdsClaimCreate, SalaryTdsClaimResponse, SalaryTdsClaimRejectRequest,
     EmployeeBenefitValuationCreate, EmployeeBenefitValuationResponse,
-    UKEmployeeReportGenerateRequest, UKEpsGenerateRequest,
+    UKEmployeeReportGenerateRequest, UKTaxMonthReportGenerateRequest, UKTaxYearReportGenerateRequest, FREmployeeReportGenerateRequest, NLEmployeeReportGenerateRequest, JPDeclarationRecordRequest, SAFinalSettlementStatementRequest, UKEpsGenerateRequest,
     CAPd7aGenerateRequest,
     GYMonthlyReportGenerateRequest, GYAnnualReportGenerateRequest,
     JMAnnualReportGenerateRequest,
@@ -1849,7 +1851,8 @@ def create_salary_tds_declaration(
     return service.create_salary_tds_declaration(
         db, current_user.organization_id, data.employee_id, data.tax_year,
         prior_employer_salary=data.prior_employer_salary, prior_employer_tds_deducted=data.prior_employer_tds_deducted,
-        other_income=data.other_income, house_property_loss=data.house_property_loss,
+        other_income=data.other_income, house_property_loss=data.house_property_loss, actor_id=current_user.id,
+        details=data.model_dump(include=set(service._INDIA_DECLARATION_DETAILS), exclude_none=True),
     )
 
 
@@ -2018,6 +2021,7 @@ def create_salary_tds_claim(
     return service.create_salary_tds_claim(
         db, current_user.organization_id, data.employee_id, data.tax_year,
         data.claim_type, data.claimed_amount, evidence_reference=data.evidence_reference,
+        details=data.model_dump(include=set(service._INDIA_CLAIM_DETAILS), exclude_none=True),
     )
 
 
@@ -2053,10 +2057,14 @@ def submit_salary_tds_claim(
 )
 def approve_salary_tds_claim(
     claim_id: int,
+    data: Optional[SalaryTdsClaimApproveRequest] = None,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.approve_salary_tds_claim(db, current_user.organization_id, claim_id, current_user.id)
+    return service.approve_salary_tds_claim(
+        db, current_user.organization_id, claim_id, current_user.id,
+        approved_amount=data.approved_amount if data else None,
+    )
 
 
 @payroll_router.put(
@@ -2070,7 +2078,8 @@ def reject_salary_tds_claim(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.reject_salary_tds_claim(db, current_user.organization_id, claim_id, data.reason)
+    return service.reject_salary_tds_claim(db, current_user.organization_id, claim_id, data.reason,
+                                           reviewer_id=current_user.id)
 
 
 # ── India: Form 123 (employer-recorded perquisite/benefit valuation) ────
@@ -2088,6 +2097,8 @@ def create_employee_benefit_valuation(
     return service.create_employee_benefit_valuation(
         db, current_user.organization_id, data.employee_id, data.tax_year,
         data.benefit_type, data.taxable_value, description=data.description,
+        exempt_value=data.exempt_value, valuation_date=data.valuation_date, india=True,
+        details=data.model_dump(include=set(service._INDIA_BENEFIT_DETAILS), exclude_none=True),
     )
 
 
@@ -2100,7 +2111,8 @@ def list_employee_benefit_valuations(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.list_employee_benefit_valuations(db, current_user.organization_id, employee_id=employeeId, tax_year=taxYear)
+    return service.list_employee_benefit_valuations(db, current_user.organization_id, employee_id=employeeId, tax_year=taxYear,
+                                                    country_code="IN")
 
 
 @payroll_router.put(
@@ -3724,6 +3736,53 @@ def download_report_certificate(
 
 
 @payroll_router.get(
+    "/india/generated-reports/{generated_report_id}/form-pdf",
+    summary="Download an India Form 122 / 123 / 124 / 130 / 138 report as a form-style PDF (from the stored report)",
+)
+def download_india_form_pdf(
+    generated_report_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import india_form_pdf, retention_service
+
+    report = service.get_generated_report(db, current_user.organization_id, generated_report_id)
+    pdf_bytes = india_form_pdf.india_form_pdf_bytes(db, current_user.organization_id, report)
+    retention_service.log_report_download(db, current_user.organization_id, current_user.id, generated_report_id,
+                                          "DOWNLOAD_CERTIFICATE", request=request)   # HK only
+    number = report.report_type.replace("FORM_", "")
+    suffix = "-".join(str(p) for p in (report.reporting_year, report.reporting_period if number == "138" else None,
+                                       report.employee_id) if p)
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes), media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="form-{number}-{suffix or generated_report_id}.pdf"'},
+    )
+
+
+@payroll_router.get(
+    "/uk-ca/generated-reports/{generated_report_id}/form-pdf",
+    summary="Download a UK P45 / P60 / P11D / P32 or Canada T4 / T4 Summary / RL-1 / ROE / PD7A report as a form-style PDF",
+)
+def download_uk_ca_form_pdf(
+    generated_report_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import retention_service, uk_ca_form_pdf
+
+    report = service.get_generated_report(db, current_user.organization_id, generated_report_id)
+    pdf_bytes = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, current_user.organization_id, report)
+    retention_service.log_report_download(db, current_user.organization_id, current_user.id, generated_report_id,
+                                          "DOWNLOAD_CERTIFICATE", request=request)   # HK only
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes), media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{uk_ca_form_pdf.filename(report)}"'},
+    )
+
+
+@payroll_router.get(
     "/generated-reports/{generated_report_id}/certificates.zip",
     summary="Download every employee's certificate PDF for a PER_EMPLOYEE-scoped generated report as one ZIP",
 )
@@ -3798,6 +3857,418 @@ def generate_uk_eps(
     )
 
 
+@payroll_router.post(
+    "/japan/reports/declaration-record", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Japan employee tax declaration record (dependents, spouse, insurance premiums, housing loan) for a tax year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_jp_declaration_record(
+    data: JPDeclarationRecordRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_jp_declaration_record(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, data.tax_year,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/saudi-arabia/reports/wps-wage-file", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Saudi Arabia WPS / Mudad wage file for a wage month — net pay per employee from committed runs plus the WPS file status",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sa_wps_wage_file(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sa_wps_wage_file(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/saudi-arabia/reports/gosi-register", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Saudi Arabia GOSI monthly contribution register — employee and employer shares by branch and employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sa_gosi_register(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sa_gosi_register(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/saudi-arabia/reports/gosi-joiner-leaver", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Saudi Arabia GOSI joiner / leaver notice for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sa_gosi_joiner_leaver(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sa_gosi_joiner_leaver(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/saudi-arabia/reports/gosi-wage-amendment", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Saudi Arabia GOSI wage amendment record — contributory wage changes effective in a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sa_gosi_wage_amendment(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sa_gosi_wage_amendment(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/saudi-arabia/reports/final-settlement-statement", response_model=GeneratedReportResponse,
+    response_model_by_alias=True,
+    summary="Generate the Saudi Arabia final settlement statement for an employee from the recorded final settlement",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sa_final_settlement_statement(
+    data: SAFinalSettlementStatementRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sa_final_settlement_statement(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/switzerland/reports/qst-declaration", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Switzerland QST (tax-at-source) declaration for a month — per canton, with each canton's ELM acknowledgement",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ch_qst_declaration(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ch_qst_declaration(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/switzerland/reports/ahv-fak-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Switzerland AHV / FAK annual compensation-office report for a year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ch_ahv_fak_annual(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ch_ahv_fak_annual(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/switzerland/reports/uvg-ktg-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Switzerland UVG / KTG annual insurer report for a year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ch_uvg_ktg_annual(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ch_uvg_ktg_annual(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/singapore/reports/appendix-8a", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Singapore IR8A Appendix 8A (benefits-in-kind) for an income year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_sg_appendix_8a(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_sg_appendix_8a(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/sweden/reports/agi-main", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Sweden AGI employer-level main statement for a payment month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_se_agi_main(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_se_agi_main(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/sweden/reports/pension-premium", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Sweden occupational pension premium export for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_se_pension_premium(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_se_pension_premium(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/sweden/reports/slp-annual", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Sweden SLP pension-cost reconciliation for a year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_se_slp_annual(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_se_slp_annual(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/revenue-statement", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland Revenue monthly statement (PAYE, USC, PRSI, LPT liability) for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_revenue_statement(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_revenue_statement(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/monthly-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland employer monthly statutory return for a month, with confirmation lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_monthly_return(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_monthly_return(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/liability-payment-record", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland Revenue liability payment record for a month — amount due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_liability_payment_record(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_liability_payment_record(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/ireland/reports/rpn-record", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Ireland RPN record for one employee — every Revenue Payroll Notification held",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ie_rpn_record(
+    data: NLEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ie_rpn_record(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/barbados/reports/annual-paye-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Barbados annual PAYE third-party return for a calendar year — one row per employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bb_annual_paye_return(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bb_annual_paye_return(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/barbados/reports/nis-payment-record", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Barbados NIS contribution payment record for a month — amounts due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bb_nis_payment_record(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bb_nis_payment_record(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/barbados/reports/nis-termination-certificate", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Barbados NIS termination / layoff certificate for an employee who has left",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_bb_nis_termination_certificate(
+    data: NLEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_bb_nis_termination_certificate(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/netherlands/reports/model-opgaaf", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Netherlands Model opgaaf gegevens voor de loonheffingen statement for one employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_nl_model_opgaaf(
+    data: NLEmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_nl_model_opgaaf(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/france/reports/pas-statement", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a France PAS (prélèvement à la source) statement for a calendar month — per employee and totals",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_fr_pas_statement(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_fr_pas_statement(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/france/reports/certificat-de-travail", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a France certificat de travail for an employee who has left",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_fr_certificat_travail(
+    data: FREmployeeReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_fr_certificat_travail(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/uk/reports/paye-payment", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a UK HMRC PAYE / NIC payment statement for one tax month — amounts due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_uk_paye_payment(
+    data: UKTaxMonthReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_uk_paye_payment(
+        db, current_user.organization_id, data.report_template_id, data.tax_year, data.tax_month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/uk/reports/statutory-pay-records", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the UK statutory pay records (SMP / SPP / SAP / ShPP / SPBP / SNCP) for one tax year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_uk_statutory_pay_records(
+    data: UKTaxYearReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_uk_statutory_pay_records(
+        db, current_user.organization_id, data.report_template_id, data.tax_year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/uk/reports/p32", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the UK P32 employer payment record for one tax year (PAYE, loans and Class 1 NIC per tax month)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_uk_p32(
+    data: UKTaxYearReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_uk_p32(
+        db, current_user.organization_id, data.report_template_id, data.tax_year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/uk/reports/p11d", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the UK P11D lines and P11D(b) return for one tax year from the recorded P11D benefits",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_uk_p11d(
+    data: UKTaxYearReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_uk_p11d(
+        db, current_user.organization_id, data.report_template_id, data.tax_year, actor_id=current_user.id,
+    )
+
+
 # ── India: Form 130 (per-employee) + Form 138 (per-quarter) generation ──
 # (ZP-TAX-IN-2026-27-001 §6.2/§6.3, gap-closure Phase E, 2026-09-10).
 
@@ -3807,13 +4278,15 @@ def generate_uk_eps(
     dependencies=[Depends(get_current_payroll_operator)],
 )
 def generate_india_form_130(
-    data: UKEmployeeReportGenerateRequest,
+    data: IndiaForm130GenerateRequest,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return service.generate_uk_employee_report(
-        db, current_user.organization_id, data.report_template_id, data.employee_id,
-        data.as_of_date, actor_id=current_user.id,
+    # A missing year is refused by the generator's own tax-year check.
+    tax_year = data.tax_year or (service.india_tax_year_for_date(data.as_of_date) if data.as_of_date else None)
+    return service.generate_india_form_130(
+        db, current_user.organization_id, data.report_template_id, data.employee_id, tax_year,
+        actor_id=current_user.id,
     )
 
 
@@ -3831,6 +4304,159 @@ def generate_india_form_138(
         db, current_user.organization_id, data.report_template_id, data.reporting_year, data.period_key,
         actor_id=current_user.id,
     )
+
+
+# ── India: salary TDS deposit ledger (Rule 218) ─────────────────────────
+# Month by month: TDS deducted (from finalized payslips), the due date, the
+# challans deposited and what is still outstanding.
+
+@payroll_router.get(
+    "/india/tds-ledger", summary="India salary TDS ledger for a tax year — deducted, deposited and outstanding by month",
+)
+def list_india_tds_ledger(
+    taxYear: str,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.list_india_tds_ledger(db, current_user.organization_id, taxYear)
+
+
+@payroll_router.post(
+    "/india/tds-ledger/build", summary="Accrue one month's India TDS from its finalized payslips (safe to repeat)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def build_india_tds_liability(
+    data: IndiaTdsLedgerBuildRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.build_india_tds_liability(db, current_user.organization_id, data.year, data.month)
+
+
+@payroll_router.post(
+    "/india/tds-ledger/{liability_id}/challans", summary="Record a TDS challan (deposit) against one month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def record_india_tds_challan(
+    liability_id: int,
+    data: IndiaTdsChallanCreate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.record_india_tds_challan(
+        db, current_user.organization_id, liability_id, bsr_code=data.bsr_code, challan_serial=data.challan_serial,
+        deposit_date=data.deposit_date, tax_amount=data.tax_amount, surcharge=data.surcharge, cess=data.cess,
+        interest=data.interest, fee=data.fee, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/india/tds-ledger/challans/{challan_id}/reverse", summary="Reverse a recorded TDS challan (a reversal row; nothing is deleted)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def reverse_india_tds_challan(
+    challan_id: int,
+    data: IndiaTdsChallanReverseRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.reverse_india_tds_challan(db, current_user.organization_id, challan_id, data.reason,
+                                             actor_id=current_user.id)
+
+
+# ── India: Form 138 filing record (receipt / token number per quarter) ──
+# Recorded from the acknowledgement the employer received; Zoiko does not file.
+
+@payroll_router.get(
+    "/india/form138-filings", summary="India Form 138 filing receipts recorded for a tax year, by quarter",
+)
+def list_india_form138_filings(
+    taxYear: str,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.list_india_form138_filings(db, current_user.organization_id, taxYear)
+
+
+@payroll_router.post(
+    "/india/form138-filings", summary="Record the receipt / token number of a filed Form 138 statement",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def record_india_form138_filing(
+    data: IndiaForm138FilingCreate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.record_india_form138_filing(
+        db, current_user.organization_id, tax_year=data.tax_year, quarter=data.quarter,
+        statement_type=data.statement_type, receipt_no=data.receipt_no, filing_date=data.filing_date,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/india/form138-filings/{filing_id}/reverse",
+    summary="Reverse a recorded Form 138 filing receipt (a reversal row; nothing is deleted)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def reverse_india_form138_filing(
+    filing_id: int,
+    data: IndiaForm138FilingReverseRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.reverse_india_form138_filing(db, current_user.organization_id, filing_id, data.reason,
+                                                actor_id=current_user.id)
+
+
+# ── UK / Canada: statutory records (reports Phase 3) ────────────────────
+# Facts a P45 / P60 / P11D / ROE / T4 Summary needs that payroll does not
+# produce, typed in from the source document. Recorded only; never read by the
+# tax calculation; a wrong entry is reversed, never edited or deleted.
+
+@payroll_router.get(
+    "/statutory-records", summary="UK / Canada statutory records of one type (active entries and history)",
+)
+def list_statutory_records(
+    recordType: str,
+    periodKey: Optional[str] = None,
+    employeeId: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import statutory_records
+    return statutory_records.list_records(db, current_user.organization_id, recordType, periodKey, employeeId)
+
+
+@payroll_router.post(
+    "/statutory-records", summary="Record a UK / Canada statutory fact (previous employment, P11D benefit, ROE details, CRA payment)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def record_statutory_record(
+    data: StatutoryRecordCreate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import statutory_records
+    return statutory_records.record(db, current_user.organization_id, record_type=data.record_type,
+                                    period_key=data.period_key, data=data.data, employee_id=data.employee_id,
+                                    actor_id=current_user.id)
+
+
+@payroll_router.post(
+    "/statutory-records/{record_id}/reverse",
+    summary="Reverse a UK / Canada statutory record (a reversal row; nothing is deleted)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def reverse_statutory_record(
+    record_id: int,
+    data: StatutoryRecordReverseRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    from app.modules.payroll import statutory_records
+    return statutory_records.reverse(db, current_user.organization_id, record_id, data.reason,
+                                     actor_id=current_user.id)
 
 
 # ── Australia: SuperStream contribution message + state payroll-tax ────
@@ -4343,6 +4969,21 @@ def generate_ca_pd7a(
     )
 
 
+@payroll_router.post(
+    "/canada/reports/t4-summary", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Canada T4 Summary for a calendar year (totals of the T4 slips, remittances and balance)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ca_t4_summary(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ca_t4_summary(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
 # ── Guyana: GRA Form 5 (monthly PAYE) + NIS Electronic Schedule (monthly)
 # + Form 7B (per-employee, annual) generation (Caribbean forms gap-
 # closure, 2026-09-22).
@@ -4464,6 +5105,37 @@ def generate_tt_nibtt_data(
     return service.generate_tt_nibtt_data(
         db, current_user.organization_id, data.report_template_id, data.year, data.month,
         actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/tt/reports/nis-remittance", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Trinidad and Tobago NIS remittance statement for a month — amounts due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_tt_nis_remittance(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_tt_nis_remittance(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/tt/reports/paye-annual-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Trinidad and Tobago PAYE annual return / TD4 summary for a calendar year — one row per employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_tt_paye_annual_return(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_tt_paye_annual_return(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
     )
 
 
@@ -5502,6 +6174,70 @@ def generate_do_tss_suir(
     current_user=Depends(get_current_user),
 ):
     return service.generate_do_tss_suir(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/do/reports/ir4", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Dominican Republic DGII IR-4 monthly withholding detail — per-employee ISR rows that IR-3 totals",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_ir4(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_ir4(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/do/reports/tss-novelties", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Dominican Republic TSS novelties list for a calendar month — hires and exits with their TSS reporting day",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_tss_novelties(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_tss_novelties(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/do/reports/tss-payment", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Dominican Republic TSS notification and payment statement for a month — amounts due, due date and payment lines",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_tss_payment(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_tss_payment(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month,
+        actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/do/reports/infotep", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate a Dominican Republic INFOTEP contribution statement for a calendar month — employer 1% per employee",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_do_infotep(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_do_infotep(
         db, current_user.organization_id, data.report_template_id, data.year, data.month,
         actor_id=current_user.id,
     )

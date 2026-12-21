@@ -13,6 +13,15 @@ export const JURISDICTION_TAX_SCHEMAS = {
       { key: "gstin", label: "GSTIN", pattern: "^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$", example: "36AAACI1234F1Z9", primary: true },
       { key: "pan", label: "PAN", pattern: "^[A-Z]{5}[0-9]{4}[A-Z]{1}$", example: "AAACI1234F", primary: false },
       { key: "cin", label: "CIN", pattern: "^[L|U][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}$", example: "U72200TG2020PTC123456", primary: false },
+      { key: "tan", label: "TAN", pattern: "^[A-Z]{4}[0-9]{5}[A-Z]$", example: "BLRA12345B", primary: false },
+      // Salary TDS form settings (Forms 130 / 123 / 138): optional, blank until
+      // entered, never required. complianceOnly: Company Compliance only — not
+      // on sign-up and never the organisation's main tax number.
+      { key: "signatory_name", label: "Authorised signatory (person responsible for TDS)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "A. Kumar", primary: false, complianceOnly: true },
+      { key: "signatory_designation", label: "Signatory designation", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Manager - Payroll", primary: false, complianceOnly: true },
+      { key: "signatory_place", label: "Place of signing", pattern: "^[^<>{}\\r\\n]{2,60}$", example: "Hyderabad", primary: false, complianceOnly: true },
+      { key: "cit_tds_address", label: "CIT (TDS) address", pattern: "^[^<>{}\\r\\n]{5,300}$", example: "Commissioner of Income-tax (TDS), Aayakar Bhavan, Hyderabad - 500004", primary: false, complianceOnly: true },
+      { key: "deductor_category", label: "Category of deductor", pattern: "^(COMPANY_NON_GOVERNMENT|GOVERNMENT|FIRM|INDIVIDUAL_HUF|OTHERS)$", example: "COMPANY_NON_GOVERNMENT", primary: false, complianceOnly: true, options: ["COMPANY_NON_GOVERNMENT", "GOVERNMENT", "FIRM", "INDIVIDUAL_HUF", "OTHERS"] },
     ],
   },
   US: {
@@ -29,6 +38,20 @@ export const JURISDICTION_TAX_SCHEMAS = {
       { key: "vat_number", label: "VAT Number", pattern: "^\\s*(GB\\s*)?[0-9]{3}\\s?[0-9]{4}\\s?[0-9]{2}\\s*$", example: "GB 123 4567 89", primary: false },
       { key: "paye_reference", label: "Employer PAYE Reference", pattern: "^\\d{3}/[A-Za-z0-9]{1,10}$", example: "123/AB45678", primary: false },
       { key: "accounts_office_reference", label: "Accounts Office Reference", pattern: "^\\d{3}[Pp][A-Za-z]\\d{7}[A-Za-z0-9]$", example: "123PX00012345", primary: false },
+      { key: "signatory_name", label: "Authorised signatory (P45 declaration)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "M. Hargreaves", primary: false, complianceOnly: true },
+      { key: "signatory_title", label: "Signatory title", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Payroll Manager", primary: false, complianceOnly: true },
+    ],
+  },
+  // Canada: all optional; RP account feeds T4 / PD7A / ROE, RQ ID feeds RL-1.
+  CA: {
+    label: "Business Number (BN) / Payroll account (RP) / Revenu Québec ID",
+    fields: [
+      { key: "bn", label: "Business Number (BN)", pattern: "^\\d{9}$", example: "123456789", primary: true },
+      { key: "payroll_account", label: "CRA payroll program account (RP)", pattern: "^(\\d{9})?RP\\d{4}$", example: "123456789RP0001", primary: false },
+      { key: "rq_id", label: "Revenu Québec identification number", pattern: "^\\d{10}RS\\d{4}$", example: "1234567890RS0001", primary: false },
+      { key: "neq", label: "Québec enterprise number (NEQ)", pattern: "^\\d{10}$", example: "1234567890", primary: false },
+      { key: "signatory_name", label: "Authorised signatory (certifies the slips)", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "A. Tremblay", primary: false, complianceOnly: true },
+      { key: "signatory_title", label: "Signatory title", pattern: "^[^<>{}\\r\\n]{2,100}$", example: "Payroll Manager", primary: false, complianceOnly: true },
     ],
   },
   // Steuernummer is the only required German ID (payroll files wage tax
@@ -286,6 +309,12 @@ export function getJurisdictionTaxFields(country) {
   return schema ? schema.fields : [];
 }
 
+// The registration IDs only — without Company-Compliance-only settings (e.g.
+// India's TDS signatory). Used by sign-up, new-organisation and org-profile views.
+export function getRegistrationTaxFields(country) {
+  return getJurisdictionTaxFields(country).filter((f) => !f.complianceOnly);
+}
+
 export function getCountryNameFromJurisdictionCode(code) {
   if (!code) return "";
   return CODE_TO_COUNTRY_NAME[String(code).toUpperCase()] || "";
@@ -327,6 +356,7 @@ export function primaryTaxValue(country, values) {
   const primary = fields.find((f) => f.primary) || fields[0];
   if (values[primary.key]) return String(values[primary.key]).trim();
   for (const f of fields) {
+    if (f.complianceOnly) continue;   // a form setting is never the tax number
     if (values[f.key]) return String(values[f.key]).trim();
   }
   return "";

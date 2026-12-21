@@ -11,6 +11,8 @@ export const updateOrganizationDetails = (data) =>
     state: data.state,
     country: data.country,
     currency: data.currency || undefined,
+    // Only the registration IDs the admin changed (a blank clears one); omitted when none changed.
+    tax_identifiers: data.taxIdentifiers && Object.keys(data.taxIdentifiers).length ? data.taxIdentifiers : undefined,
   });
 export const uploadOrganizationLogo = (file) => {
   const formData = new FormData();

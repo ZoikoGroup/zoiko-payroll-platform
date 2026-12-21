@@ -10,6 +10,7 @@ import GeneratedReportPreview from "./GeneratedReportPreview";
 import GeneratedReportsHistoryTable from "./GeneratedReportsHistoryTable";
 import UKEmployerChargesPanel from "./UKEmployerChargesPanel";
 import INForm138Panel from "./INForm138Panel";
+import StatutoryRecordsPanel from "./StatutoryRecordsPanel";
 import CAPd7aPanel from "./CAPd7aPanel";
 import CAWsdrfPanel from "./CAWsdrfPanel";
 import USForm941Panel from "./USForm941Panel";
@@ -44,10 +45,14 @@ const BUILTIN_TOOLS = {
     { id: "us-940", label: "Form 940", icon: Landmark },
     { id: "us-new-hire", label: "New Hire Reporting", icon: FileText },
   ],
-  UK: [{ id: "uk-employer-charges", label: "Employer Charges", icon: Landmark }],
+  UK: [
+    { id: "uk-employer-charges", label: "Employer Charges", icon: Landmark },
+    { id: "uk-statutory-records", label: "Statutory records", icon: FileText },
+  ],
   CA: [
     { id: "ca-pd7a", label: "PD7A", icon: Landmark, reportType: "PD7A" },
     { id: "ca-wsdrf", label: "Quebec WSDRF", icon: Landmark },
+    { id: "ca-statutory-records", label: "Statutory records", icon: FileText },
   ],
   PR: [{ id: "pr-asume", label: "ASUME Reporting", icon: FileText }],
   CH: [{ id: "ch-elm", label: "ELM submissions", icon: Landmark }],
@@ -60,6 +65,8 @@ const BUILTIN_TOOLS = {
 
 const BUILTIN_PANELS = {
   "uk-employer-charges": () => <UKEmployerChargesPanel />,
+  "uk-statutory-records": () => <StatutoryRecordsPanel country="UK" />,
+  "ca-statutory-records": () => <StatutoryRecordsPanel country="CA" />,
   "in-form-138": () => <INForm138Panel />,
   "ca-pd7a": () => <CAPd7aPanel />,
   "ca-wsdrf": () => <CAWsdrfPanel />,

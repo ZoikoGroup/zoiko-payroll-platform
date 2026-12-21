@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import RunsTable from "./RunsTable";
 import { withDeductionColumns } from "./reviewDeductions";
-import { blockedBannerText } from "./reviewBlocked";
+import { blockedBannerText, totalsWithoutAttendanceGaps, withAttendanceGate } from "./reviewBlocked";
 import ApproveRunButton from "./ApproveRunButton";
 import AttendanceReadinessPanel from "./AttendanceReadinessPanel";
 import ReadinessPanelWithTools from "./ReadinessPanelWithTools";
@@ -483,10 +483,17 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
   }, [employees, previewData, jurisdictionCountry, currencyForEmployee]);
   // QA BUG-001: every deduction the preview returns gets a column (see reviewDeductions.js), so
   // Gross - income tax - shown deductions = Net for every country, not only those with a fixed list.
+  // Bug 16: employees with missing attendance (and no override) show no pay and are not in the totals.
+  const attendanceMissingById = attendance?.missingById;
+  const attendanceOverrideActive = Boolean(attendance?.overrideActive);
   const enrichedEmployees = useMemo(
-    () => withDeductionColumns(enrichedRows, jurisdictionCountry, getContributionColumns),
-    [enrichedRows, jurisdictionCountry],
+    () => withAttendanceGate(
+      withDeductionColumns(enrichedRows, jurisdictionCountry, getContributionColumns),
+      attendanceMissingById, attendanceOverrideActive, selectedEmployees,
+    ),
+    [enrichedRows, jurisdictionCountry, attendanceMissingById, attendanceOverrideActive, selectedEmployees],
   );
+  const shownTotals = useMemo(() => totalsWithoutAttendanceGaps(totals, enrichedEmployees), [totals, enrichedEmployees]);
 
   // Approve & Continue stays off while a SELECTED employee is blocked / not calculated. The screen already lets you
   // untick employees (they are then left out of the run), so a blocked employee can be excluded to continue.
@@ -534,13 +541,13 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
       ) : (
       <div className={`grid gap-3 ${isSimple ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"}`}>
         {[
-          { label: "Employees", value: totals.count, accent: "text-foreground" },
-          { label: "Total Gross", value: fmtCurrency(totals.totalGross), accent: "text-primary" },
+          { label: "Employees", value: shownTotals.count, accent: "text-foreground" },
+          { label: "Total Gross", value: fmtCurrency(shownTotals.totalGross), accent: "text-primary" },
           ...(!isSimple ? [
-            { label: "Total Taxes", value: fmtCurrency(totals.totalTax), accent: "text-error" },
-            { label: "Total Contributions", value: fmtCurrency(totals.totalContributions), accent: "text-category-teal" },
+            { label: "Total Taxes", value: fmtCurrency(shownTotals.totalTax), accent: "text-error" },
+            { label: "Total Contributions", value: fmtCurrency(shownTotals.totalContributions), accent: "text-category-teal" },
           ] : []),
-          { label: "Total Net Pay", value: fmtCurrency(totals.totalNet), accent: "text-info" },
+          { label: "Total Net Pay", value: fmtCurrency(shownTotals.totalNet), accent: "text-info" },
         ].map((m) => (
           <div key={m.label} className="bg-surface border border-border rounded-[18px] p-3 text-center shadow-[0_1px_3px_rgba(0,0,0,0.04)] min-w-0">
             <p className="text-[10px] font-bold uppercase tracking-widest text-foreground-muted truncate">{m.label}</p>

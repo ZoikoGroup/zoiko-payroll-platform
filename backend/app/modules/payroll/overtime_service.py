@@ -90,7 +90,10 @@ def overtime_base(country: str, rule: dict, rule_row, policy, monthly_gross, bas
 def _calendar_inputs(db: Session, organization_id: int, country: str, policy, start: date, end: date) -> tuple:
     from app.modules.payroll.models import PayrollHoliday
     off = getattr(policy, "attendance_weekly_off_days", None)
-    off = tuple(off) if off is not None else (5, 6)
+    if off is None:   # no policy value: the country's weekend (Saudi Arabia Fri/Sat), as the attendance gate uses
+        from app.modules.payroll.service import _default_weekly_off_days
+        off = _default_weekly_off_days(country)
+    off = tuple(off)
     holidays = {h.date for h in db.query(PayrollHoliday).filter(
         PayrollHoliday.organization_id == organization_id, PayrollHoliday.country == country,
         PayrollHoliday.date >= start, PayrollHoliday.date <= end)}

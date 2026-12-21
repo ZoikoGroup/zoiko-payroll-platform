@@ -192,7 +192,7 @@ def test_every_template_row_states_external_validation_is_required(db, monkeypat
     monkeypatch.setattr(db, "close", lambda: None)
     seed.run()
     templates = next(s for s in _summary(db)["sections"] if s["key"] == "reportTemplates")["values"]["templates"]
-    assert len(templates) == 11
+    assert len(templates) == 13   # + Bug 35 (Appendix 8A, itemised payslip)
     assert all(t["externalValidation"] == "EXTERNAL_VALIDATION_REQUIRED" and t["officialCertification"] is False
                for t in templates)
 

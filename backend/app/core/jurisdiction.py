@@ -125,6 +125,63 @@ JURISDICTION_TAX_SCHEMAS = {
                 "example": "U72200TG2020PTC123456",
                 "primary": False,
             },
+            # TAN — the Tax Deduction Account Number every salary TDS form
+            # (Forms 122-138) prints. Optional, like every ID above.
+            {
+                "key": "tan",
+                "label": "TAN",
+                "pattern": r"^[A-Z]{4}[0-9]{5}[A-Z]$",
+                "example": "BLRA12345B",
+                "primary": False,
+            },
+            # Salary TDS form settings (sample-PDF Phase 2, 2026-12-18): who signs
+            # the forms, where, the CIT (TDS) address and the deductor category.
+            # All optional and blank until entered — nothing requires them and no
+            # form refuses without them. compliance_only: kept off sign-up and
+            # never used as the organisation's main tax number. Free-text
+            # patterns refuse only markup characters, so normal punctuation in a
+            # name or address never stops the Company Compliance form saving.
+            {
+                "key": "signatory_name",
+                "label": "Authorised signatory (person responsible for TDS)",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "A. Kumar",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_designation",
+                "label": "Signatory designation",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Manager - Payroll",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_place",
+                "label": "Place of signing",
+                "pattern": r"^[^<>{}\r\n]{2,60}$",
+                "example": "Hyderabad",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "cit_tds_address",
+                "label": "CIT (TDS) address",
+                "pattern": r"^[^<>{}\r\n]{5,300}$",
+                "example": "Commissioner of Income-tax (TDS), Aayakar Bhavan, Hyderabad - 500004",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "deductor_category",
+                "label": "Category of deductor",
+                "pattern": r"^(COMPANY_NON_GOVERNMENT|GOVERNMENT|FIRM|INDIVIDUAL_HUF|OTHERS)$",
+                "example": "COMPANY_NON_GOVERNMENT",
+                "primary": False,
+                "compliance_only": True,
+                "options": ["COMPANY_NON_GOVERNMENT", "GOVERNMENT", "FIRM", "INDIVIDUAL_HUF", "OTHERS"],
+            },
         ],
     },
     "US": {
@@ -178,6 +235,77 @@ JURISDICTION_TAX_SCHEMAS = {
                 "pattern": r"^\d{3}[Pp][A-Za-z]\d{7}[A-Za-z0-9]$",
                 "example": "123PX00012345",
                 "primary": False,
+            },
+            # P45 employer's declaration (optional; blank prints "—").
+            {
+                "key": "signatory_name",
+                "label": "Authorised signatory (P45 declaration)",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "M. Hargreaves",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_title",
+                "label": "Signatory title",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Payroll Manager",
+                "primary": False,
+                "compliance_only": True,
+            },
+        ],
+    },
+    # Canada: every ID optional (a missing one never blocks sign-up or payroll;
+    # only the report that prints it refuses, with the fix path). The CRA
+    # payroll program account (RP) is what T4 / PD7A / ROE carry; the Revenu
+    # Quebec identification number (10 digits + RS + 4) is what RL-1 carries.
+    "CA": {
+        "label": "Business Number (BN) / Payroll account (RP) / Revenu Québec ID",
+        "currency": "CAD",
+        "fields": [
+            {
+                "key": "bn",
+                "label": "Business Number (BN)",
+                "pattern": r"^\d{9}$",
+                "example": "123456789",
+                "primary": True,
+            },
+            {
+                "key": "payroll_account",
+                "label": "CRA payroll program account (RP)",
+                "pattern": r"^(\d{9})?RP\d{4}$",
+                "example": "123456789RP0001",
+                "primary": False,
+            },
+            {
+                "key": "rq_id",
+                "label": "Revenu Québec identification number",
+                "pattern": r"^\d{10}RS\d{4}$",
+                "example": "1234567890RS0001",
+                "primary": False,
+            },
+            {
+                "key": "neq",
+                "label": "Québec enterprise number (NEQ)",
+                "pattern": r"^\d{10}$",
+                "example": "1234567890",
+                "primary": False,
+            },
+            {
+                "key": "signatory_name",
+                "label": "Authorised signatory (certifies the slips)",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "A. Tremblay",
+                "primary": False,
+                "compliance_only": True,
+            },
+            {
+                "key": "signatory_title",
+                "label": "Signatory title",
+                "pattern": r"^[^<>{}\r\n]{2,100}$",
+                "example": "Payroll Manager",
+                "primary": False,
+                "compliance_only": True,
             },
         ],
     },
@@ -1050,9 +1178,13 @@ def primary_tax_value(country, identifiers) -> Optional[str]:
         value = identifiers.get(primary["key"])
         if value:
             return str(value).strip()
-    # Fallback: any non-empty value in field order.
-    for key in get_jurisdiction_field_keys(country):
-        value = identifiers.get(key)
+    # Fallback: any non-empty identifier in field order — never a form setting
+    # (compliance_only: e.g. India's signatory name), which is not a tax number.
+    schema = get_jurisdiction_schema(country)
+    for field in (schema["fields"] if schema else []):
+        if field.get("compliance_only"):
+            continue
+        value = identifiers.get(field["key"])
         if value:
             return str(value).strip()
     return None

@@ -269,7 +269,7 @@ def test_activation_readiness_reports_the_real_gates_without_activating(db, monk
                      # Phase 6.10: G1 not accepted; the seeded rows DO reproduce every golden vector in the window.
                      "g1_evidence_accepted": False, "pack_reproduces_golden_vectors": True,
                      "effective_from_first_of_month": True}
-    assert ready["reportTemplates"]["total"] == 11 and ready["reportTemplates"]["Draft"] == 11
+    assert ready["reportTemplates"]["total"] == 13 and ready["reportTemplates"]["Draft"] == 13
     assert ready["reportTemplates"]["Active"] == 0
     pwm_sources = {s for (s,) in db.query(SgpPwmOvertimeSchedule.source_document_id).distinct()}
     assert (ready["pwm"]["rows"], ready["pwm"]["schedules"]) == (6132, 84)
@@ -286,7 +286,7 @@ def test_sections_expose_lifecycle_and_validation_state(db, monkeypatch):
         assert {"lifecycleState", "validationState", "sourcesReviewed", "effectiveTo", "lastRetrievedAt"} <= set(s)
         assert s["lifecycleState"] == "DRAFT" and s["validationState"] == "EXTERNAL_VALIDATION_REQUIRED", key
     templates = next(x for x in summary["sections"] if x["key"] == "reportTemplates")["values"]["templates"]
-    assert len(templates) == 11
+    assert len(templates) == 13
     assert all(t["status"] == "Draft" and t["allowedNextStatuses"] == ["Review", "Approved"]
                for t in templates)                                                  # from the service graph, per status
     assert all(t["officialCertification"] is False for t in templates)

@@ -8,7 +8,7 @@ import {
 } from "../../service/orgAdminService";
 import { useOrganization } from "../../context/OrganizationContext";
 import { X, CheckCircle, AlertTriangle, RefreshCw, Upload } from "lucide-react";
-import { getJurisdictionTaxFields, getJurisdictionCode } from "../../utils/jurisdictionTax";
+import { getRegistrationTaxFields, getJurisdictionCode, getJurisdictionTaxFields, isJurisdictionTaxValueValid } from "../../utils/jurisdictionTax";
 import { getCurrencyForJurisdiction, getCurrencyInfo, getCurrencySelectOptions } from "../../utils/currency";
 
 const styles = `
@@ -508,14 +508,27 @@ export default function OrgAdminOrganizationPage() {
       state: org.state || "",
       country: org.country || "",
       currency: org.currency || "",
+      taxIds: { ...(org.tax_identifiers || {}) },
     });
     setShowEdit(true);
   };
 
+  // Registration IDs for the country being edited (TAN, PAN, GSTIN, signatory ...).
+  const editTaxFields = showEdit ? getJurisdictionTaxFields(getJurisdictionCode(editForm.country || org?.country)) : [];
+  const editTaxInvalid = editTaxFields.find((f) => !isJurisdictionTaxValueValid(f, (editForm.taxIds || {})[f.key]));
+  const setTaxId = (key, value) => setEditForm({ ...editForm, taxIds: { ...(editForm.taxIds || {}), [key]: value } });
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      const payload = { ...editForm };
+      // Send only the IDs that changed; a cleared field is sent blank so it is removed.
+      const before = org.tax_identifiers || {};
+      const taxIdentifiers = {};
+      editTaxFields.forEach((f) => {
+        const now = String((editForm.taxIds || {})[f.key] || "").trim();
+        if (now !== String(before[f.key] || "").trim()) taxIdentifiers[f.key] = now;
+      });
+      const payload = { ...editForm, taxIdentifiers };
       // Country and currency are fixed after creation; the server refuses a change, so they are not sent.
       if (org.country) delete payload.country;
       if (org.country || org.currency) delete payload.currency;
@@ -622,7 +635,7 @@ export default function OrgAdminOrganizationPage() {
   // structured tax_identifiers (e.g. India GSTIN/PAN/CIN), show each labelled
   // row; otherwise fall back to the legacy single tax_no.
   const orgTaxIds = (org.tax_identifiers || {});
-  const orgTaxFields = getJurisdictionTaxFields(getJurisdictionCode(org.country));
+  const orgTaxFields = getRegistrationTaxFields(getJurisdictionCode(org.country));
   const orgTaxRows = orgTaxFields
     .map((f) => (orgTaxIds[f.key] ? { label: f.label, value: orgTaxIds[f.key] } : null))
     .filter(Boolean);
@@ -948,10 +961,50 @@ export default function OrgAdminOrganizationPage() {
                     : "Select a country first to see the jurisdiction default"}
                 </p>
               </div>
+              {editTaxFields.length > 0 && (
+                <div className="form-field">
+                  <label>Tax &amp; registration</label>
+                  <p style={{ fontSize: 11.5, color: "var(--ink-faint)", margin: "0 0 8px" }}>
+                    Used on payslips, reports and statutory forms. Changes here also update Company Compliance.
+                  </p>
+                  {editTaxFields.map((f) => {
+                    const value = (editForm.taxIds || {})[f.key] || "";
+                    const invalid = !isJurisdictionTaxValueValid(f, value);
+                    return f.options ? (
+                      <div className="form-field" key={f.key}>
+                        <label>{f.label}</label>
+                        <select
+                          value={value}
+                          onChange={(e) => setTaxId(f.key, e.target.value)}
+                          style={{
+                            width: "100%", fontSize: 13, color: "var(--ink)", background: "var(--glass-solid)",
+                            border: "1px solid var(--glass-border)", borderRadius: 11, padding: "11px 14px", outline: "none",
+                          }}
+                        >
+                          <option value="">Not set</option>
+                          {f.options.map((o) => <option key={o} value={o}>{o}</option>)}
+                        </select>
+                      </div>
+                    ) : (
+                      <div key={f.key}>
+                        <EditField label={f.primary ? `${f.label} (main tax number)` : f.label} value={value}
+                          onChange={(v) => setTaxId(f.key, f.complianceOnly ? v : v.toUpperCase())}
+                          mono={!f.complianceOnly} />
+                        {invalid && (
+                          <p style={{ fontSize: 11, color: "var(--danger, #dc2626)", marginTop: -6 }}>
+                            Not a valid {f.label} (e.g. {f.example}).
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
             <div className="modal-foot">
               <button className="btn btn-ghost" onClick={() => setShowEdit(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
+              <button className="btn btn-primary" onClick={handleSave} disabled={saving || Boolean(editTaxInvalid)}
+                title={editTaxInvalid ? `Fix ${editTaxInvalid.label} first` : undefined}>
                 {saving ? "Saving..." : "Save Changes"}
               </button>
             </div>

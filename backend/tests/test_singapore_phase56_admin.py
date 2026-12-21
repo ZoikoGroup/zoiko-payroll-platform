@@ -263,7 +263,7 @@ def test_summary_empty_database_fabricates_nothing(db):
         assert s["status"] == "NOT_CONFIGURED" and s["configured"] is False, key
         assert all(v is None for v in s["values"].values()), key                # no default value anywhere
     templates = _section(summary, "reportTemplates")
-    assert templates["values"]["present"] == 0 and len(templates["missing"]) == 11
+    assert templates["values"]["present"] == 0 and len(templates["missing"]) == 13
     readiness = _section(summary, "readiness")
     assert readiness["status"] == "BLOCKED"
     assert "not a CPF Board, IRAS, MOM or PDPC" in summary["certification"]
@@ -325,33 +325,34 @@ def test_summary_is_tenant_independent(db, organization):
 
 # ── Report templates ───────────────────────────────────────────────────────
 
-def test_catalog_has_eleven_unique_uncertified_templates():
+def test_catalog_has_thirteen_unique_uncertified_templates():
     from app.modules.payroll.engine.jurisdictions.singapore.statutory_summary import (
         SG_DEDICATED_GENERATOR_REPORT_TYPES, SG_REPORT_TEMPLATES, template_catalog_entry,
     )
 
     keys = [t[0] for t in SG_REPORT_TEMPLATES]
-    assert len(keys) == len(set(keys)) == 11 and all(k.startswith("SG-") for k in keys)
-    assert len({t[1] for t in SG_REPORT_TEMPLATES}) == 11
+    assert len(keys) == len(set(keys)) == 13 and all(k.startswith("SG-") for k in keys)
+    assert len({t[1] for t in SG_REPORT_TEMPLATES}) == 13
     assert {"SG-PAYROLL-REGISTER", "SG-PAYROLL-SUMMARY", "SG-CPF-CONTRIBUTION", "SG-SHG-MONTHLY", "SG-FWL-MONTHLY",
             "SG-PWM-COMPLIANCE", "SG-IR21-REGISTER", "SG-LQS-COMPLIANCE", "SG-IR8A", "SG-SDL-MONTHLY",
-            "SG-CPF-EZPAY"} == set(keys)
+            "SG-CPF-EZPAY", "SG-APPENDIX-8A", "SG-PAYSLIP"} == set(keys)   # + Bug 35 (2026-12-17)
     for key in keys:
         e = template_catalog_entry(key)
         assert e["officialCertification"] is False
         assert e["classification"] in ("EXPORT_READY", "SUBMISSION_SUPPORT", "INTERNAL_REPORT", "STATUTORY_WORKSPACE")
         assert "not approved or certified" in e["description"]
         assert "certified by" not in e["description"].replace("not approved or certified by", "")
-    assert SG_DEDICATED_GENERATOR_REPORT_TYPES == {"SG_PWM_COMPLIANCE", "SG_IR21_REGISTER", "SG_LQS_COMPLIANCE"}
+    assert SG_DEDICATED_GENERATOR_REPORT_TYPES == {"SG_PWM_COMPLIANCE", "SG_IR21_REGISTER", "SG_LQS_COMPLIANCE",
+                                                   "SG_APPENDIX_8A"}
 
 
-def test_seed_creates_all_eleven_as_draft_and_is_idempotent(db, monkeypatch):
+def test_seed_creates_all_thirteen_as_draft_and_is_idempotent(db, monkeypatch):
     from sqlalchemy import func
     from app.modules.payroll.models import ReportTemplate, ReportTemplateComponent, ReportTemplateComponentField
 
     _seed_templates(db, monkeypatch)
     sg = db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "SG").all()
-    assert len(sg) == 11 and {t.status for t in sg} == {"Draft"}
+    assert len(sg) == 13 and {t.status for t in sg} == {"Draft"}
     assert all(t.jurisdiction_state is None and t.reporting_year == "2026" for t in sg)
     counts = (db.query(func.count(ReportTemplate.id)).scalar(), db.query(func.count(ReportTemplateComponent.id)).scalar(),
               db.query(func.count(ReportTemplateComponentField.id)).scalar())
@@ -398,7 +399,7 @@ def test_seeded_fields_are_real_columns_with_employer_eht(db, monkeypatch):
 def test_summary_reports_template_presence_and_classification(db, monkeypatch):
     _seed_templates(db, monkeypatch)
     section = _section(_summary(db), "reportTemplates")
-    assert section["status"] == "CONFIGURED" and section["values"]["present"] == 11
+    assert section["status"] == "CONFIGURED" and section["values"]["present"] == 13
     rows = {r["templateKey"]: r for r in section["values"]["templates"]}
     assert rows["SG-PWM-COMPLIANCE"]["classification"] == "STATUTORY_WORKSPACE"
     assert rows["SG-PWM-COMPLIANCE"]["generator"] == "POST /api/payroll/singapore/reports/pwm-compliance"
@@ -469,8 +470,8 @@ def test_template_status_counts_cover_every_lifecycle_state(db, monkeypatch):
     db.commit()
     values = _section(_summary(db), "reportTemplates")["values"]
     assert set(values["statusCounts"]) == set(TEMPLATE_STATUSES)
-    assert values["statusCounts"]["Draft"] == 10 and values["statusCounts"]["Superseded"] == 1
-    assert sum(values["statusCounts"].values()) == values["present"] == 11
+    assert values["statusCounts"]["Draft"] == 12 and values["statusCounts"]["Superseded"] == 1
+    assert sum(values["statusCounts"].values()) == values["present"] == 13
     assert all(r["description"] for r in values["templates"] if r["templateKey"] not in ("SG-IR8A", "SG-SDL-MONTHLY", "SG-CPF-EZPAY"))
 
 
@@ -480,7 +481,7 @@ def test_template_listing_and_non_sg_templates_untouched_by_reseed(db, monkeypat
 
     _seed_templates(db, monkeypatch)
     listed = service.list_report_templates(db, country="SG")
-    assert len(listed) == 11 and {t.jurisdiction_country for t in listed} == {"SG"}
+    assert len(listed) == 13 and {t.jurisdiction_country for t in listed} == {"SG"}
     assert all(t.version == "1.0" and t.status == "Draft" for t in listed)
     assert all(t.effective_from == date(2026, 1, 1) for t in listed
                if t.template_key not in ("SG-IR8A", "SG-SDL-MONTHLY", "SG-CPF-EZPAY"))
