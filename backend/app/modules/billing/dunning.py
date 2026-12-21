@@ -89,17 +89,17 @@ def _target_stage_for_elapsed(days_elapsed: float, policy: dict) -> str:
     return DunningStage.RETRY.value
 
 
-# stage -> (policy day key, policy warning-day key, what the customer loses)
+# stage -> (policy day key, policy warning-day key, key of what the customer loses in the CONFIRMED wording)
 _STAGE_RULES = {
     DunningStage.RESTRICT_EXPANSION.value: (
         "restrict_expansion_day", "restrict_expansion_warning_day",
-        copy.LOSS_BY_STAGE["RESTRICT_EXPANSION"]),
+        "RESTRICT_EXPANSION"),
     DunningStage.RESTRICT_NEW_RUN.value: (
         "restrict_new_runs_day", "restrict_new_runs_warning_day",
-        copy.LOSS_BY_STAGE["RESTRICT_NEW_RUN"]),
+        "RESTRICT_NEW_RUN"),
     DunningStage.READ_ONLY.value: (
         "read_only_day", "read_only_warning_day",
-        copy.LOSS_BY_STAGE["READ_ONLY"]),
+        "READ_ONLY"),
 }
 _TERMINAL_NOTICE = ("sent", "superseded")
 
@@ -186,9 +186,10 @@ def _send_pre_due_reminders(db, policy, enabled_at) -> int:
             if offset != due_offsets[-1] or (enabled_at is not None and moment < enabled_at):
                 _record(db, inv.organization_id, cycle, kind, "superseded")     # missed, or before notices were switched on
                 continue
-            if _send_notice(db, inv.organization_id, cycle, kind, subject=copy.PRE_DUE_REMINDER["subject"],
-                            heading=copy.PRE_DUE_REMINDER["heading"], intro=copy.PRE_DUE_REMINDER["intro"],
-                            consequence=copy.PRE_DUE_REMINDER["consequence"].format(
+            w = copy.live(db)["PRE_DUE_REMINDER"]
+            if _send_notice(db, inv.organization_id, cycle, kind, subject=w["subject"],
+                            heading=w["heading"], intro=w["intro"],
+                            consequence=w["consequence"].format(
                                 number=inv.number or f"#{inv.id}", date=inv.due_date.strftime("%d %b %Y"))):
                 sent += 1
     db.commit()
@@ -224,7 +225,9 @@ def _send_due_notices(db, org_id, state, days_elapsed, policy, *, legacy_cycle=F
     warning is sent in the same sweep (the warning already carries the CTA)."""
     cycle = state.entered_at
     sent_other = False
-    for stage, (day_key, warn_key, loss) in _STAGE_RULES.items():
+    wording = copy.live(db)
+    for stage, (day_key, warn_key, loss_key) in _STAGE_RULES.items():
+        loss = wording["LOSS_BY_STAGE"][loss_key]
         warn_day, day = policy[warn_key], policy[day_key]
         kind = f"warning:{stage}"
         # Not upper-bounded by the restriction day: a warning missed (sweep
@@ -235,9 +238,9 @@ def _send_due_notices(db, org_id, state, days_elapsed, policy, *, legacy_cycle=F
                 and days_elapsed >= warn_day and not has_sent_notice(db, org_id, cycle, kind)):
             if _send_notice(
                 db, org_id, cycle, kind,
-                subject=copy.WARNING["subject"], heading=copy.WARNING["heading"],
-                intro=copy.WARNING["intro"],
-                consequence=copy.WARNING["consequence"].format(date=_date_text(cycle, day), loss=loss),
+                subject=wording["WARNING"]["subject"], heading=wording["WARNING"]["heading"],
+                intro=wording["WARNING"]["intro"],
+                consequence=wording["WARNING"]["consequence"].format(date=_date_text(cycle, day), loss=loss),
             ):
                 sent_other = True
     # A cycle that was already running when notices were switched ON gets no
@@ -251,8 +254,8 @@ def _send_due_notices(db, org_id, state, days_elapsed, policy, *, legacy_cycle=F
         if offset != due[-1] or sent_other:
             _record(db, org_id, cycle, kind, "superseded")          # missed or covered by another email
             continue
-        _send_notice(db, org_id, cycle, kind, subject=copy.REMINDER["subject"], heading=copy.REMINDER["heading"],
-                     intro=copy.REMINDER["intro"], consequence=copy.REMINDER["consequence"])
+        _send_notice(db, org_id, cycle, kind, subject=wording["REMINDER"]["subject"], heading=wording["REMINDER"]["heading"],
+                     intro=wording["REMINDER"]["intro"], consequence=wording["REMINDER"]["consequence"])
 
 
 def _audit_paused_once_a_day(db, org_ids) -> None:
@@ -331,7 +334,9 @@ def run_dunning_sweep(db) -> dict:
                 db.commit()
             elif target_index > current_index:
                 next_stage = _STAGE_ORDER[current_index + 1]
-                day_key, warn_key, loss = _STAGE_RULES[next_stage]
+                day_key, warn_key, loss_key = _STAGE_RULES[next_stage]
+                restricted_wording = copy.live(db)
+                loss = restricted_wording["LOSS_BY_STAGE"][loss_key]
                 warning = has_sent_notice(db, sub.organization_id, state.entered_at, f"warning:{next_stage}")
                 notice_days = policy[day_key] - policy[warn_key]
                 if warning is None or (now - warning.sent_at) < timedelta(days=notice_days):
@@ -356,9 +361,9 @@ def run_dunning_sweep(db) -> dict:
                 advanced.append({"organization_id": sub.organization_id, "stage": next_stage})
                 # Courtesy confirmation that the restriction is now active.
                 _send_notice(db, sub.organization_id, state.entered_at, f"restricted:{next_stage}",
-                             subject=copy.RESTRICTED["subject"], heading=copy.RESTRICTED["heading"],
-                             intro=copy.RESTRICTED["intro"],
-                             consequence=copy.RESTRICTED["consequence"].format(loss=loss))
+                             subject=restricted_wording["RESTRICTED"]["subject"], heading=restricted_wording["RESTRICTED"]["heading"],
+                             intro=restricted_wording["RESTRICTED"]["intro"],
+                             consequence=restricted_wording["RESTRICTED"]["consequence"].format(loss=loss))
                 db.commit()
             else:
                 db.add(state)
@@ -382,3 +387,16 @@ def reset_dunning(db, organization_id: int, event_type: str = "DUNNING_RESET") -
     state.entered_at = _now()
     state.in_flight_run_guard = False
     db.add(state)
+
+
+def overdue_org_count(db) -> int:
+    """G3: how many organizations are overdue right now (an unpaid invoice past its due date, or a past-due subscription),
+    i.e. who could receive a dunning notice if notices were switched on."""
+    from datetime import date
+    from app.modules.billing.models import BillingInvoice, BillingSubscription, SubscriptionStatus
+    ids = {r[0] for r in db.query(BillingInvoice.organization_id).filter(
+        BillingInvoice.status.in_(_UNPAID_INVOICE_STATUSES), BillingInvoice.due_date.isnot(None),
+        BillingInvoice.due_date < date.today()).all()}
+    ids |= {r[0] for r in db.query(BillingSubscription.organization_id).filter(
+        BillingSubscription.status == SubscriptionStatus.PAST_DUE.value).all()}
+    return len(ids)

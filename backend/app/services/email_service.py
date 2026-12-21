@@ -2471,6 +2471,30 @@ def send_contract_invoice_email(
         attachments=[(f"{document_number}.pdf", pdf_bytes)] if pdf_bytes else None)
 
 
+def send_payment_receipt_email(
+    email: str, organization_name: str, document_number: str, invoice_number: str, amount_display: str,
+    paid_on: str = "", pdf_bytes: Optional[bytes] = None, organization_id=None, db=None,
+) -> bool:
+    """E7: receipt (ZP-RCT PDF attached) for an invoice a Super Admin recorded as paid."""
+    return _billing_send(email, "contract_invoice_issued.html", {
+        "subject": f"Receipt {document_number} — {amount_display} | Zoiko Payroll",
+        "preheader": f"We received your payment for invoice {invoice_number}.",
+        "heading": f"Receipt {document_number}",
+        "organization_name": organization_name,
+        "document_number": document_number,
+        "contract_reference": invoice_number,
+        "amount_display": amount_display,
+        "pdf_attached": bool(pdf_bytes),
+        "cta_url": _subscription_url(),
+        "cta_label": "Open Subscription & Billing",
+        "details_panel": _details_rows([
+            ("Receipt", document_number), ("Invoice", invoice_number), ("Organization", organization_name),
+            ("Amount paid", amount_display), ("Paid on", paid_on),
+        ]),
+    }, organization_id=organization_id, db=db, accent=PALETTE["cta"],
+        attachments=[(f"{document_number}.pdf", pdf_bytes)] if pdf_bytes else None)
+
+
 def send_contract_expiring_email(
     email: str, organization_name: str, contract_reference: str, term_end_label: str, days_left: int,
     audience: str = "customer", organization_id=None, db=None,

@@ -42,7 +42,7 @@ SWITCHABLE = {
     "trial_ending": ("Trial ending (7 and 1 days before)", ("billing.trial_ending",)),
     "trial_ended": ("Trial ended", (EVENT_TRIAL_ENDED,)),
     "invoice_issued": ("Invoice issued", ("billing.invoice_issued", "billing.contract_invoice_issued")),
-    "payment_received": ("Payment received (receipt)", ("billing.payment_succeeded",)),
+    "payment_received": ("Payment received (receipt)", ("billing.payment_succeeded", "billing.payment_receipt_issued")),
     "payment_failed": ("Payment failed", ("billing.payment_failed",)),
     "credit_note_issued": ("Credit note issued", ("billing.credit_note_issued",)),
     "plan_changed": ("Plan changed (upgrade / downgrade)", (EVENT_PLAN_CHANGED,)),

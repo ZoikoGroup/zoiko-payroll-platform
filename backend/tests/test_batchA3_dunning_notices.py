@@ -397,7 +397,7 @@ def test_switch_already_in_dunning_orgs_keep_stage_get_no_catchup_and_clock_star
 
 def test_switch_all_notice_wording_lives_in_one_draft_marked_file():
     from app.modules.billing import dunning_notice_copy as c
-    assert c.DRAFT is True and "pending finance approval" in c.DRAFT_MARKER
+    assert c.DRAFT is False and "finance" not in (c.DRAFT_MARKER + c.EMAIL_FOOTER_DRAFT).lower()
     import inspect
     from app.modules.billing import dunning
     src = inspect.getsource(dunning)
@@ -405,3 +405,47 @@ def test_switch_all_notice_wording_lives_in_one_draft_marked_file():
         assert phrase not in src, f"wording '{phrase}' must live only in dunning_notice_copy.py"
     from app.services import email_service
     assert "EMAIL_FOOTER_DRAFT" in inspect.getsource(email_service.send_dunning_notice_email)
+
+
+# ── G3: the Super Admin previews, edits and CONFIRMS the wording; emails use only the confirmed version ───────────────
+_W = "/api/super-admin/billing/dunning-wording"
+
+
+def test_g3_wording_preview_edit_confirm_and_enable_gate(client, headers):
+    from app.modules.super_admin.models import PlatformSetting
+    from app.modules.billing import dunning_notice_copy as c
+    from app.modules.billing.dunning_policy import SETTING_KEY
+    _db.query(PlatformSetting).filter(PlatformSetting.key.in_([c.SETTING_KEY, SETTING_KEY])).delete(synchronize_session=False)
+    _db.commit()
+    st = client.get(_W, headers=headers).json()
+    assert st["confirmed"] is False and len(st["preview"]) == 4
+    assert all("finance" not in (p["subject"] + p["consequence"]).lower() for p in st["preview"])
+    # switching notices ON is refused until the wording is confirmed
+    on = dict(DEFAULT_POLICY, notices_enabled=True)
+    r = client.put("/api/super-admin/billing/dunning-policy", headers=headers, json={"policy": on, "reason": "go live now"})
+    assert r.status_code == 400 and "wording" in r.text.lower()
+    # an edit needs a reason, must keep placeholders, and cannot invent new ones
+    bad = {"WARNING": {"consequence": "Pay up."}}
+    assert client.put(_W, headers=headers, json={"wording": bad, "reason": "tone"}).status_code == 400
+    assert client.put(_W, headers=headers, json={"wording": {"WARNING": {"consequence": "By {date}, {loss}. {surprise}"}}, "reason": "tone"}).status_code == 400
+    assert client.put(_W, headers=headers, json={"wording": {"REMINDER": {"subject": "Friendly nudge"}}, "reason": "x"}).status_code == 400
+    ok = {"REMINDER": {"subject": "Friendly nudge"}}
+    r = client.put(_W, headers=headers, json={"wording": ok, "reason": "softer tone"})
+    assert r.status_code == 200 and r.json()["draft"]["REMINDER"]["subject"] == "Friendly nudge"
+    # a draft changes nothing customers receive
+    _db.expire_all()
+    assert c.live(_db)["REMINDER"]["subject"] == "Payment reminder" and r.json()["unconfirmed_changes"] is True
+    # confirm (needs a reason) makes it live
+    assert client.post(_W + "/confirm", headers=headers, json={"reason": "no"}).status_code == 400
+    assert client.post(_W + "/confirm", headers=headers, json={"reason": "reviewed all four emails"}).status_code == 200
+    _db.expire_all()
+    assert c.live(_db)["REMINDER"]["subject"] == "Friendly nudge" and c.is_confirmed(_db)
+    r = client.put("/api/super-admin/billing/dunning-policy", headers=headers, json={"policy": on, "reason": "go live now"})
+    assert r.status_code == 200
+    pol = client.get("/api/super-admin/billing/dunning-policy", headers=headers).json()
+    assert pol["wording_confirmed"] is True and isinstance(pol["overdue_org_count"], int)
+    assert pol["set_by"]["by"] and pol["set_by"]["at"]                                   # G1: "Set by <Super Admin> on <date>"
+    assert _db.query(_Audit).filter_by(event_type="DUNNING_WORDING_EDITED").count() >= 1
+    assert _db.query(_Audit).filter_by(event_type="DUNNING_WORDING_CONFIRMED").count() >= 1
+    _db.query(PlatformSetting).filter(PlatformSetting.key.in_([c.SETTING_KEY])).delete(synchronize_session=False)
+    _db.commit()

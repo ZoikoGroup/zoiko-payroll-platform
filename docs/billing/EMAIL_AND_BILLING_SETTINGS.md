@@ -56,7 +56,7 @@ key or secret value.
 | `TRIAL_GRACE_PERIOD_DAYS` | `7` | Read-only window after a no-card trial ends, before it closes |
 | `TRIAL_SWEEP_ENABLED` / `_INTERVAL_HOURS` | `true` / `24` | Expires no-card trials. Trials with a card are ended by Stripe, never by this sweep |
 | `TRIAL_REMINDER_ENABLED` / `_DAYS` / `_INTERVAL_HOURS` | `true` / `7,1` / `6` | BIL-005 "trial ends soon" for no-card trials, N calendar days (UTC) before the end. Off when `TRIAL_SWEEP_ENABLED` is off. Each reminder is sent once however often the job runs |
-| `DUNNING_WARN_AFTER_DAYS` / `_RESTRICT_AFTER_DAYS` / `_SUSPEND_AFTER_DAYS` | `1` / `7` / `21` | Placeholder cadence - to be confirmed with Finance |
+| `DUNNING_WARN_AFTER_DAYS` / `_RESTRICT_AFTER_DAYS` / `_SUSPEND_AFTER_DAYS` | `1` / `7` / `21` | Default cadence; the Super Admin sets the real one on the Dunning policy screen |
 | `DUNNING_SWEEP_ENABLED` / `_INTERVAL_HOURS` | `true` / `24` | |
 
 ## 3. Billing emails

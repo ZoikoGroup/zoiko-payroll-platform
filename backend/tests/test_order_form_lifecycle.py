@@ -173,12 +173,21 @@ def test_contract_invoice_is_outstanding_until_marked_paid(db, contract, actor):
     assert document.number.startswith("ZP-INV-") and document.billing_invoice_id == invoice.id
     assert document.order_form_id == contract.id
 
-    paid = eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id,
-                                 payment_reference="TRX-1")
-    assert paid.status == "PAID"
-    assert _events(db, contract.organization_id, "CONTRACT_INVOICE_PAID")[0].payload["payment_reference"] == "TRX-1"
+    ok = dict(actor_user_id=actor.id, paid_on=date.today(), method="bank_transfer", payment_reference="TRX-1",
+              reason="Bank statement checked", send_email=False)
+    for bad in (dict(ok, paid_on=None), dict(ok, paid_on=date.today() + timedelta(days=1)), dict(ok, method=None),
+                dict(ok, method="cheque"), dict(ok, payment_reference=""), dict(ok, reason="no"), dict(ok, send_email=None)):
+        with pytest.raises(AppException):                                      # E7: date, method, reference, reason, explicit send flag
+            eof.mark_invoice_paid(db, contract.organization_id, invoice.id, **bad)
+    db.refresh(invoice)
+    assert invoice.status == "OPEN"
+    paid, receipt = eof.mark_invoice_paid(db, contract.organization_id, invoice.id, **ok)
+    assert paid.status == "PAID" and paid.paid_at.date() == date.today()
+    assert receipt.kind == "receipt" and receipt.number.startswith("ZP-RCT-") and receipt.billing_invoice_id == invoice.id
+    ev = _events(db, contract.organization_id, "CONTRACT_INVOICE_PAID")[0].payload
+    assert ev["payment_reference"] == "TRX-1" and ev["method"] == "bank_transfer" and ev["reason"] == "Bank statement checked"
     with pytest.raises(AppException):
-        eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id)
+        eof.mark_invoice_paid(db, contract.organization_id, invoice.id, **ok)
 
 
 def test_card_invoices_cannot_be_marked_paid(db, contract, actor):
@@ -187,12 +196,15 @@ def test_card_invoices_cannot_be_marked_paid(db, contract, actor):
     db.add(card)
     db.commit()
     with pytest.raises(AppException):
-        eof.mark_invoice_paid(db, contract.organization_id, card.id, actor_user_id=actor.id)
+        eof.mark_invoice_paid(db, contract.organization_id, card.id, actor_user_id=actor.id, paid_on=date.today(),
+                              method="other", reason="should not be allowed", send_email=False)
 
 
 def test_invoice_without_a_readable_price_needs_an_amount(db, organization, actor):
+    # A5: a form with no price is only allowed as an explicit, reasoned "Complimentary" contract.
     eof.record_order_form(db, organization_id=organization.id, contract_reference="OF-NOPRICE",
-                          negotiated_scale_limits={}, negotiated_price_terms={},
+                          negotiated_scale_limits={},
+                          negotiated_price_terms={"complimentary": True, "complimentary_reason": "Pilot, agreed by CEO"},
                           term_start=date.today(), term_end=None, signed_by_user_id=actor.id)
     with pytest.raises(AppException):
         eof.issue_contract_invoice(db, organization.id, actor_user_id=actor.id,
@@ -285,8 +297,9 @@ def test_contract_invoice_carries_number_due_date_paid_date_and_rings_the_bell(d
     assert invoice.due_date == due and invoice.subtotal == invoice.total and invoice.paid_at is None
     bell = db.query(InAppNotification).filter_by(user_id=admin.id).all()
     assert len(bell) == 1 and bell[0].kind == "invoice_issued" and invoice.number in bell[0].title
-    eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id, paid_on=date(2026, 12, 2))
-    assert invoice.paid_at.date() == date(2026, 12, 2)
+    eof.mark_invoice_paid(db, contract.organization_id, invoice.id, actor_user_id=actor.id, paid_on=date.today(),
+                          method="other", reason="Confirmed by phone", send_email=False)
+    assert invoice.paid_at.date() == date.today()
     with pytest.raises(ValueError, match="credit note"):          # issued invoices are credited, never edited
         invoice.total = Decimal("1")
         db.commit()
@@ -370,14 +383,20 @@ def test_contract_invoice_due_date_is_issue_date_plus_default_terms_and_is_audit
         payment_terms.save_default_days(db, 45, actor_user_id=actor.id, reason="x")     # reason required
     with pytest.raises(Exception):
         payment_terms.save_default_days(db, -1, actor_user_id=actor.id, reason="not valid")
-    payment_terms.save_default_days(db, 14, actor_user_id=actor.id, reason="finance confirmed 14 days")
+    for bad in (121, 365, 1.5, "abc"):                                                   # D8: 0 to 120 days only
+        with pytest.raises(Exception):
+            payment_terms.save_default_days(db, bad, actor_user_id=actor.id, reason="out of range")
+    payment_terms.save_default_days(db, 120, actor_user_id=actor.id, reason="longest allowed is fine")
+    payment_terms.save_default_days(db, 0, actor_user_id=actor.id, reason="due on receipt is fine")
+    payment_terms.save_default_days(db, 30, actor_user_id=actor.id, reason="back to the standard 30 days")
+    payment_terms.save_default_days(db, 14, actor_user_id=actor.id, reason="agreed 14 days")
     second, _ = eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id,
                                            period_start=contract.term_start + timedelta(days=30),
                                            period_end=contract.term_start + timedelta(days=59))
     assert second.due_date == date.today() + timedelta(days=14)
     db.refresh(first)
     assert first.due_date == date.today() + timedelta(days=30)                           # existing invoices unchanged
-    ev = db.query(BillingCommercialAuditEvent).filter_by(event_type="PAYMENT_TERMS_UPDATED").one()
+    ev = db.query(BillingCommercialAuditEvent).filter_by(event_type="PAYMENT_TERMS_UPDATED").order_by(BillingCommercialAuditEvent.id.desc()).first()
     assert ev.payload["before"] == 30 and ev.payload["after"] == 14
 
 
@@ -447,3 +466,181 @@ def test_renewed_email_is_for_yearly_plans_only_monthly_stripe_renewals_get_the_
     monthly.current_period_end = now + timedelta(days=365)                      # a yearly plan
     db.commit()
     assert le.notify_renewed(db, monthly) == 1 and [s[1] for s in sent] == ["Your subscription has renewed"]
+
+
+# ── A5: no price / 0 price is blocked unless Complimentary with a reason ─────
+
+@pytest.mark.parametrize("terms", [
+    {},
+    {"currency": "USD", "amount": 0, "billing_frequency": "annual"},
+    {"currency": "USD", "amount": "0.00", "billing_frequency": "annual"},
+    {"complimentary": True},                                   # ticked but no reason
+    {"complimentary": True, "complimentary_reason": "  "},
+])
+def test_a5_zero_or_missing_price_blocks_record_send_and_accept(db, organization, actor, terms):
+    with pytest.raises(AppException):
+        eof.record_order_form(db, organization_id=organization.id, contract_reference="OF-A5",
+                              negotiated_scale_limits={}, negotiated_price_terms=terms,
+                              term_start=date.today(), term_end=None, signed_by_user_id=actor.id)
+    draft = eof.create_draft_order_form(db, organization.id, "OF-A5", {}, terms, date.today(), None, actor.id)
+    with pytest.raises(AppException):
+        eof.send_order_form(db, organization.id, actor_user_id=actor.id)
+    draft.acceptance_status = "SENT"                           # even if it somehow reached "sent"
+    db.commit()
+    with pytest.raises(AppException):
+        eof.accept_order_form(db, organization.id, actor_user_id=actor.id)
+
+
+def test_a5_priced_or_complimentary_forms_pass(db, organization, actor):
+    eof.create_draft_order_form(db, organization.id, "OF-A5-OK", {},
+                                {"currency": "USD", "amount": 1200, "billing_frequency": "annual"},
+                                date.today(), None, actor.id)
+    assert eof.send_order_form(db, organization.id, actor_user_id=actor.id).acceptance_status == "SENT"
+
+
+# ── H: tax rules entered by the Super Admin; the app never invents a rate ────────────────────────────────────────────
+def _setup_tax(db, actor, organization, *, country="India", rules=None, tax_no=None):
+    from app.modules.billing import issuing_entity, tax_rules
+    organization.country, organization.tax_no = country, tax_no
+    db.commit()
+    ents = issuing_entity.save_entities(db, [
+        {"legal_name": "Zoiko India Pvt Ltd", "address_lines": ["1 Road"], "tax_id": "GSTIN-123", "countries": ["India"],
+         "currencies": ["USD"], "is_default": True}], actor_user_id=actor.id, reason="set up for tax tests")
+    eid = ents[0]["id"]
+    if rules is not None:
+        tax_rules.save_rules(db, [{"entity_id": eid, **r} for r in rules], actor_user_id=actor.id, reason="tax rules for tests")
+    return eid
+
+
+def _pdf_text(document):
+    import io
+    from pypdf import PdfReader
+    return PdfReader(io.BytesIO(document.pdf_bytes)).pages[0].extract_text()
+
+
+def _issue(db, contract, actor, amount="1000.00"):
+    return eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id, amount=Decimal(amount),
+                                      currency="USD", period_start=contract.term_start, note="Test amount",
+                                      period_end=contract.term_start + timedelta(days=29), send_email=False)
+
+
+def test_h2_no_matching_rule_means_tax_not_configured_at_zero(db, contract, actor, organization):
+    _setup_tax(db, actor, organization, rules=[])
+    inv, doc = _issue(db, contract, actor)
+    assert inv.tax_amount == 0 and inv.total == Decimal("1000.00") and inv.subtotal == Decimal("1000.00")
+    assert "Tax (not configured)" in _pdf_text(doc)
+
+
+def test_h2_a_matching_rule_adds_tax_and_shows_name_rate_total_and_entity_tax_id(db, contract, actor, organization):
+    _setup_tax(db, actor, organization, rules=[{"customer_country": "India", "tax_name": "GST", "rate_percent": "18",
+                                                "applies_to": "same_country", "reverse_charge_note": "", "effective_from": "2020-01-01"}])
+    inv, doc = _issue(db, contract, actor)
+    assert (inv.subtotal, inv.tax_amount, inv.total) == (Decimal("1000.00"), Decimal("180.00"), Decimal("1180.00"))
+    text = _pdf_text(doc)
+    assert "Tax (GST 18%)" in text and "1,180.00" in text and "GSTIN-123" in text and "not configured" not in text
+
+
+def test_h1_effective_date_future_rules_do_not_apply_and_changes_never_touch_issued_invoices(db, contract, actor, organization):
+    future = (date.today() + timedelta(days=10)).isoformat()
+    _setup_tax(db, actor, organization, rules=[{"customer_country": "*", "tax_name": "VAT", "rate_percent": "20", "applies_to": "all",
+                                                "reverse_charge_note": "", "effective_from": future}])
+    first, first_doc = _issue(db, contract, actor)
+    assert first.tax_amount == 0                                                      # not effective yet
+    from app.modules.billing import issuing_entity, tax_rules
+    eid = issuing_entity.entities(db)[0]["id"]
+    tax_rules.save_rules(db, [{"entity_id": eid, "customer_country": "*", "tax_name": "VAT", "rate_percent": "20", "applies_to": "all",
+                               "reverse_charge_note": "", "effective_from": "2020-01-01"}], actor_user_id=actor.id, reason="rule now effective")
+    second, _ = _issue(db, contract, actor)
+    assert second.tax_amount == Decimal("200.00")
+    db.refresh(first)
+    assert first.tax_amount == 0 and first.total == Decimal("1000.00")                # not retroactive
+
+
+def test_h1_same_country_only_rule_gives_a_cross_border_customer_no_tax_and_the_reverse_charge_note(db, contract, actor, organization):
+    _setup_tax(db, actor, organization, country="Germany", tax_no="DE123456789", rules=[
+        {"customer_country": "*", "tax_name": "GST", "rate_percent": "18", "applies_to": "same_country",
+         "reverse_charge_note": "Reverse charge: the customer accounts for the tax.", "effective_from": "2020-01-01"}])
+    inv, doc = _issue(db, contract, actor)
+    assert inv.tax_amount == 0 and inv.total == Decimal("1000.00")
+    assert "Reverse charge" in _pdf_text(doc)
+
+
+def test_h1_rule_validation_reason_and_audit(db, actor, organization):
+    from app.modules.billing import tax_rules
+    eid = _setup_tax(db, actor, organization, rules=None)
+    ok = {"entity_id": eid, "customer_country": "India", "tax_name": "GST", "rate_percent": "18", "applies_to": "all",
+          "reverse_charge_note": "", "effective_from": "2026-01-01"}
+    for bad in ({**ok, "rate_percent": "-1"}, {**ok, "rate_percent": "101"}, {**ok, "rate_percent": "abc"}, {**ok, "tax_name": ""},
+                {**ok, "applies_to": "some"}, {**ok, "effective_from": "soon"}, {**ok, "entity_id": 999}):
+        with pytest.raises(Exception):
+            tax_rules.save_rules(db, [bad], actor_user_id=actor.id, reason="a valid reason")
+    with pytest.raises(Exception):
+        tax_rules.save_rules(db, [ok], actor_user_id=actor.id, reason="x")            # reason required
+    tax_rules.save_rules(db, [ok], actor_user_id=actor.id, reason="GST registered from January")
+    ev = db.query(BillingCommercialAuditEvent).filter_by(event_type="TAX_RULES_UPDATED").order_by(BillingCommercialAuditEvent.id.desc()).first()
+    assert ev.payload["reason"] == "GST registered from January" and ev.payload["after"][0]["tax_name"] == "GST"
+
+
+def test_h2_a_credit_note_reverses_tax_proportionally_and_cannot_exceed_what_is_left(db, contract, actor, organization):
+    from app.modules.billing import documents, tax_rules
+    _setup_tax(db, actor, organization, rules=[{"customer_country": "India", "tax_name": "GST", "rate_percent": "18",
+                                                "applies_to": "all", "reverse_charge_note": "", "effective_from": "2020-01-01"}])
+    inv, _ = _issue(db, contract, actor)                                              # 1000 + 180 = 1180
+    assert tax_rules.credit_split(inv.total, inv.tax_amount, Decimal("590.00")) == (Decimal("500.00"), Decimal("90.00"))
+    from app.modules.billing.models import BillingCreditNote
+    note = BillingCreditNote(invoice_id=inv.id, reason="Half refund", amount=Decimal("590.00"), approved_by_user_id=actor.id)
+    db.add(note)
+    db.flush()
+    doc = documents.issue_credit_note_document(db, note, inv, actor_user_id=actor.id)
+    assert (doc.subtotal, doc.tax_amount, doc.total) == (Decimal("500.00"), Decimal("90.00"), Decimal("590.00"))
+    # the cap works on the tax-inclusive total (the rule used by the credit-note endpoint)
+    from app.modules.billing.admin_router import credit_note_remaining_cents
+    assert credit_note_remaining_cents(db, inv) == 118000
+
+
+# ── E4 / E8: invoice-due alert, uninvoiced contracts, signed PDF missing ─────────────────────────────────────────────
+def _summary(db, contract):
+    return next(r for r in eof.order_form_summaries(db) if r["id"] == contract.id)
+
+
+def test_e4_e8_uninvoiced_contract_is_flagged_and_clears_after_the_first_invoice(db, contract, actor):
+    row = _summary(db, contract)
+    assert row["uninvoiced"] is True and row["invoice_due"] is True and row["invoice_due_reason"] == "never_invoiced"
+    assert row["signed_pdf_missing"] is True                                   # no signed PDF stored yet
+    eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id, send_email=False,
+                               period_start=contract.term_start, period_end=contract.term_start + timedelta(days=364))
+    row = _summary(db, contract)
+    assert row["uninvoiced"] is False and row["invoice_due"] is False          # annual invoice covers the next 12 months
+    eof.store_signed_contract(db, contract.organization_id, data=b"%PDF-1.4 test", filename="signed.pdf", actor_user_id=actor.id)
+    assert _summary(db, contract)["signed_pdf_missing"] is False
+
+
+def test_e2_e3_picker_reason_names_the_active_contract_and_the_zp_of_number_is_the_contract_id(db, contract, organization):
+    row = next(r for r in eof.order_form_summaries(db) if r["id"] == contract.id)
+    assert row["order_form_number"] and row["order_form_number"].startswith("ZP-OF-")
+    item = next(i for i in eof.list_order_form_eligibility(db) if i["organization_id"] == organization.id)
+    assert item["eligible"] is False and "Active contract until" in item["block_reason"] and "is_test_org" in item
+
+
+def test_e5_a_changed_amount_needs_a_note_and_a_changed_due_date_needs_a_reason(db, contract, actor):
+    base = dict(actor_user_id=actor.id, period_start=contract.term_start, period_end=contract.term_start + timedelta(days=364), send_email=False)
+    with pytest.raises(AppException):                                          # differs from the contract price, no note
+        eof.issue_contract_invoice(db, contract.organization_id, amount=Decimal("5.00"), **base)
+    with pytest.raises(AppException):                                          # due date differs from the 30-day terms, no reason
+        eof.issue_contract_invoice(db, contract.organization_id, due_date=date.today() + timedelta(days=90), **base)
+    inv, _ = eof.issue_contract_invoice(db, contract.organization_id, amount=Decimal("5.00"), note="Pro-rated first period",
+                                        due_date=date.today() + timedelta(days=90), due_date_reason="Customer asked for 90 days", **base)
+    assert inv.due_date == date.today() + timedelta(days=90)
+    ev = _events(db, contract.organization_id, "CONTRACT_INVOICE_ISSUED")[0].payload
+    assert ev["differs_from_contract_price"] is True and ev["due_date_reason"] == "Customer asked for 90 days"
+
+
+def test_e9_an_ended_contract_leaves_the_org_restricted_not_with_full_access_and_no_plan(db, contract, actor, organization):
+    from app.core.exceptions import ForbiddenException
+    from app.modules.billing import entitlements
+    eof.end_order_form(db, contract.organization_id, actor_user_id=actor.id, reason="Customer left")
+    row = next(r for r in eof.order_form_summaries(db) if r["id"] == contract.id)
+    assert row["status"] == "ended" and row["org_status_after"]["restricted"] is True
+    assert row["org_status_after"]["subscription_status"] == "CANCELLED" and "choose a plan" in row["org_status_after"]["text"]
+    with pytest.raises(ForbiddenException):                                   # the real gate: no employees / payroll runs
+        entitlements.require_active_subscription(organization_id=organization.id, db=db)

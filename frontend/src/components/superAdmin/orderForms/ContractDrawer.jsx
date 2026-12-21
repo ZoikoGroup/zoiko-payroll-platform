@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CalendarClock, CheckCircle2, Download, FilePen, FileText, Loader2, Receipt, RefreshCcw, Upload, XCircle,
+  CalendarClock, CheckCircle2, Download, Eye, FilePen, FileText, Loader2, Receipt, RefreshCcw, Upload, XCircle,
 } from "lucide-react";
 import Drawer from "../../Drawer";
 import Modal from "../../Modal";
+import SendConfirmDialog from "../SendConfirmDialog";
+import PdfPreviewModal from "../PdfPreviewModal";
 import StatusPill from "../../StatusPill";
 import CountryLimitOverrideDialog from "../CountryLimitOverrideDialog";
 import ContractTermsForm from "./ContractTermsForm";
@@ -11,10 +13,10 @@ import { useToast } from "../../../context/ToastContext";
 import { isDowngradeBlockedError } from "../../../utils/planLimits";
 import {
   acceptOrderForm, changeOrderForm, downloadBillingDocument, endOrderForm, getOrderFormHistory, issueContractInvoice,
-  markInvoicePaid, sendOrderForm, uploadSignedContract,
+  markInvoicePaid, sendOrderForm, uploadSignedContract, issueCreditNote, getInvoicePreview, getBillingRecipients, resendBillingDocument,
 } from "../../../service/commandCenterService";
 import {
-  FREQUENCIES, STATUS_META, addYears, describeLimits, formatDay, frequencyLabel, isoDay, money, parseDay,
+  FREQUENCIES, STATUS_META, invoiceStatus, addYears, describeLimits, formatDay, frequencyLabel, isoDay, money, parseDay,
   payloadFromTerms, readPrice, statusDetail, termsFromOrderForm, todayIso, validateTerms,
 } from "./orderFormTerms";
 
@@ -36,7 +38,7 @@ const EVENT_LABEL = {
   COUNTRY_LIMIT_DOWNGRADE_OVERRIDE: "Country limit override",
 };
 
-const INVOICE_PILL = { PAID: "active", OPEN: "pending", PAST_DUE: "rejected", OVERDUE: "rejected", VOID: "inactive" };
+// E6/E7: one set of capitalised labels everywhere: Outstanding / Paid / Overdue / Credited (+ Void, Payment failed).
 
 function when(iso) {
   if (!iso) return "—";
@@ -99,11 +101,16 @@ function ChangeContractDialog({ row, mode, onClose, onDone }) {
   const [countryBlock, setCountryBlock] = useState(null);
   const { errors, warnings } = validateTerms(terms);
 
-  async function submit(override = null) {
+  const [confirmEmail, setConfirmEmail] = useState(false);     // A1: recipients confirmation
+  const [sendChoice, setSendChoice] = useState(false);         // the explicit choice, kept for a country-limit retry
+
+  async function submit(override = null, sendEmail = sendChoice) {
     const payload = payloadFromTerms(terms);
+    setSendChoice(sendEmail);
     setBusy(true);
     try {
       await changeOrderForm(row.organization_id, {
+        send_email: sendEmail,
         change: mode,
         reason: reason.trim(),
         contract_reference: payload.contract_reference,
@@ -129,11 +136,16 @@ function ChangeContractDialog({ row, mode, onClose, onDone }) {
     e.preventDefault();
     setShowErrors(true);
     if (Object.keys(errors).length || !reason.trim()) return;
-    submit();
+    setConfirmEmail(true);
   }
 
   return (
     <>
+      {confirmEmail && (
+        <SendConfirmDialog title={`${renewing ? "Renew" : "Amend"} the contract for ${row.organization_name} and email the new order form?`}
+          organizationId={row.organization_id} confirmLabel={renewing ? "Renew & email" : "Amend & email"}
+          onConfirm={() => submit(null, true)} onSkip={() => submit(null, false)} onClose={() => setConfirmEmail(false)} />
+      )}
       {countryBlock && (
         <CountryLimitOverrideDialog
           error={countryBlock}
@@ -244,23 +256,52 @@ function InvoiceDialog({ row, lastInvoiceEnd, onClose, onDone }) {
     period_start: period.start,
     period_end: period.end,
     amount: row.price?.amount ?? "",
-    currency: row.price?.currency || "USD",
     note: "",
+    due_date: "",          // empty = the normal terms
+    due_reason: "",
   });
+  const currency = row.price?.currency || "USD";                  // E5: locked to the contract currency
   const [busy, setBusy] = useState(false);
-  const valid = form.period_start && form.period_end && form.period_end >= form.period_start && Number(form.amount) > 0;
+  const [confirmEmail, setConfirmEmail] = useState(false);   // A1: recipients confirmation before "Issue & email"
+  const [pv, setPv] = useState(null);
+  const [recipients, setRecipients] = useState(null);
+
+  useEffect(() => {
+    getBillingRecipients(row.organization_id).then((r) => setRecipients(r.recipients || r)).catch(() => setRecipients([]));
+  }, [row.organization_id]);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      if (Number(form.amount) > 0) getInvoicePreview(row.organization_id, Number(form.amount)).then((r) => live && setPv(r)).catch(() => live && setPv(null));
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [row.organization_id, form.amount]);
+
+  const contractAmount = Number(row.price?.amount) || null;
+  const differs = contractAmount != null && Number(form.amount) > 0 && Number(form.amount) !== contractAmount;
+  const dueChanged = form.due_date && pv && form.due_date !== pv.due_date;
+  const valid = form.period_start && form.period_end && form.period_end >= form.period_start && Number(form.amount) > 0
+    && (!differs || form.note.trim().length > 0) && (!dueChanged || form.due_reason.trim().length >= 5);
+
+  // sendEmail is explicit: true emails the billing contacts (after the confirm dialog), false only issues it.
+  async function issue(sendEmail) {
+    const res = await issueContractInvoice(row.organization_id, {
+      period_start: form.period_start, period_end: form.period_end, amount: Number(form.amount),
+      currency, note: form.note || undefined, send_email: sendEmail,
+      due_date: dueChanged ? form.due_date : undefined, due_date_reason: dueChanged ? form.due_reason : undefined,
+    });
+    addToast?.(sendEmail
+      ? `Invoice ${res.document?.number || ""} issued and emailed to the organization's billing contacts.`
+      : `Invoice ${res.document?.number || ""} issued. It has not been emailed.`, "success");
+    onDone();
+  }
 
   async function submit(e) {
     e.preventDefault();
-    if (!valid) return;
+    if (!valid || busy) return;
     setBusy(true);
     try {
-      const res = await issueContractInvoice(row.organization_id, {
-        period_start: form.period_start, period_end: form.period_end, amount: Number(form.amount),
-        currency: form.currency, note: form.note || undefined,
-      });
-      addToast?.(`Invoice ${res.document?.number || ""} issued and emailed to the organization's billing contacts.`, "success");
-      onDone();
+      await issue(false);
     } catch (err) {
       addToast?.(err.message, "error");
     } finally {
@@ -272,8 +313,7 @@ function InvoiceDialog({ row, lastInvoiceEnd, onClose, onDone }) {
     <Modal title={`Issue invoice · ${row.organization_name}`} onClose={() => !busy && onClose()} maxWidth="max-w-lg">
       <form onSubmit={submit} className="space-y-4">
         <p className="text-sm text-foreground-muted">
-          A numbered Zoiko invoice (ZP-INV) with a PDF, emailed to the organization. It counts as outstanding in
-          Revenue &amp; Collections until you mark it paid.
+          A numbered Zoiko invoice (ZP-INV) with a PDF. It counts as outstanding in Revenue &amp; Collections until you mark it paid.
         </p>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
@@ -285,72 +325,176 @@ function InvoiceDialog({ row, lastInvoiceEnd, onClose, onDone }) {
             <input type="date" value={form.period_end} min={form.period_start} onChange={(e) => setForm({ ...form, period_end: e.target.value })} className={inputCls} />
           </label>
           <label className="block">
-            <span className="text-xs font-medium text-foreground-secondary">Amount</span>
+            <span className="text-xs font-medium text-foreground-secondary">Amount (before tax)</span>
             <input type="number" min={0} step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} className={inputCls} />
           </label>
           <label className="block">
-            <span className="text-xs font-medium text-foreground-secondary">Currency</span>
-            <input value={form.currency} maxLength={3} onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })} className={inputCls} />
+            <span className="text-xs font-medium text-foreground-secondary">Currency (the contract&apos;s)</span>
+            <input value={currency} readOnly aria-readonly="true" className={`${inputCls} bg-surface-muted`} />
           </label>
+          {differs && (
+            <p role="alert" className="text-xs font-medium text-warning sm:col-span-2">
+              Differs from contract price ({money(contractAmount, currency)}). Add a note below saying why.
+            </p>
+          )}
           <label className="block sm:col-span-2">
-            <span className="text-xs font-medium text-foreground-secondary">Note on the invoice (optional)</span>
-            <input value={form.note} maxLength={300} onChange={(e) => setForm({ ...form, note: e.target.value })}
-                   placeholder="e.g. Payment due within 30 days" className={inputCls} />
+            <span className="text-xs font-medium text-foreground-secondary">Note on the invoice{differs ? " (required)" : " (optional)"}</span>
+            <input value={form.note} maxLength={300} required={differs} onChange={(e) => setForm({ ...form, note: e.target.value })}
+                   placeholder="e.g. Pro-rated first period" className={inputCls} />
           </label>
+          <div className="sm:col-span-2 rounded-lg border border-border p-3 text-sm">
+            <p className="text-foreground">
+              {pv ? `Due ${formatDay(form.due_date || pv.due_date)}, ${form.due_date ? "custom date" : `${pv.terms_days}-day terms`}` : "Due date…"}
+            </p>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <label className="block">
+                <span className="text-xs text-foreground-muted">Different due date (optional)</span>
+                <input type="date" value={form.due_date} min={todayIso()} onChange={(e) => setForm({ ...form, due_date: e.target.value })} className={inputCls} />
+              </label>
+              {dueChanged && (
+                <label className="block">
+                  <span className="text-xs text-foreground-muted">Reason (required)</span>
+                  <input value={form.due_reason} maxLength={300} onChange={(e) => setForm({ ...form, due_reason: e.target.value })} className={inputCls} />
+                </label>
+              )}
+            </div>
+          </div>
         </div>
-        <p className="text-sm text-foreground">
-          Total: <span className="font-semibold">{money(form.amount, form.currency)}</span>
-          <span className="text-foreground-muted"> · {formatDay(form.period_start)} – {formatDay(form.period_end)}</span>
+        <dl className="rounded-lg bg-surface-muted p-3 text-sm" aria-label="Invoice total">
+          <div className="flex justify-between"><dt className="text-foreground-muted">Subtotal</dt><dd>{money(form.amount || 0, currency)}</dd></div>
+          <div className="flex justify-between">
+            <dt className="text-foreground-muted">{pv?.tax?.configured ? `Tax (${pv.tax.name} ${Number(pv.tax.rate)}%)` : "Tax (not configured)"}</dt>
+            <dd>{money(pv?.tax?.amount || 0, currency)}</dd>
+          </div>
+          {pv?.tax?.note && <p className="mt-1 text-xs text-foreground-muted">{pv.tax.note}</p>}
+          <div className="mt-1 flex justify-between border-t border-border pt-1 font-semibold"><dt>Total</dt><dd>{money(pv?.total || form.amount || 0, currency)}</dd></div>
+          {pv?.issuing_entity && <p className="mt-1 text-xs text-foreground-muted">Issued by {pv.issuing_entity}</p>}
+        </dl>
+        <p className="text-xs text-foreground-muted" data-testid="email-recipients">
+          {recipients == null ? "Looking up who would receive it…"
+            : recipients.length ? `Will be emailed to: ${recipients.join(", ")} (only if you choose Issue & email)` : "No billing contact on file: nobody would receive an email."}
         </p>
         <div className="flex justify-end gap-3">
           <button type="button" onClick={onClose} disabled={busy} className={ghostBtn}>Cancel</button>
-          <button type="submit" disabled={busy || !valid} className={primaryBtn}>
-            {busy && <Loader2 size={15} className="animate-spin" />} Issue &amp; email invoice
+          <button type="submit" disabled={busy || !valid} className={ghostBtn}>
+            {busy && <Loader2 size={15} className="animate-spin" />} Issue only (no email)
+          </button>
+          <button type="button" disabled={busy || !valid} onClick={() => setConfirmEmail(true)} className={primaryBtn}>
+            Issue &amp; email invoice
           </button>
         </div>
       </form>
+      {confirmEmail && (
+        <SendConfirmDialog title={`Issue and email this invoice to ${row.organization_name}?`}
+          organizationId={row.organization_id} confirmLabel="Issue & email"
+          onConfirm={() => issue(true)} onClose={() => setConfirmEmail(false)} />
+      )}
     </Modal>
   );
 }
 
+const METHODS = [["bank_transfer", "Bank transfer"], ["card", "Card"], ["other", "Other"]];
+
 function MarkPaidDialog({ row, invoice, onClose, onDone }) {
   const { addToast } = useToast() || {};
   const [paidOn, setPaidOn] = useState(todayIso());
+  const [method, setMethod] = useState("bank_transfer");
   const [reference, setReference] = useState("");
+  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmEmail, setConfirmEmail] = useState(false);
+  const valid = paidOn && (method !== "bank_transfer" || reference.trim()) && reason.trim().length >= 5;
 
+  async function record(sendEmail) {
+    const res = await markInvoicePaid(row.organization_id, invoice.id, {
+      paid_on: paidOn, method, payment_reference: reference || undefined, reason: reason.trim(), send_email: sendEmail,
+    });
+    addToast?.(`Invoice ${invoice.document_number || ""} marked paid. Receipt ${res.receiptNumber || ""} issued${sendEmail ? " and emailed" : " (not emailed)"}.`, "success");
+    onDone();
+  }
   async function submit(e) {
     e.preventDefault();
+    if (!valid || busy) return;
     setBusy(true);
-    try {
-      await markInvoicePaid(row.organization_id, invoice.id, { paid_on: paidOn, payment_reference: reference || undefined });
-      addToast?.(`Invoice ${invoice.document_number || ""} marked paid.`, "success");
-      onDone();
-    } catch (err) {
-      addToast?.(err.message, "error");
-    } finally {
-      setBusy(false);
-    }
+    try { await record(false); } catch (err) { addToast?.(err.message, "error"); } finally { setBusy(false); }
   }
 
   return (
     <Modal title={`Mark ${invoice.document_number || "invoice"} paid`} onClose={() => !busy && onClose()} maxWidth="max-w-md">
       <form onSubmit={submit} className="space-y-4">
-        <p className="text-sm text-foreground">{money(invoice.total, invoice.currency)} received from {row.organization_name}.</p>
+        <p className="text-sm text-foreground">{money(invoice.total, invoice.currency)} received from {row.organization_name}. A receipt (ZP-RCT) is issued and the organization gets a notification.</p>
         <label className="block">
-          <span className="text-xs font-medium text-foreground-secondary">Paid on</span>
-          <input type="date" value={paidOn} max={todayIso()} onChange={(e) => setPaidOn(e.target.value)} className={inputCls} />
+          <span className="text-xs font-medium text-foreground-secondary">Payment date</span>
+          <input type="date" required value={paidOn} max={todayIso()} onChange={(e) => setPaidOn(e.target.value)} className={inputCls} />
         </label>
         <label className="block">
-          <span className="text-xs font-medium text-foreground-secondary">Payment reference (optional)</span>
-          <input value={reference} maxLength={200} onChange={(e) => setReference(e.target.value)}
+          <span className="text-xs font-medium text-foreground-secondary">Method</span>
+          <select value={method} onChange={(e) => setMethod(e.target.value)} className={inputCls}>
+            {METHODS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </label>
+        <label className="block">
+          <span className="text-xs font-medium text-foreground-secondary">Payment reference{method === "bank_transfer" ? " (required)" : " (optional)"}</span>
+          <input value={reference} required={method === "bank_transfer"} maxLength={200} onChange={(e) => setReference(e.target.value)}
                  placeholder="e.g. bank transfer ID" className={inputCls} />
+        </label>
+        <label className="block">
+          <span className="text-xs font-medium text-foreground-secondary">Reason (required, audited)</span>
+          <input value={reason} required minLength={5} maxLength={500} onChange={(e) => setReason(e.target.value)}
+                 placeholder="e.g. Seen on the 14 Jan bank statement" className={inputCls} />
         </label>
         <div className="flex justify-end gap-3">
           <button type="button" onClick={onClose} disabled={busy} className={ghostBtn}>Cancel</button>
-          <button type="submit" disabled={busy} className={primaryBtn}>
-            {busy && <Loader2 size={15} className="animate-spin" />} Mark paid
+          <button type="submit" disabled={busy || !valid} className={ghostBtn}>
+            {busy && <Loader2 size={15} className="animate-spin" />} Mark paid (no email)
           </button>
+          <button type="button" disabled={busy || !valid} onClick={() => setConfirmEmail(true)} className={primaryBtn}>Mark paid &amp; email receipt</button>
+        </div>
+      </form>
+      {confirmEmail && (
+        <SendConfirmDialog title={`Mark paid and email the receipt to ${row.organization_name}?`} organizationId={row.organization_id}
+          confirmLabel="Mark paid & email" onConfirm={() => record(true)} onClose={() => setConfirmEmail(false)} />
+      )}
+    </Modal>
+  );
+}
+
+// E6: a credit note against an issued invoice (invoices are never edited). The credit includes tax, so tax is reversed in proportion.
+function CreditNoteDialog({ row, invoice, onClose, onDone }) {
+  const { addToast } = useToast() || {};
+  const left = Math.max(Number(invoice.total) - Number(invoice.amount_credited || 0), 0);
+  const [amount, setAmount] = useState(left.toFixed(2));
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const valid = Number(amount) > 0 && Number(amount) <= left + 0.001 && reason.trim().length >= 5;
+  async function submit(e) {
+    e.preventDefault();
+    if (!valid || busy) return;
+    setBusy(true);
+    try {
+      await issueCreditNote(row.organization_id, { invoice_id: invoice.id, amount_cents: Math.round(Number(amount) * 100), reason: reason.trim() });
+      addToast?.("Credit note issued.", "success");
+      onDone();
+    } catch (err) { addToast?.(err.message, "error"); } finally { setBusy(false); }
+  }
+  return (
+    <Modal title={`Credit note · ${invoice.document_number || "invoice"}`} onClose={() => !busy && onClose()} maxWidth="max-w-md">
+      <form onSubmit={submit} className="space-y-4">
+        <p className="text-sm text-foreground-muted">
+          Corrects an issued invoice without changing it. You can credit up to {money(left, invoice.currency)} (the invoice total {money(invoice.total, invoice.currency)} including tax, less credits already given).
+          Any tax on the invoice is reversed in the same proportion.
+        </p>
+        <label className="block">
+          <span className="text-xs font-medium text-foreground-secondary">Amount to credit ({invoice.currency}, tax included)</span>
+          <input type="number" min="0.01" max={left} step="0.01" required value={amount} onChange={(e) => setAmount(e.target.value)} className={inputCls} />
+        </label>
+        <label className="block">
+          <span className="text-xs font-medium text-foreground-secondary">Reason (required)</span>
+          <input required minLength={5} value={reason} onChange={(e) => setReason(e.target.value)} className={inputCls} />
+        </label>
+        <div className="flex justify-end gap-3">
+          <button type="button" onClick={onClose} disabled={busy} className={ghostBtn}>Cancel</button>
+          <button type="submit" disabled={busy || !valid} className={primaryBtn}>{busy && <Loader2 size={15} className="animate-spin" />} Issue credit note</button>
         </div>
       </form>
     </Modal>
@@ -393,6 +537,9 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
   const ended = row.status === "ended";
   const pendingForm = row.status === "draft" || row.status === "sent";
   const [stepBusy, setStepBusy] = useState(false);
+  const [confirmSendForm, setConfirmSendForm] = useState(false);
+  const [confirmAccept, setConfirmAccept] = useState(false);       // A1: "Record as signed" emails the signed copy
+  const [preview, setPreview] = useState(null);   // A2: in-app PDF preview   // A1: recipients confirmation
   async function runStep(fn, okMsg) {
     setStepBusy(true);
     try {
@@ -458,12 +605,12 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
           {pendingForm && (
             <>
               <button type="button" className={btn} disabled={stepBusy}
-                      onClick={() => runStep(sendOrderForm, "Order form emailed to the billing contacts.")}>
+                      onClick={() => setConfirmSendForm(true)}>
                 <FileText size={14} /> {row.status === "sent" ? "Send again" : "Send to customer"}
               </button>
               <button type="button" className={btn} disabled={stepBusy || row.status !== "sent"}
                       title={row.status !== "sent" ? "Send the order form first" : undefined}
-                      onClick={() => runStep(acceptOrderForm, "Order form accepted. The subscription is now active.")}>
+                      onClick={() => setConfirmAccept(true)}>
                 <CheckCircle2 size={14} /> Record as signed (activate)
               </button>
             </>
@@ -479,7 +626,8 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
             </button>
           )}
           {!ended && !pendingForm && (
-            <button type="button" className={btn} onClick={() => setDialog({ type: "invoice" })}>
+            <button type="button" className={btn} onClick={() => setDialog({ type: "invoice" })}
+                    disabled={!(Number(row.price?.amount) > 0)} title={Number(row.price?.amount) > 0 ? undefined : "Add a price first"}>
               <Receipt size={14} /> Issue invoice
             </button>
           )}
@@ -516,6 +664,11 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
           <div className="flex items-center gap-2 py-10 text-sm text-foreground-muted"><Loader2 size={16} className="animate-spin" /> Loading…</div>
         ) : tab === "overview" ? (
           <div className="space-y-4">
+            {ended && row.org_status_after && (
+              <p role="status" className="rounded-xl border border-warning/40 bg-warning-light p-3 text-sm text-foreground" data-testid="ended-status">
+                <b>After the contract ended:</b> {row.org_status_after.text}
+              </p>
+            )}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-xl border border-border p-3">
                 <p className="flex items-center gap-1.5 text-xs text-foreground-muted"><CalendarClock size={13} /> Term</p>
@@ -567,38 +720,52 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
           invoices.length === 0 ? (
             <div className="py-10 text-center text-sm text-foreground-muted">
               No contract invoices yet.
-              {!ended && <> <button type="button" className="font-medium text-primary" onClick={() => setDialog({ type: "invoice" })}>Issue the first one</button>.</>}
+              {!ended && Number(row.price?.amount) > 0 && <> <button type="button" className="font-medium text-primary" onClick={() => setDialog({ type: "invoice" })}>Issue the first one</button>.</>}
+              {!ended && !(Number(row.price?.amount) > 0) && <> Add a price first.</>}
             </div>
           ) : (
             <div className="overflow-hidden rounded-xl border border-border">
               <table className="w-full text-sm">
                 <thead className="bg-background text-left text-xs text-foreground-muted">
-                  <tr><th className="px-3 py-2">Invoice</th><th className="px-3 py-2">Issued</th><th className="px-3 py-2 text-right">Amount</th><th className="px-3 py-2">Status</th><th className="px-3 py-2" /></tr>
+                  <tr>
+                    <th className="px-3 py-2">Number</th><th className="px-3 py-2">Issued</th><th className="px-3 py-2">Due</th>
+                    <th className="px-3 py-2 text-right">Amount</th><th className="px-3 py-2">Paid on</th><th className="px-3 py-2">Status</th><th className="px-3 py-2" />
+                  </tr>
                 </thead>
                 <tbody>
-                  {invoices.map((inv) => (
+                  {invoices.map((inv) => {
+                    const st = invoiceStatus(inv);
+                    const open = ["OPEN", "PAST_DUE", "OVERDUE"].includes(inv.status);
+                    return (
                     <tr key={inv.id} className="border-t border-border-light">
                       <td className="px-3 py-2 font-mono text-xs text-foreground">{inv.document_number || `#${inv.id}`}</td>
-                      <td className="px-3 py-2 text-foreground-muted">{when(inv.issued_at)}</td>
-                      <td className="px-3 py-2 text-right font-medium text-foreground">{money(inv.total, inv.currency)}</td>
-                      <td className="px-3 py-2"><StatusPill status={INVOICE_PILL[inv.status] || "inactive"} label={inv.status === "OPEN" ? "Outstanding" : inv.status.toLowerCase().replace(/_/g, " ")} /></td>
+                      <td className="px-3 py-2 text-foreground-muted whitespace-nowrap">{formatDay(inv.issued_at?.slice(0, 10))}</td>
+                      <td className={`px-3 py-2 whitespace-nowrap ${st.red ? "font-semibold text-error" : "text-foreground-muted"}`}>{inv.due_date ? formatDay(inv.due_date) : "—"}</td>
+                      <td className="px-3 py-2 text-right font-medium text-foreground whitespace-nowrap" title={Number(inv.tax_amount) > 0 ? `Includes tax ${money(inv.tax_amount, inv.currency)}` : undefined}>{money(inv.total, inv.currency)}</td>
+                      <td className="px-3 py-2 text-foreground-muted whitespace-nowrap">{inv.paid_at ? formatDay(inv.paid_at.slice(0, 10)) : "—"}</td>
+                      <td className="px-3 py-2"><StatusPill status={st.pill} label={st.label} /></td>
                       <td className="px-3 py-2">
-                        <div className="flex justify-end gap-1.5">
+                        <div className="flex flex-wrap justify-end gap-1.5">
                           {inv.document_id && (
-                            <button type="button" className={btn} title="Download PDF"
-                                    onClick={() => download({ id: inv.document_id, number: inv.document_number })}>
-                              <Download size={13} />
-                            </button>
+                            <button type="button" className={btn} onClick={() => setPreview({ id: inv.document_id, number: inv.document_number })}><Eye size={13} /> View</button>
                           )}
-                          {["OPEN", "PAST_DUE", "OVERDUE"].includes(inv.status) && (
-                            <button type="button" className={btn} onClick={() => setDialog({ type: "paid", invoice: inv })}>
-                              <CheckCircle2 size={13} /> Mark paid
-                            </button>
+                          {inv.document_id && (
+                            <button type="button" className={btn} title="Download PDF" aria-label="Download PDF" onClick={() => download({ id: inv.document_id, number: inv.document_number })}><Download size={13} /></button>
+                          )}
+                          {inv.document_id && (
+                            <button type="button" className={btn} onClick={() => setDialog({ type: "resend", invoice: inv })}>Resend</button>
+                          )}
+                          {open && (
+                            <button type="button" className={btn} onClick={() => setDialog({ type: "paid", invoice: inv })}><CheckCircle2 size={13} /> Mark paid</button>
+                          )}
+                          {!["VOID", "CREDITED"].includes(inv.status) && Number(inv.total) - Number(inv.amount_credited || 0) > 0 && (
+                            <button type="button" className={btn} onClick={() => setDialog({ type: "credit", invoice: inv })}>Credit note</button>
                           )}
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -621,7 +788,10 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
                     </p>
                   </div>
                   {doc.hasPdf && (
-                    <button type="button" className={btn} onClick={() => download(doc)}><Download size={13} /> PDF</button>
+                    <span className="flex gap-1.5">
+                      <button type="button" className={btn} onClick={() => setPreview(doc)}><Eye size={13} /> View</button>
+                      <button type="button" className={btn} title="Download PDF" aria-label="Download PDF" onClick={() => download(doc)}><Download size={13} /></button>
+                    </span>
                   )}
                 </li>
               ))}
@@ -668,7 +838,32 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
       {dialog?.type === "renew" && <ChangeContractDialog row={row} mode="RENEWED" onClose={() => setDialog(null)} onDone={done} />}
       {dialog?.type === "end" && <EndContractDialog row={row} onClose={() => setDialog(null)} onDone={done} />}
       {dialog?.type === "invoice" && <InvoiceDialog row={row} lastInvoiceEnd={lastInvoiceEnd} onClose={() => setDialog(null)} onDone={done} />}
+      {confirmSendForm && (
+        <SendConfirmDialog title={`Send order form ${row.contract_reference} to ${row.organization_name}?`}
+          organizationId={row.organization_id} confirmLabel="Send order form"
+          onConfirm={async () => {
+            await sendOrderForm(row.organization_id);
+            addToast?.("Order form emailed to the billing contacts.", "success");
+            load();
+            onChanged?.();
+          }}
+          onClose={() => setConfirmSendForm(false)} />
+      )}
+      {confirmAccept && (
+        <SendConfirmDialog title={`Record ${row.contract_reference} as signed and email the signed copy?`}
+          organizationId={row.organization_id} confirmLabel="Activate & email"
+          onConfirm={() => runStep((id) => acceptOrderForm(id, true), "Order form accepted and emailed. The subscription is now active.")}
+          onSkip={() => runStep((id) => acceptOrderForm(id, false), "Order form accepted (not emailed). The subscription is now active.")}
+          onClose={() => setConfirmAccept(false)} />
+      )}
+      {preview && <PdfPreviewModal document={preview} onClose={() => setPreview(null)} />}
       {dialog?.type === "paid" && <MarkPaidDialog row={row} invoice={dialog.invoice} onClose={() => setDialog(null)} onDone={done} />}
+      {dialog?.type === "credit" && <CreditNoteDialog row={row} invoice={dialog.invoice} onClose={() => setDialog(null)} onDone={done} />}
+      {dialog?.type === "resend" && (
+        <SendConfirmDialog title={`Email invoice ${dialog.invoice.document_number || ""} again to ${row.organization_name}?`} organizationId={row.organization_id}
+          confirmLabel="Resend" onConfirm={async () => { await resendBillingDocument(dialog.invoice.document_id); addToast?.("Invoice emailed.", "success"); setDialog(null); }}
+          onClose={() => setDialog(null)} />
+      )}
     </>
   );
 }

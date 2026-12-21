@@ -601,7 +601,7 @@ def test_super_admin_downgrades_are_refused_unless_overridden_with_an_audited_re
     with pytest.raises(Exception) as exc:
         admin_router.create_enterprise_order_form(org.id, EnterpriseOrderFormCreate(
             contract_reference="ENT-DOWN", negotiated_scale_limits={MJ: 1}, negotiated_price_terms={},
-            term_start=datetime.utcnow().date(),
+            term_start=datetime.utcnow().date(), send_email=False,
         ), current_user=_super, db=_db)
     assert _conflict_status(exc.value) == 409
     _db.rollback()

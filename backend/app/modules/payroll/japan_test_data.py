@@ -114,11 +114,11 @@ def jp_test_data_plan(db: Session, org_id: int) -> dict:
     return out
 
 
-def create_jp_test_drafts(db: Session, org_id: int, actor_id: int) -> dict:
+def create_jp_test_drafts(db: Session, org_id: int, actor_id: int, confirm_name: Optional[str] = None) -> dict:
     """Create the DRAFT records (created_by = the acting Org Admin, so approving them is a self-approval). Skips what exists. Audited."""
     from app.modules.payroll import japan_service as jp
 
-    sf.assert_test_org(db, org_id)
+    sf.assert_test_org(db, org_id, write=True, confirm_name=confirm_name)
     m = _jp_td_models()
     pack = _jp_td_test_pack(db)
     if pack is None:
@@ -169,12 +169,12 @@ def create_jp_test_drafts(db: Session, org_id: int, actor_id: int) -> dict:
     return {"created": len(created), "records": [{"record": k, "employee": getattr(e, "name", None), "id": r.id} for k, e, r in created]}
 
 
-def approve_all_jp_test_records(db: Session, org_id: int, actor_id: int, actor_role: str, confirmed: bool) -> dict:
+def approve_all_jp_test_records(db: Session, org_id: int, actor_id: int, actor_role: str, confirmed: bool, confirm_name: Optional[str] = None) -> dict:
     """Approve every DRAFT / IMPORTED org-level Japan record of a TEST organization through the normal approval (self-approval for the
     creator who is an Org Admin, with the confirmation; a second user is recorded as such)."""
     from app.modules.payroll import japan_service as jp
 
-    sf.assert_test_org(db, org_id)
+    sf.assert_test_org(db, org_id, write=True, confirm_name=confirm_name)
     m = _jp_td_models()
     plan_ = (("employer registration", m.PayrollJpEmployerRegistration, "DRAFT", jp.approve_employer_registration),
              ("work conditions", m.PayrollJpWorkConditions, "DRAFT", jp.approve_work_conditions),

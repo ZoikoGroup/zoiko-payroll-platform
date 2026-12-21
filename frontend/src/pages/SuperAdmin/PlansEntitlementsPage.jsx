@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Layers, RefreshCcw, Plus, Check, X } from "lucide-react";
 import StatusPill from "../../components/StatusPill";
+import ReasonDialog from "../../components/superAdmin/ReasonDialog";
 import CountryLimitOverrideDialog from "../../components/superAdmin/CountryLimitOverrideDialog";
 import { isDowngradeBlockedError } from "../../utils/planLimits";
 import { useToast } from "../../context/ToastContext";
@@ -12,9 +13,12 @@ import {
   getPlanVersionChanges,
   transitionPriceItem,
   transitionPlanVersionStatus,
-  addEntitlementFlag,
   listEntitlementOverrides,
   createEntitlementOverride,
+  getEntitlementSummary,
+  proposePriceItem,
+  removeEntitlementOverride,
+  listAllSubscriptions,
 } from "../../service/commandCenterService";
 
 // One section-label scale, reused identically across all Command Center
@@ -68,38 +72,85 @@ function MatrixCell({ cell }) {
 
 const fmtLimit = (v) => (v === "absent" ? "not set" : v === null ? "included / unlimited" : v === 0 ? "not included" : String(v));
 
-// One control per entitlement: booleans pick included/not; limits take a number (0 = none) or "Unlimited". Untouched = not set / keep as is.
-function LimitFields({ keys, values, onChange, current }) {
+// C1/C5: every limit is a number OR Unlimited, every feature is On or Off, and ALL of them are required - there is no
+// "Not set" (an empty value must never be saved as unlimited). Laid out as Limits | Features in two aligned columns.
+// `values[key]` = { mode: "number" | "unlimited", value } for a limit, true / false for a feature.
+function defaultFor(k, cell) {
+  if (k.kind === "boolean") return cell ? cell.state === "yes" : false;
+  if (!cell || cell.state === "na") return { mode: "number", value: "" };
+  if (cell.state === "unlimited") return { mode: "unlimited", value: "" };
+  if (cell.state === "limit") return { mode: "number", value: String(cell.value) };
+  return { mode: "number", value: "0" };
+}
+const initialPlanValues = (keys, cells) => Object.fromEntries(keys.map((k) => [k.key, defaultFor(k, cells?.[k.key])]));
+const valueOf = (k, values) => (values[k.key] === undefined ? defaultFor(k, null) : values[k.key]);
+const limitMissing = (k, values) => { const v = valueOf(k, values); return v.mode === "number" && String(v.value).trim() === ""; };
+
+function planPayload(keys, values) {
+  const out = {};
+  for (const k of keys) {
+    const v = valueOf(k, values);
+    if (k.kind === "boolean") out[k.key] = v ? "on" : "off";
+    else out[k.key] = v.mode === "unlimited" ? "unlimited" : Number(v.value);
+  }
+  return out;
+}
+
+function LimitFields({ keys, values, onChange }) {
   const set = (key, v) => onChange({ ...values, [key]: v });
+  const limits = keys.filter((k) => k.kind !== "boolean");
+  const features = keys.filter((k) => k.kind === "boolean");
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {keys.map((k) => (
-        <div key={k.key}>
-          <label htmlFor={`lf-${k.key}`} className="block text-xs text-foreground-muted mb-1" title={k.help || undefined}>{k.label}</label>
-          {k.kind === "boolean" ? (
-            <select id={`lf-${k.key}`} value={values[k.key] === undefined ? "" : values[k.key] === "0" ? "0" : "on"}
-              onChange={(e) => { const v = e.target.value; if (v === "") { const { [k.key]: _drop, ...rest } = values; onChange(rest); } else set(k.key, v === "0" ? "0" : ""); }}
-              className={`${inputCls} w-full`}>
-              <option value="">{current ? "Keep as is" : "Not set"}</option>
-              <option value="on">Included</option>
-              <option value="0">Not included</option>
-            </select>
-          ) : (
-            <div className="flex items-center gap-2">
-              <input id={`lf-${k.key}`} type="number" min="0" disabled={values[k.key] === ""}
-                placeholder={current ? "Keep as is" : "Not set"}
-                value={values[k.key] === "" ? "" : (values[k.key] ?? "")}
-                onChange={(e) => { if (e.target.value === "") { const { [k.key]: _drop, ...rest } = values; onChange(rest); } else set(k.key, e.target.value); }}
-                className={`${inputCls} w-28`} />
-              <label className="inline-flex items-center gap-1 text-xs text-foreground-muted">
-                <input type="checkbox" checked={values[k.key] === ""}
-                  onChange={(e) => { if (e.target.checked) set(k.key, ""); else { const { [k.key]: _drop, ...rest } = values; onChange(rest); } }} />
-                Unlimited
-              </label>
-            </div>
-          )}
+    <div className="grid gap-6 md:grid-cols-2">
+      <fieldset>
+        <legend className="mb-2 text-xs font-semibold uppercase tracking-wider text-foreground-muted">Limits</legend>
+        <p className="mb-3 text-xs text-foreground-muted">A whole number (0 = none) or Unlimited. Required.</p>
+        <div className="space-y-3">
+          {limits.map((k) => {
+            const v = valueOf(k, values);
+            return (
+              <div key={k.key} className="grid grid-cols-[1fr_auto] items-center gap-3">
+                <label htmlFor={`lf-${k.key}`} className="text-sm text-foreground" title={k.help || undefined}>
+                  {k.label}
+                  {k.help && <span className="block text-xs text-foreground-muted">{k.help}</span>}
+                </label>
+                <div className="flex items-center gap-2">
+                  <input id={`lf-${k.key}`} type="number" min="0" step="1" required={v.mode === "number"} disabled={v.mode === "unlimited"}
+                    value={v.mode === "unlimited" ? "" : v.value} placeholder={v.mode === "unlimited" ? "∞" : "Number"}
+                    onChange={(e) => set(k.key, { mode: "number", value: e.target.value })}
+                    className={`${inputCls} w-24 ${limitMissing(k, values) ? "border-error" : ""}`} />
+                  <label className="inline-flex items-center gap-1 text-xs text-foreground-secondary">
+                    <input type="checkbox" checked={v.mode === "unlimited"}
+                      onChange={(e) => set(k.key, e.target.checked ? { mode: "unlimited", value: "" } : { mode: "number", value: "" })} />
+                    Unlimited
+                  </label>
+                </div>
+              </div>
+            );
+          })}
         </div>
-      ))}
+      </fieldset>
+      <fieldset>
+        <legend className="mb-2 text-xs font-semibold uppercase tracking-wider text-foreground-muted">Features</legend>
+        <p className="mb-3 text-xs text-foreground-muted">On or Off. Required.</p>
+        <div className="space-y-3">
+          {features.map((k) => {
+            const on = valueOf(k, values) === true;
+            return (
+              <div key={k.key} className="grid grid-cols-[1fr_auto] items-center gap-3">
+                <span className="text-sm text-foreground" title={k.help || undefined}>
+                  {k.label}
+                  {k.help && <span className="block text-xs text-foreground-muted">{k.help}</span>}
+                </span>
+                <button type="button" role="switch" aria-checked={on} aria-label={`${k.label}: ${on ? "On" : "Off"}`} onClick={() => set(k.key, !on)}
+                  className={`relative h-6 w-11 rounded-full transition-colors ${on ? "bg-primary" : "bg-border"}`}>
+                  <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${on ? "left-[22px]" : "left-0.5"}`} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </fieldset>
     </div>
   );
 }
@@ -118,10 +169,13 @@ export default function PlansEntitlementsPage() {
   const [newPlan, setNewPlan] = useState({ code: "", name: "", price: "", currency: "USD", limits: {} });
   const [editing, setEditing] = useState(null);      // { column, limits } while editing a version
   const [diff, setDiff] = useState(null);            // "what changed" panel
-  const [newFlag, setNewFlag] = useState({ planVersionId: "", featureKey: "", limitValue: "" });
 
   const [overrideOrgId, setOverrideOrgId] = useState("");
+  const [priceForm, setPriceForm] = useState({ code: "", currency: "", amount: "", reason: "" });
   const [overrides, setOverrides] = useState([]);
+  const [orgQuery, setOrgQuery] = useState("");
+  const [orgHits, setOrgHits] = useState([]);
+  const [orgSummary, setOrgSummary] = useState(null);
   const [newOverride, setNewOverride] = useState({ featureKey: "", limitValue: "", reason: "", expiresAt: "" });
 
   const visibleColumns = useMemo(
@@ -157,19 +211,12 @@ export default function PlansEntitlementsPage() {
     }
   }
 
-  // Limit/feature controls: "" = unlimited / included, "0" = not included, "N" = cap.
-  const limitsPayload = (limits) => {
-    const out = {};
-    for (const k of matrix.keys) {
-      const raw = limits[k.key];
-      if (raw === undefined) continue;                           // untouched: leave out (not part of the plan)
-      out[k.key] = raw === "" ? null : Number(raw);
-    }
-    return out;
-  };
+  const limitsPayload = (limits) => planPayload(matrix.keys, limits);
+  const anyMissing = (limits) => matrix.keys.some((k) => k.kind !== "boolean" && limitMissing(k, limits));
 
   function handleCreatePlan(e) {
     e.preventDefault();
+    if (anyMissing(newPlan.limits)) { addToast?.("Every limit needs a number or Unlimited.", "error"); return; }
     withBusy(async () => {
       await createPlanWithDraft({
         code: newPlan.code.trim().toUpperCase(), name: newPlan.name.trim(),
@@ -190,6 +237,19 @@ export default function PlansEntitlementsPage() {
     });
   }
 
+  function proposePrice(e) {
+    e.preventDefault();
+    const plan = matrix.columns.find((c) => c.kind === "plan" && c.plan_code === priceForm.code);
+    const live = (plan?.published_prices || []).find((p) => p.currency === priceForm.currency);
+    withBusy(async () => {
+      await proposePriceItem({ component_type: priceForm.code, currency: priceForm.currency, unit_amount: priceForm.amount,
+        reason: priceForm.reason, replaces_item_id: live ? live.id : null });
+      addToast?.("Price proposed. A different Super Admin must approve and publish it.", "success");
+      setPriceForm({ code: "", currency: "", amount: "", reason: "" });
+      load();
+    });
+  }
+
   function stepPrice(item, status) {
     withBusy(async () => {
       await transitionPriceItem(item.id, status);
@@ -200,6 +260,7 @@ export default function PlansEntitlementsPage() {
 
   function saveEdit(e) {
     e.preventDefault();
+    if (anyMissing(editing.limits)) { addToast?.("Every limit needs a number or Unlimited.", "error"); return; }
     withBusy(async () => {
       await clonePlanVersion(editing.column.plan_version_id, limitsPayload(editing.limits));
       addToast?.("New draft version created. A different Super Admin must approve and publish it.", "success");
@@ -215,25 +276,38 @@ export default function PlansEntitlementsPage() {
     });
   }
 
-  function handleAddFlag(e) {
-    e.preventDefault();
+  function loadOverrides(orgId = overrideOrgId) {
     withBusy(async () => {
-      await addEntitlementFlag(newFlag.planVersionId, {
-        feature_key: newFlag.featureKey,
-        limit_value: newFlag.limitValue === "" ? null : Number(newFlag.limitValue),
-      });
-      addToast?.("Entitlement flag added.", "success");
-      setNewFlag({ planVersionId: "", featureKey: "", limitValue: "" });
-      load();
+      const [res, sum] = await Promise.all([listEntitlementOverrides(orgId), getEntitlementSummary(orgId)]);
+      setOverrides(res || []);
+      setOrgSummary(sum);
     });
   }
 
-  function loadOverrides() {
-    withBusy(async () => {
-      const res = await listEntitlementOverrides(overrideOrgId);
-      setOverrides(res || []);
-    });
+  // C6: find the organization by name, code, country or email - never by typing a database id.
+  const searchOrgs = useCallback(async (text) => {
+    setOrgQuery(text);
+    if (text.trim().length < 2) { setOrgHits([]); return; }
+    try {
+      const res = await listAllSubscriptions({ search: text.trim(), include_test: true });
+      setOrgHits((res.subscriptions || []).slice(0, 8));
+    } catch { setOrgHits([]); }
+  }, []);
+
+  function pickOrg(row) {
+    setOverrideOrgId(String(row.organization_id));
+    setOrgQuery(`${row.organization_name} (${row.organization_code})`);
+    setOrgHits([]);
+    loadOverrides(row.organization_id);
   }
+
+  const [removing, setRemoving] = useState(null);
+  async function confirmRemoveOverride(reason) {
+    await removeEntitlementOverride(overrideOrgId, removing.id, reason);
+    addToast?.("Override removed.", "success");
+    loadOverrides();
+  }
+  const featureLabel = (key) => matrix.keys.find((k) => k.key === key)?.label || key;
 
   function handleCreateOverride(e) {
     e.preventDefault();
@@ -388,7 +462,8 @@ export default function PlansEntitlementsPage() {
 
       <SectionCard title="Create plan">
         <form onSubmit={handleCreatePlan} className="space-y-4">
-          <div className="flex flex-wrap items-end gap-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground-muted">Basics</h3>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div>
               <label htmlFor="np-name" className="block text-xs text-foreground-muted mb-1">Name</label>
               <input id="np-name" required minLength={2} placeholder="Display name" value={newPlan.name}
@@ -413,8 +488,37 @@ export default function PlansEntitlementsPage() {
           <LimitFields keys={matrix.keys} values={newPlan.limits} onChange={(limits) => setNewPlan({ ...newPlan, limits })} />
           <div className="flex items-center gap-3">
             <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Create plan (draft)</button>
-            <p className="text-xs text-foreground-muted">Nothing goes live until a different Super Admin approves and publishes the version and its price.</p>
+            <p className="text-xs text-foreground-muted">Two-person rule: you cannot approve or publish your own plan, version or price change. A second Super Admin account must do it (if there is only one, create a second account first). Nothing goes live before that.</p>
           </div>
+        </form>
+      </SectionCard>
+
+      <SectionCard title="Prices by currency">
+        <p className="mb-3 text-xs text-foreground-muted">
+          Each currency has its own price, typed in by you. Zoiko never converts one currency into another. A new price is a proposal:
+          a different Super Admin approves and publishes it before any customer sees it. To change the INR (or any) price, propose a new amount for that currency.
+        </p>
+        <form onSubmit={proposePrice} className="flex flex-wrap items-end gap-2">
+          <div>
+            <label htmlFor="pp-plan" className="block text-xs text-foreground-muted mb-1">Plan</label>
+            <select id="pp-plan" required value={priceForm.code} onChange={(e) => setPriceForm({ ...priceForm, code: e.target.value })} className={inputCls}>
+              <option value="">Choose…</option>
+              {[...new Set(matrix.columns.filter((c) => c.kind === "plan").map((c) => c.plan_code))].map((code) => <option key={code} value={code}>{code}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="pp-cur" className="block text-xs text-foreground-muted mb-1">Currency</label>
+            <input id="pp-cur" required maxLength={3} minLength={3} placeholder="INR" value={priceForm.currency} onChange={(e) => setPriceForm({ ...priceForm, currency: e.target.value.toUpperCase() })} className={`${inputCls} w-20`} />
+          </div>
+          <div>
+            <label htmlFor="pp-amt" className="block text-xs text-foreground-muted mb-1">Price per month</label>
+            <input id="pp-amt" required type="number" min="0" step="0.01" value={priceForm.amount} onChange={(e) => setPriceForm({ ...priceForm, amount: e.target.value })} className={`${inputCls} w-28`} />
+          </div>
+          <div>
+            <label htmlFor="pp-why" className="block text-xs text-foreground-muted mb-1">Reason (required)</label>
+            <input id="pp-why" required minLength={5} value={priceForm.reason} onChange={(e) => setPriceForm({ ...priceForm, reason: e.target.value })} className={inputCls} />
+          </div>
+          <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Propose price</button>
         </form>
       </SectionCard>
 
@@ -439,7 +543,9 @@ export default function PlansEntitlementsPage() {
                     <td className="py-2.5 pr-3">v{c.version}</td>
                     <td className="py-2.5 pr-3"><StatusPill status={meta.pill} label={meta.label} /></td>
                     <td className="py-2.5 pr-3">
-                      {c.monthly_price_usd != null ? <span>${c.monthly_price_usd}/mo</span> : <span className="text-foreground-muted">not set</span>}
+                      {(c.published_prices || []).length > 0
+                        ? c.published_prices.map((p) => <div key={p.id}>{p.currency} {p.amount}/mo</div>)
+                        : c.monthly_price_usd != null ? <span>${c.monthly_price_usd}/mo</span> : <span className="text-foreground-muted">No price yet</span>}
                       {(c.pending_prices || []).map((p) => {
                         const pMine = p.created_by_user_id === user?.id;
                         return (
@@ -460,7 +566,7 @@ export default function PlansEntitlementsPage() {
                       <div className="flex flex-wrap gap-2">
                         {c.status === "DRAFT" && <button type="button" disabled={busy || !!blocked} title={blocked || undefined} onClick={() => step(c, "APPROVED")} className="rounded border border-border px-2 py-1 text-xs disabled:opacity-40">Approve</button>}
                         {c.status === "APPROVED" && <button type="button" disabled={busy || !!blocked} title={blocked || undefined} onClick={() => step(c, "PUBLISHED")} className="rounded border border-border px-2 py-1 text-xs disabled:opacity-40">Publish</button>}
-                        {c.status !== "RETIRED" && <button type="button" disabled={busy} onClick={() => setEditing({ column: c, limits: {} })} className="rounded border border-border px-2 py-1 text-xs">Edit (new draft)</button>}
+                        {c.status !== "RETIRED" && <button type="button" disabled={busy} onClick={() => setEditing({ column: c, limits: initialPlanValues(matrix.keys, c.cells) })} className="rounded border border-border px-2 py-1 text-xs">Edit (new draft)</button>}
                         <button type="button" disabled={busy} onClick={() => showChanges(c)} className="rounded border border-border px-2 py-1 text-xs">What changed</button>
                       </div>
                     </td>
@@ -473,8 +579,8 @@ export default function PlansEntitlementsPage() {
         {editing && (
           <form onSubmit={saveEdit} className="mt-4 space-y-3 rounded-lg border border-border p-4">
             <h3 className="text-sm font-semibold text-foreground">Edit {editing.column.plan_name} v{editing.column.version}: creates a new draft version</h3>
-            <p className="text-xs text-foreground-muted">Only fill in what you want to change; everything else is copied. The live version stays as it is.</p>
-            <LimitFields keys={matrix.keys} values={editing.limits} current={editing.column.cells} onChange={(limits) => setEditing({ ...editing, limits })} />
+            <p className="text-xs text-foreground-muted">Every value starts as the current one. Change what you need; the live version stays as it is until a second Super Admin approves the new draft.</p>
+            <LimitFields keys={matrix.keys} values={editing.limits} onChange={(limits) => setEditing({ ...editing, limits })} />
             <div className="flex gap-2">
               <button type="submit" disabled={busy} className={btnCls}>Create new draft</button>
               <button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-border px-3 py-2 text-sm">Cancel</button>
@@ -502,64 +608,95 @@ export default function PlansEntitlementsPage() {
         )}
       </SectionCard>
 
-      <SectionCard title="Add Entitlement Flag to a Plan Version">
-        <form onSubmit={handleAddFlag} className="flex flex-wrap items-end gap-2">
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Plan Version ID</label>
-            <input required type="number" value={newFlag.planVersionId} onChange={(e) => setNewFlag({ ...newFlag, planVersionId: e.target.value })} className={`${inputCls} w-32`} />
-          </div>
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Feature Key</label>
-            <input required value={newFlag.featureKey} onChange={(e) => setNewFlag({ ...newFlag, featureKey: e.target.value })} className={inputCls} />
-          </div>
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Limit Value (optional)</label>
-            <input type="number" value={newFlag.limitValue} onChange={(e) => setNewFlag({ ...newFlag, limitValue: e.target.value })} className={`${inputCls} w-32`} />
-          </div>
-          <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Add Flag</button>
-        </form>
-      </SectionCard>
-
+      {removing && (
+        <ReasonDialog title="Remove override" confirmLabel="Remove override" danger
+          body={`The "${featureLabel(removing.feature_key)}" override ends now and the organization goes back to its plan limit. The history is kept.`}
+          onConfirm={confirmRemoveOverride} onClose={() => setRemoving(null)} />
+      )}
       <SectionCard title="Entitlement Overrides (per organization)">
-        <div className="flex flex-wrap items-end gap-2 mb-4">
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Organization ID</label>
-            <input type="number" value={overrideOrgId} onChange={(e) => setOverrideOrgId(e.target.value)} className={`${inputCls} w-32`} />
-          </div>
-          <button type="button" disabled={busy || !overrideOrgId} onClick={loadOverrides} className="rounded-lg border border-border px-3.5 py-2 text-sm text-foreground-secondary hover:bg-slate-100 dark:hover:bg-white/5 disabled:opacity-50">
-            Load Overrides
-          </button>
+        <p className="mb-3 text-xs text-foreground-muted">
+          A temporary exception to one organization&apos;s plan limits. Every override has an end date and a reason, and is recorded in the audit log.
+        </p>
+        <div className="relative mb-4 max-w-md">
+          <label htmlFor="ov-org" className="block text-xs text-foreground-muted mb-1">Find organization (name, code, email or country)</label>
+          <input id="ov-org" autoComplete="off" placeholder="Start typing, e.g. Acme" value={orgQuery}
+            onChange={(e) => { setOverrideOrgId(""); setOrgSummary(null); setOverrides([]); searchOrgs(e.target.value); }} className={`${inputCls} w-full`} />
+          {orgHits.length > 0 && (
+            <ul className="absolute z-10 mt-1 w-full overflow-hidden rounded-lg border border-border bg-surface shadow-lg" role="listbox">
+              {orgHits.map((r) => (
+                <li key={r.organization_id}>
+                  <button type="button" onClick={() => pickOrg(r)} className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-white/5">
+                    <span><span className="font-medium text-foreground">{r.organization_name}</span> <span className="text-xs text-foreground-muted">{r.organization_code}</span></span>
+                    <span className="text-xs text-foreground-muted">{r.jurisdiction || "-"} · {r.plan_wording || r.status}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {orgQuery.trim().length >= 2 && !overrideOrgId && orgHits.length === 0 && <p className="mt-1 text-xs text-foreground-muted">No organization found.</p>}
         </div>
 
-        {overrides.length > 0 && (
-          <ul className="mb-4 text-sm text-foreground-secondary space-y-1">
-            {overrides.map((o) => (
-              <li key={o.id}>
-                {o.feature_key}{o.limit_value != null ? `: ${o.limit_value}` : ""} — {o.reason} (expires {new Date(o.expires_at).toLocaleDateString()})
-              </li>
-            ))}
-          </ul>
+        {orgSummary && (
+          <div className="mb-4 rounded-lg border border-border p-3 text-sm">
+            <p className="font-medium text-foreground">{orgSummary.name} <span className="text-xs text-foreground-muted">{orgSummary.code} · {orgSummary.country || "no country"}</span></p>
+            <p className="text-foreground-secondary">Plan: {orgSummary.plan_name || "none"}{orgSummary.status ? ` (${String(orgSummary.status).toLowerCase()})` : ""}</p>
+            {Object.keys(orgSummary.entitlements || {}).length > 0 && (
+              <ul className="mt-2 grid gap-x-6 gap-y-1 text-xs text-foreground-secondary sm:grid-cols-2">
+                {Object.entries(orgSummary.entitlements).map(([k, v]) => (
+                  <li key={k}>{featureLabel(k)}: <span className="text-foreground">{typeof v === "object" && v !== null ? (v.limit_value == null ? (v.enabled === false ? "Off" : "Unlimited / On") : v.limit_value) : String(v)}</span></li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {overrideOrgId && (
+          <div className="mb-4 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead><tr className="text-left text-xs uppercase tracking-wider text-foreground-muted">
+                <th className="py-1 pr-3">Feature</th><th className="pr-3">Value</th><th className="pr-3">Reason</th><th className="pr-3">Granted by</th><th className="pr-3">Granted</th><th className="pr-3">Ends</th><th className="pr-3">Status</th><th />
+              </tr></thead>
+              <tbody>
+                {overrides.length === 0 && <tr><td colSpan={8} className="py-3 text-foreground-muted">No overrides for this organization.</td></tr>}
+                {overrides.map((o) => (
+                  <tr key={o.id} className="border-t border-border align-top">
+                    <td className="py-2 pr-3">{featureLabel(o.feature_key)}</td>
+                    <td className="pr-3 whitespace-nowrap">{o.limit_value == null ? "Unlimited / On" : o.limit_value === 0 ? "0 / Off" : o.limit_value}</td>
+                    <td className="pr-3">{o.reason}{o.removed_reason && <span className="block text-xs text-foreground-muted">Removed: {o.removed_reason}</span>}</td>
+                    <td className="pr-3 whitespace-nowrap">{o.granted_by || "-"}</td>
+                    <td className="pr-3 whitespace-nowrap">{new Date(o.created_at).toLocaleDateString()}</td>
+                    <td className="pr-3 whitespace-nowrap">{new Date(o.expires_at).toLocaleDateString()}</td>
+                    <td className="pr-3 capitalize">{o.status}</td>
+                    <td>{o.status === "active" && <button type="button" disabled={busy} onClick={() => setRemoving(o)} className="underline text-error disabled:opacity-40">Remove</button>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
 
         {overrideOrgId && (
           <form onSubmit={handleCreateOverride} className="flex flex-wrap items-end gap-2">
             <div>
-              <label className="block text-xs text-foreground-muted mb-1">Feature Key</label>
-              <input required value={newOverride.featureKey} onChange={(e) => setNewOverride({ ...newOverride, featureKey: e.target.value })} className={inputCls} />
+              <label htmlFor="ov-key" className="block text-xs text-foreground-muted mb-1">What to change</label>
+              <select id="ov-key" required value={newOverride.featureKey} onChange={(e) => setNewOverride({ ...newOverride, featureKey: e.target.value })} className={inputCls}>
+                <option value="">Choose…</option>
+                {matrix.keys.map((k) => <option key={k.key} value={k.key}>{k.label}</option>)}
+              </select>
             </div>
             <div>
-              <label className="block text-xs text-foreground-muted mb-1">Limit Value (optional)</label>
-              <input type="number" value={newOverride.limitValue} onChange={(e) => setNewOverride({ ...newOverride, limitValue: e.target.value })} className={`${inputCls} w-32`} />
+              <label htmlFor="ov-val" className="block text-xs text-foreground-muted mb-1">New value (empty = Unlimited / On, 0 = Off)</label>
+              <input id="ov-val" type="number" min="0" step="1" value={newOverride.limitValue} onChange={(e) => setNewOverride({ ...newOverride, limitValue: e.target.value })} className={`${inputCls} w-40`} />
             </div>
             <div>
-              <label className="block text-xs text-foreground-muted mb-1">Reason</label>
-              <input required value={newOverride.reason} onChange={(e) => setNewOverride({ ...newOverride, reason: e.target.value })} className={inputCls} />
+              <label htmlFor="ov-reason" className="block text-xs text-foreground-muted mb-1">Reason (required)</label>
+              <input id="ov-reason" required minLength={5} value={newOverride.reason} onChange={(e) => setNewOverride({ ...newOverride, reason: e.target.value })} className={inputCls} />
             </div>
             <div>
-              <label className="block text-xs text-foreground-muted mb-1">Expires At</label>
-              <input required type="date" value={newOverride.expiresAt} onChange={(e) => setNewOverride({ ...newOverride, expiresAt: e.target.value })} className={inputCls} />
+              <label htmlFor="ov-exp" className="block text-xs text-foreground-muted mb-1">Ends on (required)</label>
+              <input id="ov-exp" required type="date" value={newOverride.expiresAt} onChange={(e) => setNewOverride({ ...newOverride, expiresAt: e.target.value })} className={inputCls} />
             </div>
-            <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Create Override</button>
+            <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Add override</button>
           </form>
         )}
       </SectionCard>

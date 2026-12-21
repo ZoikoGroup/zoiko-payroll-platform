@@ -67,7 +67,7 @@ def test_a_test_org_needs_the_test_pack_first(db, organization):
     _employees(db, organization)
     assert jtd.jp_test_data_plan(db, organization.id)["testPackLoaded"] is False and jtd.jp_test_data_plan(db, organization.id)["problems"]
     with pytest.raises(sf.FillRefused, match="TEST pack is not loaded"):
-        jtd.create_jp_test_drafts(db, organization.id, ADMIN)
+        jtd.create_jp_test_drafts(db, organization.id, ADMIN, confirm_name=organization.organization_name)
 
 
 def test_drafts_for_every_active_jp_employee_skip_what_exists_then_approve_all_and_the_run_calculates(db, organization, monkeypatch):
@@ -90,9 +90,9 @@ def test_drafts_for_every_active_jp_employee_skip_what_exists_then_approve_all_a
 
     preview = jtd.jp_test_data_plan(db, organization.id)
     assert preview["employees"] == 3 and any(s["record"] == "worker tax profile" and s["employeeId"] == rows[1].id for s in preview["skip"])
-    out = jtd.create_jp_test_drafts(db, organization.id, ADMIN)
+    out = jtd.create_jp_test_drafts(db, organization.id, ADMIN, confirm_name=organization.organization_name)
     assert out["created"] == 2 + 3 * 4 - 1                                     # org records + 4 per employee - the one that existed
-    assert jtd.create_jp_test_drafts(db, organization.id, ADMIN)["created"] == 0        # idempotent
+    assert jtd.create_jp_test_drafts(db, organization.id, ADMIN, confirm_name=organization.organization_name)["created"] == 0        # idempotent
     profiles = {p.employee_id: p for p in db.query(WP).all()}
     assert len(profiles) == 3 and profiles[rows[0].id].dependants_count == 2 and profiles[rows[2].id].dependants_count == 0
     assert profiles[rows[1].id].id == existing.id and profiles[rows[1].id].declaration_class == "SECONDARY"
@@ -104,10 +104,10 @@ def test_drafts_for_every_active_jp_employee_skip_what_exists_then_approve_all_a
     assert sorted(notice.monthly_amounts)[0] == "2026-06" and sorted(notice.monthly_amounts)[-1] == "2027-05"
     assert db.query(EI).count() == 3 and all(e.insured and e.industry_class == "GENERAL" for e in db.query(EI).all())
 
-    refused = jtd.approve_all_jp_test_records(db, organization.id, ADMIN, "org_admin", confirmed=False)      # self-approval needs the confirmation
+    refused = jtd.approve_all_jp_test_records(db, organization.id, ADMIN, "org_admin", confirmed=False, confirm_name=organization.organization_name)      # self-approval needs the confirmation
     # only the record ANOTHER user created goes through (as a second-user approval); the 13 own records wait for the confirmation
     assert refused["approved"] == 1 and len(refused["failed"]) == 13 and all("confirmation" in f["reason"] for f in refused["failed"])
-    done = jtd.approve_all_jp_test_records(db, organization.id, ADMIN, "org_admin", confirmed=True)
+    done = jtd.approve_all_jp_test_records(db, organization.id, ADMIN, "org_admin", confirmed=True, confirm_name=organization.organization_name)
     assert done["approved"] == 13 and not done["failed"]
     db.expire_all()
     assert {p.status for p in db.query(WP).filter(WP.id != existing.id).all()} == {"ACTIVE"}

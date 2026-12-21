@@ -29,7 +29,7 @@ function utcText(value) {
   return Number.isNaN(date.getTime()) ? null : `${date.toISOString().replace("T", " ").slice(0, 19)} UTC`;
 }
 
-function Row({ label, value, time }) {
+export function Row({ label, value, time }) {
   const shown = time ? formatDateTime(value) : value;
   return (
     <div className="grid grid-cols-[150px_1fr] gap-3 py-1.5 text-sm">
@@ -48,7 +48,7 @@ function Row({ label, value, time }) {
   );
 }
 
-function Section({ icon: Icon, title, children }) {
+export function Section({ icon: Icon, title, children }) {
   return (
     <section className="mb-5">
       <h4 className="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-foreground-muted">
@@ -66,7 +66,9 @@ const WORKSPACE_BADGE = {
   EVALUATION: "pending",
 };
 
-export default function OrganizationDetailDrawer({ organizationId, onClose }) {
+// `overview` (optional node): when given, the drawer opens on an Overview tab (D3) before the account details.
+export default function OrganizationDetailDrawer({ organizationId, onClose, overview = null }) {
+  const [tab, setTab] = useState("overview");
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
 
@@ -97,7 +99,19 @@ export default function OrganizationDetailDrawer({ organizationId, onClose }) {
         </div>
       )}
 
-      {org && (
+      {overview && (
+        <div role="tablist" className="mb-4 flex gap-1 border-b border-border">
+          {[["overview", "Overview"], ["details", "Account details"]].map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+              className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${tab === id ? "border-primary text-primary" : "border-transparent text-foreground-muted hover:text-foreground"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {overview && tab === "overview" && overview}
+
+      {org && (!overview || tab === "details") && (
         <>
           <Section icon={UserRound} title="Account">
             <Row label="Name" value={org.organization_name} />

@@ -45,7 +45,35 @@ class Plan:
 
 # ── guards ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def assert_test_org(db: Session, org_id: int):
+def real_activity(db: Session, org_id: int) -> List[str]:
+    """What proves an organization is (or was) real: an approved / paid payroll run, a paid invoice, or a paying
+    subscription / contract. Any of these makes the filler refuse, whatever the test flag says."""
+    from app.modules.billing import plan_resolver, status_definitions
+    from app.modules.billing.models import BillingInvoice
+    from app.modules.payroll.models import PayrollRun, PayrollStatus
+
+    found: List[str] = []
+    real_statuses = [PayrollStatus.APPROVED.value, PayrollStatus.AUTHORIZED.value, PayrollStatus.PAID.value,
+                     PayrollStatus.CLOSED.value]
+    n_runs = db.query(PayrollRun).filter(PayrollRun.organization_id == org_id, PayrollRun.status.in_(real_statuses)).count()
+    if n_runs:
+        found.append(f"{n_runs} approved / paid payroll run(s)")
+    n_paid = db.query(BillingInvoice).filter(BillingInvoice.organization_id == org_id,
+                                             BillingInvoice.status.in_(("PAID", "PARTIALLY_REFUNDED"))).count()
+    if n_paid:
+        found.append(f"{n_paid} paid invoice(s)")
+    state = plan_resolver.resolve_commercial_state(db, org_id) or {}
+    segment = status_definitions.segment_for(
+        state.get("status") or "NONE", is_contract=state.get("billing_authority") == "ENTERPRISE_ORDER_FORM",
+        monthly_price=(state.get("effective_plan") or {}).get("monthly_price"))
+    if segment in (status_definitions.SEGMENT_PAYING, status_definitions.SEGMENT_CONTRACT):
+        found.append(f"a {segment} subscription")
+    return found
+
+
+def assert_test_org(db: Session, org_id: int, *, write: bool = False, confirm_name: Optional[str] = None):
+    """The one gate every test-data filler passes. Refuses an organization that is not flagged is_test_org, and (even
+    when flagged) one with any real activity. A WRITE also needs the organization's exact name typed as confirmation."""
     from app.modules.organizations.models import Organization
 
     org = db.query(Organization).filter(Organization.id == org_id).first()
@@ -55,6 +83,14 @@ def assert_test_org(db: Session, org_id: int):
         raise FillRefused(
             f"Organization {org_id} ({org.organization_name}) is NOT marked as a test organization, so no test data is written. "
             "A Super Admin can mark it: PUT /api/super-admin/organizations/{id}/test-flag.")
+    real = real_activity(db, org_id)
+    if real:
+        raise FillRefused(
+            f"Organization {org_id} ({org.organization_name}) is flagged as a test organization but has real activity ({'; '.join(real)}), "
+            "so no test data is written.")
+    if write and (confirm_name or "").strip() != (org.organization_name or "").strip():
+        raise FillRefused(
+            f"To write test data, type the organization's exact name ({org.organization_name!r}) as confirmation.")
     return org
 
 
@@ -315,10 +351,11 @@ def plan_fill(db: Session, org_id: int, country: str, pay_date: date, approver_i
     return p
 
 
-def apply_fill(db: Session, org_id: int, country: str, pay_date: date, approver_id: int) -> dict:
+def apply_fill(db: Session, org_id: int, country: str, pay_date: date, approver_id: int, confirm_name: Optional[str] = None) -> dict:
     """Write the planned TEST data, step by step (each write is audited). The plan is rebuilt between the company setup and the employee
     steps, because readiness changes once the establishment exists."""
     country = country.upper()
+    assert_test_org(db, org_id, write=True, confirm_name=confirm_name)
     done: List[dict] = []
     p = plan_fill(db, org_id, country, pay_date, approver_id)
     for step in [s for s in p.steps if s.kind in ("establishment", "rate_period")]:

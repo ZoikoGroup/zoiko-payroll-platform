@@ -114,7 +114,8 @@ def _money(amount, currency: str) -> str:
 
 def render_pdf(*, kind: str, number: str, issued_at: datetime, currency: str, organization,
                lines: list[dict], subtotal, tax_amount, total, reference: Optional[str] = None,
-               note: Optional[str] = None, issuer: Optional[dict] = None) -> bytes:
+               note: Optional[str] = None, issuer: Optional[dict] = None,
+               tax_name: Optional[str] = None, tax_rate=None, tax_note: Optional[str] = None) -> bytes:
     """A one-page A4 document. `lines` = [{"description", "quantity", "amount"}].
     `issuer` is the configured issuing entity (issuing_entity.get_entity); None
     prints the generic seller and a visible warning, never an invented entity."""
@@ -162,7 +163,10 @@ def render_pdf(*, kind: str, number: str, issued_at: datetime, currency: str, or
                      str(line.get("quantity") or 1), _money(line.get("amount"), currency)])
     # Zoiko-issued documents carry no tax until tax rules are configured; say so
     # instead of printing a bare 0.00 that reads as "tax is zero".
-    tax_label = "Tax (not configured)" if Decimal(str(tax_amount or 0)) == 0 else "Tax"
+    if tax_name:                                                    # H2: a configured rule matched (even at 0%)
+        tax_label = f"Tax ({tax_name} {Decimal(str(tax_rate or 0)).normalize():f}%)" if tax_rate is not None else f"Tax ({tax_name})"
+    else:
+        tax_label = "Tax (not configured)" if Decimal(str(tax_amount or 0)) == 0 else "Tax"
     rows += [["", "Subtotal", _money(subtotal, currency)],
              ["", tax_label, _money(tax_amount, currency)],
              ["", "Total", _money(total, currency)]]
@@ -179,10 +183,15 @@ def render_pdf(*, kind: str, number: str, issued_at: datetime, currency: str, or
     story.append(table)
     if note:
         story += [Spacer(1, 6 * mm), Paragraph(note, styles["Normal"])]
+    if tax_note:
+        story += [Spacer(1, 3 * mm), Paragraph(_xml(tax_note), styles["Normal"])]
     if not issuer:
         story += [Spacer(1, 6 * mm), Paragraph(
             f"<font size=9 color='#b91c1c'><b>Warning: {issuing_entity.NOT_CONFIGURED_WARNING}.</b> "
             "The legal name, address and tax ID of the issuing company have not been set.</font>", styles["Normal"])]
+    bank = issuing_entity.bank_lines(issuer)
+    if bank and kind == "invoice":
+        story += [Spacer(1, 6 * mm), Paragraph("<b>Pay by bank transfer</b><br/>" + "<br/>".join(_xml(x) for x in bank), styles["Normal"])]
     story += [Spacer(1, 10 * mm), Paragraph(f"<font size=8 color='#6b7a90'>{FOOTER}</font>", styles["Normal"])]
     doc.build(story)
     return buf.getvalue()
@@ -196,6 +205,7 @@ def issue_document(
     note: Optional[str] = None, billing_invoice_id: Optional[int] = None, credit_note_id: Optional[int] = None,
     order_form_id: Optional[int] = None, actor_user_id: Optional[int] = None,
     stripe_object_id: Optional[str] = None, commit: bool = True,
+    tax_name: Optional[str] = None, tax_rate=None, tax_note: Optional[str] = None,
 ) -> BillingDocument:
     """Issue a Zoiko document: allocate its number, render and store its PDF,
     audit BILLING_DOCUMENT_ISSUED. Commits (number + document + audit in one
@@ -214,7 +224,8 @@ def issue_document(
         number = next_document_number(db, kind, issued_at.year)
         pdf = render_pdf(kind=kind, number=number, issued_at=issued_at, currency=currency, organization=org,
                          lines=lines, subtotal=subtotal, tax_amount=tax, total=total, reference=reference, note=note,
-                         issuer=issuing_entity.get_entity(db))
+                         issuer=issuing_entity.get_entity(db, getattr(org, "country", None), currency),
+                         tax_name=tax_name, tax_rate=tax_rate, tax_note=tax_note)
         document = BillingDocument(
             organization_id=organization_id, kind=kind, number=number, source=SOURCE_ZOIKO,
             billing_invoice_id=billing_invoice_id, credit_note_id=credit_note_id, order_form_id=order_form_id,
@@ -228,7 +239,8 @@ def issue_document(
         db.add(BillingCommercialAuditEvent(
             organization_id=organization_id, actor_user_id=actor_user_id, event_type="BILLING_DOCUMENT_ISSUED",
             payload={"document_id": document.id, "number": number, "kind": kind, "currency": currency,
-                     "total": str(total)},
+                     "total": str(total), "subtotal": str(subtotal), "tax_amount": str(tax),
+                     "tax_name": tax_name, "tax_rate": str(tax_rate) if tax_rate is not None else None},
         ))
         if commit:
             db.commit()
@@ -340,10 +352,13 @@ def issue_credit_note_document(db: Session, credit_note, invoice, *, actor_user_
     )
     reference = (reference_doc.number if reference_doc and reference_doc.number else None) or (
         f"Stripe invoice {invoice.stripe_invoice_id}" if invoice is not None and invoice.stripe_invoice_id else None)
+    # H2: the credit reverses the invoice's tax in proportion (net + tax = the credited amount).
+    from app.modules.billing import tax_rules
+    net, tax = tax_rules.credit_split(invoice.total, invoice.tax_amount, credit_note.amount)
     return issue_document(
         db, organization_id=invoice.organization_id, kind=BillingDocumentKind.CREDIT_NOTE.value,
-        currency=invoice.currency, lines=[{"description": credit_note.reason or "Credit", "quantity": 1,
-                                           "amount": Decimal(str(credit_note.amount or 0))}],
+        currency=invoice.currency, lines=[{"description": credit_note.reason or "Credit", "quantity": 1, "amount": net}],
+        tax_amount=tax, tax_name=("reversal of invoice tax" if tax > 0 else None),
         reference=reference, billing_invoice_id=invoice.id, credit_note_id=credit_note.id,
         actor_user_id=actor_user_id, stripe_object_id=stripe_object_id, commit=commit,
     )

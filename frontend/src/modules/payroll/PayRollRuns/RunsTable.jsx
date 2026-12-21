@@ -8,6 +8,13 @@ import { shortBlockedReason } from "./reviewBlocked";
 import { auBreakdownLines } from "./auBreakdown";
 import { getPayrollLabels } from "../../../utils/jurisdictionLabels";
 
+// F5: the review table opens in a simple view (Total deductions only); the per-component columns sit behind a
+// "Show breakdown" toggle, and the choice is remembered in this browser.
+const BREAKDOWN_KEY = "zoiko.runReview.showBreakdown";
+function readBreakdownPref() {
+  try { return window.localStorage.getItem(BREAKDOWN_KEY) === "1"; } catch { return false; }
+}
+
 function fmtCurrencyLocal(n, fmtCurrency) {
   // A missing figure is "not calculated", never 0.
   if (n == null) return "\u2014";
@@ -108,6 +115,12 @@ export default function RunsTable({
 }) {
   const [deletingId, setDeletingId] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
+  const [showBreakdown, setShowBreakdown] = useState(readBreakdownPref);
+  const toggleBreakdown = () => setShowBreakdown((prev) => {
+    const next = !prev;
+    try { window.localStorage.setItem(BREAKDOWN_KEY, next ? "1" : "0"); } catch { /* storage blocked: still works for this visit */ }
+    return next;
+  });
 
   if (!isWizardMode && runs.length === 0) return <EmptyState />;
   if (isWizardMode && employees.length === 0) return <EmptyState />;
@@ -141,6 +154,14 @@ export default function RunsTable({
 
     return (
       <div className="space-y-5">
+        {!isSimple && (
+          <div className="flex justify-end">
+            <button type="button" onClick={toggleBreakdown} aria-pressed={showBreakdown} data-testid="toggle-breakdown"
+              className="rounded-[10px] border border-border px-3 py-1.5 text-xs font-semibold text-foreground-muted hover:bg-surface-muted">
+              {showBreakdown ? "Hide breakdown" : "Show breakdown"}
+            </button>
+          </div>
+        )}
         {[...employeesByCountry.entries()].map(([country, countryEmployees]) => {
           const contributionColumns = countryEmployees[0]?.contribComponents || [];
           const countryLabels = getPayrollLabels(country);
@@ -186,11 +207,11 @@ export default function RunsTable({
                       <th className="px-3 py-2.5 text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Department</th>
                       <th className="px-3 py-2.5 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Payable Days</th>
                       <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Gross Pay</th>
-                      {!isSimple && contributionColumns.map((col) => (
+                      {!isSimple && showBreakdown && contributionColumns.map((col) => (
                         <th key={col.id} className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{col.label}</th>
                       ))}
-                      {showIncomeTax && <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{incomeTaxLabel}</th>}
-                      <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{isSimple ? "LOP Deduction" : "Extra / Benefits"}</th>
+                      {showIncomeTax && showBreakdown && <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{incomeTaxLabel}</th>}
+                      <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{isSimple ? "LOP Deduction" : showBreakdown ? "Extra / Benefits" : "Total Deductions"}</th>
                       <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Net Pay</th>
                       <th className="px-3 py-2.5 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Status</th>
                     </tr>
@@ -252,14 +273,20 @@ export default function RunsTable({
                           <td className="px-3 py-2.5 text-right text-xs font-semibold text-foreground whitespace-nowrap">
                             {fmtCurrencyLocal(emp.monthlyGross, empFmt)}
                           </td>
-                          {!isSimple && contributionColumns.map((col) => (
+                          {!isSimple && showBreakdown && contributionColumns.map((col) => (
                             <td key={col.id} className="px-3 py-2.5 text-right text-xs font-semibold text-category-teal whitespace-nowrap">
                               {fmtCurrencyLocal(emp.blocked || emp.notCalculated || emp.attendanceMissing ? null : (empContribs[col.id] ?? 0), empFmt)}
                             </td>
                           ))}
-                          {showIncomeTax && (
+                          {showIncomeTax && showBreakdown && (
                             <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                              <span className="text-xs font-semibold text-error">{fmtCurrencyLocal(emp.monthlyTax, empFmt)}</span>
+                              {emp.monthlyTax != null && Number(emp.monthlyTax) === 0 ? (
+                                <span className="text-xs font-semibold text-foreground-muted" title="Taxable income is below the tax threshold">
+                                  {fmtCurrencyLocal(emp.monthlyTax, empFmt)} <span className="text-[9px] font-normal">below threshold</span>
+                                </span>
+                              ) : (
+                                <span className="text-xs font-semibold text-error">{fmtCurrencyLocal(emp.monthlyTax, empFmt)}</span>
+                              )}
                               {String(emp.country || jurisdictionCountry).toUpperCase() === "CA" && Number(emp.monthlyTax) > 0 && (emp.federalIncomeTax != null || emp.stateIncomeTax != null) && (
                                 <span className="block text-[9px] text-foreground-muted">
                                   Fed {fmtCurrencyLocal(emp.federalIncomeTax, empFmt)} · Prov {fmtCurrencyLocal(emp.stateIncomeTax, empFmt)}
@@ -289,7 +316,10 @@ export default function RunsTable({
                               ? "—"
                               : isSimple
                                 ? fmtCurrencyLocal((emp.monthlyGross || 0) - (emp.monthlyNet || 0), empFmt)
-                                : fmtCurrencyLocal(extraBenefits, empFmt)}
+                                : showBreakdown
+                                  ? fmtCurrencyLocal(extraBenefits, empFmt)
+                                  : fmtCurrencyLocal(emp.monthlyGross == null || emp.monthlyNet == null
+                                    ? null : Math.max(0, (Number(emp.monthlyGross) || 0) + extraBenefits - (Number(emp.monthlyNet) || 0)), empFmt)}
                           </td>
                           <td className="px-3 py-2.5 text-right text-xs font-bold text-info whitespace-nowrap">
                             {fmtCurrencyLocal(emp.monthlyNet, empFmt)}

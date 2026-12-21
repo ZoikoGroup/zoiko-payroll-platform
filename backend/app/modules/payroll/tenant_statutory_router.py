@@ -924,11 +924,13 @@ def za_test_data_plan(organization_id: int = Depends(_za_org), current_user=Depe
 
 @router.post("/south-africa/test-data/profiles",
              summary="TEST organization only: record a default TEST statutory profile for every active ZA employee without one (audited)")
-def za_test_data_create(organization_id: int = Depends(_za_org), current_user=Depends(get_current_payroll_operator),
+def za_test_data_create(confirm_org_name: str = Query("", description="Type the organization's exact name to confirm"),
+                        organization_id: int = Depends(_za_org), current_user=Depends(get_current_payroll_operator),
                         db: Session = Depends(get_db)):
     from app.modules.payroll import south_africa_test_data
 
-    return _za_test_data(south_africa_test_data.create_za_test_profiles, db, organization_id, getattr(current_user, "id", None))
+    return _za_test_data(south_africa_test_data.create_za_test_profiles, db, organization_id,
+                         getattr(current_user, "id", None), confirm_org_name)
 
 
 @router.post("/south-africa/employees/normalise-basic",

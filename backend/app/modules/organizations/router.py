@@ -304,6 +304,8 @@ async def upload_my_organization_logo(
         raise BadRequestException("Logo must be smaller than 2 MB.")
     if ext == ".png" and not contents.startswith(_PNG_SIGNATURE):
         raise BadRequestException("That file is not a valid PNG image.")
+    if ext in (".jpg", ".jpeg") and not contents.startswith(b"\xff\xd8\xff"):
+        raise BadRequestException("That file is not a valid JPG image.")
 
     from app.core import object_storage
 
