@@ -1402,3 +1402,39 @@ def test_a_paid_upgrade_never_changes_the_plan_unless_the_payment_succeeds(clien
     assert _db.query(BillingCommercialAuditEvent).filter(
         BillingCommercialAuditEvent.event_type == "SELF_SERVICE_PLAN_CHANGED").count() == changed_before
 
+
+
+def test_c7_super_admin_renames_existing_stripe_products_with_a_reason_and_an_audit_row(client):
+    """C7: an audited action renames "Core v2" products to the plan's display name; Prices are never touched."""
+    plan = plan_catalog.create_plan(db=_db, code="RENAMECHK", name="Renamechk", actor_user_id=_super.id)
+    version = plan_catalog.create_plan_version(db=_db, plan_id=plan.id, feature_set={"features": []}, scale_limits={},
+                                               actor_user_id=_super.id)
+    version.stripe_price_id = "price_RENAME_OLD"
+    _db.commit()
+    token = _login(client, _super.email)
+    from app.modules.billing.models import BillingPlan, BillingPlanVersion
+    names = {f"prod_{v.stripe_price_id}": p.name for v, p in _db.query(BillingPlanVersion, BillingPlan)
+             .join(BillingPlan, BillingPlan.id == BillingPlanVersion.plan_id).filter(
+                 BillingPlanVersion.stripe_price_id.isnot(None)).all()}
+    names["prod_price_RENAME_OLD"] = "Renamechk v2"                             # every other product is already clean
+    with patch.object(stripe.Price, "retrieve", side_effect=lambda pid: {"product": f"prod_{pid}"}), \
+         patch.object(stripe.Product, "retrieve", side_effect=lambda pid: {"id": pid, "name": names[pid]}), \
+         patch.object(stripe.Product, "modify") as modify, \
+         patch.object(stripe.Price, "modify") as price_modify:
+        preview = client.get("/api/super-admin/billing/stripe-products/renames", headers=_auth(token))
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["renames"] == [{"product_id": "prod_price_RENAME_OLD", "current_name": "Renamechk v2",
+                                              "new_name": "Renamechk", "plan_code": "RENAMECHK",
+                                              "plan_version_id": version.id, "plan_version": version.version}]
+        modify.assert_not_called()                                              # the preview changes nothing
+        assert client.post("/api/super-admin/billing/stripe-products/rename", json={"reason": ""},
+                           headers=_auth(token)).status_code == 422             # a reason is required
+        r = client.post("/api/super-admin/billing/stripe-products/rename",
+                        json={"reason": "Customers saw 'v2' at checkout"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert modify.call_args.args[0] == "prod_price_RENAME_OLD" and modify.call_args.kwargs["name"] == "Renamechk"
+    assert modify.call_args.kwargs["metadata"]["plan_version"] == str(version.version)
+    price_modify.assert_not_called()
+    audit = _db.query(BillingCommercialAuditEvent).filter(
+        BillingCommercialAuditEvent.event_type == "STRIPE_PRODUCTS_RENAMED").one()
+    assert audit.payload["reason"] == "Customers saw 'v2' at checkout" and audit.payload["stripe_mode"] == "test"

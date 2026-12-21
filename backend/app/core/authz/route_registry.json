@@ -25996,6 +25996,38 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/super-admin/billing/stripe-products/rename",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "rename",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/stripe-products/renames",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "renames",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/super-admin/billing/subscriptions",
    "data_class": "platform",

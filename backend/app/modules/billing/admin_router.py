@@ -189,6 +189,27 @@ def update_issuing_entity(body: IssuingEntityUpdate, current_user=Depends(get_cu
             "configured": True, "warning": None}
 
 
+class StripeProductRenameRequest(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=500)
+
+
+@router.get("/stripe-products/renames")
+def preview_stripe_product_renames(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """C7: Stripe Products whose customer-visible name differs from the plan's display name (read only)."""
+    from app.modules.billing import stripe_products
+
+    return {"stripe_mode": stripe_products.stripe_mode(), "renames": stripe_products.plan_product_renames(db)}
+
+
+@router.post("/stripe-products/rename")
+def rename_stripe_products(body: StripeProductRenameRequest, current_user=Depends(get_current_super_admin),
+                           db: Session = Depends(get_db)):
+    """C7: rename those Products to the plan's display name ("Core", never "Core v2"). Audited, needs a reason."""
+    from app.modules.billing import stripe_products
+
+    return stripe_products.rename_plan_products(db, actor_user_id=current_user.id, reason=body.reason)
+
+
 @router.get("/entitlement-matrix")
 def get_entitlement_matrix(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
     """Every plan and version (draft, approved, published, retired), plus
