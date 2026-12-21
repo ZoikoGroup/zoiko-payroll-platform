@@ -612,3 +612,125 @@ def test_edit_organization_tax_ids_are_checked_copied_and_main_id_cannot_be_clea
                                                   "tan": "HYDA12345B"}))
     db.refresh(organization)
     assert organization.tax_identifiers["tan"] == "HYDA12345B"
+
+
+# ── Forms 122 / 124 / 123: import from a sheet (2026-12-21) ──────────────
+
+def _import_rows(org_id):
+    year = service.india_tax_year_for_date(date.today())
+    declarations = [
+        {"row_number": 2, "employee_code": "imp1", "prior_employer_salary": "3,00,000", "prior_employer_tds_deducted": "150000",
+         "prev_employer_name": "ABC Technologies", "prev_employer_tan": "HYDA12345B"},
+        {"row_number": 3, "employee_code": "IMP1", "prior_employer_salary": "1", "prior_employer_tds_deducted": "0"},
+        {"row_number": 4, "employee_code": "NOPE", "prior_employer_salary": "1", "prior_employer_tds_deducted": "0"},
+    ]
+    claims = [
+        {"row_number": 2, "employee_code": "IMP1", "tax_year": year, "claim_type": "80C", "claimed_amount": "100000",
+         "evidence_reference": "RCPT-1"},
+        {"row_number": 3, "employee_code": "IMP1", "claim_type": "Section 80C", "claimed_amount": "80000",
+         "evidence_reference": "RCPT-2"},
+        {"row_number": 4, "employee_code": "IMP1", "claim_type": "HRA", "claimed_amount": "180000",
+         "evidence_reference": "RENT-1", "rent_per_month": "15000", "rent_months": "12"},
+        {"row_number": 5, "employee_code": "IMP1", "claim_type": "PIZZA", "claimed_amount": "10", "evidence_reference": "X"},
+        {"row_number": 6, "employee_code": "IMP1", "tax_year": "2001-02", "claim_type": "80D", "claimed_amount": "10",
+         "evidence_reference": "X"},
+        {"row_number": 7, "employee_code": "IMP1", "claim_type": "80C", "claimed_amount": "100000",
+         "evidence_reference": "rcpt-1"},
+        {"row_number": 8, "employee_code": "GB1", "claim_type": "80C", "claimed_amount": "10", "evidence_reference": "X"},
+    ]
+    benefits = [
+        {"row_number": 2, "employee_code": "IMP1", "benefit_type": "Accommodation", "taxable_value": "24000",
+         "valuation_date": f"{year[:4]}-04-01"},
+        {"row_number": 3, "employee_code": "IMP1", "benefit_type": "CAR", "taxable_value": "abc"},
+    ]
+    return declarations, claims, benefits
+
+
+def test_import_check_only_saves_nothing_and_reports_each_row(db, organization):
+    from app.modules.payroll.models import EmployeeBenefitValuation, SalaryTdsClaim, SalaryTdsDeclaration
+
+    emp = _make_in_employee(db, organization.id, code="IMP1")
+    emp.tax_regime = "new"
+    gb = PayrollEmployee(organization_id=organization.id, employee_code="GB1", name="UK Person", country_code="GB")
+    db.add(gb)
+    db.commit()
+    declarations, claims, benefits = _import_rows(organization.id)
+
+    result = service.import_india_statutory_records(db, organization.id, declarations, claims, benefits, dry_run=True)
+
+    assert result["dryRun"] is True
+    for model in (SalaryTdsDeclaration, SalaryTdsClaim, EmployeeBenefitValuation):
+        assert db.query(model).count() == 0
+    # Form 122: Employee ID matched ignoring case; 50% previous TDS is warned; a second row for him and an unknown ID refused.
+    accepted = result["declarations"]["accepted"]
+    assert [a["row"] for a in accepted] == [2] and accepted[0]["id"] is None
+    assert any("more than 30%" in w for w in accepted[0]["warnings"])
+    refused = {r["row"]: r["reason"] for r in result["declarations"]["refused"]}
+    assert "more than one Form 122 row" in refused[3] and "No employee with Employee ID 'NOPE'" in refused[4]
+    # Form 124: short and long type names; 80C over ₹1,50,000 warned; new regime noted; bad rows each named.
+    accepted = {a["row"]: a["warnings"] for a in result["claims"]["accepted"]}
+    assert sorted(accepted) == [2, 3]
+    assert any("above the ₹1,50,000 limit" in w for w in accepted[3])
+    assert any("new regime" in w for w in accepted[2])
+    refused = {r["row"]: r["reason"] for r in result["claims"]["refused"]}
+    assert "landlord's PAN" in refused[4]
+    assert "not a claim type" in refused[5]
+    assert "only the current tax year" in refused[6]
+    assert "appears twice" in refused[7]
+    assert "not an India employee" in refused[8]
+    # Form 123: a value that is not a number refuses that row only.
+    assert [a["row"] for a in result["benefits"]["accepted"]] == [2]
+    assert "is not a number" in result["benefits"]["refused"][0]["reason"]
+
+
+def test_import_saves_draft_refuses_a_repeat_and_save_and_approve_feeds_tds(db, organization):
+    emp = _make_in_employee(db, organization.id, code="IMP1")
+    emp.tax_regime = "old"
+    db.commit()
+    approver = _make_approver(db, "approver_import@test.example.com")
+    year = service.india_tax_year_for_date(date.today())
+    declarations = [{"row_number": 2, "employee_code": "IMP1", "prior_employer_salary": "300000",
+                     "prior_employer_tds_deducted": "5000"}]
+    claims = [{"row_number": 2, "employee_code": "IMP1", "claim_type": "80C", "claimed_amount": "50000",
+               "evidence_reference": "RCPT-1"}]
+    benefits = [{"row_number": 2, "employee_code": "IMP1", "benefit_type": "CAR", "taxable_value": "12000"}]
+
+    saved = service.import_india_statutory_records(db, organization.id, declarations, claims, benefits,
+                                                   dry_run=False, actor_id=approver.id)
+    ids = {k: [a["id"] for a in saved[k]["accepted"]] for k in ("declarations", "claims", "benefits")}
+    assert all(len(v) == 1 and v[0] for v in ids.values())
+    # Draft records change nothing until approved.
+    assert service.get_india_salary_tds_inputs(db, organization.id, emp.id, year)["claims_total"] == Decimal("0")
+
+    # The same file again: every row is "Already recorded", nothing doubled.
+    again = service.import_india_statutory_records(db, organization.id, declarations, claims, benefits, dry_run=False)
+    for k in ("declarations", "claims", "benefits"):
+        assert not again[k]["accepted"] and "Already recorded" in again[k]["refused"][0]["reason"]
+
+    done = service.approve_india_statutory_records(db, organization.id, approver.id, declaration_ids=ids["declarations"],
+                                                   claim_ids=ids["claims"], benefit_ids=ids["benefits"])
+    assert len(done["approved"]) == 3 and not done["refused"]
+    inputs = service.get_india_salary_tds_inputs(db, organization.id, emp.id, year)
+    assert inputs["claims_total"] == Decimal("50000")
+    assert inputs["tds_already_deducted"] == Decimal("5000")
+    assert inputs["perquisites_total"] == Decimal("12000")
+    # Approving again is refused per record (already Approved / Issued), never as a whole.
+    twice = service.approve_india_statutory_records(db, organization.id, approver.id, claim_ids=ids["claims"] + [999999])
+    assert not twice["approved"] and len(twice["refused"]) == 2
+
+
+def test_import_routes_are_wired(db, organization):
+    from app.modules.payroll import router as payroll_router_module
+    from app.modules.payroll.schemas import IndiaStatutoryApproveRequest, IndiaStatutoryImportRequest
+
+    _make_in_employee(db, organization.id, code="IMP1")
+    admin = _in_admin(db, organization, "import-routes-in@example.com")
+    body = IndiaStatutoryImportRequest(claims=[{"row_number": 2, "employee_code": "IMP1", "claim_type": "80D",
+                                                "claimed_amount": "25000", "evidence_reference": "POL-1"}])
+    checked = payroll_router_module.import_india_statutory_records(body, dry_run=True, db=db, current_user=admin)
+    assert checked["dryRun"] and checked["claims"]["accepted"][0]["id"] is None
+    saved = payroll_router_module.import_india_statutory_records(body, dry_run=False, db=db, current_user=admin)
+    claim_id = saved["claims"]["accepted"][0]["id"]
+    done = payroll_router_module.approve_india_statutory_records(
+        IndiaStatutoryApproveRequest(claim_ids=[claim_id]), db=db, current_user=admin)
+    assert done["approved"] == [{"kind": "claim", "id": claim_id}]

@@ -1755,6 +1755,19 @@ export const issueIndiaEmployeeBenefitValuation = async (id) => {
   return await api.put(`/api/payroll/india/employee-benefit-valuations/${id}/issue`);
 };
 
+// ── India: Forms 122 / 124 / 123 import from a sheet (2026-12-21) ────────
+// payload: { declarations, claims, benefits } rows from indiaStatutoryImport.js. dryRun = check only, nothing saved.
+export const importIndiaStatutoryRecords = async (payload, dryRun = true) => {
+  return await api.post("/api/payroll/india/statutory-records/import", payload, { params: { dry_run: dryRun } });
+};
+
+// "Save and approve": submit + approve the imported 122 / 124 records and issue the 123 ones, by id.
+export const approveIndiaStatutoryRecords = async ({ declarationIds = [], claimIds = [], benefitIds = [] }) => {
+  return await api.post("/api/payroll/india/statutory-records/approve", {
+    declaration_ids: declarationIds, claim_ids: claimIds, benefit_ids: benefitIds,
+  });
+};
+
 // ── India: Form 130/138/123 generation (gap-closure Phase E) — these are
 // NOT run-scoped like the generic generateReport() above, so they use
 // their own dedicated endpoints, same as UK's P45/P60/EPS.

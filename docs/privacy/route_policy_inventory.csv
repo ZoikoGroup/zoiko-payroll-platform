@@ -539,6 +539,8 @@ GET,/api/payroll/india/salary-tds-declarations,worker,read,salary-tds-declaratio
 POST,/api/payroll/india/salary-tds-declarations,worker,create,salary-tds-declarations,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_salary_tds_declarations,no,
 PUT,/api/payroll/india/salary-tds-declarations/{declaration_id}/approve,worker,update,approve,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_salary_tds_declarations,no,
 PUT,/api/payroll/india/salary-tds-declarations/{declaration_id}/submit,worker,update,submit,org_admin|payroll_admin,tenant,,,payroll_salary_tds_declarations,no,
+POST,/api/payroll/india/statutory-records/approve,worker,approve,approve,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_salary_tds_claims|payroll_salary_tds_declarations,no,
+POST,/api/payroll/india/statutory-records/import,worker,create,import,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_salary_tds_claims|payroll_salary_tds_declarations,no,
 GET,/api/payroll/india/tds-ledger,tenant_config,read,tds-ledger,org_admin|payroll_admin|support_temp,tenant,,,,no,
 POST,/api/payroll/india/tds-ledger/build,worker,create,build,org_admin|payroll_admin,tenant,,,payroll_in_tds_liability_sources|payslip_items|payslip_revisions,no,
 POST,/api/payroll/india/tds-ledger/challans/{challan_id}/reverse,tenant_config,create,reverse,org_admin|payroll_admin,tenant,,,,no,

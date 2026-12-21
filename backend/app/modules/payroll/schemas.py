@@ -4286,6 +4286,23 @@ class SalaryTdsClaimApproveRequest(BaseModel):
     approved_amount: Optional[Decimal] = None
 
 
+class IndiaStatutoryImportRequest(BaseModel):
+    """Forms 122 / 124 / 123 rows read from the import workbook. Each row is a
+    plain dict (row_number, employee_code, tax_year and the form's snake_case
+    columns): the server checks every value row by row, so one bad cell refuses
+    that row only, never the whole file."""
+    declarations: List[Dict[str, Any]] = Field(default_factory=list)
+    claims: List[Dict[str, Any]] = Field(default_factory=list)
+    benefits: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class IndiaStatutoryApproveRequest(BaseModel):
+    """"Save and approve" after an import: the ids the import just saved."""
+    declaration_ids: List[int] = Field(default_factory=list)
+    claim_ids: List[int] = Field(default_factory=list)
+    benefit_ids: List[int] = Field(default_factory=list)
+
+
 class EmployeeBenefitValuationCreate(BaseModel):
     employee_id: int
     tax_year: str

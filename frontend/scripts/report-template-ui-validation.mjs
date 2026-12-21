@@ -355,6 +355,46 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("history: download errors show their own message", /catch \(err\) \{\s*addToast\?\.\(err\?\.message \|\| "Failed to download report\."/.test(history));
 }
 
+// ── India Forms 122 / 124 / 123 import (2026-12-21) ─────────────────────────
+{
+  const I = await load("modules/payroll/Reports/indiaStatutoryImport.js");
+  const tpl = I.indiaImportTemplate([{ employeeCode: "EMP003", name: "Imran Shaik" }]);
+  check("import template: one sheet per form, employee list and how-to", ["Form 122 declarations", "Form 124 claims", "Form 123 benefits", "India employees", "How to fill"].every((n) => tpl[n]));
+  check("import template: form sheets are headings only (no example rows to import by mistake)", ["Form 122 declarations", "Form 124 claims", "Form 123 benefits"].every((n) => tpl[n].length === 1));
+  check("import template: employee list names the Employee ID", tpl["India employees"][1][0] === "EMP003");
+
+  const book = {
+    ...tpl,
+    "Form 124 claims": [
+      tpl["Form 124 claims"][0],
+      ["EMP003", "Imran", "", "80C", 150000, "RCPT-1"],
+      ["", "", "", "", "", ""],
+      ["EMP003", "Imran", "", "HRA", "180000", "RENT-1", "", 15000, 12, "Owner", "ABCDE1234F"],
+    ],
+    "Form 123 benefits": [tpl["Form 123 benefits"][0], ["EMP003", "", "", "CAR", 12000, "", "", "", "12/01/2026"], ["EMP003", "", "", "CAR", 1, "", "", "", new Date(2026, 3, 1)]],
+    "Form 122 declarations": [["Employee ID", "Previous salary", "Previous TDS", "Employed from"], ["EMP003", "3,00,000", 0, "1 Apr 2026"]],
+  };
+  const parsed = I.parseIndiaImportBook(book);
+  check("import parse: claims read with row numbers, empty row skipped", parsed.payload.claims.map((r) => r.row_number).join() === "2,4");
+  check("import parse: values sent as text for the server to check", parsed.payload.claims[0].claimed_amount === "150000" && parsed.payload.claims[1].landlord_pan === "ABCDE1234F" && parsed.payload.claims[1].rent_months === "12");
+  check("import parse: headings without the (…) hint and a short sheet still read", parsed.payload.declarations[0].prior_employer_salary === "3,00,000" && parsed.payload.declarations[0].prev_employment_from === "2026-04-01");
+  check("import parse: an ambiguous date refuses that row with its sheet, row and column", parsed.payload.benefits.length === 1 && parsed.errors.some((e) => /^Form 123 benefits, row 2, column Valuation date: .*ambiguous/.test(e)));
+  check("import parse: an Excel date cell becomes YYYY-MM-DD", parsed.payload.benefits[0].valuation_date === "2026-04-01");
+  check("import parse: the name column is never sent", !("employee_name" in parsed.payload.claims[0]) && Object.keys(parsed.payload.claims[0]).every((k) => k === "row_number" || /^[a-z_]+$/.test(k)));
+  check("import parse: missing required heading is named", I.parseIndiaImportSheet("claims", [["Employee ID", "Claim type"], ["E1", "80C"]]).errors.some((e) => e.includes('"Claimed amount"')));
+  check("import parse: a CSV is recognised by its headings", I.detectSheetKind("upload.csv", ["Employee ID", "Benefit type"]) === "benefits");
+  check("import parse: no form sheet is reported", I.parseIndiaImportBook({ Sheet1: [["a"], ["b"]] }).errors.some((e) => e.startsWith("No Form 122")));
+  const result = { claims: { accepted: [{ row: 4 }], refused: [{ row: 2 }] }, declarations: { accepted: [], refused: [] }, benefits: { accepted: [{ row: 3 }], refused: [] } };
+  const kept = I.acceptedOnly(parsed.payload, result);
+  check("import save: only rows the server accepted are sent", kept.claims.map((r) => r.row_number).join() === "4" && kept.declarations.length === 0 && kept.benefits.length === 1);
+
+  const panel = read("modules/payroll/Reports/IndiaStatutoryImportPanel.jsx");
+  const formPanel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  check("import panel: checks first (dry run), saves only accepted rows", panel.includes("importIndiaStatutoryRecords(parsed.payload, true)") && panel.includes("importIndiaStatutoryRecords(acceptedOnly(preview.payload, preview.result), false)"));
+  check("import panel: Save and approve needs the confirmation tick", /disabled=\{busy \|\| !checked\} onClick=\{\(\) => save\(true\)\}/.test(panel));
+  check("import panel: shown on the Form 122 / 123 / 124 tabs only", /\["in_form_122", "in_form_123", "in_form_124"\]\.includes\(form\.generator\) && <IndiaStatutoryImportPanel \/>/.test(formPanel));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

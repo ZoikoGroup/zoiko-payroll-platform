@@ -4018,8 +4018,9 @@ def create_salary_tds_declaration(
     db: Session, organization_id: int, employee_id: int, tax_year: str,
     prior_employer_salary: Decimal = Decimal("0"), prior_employer_tds_deducted: Decimal = Decimal("0"),
     other_income: Decimal = Decimal("0"), house_property_loss: Decimal = Decimal("0"),
-    actor_id: Optional[int] = None, details: Optional[dict] = None,
+    actor_id: Optional[int] = None, details: Optional[dict] = None, validate_only: bool = False,
 ) -> SalaryTdsDeclaration:
+    """`validate_only=True` runs every check and returns the row unsaved (the import's "check only")."""
     employee = _get_employee_or_404(db, organization_id, employee_id)
     fy_start, fy_end = india_fy_bounds(tax_year)
     _require_non_negative(prior_employer_salary=prior_employer_salary,
@@ -4049,6 +4050,8 @@ def create_salary_tds_declaration(
         other_income=other_income, house_property_loss=house_property_loss,
         version_no=(last_version or 0) + 1, created_by_id=actor_id, **extra,
     )
+    if validate_only:
+        return row
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -4126,8 +4129,9 @@ _SALARY_TDS_CLAIM_TYPES = ("SECTION_80C", "HRA_EXEMPTION", "HOME_LOAN_INTEREST",
 def create_salary_tds_claim(
     db: Session, organization_id: int, employee_id: int, tax_year: str,
     claim_type: str, claimed_amount: Decimal, evidence_reference: Optional[str] = None,
-    details: Optional[dict] = None,
+    details: Optional[dict] = None, validate_only: bool = False,
 ) -> SalaryTdsClaim:
+    """`validate_only=True` runs every check and returns the row unsaved (the import's "check only")."""
     _get_employee_or_404(db, organization_id, employee_id)
     if claim_type not in _SALARY_TDS_CLAIM_TYPES:
         raise BadRequestException(f"Unknown claim_type {claim_type!r} — expected one of {_SALARY_TDS_CLAIM_TYPES}.")
@@ -4145,6 +4149,8 @@ def create_salary_tds_claim(
         employee_id=employee_id, organization_id=organization_id, tax_year=tax_year,
         claim_type=claim_type, claimed_amount=claimed_amount, evidence_reference=evidence_reference, **extra,
     )
+    if validate_only:
+        return row
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -4234,7 +4240,7 @@ def create_employee_benefit_valuation(
     db: Session, organization_id: int, employee_id: int, tax_year: str,
     benefit_type: str, taxable_value: Decimal, description: Optional[str] = None,
     exempt_value: Optional[Decimal] = None, valuation_date: Optional[date] = None, india: bool = False,
-    details: Optional[dict] = None,
+    details: Optional[dict] = None, validate_only: bool = False,
 ) -> EmployeeBenefitValuation:
     """Shared by India Form 123 and Singapore Appendix 8A. `india=True` (the India
     endpoint) adds the India checks and fields: tax year "2026-27", valuation date
@@ -4259,6 +4265,8 @@ def create_employee_benefit_valuation(
         employee_id=employee_id, organization_id=organization_id, tax_year=tax_year,
         benefit_type=benefit_type, taxable_value=taxable, description=description, **india_fields,
     )
+    if validate_only:
+        return row
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -4297,6 +4305,305 @@ def list_employee_benefit_valuations(
     if tax_year:
         query = query.filter(EmployeeBenefitValuation.tax_year == tax_year)
     return query.order_by(EmployeeBenefitValuation.created_at.desc()).all()
+
+
+# -- Forms 122 / 124 / 123: import from a sheet (2026-12-21) -------------
+# One workbook, three sheets. Every row goes through the same create function
+# (and so the same checks) as the per-employee window; a refused row names its
+# row and reason and never stops the others. Imported records are Draft: they
+# change payroll only after Approve (122 / 124) or Issue (123).
+
+_IN_IMPORT_MAX_ROWS = 2000
+_IN_80C_LIMIT = Decimal("150000")
+# Previous-employer TDS above this share of the previous salary is flagged.
+_IN_PRIOR_TDS_WARN_SHARE = Decimal("0.30")
+
+
+def _in_import_key(value) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+
+
+# Accepted spellings of each claim / benefit type: the code itself ("SECTION_80C")
+# or its short form ("80C", "HRA", "Home loan").
+_IN_IMPORT_CLAIM_ALIASES = {
+    **{_in_import_key(code): code for code in _SALARY_TDS_CLAIM_TYPES},
+    "80C": "SECTION_80C", "80CCD1B": "SECTION_80CCD_1B", "80D": "SECTION_80D", "80E": "SECTION_80E",
+    "80G": "SECTION_80G", "80TTA": "SECTION_80TTA_TTB", "80TTB": "SECTION_80TTA_TTB", "80TTATTB": "SECTION_80TTA_TTB",
+    "CHAPTERVIA": "OTHER_CHAPTER_VIA", "HRA": "HRA_EXEMPTION", "HOMELOAN": "HOME_LOAN_INTEREST",
+}
+_IN_IMPORT_BENEFIT_ALIASES = {
+    **{_in_import_key(code): code for code in _EMPLOYEE_BENEFIT_TYPES + _INDIA_ONLY_BENEFIT_TYPES},
+    "STOCK": "STOCK_BENEFIT", "ESOP": "STOCK_BENEFIT", "UTILITIES": "DOMESTIC_UTILITIES", "LOAN": "CONCESSIONAL_LOAN",
+}
+
+
+def _in_import_text(row: dict, key: str) -> Optional[str]:
+    raw = row.get(key)
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def _in_import_money(row: dict, key: str, label: str, required: bool = False) -> Optional[Decimal]:
+    text = _in_import_text(row, key)
+    if text is None:
+        if required:
+            raise BadRequestException(f"Column {label}: required.")
+        return None
+    cleaned = text.replace(",", "").replace("₹", "").replace("Rs.", "").replace("Rs", "").replace("INR", "").strip()
+    try:
+        value = Decimal(cleaned)
+    except InvalidOperation:
+        raise BadRequestException(f"Column {label}: {text!r} is not a number.")
+    if not value.is_finite():
+        raise BadRequestException(f"Column {label}: {text!r} is not a number.")
+    return value
+
+
+def _in_import_date(row: dict, key: str, label: str) -> Optional[date]:
+    text = _in_import_text(row, key)
+    if text is None:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        raise BadRequestException(f"Column {label}: {text!r} is not a date. Write it as YYYY-MM-DD, e.g. 2026-04-01.")
+
+
+def _in_import_details(row: dict, spec: dict) -> dict:
+    """The optional particulars present in the row, in the shape _india_record_details checks."""
+    return {key: row[key] for key in spec if key in row and _in_import_text(row, key) is not None}
+
+
+def _in_import_employees(db: Session, organization_id: int) -> dict:
+    """Employee ID (as typed, case and spaces ignored) -> employee, for this organisation only."""
+    from app.core.authz.scopes import organization_scoped
+    return {_in_import_key(e.employee_code): e for e in organization_scoped(db, PayrollEmployee, organization_id).all()}
+
+
+def import_india_statutory_records(
+    db: Session, organization_id: int, declarations: Optional[list] = None, claims: Optional[list] = None,
+    benefits: Optional[list] = None, dry_run: bool = True, actor_id: Optional[int] = None,
+) -> dict:
+    """Forms 122 (declarations), 124 (claims) and 123 (benefits) from an imported
+    sheet. `dry_run=True` checks every row and saves nothing. Each row is a dict:
+    `row_number`, `employee_code`, `tax_year` (blank = the current India tax year;
+    any other year is refused, matching the per-employee window) and the form's
+    own columns, snake_case like the single-record endpoints. Returns, per sheet,
+    `accepted` (with warnings, and the saved id when not a dry run) and `refused`
+    (row number and reason)."""
+    sheets = {"declarations": declarations or [], "claims": claims or [], "benefits": benefits or []}
+    for name, rows in sheets.items():
+        if len(rows) > _IN_IMPORT_MAX_ROWS:
+            raise BadRequestException(f"The {name} sheet has {len(rows)} rows; at most {_IN_IMPORT_MAX_ROWS} at a time.")
+    current_year = india_tax_year_for_date(date.today())
+    employees = _in_import_employees(db, organization_id)
+    country_cache: dict = {}
+
+    def resolve(row: dict):
+        code = _in_import_text(row, "employee_code")
+        if not code:
+            raise BadRequestException("Column Employee ID: required.")
+        employee = employees.get(_in_import_key(code))
+        if employee is None:
+            raise BadRequestException(f"No employee with Employee ID {code!r} in this organisation.")
+        if employee.id not in country_cache:
+            try:
+                country_cache[employee.id] = _resolve_employee_country(db, organization_id, employee.country_code)
+            except BadRequestException:
+                country_cache[employee.id] = None
+        if country_cache[employee.id] != "IN":
+            raise BadRequestException(f"{employee.name} ({employee.employee_code}) is not an India employee.")
+        year = _in_import_text(row, "tax_year") or current_year
+        india_fy_bounds(year)
+        if year != current_year:
+            raise BadRequestException(f"Column Tax year: {year} — only the current tax year ({current_year}) can be imported.")
+        warnings = []
+        if employee.status == EmployeeStatus.INACTIVE.value:
+            warnings.append(f"{employee.name} is Inactive.")
+        return employee, year, warnings
+
+    def regime_of(employee) -> str:
+        return (getattr(employee, "tax_regime", None) or "new").strip().lower()
+
+    def run_sheet(rows: list, handle) -> dict:
+        accepted, refused, seen = [], [], set()
+        for index, row in enumerate(rows, start=1):
+            row = row if isinstance(row, dict) else {}
+            number = row.get("row_number") or index
+            code = _in_import_text(row, "employee_code")
+            try:
+                employee, year, warnings = resolve(row)
+                saved_id, key, more = handle(row, employee, year, seen)
+                accepted.append({"row": number, "employeeCode": employee.employee_code, "employeeName": employee.name,
+                                 "id": saved_id, "warnings": warnings + more})
+                seen.add(key)
+            except (BadRequestException, NotFoundException) as exc:
+                db.rollback()
+                refused.append({"row": number, "employeeCode": code, "reason": str(getattr(exc, "detail", exc))})
+        return {"accepted": accepted, "refused": refused}
+
+    def handle_declaration(row, employee, year, seen):
+        salary = _in_import_money(row, "prior_employer_salary", "Previous salary", required=True)
+        tds = _in_import_money(row, "prior_employer_tds_deducted", "Previous TDS", required=True)
+        other = _in_import_money(row, "other_income", "Other income") or Decimal("0")
+        loss = _in_import_money(row, "house_property_loss", "House-property loss") or Decimal("0")
+        key = ("declaration", employee.id, year)
+        if key in seen:
+            raise BadRequestException(f"{employee.employee_code} has more than one Form 122 row in this file; keep one.")
+        existing = db.query(SalaryTdsDeclaration).filter(
+            SalaryTdsDeclaration.organization_id == organization_id, SalaryTdsDeclaration.employee_id == employee.id,
+            SalaryTdsDeclaration.tax_year == year,
+            SalaryTdsDeclaration.status.in_(("Draft", "Submitted", "Approved")),
+        ).all()
+        figures = (salary, tds, other, loss)
+        warnings = []
+        for record in existing:
+            same = tuple(Decimal(str(v or 0)) for v in (record.prior_employer_salary, record.prior_employer_tds_deducted,
+                                                         record.other_income, record.house_property_loss)) == figures
+            if same:
+                raise BadRequestException(f"Already recorded: a {record.status} Form 122 declaration with the same "
+                                          f"figures exists for {employee.employee_code} (#{record.id}).")
+            if record.status == "Approved":
+                warnings.append(f"Approving this replaces {employee.employee_code}'s Approved declaration #{record.id}.")
+            else:
+                warnings.append(f"{employee.employee_code} already has a {record.status} declaration #{record.id} "
+                                "with different figures.")
+        if tds > 0 and (salary <= 0 or tds > salary * _IN_PRIOR_TDS_WARN_SHARE):
+            warnings.append(f"Previous TDS ₹{tds:,.0f} is more than 30% of the previous salary ₹{salary:,.0f}: "
+                            "check it against the previous employer's Form 16 / Form 130.")
+        if loss > 0 and regime_of(employee) == "new":
+            warnings.append("House-property loss is entered for a new-regime employee: check it with your tax adviser.")
+        row_obj = create_salary_tds_declaration(
+            db, organization_id, employee.id, year, prior_employer_salary=salary, prior_employer_tds_deducted=tds,
+            other_income=other, house_property_loss=loss, actor_id=actor_id,
+            details=_in_import_details(row, _INDIA_DECLARATION_DETAILS), validate_only=dry_run,
+        )
+        return (None if dry_run else row_obj.id), key, warnings
+
+    claim_80c_totals: dict = {}
+
+    def handle_claim(row, employee, year, seen):
+        raw_type = _in_import_text(row, "claim_type")
+        if not raw_type:
+            raise BadRequestException("Column Claim type: required.")
+        claim_type = _IN_IMPORT_CLAIM_ALIASES.get(_in_import_key(raw_type))
+        if not claim_type:
+            raise BadRequestException(f"Column Claim type: {raw_type!r} is not a claim type (e.g. 80C, 80D, HRA, LTA).")
+        amount = _in_import_money(row, "claimed_amount", "Claimed amount", required=True)
+        evidence = _in_import_text(row, "evidence_reference")
+        if not evidence:
+            raise BadRequestException("Column Evidence reference: required (the receipt or proof reference).")
+        key = ("claim", employee.id, year, claim_type, amount, evidence.lower())
+        if key in seen:
+            raise BadRequestException("The same claim (employee, type, amount and evidence) appears twice in this file.")
+        existing = db.query(SalaryTdsClaim).filter(
+            SalaryTdsClaim.organization_id == organization_id, SalaryTdsClaim.employee_id == employee.id,
+            SalaryTdsClaim.tax_year == year, SalaryTdsClaim.status.notin_(("Rejected", "Superseded")),
+        ).all()
+        for record in existing:
+            if record.claim_type == claim_type and Decimal(str(record.claimed_amount or 0)) == amount \
+                    and (record.evidence_reference or "").strip().lower() == evidence.lower():
+                raise BadRequestException(f"Already recorded: a {record.status} {raw_type} claim of ₹{amount:,.0f} with "
+                                          f"this evidence exists for {employee.employee_code} (#{record.id}).")
+        details = _in_import_details(row, _INDIA_CLAIM_DETAILS)
+        row_obj = create_salary_tds_claim(db, organization_id, employee.id, year, claim_type, amount,
+                                          evidence_reference=evidence, details=details, validate_only=dry_run)
+        warnings = []
+        if regime_of(employee) == "new":
+            warnings.append(f"{employee.employee_code} is on the new regime: this claim is recorded on Form 124 "
+                            "but does not reduce TDS.")
+        if claim_type == "SECTION_80C":
+            total_key = (employee.id, year)
+            if total_key not in claim_80c_totals:
+                claim_80c_totals[total_key] = sum(
+                    (Decimal(str(r.approved_amount if r.status == "Approved" and r.approved_amount is not None
+                                  else r.claimed_amount or 0)) for r in existing if r.claim_type == "SECTION_80C"),
+                    Decimal("0"))
+            claim_80c_totals[total_key] += amount
+            if claim_80c_totals[total_key] > _IN_80C_LIMIT:
+                warnings.append(f"{employee.employee_code}'s 80C claims now total ₹{claim_80c_totals[total_key]:,.0f}, "
+                                "above the ₹1,50,000 limit: approve no more than the limit in total.")
+        return (None if dry_run else row_obj.id), key, warnings
+
+    def handle_benefit(row, employee, year, seen):
+        raw_type = _in_import_text(row, "benefit_type")
+        if not raw_type:
+            raise BadRequestException("Column Benefit type: required.")
+        benefit_type = _IN_IMPORT_BENEFIT_ALIASES.get(_in_import_key(raw_type))
+        if not benefit_type:
+            raise BadRequestException(f"Column Benefit type: {raw_type!r} is not a benefit type (e.g. CAR, ACCOMMODATION).")
+        taxable = _in_import_money(row, "taxable_value", "Taxable value", required=True)
+        exempt = _in_import_money(row, "exempt_value", "Exempt value")
+        when = _in_import_date(row, "valuation_date", "Valuation date")
+        key = ("benefit", employee.id, year, benefit_type, taxable, when)
+        if key in seen:
+            raise BadRequestException("The same benefit (employee, type, taxable value and date) appears twice in this file.")
+        duplicate = db.query(EmployeeBenefitValuation).filter(
+            EmployeeBenefitValuation.organization_id == organization_id, EmployeeBenefitValuation.employee_id == employee.id,
+            EmployeeBenefitValuation.tax_year == year, EmployeeBenefitValuation.benefit_type == benefit_type,
+            EmployeeBenefitValuation.status.in_(("Draft", "Issued")),
+        ).all()
+        for record in duplicate:
+            if Decimal(str(record.taxable_value or 0)) == taxable and record.valuation_date == when:
+                raise BadRequestException(f"Already recorded: a {record.status} {benefit_type} benefit of ₹{taxable:,.0f} "
+                                          f"exists for {employee.employee_code} (#{record.id}).")
+        row_obj = create_employee_benefit_valuation(
+            db, organization_id, employee.id, year, benefit_type, taxable,
+            description=_in_import_text(row, "description"), exempt_value=exempt, valuation_date=when, india=True,
+            details=_in_import_details(row, _INDIA_BENEFIT_DETAILS), validate_only=dry_run,
+        )
+        return (None if dry_run else row_obj.id), key, []
+
+    result = {
+        "dryRun": dry_run, "taxYear": current_year,
+        "declarations": run_sheet(sheets["declarations"], handle_declaration),
+        "claims": run_sheet(sheets["claims"], handle_claim),
+        "benefits": run_sheet(sheets["benefits"], handle_benefit),
+    }
+    if dry_run:
+        db.rollback()
+    return result
+
+
+def approve_india_statutory_records(
+    db: Session, organization_id: int, approver_id: int, declaration_ids: Optional[list] = None,
+    claim_ids: Optional[list] = None, benefit_ids: Optional[list] = None,
+) -> dict:
+    """"Save and approve" after an import: each Form 122 declaration and Form 124
+    claim is submitted (if Draft) and approved (a claim for its whole claimed
+    amount); each Form 123 benefit is issued. One record at a time, through the
+    same functions as the per-employee window: a refused one is reported and
+    never stops the others."""
+    ids = {"declarations": declaration_ids or [], "claims": claim_ids or [], "benefits": benefit_ids or []}
+    if sum(len(v) for v in ids.values()) > 3 * _IN_IMPORT_MAX_ROWS:
+        raise BadRequestException("Too many records at once.")
+    approved, refused = [], []
+
+    def each(kind, record_ids, step):
+        for record_id in record_ids:
+            try:
+                step(int(record_id))
+                approved.append({"kind": kind, "id": int(record_id)})
+            except (BadRequestException, NotFoundException, ValueError, TypeError) as exc:
+                db.rollback()
+                refused.append({"kind": kind, "id": record_id, "reason": str(getattr(exc, "detail", exc))})
+
+    def declaration(record_id):
+        if _get_salary_tds_declaration_or_404(db, organization_id, record_id).status == "Draft":
+            submit_salary_tds_declaration(db, organization_id, record_id)
+        approve_salary_tds_declaration(db, organization_id, record_id, approver_id)
+
+    def claim(record_id):
+        if _get_salary_tds_claim_or_404(db, organization_id, record_id).status == "Draft":
+            submit_salary_tds_claim(db, organization_id, record_id)
+        approve_salary_tds_claim(db, organization_id, record_id, approver_id)
+
+    each("declaration", ids["declarations"], declaration)
+    each("claim", ids["claims"], claim)
+    each("benefit", ids["benefits"], lambda record_id: issue_employee_benefit_valuation(db, organization_id, record_id))
+    return {"approved": approved, "refused": refused}
 
 
 # -- Resolver feeding these three forms into the salary TDS projection ---

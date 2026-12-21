@@ -66,6 +66,7 @@ import {
 } from "../../../service/payrollService";
 import INForm138Panel from "./INForm138Panel";
 import INTdsLedgerPanel from "./INTdsLedgerPanel";
+import IndiaStatutoryImportPanel from "./IndiaStatutoryImportPanel";
 
 // One statutory form from the Super Admin report catalog
 // (GET /payroll/report-templates/catalog), with its own generate panel:
@@ -571,7 +572,11 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
       ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
-        <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
+        <>
+          <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
+          {/* Forms 122 / 124 / 123 for many employees at once (one workbook covers all three). */}
+          {["in_form_122", "in_form_123", "in_form_124"].includes(form.generator) && <IndiaStatutoryImportPanel />}
+        </>
       ) : (
         <RunFormPanel form={form} country={country} runs={runs} onGenerated={onGenerated} />
       )}

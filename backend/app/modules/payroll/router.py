@@ -140,6 +140,7 @@ from app.modules.payroll.schemas import (
     PRChristmasBonusCalculateRequest, PRChristmasBonusCalculateResponse,
     SalaryTdsClaimCreate, SalaryTdsClaimResponse, SalaryTdsClaimRejectRequest,
     EmployeeBenefitValuationCreate, EmployeeBenefitValuationResponse,
+    IndiaStatutoryImportRequest, IndiaStatutoryApproveRequest,
     UKEmployeeReportGenerateRequest, UKTaxMonthReportGenerateRequest, UKTaxYearReportGenerateRequest, FREmployeeReportGenerateRequest, NLEmployeeReportGenerateRequest, JPDeclarationRecordRequest, SAFinalSettlementStatementRequest, UKEpsGenerateRequest,
     CAPd7aGenerateRequest,
     GYMonthlyReportGenerateRequest, GYAnnualReportGenerateRequest,
@@ -2126,6 +2127,43 @@ def issue_employee_benefit_valuation(
     current_user=Depends(get_current_user),
 ):
     return service.issue_employee_benefit_valuation(db, current_user.organization_id, valuation_id)
+
+
+# ── India: Forms 122 / 124 / 123 import from a sheet (2026-12-21) ──────
+
+@payroll_router.post(
+    "/india/statutory-records/import",
+    summary="Import Form 122 declarations, Form 124 claims and Form 123 benefits from a sheet; each row is checked "
+            "on its own (dry_run=true: check only, nothing saved). Saved records are Draft.",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def import_india_statutory_records(
+    data: IndiaStatutoryImportRequest,
+    dry_run: bool = Query(True),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.import_india_statutory_records(
+        db, current_user.organization_id, declarations=data.declarations, claims=data.claims,
+        benefits=data.benefits, dry_run=dry_run, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/india/statutory-records/approve",
+    summary="Submit and approve imported Form 122 declarations and Form 124 claims, and issue Form 123 benefits — "
+            "one record at a time; a refused one never stops the others",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def approve_india_statutory_records(
+    data: IndiaStatutoryApproveRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.approve_india_statutory_records(
+        db, current_user.organization_id, current_user.id, declaration_ids=data.declaration_ids,
+        claim_ids=data.claim_ids, benefit_ids=data.benefit_ids,
+    )
 
 
 @payroll_router.get(

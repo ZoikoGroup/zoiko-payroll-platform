@@ -10184,6 +10184,50 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/payroll/india/statutory-records/approve",
+   "data_class": "worker",
+   "action": "approve",
+   "resource": "approve",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
+    "payroll_employees",
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/india/statutory-records/import",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "import",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employee_benefit_valuations",
+    "payroll_employees",
+    "payroll_salary_tds_claims",
+    "payroll_salary_tds_declarations"
+   ],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/payroll/india/tds-ledger",
    "data_class": "tenant_config",
