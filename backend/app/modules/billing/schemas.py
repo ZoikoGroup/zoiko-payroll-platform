@@ -578,6 +578,12 @@ class BillingCheckoutResponse(BaseModel):
     plan_changed: bool = False
     plan_code: Optional[str] = None
     message: Optional[str] = None
+    # Plan-change outcomes that are NOT an immediate change (plan_change.py):
+    payment_required: bool = False      # upgrade invoiced; the plan changes only when payment_url is paid
+    needs_card: bool = False            # no card on file; payment_url opens Stripe to add one
+    payment_url: Optional[str] = None
+    scheduled: bool = False             # downgrade scheduled for the period end
+    effective_on: Optional[str] = None
 
 
 class BillingCheckoutConfirmRequest(BaseModel):

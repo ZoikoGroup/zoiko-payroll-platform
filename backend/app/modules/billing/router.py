@@ -35,7 +35,7 @@ from app.config import settings
 from app.core.dependencies import get_current_org_admin, get_current_user
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.database import get_db
-from app.modules.billing import entitlements, jurisdiction_entitlement, plan_catalog, plan_resolver
+from app.modules.billing import entitlements, jurisdiction_entitlement, plan_catalog, plan_change, plan_resolver
 from app.modules.billing import notifications as billing_notifications
 from app.modules.billing.stripe_idempotency import idem_key, time_bucket
 from app.modules.billing.models import (
@@ -150,6 +150,7 @@ def get_my_subscription(
     flags = dict(state["entitlements"])
     if subscription.billing_authority == BillingAuthority.ENTERPRISE_ORDER_FORM.value:
         flags["plan_code"] = "ENTERPRISE"
+    state["plan_change"] = plan_change.capability(db, current_user.organization_id, subscription)
     return BillingMySubscriptionResponse(
         subscription=subscription,
         entitlement_flags=flags,
@@ -440,6 +441,8 @@ def create_checkout_session(
     # commercial routes. Checked unconditionally, before the auto-promotion
     # below, since an already-COMMERCIAL_ACTIVE Enterprise org would
     # otherwise sail straight through the is_billable() check further down.
+    plan_change.refuse_contract_org(db, organization_id, entitlements.get_active_subscription(db, organization_id),
+                                    actor_user_id=current_user.id)
     entitlements.assert_no_overlapping_billable_ownership(db, organization_id, BillingAuthority.STANDALONE.value)
 
     # Part 1 (§A1) — a NON_CHARGEABLE org attempting its first self-service
@@ -499,6 +502,12 @@ def create_checkout_session(
     # would overwrite the first one's id locally while Stripe still bills it.
     active_sub = entitlements.get_active_subscription(db, organization_id)
     has_stripe_sub = bool(active_sub and active_sub.stripe_subscription_id)
+    if active_sub is not None and has_stripe_sub and active_sub.status == SubscriptionStatus.PAST_DUE.value:
+        # An overdue subscription must not open a second Stripe subscription or change plan: the open invoice is paid first.
+        plan_change.record(db, organization_id, current_user.id, plan_change.EV_REFUSED, {"reason": "PAYMENT_OVERDUE"})
+        db.commit()
+        raise plan_change.PlanChangeRefused(
+            "PAYMENT_OVERDUE", "Pay your overdue invoice (Manage Payment Method) before changing plan.")
     if active_sub and active_sub.plan_version_id and (
         active_sub.status == SubscriptionStatus.ACTIVE.value
         or (active_sub.status == SubscriptionStatus.TRIALING.value and has_stripe_sub)
@@ -853,87 +862,202 @@ def _infer_component_type(price) -> str:
     return "RECURRING_BASE"
 
 
+def _as_dict(obj) -> dict:
+    """A Stripe object (or a test double) as a plain dict."""
+    if isinstance(obj, dict):
+        return obj
+    to_dict = getattr(obj, "to_dict", None)
+    out = to_dict() if callable(to_dict) else None
+    return out if isinstance(out, dict) else {}
+
+
+def _item_price_id(stripe_sub: dict) -> Optional[str]:
+    items = (stripe_sub.get("items") or {}).get("data") or []
+    price = (items[0].get("price") if items else None) or {}
+    return price.get("id") if isinstance(price, dict) else price
+
+
+def _stripe_customer_has_card(stripe_sub: dict) -> bool:
+    """True when Stripe can charge this subscription's customer automatically: a default payment method on the subscription,
+    on the customer, or any card attached. Unknown (a Stripe error) counts as 'has a card' so Stripe itself decides:
+    with payment_behavior=pending_if_incomplete a missing card can never apply the new plan anyway."""
+    if stripe_sub.get("default_payment_method"):
+        return True
+    customer_id = stripe_sub.get("customer")
+    customer_id = customer_id.get("id") if isinstance(customer_id, dict) else customer_id
+    if not customer_id:
+        return True
+    try:
+        customer = _as_dict(stripe.Customer.retrieve(customer_id))
+        settings_ = customer.get("invoice_settings") or {}
+        if settings_.get("default_payment_method") or customer.get("default_source"):
+            return True
+        listing = _as_dict(stripe.PaymentMethod.list(customer=customer_id, type="card", limit=1))
+        return bool(listing.get("data"))
+    except stripe.error.StripeError as exc:
+        logger.warning("[plan-change] could not read the card of %s: %s", customer_id, exc)
+        return True
+
+
+def _release_stripe_schedule(stripe_sub: dict, stripe_subscription_id: str) -> Optional[str]:
+    """Release a subscription schedule (a pending downgrade) so the subscription can be modified directly. Returns its id."""
+    schedule = stripe_sub.get("schedule")
+    schedule_id = schedule.get("id") if isinstance(schedule, dict) else schedule
+    if schedule_id:
+        stripe.SubscriptionSchedule.release(schedule_id, idempotency_key=idem_key("sched-release", stripe_subscription_id, schedule_id))
+    return schedule_id
+
+
 def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: BillingPlan,
                               version: BillingPlanVersion, stripe_price_id: str, actor_user_id: int,
                               impact: dict) -> BillingCheckoutResponse:
-    """Move an ACTIVE Stripe subscription to another plan in place: swap its
-    single price item (Stripe prorates the difference on the next invoice),
-    then update the local subscription right away so limits change now — the
-    customer.subscription.updated webhook re-applies the same version
-    idempotently. Country limits are reconciled (a downgrade pauses extra
-    countries; checkout already required the admin to acknowledge that)."""
-    # Before the first charge (card-on-file trial) only the SCHEDULED plan
-    # changes: the trial keeps running on its effective plan, nothing is
-    # prorated, and the new plan is what Stripe charges at the trial end.
+    """The ONLY way an Org Admin moves a Stripe-managed subscription to another plan (see plan_change.py for the rules).
+
+    * trial with a card (first charge deferred): only the SCHEDULED plan changes; it starts at the first successful charge.
+    * paying org, dearer plan: Stripe invoices the difference NOW and applies the new price only when that payment succeeds
+      (payment_behavior=pending_if_incomplete). The local plan changes here only if Stripe already shows the new price with no
+      pending update; otherwise the org stays on its old plan, the page shows 'Payment needed to complete upgrade', and the
+      customer.subscription.updated / invoice.paid webhook applies the plan once the money arrives.
+    * paying org, cheaper or equal plan: a Stripe schedule at the end of the period. No entitlement change now.
+    * no card on file: nothing changes; the customer gets a Stripe billing-portal link to add one."""
     pre_charge = sub.status == SubscriptionStatus.TRIALING.value
-    # An UPGRADE is paid before it takes effect: Stripe invoices the price difference now and charges the card on
-    # file, and if that payment does not go through the call fails and NOTHING changes (neither at Stripe nor here).
-    # A downgrade or same-price move needs no payment (credit is prorated on the next invoice).
     new_cents = plan_catalog.resolve_plan_monthly_price_cents(db, plan.code)
     old_version = db.query(BillingPlanVersion).filter(BillingPlanVersion.id == sub.plan_version_id).first()
     old_plan = db.query(BillingPlan).filter(BillingPlan.id == old_version.plan_id).first() if old_version else None
     old_cents = plan_catalog.resolve_plan_monthly_price_cents(db, old_plan.code) if old_plan else None
-    pay_now = (not pre_charge) and (new_cents is None or old_cents is None or new_cents > old_cents)
-    proration = "none" if pre_charge else ("always_invoice" if pay_now else "create_prorations")
-    extra = {"payment_behavior": "error_if_incomplete"} if pay_now else {}
+    change = "upgrade" if pre_charge else plan_change.direction(new_cents, old_cents)
+    meta = {"organization_id": str(org.id), "organization_code": org.organization_code or "",
+            "zp_environment": _billing_environment(), "plan_version_id": str(version.id)}
     stripe.api_key = settings.STRIPE_SECRET_KEY
+
     try:
         # StripeObjects aren't dicts in stripe-python 15+; work on a plain dict.
-        stripe_sub = stripe.Subscription.retrieve(sub.stripe_subscription_id).to_dict()
+        stripe_sub = _as_dict(stripe.Subscription.retrieve(sub.stripe_subscription_id))
         items = (stripe_sub.get("items") or {}).get("data") or []
         if not items:
             raise BadRequestException("The Stripe subscription has no price item to change.")
-        stripe.Subscription.modify(
-            sub.stripe_subscription_id,
-            items=[{"id": items[0]["id"], "price": stripe_price_id}],
-            proration_behavior=proration,
-            metadata={"organization_id": str(org.id), "organization_code": org.organization_code or "",
-                      "zp_environment": _billing_environment(), "plan_version_id": str(version.id)},
-            idempotency_key=idem_key("subchange", sub.stripe_subscription_id, items[0]["id"],
-                                     stripe_price_id, pre_charge, pay_now, time_bucket(2)),
-            **extra,
-        )
+
+        if pre_charge:
+            stripe.Subscription.modify(
+                sub.stripe_subscription_id,
+                items=[{"id": items[0]["id"], "price": stripe_price_id}],
+                proration_behavior="none", metadata=meta,
+                idempotency_key=idem_key("subchange", sub.stripe_subscription_id, items[0]["id"],
+                                         stripe_price_id, True, False, time_bucket(2)),
+            )
+        elif change == "upgrade":
+            if not _stripe_customer_has_card(stripe_sub):
+                customer = stripe_sub.get("customer")
+                customer = customer.get("id") if isinstance(customer, dict) else customer
+                portal = stripe.billing_portal.Session.create(
+                    customer=customer, return_url=f"{settings.FRONTEND_URL}/organization-admin/subscription",
+                    idempotency_key=idem_key("portal-addcard", sub.stripe_subscription_id, time_bucket(2)))
+                plan_change.record(db, org.id, actor_user_id, plan_change.EV_REFUSED,
+                                   {"reason": "NO_CARD_ON_FILE", "to_plan_version_id": version.id})
+                db.commit()
+                return BillingCheckoutResponse(
+                    needs_card=True, payment_url=portal.url, plan_code=plan.code,
+                    message="Add a card first. Your plan has not changed; the upgrade can be completed once a card is on file.")
+            # A subscription managed by a schedule (a waiting downgrade) cannot be modified: drop the schedule, then upgrade.
+            if _release_stripe_schedule(stripe_sub, sub.stripe_subscription_id):
+                sub.scheduled_plan_version_id = None
+            result = _as_dict(stripe.Subscription.modify(
+                sub.stripe_subscription_id,
+                items=[{"id": items[0]["id"], "price": stripe_price_id}],
+                proration_behavior="always_invoice",
+                payment_behavior="pending_if_incomplete",
+                expand=["latest_invoice"], metadata=meta,
+                idempotency_key=idem_key("subchange", sub.stripe_subscription_id, items[0]["id"],
+                                         stripe_price_id, False, True, time_bucket(2)),
+            ))
+            invoice = _as_dict(result.get("latest_invoice"))
+            paid_now = (not result.get("pending_update")) and _item_price_id(result) == stripe_price_id
+            if not paid_now:
+                url = invoice.get("hosted_invoice_url")
+                plan_change.record(db, org.id, actor_user_id, plan_change.EV_PENDING, {
+                    "from_plan_version_id": sub.plan_version_id, "to_plan_version_id": version.id,
+                    "stripe_subscription_id": sub.stripe_subscription_id, "payment_reference": invoice.get("id"),
+                    "payment_url": url})
+                db.commit()
+                return BillingCheckoutResponse(
+                    payment_required=True, payment_url=url, plan_code=plan.code,
+                    message="Payment needed to complete the upgrade. Your plan has not changed yet; "
+                            "it changes as soon as the payment succeeds.")
+            payment_reference = invoice.get("id")
+        else:
+            # Downgrade / same price: wait for the end of the period (Stripe schedule), nothing changes now.
+            period_end = sub.current_period_end
+            _scheduled = _as_dict(stripe_sub.get("schedule")) if isinstance(stripe_sub.get("schedule"), dict) else {}
+            schedule_id = _scheduled.get("id") or stripe_sub.get("schedule")
+            if not schedule_id:
+                created = _as_dict(stripe.SubscriptionSchedule.create(
+                    from_subscription=sub.stripe_subscription_id,
+                    idempotency_key=idem_key("sched-create", sub.stripe_subscription_id, time_bucket(2))))
+                schedule_id = created.get("id")
+                phases = created.get("phases") or []
+            else:
+                phases = _as_dict(stripe.SubscriptionSchedule.retrieve(schedule_id)).get("phases") or []
+            start = (phases[0] or {}).get("start_date") if phases else None
+            end_ts = int(period_end.replace(tzinfo=timezone.utc).timestamp()) if period_end else (phases[0] or {}).get("end_date")
+            quantity = items[0].get("quantity") or 1
+            current_price = _item_price_id(stripe_sub)
+            stripe.SubscriptionSchedule.modify(
+                schedule_id, end_behavior="release", proration_behavior="none", metadata=meta,
+                phases=[{"items": [{"price": current_price, "quantity": quantity}], "start_date": start, "end_date": end_ts},
+                        {"items": [{"price": stripe_price_id, "quantity": quantity}], "iterations": 1}],
+                idempotency_key=idem_key("sched-modify", sub.stripe_subscription_id, stripe_price_id, time_bucket(2)))
     except stripe.error.CardError as e:
         raise BadRequestException(
             f"The payment for the upgrade was not completed, so your plan has not changed. {str(e)}")
     except stripe.error.StripeError as e:
-        raise BadRequestException(
-            f"Stripe could not change the plan, so your plan has not changed: {str(e)}"
-            if pay_now else f"Stripe could not change the plan: {str(e)}")
+        raise BadRequestException(f"Stripe could not change the plan, so your plan has not changed: {str(e)}")
 
     if pre_charge:
         old_version_id = sub.scheduled_plan_version_id or sub.plan_version_id
         sub.scheduled_plan_version_id = version.id
-    else:
+        plan_change.record(db, org.id, actor_user_id, plan_change.EV_APPLIED, {
+            "from_plan_version_id": old_version_id, "to_plan_version_id": version.id, "scheduled_only": True,
+            "stripe_subscription_id": sub.stripe_subscription_id,
+            "countries": impact.get("countries") or [], "country_limit": impact.get("newLimit")})
+    elif change == "upgrade":
         old_version_id = sub.plan_version_id
         sub.plan_version_id = version.id
         sub.scheduled_plan_version_id = None
-    db.flush()
-    _sync_subscription_price_item(db, sub, plan.code)
-    db.add(BillingCommercialAuditEvent(
-        organization_id=org.id,
-        actor_user_id=actor_user_id,
-        event_type="SELF_SERVICE_PLAN_CHANGED",
-        payload={"from_plan_version_id": old_version_id, "to_plan_version_id": version.id,
-                 "scheduled_only": pre_charge,
-                 "stripe_subscription_id": sub.stripe_subscription_id,
-                 "countries": impact.get("countries") or [], "country_limit": impact.get("newLimit")},
-    ))
-    if not pre_charge:
+        db.flush()
+        _sync_subscription_price_item(db, sub, plan.code)
+        plan_change.record(db, org.id, actor_user_id, plan_change.EV_APPLIED, {
+            "from_plan_version_id": old_version_id, "to_plan_version_id": version.id, "scheduled_only": False,
+            "direction": "upgrade", "payment_reference": payment_reference,
+            "stripe_subscription_id": sub.stripe_subscription_id,
+            "countries": impact.get("countries") or [], "country_limit": impact.get("newLimit")})
         jurisdiction_entitlement.safe_reconcile(db, org.id, actor_user_id=actor_user_id, reason="plan_changed")
+    else:
+        old_version_id = sub.plan_version_id
+        sub.scheduled_plan_version_id = version.id          # entitlements stay as they are until the period ends
+        plan_change.record(db, org.id, actor_user_id, plan_change.EV_DOWNGRADE_SCHEDULED, {
+            "from_plan_version_id": old_version_id, "to_plan_version_id": version.id,
+            "effective_on": sub.current_period_end.isoformat() if sub.current_period_end else None,
+            "stripe_subscription_id": sub.stripe_subscription_id,
+            "countries": impact.get("countries") or [], "country_limit": impact.get("newLimit")})
     db.commit()
     from app.modules.billing import lifecycle_emails
+    scheduled_only = pre_charge or change != "upgrade"
     billing_notifications.safe_notify(lifecycle_emails.notify_plan_changed, db, sub, old_version_id, version.id,
-                                      effective=sub.current_period_end if pre_charge else None, scheduled_only=pre_charge)
+                                      effective=sub.current_period_end if scheduled_only else None, scheduled_only=scheduled_only)
     if pre_charge:
         starts = sub.current_period_end.strftime("%d %b %Y") if sub.current_period_end else "the end of your trial"
         message = (f"The {plan.name} plan is now scheduled. It starts on {starts}, "
                    "when your first charge is taken; your trial continues until then.")
-    else:
-        message = (f"Your organization is now on the {plan.name} plan. The price difference was charged to your card."
-                   if pay_now else
-                   f"Your organization is now on the {plan.name} plan. Any credit is applied to your next invoice.")
-    return BillingCheckoutResponse(plan_changed=True, plan_code=plan.code, message=message)
+        return BillingCheckoutResponse(plan_changed=True, plan_code=plan.code, message=message)
+    if change == "upgrade":
+        return BillingCheckoutResponse(
+            plan_changed=True, plan_code=plan.code,
+            message=f"Your organization is now on the {plan.name} plan. The price difference was charged to your card.")
+    effective_on = sub.current_period_end.strftime("%d %b %Y") if sub.current_period_end else "the end of the period"
+    return BillingCheckoutResponse(
+        scheduled=True, plan_code=plan.code,
+        effective_on=sub.current_period_end.isoformat() if sub.current_period_end else None,
+        message=f"Changes to {plan.name} on {effective_on}. Your current plan stays until then.")
 
 
 def _webhook_target_exists(db: Session, org_id_str: str, version_id_str: str) -> bool:
@@ -1166,7 +1290,8 @@ def apply_stripe_subscription_state(
     price_id = price_id.get("id") if isinstance(price_id, dict) else price_id
     version = _version_for_stripe_price(db, price_id)
     effective_changed = False
-    if version:
+    # An upgrade whose payment is still pending shows the OLD price plus a pending_update on Stripe: nothing is applied then.
+    if version and not state.get("pending_update"):
         if sub.status in (SubscriptionStatus.TRIALING.value, SubscriptionStatus.INCOMPLETE.value):
             sub.scheduled_plan_version_id = (
                 version.id if version.id != sub.plan_version_id else None
@@ -1174,7 +1299,9 @@ def apply_stripe_subscription_state(
         else:
             effective_changed = sub.plan_version_id != version.id
             sub.plan_version_id = version.id
-            sub.scheduled_plan_version_id = None
+            # A downgrade waiting on a Stripe schedule stays scheduled until Stripe actually moves the price.
+            if sub.scheduled_plan_version_id == version.id or not state.get("schedule"):
+                sub.scheduled_plan_version_id = None
         plan = db.query(BillingPlan).filter(BillingPlan.id == version.plan_id).first()
         if plan:
             _sync_subscription_price_item(db, sub, plan.code)
@@ -1210,6 +1337,11 @@ def apply_stripe_subscription_state(
         stripe_event_id=event_id,
     ))
     if effective_changed:
+        latest_invoice = state.get("latest_invoice")
+        latest_invoice = latest_invoice.get("id") if isinstance(latest_invoice, dict) else latest_invoice
+        plan_change.record(db, sub.organization_id, actor_user_id, plan_change.EV_UPGRADED, {
+            "from_plan_version_id": before["plan_version_id"], "to_plan_version_id": sub.plan_version_id,
+            "payment_reference": latest_invoice, "source": source, "stripe_subscription_id": sub.stripe_subscription_id})
         jurisdiction_entitlement.safe_reconcile(db, sub.organization_id, reason="subscription_updated")
     return {"before": before, "after": after, "effective_changed": effective_changed, "stripe_status": state.get("status")}
 
@@ -1787,11 +1919,15 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
             from app.modules.organizations.models import Organization
             org = db.query(Organization).filter(Organization.id == sub.organization_id).first()
             promoted = False
+            was_active = sub.status == SubscriptionStatus.ACTIVE.value
             if real_payment:
                 sub.status = SubscriptionStatus.ACTIVE.value  # recover from PAST_DUE on payment
                 # First real charge: the scheduled plan becomes the effective
                 # plan (trial / incomplete sign-up -> paying).
-                if sub.scheduled_plan_version_id:
+                # Only the first charge (sign-up / trial end) or a renewal moves the scheduled plan in: a mid-period invoice
+                # (for example an upgrade's proration) must not trigger a waiting downgrade early.
+                if sub.scheduled_plan_version_id and (
+                        was_active is False or data_object.get("billing_reason") in (None, "subscription_create", "subscription_cycle")):
                     sub.plan_version_id = sub.scheduled_plan_version_id
                     sub.scheduled_plan_version_id = None
                     promoted = True
@@ -1969,6 +2105,28 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
 
 
 # ── Cancellation (Part 8) ────────────────────────────────────────────────
+
+@router.post("/my-subscription/scheduled-change/cancel", summary="Cancel a downgrade that is scheduled for the period end")
+def cancel_scheduled_plan_change(db: Session = Depends(get_db), current_user=Depends(get_current_org_admin)):
+    org_id = current_user.organization_id
+    sub = entitlements.get_active_subscription(db, org_id)
+    plan_change.refuse_contract_org(db, org_id, sub, actor_user_id=current_user.id)
+    if sub is None or sub.status != SubscriptionStatus.ACTIVE.value or not sub.scheduled_plan_version_id:
+        raise BadRequestException("There is no scheduled plan change to cancel.")
+    if sub.stripe_subscription_id:
+        stripe.api_key = settings.STRIPE_SECRET_KEY
+        try:
+            stripe_sub = _as_dict(stripe.Subscription.retrieve(sub.stripe_subscription_id))
+            _release_stripe_schedule(stripe_sub, sub.stripe_subscription_id)
+        except stripe.error.StripeError as e:
+            raise BadRequestException(f"Stripe could not cancel the scheduled change, so it is still scheduled: {str(e)}")
+    cancelled = sub.scheduled_plan_version_id
+    sub.scheduled_plan_version_id = None
+    plan_change.record(db, org_id, current_user.id, plan_change.EV_SCHEDULE_CANCELLED, {
+        "cancelled_to_plan_version_id": cancelled, "stripe_subscription_id": sub.stripe_subscription_id})
+    db.commit()
+    return {"message": "The scheduled plan change was cancelled. Your current plan continues."}
+
 
 @router.post("/cancel")
 def cancel_my_subscription(
