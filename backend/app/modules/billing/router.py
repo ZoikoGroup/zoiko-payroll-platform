@@ -35,7 +35,7 @@ from app.config import settings
 from app.core.dependencies import get_current_org_admin, get_current_user
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.database import get_db
-from app.modules.billing import entitlements, jurisdiction_entitlement, plan_catalog, plan_change, plan_resolver
+from app.modules.billing import card_status, entitlements, jurisdiction_entitlement, plan_catalog, plan_change, plan_resolver
 from app.modules.billing import notifications as billing_notifications
 from app.modules.billing.stripe_idempotency import idem_key, time_bucket
 from app.modules.billing.models import (
@@ -1271,6 +1271,7 @@ def apply_stripe_subscription_state(
         "scheduled_plan_version_id": sub.scheduled_plan_version_id,
         "current_period_end": sub.current_period_end.isoformat() if sub.current_period_end else None,
     }
+    _sync_card_from_subscription(db, sub.organization_id, None, state)
     status_map = {
         "active": SubscriptionStatus.ACTIVE.value,
         "trialing": SubscriptionStatus.TRIALING.value,
@@ -1435,6 +1436,23 @@ def _subscription_period(subscription_object: dict) -> tuple[Optional[datetime],
     )
 
 
+def _sync_card_from_subscription(db: Session, organization_id: int, customer_id, stripe_sub) -> None:
+    """Remember the Stripe customer of this organization and, when Stripe returned the subscription's default card, its summary.
+    Best effort: the card display must never break a payment webhook."""
+    try:
+        data = _as_dict(stripe_sub)
+        customer = customer_id if isinstance(customer_id, str) else data.get("customer")
+        customer = customer.get("id") if isinstance(customer, dict) else customer
+        if not isinstance(customer, str):
+            return
+        card_status.link_customer(db, organization_id, customer)
+        default = data.get("default_payment_method")
+        if isinstance(default, dict):
+            card_status.store_from_payment_method(db, organization_id, customer, default, "subscription")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[card-status] could not note the card for org %s: %s", organization_id, exc)
+
+
 def _apply_checkout_session_completed(
     db: Session,
     org_id: int,
@@ -1454,7 +1472,8 @@ def _apply_checkout_session_completed(
     if isinstance(stripe_sub_id, dict):
         stripe_sub_id = stripe_sub_id.get("id")
 
-    stripe_sub =stripe.Subscription.retrieve(stripe_sub_id)
+    stripe_sub =stripe.Subscription.retrieve(stripe_sub_id, expand=["default_payment_method"])
+    _sync_card_from_subscription(db, org_id, data_object.get("customer"), stripe_sub)
     sub_item = stripe_sub["items"]["data"][0]
     period_start_ts = _stripe_period_timestamp(
         stripe_sub, sub_item, "current_period_start"
@@ -1781,6 +1800,27 @@ def _livemode_mismatch(livemode) -> Optional[str]:
     return None
 
 
+def _sync_card_event(db: Session, event_type: str, data_object: dict) -> None:
+    """Keep the stored default card in step with Stripe (see card_status.py). Events for a customer we have not linked to an
+    organization yet are ignored: the link is made at checkout / subscription events, which also read the card."""
+    customer_id = data_object.get("id") if event_type == "customer.updated" else data_object.get("customer")
+    customer_id = customer_id.get("id") if isinstance(customer_id, dict) else customer_id
+    org_id = card_status.organization_for_customer(db, customer_id)
+    if org_id is None:
+        logger.info("[card-status] %s for an unlinked customer %s ignored", event_type, customer_id)
+        return
+    if event_type == "payment_method.detached":
+        stored = card_status.get(db, org_id) or {}
+        if stored.get("payment_method_id") in (None, data_object.get("id")):
+            card_status.clear(db, org_id, customer_id=customer_id, source=event_type)
+        card_status.refresh_from_stripe(db, org_id, customer_id, source=event_type)   # another card may remain
+        return
+    if card_status.refresh_from_stripe(db, org_id, customer_id, source=event_type) is None and event_type.startswith("payment_method."):
+        # Stripe could not be read: a newly attached card is still better than showing none.
+        if not (card_status.get(db, org_id) or {}).get("has_card"):
+            card_status.store_from_payment_method(db, org_id, customer_id, data_object, event_type)
+
+
 def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_type: str) -> dict:
     data_object = (event_dict.get("data") or {}).get("object") or {}
 
@@ -2090,6 +2130,11 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
             from app.modules.billing import lifecycle_emails
             billing_notifications.safe_notify(lifecycle_emails.notify_subscription_ended, db, sub.organization_id,
                                               datetime.utcnow().date(), obj=f"sub:{sub.id}:ended")
+
+    elif event_type in {"payment_method.attached", "payment_method.updated", "payment_method.detached",
+                        "customer.updated", "setup_intent.succeeded"}:
+        _sync_card_event(db, event_type, data_object)
+        db.commit()
 
     else:
         # Record unhandled event types so we can audit them but don't crash

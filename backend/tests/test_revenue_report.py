@@ -463,3 +463,38 @@ def test_b5_one_country_row_and_a_subline_for_orgs_without_billing_currency():
     assert row["billing_currency"] == "USD"
     [row] = list_all_subscriptions(search=nothing.organization_code, **kw)["subscriptions"]
     assert row["billing_currency"] is None and row["payroll_currency"]
+
+
+def test_card_column_reflects_the_real_card_not_just_a_stripe_subscription():
+    """2026-12-21: a no-card trial is a neutral 'No card'; a paying org shows its real card, and red only when it has none or it expired."""
+    from app.modules.billing import card_status
+
+    trial = _org("Testland Card", billable=False)
+    admin = User(email="rev-card-admin@example.com", hashed_password=hash_password("strong-password"),
+                 role=UserRole.ORG_ADMIN, first_name="C", last_name="A", organization_id=trial.id, is_active=True)
+    _db.add(admin)
+    _db.commit()
+    billing_router.start_trial(BillingStartTrialRequest(plan_code="business"), _db, admin)
+    [row] = _report(jurisdiction="Testland Card")["trials"]
+    assert row["card"]["label"] == "No card" and row["card"]["tone"] == "neutral" and row["has_payment_method"] is False
+
+    paid = _org("Testland Card Paid")
+    version = _publish("CARDPLAN", "Card Plan", "30.00")
+    sub = _sub(paid, version, stripe_id="sub_CARD_PAID")
+    _invoice(paid, sub, "PAID", "30.00", stripe_id="in_CARD_PAID")
+    [prow] = _report(jurisdiction="Testland Card Paid")["paying_subscriptions"]
+    assert prow["card"]["state"] == "unsynced" and prow["card"]["label"] == "Card on file"     # Stripe sub, card not read yet
+    card_status.store(_db, paid.id, customer_id="cus_P", payment_method_id="pm_P", brand="visa", last4="4242",
+                      exp_month=8, exp_year=2099, source="test")
+    _db.commit()
+    [prow] = _report(jurisdiction="Testland Card Paid")["paying_subscriptions"]
+    assert prow["card"]["label"] == "Visa •••• 4242 · exp 08/99" and prow["card"]["tone"] == "ok"
+    card_status.store(_db, paid.id, customer_id="cus_P", payment_method_id="pm_P", brand="visa", last4="4242",
+                      exp_month=1, exp_year=2020, source="test")
+    _db.commit()
+    [prow] = _report(jurisdiction="Testland Card Paid")["paying_subscriptions"]
+    assert prow["card"]["state"] == "expired" and prow["card"]["tone"] == "error"
+    card_status.clear(_db, paid.id, source="test")
+    _db.commit()
+    [prow] = _report(jurisdiction="Testland Card Paid")["paying_subscriptions"]
+    assert prow["card"]["label"] == "No card" and prow["card"]["tone"] == "error"
