@@ -1384,8 +1384,10 @@ const CONTRIBUTION_COLUMNS_BY_COUNTRY = {
     { id: "au-statutory", label: "Child Support / Garnishee", previewField: "monthlyAuStatutoryDeductions", payslipField: "auStatutoryDeductionsTotal" },
   ],
   DE: [
-    { id: "pension", label: "Pension", previewField: "monthlyPf", payslipField: "pf" },
-    { id: "social", label: "Social Insurance", previewField: "monthlyEsi", payslipField: "esi" },
+    // Bug 21: the payslip's names. A row whose preview carries the four branches (deductionLines covering these two
+    // fields) shows those columns instead - see reviewDeductions.js.
+    { id: "pension", label: "Pension insurance (RV)", previewField: "monthlyPf", payslipField: "pf" },
+    { id: "social", label: "Social Insurance (Health / Unemployment / Care)", previewField: "monthlyEsi", payslipField: "esi" },
   ],
   CA: [
     { id: "cpp", label: "CPP", previewField: "monthlySocialSecurity", payslipField: "socialSecurity" },
@@ -1597,6 +1599,32 @@ export const downloadReportCertificate = async (generatedReportId, employeeId, e
 };
 
 // All employees' certificates for a PER_EMPLOYEE generated report, as one ZIP.
+// India Forms 122 / 123 / 124 / 130 / 138 as a form-style PDF, built by the
+// backend from the stored report (the employee's full PAN is on this PDF only).
+// UK P45 / P60 / P11D / P32 and Canada T4 / T4 Summary / RL-1 / ROE / PD7A use the same download through their own
+// route (the full NI number / SIN is on this PDF only).
+export const downloadIndiaFormPdf = async (generatedReportId, filename, region = "india") => {
+  const token = getAccessToken();
+  const res = await fetch(
+    `${API_BASE_URL}/api/payroll/${region}/generated-reports/${generatedReportId}/form-pdf`,
+    { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+  );
+  if (!res.ok) {
+    let message = "Failed to download the form PDF";
+    try { message = (await res.json())?.detail || message; } catch { /* not JSON */ }
+    throw new Error(message);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename || `${region}-form-${generatedReportId}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 100);
+};
+
 export const downloadReportCertificatesZip = async (generatedReportId) => {
   const token = getAccessToken();
   const res = await fetch(
@@ -1637,6 +1665,12 @@ export const listIndiaSalaryTdsDeclarations = async (employeeId, taxYear) => {
   return await api.get(`/api/payroll/india/salary-tds-declarations${query}`);
 };
 
+// Optional particulars for Forms 122 / 123 / 124 (snake_case keys). Blank
+// entries are left out, so an older record simply has no value for them.
+const indiaFormDetails = (details) => Object.fromEntries(
+  Object.entries(details || {}).filter(([, v]) => v !== "" && v !== null && v !== undefined && v !== false),
+);
+
 export const createIndiaSalaryTdsDeclaration = async (payload) => {
   return await api.post("/api/payroll/india/salary-tds-declarations", {
     employee_id: payload.employeeId,
@@ -1645,6 +1679,7 @@ export const createIndiaSalaryTdsDeclaration = async (payload) => {
     prior_employer_tds_deducted: payload.priorEmployerTdsDeducted || 0,
     other_income: payload.otherIncome || 0,
     house_property_loss: payload.housePropertyLoss || 0,
+    ...indiaFormDetails(payload.details),
   });
 };
 
@@ -1672,6 +1707,7 @@ export const createIndiaSalaryTdsClaim = async (payload) => {
     claim_type: payload.claimType,
     claimed_amount: payload.claimedAmount,
     evidence_reference: payload.evidenceReference || null,
+    ...indiaFormDetails(payload.details),
   });
 };
 
@@ -1679,8 +1715,11 @@ export const submitIndiaSalaryTdsClaim = async (id) => {
   return await api.put(`/api/payroll/india/salary-tds-claims/${id}/submit`);
 };
 
-export const approveIndiaSalaryTdsClaim = async (id) => {
-  return await api.put(`/api/payroll/india/salary-tds-claims/${id}/approve`);
+// approvedAmount: what the reviewer accepted from the evidence; omitted = the whole claimed amount.
+export const approveIndiaSalaryTdsClaim = async (id, approvedAmount) => {
+  const body = approvedAmount === undefined || approvedAmount === null || approvedAmount === ""
+    ? {} : { approved_amount: approvedAmount };
+  return await api.put(`/api/payroll/india/salary-tds-claims/${id}/approve`, body);
 };
 
 export const rejectIndiaSalaryTdsClaim = async (id, reason) => {
@@ -1706,6 +1745,9 @@ export const createIndiaEmployeeBenefitValuation = async (payload) => {
     benefit_type: payload.benefitType,
     taxable_value: payload.taxableValue,
     description: payload.description || null,
+    exempt_value: payload.exemptValue === "" || payload.exemptValue == null ? null : payload.exemptValue,
+    valuation_date: payload.valuationDate || null,
+    ...indiaFormDetails(payload.details),
   });
 };
 
@@ -1716,12 +1758,41 @@ export const issueIndiaEmployeeBenefitValuation = async (id) => {
 // ── India: Form 130/138/123 generation (gap-closure Phase E) — these are
 // NOT run-scoped like the generic generateReport() above, so they use
 // their own dedicated endpoints, same as UK's P45/P60/EPS.
+// Form 130 is one certificate per employee and tax year ("2026-27").
 export const generateIndiaForm130 = async (payload) => {
   return await api.post("/api/payroll/india/reports/form130", {
     report_template_id: payload.reportTemplateId,
     employee_id: payload.employeeId,
-    as_of_date: payload.asOfDate,
+    tax_year: payload.taxYear || null,
+    as_of_date: payload.asOfDate || null,
   });
+};
+
+// ── India: salary TDS deposit ledger (rule 218) — deducted, deposited and
+// outstanding per month; challans are recorded or reversed, never edited.
+export const getIndiaTdsLedger = async (taxYear) => {
+  return await api.get(`/api/payroll/india/tds-ledger?taxYear=${encodeURIComponent(taxYear)}`);
+};
+
+export const buildIndiaTdsLiability = async (year, month) => {
+  return await api.post("/api/payroll/india/tds-ledger/build", { year, month });
+};
+
+export const recordIndiaTdsChallan = async (liabilityId, payload) => {
+  return await api.post(`/api/payroll/india/tds-ledger/${liabilityId}/challans`, {
+    bsr_code: payload.bsrCode,
+    challan_serial: payload.challanSerial,
+    deposit_date: payload.depositDate,
+    tax_amount: payload.taxAmount,
+    surcharge: payload.surcharge || 0,
+    cess: payload.cess || 0,
+    interest: payload.interest || 0,
+    fee: payload.fee || 0,
+  });
+};
+
+export const reverseIndiaTdsChallan = async (challanId, reason) => {
+  return await api.post(`/api/payroll/india/tds-ledger/challans/${challanId}/reverse`, { reason });
 };
 
 export const generateIndiaForm138 = async (payload) => {
@@ -1730,6 +1801,48 @@ export const generateIndiaForm138 = async (payload) => {
     reporting_year: payload.reportingYear,
     period_key: payload.periodKey,
   });
+};
+
+// ── India: Form 138 filing record — the receipt / token number the employer
+// received for each quarter's statement. Recorded or reversed, never edited.
+export const listIndiaForm138Filings = async (taxYear) => {
+  return await api.get(`/api/payroll/india/form138-filings?taxYear=${encodeURIComponent(taxYear)}`);
+};
+
+export const recordIndiaForm138Filing = async (payload) => {
+  return await api.post("/api/payroll/india/form138-filings", {
+    tax_year: payload.taxYear,
+    quarter: payload.quarter,
+    statement_type: payload.statementType || "REGULAR",
+    receipt_no: payload.receiptNo,
+    filing_date: payload.filingDate,
+  });
+};
+
+export const reverseIndiaForm138Filing = async (filingId, reason) => {
+  return await api.post(`/api/payroll/india/form138-filings/${filingId}/reverse`, { reason });
+};
+
+// UK / Canada statutory records (previous employment, P11D benefit, ROE details,
+// CRA remittance payment) — recorded only, reversed rather than edited.
+export const listStatutoryRecords = async ({ recordType, periodKey, employeeId } = {}) => {
+  const params = new URLSearchParams({ recordType });
+  if (periodKey) params.set("periodKey", periodKey);
+  if (employeeId) params.set("employeeId", String(employeeId));
+  return await api.get(`/api/payroll/statutory-records?${params.toString()}`);
+};
+
+export const recordStatutoryRecord = async ({ recordType, periodKey, employeeId, data }) => {
+  return await api.post("/api/payroll/statutory-records", {
+    record_type: recordType,
+    period_key: periodKey,
+    ...(employeeId ? { employee_id: Number(employeeId) } : {}),
+    data: data || {},
+  });
+};
+
+export const reverseStatutoryRecord = async (recordId, reason) => {
+  return await api.post(`/api/payroll/statutory-records/${recordId}/reverse`, { reason });
 };
 
 export const generateIndiaForm123 = async (payload) => {
@@ -1820,6 +1933,344 @@ export const generateBsNibPaymentEvidence = async (payload) => {
     report_template_id: payload.reportTemplateId,
     year: payload.year,
     month: payload.month,
+  });
+};
+
+// Dominican Republic monthly forms (Bugs 15/16): one employer-wide document per calendar month.
+export const generateDoIr3 = async (payload) => {
+  return await api.post("/api/payroll/do/reports/ir3", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoIr4 = async (payload) => {
+  return await api.post("/api/payroll/do/reports/ir4", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoTssSuir = async (payload) => {
+  return await api.post("/api/payroll/do/reports/tss-suir", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoTssPayment = async (payload) => {
+  return await api.post("/api/payroll/do/reports/tss-payment", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoTssNovelties = async (payload) => {
+  return await api.post("/api/payroll/do/reports/tss-novelties", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateDoInfotep = async (payload) => {
+  return await api.post("/api/payroll/do/reports/infotep", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+// Trinidad and Tobago (Bugs 17/18): monthly return, NIBTT data and NIS remittance per month; annual return per year.
+export const generateTtMonthlyReturn = async (payload) => {
+  return await api.post("/api/payroll/tt/reports/monthly-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateTtNibttData = async (payload) => {
+  return await api.post("/api/payroll/tt/reports/nibtt-data", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateTtNisRemittance = async (payload) => {
+  return await api.post("/api/payroll/tt/reports/nis-remittance", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateTtPayeAnnualReturn = async (payload) => {
+  return await api.post("/api/payroll/tt/reports/paye-annual-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+// United Kingdom (Bugs 19/20): P45 / P60 per employee, EPS and the PAYE / NIC payment per tax month, statutory pay
+// records per tax year.
+export const generateUkEmployeeReport = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/employee", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+    as_of_date: payload.asOfDate,
+  });
+};
+
+export const generateUkEps = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/eps", {
+    report_template_id: payload.reportTemplateId,
+    tax_year: payload.taxYear,
+    period_key: payload.periodKey,
+    employer_has_claimed_allowance: Boolean(payload.employerHasClaimedAllowance),
+    no_employees_paid: Boolean(payload.noEmployeesPaid),
+    final_submission: Boolean(payload.finalSubmission),
+    ...(payload.totalStatutoryPayRecovered !== "" && payload.totalStatutoryPayRecovered != null
+      ? { total_statutory_pay_recovered: payload.totalStatutoryPayRecovered } : {}),
+  });
+};
+
+export const generateUkPayePayment = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/paye-payment", {
+    report_template_id: payload.reportTemplateId,
+    tax_year: payload.taxYear,
+    tax_month: payload.taxMonth,
+  });
+};
+
+export const generateUkStatutoryPayRecords = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/statutory-pay-records", {
+    report_template_id: payload.reportTemplateId,
+    tax_year: payload.taxYear,
+  });
+};
+
+// UK / Canada reports Phase 4: P32 and P11D / P11D(b) per tax year, the Canada T4 Summary per calendar year.
+export const generateUkP32 = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/p32", {
+    report_template_id: payload.reportTemplateId,
+    tax_year: payload.taxYear,
+  });
+};
+
+export const generateUkP11d = async (payload) => {
+  return await api.post("/api/payroll/uk/reports/p11d", {
+    report_template_id: payload.reportTemplateId,
+    tax_year: payload.taxYear,
+  });
+};
+
+export const generateCaT4Summary = async (payload) => {
+  return await api.post("/api/payroll/canada/reports/t4-summary", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+// France (Bugs 24/25): the PAS statement per month, the certificat de travail per employee who has left.
+export const generateFrPasStatement = async (payload) => {
+  return await api.post("/api/payroll/france/reports/pas-statement", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateFrCertificatTravail = async (payload) => {
+  return await api.post("/api/payroll/france/reports/certificat-de-travail", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
+// Netherlands (Bug 26): the Model opgaaf statement per employee (the loonaangifte / jaaropgaaf come from the NL filing module).
+export const generateNlModelOpgaaf = async (payload) => {
+  return await api.post("/api/payroll/netherlands/reports/model-opgaaf", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
+// Barbados (Bugs 28/29): monthly TAMIS PAYE / NIS forms per month, annual return per year, NIS certificate per employee.
+export const generateBbTamisMonthlyPaye = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/tamis-monthly-paye", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateBbNisEarningsSchedule = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/nis-earnings-schedule", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateBbNisPaymentRecord = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/nis-payment-record", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateBbAnnualPayeReturn = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/annual-paye-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generateBbNisTerminationCertificate = async (payload) => {
+  return await api.post("/api/payroll/barbados/reports/nis-termination-certificate", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
+// Ireland (Bugs 30/31): Revenue monthly statement, monthly return and payment record per month; RPN record per employee.
+export const generateIeRevenueStatement = async (payload) => {
+  return await api.post("/api/payroll/ireland/reports/revenue-statement", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateIeMonthlyReturn = async (payload) => {
+  return await api.post("/api/payroll/ireland/reports/monthly-return", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateIeLiabilityPaymentRecord = async (payload) => {
+  return await api.post("/api/payroll/ireland/reports/liability-payment-record", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateIeRpnRecord = async (payload) => {
+  return await api.post("/api/payroll/ireland/reports/rpn-record", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
+// Sweden (Bug 34): AGI main statement and pension premiums per month, SLP reconciliation per year.
+export const generateSeAgiMain = async (payload) => {
+  return await api.post("/api/payroll/sweden/reports/agi-main", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSePensionPremium = async (payload) => {
+  return await api.post("/api/payroll/sweden/reports/pension-premium", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSeSlpAnnual = async (payload) => {
+  return await api.post("/api/payroll/sweden/reports/slp-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+// Singapore (Bug 35): IR8A Appendix 8A (benefits-in-kind) per income year.
+export const generateSgAppendix8a = async (payload) => {
+  return await api.post("/api/payroll/singapore/reports/appendix-8a", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+// Japan (Bug 39): an employee's tax declaration record (dependents, spouse, insurance premiums, housing loan) for a tax year.
+export const generateSaWpsWageFile = async (payload) => {
+  return await api.post("/api/payroll/saudi-arabia/reports/wps-wage-file", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSaGosiRegister = async (payload) => {
+  return await api.post("/api/payroll/saudi-arabia/reports/gosi-register", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSaGosiJoinerLeaver = async (payload) => {
+  return await api.post("/api/payroll/saudi-arabia/reports/gosi-joiner-leaver", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSaGosiWageAmendment = async (payload) => {
+  return await api.post("/api/payroll/saudi-arabia/reports/gosi-wage-amendment", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateSaFinalSettlementStatement = async (payload) => {
+  return await api.post("/api/payroll/saudi-arabia/reports/final-settlement-statement", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+  });
+};
+
+export const generateChQstDeclaration = async (payload) => {
+  return await api.post("/api/payroll/switzerland/reports/qst-declaration", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+    month: payload.month,
+  });
+};
+
+export const generateChAhvFakAnnual = async (payload) => {
+  return await api.post("/api/payroll/switzerland/reports/ahv-fak-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generateChUvgKtgAnnual = async (payload) => {
+  return await api.post("/api/payroll/switzerland/reports/uvg-ktg-annual", {
+    report_template_id: payload.reportTemplateId,
+    year: payload.year,
+  });
+};
+
+export const generateJpDeclarationRecord = async (payload) => {
+  return await api.post("/api/payroll/japan/reports/declaration-record", {
+    report_template_id: payload.reportTemplateId,
+    employee_id: payload.employeeId,
+    tax_year: Number(payload.taxYear),
   });
 };
 

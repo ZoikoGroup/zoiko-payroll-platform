@@ -8,7 +8,7 @@ import { getPayrollLabels, getIdentityField, getIncomeTaxLines } from "../../../
 import { leaveAndWelfareRows, reconcileDeductionRows } from "./deductionRows";
 import { payslipPaymentModeText, bankBtfLabel, combineRoutingValue } from "../Payroll_Employees/bankFieldsFor";
 import { nlEmployeeLines, nlEmployerLines } from "../PayRollRuns/nlPayslipLines";
-import { beEmployeeLines, beEmployerLines, beObligationLines } from "../PayRollRuns/bePayslipLines";
+import { beDeductionRows, beEmployerLines, beObligationLines } from "../PayRollRuns/bePayslipLines";
 import { getPayslipById, getPayslipRenderedHtml } from "../../../service/payrollService";
 import MexicoRecibo from "./MexicoRecibo";
 
@@ -181,7 +181,8 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     { label: `State payroll tax (ISN ${mxResult.isn?.state || ""})`, amount: mxResult.isn?.amount },
   ].filter((r) => Number(r.amount) > 0) : [];
 
-  const deductionRows = beSnapshot ? beEmployeeLines(beSnapshot) : mxResult ? mxEmployeeRows : chSnapshot ? CH_EMPLOYEE_LINES
+  const deductionRows = beSnapshot
+    ? beDeductionRows(beSnapshot, payslip.totalDeductions, payslip.attendanceDeduction) : mxResult ? mxEmployeeRows : chSnapshot ? CH_EMPLOYEE_LINES
     .map(([key, label]) => ({ label, amount: chTotals[key] || 0 }))
     .filter((r) => Number(r.amount) > 0) : nlSnapshot ? nlEmployeeLines(nlSnapshot)
     .map(([label, amount]) => ({ label, amount })) : [
@@ -192,9 +193,13 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
     // payslip never rendered it — same "computed but never surfaced"
     // defect class the churchTax line above already fixed for Germany.
     ...(labels.solidaritySurcharge ? [{ label: labels.solidaritySurcharge, amount: payslip.soli || 0 }] : []),
-    { label: labels.pf, amount: payslip.pf },
-    { label: labels.esi, amount: payslip.esi },
-    { label: labels.professionalTax, amount: payslip.professionalTax },
+    // Germany (Bug 21): with the frozen breakdown the four branches come in snapshotDeductionLines (as on the PDF), so the
+    // two combined rows are not shown as well.
+    ...(payslip.deSocialInsurance ? [] : [{ label: labels.pf, amount: payslip.pf }, { label: labels.esi, amount: payslip.esi }]),
+    // Singapore (Bug 14B): the SHG deduction per fund ("SHG Contribution (MBMF)"), the same lines as the PDF.
+    ...((payslip.sgShgLines || []).length
+      ? payslip.sgShgLines.map(({ label, amount }) => ({ label, amount }))
+      : [{ label: labels.professionalTax, amount: payslip.professionalTax }]),
     { label: labels.socialSecurity, amount: payslip.socialSecurity || 0 },
     { label: labels.medicare, amount: payslip.medicare || 0 },
     { label: labels.niEmployee, amount: payslip.niEmployee || 0 },
@@ -478,7 +483,10 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
                   </div>
                   {allDeductionRows.map((r, i) => (
                     <div key={r.label} className={`flex justify-between px-4 py-3 border-b border-border last:border-b-0 text-[13px] ${i % 2 === 1 ? 'bg-surface-muted' : 'bg-surface'}`}>
-                      <span className="text-foreground-muted">{r.label}</span>
+                      <span className="text-foreground-muted">
+                        {r.label}
+                        {r.note && <span className="block text-[11px] text-foreground-muted/80">{r.note}</span>}
+                      </span>
                       <span className="font-semibold text-foreground">{fmt(r.amount)}</span>
                     </div>
                   ))}
@@ -516,6 +524,15 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
             {!isBlocked && labels.noPayrollIncomeTax && String(payslip.country || "").toUpperCase() === "AE" && (
             <div className="mb-5 rounded-[8px] border border-border bg-surface p-4 text-[12px] text-foreground-secondary">
               <p>No personal income tax is withheld from this pay in the UAE.</p>
+            </div>
+            )}
+
+            {!isBlocked && labels.noPayrollIncomeTax && String(payslip.country || "").toUpperCase() === "SG" && (
+            <div className="mb-5 rounded-[8px] border border-border bg-surface p-4 text-[12px] text-foreground-secondary" data-testid="sg-no-withholding-note">
+              <p>
+                No income tax is withheld from this pay. Singapore income tax is assessed annually by IRAS; the employer
+                reports pay on Form IR8A.
+              </p>
             </div>
             )}
 

@@ -1,5 +1,5 @@
 import { getTimezonesForCountryName } from "../../../utils/registrationRegions";
-import { getJurisdictionTaxFields, validateJurisdictionTaxIds } from "../../../utils/jurisdictionTax";
+import { getRegistrationTaxFields, validateJurisdictionTaxIds } from "../../../utils/jurisdictionTax";
 
 // Per-step validation for the registration wizard. Returns {field: message}
 // for the step's own fields only, so "Continue" never complains about a step
@@ -87,7 +87,7 @@ export function validateOrganization(form) {
   }
   // A country's required sign-up ID (Germany: the Steuernummer payroll files
   // wage tax under) — the server refuses the registration without it too.
-  for (const field of getJurisdictionTaxFields(form.country)) {
+  for (const field of getRegistrationTaxFields(form.country)) {
     if (field.required && !String(form.taxIdentifiers?.[field.key] || "").trim()) {
       errors[`tax:${field.key}`] = `Enter your ${field.label} — it is required for payroll in this country (e.g. ${field.example}).`;
     }

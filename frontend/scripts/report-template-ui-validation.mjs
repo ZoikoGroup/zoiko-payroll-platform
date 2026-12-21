@@ -176,6 +176,162 @@ check("compliance pages accept ?tab= (through tabAliases, unknown -> Overview)",
 check("Belgium maps release-readiness to its Release Readiness tab",
   read("config/jurisdictions/belgiumComplianceConfig.jsx").includes('"release-readiness": "be-release"'));
 
+// Dominican Republic monthly forms (Bugs 15/16, 2026-12-16): the org Reports page generates them per month with their own
+// endpoints (IR-3 / TSS-SUIR used to fall through to the payroll-run panel).
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  const doForms = [["DO_IR3", "generateDoIr3", "ir3"], ["DO_IR4", "generateDoIr4", "ir4"], ["DO_TSS_SUIR", "generateDoTssSuir", "tss-suir"],
+    ["DO_TSS_PAYMENT", "generateDoTssPayment", "tss-payment"], ["DO_TSS_NOVELTIES", "generateDoTssNovelties", "tss-novelties"],
+    ["DO_INFOTEP", "generateDoInfotep", "infotep"]];
+  for (const [type, fn, path] of doForms) {
+    check(`DO ${type} is a month form`, panel.includes(`${type}: ["month", ${fn}]`));
+    check(`DO ${fn} posts to /do/reports/${path}`, svc.includes(`export const ${fn} = `) && svc.includes(`"/api/payroll/do/reports/${path}"`));
+  }
+  check("do_month uses the period panel", /\[[^\]]*"do_month"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+}
+
+// Trinidad and Tobago (Bugs 17/18, 2026-12-16): monthly forms per month, the annual return per year, own endpoints.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, kind, fn, path] of [["TT_MONTHLY_RETURN", "month", "generateTtMonthlyReturn", "monthly-return"],
+    ["TT_NIBTT_DATA", "month", "generateTtNibttData", "nibtt-data"], ["TT_NIS_REMITTANCE", "month", "generateTtNisRemittance", "nis-remittance"],
+    ["TT_PAYE_ANNUAL_RETURN", "year", "generateTtPayeAnnualReturn", "paye-annual-return"]]) {
+    check(`TT ${type} is a ${kind} form`, panel.includes(`${type}: ["${kind}", ${fn}]`));
+    check(`TT ${fn} posts to /tt/reports/${path}`, svc.includes(`export const ${fn} = `) && svc.includes(`"/api/payroll/tt/reports/${path}"`));
+  }
+  check("tt_month / tt_year use the period panel", /\[[^\]]*"tt_month", "tt_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+}
+
+// United Kingdom (Bugs 19/20, 2026-12-16): P45 / P60 per employee through /uk/reports/employee; EPS, the PAYE / NIC
+// payment and statutory pay records through their own UK endpoints and panel.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [fn, path] of [["generateUkEmployeeReport", "employee"], ["generateUkEps", "eps"], ["generateUkPayePayment", "paye-payment"],
+    ["generateUkStatutoryPayRecords", "statutory-pay-records"]]) {
+    check(`UK ${fn} posts to /uk/reports/${path}`, svc.includes(`export const ${fn} = `) && svc.includes(`"/api/payroll/uk/reports/${path}"`));
+  }
+  check("UK P45 / P60 are per-employee forms", /"uk_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+  check("UK P60 runs to 5 April; P45 to the leaving date", panel.includes("-04-05") && panel.includes("dateOfLeaving"));
+  check("UK EPS / tax month / tax year use the UK period panel",
+    panel.includes('["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator)') && panel.includes("<UkPeriodFormPanel"));
+  check("UK tax months run 6th - 5th", panel.includes("M${String(i + 1).padStart(2, \"0\")} (6 ${months[i]} – 5 ${months[i + 1]})"));
+}
+
+// France (Bugs 24/25, 2026-12-16): PAS statement per month, certificat de travail per employee, own endpoints.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  check("FR PAS statement is a month form", panel.includes('FR_PAS_MONTHLY: ["month", generateFrPasStatement]')
+    && /\[[^\]]*"fr_month"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+  check("FR certificat de travail is a per-employee form", /"fr_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("fr_employee: generateFrCertificatTravail"));
+  check("FR endpoints", svc.includes('"/api/payroll/france/reports/pas-statement"') && svc.includes('"/api/payroll/france/reports/certificat-de-travail"'));
+}
+
+// Netherlands (Bug 26, 2026-12-16): Model opgaaf per employee through its own endpoint.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  check("NL Model opgaaf is a per-employee form", /"nl_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("nl_employee: generateNlModelOpgaaf"));
+  check("NL Model opgaaf endpoint", svc.includes('"/api/payroll/netherlands/reports/model-opgaaf"'));
+}
+
+// Barbados (Bugs 28/29, 2026-12-16): monthly forms per month, annual return per year, NIS certificate per employee.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, kind, fn, path] of [["BB_TAMIS_MONTHLY_PAYE", "month", "generateBbTamisMonthlyPaye", "tamis-monthly-paye"],
+    ["BB_NIS_EARNINGS_SCHEDULE", "month", "generateBbNisEarningsSchedule", "nis-earnings-schedule"],
+    ["BB_NIS_PAYMENT_RECORD", "month", "generateBbNisPaymentRecord", "nis-payment-record"],
+    ["BB_ANNUAL_PAYE_RETURN", "year", "generateBbAnnualPayeReturn", "annual-paye-return"]]) {
+    check(`BB ${type} is a ${kind} form`, panel.includes(`${type}: ["${kind}", ${fn}]`));
+    check(`BB ${fn} posts to /barbados/reports/${path}`, svc.includes(`"/api/payroll/barbados/reports/${path}"`));
+  }
+  check("bb_month / bb_year use the period panel", /\[[^\]]*"bb_month", "bb_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+  check("BB NIS certificate is a per-employee form", /"bb_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("bb_employee: generateBbNisTerminationCertificate")
+    && svc.includes('"/api/payroll/barbados/reports/nis-termination-certificate"'));
+}
+
+// Ireland (Bugs 30/31, 2026-12-16): Revenue monthly forms per month, RPN record per employee, own endpoints.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, fn, path] of [["IE_REVENUE_STATEMENT_MONTHLY", "generateIeRevenueStatement", "revenue-statement"],
+    ["IE_MONTHLY_RETURN", "generateIeMonthlyReturn", "monthly-return"],
+    ["IE_LIABILITY_PAYMENT_RECORD", "generateIeLiabilityPaymentRecord", "liability-payment-record"]]) {
+    check(`IE ${type} is a month form`, panel.includes(`${type}: ["month", ${fn}]`));
+    check(`IE ${fn} posts to /ireland/reports/${path}`, svc.includes(`"/api/payroll/ireland/reports/${path}"`));
+  }
+  check("ie_month uses the period panel", /\[[^\]]*"ie_month"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+  check("IE RPN record is a per-employee form", /"ie_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("ie_employee: generateIeRpnRecord") && svc.includes('"/api/payroll/ireland/reports/rpn-record"'));
+}
+
+// Sweden (Bug 34, 2026-12-16): AGI main statement and pension premiums per month, SLP reconciliation per year.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, kind, fn, path] of [["SE_AGI_MAIN", "month", "generateSeAgiMain", "agi-main"],
+    ["SE_PENSION_PREMIUM", "month", "generateSePensionPremium", "pension-premium"], ["SE_SLP_ANNUAL", "year", "generateSeSlpAnnual", "slp-annual"]]) {
+    check(`SE ${type} is a ${kind} form`, panel.includes(`${type}: ["${kind}", ${fn}]`));
+    check(`SE ${fn} posts to /sweden/reports/${path}`, svc.includes(`"/api/payroll/sweden/reports/${path}"`));
+  }
+  check("se_month / se_year use the period panel", /\[[^\]]*"se_month", "se_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+}
+
+// Singapore (Bug 35, 2026-12-17): Appendix 8A per income year through its own endpoint.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  check("SG Appendix 8A is a year form", panel.includes('SG_APPENDIX_8A: ["year", generateSgAppendix8a]')
+    && /\[[^\]]*"sg_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+  check("SG Appendix 8A endpoint", svc.includes('"/api/payroll/singapore/reports/appendix-8a"'));
+}
+
+// Japan (Bug 39, 2026-12-17): the employee declarations per employee and tax year.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  check("JP declarations are per-employee tax-year forms", /"jp_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("jp_employee: generateJpDeclarationRecord"));
+  check("JP declaration endpoint", svc.includes('"/api/payroll/japan/reports/declaration-record"'));
+}
+
+// Saudi Arabia (Bugs 40/41, 2026-12-17): WPS / GOSI monthly forms and the final settlement statement per employee.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, fn, path] of [["SA_WPS_WAGE_FILE", "generateSaWpsWageFile", "wps-wage-file"],
+    ["SA_GOSI_REGISTER", "generateSaGosiRegister", "gosi-register"],
+    ["SA_GOSI_JOINER_LEAVER", "generateSaGosiJoinerLeaver", "gosi-joiner-leaver"],
+    ["SA_GOSI_WAGE_AMENDMENT", "generateSaGosiWageAmendment", "gosi-wage-amendment"]]) {
+    check(`SA ${type} is a month form`, panel.includes(`${type}: ["month", ${fn}]`));
+    check(`SA ${fn} posts to /saudi-arabia/reports/${path}`, svc.includes(`"/api/payroll/saudi-arabia/reports/${path}"`));
+  }
+  check("sa_month uses the period panel", /\[[^\]]*"sa_month"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+  check("SA final settlement is a per-employee form", /"sa_employee"[^\]]*\]\.includes\(form\.generator\)/.test(panel)
+    && panel.includes("sa_employee: generateSaFinalSettlementStatement")
+    && svc.includes('"/api/payroll/saudi-arabia/reports/final-settlement-statement"'));
+}
+
+// Switzerland (Bugs 42/43, 2026-12-17): the QST declaration per month, AHV/FAK and UVG/KTG per year.
+{
+  const panel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const svc = read("service/payrollService.js");
+  for (const [type, kind, fn, path] of [["CH_QST_DECLARATION", "month", "generateChQstDeclaration", "qst-declaration"],
+    ["CH_AHV_FAK_ANNUAL", "year", "generateChAhvFakAnnual", "ahv-fak-annual"],
+    ["CH_UVG_KTG_ANNUAL", "year", "generateChUvgKtgAnnual", "uvg-ktg-annual"]]) {
+    check(`CH ${type} is a ${kind} form`, panel.includes(`${type}: ["${kind}", ${fn}]`));
+    check(`CH ${fn} posts to /switzerland/reports/${path}`, svc.includes(`"/api/payroll/switzerland/reports/${path}"`));
+  }
+  check("ch_month / ch_year use the period panel", /\[[^\]]*"ch_month", "ch_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

@@ -406,8 +406,8 @@ def _calculate_annual_tax_in(
     # generically (not regime-specific like PT/NPS/claims above), so it
     # applies under both regimes.
     taxable = max(Decimal("0"), taxable + annual_other_income)
-    tax = _calculate_annual_tax(taxable, slabs, filing_status=age_category)
-    tax = max(Decimal("0"), _apply_section_87a_rebate(tax, taxable, rate_map, tax_regime=tax_regime))
+    tax_before_rebate = _calculate_annual_tax(taxable, slabs, filing_status=age_category)
+    tax = max(Decimal("0"), _apply_section_87a_rebate(tax_before_rebate, taxable, rate_map, tax_regime=tax_regime))
     surcharge = _apply_surcharge(tax, taxable, slabs, rate_map)
     cess = _apply_cess(tax + surcharge, rate_map)
     # Form 122 (§6.1 step 7) — credit for tax already deducted by a prior
@@ -416,6 +416,10 @@ def _calculate_annual_tax_in(
     return {
         "annual_tax": tax, "annual_surcharge": surcharge, "annual_cess": cess,
         "annual_net_liability": net_liability,
+        # Explanation only (Form 130 Part B / the payslip snapshot) — never an input anywhere.
+        "taxable_income": taxable, "standard_deduction": standard_deduction,
+        "tax_before_rebate": tax_before_rebate, "rebate": max(Decimal("0"), tax_before_rebate - tax),
+        "tax_regime": "old" if is_old else "new",
     }
 
 
@@ -636,6 +640,34 @@ def calculate(ctx: PayrollContext) -> dict:
     surcharge = _round2(annual_surcharge / MONTHS_PER_YEAR)
     cess = _round2(annual_cess / MONTHS_PER_YEAR)
 
+    # What the TDS was worked out from — frozen on PayslipItem.in_calculation_snapshot
+    # for Form 130 Part B and Form 138's annexure. Explanation only: nothing reads it
+    # back into a calculation.
+    is_old = tax_breakdown["tax_regime"] == "old"
+    in_calculation_snapshot = {
+        "regime": tax_breakdown["tax_regime"],
+        "projectionMethod": "MONTHLY_GROSS_X12",
+        "annualGross": str(annual_gross),
+        "perquisites": str(ctx.annual_perquisites_total or Decimal("0")),
+        "standardDeduction": str(tax_breakdown["standard_deduction"]),
+        "professionalTaxDeducted": str(professional_tax * MONTHS_PER_YEAR) if is_old else "0",
+        "claimsDeducted": str(ctx.annual_claims_total or Decimal("0")) if is_old else "0",
+        "employerNpsExempt": "0" if is_old else str(annual_employer_nps_taxexempt),
+        "otherIncome": str(ctx.other_income_for_tds or Decimal("0")),
+        "priorEmployerTds": str(ctx.tds_already_deducted or Decimal("0")),
+        "taxableIncome": str(tax_breakdown["taxable_income"]),
+        "taxBeforeRebate": str(tax_breakdown["tax_before_rebate"]),
+        "rebate87a": str(tax_breakdown["rebate"]),
+        "annualTax": str(annual_tax),
+        "annualSurcharge": str(annual_surcharge),
+        "annualCess": str(annual_cess),
+        "annualNetLiability": str(annual_net_liability),
+        "monthlyTds": str(tds),
+        "monthlySurcharge": str(surcharge),
+        "monthlyCess": str(cess),
+        "ageCategory": age_category,
+    }
+
     return dict(
         employee_pf=employee_pf, employer_pf=employer_pf,
         employer_eps=employer_eps, employer_pf_residual=employer_pf_residual,
@@ -644,6 +676,7 @@ def calculate(ctx: PayrollContext) -> dict:
         professional_tax=professional_tax,
         employee_lwf=employee_lwf, employer_lwf=employer_lwf,
         tds=tds, annual_tax=annual_tax, surcharge=surcharge, cess=cess,
+        in_calculation_snapshot=in_calculation_snapshot,
     )
 
 

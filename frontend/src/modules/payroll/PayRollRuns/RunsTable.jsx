@@ -259,7 +259,12 @@ export default function RunsTable({
                             </span>
                           </td>
                           <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                            {emp.payableDays != null && emp.totalWorkingDays != null ? (
+                            {emp.attendanceMissing ? (
+                              <span className="text-xs font-semibold text-error" data-testid="attendance-missing-days"
+                                    title="Days with attendance recorded / working days expected in this pay period">
+                                {emp.attendanceMissing.recordedDays}/{emp.attendanceMissing.expectedDays} recorded
+                              </span>
+                            ) : emp.payableDays != null && emp.totalWorkingDays != null ? (
                               <span className={`text-xs font-semibold ${emp.prorated ? "text-amber-500" : "text-foreground-muted"}`}>
                                 {emp.payableDays}/{emp.totalWorkingDays}{emp.prorated ? " \u26a0" : ""}
                               </span>
@@ -270,7 +275,7 @@ export default function RunsTable({
                           </td>
                           {!isSimple && showBreakdown && contributionColumns.map((col) => (
                             <td key={col.id} className="px-3 py-2.5 text-right text-xs font-semibold text-category-teal whitespace-nowrap">
-                              {fmtCurrencyLocal(emp.blocked || emp.notCalculated ? null : (empContribs[col.id] ?? 0), empFmt)}
+                              {fmtCurrencyLocal(emp.blocked || emp.notCalculated || emp.attendanceMissing ? null : (empContribs[col.id] ?? 0), empFmt)}
                             </td>
                           ))}
                           {showIncomeTax && showBreakdown && (
@@ -287,7 +292,7 @@ export default function RunsTable({
                                   Fed {fmtCurrencyLocal(emp.federalIncomeTax, empFmt)} · Prov {fmtCurrencyLocal(emp.stateIncomeTax, empFmt)}
                                 </span>
                               )}
-                              {auBreakdownLines(emp, (v) => fmtCurrencyLocal(v, empFmt)).length > 0 && (
+                              {!emp.attendanceMissing && auBreakdownLines(emp, (v) => fmtCurrencyLocal(v, empFmt)).length > 0 && (
                                 <details className="mt-0.5 text-left" data-testid="au-breakdown">
                                   <summary className="cursor-pointer text-[9px] font-bold text-primary">Breakdown</summary>
                                   <ul className="mt-1 min-w-[220px] space-y-0.5 rounded border border-border bg-surface p-1.5 text-[10px] font-normal text-foreground">
@@ -307,7 +312,7 @@ export default function RunsTable({
                             </td>
                           )}
                           <td className="px-3 py-2.5 text-right text-xs font-semibold text-category-teal whitespace-nowrap">
-                            {emp.blocked || emp.notCalculated
+                            {emp.blocked || emp.notCalculated || emp.attendanceMissing
                               ? "—"
                               : isSimple
                                 ? fmtCurrencyLocal((emp.monthlyGross || 0) - (emp.monthlyNet || 0), empFmt)
@@ -328,10 +333,20 @@ export default function RunsTable({
                                 <span className="h-1.5 w-1.5 rounded-full bg-error" />
                                 {emp.blocked ? "Blocked" : "Not calculated"}
                               </span>
+                            ) : emp.attendanceMissing ? (
+                              <span
+                                title="Attendance is not recorded for every working day. Record it, untick the employee, or give the admin override above."
+                                data-testid="attendance-missing"
+                                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-error/10 text-error cursor-help whitespace-nowrap"
+                              >
+                                <span className="h-1.5 w-1.5 rounded-full bg-error" />
+                                Attendance missing
+                              </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-primary/10 text-primary">
+                              <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-primary/10 text-primary whitespace-nowrap"
+                                    title={emp.attendanceOverridden ? "Attendance is incomplete: paid as present under the admin override" : undefined}>
                                 <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-                                Ready
+                                {emp.attendanceOverridden ? "Ready (override)" : "Ready"}
                               </span>
                             )}
                             {/* Owner decision 2026-12-09: a calculated row shows Ready - no amber warning text and no

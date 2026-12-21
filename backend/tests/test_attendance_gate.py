@@ -209,6 +209,44 @@ def test_policy_weekly_off_days_and_employment_type_scope(db, organization):
     assert contractor.id not in [m["employeeId"] for m in report["missing"]]
 
 
+def test_saudi_weekend_is_friday_saturday_when_policy_sets_none(db, organization):
+    """Bug 16 (2026-12-16): with no weekly off days on the policy every country used Sat/Sun, so Saudi
+    employees were expected on Fridays and not on Sundays. The country's weekend applies; a policy value wins."""
+    from app.modules.payroll.overtime_service import _calendar_inputs
+    from app.modules.payroll.policy.service import get_active_policy
+    from app.modules.payroll.service import _leave_dates, check_attendance_readiness
+
+    saudi = _employee(db, organization, "SA1")
+    saudi.country_code = "SA"
+    indian = _employee(db, organization, "IN1")
+    db.commit()
+    # Mon 7 .. Thu 10 + Sun 13 for the Saudi employee (Fri 11 / Sat 12 are the weekend); Mon-Fri for the Indian one.
+    _attendance(db, organization, saudi, WEEKDAYS[:4] + [date(2026, 9, 13)])
+    _attendance(db, organization, indian, WEEKDAYS)
+    _policy(db, organization, attendance_weekly_off_days=None)
+
+    report = check_attendance_readiness(db, organization.id, WEEK_START, WEEK_END)
+    assert report["ready"] is True, report["missing"]
+
+    sunday_gap = _employee(db, organization, "SA2")
+    sunday_gap.country_code = "SA"
+    db.commit()
+    _attendance(db, organization, sunday_gap, WEEKDAYS)      # Mon-Fri: Sunday missing, the Friday is not needed
+    report = check_attendance_readiness(db, organization.id, WEEK_START, WEEK_END, [sunday_gap.id])
+    assert [m["missingDates"] for m in report["missing"]] == [["2026-09-13"]]
+    assert report["missing"][0]["expectedDays"] == 5
+
+    # Leave and overtime use the same weekend.
+    assert _leave_dates(db, organization.id, saudi.id, "casual", WEEK_START, WEEK_END) == WEEKDAYS[:4] + [date(2026, 9, 13)]
+    assert _calendar_inputs(db, organization.id, "SA", get_active_policy(db, organization.id), WEEK_START, WEEK_END)[0] == (4, 5)
+    assert _calendar_inputs(db, organization.id, "IN", get_active_policy(db, organization.id), WEEK_START, WEEK_END)[0] == (5, 6)
+
+    # A weekly off value saved on the policy applies to everyone.
+    _policy(db, organization, attendance_weekly_off_days=[5, 6])
+    report = check_attendance_readiness(db, organization.id, WEEK_START, WEEK_END, [saudi.id])
+    assert [m["missingDates"] for m in report["missing"]] == [["2026-09-11"]]
+
+
 def test_requirement_off_reports_but_never_blocks(db, organization):
     from app.modules.payroll.service import check_attendance_readiness, enforce_attendance_readiness
 

@@ -140,3 +140,50 @@ def test_download_routes_serve_the_belgian_pdf(db, demo_month, monkeypatch):
     for payslip_id in out["payslips"]:
         service.generate_payslip_pdf_bytes(db, payslip_id, t.org.id)            # single download / ZIP / e-mail
     assert len(calls) == len(out["payslips"])
+
+
+def test_the_pdf_uses_the_standard_layout_and_the_deductions_add_up(db, demo_month):
+    """Bug 12 (2026-12-16): Earnings + Gross pay, only the deducted lines (ONSS after the social work bonus,
+    the withholding) adding up to Total deductions, the net-pay box, and plain base labels."""
+    from decimal import Decimal
+
+    from app.modules.payroll import belgium_payslip_pdf as bpdf
+    from app.modules.payroll import service
+    from app.modules.payroll.models import PayslipItem
+
+    t, out = demo_month
+    for payslip_id in out["payslips"]:
+        item = db.get(PayslipItem, payslip_id)
+        body = "\n".join(text for text, _ in _pdf_pages(service.generate_payslip_pdf_bytes(db, payslip_id, t.org.id)))
+        for words in ("Earnings", "Gross pay", "Employee contributions and withholding", "Total deductions",
+                      "Employee ONSS (after social work bonus)", "Professional withholding", "Net pay",
+                      "Employer contributions (not deducted)", "Bases"):
+            assert words in body, words
+        assert "onss employee" not in body and "withholding regular" not in body      # no raw snapshot keys
+        rows = bpdf.be_deduction_rows(item.be_calculation_snapshot, item.total_deductions)
+        assert sum((amount for _l, _n, amount in rows), Decimal(0)) == Decimal(str(item.total_deductions)).quantize(
+            Decimal("0.01"))
+        assert [label for label, _n, _a in rows][:2] == ["Employee ONSS (after social work bonus)",
+                                                         "Professional withholding"]
+
+
+def test_deduction_rows_show_the_reductions_as_notes_and_balance_to_the_total():
+    from decimal import Decimal
+
+    from app.modules.payroll.belgium_payslip_pdf import be_deduction_rows
+
+    snap = {"be_onss_employee": "392.10", "be_social_work_bonus": "110.54", "be_employee_total": "281.56",
+            "be_withholding": "429.40", "be_withholding_regular": "429.40", "be_fiscal_work_bonus": "36.63"}
+    rows = be_deduction_rows(snap, "710.96")
+    assert [(label, amount) for label, _n, amount in rows] == [
+        ("Employee ONSS (after social work bonus)", Decimal("281.56")), ("Professional withholding", Decimal("429.40"))]
+    assert "social work bonus EUR 110.54" in rows[0][1] and "fiscal work bonus EUR 36.63" in rows[1][1]
+    rows = be_deduction_rows(snap, "760.96")                          # an extra stored deduction is never lost
+    assert rows[-1][0] == "Other deductions" and rows[-1][2] == Decimal("50.00")
+
+
+def test_the_payslip_response_keeps_the_belgian_snapshot():
+    """Bug 12: response_model stripped beCalculationSnapshot, so the preview fell back to the generic lines."""
+    from app.modules.payroll.schemas import PayslipItemResponse
+
+    assert "beCalculationSnapshot" in PayslipItemResponse.model_fields

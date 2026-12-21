@@ -108,13 +108,18 @@ def generate_business_code(
     if date_format:
         date_part = datetime.now().strftime(date_format)
 
-    prefix_pattern = f"{org_code}{prefix}{date_part}%"
-    count = db.query(table).filter(
-        table.organization_id == organization_id,
-        getattr(table, code_column).like(prefix_pattern),
-    ).count()
+    # Bug 22 (2026-12-16): the next number is the highest number already used with this prefix + 1, never "count + 1". Deleting a
+    # run removes its payslips, so the count dropped while later numbers stayed: count + 1 was then a number already in use, the
+    # insert failed on the unique payslip number and creating a run answered 500 ("Something went wrong on the server").
+    stem = f"{org_code}{prefix}{date_part}"
+    column = getattr(table, code_column)
+    highest = 0
+    for (code,) in db.query(column).filter(table.organization_id == organization_id, column.like(f"{stem}%")):
+        tail = (code or "")[len(stem):]
+        if tail.isdigit():
+            highest = max(highest, int(tail))
 
-    return f"{org_code}{prefix}{date_part}{(count + 1):0{seq_width}d}"
+    return f"{stem}{(highest + 1):0{seq_width}d}"
 
 
 def get_org_code(db: Session, organization_id: int) -> str:

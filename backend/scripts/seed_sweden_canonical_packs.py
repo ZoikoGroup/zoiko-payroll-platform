@@ -369,13 +369,15 @@ def _swedish_holidays(year: int) -> set:
     }
 
 
-def _upsert_agi_calendar(db, source_id, year=2026) -> int:
+def _upsert_agi_calendar(db, source_id, year=2026, report_type="AGI") -> int:
+    """The AGI deadlines for `year`; report_type="SE_AGI_MAIN" writes the same dates for the AGI main statement
+    (Bug 34, 2026-12-16), which is part of the same declaration."""
     count = 0
     for month, due in agi_due_dates(year):
         period_key = f"{year}-{month:02d}"
         row = (db.query(StatutoryFilingCalendar)
                .filter(StatutoryFilingCalendar.jurisdiction_country == CODE,
-                       StatutoryFilingCalendar.report_type == "AGI",
+                       StatutoryFilingCalendar.report_type == report_type,
                        StatutoryFilingCalendar.reporting_year == str(year),
                        StatutoryFilingCalendar.period_key == period_key,
                        StatutoryFilingCalendar.variation == "STANDARD")
@@ -383,7 +385,7 @@ def _upsert_agi_calendar(db, source_id, year=2026) -> int:
         if row is not None and row.status != "Draft":
             continue   # never rewrite a reviewed/approved calendar row
         if row is None:
-            row = StatutoryFilingCalendar(jurisdiction_country=CODE, report_type="AGI", reporting_year=str(year),
+            row = StatutoryFilingCalendar(jurisdiction_country=CODE, report_type=report_type, reporting_year=str(year),
                                           period_key=period_key, variation="STANDARD")
             db.add(row)
         row.period_label = f"AGI — payments made {date(year, month, 1):%B %Y}"
@@ -397,6 +399,50 @@ def _upsert_agi_calendar(db, source_id, year=2026) -> int:
 
 
 AGI_TEMPLATE_KEY = "SE-AGI-INDIVIDUAL"
+
+
+def _se_catalogue_templates():
+    """Sweden catalogue outputs beside the AGI individual statement (Bug 34, 2026-12-16): the AGI employer-level main
+    statement and the occupational pension premium export (per month) and the SLP pension-cost reconciliation (per
+    year), built by generate_se_agi_main / generate_se_pension_premium / generate_se_slp_annual (source columns are
+    real-column placeholders). Not built: parental / VAB absence subrecords (no such absence data is stored), AGI
+    corrections (no filed AGI records), the AGI XML validation report and signed file (AGI XML not built yet)."""
+    employer = ("employer_info", "Employer", [
+        ("employer_name", "Employer", "text", "EMPLOYER_PROFILE", "name", None),
+        ("employer_tax_no", "Organisationsnummer", "text", "EMPLOYER_PROFILE", "tax_no", None),
+    ])
+
+    def totals(label, *fields):
+        return ("totals", label, [(k, l, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, l, kind in fields])
+
+    return [
+        dict(template_key="SE-AGI-MAIN", name="Arbetsgivardeklaration — main statement (huvuduppgift)",
+             report_type="SE_AGI_MAIN", document_scope="AGGREGATE", regulatory_authority="Skatteverket",
+             description="Monthly, with the AGI (12th of the next month, the 17th in January and August): payees, cash "
+                         "remuneration, employer contributions by age cohort and preliminary tax deducted.",
+             components=[employer, totals("Main Statement (huvuduppgift)",
+                                          ("total_payees", "Payees", "number"),
+                                          ("total_cash_remuneration", "Cash Remuneration", "currency"),
+                                          ("total_employer_contributions", "Employer Contributions", "currency"),
+                                          ("total_preliminary_tax", "Preliminary Tax Deducted", "currency"),
+                                          ("total_to_pay", "Total to Pay", "currency"))]),
+        dict(template_key="SE-PENSION-PREMIUM", name="Occupational pension premium export", report_type="SE_PENSION_PREMIUM",
+             document_scope="AGGREGATE", regulatory_authority="Pension provider",
+             description="Monthly, only with a configured pension plan: employee and employer occupational pension "
+                         "premiums per employee for the pension provider.",
+             components=[employer, totals("Pension Premiums for the Month",
+                                          ("total_employees", "Employees", "number"),
+                                          ("total_employee_premium", "Employee Premiums", "currency"),
+                                          ("total_employer_premium", "Employer Premiums", "currency"))]),
+        dict(template_key="SE-SLP-ANNUAL", name="SLP pension-cost reconciliation", report_type="SE_SLP_ANNUAL",
+             document_scope="AGGREGATE", regulatory_authority="Skatteverket",
+             description="Annually: employer pension cost and the särskild löneskatt (SLP) charged on it, per employee "
+                         "and in total — the annual reconciliation base.",
+             components=[employer, totals("Pension Cost and SLP for the Year",
+                                          ("total_employees", "Employees", "number"),
+                                          ("total_pension_cost", "Employer Pension Cost", "currency"),
+                                          ("total_slp", "SLP Charged", "currency"))]),
+    ]
 
 
 def _seed_agi_template(db, source_id):
@@ -502,7 +548,11 @@ def seed_sweden(db) -> dict:
     pack26, changes26 = seed_sweden_pack(db, _spec_2026(), source_id)
     pack27, changes27 = seed_sweden_pack(db, _spec_2027(), source_id)
     calendar = _upsert_agi_calendar(db, source_id)
+    _upsert_agi_calendar(db, source_id, report_type="SE_AGI_MAIN")
     template = _seed_agi_template(db, source_id)
+    from scripts.seed_statutory_report_templates import _seed_template
+    for t in _se_catalogue_templates():
+        _seed_template(db, country=CODE, reporting_year="2026", **t)
     availability = _ensure_service_registry_row(db)
     db.flush()
     return {"source_id": source_id, "packs": [pack26, pack27], "changes": [changes26, changes27],

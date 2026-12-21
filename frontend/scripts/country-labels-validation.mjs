@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 // No label leakage (2026-12-04): a France / UAE / New Zealand / Japan payroll screen must not show another country's statutory
 // names (India's TDS / PAN / PF / ESI / Professional Tax, HK "Salaries Tax" on the UAE, UK Workplace Pension / National Insurance),
 // and right-to-left or shared-symbol currencies are shown with their ISO code.
@@ -16,6 +17,12 @@ for (const c of ["FR", "AE", "NZ", "JP"]) {
   check(`${c} identity label is not PAN`, getIdentityField({ country: c, complianceFields: {} }).label !== "PAN");
 }
 check("FR income tax is PAS", getPayrollLabels("FR").incomeTax.startsWith("PAS"));
+// Singapore (Bug 14A): the SHG fund is "SHG Contribution" (as on the PDF), and there is no "TDS" column (no withholding).
+check("SG SHG is SHG Contribution", getPayrollLabels("SG").professionalTax === "SHG Contribution");
+check("SG has no payroll income tax", getPayrollLabels("SG").noPayrollIncomeTax === true && !LEAKS.test(getPayrollLabels("SG").incomeTax));
+// Bug 14B: the payslip screen lists the SHG per fund from the server's sgShgLines (the same lines as the PDF).
+check("SG payslip uses the SHG fund lines", readFileSync(new URL("../src/modules/payroll/PaySlips/PayslipStub.jsx", import.meta.url), "utf8")
+  .includes("payslip.sgShgLines.map(({ label, amount }) => ({ label, amount }))"));
 check("AE has no payroll income tax", getPayrollLabels("AE").noPayrollIncomeTax === true && !/Salaries/.test(getPayrollLabels("AE").incomeTax));
 // Cayman Islands / Bahamas (2026-12-11): no income tax, so never India's "TDS"; Cayman's pension is not the UK Workplace Pension.
 for (const c of ["KY", "BS"]) {

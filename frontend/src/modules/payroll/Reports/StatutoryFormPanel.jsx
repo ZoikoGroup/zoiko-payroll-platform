@@ -5,6 +5,48 @@ import {
   generateAuSuperstream,
   generateBsC10,
   generateBsNibPaymentEvidence,
+  generateDoIr3,
+  generateDoIr4,
+  generateDoTssSuir,
+  generateDoTssPayment,
+  generateDoTssNovelties,
+  generateDoInfotep,
+  generateTtMonthlyReturn,
+  generateTtNibttData,
+  generateTtNisRemittance,
+  generateTtPayeAnnualReturn,
+  generateUkEmployeeReport,
+  generateUkEps,
+  generateUkPayePayment,
+  generateUkStatutoryPayRecords,
+  generateUkP32,
+  generateUkP11d,
+  generateCaT4Summary,
+  generateFrPasStatement,
+  generateFrCertificatTravail,
+  generateNlModelOpgaaf,
+  generateBbTamisMonthlyPaye,
+  generateBbNisEarningsSchedule,
+  generateBbNisPaymentRecord,
+  generateBbAnnualPayeReturn,
+  generateBbNisTerminationCertificate,
+  generateIeRevenueStatement,
+  generateIeMonthlyReturn,
+  generateIeLiabilityPaymentRecord,
+  generateIeRpnRecord,
+  generateSeAgiMain,
+  generateSePensionPremium,
+  generateSeSlpAnnual,
+  generateSgAppendix8a,
+  generateJpDeclarationRecord,
+  generateSaWpsWageFile,
+  generateSaGosiRegister,
+  generateSaGosiJoinerLeaver,
+  generateSaGosiWageAmendment,
+  generateSaFinalSettlementStatement,
+  generateChQstDeclaration,
+  generateChAhvFakAnnual,
+  generateChUvgKtgAnnual,
   generateCaEmployeeForm,
   generateGyForm2,
   generateIndiaForm122,
@@ -23,6 +65,7 @@ import {
   getEmployees,
 } from "../../../service/payrollService";
 import INForm138Panel from "./INForm138Panel";
+import INTdsLedgerPanel from "./INTdsLedgerPanel";
 
 // One statutory form from the Super Admin report catalog
 // (GET /payroll/report-templates/catalog), with its own generate panel:
@@ -34,6 +77,25 @@ import INForm138Panel from "./INForm138Panel";
 //   ca_employee_form          one statement per employee (TD1, TD1X, TP-1015.3-V, CPT30, ...)
 //   gy_form_2                 one employer-wide return per calendar year
 //   bs_month                  one employer-wide document per calendar month (Bahamas C10, NIB payment evidence)
+//   do_month                  one employer-wide document per calendar month (Dominican Republic IR-3, IR-4, TSS/SUIR,
+//                             TSS payment, TSS novelties, INFOTEP)
+//   uk_employee               one UK P45 / P60 per employee (P60: tax-year end; P45: the employee's leaving date)
+//   uk_eps / uk_tax_month     one UK EPS / PAYE-NIC payment statement per tax month (6th - 5th)
+//   uk_tax_year               one UK statutory pay record, P32 or P11D / P11D(b) per tax year
+//   ca_year                   one Canada T4 Summary per calendar year
+//   fr_month / fr_employee    France PAS statement per month / certificat de travail per employee who has left
+//   nl_employee               Netherlands Model opgaaf statement per employee
+//   bb_month / bb_year / bb_employee  Barbados TAMIS PAYE, NIS schedule, NIS payment per month / annual PAYE return per
+//                             year / NIS termination certificate per employee who has left
+//   ie_month / ie_employee    Ireland Revenue monthly statement, monthly return, payment record per month / RPN record
+//   se_month / se_year        Sweden AGI main statement and pension premiums per month / SLP reconciliation per year
+//   sg_year                   Singapore IR8A Appendix 8A (benefits-in-kind) per income year
+//   jp_employee               Japan employee tax declaration record per employee and tax year
+//   sa_month / sa_employee    Saudi Arabia WPS wage file, GOSI register, joiner / leaver, wage amendment per month /
+//                             final settlement statement per employee
+//   ch_month / ch_year        Switzerland QST declaration per month / AHV-FAK and UVG-KTG reports per year
+//   tt_month / tt_year        one employer-wide Trinidad and Tobago document per month (monthly return, NIBTT data,
+//                             NIS remittance) or per year (PAYE annual return / TD4 summary)
 //   pr_quarter / pr_year      one employer-wide Puerto Rico return per quarter (499 R-1B, 941, DTRH) or year (940, 499 R-3, W-3PR)
 //   pr_employee_year          one W-2PR per employee and calendar year
 //   pr_certificate            one 499 R-4 / R-4.1 certificate statement per employee
@@ -78,6 +140,8 @@ function DueDates({ calendar, year }) {
         <span key={`${r.reportingYear}-${r.periodKey}`} className="inline-flex items-center gap-1.5 rounded-full bg-warning/10 px-2.5 py-1 text-[11px] font-semibold text-foreground">
           <CalendarClock size={12} className="text-warning" />
           {r.periodLabel || r.periodKey}: due {formatDueDate(r.dueDate)}
+          {r.paymentDueDate ? ` · pay by ${formatDueDate(r.paymentDueDate)}` : ""}
+          {r.originalDueDate ? ` (extended from ${formatDueDate(r.originalDueDate)})` : ""}
         </span>
       ))}
     </div>
@@ -196,14 +260,27 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
       const startYear = Number((year || "").split("-")[0]);
       const byTaxYear = {
         in_form_122: generateIndiaForm122, in_form_123: generateIndiaForm123, in_form_124: generateIndiaForm124,
-        pr_employee_year: generatePrW2pr,
+        pr_employee_year: generatePrW2pr, jp_employee: generateJpDeclarationRecord,
       };
-      const byEmployee = { ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate };
-      const report = byEmployee[form.generator]
+      const byEmployee = {
+        ca_employee_form: generateCaEmployeeForm, pr_certificate: generatePrWithholdingCertificate,
+        fr_employee: generateFrCertificatTravail, nl_employee: generateNlModelOpgaaf,
+        bb_employee: generateBbNisTerminationCertificate, ie_employee: generateIeRpnRecord,
+        sa_employee: generateSaFinalSettlementStatement,
+      };
+      // UK (Bug 19): a P60 covers the tax year to 5 April; a P45 runs to the employee's leaving date.
+      const ukAsOf = () => {
+        if (form.reportType !== "P45") return startYear ? `${startYear + 1}-04-05` : undefined;
+        const emp = (employees || []).find((e) => String(e.id) === String(employeeId));
+        return (emp?.dateOfLeaving || emp?.date_of_leaving || new Date().toISOString()).slice(0, 10);
+      };
+      const report = form.generator === "uk_employee"
+        ? await generateUkEmployeeReport({ ...base, asOfDate: ukAsOf() })
+        : byEmployee[form.generator]
         ? await byEmployee[form.generator](base)
         : byTaxYear[form.generator]
         ? await byTaxYear[form.generator]({ ...base, taxYear: year })
-        : await generateIndiaForm130({ ...base, asOfDate: startYear ? `${startYear + 1}-03-31` : undefined });
+        : await generateIndiaForm130({ ...base, taxYear: year });
       setStatus("done");
       setMessage(`Generated — report #${report.id} for this employee. It is listed in Report History.`);
       onGenerated?.(report);
@@ -276,6 +353,36 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 const PERIOD_GENERATORS = {
   BS_C10: ["month", generateBsC10],
   BS_NIB_PAYMENT_EVIDENCE: ["month", generateBsNibPaymentEvidence],
+  DO_IR3: ["month", generateDoIr3],
+  DO_IR4: ["month", generateDoIr4],
+  DO_TSS_SUIR: ["month", generateDoTssSuir],
+  DO_TSS_PAYMENT: ["month", generateDoTssPayment],
+  DO_TSS_NOVELTIES: ["month", generateDoTssNovelties],
+  DO_INFOTEP: ["month", generateDoInfotep],
+  TT_MONTHLY_RETURN: ["month", generateTtMonthlyReturn],
+  TT_NIBTT_DATA: ["month", generateTtNibttData],
+  TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
+  TT_PAYE_ANNUAL_RETURN: ["year", generateTtPayeAnnualReturn],
+  CA_T4_SUMMARY: ["year", generateCaT4Summary],
+  FR_PAS_MONTHLY: ["month", generateFrPasStatement],
+  BB_TAMIS_MONTHLY_PAYE: ["month", generateBbTamisMonthlyPaye],
+  BB_NIS_EARNINGS_SCHEDULE: ["month", generateBbNisEarningsSchedule],
+  BB_NIS_PAYMENT_RECORD: ["month", generateBbNisPaymentRecord],
+  BB_ANNUAL_PAYE_RETURN: ["year", generateBbAnnualPayeReturn],
+  IE_REVENUE_STATEMENT_MONTHLY: ["month", generateIeRevenueStatement],
+  IE_MONTHLY_RETURN: ["month", generateIeMonthlyReturn],
+  IE_LIABILITY_PAYMENT_RECORD: ["month", generateIeLiabilityPaymentRecord],
+  SE_AGI_MAIN: ["month", generateSeAgiMain],
+  SE_PENSION_PREMIUM: ["month", generateSePensionPremium],
+  SE_SLP_ANNUAL: ["year", generateSeSlpAnnual],
+  SG_APPENDIX_8A: ["year", generateSgAppendix8a],
+  SA_WPS_WAGE_FILE: ["month", generateSaWpsWageFile],
+  SA_GOSI_REGISTER: ["month", generateSaGosiRegister],
+  SA_GOSI_JOINER_LEAVER: ["month", generateSaGosiJoinerLeaver],
+  SA_GOSI_WAGE_AMENDMENT: ["month", generateSaGosiWageAmendment],
+  CH_QST_DECLARATION: ["month", generateChQstDeclaration],
+  CH_AHV_FAK_ANNUAL: ["year", generateChAhvFakAnnual],
+  CH_UVG_KTG_ANNUAL: ["year", generateChUvgKtgAnnual],
   PR_499R1B: ["quarter", generatePr499r1b],
   PR_941: ["quarter", generatePr941],
   PR_DTRH_QUARTERLY: ["quarter", generatePrDtrhQuarterly],
@@ -284,6 +391,80 @@ const PERIOD_GENERATORS = {
   PR_W3PR: ["year", generatePrW3pr],
 };
 const QUARTERS = ["Q1 (Jan–Mar)", "Q2 (Apr–Jun)", "Q3 (Jul–Sep)", "Q4 (Oct–Dec)"];
+
+const UK_TAX_MONTHS = Array.from({ length: 12 }, (_, i) => {
+  const months = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr"];
+  return `M${String(i + 1).padStart(2, "0")} (6 ${months[i]} – 5 ${months[i + 1]})`;
+});
+
+// UK EPS / PAYE-NIC payment (per tax month) and statutory pay records (per tax year), Bugs 19/20. The tax year is the
+// template's own reporting year ("2026-27"); tax months run from the 6th to the 5th.
+function UkPeriodFormPanel({ form, onGenerated }) {
+  const { years, year, setYear, selected } = useYear(form);
+  const [taxMonth, setTaxMonth] = useState("");
+  const [flags, setFlags] = useState({ employerHasClaimedAllowance: false, noEmployeesPaid: false, finalSubmission: false });
+  const [recovered, setRecovered] = useState("");
+  const [status, setStatus] = useState("idle");
+  const [message, setMessage] = useState("");
+  const perMonth = form.generator !== "uk_tax_year";
+
+  async function handleGenerate() {
+    setStatus("generating");
+    setMessage("");
+    try {
+      const base = { reportTemplateId: selected.templateId, taxYear: year };
+      const report = form.generator === "uk_eps"
+        ? await generateUkEps({ ...base, periodKey: `M${String(taxMonth).padStart(2, "0")}`, ...flags, totalStatutoryPayRecovered: recovered })
+        : form.generator === "uk_tax_month"
+        ? await generateUkPayePayment({ ...base, taxMonth: Number(taxMonth) })
+        : form.reportType === "UK_P32"
+        ? await generateUkP32(base)
+        : form.reportType === "UK_P11D"
+        ? await generateUkP11d(base)
+        : await generateUkStatutoryPayRecords(base);
+      setStatus("done");
+      setMessage(`Generated — report #${report.id}. It is listed in Report History.`);
+      onGenerated?.(report);
+    } catch (err) {
+      setStatus("error");
+      setMessage(err.message || "Could not generate this report.");
+    }
+  }
+
+  return (
+    <>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <YearSelect years={years} year={year} setYear={setYear} />
+        {perMonth && (
+          <Field label="Tax month">
+            <select className={inputClass} value={taxMonth} onChange={(e) => setTaxMonth(e.target.value)}>
+              <option value="">Select a tax month…</option>
+              {UK_TAX_MONTHS.map((label, i) => <option key={label} value={i + 1}>{label}</option>)}
+            </select>
+          </Field>
+        )}
+      </div>
+      {form.generator === "uk_eps" && (
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[13px] text-foreground">
+          {[["employerHasClaimedAllowance", "Employment Allowance claimed"], ["noEmployeesPaid", "No employees paid this period"],
+            ["finalSubmission", "Final submission for the tax year"]].map(([key, label]) => (
+            <label key={key} className="flex items-center gap-2">
+              <input type="checkbox" checked={flags[key]} onChange={(e) => setFlags((f) => ({ ...f, [key]: e.target.checked }))} />
+              {label}
+            </label>
+          ))}
+          <Field label="Statutory pay recovered (optional)">
+            <input className={inputClass} type="number" min="0" step="0.01" value={recovered} onChange={(e) => setRecovered(e.target.value)} />
+          </Field>
+        </div>
+      )}
+      <div className="mt-4 flex justify-end">
+        <GenerateButton busy={status === "generating"} disabled={!selected || (perMonth && !taxMonth)} onClick={handleGenerate} label={`Generate ${form.name}`} />
+      </div>
+      <Result status={status} message={message} />
+    </>
+  );
+}
 
 function PeriodFormPanel({ form, onGenerated }) {
   const { years, year, setYear, selected } = useYear(form);
@@ -336,15 +517,21 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
 
   if (form.generator === "in_form_138") {
     return (
-      <INForm138Panel
-        years={form.years.map((y) => y.reportingYear)}
-        filingCalendar={form.filingCalendar}
-      />
+      <div className="space-y-4">
+        <INForm138Panel
+          years={form.years.map((y) => y.reportingYear)}
+          templates={form.years}
+          filingCalendar={form.filingCalendar}
+          onGenerated={onGenerated}
+        />
+        <INTdsLedgerPanel years={form.years.map((y) => y.reportingYear)} />
+      </div>
     );
   }
 
   const perEmployee = [
     "in_form_122", "in_form_123", "in_form_124", "in_form_130", "ca_employee_form", "pr_employee_year", "pr_certificate",
+    "uk_employee", "fr_employee", "nl_employee", "bb_employee", "ie_employee", "jp_employee", "sa_employee",
   ].includes(form.generator);
   return (
     <div className="max-w-3xl rounded-[14px] border border-border bg-surface p-5 space-y-4" data-testid={`statutory-form-${form.reportType}`}>
@@ -379,7 +566,9 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         </div>
       ) : form.generator === "gy_form_2" ? (
         <YearFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "pr_quarter", "pr_year"].includes(form.generator) ? (
+      ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
+        <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
+      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />

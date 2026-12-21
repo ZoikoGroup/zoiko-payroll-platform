@@ -168,6 +168,12 @@ def safe_compliance_fields(compliance_fields, country: Optional[str]):
     # Netherlands (QA bug 11): the BSN was printed in full on the PDF while the on-screen payslip masked it (2****2918).
     if (country or "").upper() == "NL" and out.get("bsn") not in (None, ""):
         out["bsn"] = mask_identifier(out["bsn"])
+    # South Africa (Bug 20, 2026-12-16): the SARS tax number was printed in full on the PDF while the on-screen payslip masked it.
+    if (country or "").upper() == "ZA" and out.get("tax_number") not in (None, ""):
+        out["tax_number"] = mask_identifier(out["tax_number"])
+    # Germany (Bug 21, 2026-12-16): the Steuer-ID was printed in full on the PDF while the on-screen payslip masked it.
+    if (country or "").upper() == "DE" and out.get("steuer_id") not in (None, ""):
+        out["steuer_id"] = mask_identifier(out["steuer_id"])
     return out
 
 

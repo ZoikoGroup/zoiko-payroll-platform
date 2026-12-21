@@ -136,3 +136,27 @@ def test_uk_payslip_pdf_header_refs_footer_and_no_employer_or_ytd(db, organizati
     assert "This is a computer-generated payslip and does not require a signature." in text
     for excluded in ("Year to date", "Employer contributions", "Employer National Insurance", "Employer pension"):
         assert excluded not in text
+
+
+def test_edit_organization_paye_reference_reaches_company_compliance(db, organization):
+    """2026-12-18: a UK PAYE / Accounts Office reference entered in "Edit organization"
+    is copied into Company Compliance (the column RTI and payslips read)."""
+    from app.modules.auth.models import User, UserRole
+    from app.modules.organizations.router import update_my_organization
+    from app.modules.organizations.schemas import OrganizationUpdate
+
+    organization.country = "United Kingdom"
+    organization.tax_identifiers = {"crn": "12345678"}
+    db.commit()
+    service.get_company_details(db, organization.id)
+    admin = User(email="uk-edit-org@example.com", hashed_password="x", role=UserRole.ORG_ADMIN,
+                 organization_id=organization.id, first_name="Org", last_name="Admin", is_active=True, is_verified=True)
+    db.add(admin)
+    db.commit()
+    update_my_organization(OrganizationUpdate(tax_identifiers={"paye_reference": "083/AB12345",
+                                                               "accounts_office_reference": "083PX00123456"}),
+                           current_user=admin, db=db)
+    company = service.get_company_details(db, organization.id)
+    assert company.paye_reference == "083/AB12345"
+    assert company.accounts_office_reference == "083PX00123456"
+    assert company.tax_identifiers["crn"] == "12345678"

@@ -6,6 +6,18 @@ from decimal import Decimal as D
 from tests.test_south_africa_registration_to_payroll_http import PERIOD, _register, http  # noqa: F401
 
 
+def _poison_company_record(db, org_id, model, active_pack_id=None):
+    """Sign-up now creates the organisation's Company Compliance record (one per organisation), so the
+    poisoned state is written onto that record instead of adding a second one."""
+    row = db.query(model).filter(model.organization_id == org_id).first()
+    if row is None:
+        row = model(organization_id=org_id)
+        db.add(row)
+    row.jurisdiction_country = "India"
+    if active_pack_id is not None:
+        row.active_pack_id = active_pack_id
+
+
 def test_poisoned_india_company_record_does_not_change_south_africa_payroll(http, db):
     from app.modules.organizations.models import Organization
     from app.modules.payroll import south_africa_service as svc
@@ -22,7 +34,7 @@ def test_poisoned_india_company_record_does_not_change_south_africa_payroll(http
     db.commit()
     # the poisoned state: no registration country, company record = India with India's pack as the org's active pack
     org.country = None
-    db.add(CompanyComplianceDetails(organization_id=org.id, jurisdiction_country="India", active_pack_id=india.id))
+    _poison_company_record(db, org.id, CompanyComplianceDetails, active_pack_id=india.id)
     db.commit()
     r = http.post("/api/payroll/employees", headers=headers, json={
         "employee_code": "ZA-001", "name": "Naledi Dlamini", "email": "naledi@muster-pty.example", "countryCode": "ZA",
@@ -59,7 +71,7 @@ def test_employee_without_own_country_blocks_instead_of_borrowing_the_company_re
     pack = svc.seed_south_africa_pack(db)
     pack.status = "Active"
     org.country = None
-    db.add(CompanyComplianceDetails(organization_id=org.id, jurisdiction_country="India"))
+    _poison_company_record(db, org.id, CompanyComplianceDetails)
     db.commit()
     r = http.post("/api/payroll/employees", headers=headers, json={
         "employee_code": "ZA-002", "name": "Naledi Dlamini", "email": "n2@muster-pty.example", "countryCode": "ZA",

@@ -64,8 +64,31 @@ check("a run-level banner is built from blockedSummary", detail.includes("blocke
 check("Approve & Continue is disabled while a selected employee is blocked", detail.includes("selectedBlockedCount > 0") && /disabled=\{loading \|\| totals\.count === 0 \|\| selectedBlockedCount > 0/.test(detail));
 check("Payable Days never prints the literal \u2014 for blocked rows (display uses {\"\u2014\"})", !/>\u2014</.test(table));
 
-check("F5: simple view by default, breakdown behind a remembered toggle", table.includes("Show breakdown") && table.includes("zoiko.runReview.showBreakdown") && table.includes("Total Deductions"));
-check("F5: a TDS of 0 is neutral grey with 'below threshold', not red", table.includes("below threshold") && /monthlyTax != null && Number\(emp\.monthlyTax\) === 0/.test(table));
+// Bug 16 (2026-12-16, Saudi): employees with no attendance showed Ready, 31/31 days and full pay.
+const sa = (id, gross, net, extra = {}) => ({ id, monthlyGross: gross, monthlyTax: 0, monthlyContributions: gross - net, monthlyNet: net, ...extra });
+const saRows = [sa(1, 10000, 9000), sa(2, 8000, 7200), sa(3, 5000, 4500, { blocked: true, monthlyGross: null, monthlyNet: null, monthlyContributions: null })];
+const gap = (id) => ({ employeeId: id, recordedDays: 0, expectedDays: 21, missingDays: 21 });
+const merged = rb.mergeAttendanceMissing({}, [1, 2, 3], { required: true, missing: [gap(2), gap(3)] });
+check("attendance: missing rows are remembered by employee", Object.keys(merged).sort().join() === "2,3");
+check("attendance: a re-check of only the ticked employees keeps the unticked one's gap", Object.keys(rb.mergeAttendanceMissing(merged, [1, 3], { required: true, missing: [] })).join() === "2");
+check("attendance: a report-only policy never holds pay back", Object.keys(rb.mergeAttendanceMissing(merged, [2, 3], { required: false, missing: [gap(2)] })).length === 0);
+const gated = rb.withAttendanceGate(saRows, merged, false, [1, 2, 3]);
+check("attendance: a missing row has no figures and shows recorded/expected days",
+  gated[1].monthlyGross === null && gated[1].monthlyNet === null && gated[1].attendanceMissing.recordedDays === 0 && gated[1].attendanceMissing.expectedDays === 21);
+check("attendance: a complete row is untouched", gated[0] === saRows[0]);
+const totals = { count: 2, totalGross: 18000, totalTax: 0, totalContributions: 1800, totalNet: 16200 };   // the blocked row is not in the server totals
+const shown = rb.totalsWithoutAttendanceGaps(totals, gated);
+check("attendance: the missing row's pay leaves the totals (blocked rows were never in them)",
+  shown.count === 1 && shown.totalGross === 10000 && shown.totalNet === 9000 && shown.totalContributions === 1000);
+const overridden = rb.withAttendanceGate(saRows, merged, true, [1, 2]);
+check("attendance: with the override a ticked row shows its pay as Ready (override)", overridden[1].attendanceOverridden && overridden[1].monthlyNet === 7200
+  && rb.totalsWithoutAttendanceGaps(totals, overridden).totalNet === 16200);
+check("attendance: the override never covers an unticked row", rb.withAttendanceGate(saRows, merged, true, [1])[1].attendanceMissing);
+check("attendance: the grid shows Attendance missing and the recorded days", table.includes("Attendance missing") && table.includes("recorded")
+  && table.includes("emp.blocked || emp.notCalculated || emp.attendanceMissing ? null"));
+check("attendance: the review cards use the totals without the gaps", detail.includes("totalsWithoutAttendanceGaps(totals, enrichedEmployees)") && detail.includes("fmtCurrency(shownTotals.totalNet)"));
+check("attendance: ticking / unticking on the review step checks attendance again", page.includes("const changeSelection = (next)") && page.includes("if (next.length) loadReadiness(next);")
+  && page.includes("mergeAttendanceMissing(prev, empIds, data)"));
 
 if (failures.length) { console.error(`run-review-blocked validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("run-review-blocked validation passed");

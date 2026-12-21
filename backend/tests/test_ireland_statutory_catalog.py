@@ -554,3 +554,129 @@ def test_ie_mff_state_topup_is_never_in_a_deductions_component():
     # And it must not appear in the ROS payroll summary's totals at all.
     assert "state_topup" not in calls["IE-ROS-PAYROLL"][5]
     assert "state_topup" not in calls["IE-ROS-EMP-CERT"][5]
+
+
+# ── Bugs 30 / 31 (2026-12-16): Revenue catalogue forms and the monthly ROS deadlines ─────────────────────────────────
+
+def _seed_ie_template(db, report_type, creator, approver):
+    from app.modules.payroll import service
+    from scripts.seed_statutory_report_templates import _ie_templates, _seed_template
+
+    (definition,) = [t for t in _ie_templates() if t["report_type"] == report_type]
+    template = _seed_template(db, country="IE", reporting_year="2026", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def _ie_payslip(db, organization_id, employee, pay_date, *, status="Approved", paye=420, usc=120, prsi_ee=170, prsi_er=470,
+                lpt=25, mff_ee=30):
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status=status)
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization_id,
+                       employee_name=employee.name, country_code="IE", gross_pay=4500, tds=paye, net_pay=3735,
+                       total_deductions=765, ie_calculation_snapshot={
+                           "usc": {"amount": usc}, "prsi": {"employee": prsi_ee, "employer": prsi_er},
+                           "lpt": {"amount": lpt}, "myfuturefund": {"employee": mff_ee, "employer": mff_ee},
+                           "rpn": {"rpn_number": "RPN-1"}}))
+    db.commit()
+
+
+def _ie_employee(db, organization_id, code, name, **fields):
+    from app.modules.payroll.models import PayrollEmployee
+
+    employee = PayrollEmployee(organization_id=organization_id, employee_code=code, name=name, country_code="IE",
+                               compliance_fields={"ppsn": "1234567TA"}, **fields)
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    return employee
+
+
+def test_ie_catalogue_templates_seed_and_activate(db, organization):
+    from scripts.seed_statutory_report_templates import _ie_templates
+    from tests.test_report_templates import _make_user
+
+    creator = _make_user(db, "creator_ieseed@test.example.com")
+    approver = _make_user(db, "approver_ieseed@test.example.com")
+    assert [t["report_type"] for t in _ie_templates()] == ["IE_PAYROLL_SUBMISSION", "IE_RPN_RECORD",
+                                                           "IE_REVENUE_STATEMENT_MONTHLY", "IE_MONTHLY_RETURN",
+                                                           "IE_LIABILITY_PAYMENT_RECORD"]
+    for t in _ie_templates():
+        assert _seed_ie_template(db, t["report_type"], creator, approver).status == "Active"
+    assert len(_ireland_seed_calls()) == 6                       # the six ROS schedules are unchanged
+
+
+def test_ie_monthly_statement_return_and_payment_agree(db, organization):
+    from app.modules.payroll import service
+    from tests.test_report_templates import _make_company, _make_user
+
+    creator = _make_user(db, "creator_iemonth@test.example.com")
+    approver = _make_user(db, "approver_iemonth@test.example.com")
+    _make_company(db, organization.id, country="IE")
+    a = _ie_employee(db, organization.id, "IEM1", "Aoife Byrne")
+    b = _ie_employee(db, organization.id, "IEM2", "Ciarán Walsh")
+    _ie_payslip(db, organization.id, a, date(2026, 7, 31))
+    _ie_payslip(db, organization.id, b, date(2026, 7, 31), paye=300, usc=80, prsi_ee=140, prsi_er=390, lpt=0)
+    _ie_payslip(db, organization.id, b, date(2026, 7, 15), status="Draft")
+    _ie_payslip(db, organization.id, a, date(2026, 8, 31))
+
+    statement = service.generate_ie_revenue_statement(
+        db, organization.id, _seed_ie_template(db, "IE_REVENUE_STATEMENT_MONTHLY", creator, approver).id, 2026, 7, actor_id=creator.id)
+    liabilities = statement.rendered_data["liabilities"]
+    assert liabilities["paye"] == 720.0 and liabilities["usc"] == 200.0 and liabilities["lpt"] == 25.0
+    assert liabilities["revenueLiability"] == 720 + 200 + (170 + 140) + (470 + 390) + 25
+    assert liabilities["mffEmployee"] == 60.0                                    # shown apart, not in the liability
+    assert statement.rendered_data["dueDate"] == "2026-08-24"                    # Sun 23 Aug -> Mon 24 Aug
+
+    ret = service.generate_ie_monthly_return(
+        db, organization.id, _seed_ie_template(db, "IE_MONTHLY_RETURN", creator, approver).id, 2026, 7, actor_id=creator.id)
+    assert ret.rendered_data["statement"] == {"reportId": statement.id, "liability": liabilities["revenueLiability"]}
+    assert ret.rendered_data["confirmation"]["statementAccepted"] is None
+
+    payment = service.generate_ie_liability_payment_record(
+        db, organization.id, _seed_ie_template(db, "IE_LIABILITY_PAYMENT_RECORD", creator, approver).id, 2026, 7,
+        actor_id=creator.id)
+    assert payment.rendered_data["amountDue"]["total"] == liabilities["revenueLiability"]
+    assert payment.rendered_data["payment"]["rosReference"] is None
+
+
+def test_ie_rpn_record_marks_the_current_rpn_and_masks_the_ppsn(db, organization):
+    from datetime import datetime, timezone
+
+    from app.modules.payroll import service
+    from app.modules.payroll.models import IrelandRpnSnapshot
+    from tests.test_report_templates import _make_company, _make_user
+
+    creator = _make_user(db, "creator_ierpn@test.example.com")
+    approver = _make_user(db, "approver_ierpn@test.example.com")
+    _make_company(db, organization.id, country="IE")
+    employee = _ie_employee(db, organization.id, "IER1", "Aoife Byrne")
+    for number, issued, basis, stale in (("RPN-1", datetime(2026, 1, 2, tzinfo=timezone.utc), "CUMULATIVE", True),
+                                         ("RPN-2", datetime(2026, 6, 1, tzinfo=timezone.utc), "CUMULATIVE", False)):
+        db.add(IrelandRpnSnapshot(organization_id=organization.id, employee_id=employee.id, rpn_number=number,
+                                  issued_at=issued, tax_year="2026", calculation_basis=basis, tax_credit=Decimal("4000"),
+                                  standard_rate_band=Decimal("44000"), raw_hash=number.lower().ljust(64, "0"), is_stale=stale))
+    db.commit()
+    report = service.generate_ie_rpn_record(
+        db, organization.id, _seed_ie_template(db, "IE_RPN_RECORD", creator, approver).id, employee.id, actor_id=creator.id)
+    assert [(r["rpnNumber"], r["current"]) for r in report.rendered_data["rpns"]] == [("RPN-1", False), ("RPN-2", True)]
+    assert report.rendered_data["current"]["taxCredit"] == 4000.0
+    assert "1234567TA" not in str(report.rendered_data)
+
+
+def test_ie_filing_calendar_2026_uses_the_ros_deadline():
+    """Bug 31: no Ireland due dates were seeded at all."""
+    from scripts.seed_statutory_report_templates import ie_filing_calendar_2026
+
+    rows = {(r[0], r[1]): (r[2], r[3]) for r in ie_filing_calendar_2026()}
+    assert len(rows) == 36
+    assert rows[("IE_REVENUE_STATEMENT_MONTHLY", "2026-01")][1] == date(2026, 2, 23)
+    assert rows[("IE_LIABILITY_PAYMENT_RECORD", "2026-07")][1] == date(2026, 8, 24)        # Sun 23 Aug -> Mon 24 Aug
+    assert "the 14th otherwise" in rows[("IE_MONTHLY_RETURN", "2026-03")][0]
+    assert all(d.weekday() < 5 for _label, d in rows.values())

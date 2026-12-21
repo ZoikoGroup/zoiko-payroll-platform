@@ -94,9 +94,10 @@ def test_south_africa_from_registration_to_one_payroll_run(http, db):
     from app.modules.payroll import service
     pdf = service.generate_payslip_pdf_bytes(db, item.id, item.organization_id)
     text = "\n".join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(pdf)).pages)
-    lines = {k: D(v.replace(",", "")) for k, v in re.findall(r"^(PAYE|UIF \(Employee\))\n([\d,]+\.\d\d)$", text, re.M)}
+    # South African money style since Bug 20 (11 075,58): space between thousands, comma for the cents.
+    lines = {k: D(v.replace(" ", "").replace(",", ".")) for k, v in re.findall(r"^(PAYE|UIF \(Employee\))\n([\d ]+,\d\d)$", text, re.M)}
     assert lines == {"PAYE": D("11075.58"), "UIF (Employee)": D("177.12")}, text
     assert sum(lines.values()) == D(run["deductions"])
-    assert "R 50,000.00" in text and "SARS Tax Number" in text
+    assert "R 50 000,00" in text and "SARS Tax Number" in text   # Bug 20: South African money style, as on the screen
     for foreign in ("Employee State Insurance", "ESI", "TDS", "Provident Fund", "Professional Tax", "Lohnsteuer", "National Insurance"):
         assert foreign not in text, foreign

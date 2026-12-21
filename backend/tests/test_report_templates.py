@@ -7,7 +7,7 @@ allow-list enforcement, applicable-template resolution, actual report
 generation against real PayslipItem/PayrollRun data, the reconciliation
 check, and historical immutability across template versions.
 """
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -31,11 +31,16 @@ def _make_user(db, email):
     return user
 
 
-def _make_company(db, organization_id, country="IN", state=None):
+# Registration IDs the UK / Canada certificates need (placeholders in the official formats).
+UK_IDS = dict(paye_reference="123/AB45678", accounts_office_reference="123PX00012345")
+CA_IDS = dict(tax_identifiers={"bn": "123456789", "payroll_account": "RP0001", "rq_id": "1234567890RS0001"})
+
+
+def _make_company(db, organization_id, country="IN", state=None, **extra):
     from app.modules.payroll.models import CompanyComplianceDetails
     company = CompanyComplianceDetails(
         organization_id=organization_id, name="Acme India Pvt Ltd", tax_no="AAAAA0000A",
-        jurisdiction_country=country, jurisdiction_state=state or "",
+        jurisdiction_country=country, jurisdiction_state=state or "", **extra,
     )
     db.add(company)
     db.commit()
@@ -806,11 +811,11 @@ def test_uk_nic_category_a_test_vector_echoed_in_report(db, organization):
 # ── UK RTI gap-closure Part 9 (ZP-TAX-UK-2026-27-001 §18, 2026-09-09): ───
 # P45/P60 (per-employee, no run) + EPS (per-period, employer-only) ───────
 
-def _build_uk_p60_template(db, creator, approver, key="UK-P60-GEN-TEST"):
+def _build_uk_p60_template(db, creator, approver, key="UK-P60-GEN-TEST", report_type="P60", country="UK", extra=()):
     template = service.upsert_report_template(
         db, ReportTemplateUpsert(
-            templateKey=key, name="P60", reportType="P60",
-            jurisdictionCountry="UK", reportingYear="2026-27",
+            templateKey=key, name=report_type, reportType=report_type,
+            jurisdictionCountry=country, reportingYear="2026-27",
             documentScope="PER_EMPLOYEE",
         ), actor_id=creator.id,
     )
@@ -833,6 +838,11 @@ def _build_uk_p60_template(db, creator, approver, key="UK-P60-GEN-TEST"):
             dataSourceKind="PAYSLIP_ITEM", sourceColumn="ni_employee", aggregation="SUM_YTD",
         ), actor_id=creator.id,
     )
+    for field_key, field_type, kind, column in extra:
+        service.upsert_report_field(
+            db, ytd.id, ReportTemplateFieldUpsert(fieldKey=field_key, label=field_key, fieldType=field_type,
+                                                  dataSourceKind=kind, sourceColumn=column), actor_id=creator.id,
+        )
     service.set_report_template_approver(db, template.id, actor_id=approver.id)
     service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
     service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
@@ -842,7 +852,7 @@ def _build_uk_p60_template(db, creator, approver, key="UK-P60-GEN-TEST"):
 def test_generate_uk_employee_report_p60_resolves_employee_and_ytd_fields(db, organization):
     creator = _make_user(db, "creator_p60a@test.example.com")
     approver = _make_user(db, "approver_p60a@test.example.com")
-    _make_company(db, organization.id, country="UK")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     run.period_end = date(2027, 3, 20)
     item.ni_employee = 200
@@ -855,10 +865,13 @@ def test_generate_uk_employee_report_p60_resolves_employee_and_ytd_fields(db, or
     )
     assert generated.payroll_run_id is None
     assert generated.employee_id == employee.id
-    assert generated.scope_key == f"EMPLOYEE:{employee.id}"
+    # Saved per tax year, so the 2027-28 P60 never supersedes this one.
+    assert generated.scope_key == f"EMPLOYEE:{employee.id}:2026-27" and generated.reporting_year == "2026-27"
     values = generated.rendered_data["employees"][0]["values"]
-    assert values["nino"] == "QQ654321C"
+    assert values["nino"] == "Q****321C"                       # masked on screens / downloads (D3)
     assert values["ni_ytd"] == 200.0
+    assert generated.rendered_data["employerReferences"]["paye_reference"] == "123/AB45678"
+    assert generated.rendered_data["validation"] == []
 
 
 def test_generate_uk_employee_report_certificate_pdf_renders(db, organization):
@@ -867,10 +880,10 @@ def test_generate_uk_employee_report_certificate_pdf_renders(db, organization):
     no new PDF-rendering code needed for P45/P60."""
     creator = _make_user(db, "creator_p60cert@test.example.com")
     approver = _make_user(db, "approver_p60cert@test.example.com")
-    _make_company(db, organization.id, country="UK")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     template = _build_uk_p60_template(db, creator, approver, key="UK-P60-CERT")
-    generated = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2026, 4, 5))
+    generated = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2027, 4, 5))
 
     pdf_bytes = service.generate_report_certificate_pdf_bytes(db, organization.id, generated.id, employee.id)
     assert pdf_bytes.startswith(b"%PDF")
@@ -900,12 +913,12 @@ def test_generate_uk_employee_report_rejects_jurisdiction_mismatch(db, organizat
 def test_generate_uk_employee_report_regenerating_supersedes_prior(db, organization):
     creator = _make_user(db, "creator_p60d@test.example.com")
     approver = _make_user(db, "approver_p60d@test.example.com")
-    _make_company(db, organization.id, country="UK")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     template = _build_uk_p60_template(db, creator, approver, key="UK-P60-SUPERSEDE")
 
-    first = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2026, 4, 5))
-    second = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2026, 4, 5))
+    first = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2027, 4, 5))
+    second = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2027, 4, 5))
     db.refresh(first)
     assert first.status == "Superseded"
     assert second.status == "Generated"
@@ -1208,18 +1221,24 @@ def test_generate_india_form_130_via_widened_uk_employee_report(db, organization
     _make_company(db, organization.id, country="IN")
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     run.period_end = date(2026, 6, 15)
+    run.pay_date = date(2026, 6, 15)
     item.tds = 1200
+    item.pan = "ABCDE1234F"
     db.commit()
 
     template = _build_india_form_130_template(db, creator, approver)
+    # The old as-of-date route still works: 31 March 2027 means tax year 2026-27.
     generated = service.generate_uk_employee_report(
         db, organization.id, template.id, employee.id, date(2027, 3, 31), actor_id=creator.id,
     )
     assert generated.report_type == "FORM_130"
     assert generated.payroll_run_id is None
-    assert generated.scope_key == f"EMPLOYEE:{employee.id}"
+    # Stored per tax year, so next year's certificate never supersedes this one.
+    assert generated.scope_key == f"EMPLOYEE:{employee.id}:2026-27"
+    assert generated.reporting_year == "2026-27"
     values = generated.rendered_data["employees"][0]["values"]
     assert values["tds_ytd"] == 1200.0
+    assert values["tds"] == 1200.0
 
 
 def test_india_report_ytd_uses_april_fy_not_calendar_year(db, organization):
@@ -1251,6 +1270,7 @@ def test_india_report_ytd_uses_april_fy_not_calendar_year(db, organization):
         item = PayslipItem(
             payroll_run_id=run.id, employee_id=employee.id, organization_id=organization.id,
             employee_name=employee.name, gross_pay=50000, tds=tds, total_deductions=0, net_pay=50000,
+            pan="ABCDE1234F",
         )
         db.add(item)
         db.commit()
@@ -1507,9 +1527,11 @@ def _india_form_employee(db, organization_id, code):
 
 
 def test_india_forms_122_123_124_component_catalogs():
-    for report_type, body_key in (("FORM_122", "declaration"), ("FORM_123", "benefits"), ("FORM_124", "claims")):
+    expected = {"FORM_122": {"declaration", "previous_employer", "income_details"},   # Form 122 B/C (2026-12-18)
+                "FORM_123": {"benefits"}, "FORM_124": {"claims"}}
+    for report_type, body_keys in expected.items():
         keys = {c["key"] for c in service.get_available_report_components(report_type)}
-        assert keys == {"employer_info", "employee_info", body_key}
+        assert keys == {"employer_info", "employee_info"} | body_keys
 
 
 def test_generate_india_form_122_from_approved_declaration_and_supersedes(db, organization):
@@ -1719,7 +1741,7 @@ def _build_ca_t4_template(db, creator, approver, key="CA-T4-GEN-TEST", report_ty
 def test_generate_ca_t4_via_widened_uk_employee_report(db, organization):
     creator = _make_user(db, "creator_t4a@test.example.com")
     approver = _make_user(db, "approver_t4a@test.example.com")
-    _make_company(db, organization.id, country="CA")
+    _make_company(db, organization.id, country="CA", **CA_IDS)
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     run.period_end = date(2026, 6, 15)
     item.gross_pay = 8000
@@ -1734,7 +1756,8 @@ def test_generate_ca_t4_via_widened_uk_employee_report(db, organization):
     )
     assert generated.report_type == "T4"
     assert generated.payroll_run_id is None
-    assert generated.scope_key == f"EMPLOYEE:{employee.id}"
+    assert generated.scope_key == f"EMPLOYEE:{employee.id}:2026"
+    assert generated.rendered_data["employerReferences"]["payroll_account_number"] == "123456789RP0001"
     values = generated.rendered_data["employees"][0]["values"]
     assert values["employee_name"] == employee.name  # PAYROLL_EMPLOYEE, not the (unresolvable, item=None) PAYSLIP_ITEM field
     assert values["employment_income"] == 8000.0
@@ -1749,7 +1772,7 @@ def test_generate_ca_rl1_and_roe_reuse_same_widened_function(db, organization):
     # reachable, not merely documented.
     creator = _make_user(db, "creator_t4b@test.example.com")
     approver = _make_user(db, "approver_t4b@test.example.com")
-    _make_company(db, organization.id, country="CA")
+    _make_company(db, organization.id, country="CA", **CA_IDS)
     run, employee, item = _make_run_with_payslip(db, organization.id, status="Approved")
     run.period_end = date(2026, 6, 15)
     item.gross_pay = 5000
@@ -1768,6 +1791,443 @@ def test_generate_ca_rl1_and_roe_reuse_same_widened_function(db, organization):
     )
     assert roe.report_type == "ROE"
     assert roe.rendered_data["asOfDate"] == "2026-09-30"
+
+
+def test_uk_p60_counts_only_finalized_pay_and_keeps_each_tax_year(db, organization):
+    """UK/CA Phase 1: a P60 money field with no aggregation is the year's total
+    (it used to print blank), Draft runs are left out, and the next year's P60
+    is saved beside this year's instead of superseding it."""
+    creator = _make_user(db, "creator_p60y@test.example.com")
+    approver = _make_user(db, "approver_p60y@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    employee = _uk_employee(db, organization.id, "UKY1", "Oliver Smith")
+    _uk_payslip(db, organization.id, employee, date(2026, 8, 31))                  # 2026-27, Approved
+    _uk_payslip(db, organization.id, employee, date(2026, 9, 30), status="Draft")  # not finalized: left out
+    _uk_payslip(db, organization.id, employee, date(2027, 5, 29), gross_pay=3500)  # 2027-28
+    template = _build_uk_p60_template(db, creator, approver, key="UK-P60-YEARS", extra=(
+        ("total_pay", "currency", "PAYSLIP_ITEM", "gross_pay"),
+        ("employee_name", "text", "PAYSLIP_ITEM", "employee_name"),
+        ("employer_paye_reference", "text", "EMPLOYER_PROFILE", "paye_reference"),
+        ("employer_ao_reference", "text", "EMPLOYER_PROFILE", "accounts_office_reference"),
+    ))
+
+    first = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2027, 4, 5))
+    values = first.rendered_data["employees"][0]["values"]
+    assert values["total_pay"] == 3000.0 and values["ni_ytd"] == 150.0      # the Draft September pay is not counted
+    assert values["employee_name"] == "Oliver Smith" and values["nino"] == "Q****456C"
+    assert values["employer_paye_reference"] == "123/AB45678" and values["employer_ao_reference"] == "123PX00012345"
+    assert first.rendered_data["taxYear"] == "2026-27" and first.rendered_data["payslipCount"] == 1
+    assert (first.rendered_data["periodFrom"], first.rendered_data["periodTo"]) == ("2026-04-06", "2027-04-05")
+
+    second = service.generate_uk_employee_report(db, organization.id, template.id, employee.id, date(2028, 4, 5))
+    db.refresh(first)
+    assert second.rendered_data["employees"][0]["values"]["total_pay"] == 3500.0
+    assert (first.status, second.status) == ("Generated", "Generated")
+    assert (first.reporting_year, second.reporting_year) == ("2026-27", "2027-28")
+
+
+def test_uk_ca_certificates_refuse_with_the_fix_path_and_never_print_the_wrong_number(db, organization):
+    """Missing references refuse only the certificate, saying what is missing and
+    where to add it. The Companies House number is never printed as the PAYE
+    reference, and a legacy Canada number is used only in the right format."""
+    from app.modules.payroll.models import CompanyComplianceDetails, PayrollEmployee, PayrollRun, PayslipItem
+
+    creator = _make_user(db, "creator_refuse@test.example.com")
+    approver = _make_user(db, "approver_refuse@test.example.com")
+    company = _make_company(db, organization.id, country="UK", tax_identifiers={"crn": "12345678"})
+    company.tax_no = "12345678"
+    db.commit()
+    uk = _uk_employee(db, organization.id, "UKR1", "Amelia Jones")
+    _uk_payslip(db, organization.id, uk, date(2026, 8, 31), status="Draft")
+    p60 = _build_uk_p60_template(db, creator, approver, key="UK-P60-REFUSE")
+    with pytest.raises(BadRequestException, match="PAYE reference isn't set.*Edit organization"):
+        service.generate_uk_employee_report(db, organization.id, p60.id, uk.id, date(2027, 4, 5))
+    company.paye_reference = "123/AB45678"
+    db.commit()
+    with pytest.raises(BadRequestException, match="no finalized payroll.*Payroll → Runs"):
+        service.generate_uk_employee_report(db, organization.id, p60.id, uk.id, date(2027, 4, 5))
+    # A P45 is still produced for a leaver with no pay this year - with a warning, not a refusal.
+    p45 = _build_uk_p60_template(db, creator, approver, key="UK-P45-REFUSE", report_type="P45")
+    leaver = service.generate_uk_employee_report(db, organization.id, p45.id, uk.id, date(2026, 9, 1))
+    assert {w["code"] for w in leaver.rendered_data["validation"]} == {"NO_FINALIZED_PAY", "LEAVING_DATE_MISSING"}
+
+    ca = PayrollEmployee(organization_id=organization.id, employee_code="CAR1", name="Chloe Tremblay", country_code="CA")
+    db.add(ca)
+    run = PayrollRun(organization_id=organization.id, period_label="Jun 2026", period_start=date(2026, 6, 1),
+                     period_end=date(2026, 6, 30), pay_date=date(2026, 6, 30), status="Paid")
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=ca.id, organization_id=organization.id,
+                       employee_name=ca.name, country_code="CA", gross_pay=5000, tds=700, net_pay=4300))
+    company.tax_identifiers, company.tax_no = None, "123456789"        # a bare BN: no RP account to print
+    db.commit()
+    t4 = _build_ca_t4_template(db, creator, approver, key="CA-T4-REFUSE")
+    rl1 = _build_ca_t4_template(db, creator, approver, key="CA-RL1-REFUSE", report_type="RL1")
+    with pytest.raises(BadRequestException, match="CRA payroll program account \\(RP\\) isn't set"):
+        service.generate_uk_employee_report(db, organization.id, t4.id, ca.id, date(2026, 12, 31))
+    company.tax_no = "123456789RP0001"                                 # legacy number in the RP format: used
+    db.commit()
+    slip = service.generate_uk_employee_report(db, organization.id, t4.id, ca.id, date(2026, 12, 31))
+    assert slip.rendered_data["employerReferences"]["payroll_account_number"] == "123456789RP0001"
+    assert slip.rendered_data["employerReferences"]["business_number"] == "123456789"
+    assert [w["code"] for w in slip.rendered_data["validation"]] == ["SIN_MISSING"]
+    with pytest.raises(BadRequestException, match="Revenu Québec identification number isn't set"):
+        service.generate_uk_employee_report(db, organization.id, rl1.id, ca.id, date(2026, 12, 31))
+    assert db.query(CompanyComplianceDetails).filter_by(organization_id=organization.id).one().tax_no == "123456789RP0001"
+
+
+def test_uk_ca_certificates_show_the_sample_sections_from_stored_payroll(db, organization):
+    """Phase 2: P60 / P45 / T4 / ROE sections as in the specimen PDFs, built from
+    finalized payslips and the employee record; anything not stored says
+    "Not recorded" (never 0)."""
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    creator = _make_user(db, "creator_p2@test.example.com")
+    approver = _make_user(db, "approver_p2@test.example.com")
+    company = _make_company(db, organization.id, country="UK", **UK_IDS,
+                            tax_identifiers={"signatory_name": "M. Hargreaves", "signatory_title": "Payroll Manager",
+                                             **CA_IDS["tax_identifiers"]})
+    company.address = "Unit 4, Brindley Court, Reading"
+    db.commit()
+    uk = _uk_employee(db, organization.id, "TVT-0087", "Daniel Chukwuemeka Okafor", tax_code="1257L",
+                      ni_category="A", date_of_birth=date(1991, 3, 12), date_of_leaving=date(2026, 11, 30),
+                      study_loan_plan="PLAN_2")
+    _uk_payslip(db, organization.id, uk, date(2026, 10, 27), tax_month=7)
+    _uk_payslip(db, organization.id, uk, date(2026, 11, 27), tax_month=8, employee_pension=100)
+    p60 = _build_uk_p60_template(db, creator, approver, key="UK-P60-P2")
+    report = service.generate_uk_employee_report(db, organization.id, p60.id, uk.id, date(2027, 4, 5)).rendered_data
+    details = {d["key"]: d["value"] for d in report["formDetails"]}
+    assert (details["surname"], details["forenames"], details["worksNumber"]) == ("Okafor", "Daniel Chukwuemeka", "TVT-0087")
+    assert details["payeReference"] == "123/AB45678" and details["employer"].endswith("Brindley Court, Reading")
+    sections = {s["key"]: s for s in report["formSections"]}
+    this_year = sections["payAndTax"]["rows"][1]
+    assert (this_year["pay"], this_year["tax"]) == (6000.0, 800.0)
+    assert sections["payAndTax"]["rows"][0]["pay"] == "Not recorded"
+    assert sections["niContributions"]["rows"][0] == {"niLetter": "A", "atLel": "Not recorded", "lelToPt": "Not recorded",
+                                                      "ptToUel": "Not recorded", "contributions": 300.0}
+    other = {r["key"]: r["value"] for r in sections["otherDetails"]["rows"]}
+    assert other["finalTaxCode"] == "1257L" and other["studentLoan"] == 40.0 and other["employeePension"] == 100.0
+
+    p45 = _build_uk_p60_template(db, creator, approver, key="UK-P45-P2", report_type="P45")
+    leaver = service.generate_uk_employee_report(db, organization.id, p45.id, uk.id, None).rendered_data
+    tax = {r["key"]: r["value"] for r in {s["key"]: s for s in leaver["formSections"]}["taxDetails"]["rows"]}
+    assert tax["lastPay"] == "2026-11-27 / Month 8" and tax["week1Month1"] == "No (cumulative)"
+    assert (tax["totalPay"], tax["totalTax"], tax["studentLoan"]) == (6000.0, 800.0, "Yes (PLAN_2)")
+    declaration = {s["key"]: s for s in leaver["formSections"]}["declaration"]["rows"][0]
+    assert declaration["value"] == "M. Hargreaves, Payroll Manager"
+
+    ca = PayrollEmployee(organization_id=organization.id, employee_code="MRT-014", name="Aiden Campbell",
+                         country_code="CA", work_state="ON", compliance_fields={"sin": "046454286"},
+                         date_of_joining=date(2025, 1, 6), designation="Support Specialist")
+    db.add(ca)
+    db.commit()
+    for n, (pay_date, recorded) in enumerate(((date(2026, 11, 13), True), (date(2026, 11, 27), True)), start=1):
+        run = PayrollRun(organization_id=organization.id, period_label=f"P{n}", period_start=pay_date - timedelta(days=13),
+                         period_end=pay_date - timedelta(days=6), pay_date=pay_date, status="Approved")
+        db.add(run)
+        db.commit()
+        before = (n - 1) * 2800
+        db.add(PayslipItem(payroll_run_id=run.id, employee_id=ca.id, organization_id=organization.id,
+                           employee_name=ca.name, country_code="CA", gross_pay=2800, social_security=158.59,
+                           esi=45.64, tds=459.85, net_pay=2135.92,
+                           ytd_snapshot={"cpp": {"ytd_before": str(before), "ytd_after": str(before + 2800)},
+                                         "ei": {"ytd_before": str(before), "ytd_after": str(before + 2800)}}))
+        db.commit()
+    t4 = _build_ca_t4_template(db, creator, approver, key="CA-T4-P2")
+    slip = service.generate_uk_employee_report(db, organization.id, t4.id, ca.id, date(2026, 12, 31)).rendered_data
+    boxes = {r["box"]: r["amount"] for r in slip["formSections"][0]["rows"]}
+    assert (boxes["14"], boxes["16"], boxes["18"], boxes["22"]) == (5600.0, 317.18, 91.28, 919.7)
+    assert (boxes["24"], boxes["26"], boxes["44"]) == (5600.0, 5600.0, "Not recorded")
+    t4_details = {d["key"]: d["value"] for d in slip["formDetails"]}
+    assert t4_details["sin"] == "XXX-XXX-286" and t4_details["province"] == "ON"
+    assert t4_details["account"] == "123456789RP0001"
+
+    roe = _build_ca_t4_template(db, creator, approver, key="CA-ROE-P2", report_type="ROE")
+    record = service.generate_uk_employee_report(db, organization.id, roe.id, ca.id, date(2026, 11, 27)).rendered_data
+    by_key = {s["key"]: s for s in record["formSections"]}
+    assert [p["periodEnding"] for p in by_key["block15c"]["rows"]] == ["2026-11-21", "2026-11-07"]
+    assert by_key["block15"]["rows"][1]["entry"] == "$5,600.00"
+    assert {d["key"]: d["value"] for d in record["formDetails"]}["firstDay"] == "2025-01-06"
+
+
+def test_uk_ca_statutory_records_are_checked_reversed_not_edited_and_reach_the_reports(db, organization):
+    """Phase 3: the typed-in records (previous employment, P11D benefit, ROE
+    details, CRA payment) are checked, one active per employee + period for
+    previous employment / ROE, corrected only by reversal, kept per
+    organisation, and read by the P60 / P45 / ROE."""
+    from app.modules.organizations.models import Organization
+    from app.modules.payroll import statutory_records as records
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem, PayrollStatutoryRecord
+
+    creator = _make_user(db, "creator_p3@test.example.com")
+    approver = _make_user(db, "approver_p3@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS, tax_identifiers=dict(CA_IDS["tax_identifiers"]))
+    uk = _uk_employee(db, organization.id, "UKP3", "Priya Sharma", tax_code="1257L")
+    _uk_payslip(db, organization.id, uk, date(2026, 11, 27))
+    ca = PayrollEmployee(organization_id=organization.id, employee_code="CAP3", name="Noah Bergeron", country_code="CA")
+    db.add(ca)
+    db.commit()
+
+    with pytest.raises(BadRequestException, match="written like 2026-27"):
+        records.record(db, organization.id, record_type="UK_PREVIOUS_EMPLOYMENT", period_key="2026",
+                       employee_id=uk.id, data={"pay": 1000, "tax": 100})
+    with pytest.raises(BadRequestException, match="is not a UK employee"):
+        records.record(db, organization.id, record_type="UK_PREVIOUS_EMPLOYMENT", period_key="2026-27",
+                       employee_id=ca.id, data={"pay": 1000, "tax": 100})
+    with pytest.raises(BadRequestException, match="at least 0"):
+        records.record(db, organization.id, record_type="UK_PREVIOUS_EMPLOYMENT", period_key="2026-27",
+                       employee_id=uk.id, data={"pay": -5, "tax": 0})
+    first = records.record(db, organization.id, record_type="UK_PREVIOUS_EMPLOYMENT", period_key="2026-27",
+                           employee_id=uk.id, data={"pay": "4000", "tax": "300.5", "employerName": "Old Co"})
+    assert first["active"][0]["data"]["pay"] == 4000.0 and first["active"][0]["employeeName"] == "Priya Sharma"
+    with pytest.raises(BadRequestException, match="Reverse it first"):
+        records.record(db, organization.id, record_type="UK_PREVIOUS_EMPLOYMENT", period_key="2026-27",
+                       employee_id=uk.id, data={"pay": 5000, "tax": 400})
+
+    p60 = _build_uk_p60_template(db, creator, approver, key="UK-P60-P3")
+    rows = {r["item"]: r for r in {s["key"]: s for s in service.generate_uk_employee_report(
+        db, organization.id, p60.id, uk.id, date(2027, 4, 5)).rendered_data["formSections"]}["payAndTax"]["rows"]}
+    assert (rows["In previous employment(s)"]["pay"], rows["Total for year"]["pay"]) == (4000.0, 7000.0)
+    assert rows["Total for year"]["tax"] == 700.5
+
+    reversed_view = records.reverse(db, organization.id, first["active"][0]["id"], "Typed the wrong year")
+    assert reversed_view["active"] == [] and [h["status"] for h in reversed_view["history"]] == ["RECORDED", "REVERSED"]
+    with pytest.raises(BadRequestException, match="already reversed"):
+        records.reverse(db, organization.id, first["active"][0]["id"], "again")
+    assert db.query(PayrollStatutoryRecord).count() == 2                         # nothing deleted
+
+    with pytest.raises(BadRequestException, match="letter from A to N"):
+        records.record(db, organization.id, record_type="UK_P11D_BENEFIT", period_key="2026-27", employee_id=uk.id,
+                       data={"section": "Z", "cashEquivalent": 1680})
+    records.record(db, organization.id, record_type="UK_P11D_BENEFIT", period_key="2026-27", employee_id=uk.id,
+                   data={"section": "f", "description": "Electric car", "cashEquivalent": 1680})
+    records.record(db, organization.id, record_type="UK_P11D_BENEFIT", period_key="2026-27", employee_id=uk.id,
+                   data={"section": "I", "description": "Private medical", "cashEquivalent": 1350})
+    assert len(records.active_records(db, organization.id, "UK_P11D_BENEFIT", "2026-27", uk.id)) == 2
+
+    run = PayrollRun(organization_id=organization.id, period_label="Nov", period_start=date(2026, 11, 8),
+                     period_end=date(2026, 11, 21), pay_date=date(2026, 11, 27), status="Paid")
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=ca.id, organization_id=organization.id,
+                       employee_name=ca.name, country_code="CA", gross_pay=2400, net_pay=2000))
+    db.commit()
+    with pytest.raises(BadRequestException, match="reason code"):
+        records.record(db, organization.id, record_type="CA_ROE_DETAILS", period_key="2026-11-20", employee_id=ca.id,
+                       data={"reasonCode": "X"})
+    records.record(db, organization.id, record_type="CA_ROE_DETAILS", period_key="2026-11-20", employee_id=ca.id,
+                   data={"serialNumber": "A12345678", "reasonCode": "e", "recall": "NOT_RETURNING",
+                         "totalInsurableHours": 2080, "hoursByPeriod": ["80"], "vacationPay": 2496,
+                         "comments": "Relocating"})
+    roe = _build_ca_t4_template(db, creator, approver, key="CA-ROE-P3", report_type="ROE")
+    record = service.generate_uk_employee_report(db, organization.id, roe.id, ca.id, date(2026, 11, 20)).rendered_data
+    details = {d["key"]: d["value"] for d in record["formDetails"]}
+    assert (details["serial"], details["recall"]) == ("A12345678", "Not returning")
+    blocks = {r["block"]: r["entry"] for r in {s["key"]: s for s in record["formSections"]}["block15"]["rows"]}
+    assert (blocks["15A"], blocks["16"], blocks["17A"], blocks["18"]) == ("2,080", "E – Quit", "$2,496.00", "Relocating")
+
+    with pytest.raises(BadRequestException, match="cannot be in the future"):
+        records.record(db, organization.id, record_type="CA_REMITTANCE_PAYMENT", period_key="2026-11",
+                       data={"amount": 6211.22, "paidDate": "2099-01-01"})
+    paid = records.record(db, organization.id, record_type="CA_REMITTANCE_PAYMENT", period_key="2026-11",
+                          data={"amount": 6211.22, "paidDate": "2026-12-14", "confirmationNumber": "CA-9847"})
+    assert paid["active"][0]["employeeId"] is None
+
+    other = Organization(organization_name="Other Org", organization_code="OTHERP3", country="Canada")
+    db.add(other)
+    db.commit()
+    assert records.list_records(db, other.id, "CA_REMITTANCE_PAYMENT", "2026-11")["active"] == []
+    with pytest.raises(NotFoundException):
+        records.reverse(db, other.id, paid["active"][0]["id"], "not mine")
+
+
+def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(db, organization, monkeypatch):
+    """Phase 4: P32 and P11D / P11D(b) per UK tax year, the T4 Summary per
+    year and PD7A by pay date - finalized payroll only, Québec QPP / QPIP left
+    out of CRA totals, recorded payments in box 82, missing values explained."""
+    from decimal import Decimal
+
+    from app.modules.payroll import ca_reports, statutory_records as records, uk_reports
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    creator = _make_user(db, "creator_p4@test.example.com")
+    approver = _make_user(db, "approver_p4@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS, tax_identifiers=dict(CA_IDS["tax_identifiers"]))
+
+    # ── UK P32 ──
+    uk = _uk_employee(db, organization.id, "UKP4", "Priya Sharma", tax_code="1257L")
+    _uk_payslip(db, organization.id, uk, date(2026, 4, 27))
+    _uk_payslip(db, organization.id, uk, date(2026, 11, 27))
+    _uk_payslip(db, organization.id, uk, date(2026, 11, 28), status="Draft", tds=9999)
+    p32 = service.generate_uk_p32(db, organization.id, _seed_uk_template(db, "UK_P32", creator, approver).id,
+                                  "2026-27", actor_id=creator.id).rendered_data
+    months = {s["key"]: s for s in p32["formSections"]}["months"]["rows"]
+    assert (months[0]["due"], months[0]["dueDate"]) == (850.0, "2026-05-22")
+    assert months[7]["paye"] == 400.0 and months[1]["due"] == 0.0           # Draft ignored; empty months show nil
+    assert months[-1]["taxMonth"] == "Total for the year" and months[-1]["due"] == 1700.0
+    assert p32["employer"]["employer_paye_reference"] == "123/AB45678" and p32["employerTotals"]["total_paye"] == 800.0
+    with pytest.raises(BadRequestException, match="PAYE reference isn't set.*Payroll is not affected"):
+        uk_reports.require_paye_reference("P32", {})
+
+    # ── UK P11D / P11D(b) ──
+    p11d_template = _seed_uk_template(db, "UK_P11D", creator, approver)
+    empty = service.generate_uk_p11d(db, organization.id, p11d_template.id, "2026-27").rendered_data
+    assert [w["code"] for w in empty["validation"]] == ["NO_BENEFITS"] and empty["employerTotals"]["class_1a_nic"] == 0
+    for section, amount in (("F", 1680), ("I", 1350)):
+        records.record(db, organization.id, record_type="UK_P11D_BENEFIT", period_key="2026-27", employee_id=uk.id,
+                       data={"section": section, "description": "Benefit", "cashEquivalent": amount})
+    monkeypatch.setattr(service, "calculate_uk_class_1a_1b_charge",
+                        lambda db, org, kind, amount, as_of=None: {"eligible": False, "reason": "c1a_benefits_rate not configured",
+                                                                    "charge_amount": Decimal("0")})
+    missing = service.generate_uk_p11d(db, organization.id, p11d_template.id, "2026-27").rendered_data
+    assert [w["code"] for w in missing["validation"]] == ["CLASS_1A_RATE_MISSING"]
+    assert missing["employerTotals"]["total_benefits"] == 3030.0 and missing["employerTotals"]["class_1a_nic"] is None
+    monkeypatch.setattr(service, "calculate_uk_class_1a_1b_charge",
+                        lambda db, org, kind, amount, as_of=None: {"eligible": True, "reason": "",
+                                                                    "charge_amount": amount * Decimal("0.15")})
+    full = service.generate_uk_p11d(db, organization.id, p11d_template.id, "2026-27").rendered_data
+    sections = {s["key"]: s for s in full["formSections"]}
+    assert [r["section"] for r in sections["benefits"]["rows"]] == ["F – Cars and car fuel",
+                                                                     "I – Private medical treatment or insurance"]
+    assert sections["benefits"]["rows"][0]["nino"] == "Q****456C"
+    assert {r["key"]: r["value"] for r in sections["p11db"]["rows"]} == {"forms": 1, "totalBenefits": 3030.0,
+                                                                         "class1a": 454.5}
+    assert {d["key"]: d["value"] for d in full["formDetails"]}["class1aDue"] == "2027-07-22"
+
+    # ── Canada: one Ontario and one Québec employee, paid in January 2026 ──
+    def ca_pay(employee, pay_date, status="Approved", **values):
+        run = PayrollRun(organization_id=organization.id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                         period_end=pay_date, pay_date=pay_date, status=status)
+        db.add(run)
+        db.commit()
+        db.add(PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization.id,
+                           employee_name=employee.name, country_code="CA", net_pay=0, total_deductions=0, **values))
+        db.commit()
+
+    on = PayrollEmployee(organization_id=organization.id, employee_code="CAON", name="Aiden Campbell", country_code="CA",
+                         compliance_fields={"province": "ON"})
+    qc = PayrollEmployee(organization_id=organization.id, employee_code="CAQC", name="Léa Tremblay", country_code="CA",
+                         compliance_fields={"province": "QC"})
+    db.add_all([on, qc])
+    db.commit()
+    ca_pay(on, date(2026, 1, 15), gross_pay=5000, tds=800, social_security=250, employer_social_security=250,
+           esi=80, employer_esi=112)
+    ca_pay(qc, date(2026, 1, 15), gross_pay=4000, tds=600, social_security=260, employer_social_security=260,
+           esi=20, employer_esi=28)
+    ca_pay(on, date(2026, 1, 30), status="Review", gross_pay=9999, tds=9999)
+    records.record(db, organization.id, record_type="CA_REMITTANCE_PAYMENT", period_key="2026-01",
+                   data={"amount": 2000, "paidDate": "2026-02-13", "confirmationNumber": "CRA-1"})
+
+    t4s_template = service.upsert_report_template(db, ReportTemplateUpsert(
+        templateKey="CA-T4-SUMMARY-P4", name="T4 Summary", reportType="CA_T4_SUMMARY", jurisdictionCountry="CA",
+        reportingYear="2026", documentScope="AGGREGATE"), actor_id=creator.id)
+    totals = service.upsert_report_component(db, t4s_template.id, ReportTemplateComponentUpsert(
+        componentKey="totals", label="Totals"), actor_id=creator.id)
+    service.upsert_report_field(db, totals.id, ReportTemplateFieldUpsert(
+        fieldKey="balance_due", label="Balance due", fieldType="currency", dataSourceKind="PAYSLIP_ITEM",
+        sourceColumn="gross_pay"), actor_id=creator.id)
+    service.set_report_template_approver(db, t4s_template.id, actor_id=approver.id)
+    service.set_report_template_status(db, t4s_template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, t4s_template.id, "Active", actor_id=creator.id)
+    summary = service.generate_ca_t4_summary(db, organization.id, t4s_template.id, 2026).rendered_data
+    boxes = {r["box"]: r["amount"] for r in {s["key"]: s for s in summary["formSections"]}["boxes"]["rows"]}
+    assert (boxes["14"], boxes["16"], boxes["18"], boxes["22"]) == (9000.0, 250.0, 80.0, 1400.0)   # QC QPP / QPIP out
+    assert (boxes["80"], boxes["82"], boxes["84"], boxes["86"]) == (2092.0, 2000.0, 0.0, 92.0)
+    assert summary["employer"]["balance_due"] == 92.0 and summary["dueDate"] == "2027-03-01"   # 28 Feb 2027 is a Sunday
+    assert {d["key"]: d["value"] for d in summary["formDetails"]}["slips"] == 2
+    assert {w["code"] for w in summary["validation"]} == {"QC_EMPLOYEES"}
+    with pytest.raises(BadRequestException, match="no finalized Canadian payroll paid in 2025"):
+        service.generate_ca_t4_summary(db, organization.id, t4s_template.id, 2025)
+    with pytest.raises(BadRequestException, match="payroll program account.*Payroll is not affected"):
+        ca_reports.require_payroll_account("T4 Summary", {})
+
+    pd7a = service.generate_ca_pd7a(db, organization.id, _build_ca_pd7a_template(db, creator, approver, key="CA-PD7A-P4").id,
+                                    date(2026, 1, 1), date(2026, 2, 28)).rendered_data
+    assert (pd7a["employer"]["cpp_employee"], pd7a["employer"]["income_tax_withheld"], pd7a["totalRemittance"]) == \
+        (250.0, 1400.0, 2092.0)
+    jan, feb = {s["key"]: s for s in pd7a["formSections"]}["months"]["rows"]
+    assert (jan["owed"], jan["paid"], jan["difference"], jan["dueDate"]) == (2092.0, 2000.0, 92.0, "2026-02-16")
+    assert (feb["owed"], feb["paid"]) == (0.0, "Not recorded") and pd7a["validation"] == []
+
+
+def test_uk_ca_form_pdfs_read_the_stored_report_and_print_the_full_ni_number_or_sin_only_there(db, organization):
+    """Phase 6: P60 / P32 / T4 form-style PDFs from the saved report; the full NI
+    number / SIN is on the PDF only (the saved report keeps it masked); a
+    superseded report still downloads, marked; other report types are refused."""
+    import io
+    import json
+    from types import SimpleNamespace
+
+    from pypdf import PdfReader
+
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    def text_of(report):
+        reader = PdfReader(io.BytesIO(uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)))
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+    creator = _make_user(db, "creator_p6@test.example.com")
+    approver = _make_user(db, "approver_p6@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS, tax_identifiers=dict(CA_IDS["tax_identifiers"]))
+    uk = _uk_employee(db, organization.id, "UKP6", "Priya Sharma", tax_code="1257L")
+    _uk_payslip(db, organization.id, uk, date(2026, 4, 27))
+
+    p60 = service.generate_uk_employee_report(db, organization.id, _build_uk_p60_template(db, creator, approver,
+                                              key="UK-P60-P6").id, uk.id, date(2027, 4, 5))
+    assert "QQ123456C" not in json.dumps(p60.rendered_data)                  # masked in the saved report
+    text = text_of(p60)
+    for expected in ("P60", "End of year certificate", "Tax year 2026-27", "QQ123456C", "£3,000.00", "Declaration",
+                     "Internal working copy - not the HMRC filing"):
+        assert expected in text, expected
+
+    p32_template = _seed_uk_template(db, "UK_P32", creator, approver)
+    first = service.generate_uk_p32(db, organization.id, p32_template.id, "2026-27")
+    service.generate_uk_p32(db, organization.id, p32_template.id, "2026-27")
+    db.refresh(first)
+    text = text_of(first)
+    assert first.status == "Superseded" and "SUPERSEDED" in text
+    assert "Employer payment record" in text and "£850.00" in text and "123/AB45678" in text
+
+    ca = PayrollEmployee(organization_id=organization.id, employee_code="CAP6", name="Aiden Campbell", country_code="CA",
+                         compliance_fields={"province": "ON", "sin": "046454286"})
+    db.add(ca)
+    db.commit()
+    run = PayrollRun(organization_id=organization.id, period_label="Jan", period_start=date(2026, 1, 1),
+                     period_end=date(2026, 1, 31), pay_date=date(2026, 1, 30), status="Approved")
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=ca.id, organization_id=organization.id, employee_name=ca.name,
+                       country_code="CA", gross_pay=5000, tds=800, social_security=250, esi=80, net_pay=3870,
+                       total_deductions=1130))
+    db.commit()
+    t4 = service.generate_uk_employee_report(db, organization.id, _build_ca_t4_template(db, creator, approver,
+                                             key="CA-T4-P6").id, ca.id, date(2026, 12, 31))
+    assert "046454286" not in json.dumps(t4.rendered_data)
+    text = text_of(t4)
+    for expected in ("T4", "Statement of remuneration paid", "046 454 286", "$5,000.00",
+                     "not the CRA / Revenu Québec / Service Canada filing"):
+        assert expected in text, expected
+
+    with pytest.raises(BadRequestException, match="not a UK or Canada form"):
+        uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, SimpleNamespace(report_type="FORM_130"))
+
+
+def test_employer_reference_value_and_canada_id_formats():
+    from app.core.jurisdiction import validate_tax_identifiers
+
+    ok, errors = validate_tax_identifiers("Canada", {"bn": "123456789", "payroll_account": "RP0001",
+                                                     "rq_id": "1234567890RS0001", "neq": "1234567890"})
+    assert errors == [] and len(ok) == 4
+    _, errors = validate_tax_identifiers("Canada", {"bn": "12345", "rq_id": "1234567890RP0001"})
+    assert {e["key"] for e in errors} == {"bn", "rq_id"}
+    ref = service.employer_reference_value
+    ids = {"bn": "123456789", "payroll_account": "RP0002", "_legacy_tax_no": "999999999"}
+    assert ref("ca_payroll_account_number", ids) == "123456789RP0002"
+    assert ref("ca_business_number", ids) == "123456789"
+    assert ref("ca_payroll_account_number", {"payroll_account": "RP0002"}) is None     # RP without a BN: incomplete
+    assert ref("ca_rq_identification_number", {"_legacy_tax_no": "123456789"}) is None
+    assert ref("paye_reference", {"crn": "12345678", "_legacy_tax_no": "12345678"}) is None
 
 
 def _build_ca_pd7a_template(db, creator, approver, key="CA-PD7A-GEN-TEST"):
@@ -2446,3 +2906,829 @@ def test_generate_us_940_regenerating_supersedes_prior(db, organization):
     db.refresh(first)
     assert first.status == "Superseded"
     assert second.status == "Generated"
+
+
+# ── UK Bugs 19 / 20 (2026-12-16): FPS / EPS / P45 seeded, PAYE / NIC payment, pension AE, statutory pay, calendar ──
+
+def _seed_uk_template(db, report_type, creator, approver):
+    from scripts.seed_statutory_report_templates import _seed_template, _uk_templates
+
+    (definition,) = [t for t in _uk_templates() if t["report_type"] == report_type]
+    template = _seed_template(db, country="UK", reporting_year="2026-27", **definition)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def _uk_payslip(db, organization_id, employee, pay_date, *, status="Approved", **fields):
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status=status)
+    db.add(run)
+    db.commit()
+    values = dict(gross_pay=3000, tds=400, ni_employee=150, employer_ni=280, study_loan_deduction=20,
+                  postgrad_loan_deduction=0, total_deductions=570, net_pay=2430)
+    values.update(fields)
+    item = PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization_id,
+                       employee_name=employee.name, country_code="UK", **values)
+    db.add(item)
+    db.commit()
+    return run, item
+
+
+def _uk_employee(db, organization_id, code, name, **fields):
+    from app.modules.payroll.models import PayrollEmployee
+
+    employee = PayrollEmployee(organization_id=organization_id, employee_code=code, name=name, country_code="UK",
+                               compliance_fields={"nino": "QQ123456C"}, **fields)
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    return employee
+
+
+def test_uk_seeded_templates_pass_the_allow_lists_and_fps_eps_p45_generate(db, organization):
+    """Bug 19: FPS, EPS and P45 had generators and RTI XML but were never seeded."""
+    from scripts.seed_statutory_report_templates import _uk_templates
+
+    creator = _make_user(db, "creator_ukseed@test.example.com")
+    approver = _make_user(db, "approver_ukseed@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    assert [t["report_type"] for t in _uk_templates()] == ["FPS", "EPS", "P45", "UK_PAYE_PAYMENT", "UK_PENSION_AE",
+                                                           "UK_STATUTORY_PAY_RECORDS", "UK_P32", "UK_P11D"]
+    templates = {t["report_type"]: _seed_uk_template(db, t["report_type"], creator, approver) for t in _uk_templates()}
+    assert all(t.status == "Active" and t.jurisdiction_country == "UK" for t in templates.values())
+
+    employee = _uk_employee(db, organization.id, "UKS1", "Oliver Smith", date_of_leaving=date(2026, 9, 30))
+    run, _item = _uk_payslip(db, organization.id, employee, date(2026, 8, 31))
+    fps = service.generate_report_from_template(db, organization.id, templates["FPS"].id, run.id,
+                                                reporting_period=run.period_label, actor_id=creator.id)
+    row = fps.rendered_data["employees"][0]["values"]
+    assert row["nino"] == "QQ123456C" and row["paye"] == 400.0 and row["ni_employee"] == 150.0
+    assert "<FullPaymentSubmission>" in service.generate_rti_xml_bytes(db, organization.id, fps.id).decode("utf-8")
+
+    eps = service.generate_uk_eps(db, organization.id, templates["EPS"].id, "2026-27", "M05", no_employees_paid=True,
+                                  actor_id=creator.id)
+    assert eps.rendered_data["declaration"]["noEmployeesPaidThisPeriod"] is True
+
+    p45 = service.generate_uk_employee_report(db, organization.id, templates["P45"].id, employee.id, date(2026, 9, 30),
+                                              actor_id=creator.id)
+    values = p45.rendered_data["employees"][0]["values"]
+    assert values["leaving_date"] == "2026-09-30" and values["total_tax_ytd"] == 400.0
+    # The PAYE reference, never the Companies House number the old template printed.
+    assert values["employer_paye_reference"] == "123/AB45678"
+
+
+def test_uk_paye_payment_uses_the_tax_month_and_moves_a_weekend_due_date_earlier(db, organization):
+    creator = _make_user(db, "creator_ukpay@test.example.com")
+    approver = _make_user(db, "approver_ukpay@test.example.com")
+    _make_company(db, organization.id, country="UK")
+    template = _seed_uk_template(db, "UK_PAYE_PAYMENT", creator, approver)
+    a = _uk_employee(db, organization.id, "UKP1", "Oliver Smith")
+    b = _uk_employee(db, organization.id, "UKP2", "Amelia Jones")
+    _uk_payslip(db, organization.id, a, date(2026, 7, 6))                        # first day of M04 (6 Jul - 5 Aug)
+    _uk_payslip(db, organization.id, b, date(2026, 8, 5), tds=600, ni_employee=200, employer_ni=300, study_loan_deduction=0)
+    _uk_payslip(db, organization.id, a, date(2026, 8, 6))                        # M05
+    _uk_payslip(db, organization.id, b, date(2026, 7, 31), status="Draft")      # not finalized
+
+    report = service.generate_uk_paye_payment(db, organization.id, template.id, "2026-27", 4, actor_id=creator.id)
+    due = report.rendered_data["amountDue"]
+    assert due["paye"] == 1000.0 and due["niEmployee"] == 350.0 and due["niEmployer"] == 580.0 and due["studentLoan"] == 20.0
+    assert due["total"] == 1950.0
+    assert report.rendered_data["dueDate"] == "2026-08-21"                       # Sat 22 Aug -> Fri 21 Aug (earlier)
+    assert report.rendered_data["period"] == {"taxYear": "2026-27", "taxMonth": 4, "periodStart": "2026-07-06",
+                                              "periodEnd": "2026-08-05"}
+    assert report.reporting_period == "2026-27:M04"
+    with pytest.raises(BadRequestException):
+        service.generate_uk_paye_payment(db, organization.id, template.id, "2026", 4, actor_id=creator.id)
+
+
+def test_uk_statutory_pay_records_list_the_tax_years_claims(db, organization):
+    from app.modules.payroll.models import PayrollLeaveRequest
+
+    creator = _make_user(db, "creator_uksp@test.example.com")
+    approver = _make_user(db, "approver_uksp@test.example.com")
+    _make_company(db, organization.id, country="UK")
+    employee = _uk_employee(db, organization.id, "UKSP1", "Amelia Jones")
+    for start, end, pay_type, total in ((date(2026, 6, 1), date(2026, 11, 30), "SMP", Decimal("4200.50")),
+                                        (date(2027, 3, 1), date(2027, 3, 14), "SPBP", None),
+                                        (date(2026, 1, 5), date(2026, 2, 5), "SPP", Decimal("300"))):   # previous tax year
+        db.add(PayrollLeaveRequest(organization_id=organization.id, employee_id=employee.id, leave_type="maternity",
+                                   start_date=start, end_date=end, status="approved", statutory_pay_type=pay_type,
+                                   statutory_pay_total_amount=total, statutory_pay_note=None if total else "insufficient pay history"))
+    db.commit()
+    report = service.generate_uk_statutory_pay_records(
+        db, organization.id, _seed_uk_template(db, "UK_STATUTORY_PAY_RECORDS", creator, approver).id, "2026-27",
+        actor_id=creator.id)
+    records = report.rendered_data["records"]
+    assert [(r["payType"], r["totalAmount"]) for r in records] == [("SMP", 4200.5), ("SPBP", None)]
+    assert records[1]["note"] == "insufficient pay history"
+    assert report.rendered_data["totalsByPayType"] == {"SMP": 4200.5, "SPBP": 0.0}
+    assert report.rendered_data["employerTotals"]["total_records"] == 2
+
+
+def test_uk_filing_calendar_2026_27_has_the_catalogue_due_dates():
+    """Bug 20: no UK due dates were seeded at all. HMRC payments due on a weekend move EARLIER."""
+    from scripts.seed_statutory_report_templates import uk_filing_calendar_2026_27
+
+    rows = {(r[0], r[1]): r[3] for r in uk_filing_calendar_2026_27()}
+    assert len(rows) == 12 * 2 + 1
+    assert rows[("EPS", "M01")] == date(2026, 5, 19) and rows[("UK_PAYE_PAYMENT", "M01")] == date(2026, 5, 22)
+    assert rows[("UK_PAYE_PAYMENT", "M04")] == date(2026, 8, 21)                 # Sat 22 Aug -> Fri 21 Aug
+    assert rows[("EPS", "M12")] == date(2027, 4, 19) and rows[("UK_PAYE_PAYMENT", "M12")] == date(2027, 4, 22)
+    assert rows[("P60", "ANNUAL")] == date(2027, 5, 31)
+    assert all(d.weekday() < 5 for (t, _k), d in rows.items() if t == "UK_PAYE_PAYMENT")
+
+
+# ── France Bugs 24 / 25 (2026-12-16): PAS statement, bulletin de paie, certificat de travail, DSN calendar ──────────
+
+def _seed_fr_template(db, template_key, creator, approver):
+    from scripts.seed_statutory_report_templates import _fr_catalogue_templates, _seed_template
+
+    t = _fr_catalogue_templates()[template_key]
+    template = _seed_template(db, template_key=template_key, name=t["name"], report_type=t["report_type"], country="FR",
+                              reporting_year="2026", document_scope=t["scope"], components=t["components"],
+                              description=t["description"])
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def _fr_payslip(db, organization_id, employee, pay_date, *, status="Approved", net_imposable="3966.84", pas_base="3966.84",
+                withheld="472.05", rate_type="NEUTRAL", rate_pct="11.90"):
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status=status)
+    db.add(run)
+    db.commit()
+    item = PayslipItem(payroll_run_id=run.id, employee_id=employee.id, organization_id=organization_id,
+                       employee_name=employee.name, country_code="FR", gross_pay=4833.33, tds=float(withheld),
+                       net_pay=3357.08, total_deductions=1476.25,
+                       fr_calculation_snapshot={"net_imposable": net_imposable, "bases": {"pas": pas_base},
+                                                "pas": {"withheld": withheld, "rate_type": rate_type, "rate_pct": rate_pct},
+                                                "net_a_payer": "3357.08", "contributions": []})
+    db.add(item)
+    db.commit()
+    return run, item
+
+
+def _fr_employee(db, organization_id, code, name, **fields):
+    from app.modules.payroll.models import PayrollEmployee
+
+    employee = PayrollEmployee(organization_id=organization_id, employee_code=code, name=name, country_code="FR",
+                               compliance_fields={"nir": "185057800608436"}, **fields)
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    return employee
+
+
+def test_fr_seeded_templates_pass_the_allow_lists(db, organization):
+    creator = _make_user(db, "creator_frseed@test.example.com")
+    approver = _make_user(db, "approver_frseed@test.example.com")
+    for key in ("FR-PAS-MONTHLY", "FR-BULLETIN-DE-PAIE", "FR-CERTIFICAT-DE-TRAVAIL"):
+        template = _seed_fr_template(db, key, creator, approver)
+        assert template.status == "Active" and template.jurisdiction_country == "FR"
+
+
+def test_fr_pas_statement_reads_the_frozen_calculation_for_the_month(db, organization):
+    creator = _make_user(db, "creator_frpas@test.example.com")
+    approver = _make_user(db, "approver_frpas@test.example.com")
+    _make_company(db, organization.id, country="FR")
+    hugo = _fr_employee(db, organization.id, "FRP1", "Hugo Petit")
+    chloe = _fr_employee(db, organization.id, "FRP2", "Chloé Durand")
+    _fr_payslip(db, organization.id, hugo, date(2026, 7, 31))
+    _fr_payslip(db, organization.id, chloe, date(2026, 7, 31), net_imposable="3800", pas_base="3800", withheld="447.34",
+                rate_type="PERSONALIZED", rate_pct="11.77")
+    _fr_payslip(db, organization.id, hugo, date(2026, 7, 15), status="Draft")          # not finalized
+    _fr_payslip(db, organization.id, hugo, date(2026, 8, 31))                          # next month
+
+    report = service.generate_fr_pas_statement(
+        db, organization.id, _seed_fr_template(db, "FR-PAS-MONTHLY", creator, approver).id, 2026, 7, actor_id=creator.id)
+    rows = {r["employeeName"]: r for r in report.rendered_data["employeeRows"]}
+    assert rows["Hugo Petit"]["pasWithheld"] == 472.05 and rows["Hugo Petit"]["rateType"] == "NEUTRAL"
+    assert rows["Chloé Durand"]["ratePct"] == 11.77 and rows["Chloé Durand"]["netImposable"] == 3800.0
+    assert report.rendered_data["employerTotals"]["total_pas_withheld"] == round(472.05 + 447.34, 2)
+    assert report.rendered_data["dueDate"] == "2026-08-17"                      # Sat 15 Aug -> Mon 17 Aug
+
+
+def test_fr_certificat_de_travail_needs_a_leaving_date_and_masks_the_nir(db, organization):
+    creator = _make_user(db, "creator_frcert@test.example.com")
+    approver = _make_user(db, "approver_frcert@test.example.com")
+    _make_company(db, organization.id, country="FR")
+    template = _seed_fr_template(db, "FR-CERTIFICAT-DE-TRAVAIL", creator, approver)
+    still_employed = _fr_employee(db, organization.id, "FRC1", "Zoé Mercier", date_of_joining=date(2024, 10, 7))
+    with pytest.raises(BadRequestException, match="no leaving date"):
+        service.generate_fr_certificat_travail(db, organization.id, template.id, still_employed.id, actor_id=creator.id)
+
+    left = _fr_employee(db, organization.id, "FRC2", "Hugo Petit", designation="Account Executive",
+                        date_of_joining=date(2024, 10, 7), date_of_leaving=date(2026, 11, 30))
+    report = service.generate_fr_certificat_travail(db, organization.id, template.id, left.id, actor_id=creator.id)
+    assert report.rendered_data["employment"] == {"startDate": "2024-10-07", "endDate": "2026-11-30"}
+    assert report.rendered_data["employee"]["jobTitle"] == "Account Executive"
+    assert report.rendered_data["employee"]["nir"] == "1**********8436"
+    assert "185057800608436" not in str(report.rendered_data)
+
+
+def test_fr_filing_calendar_2026_has_the_dsn_deadline():
+    """Bug 25: no France due dates were seeded at all."""
+    from scripts.seed_statutory_report_templates import fr_filing_calendar_2026
+
+    rows = {(r[0], r[1]): (r[2], r[3]) for r in fr_filing_calendar_2026()}
+    assert len(rows) == 24
+    assert rows[("FR_DSN_SUMMARY", "2026-01")][1] == rows[("FR_PAS_MONTHLY", "2026-01")][1] == date(2026, 2, 16)
+    assert rows[("FR_PAS_MONTHLY", "2026-03")][1] == date(2026, 4, 15)
+    assert rows[("FR_DSN_SUMMARY", "2026-12")][1] == date(2027, 1, 15)
+    assert "the 5th for M5 employers" in rows[("FR_DSN_SUMMARY", "2026-05")][0]
+    assert all(d.weekday() < 5 for _label, d in rows.values())
+
+
+
+# ── India Forms 130 / 138, TDS deposit ledger and calendar (India Standard
+# Prompt, 2026-12-17) ──────────────────────────────────────────────────────
+
+def _in_payslip(db, organization_id, employee_id, pay_date, tds, status="Approved", pan="ABCDE1234F",
+                gross=50000, name="Quarter Employee", snapshot=None):
+    from app.modules.payroll.models import PayrollRun, PayslipItem
+
+    run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date.replace(day=1),
+                     period_end=pay_date, pay_date=pay_date, status=status)
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    item = PayslipItem(payroll_run_id=run.id, employee_id=employee_id, organization_id=organization_id,
+                       employee_name=name, country_code="IN", pan=pan, gross_pay=gross, tds=tds,
+                       surcharge=Decimal("0"), cess=Decimal(str(tds)) * Decimal("0.04") / Decimal("1.04"),
+                       total_deductions=0, net_pay=gross, in_calculation_snapshot=snapshot)
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return run, item
+
+
+def _in_employee(db, organization_id, code, name=None):
+    from app.modules.payroll.models import PayrollEmployee
+
+    employee = PayrollEmployee(organization_id=organization_id, employee_code=code, name=name or f"Employee {code}",
+                               country_code="IN", pan="ABCDE1234F")
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+    return employee
+
+
+def test_india_form_130_full_year_from_finalized_payslips_kept_per_year(db, organization):
+    from app.modules.payroll.models import PayslipRevision
+
+    creator = _make_user(db, "creator_in130full@test.example.com")
+    approver = _make_user(db, "approver_in130full@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "IN130", "Meera Iyer")
+    snapshot = {"regime": "new", "annualGross": "600000", "standardDeduction": "75000", "taxableIncome": "525000",
+                "taxBeforeRebate": "11250", "rebate87a": "11250", "annualTax": "0", "annualSurcharge": "0",
+                "annualCess": "0", "annualNetLiability": "0", "projectionMethod": "MONTHLY_GROSS_X12"}
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("1000"))
+    _in_payslip(db, organization.id, employee.id, date(2026, 5, 31), Decimal("1000"))
+    _r, cancelled = _in_payslip(db, organization.id, employee.id, date(2026, 6, 30), Decimal("7777"))
+    db.add(PayslipRevision(organization_id=organization.id, payslip_id=cancelled.id, action="cancelled",
+                           reason="Issued in error"))
+    db.commit()
+    _in_payslip(db, organization.id, employee.id, date(2026, 6, 30), Decimal("1200"), snapshot=snapshot)
+    _in_payslip(db, organization.id, employee.id, date(2026, 7, 31), Decimal("8888"), status="Draft")
+    _in_payslip(db, organization.id, employee.id, date(2027, 4, 30), Decimal("500"))   # tax year 2027-28
+
+    template = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-FULLYEAR")
+    first = service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27", actor_id=creator.id)
+    data = first.rendered_data["employees"][0]
+    # Draft run, the cancelled payslip and next year's payslip are all left out.
+    assert [m["month"] for m in data["partA"]["monthly"]] == ["2026-04", "2026-05", "2026-06"]
+    assert data["values"]["tds"] == 3200.0
+    assert data["partA"]["employeePan"] != "ABCDE1234F"          # masked
+    assert data["partB"]["taxableIncome"] == 525000.0
+    assert data["partB"]["regime"] == "new"
+    assert first.rendered_data["reconciliation"]["notDeposited"] == 3200.0   # no challans recorded yet
+    assert first.scope_key == f"EMPLOYEE:{employee.id}:2026-27"
+
+    second = service.generate_india_form_130(db, organization.id, template.id, employee.id, "2027-28", actor_id=creator.id)
+    db.refresh(first)
+    assert first.status == "Generated"          # a new year never supersedes the earlier one
+    assert second.rendered_data["employees"][0]["values"]["tds"] == 500.0
+    assert second.rendered_data["employees"][0]["partB"] is None
+    assert any(v["code"] == "PART_B_NOT_RECORDED" for v in second.rendered_data["validation"])
+
+    third = service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27", actor_id=creator.id)
+    db.refresh(first)
+    assert first.status == "Superseded" and third.status == "Generated"
+
+
+def test_india_form_130_refuses_missing_tan_pan_or_bad_year(db, organization):
+    from app.modules.payroll.models import CompanyComplianceDetails
+
+    creator = _make_user(db, "creator_in130tan@test.example.com")
+    approver = _make_user(db, "approver_in130tan@test.example.com")
+    company = _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "IN130T")
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("1000"), pan=None)
+    template = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-TAN")
+
+    with pytest.raises(BadRequestException, match="tax year"):
+        service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-28")
+    employee.pan = None
+    db.commit()
+    with pytest.raises(BadRequestException, match="no PAN"):
+        service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27")
+    company.tax_no = ""
+    company.tax_identifiers = {"pan": "ABCDE1234F"}
+    db.commit()
+    with pytest.raises(BadRequestException, match="TAN is missing"):
+        service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27")
+    company.tax_identifiers = {"tan": "BLRA12345B", "pan": "ABCDE1234F"}
+    employee.pan = "ABCDE1234F"
+    db.commit()
+    generated = service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27")
+    assert generated.rendered_data["employees"][0]["partA"]["employerTan"] == "BLRA12345B"
+    assert db.query(CompanyComplianceDetails).count() == 1
+
+
+def test_india_form_138_deductee_rows_deposits_reconciliation_and_q4_annexure(db, organization):
+    creator = _make_user(db, "creator_in138full@test.example.com")
+    approver = _make_user(db, "approver_in138full@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    asha = _in_employee(db, organization.id, "A138", "Asha")
+    ravi = _in_employee(db, organization.id, "R138", "Ravi")
+    _in_payslip(db, organization.id, asha.id, date(2026, 10, 31), Decimal("1000"), name="Asha")
+    _in_payslip(db, organization.id, ravi.id, date(2026, 10, 31), Decimal("2000"), name="Ravi", pan=None)
+    _in_payslip(db, organization.id, asha.id, date(2026, 5, 31), Decimal("700"), name="Asha")   # Q1, annexure only
+
+    service.build_india_tds_liability(db, organization.id, 2026, 10)
+    ledger = service.list_india_tds_ledger(db, organization.id, "2026-27")
+    october = next(m for m in ledger["months"] if m["periodKey"] == "2026-10")
+    service.record_india_tds_challan(db, organization.id, october["id"], bsr_code="0510308", challan_serial="00042",
+                                     deposit_date=date(2026, 11, 5), tax_amount=Decimal("2500"))
+
+    template = _build_india_form_138_template(db, creator, approver, key="IN-FORM-138-FULL")
+    generated = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q3", actor_id=creator.id)
+    data = generated.rendered_data
+    assert generated.reporting_year == "2026-27"
+    assert [(r["employeeName"], r["tds"]) for r in data["deducteeRows"]] == [("Asha", 1000.0), ("Ravi", 2000.0)]
+    assert data["employer"]["total_tds"] == 3000.0
+    assert data["reconciliation"]["deposited"] == 2500.0
+    assert data["reconciliation"]["outstanding"] == 500.0
+    assert data["challans"][0]["cin"] == "05103080511202600042"
+    assert {v["code"] for v in data["validation"]} >= {"PAN_MISSING", "TDS_NOT_FULLY_DEPOSITED"}
+    assert data["annexure"] is None
+
+    # Q4 carries the annual salary annexure: every employee paid in the tax year.
+    q4 = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q4")
+    annexure = {a["employeeName"]: a["tds"] for a in q4.rendered_data["annexure"]}
+    assert annexure == {"Asha": 1700.0, "Ravi": 2000.0}
+
+    q1 = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q1")
+    assert q1.rendered_data["annexure"] is None
+    assert q1.rendered_data["reconciliation"]["months"][1]["status"] == "LEDGER_NOT_BUILT"
+
+
+def test_india_form_130_part_a_certificate_period_quarters_and_challan_rows(db, organization):
+    """Sample-PDF Phase 1: certificate no., period with employer (joined mid-year),
+    the quarter-wise summary, and the challan-wise table that splits a month's
+    deposit across its challans and adds up exactly."""
+    creator = _make_user(db, "creator_in130pa@test.example.com")
+    approver = _make_user(db, "approver_in130pa@test.example.com")
+    company = _make_company(db, organization.id, country="IN")
+    company.address = "Plot 42, HITEC City Road, Hyderabad"
+    db.commit()
+    employee = _in_employee(db, organization.id, "IN130P", "Ravi Reddy")
+    employee.designation = "Senior Software Engineer"
+    employee.address_line1 = "Flat 302, Green Valley"
+    employee.address_town = "Hyderabad"
+    employee.date_of_joining = date(2026, 7, 1)
+    db.commit()
+    _in_payslip(db, organization.id, employee.id, date(2026, 7, 31), Decimal("1000"), name="Ravi Reddy")
+    _in_payslip(db, organization.id, employee.id, date(2026, 10, 31), Decimal("1000"), name="Ravi Reddy")
+    service.build_india_tds_liability(db, organization.id, 2026, 7)
+    july = next(m for m in service.list_india_tds_ledger(db, organization.id, "2026-27")["months"]
+                if m["periodKey"] == "2026-07")
+    service.record_india_tds_challan(db, organization.id, july["id"], bsr_code="0510308", challan_serial="00162",
+                                     deposit_date=date(2026, 8, 6), tax_amount=Decimal("600"))
+    service.record_india_tds_challan(db, organization.id, july["id"], bsr_code="0510308", challan_serial="00163",
+                                     deposit_date=date(2026, 8, 7), tax_amount=Decimal("400"))
+
+    template = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-PARTA")
+    generated = service.generate_india_form_130(db, organization.id, template.id, employee.id, "2026-27")
+    data = generated.rendered_data["employees"][0]
+    part_a = data["partA"]
+    assert part_a["certificateNo"] == f"{organization.organization_code}/130/2026-27/IN130P"
+    assert (part_a["periodFrom"], part_a["periodTo"]) == ("2026-07-01", "2027-03-31")
+    quarters = {q["quarter"]: q for q in part_a["quarters"]}
+    assert list(quarters) == ["Q1", "Q2", "Q3", "Q4"]
+    assert (quarters["Q2"]["tdsDeducted"], quarters["Q2"]["tdsDeposited"]) == (1000.0, 1000.0)
+    assert (quarters["Q3"]["tdsDeducted"], quarters["Q3"]["tdsDeposited"]) == (1000.0, 0.0)
+    assert quarters["Q1"]["amountPaid"] == 0.0 and quarters["Q2"]["form138ReceiptNo"] is None
+    assert [(c["challanSerial"], c["taxDeposited"]) for c in part_a["challans"]] == [("00162", 600.0), ("00163", 400.0)]
+    assert data["details"]["employeeCode"] == "IN130P"
+    assert data["details"]["designation"] == "Senior Software Engineer"
+    assert data["details"]["employeeAddress"] == "Flat 302, Green Valley, Hyderabad"
+    assert data["details"]["employerAddress"] == "Plot 42, HITEC City Road, Hyderabad"
+    assert data["details"]["taxDepositedInWords"] == "Rupees One Thousand Only"
+
+
+def test_india_form_138_one_row_per_employee_interest_and_match_status(db, organization):
+    creator = _make_user(db, "creator_in138sum@test.example.com")
+    approver = _make_user(db, "approver_in138sum@test.example.com")
+    company = _make_company(db, organization.id, country="IN")
+    company.type = "Private Limited Company"
+    db.commit()
+    asha = _in_employee(db, organization.id, "SUN-1042", "Asha")
+    ravi = _in_employee(db, organization.id, "SUN-1015", "Ravi")
+    _in_payslip(db, organization.id, asha.id, date(2026, 10, 31), Decimal("1000"), name="Asha")
+    _in_payslip(db, organization.id, asha.id, date(2026, 11, 30), Decimal("1000"), name="Asha")
+    _in_payslip(db, organization.id, ravi.id, date(2026, 10, 31), Decimal("2000"), name="Ravi")
+    for month in (10, 11):
+        service.build_india_tds_liability(db, organization.id, 2026, month)
+    months = {m["periodKey"]: m for m in service.list_india_tds_ledger(db, organization.id, "2026-27")["months"]}
+    service.record_india_tds_challan(db, organization.id, months["2026-10"]["id"], bsr_code="0510308",
+                                     challan_serial="00173", deposit_date=date(2026, 11, 6), tax_amount=Decimal("3000"),
+                                     interest=Decimal("50"))
+    service.record_india_tds_challan(db, organization.id, months["2026-11"]["id"], bsr_code="0510308",
+                                     challan_serial="00096", deposit_date=date(2026, 12, 7), tax_amount=Decimal("1000"))
+
+    template = _build_india_form_138_template(db, creator, approver, key="IN-FORM-138-SUMMARY")
+    data = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q3").rendered_data
+    summary = {(s["employeeName"], s["employeeCode"]): (s["tds"], s["payslipCount"]) for s in data["deducteeSummary"]}
+    assert summary == {("Asha", "SUN-1042"): (2000.0, 2), ("Ravi", "SUN-1015"): (2000.0, 1)}
+    assert len(data["deducteeRows"]) == 3                       # the per-payslip detail stays
+    assert data["reconciliation"]["matchStatus"] == "MATCHED"
+    assert data["reconciliation"]["difference"] == 0.0
+    assert data["reconciliation"]["interestPaid"] == 50.0
+    assert data["details"]["deductorCategory"] == "Company (non-government)"
+    assert data["details"]["totalTdsInWords"] == "Rupees Four Thousand Only"
+
+    # Nothing deposited for the quarter -> not matched.
+    _in_payslip(db, organization.id, ravi.id, date(2026, 12, 31), Decimal("500"), name="Ravi")
+    again = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q3").rendered_data
+    assert again["reconciliation"]["matchStatus"] == "NOT_MATCHED"
+
+
+def test_india_form_settings_blank_by_default_then_shown_once_entered(db, organization):
+    """Sample-PDF Phase 2: signatory / place / CIT (TDS) address / category are
+    optional company settings. Blank: every form still generates, no warning
+    added. Entered: shown on Forms 130 and 138; an explicit category beats the
+    one read from the company type; a GSTIN in the main tax number is never the TAN."""
+    creator = _make_user(db, "creator_inp2@test.example.com")
+    approver = _make_user(db, "approver_inp2@test.example.com")
+    company = _make_company(db, organization.id, country="IN")
+    company.type = "Private Limited Company"
+    company.tax_identifiers = {"tan": "BLRA12345B"}
+    db.commit()
+    employee = _in_employee(db, organization.id, "INP2", "Asha")
+    _in_payslip(db, organization.id, employee.id, date(2026, 10, 31), Decimal("1000"), name="Asha")
+    f130 = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-P2")
+    f138 = _build_india_form_138_template(db, creator, approver, key="IN-FORM-138-P2")
+
+    blank = service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27").rendered_data
+    details = blank["employees"][0]["details"]
+    assert (details["signatoryName"], details["signatoryPlace"], details["citTdsAddress"]) == (None, None, None)
+    assert not any("signator" in v["message"].lower() for v in blank["validation"])
+    blank138 = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q3").rendered_data
+    assert blank138["details"]["deductorCategory"] == "Company (non-government)"   # from the company type
+
+    company.tax_identifiers = {"tan": "BLRA12345B", "signatory_name": "Meena Krishnan, CA",
+                               "signatory_designation": "Manager - Payroll", "signatory_place": "Hyderabad",
+                               "cit_tds_address": "Aayakar Bhavan, Hyderabad - 500004",
+                               "deductor_category": "OTHERS"}
+    db.commit()
+    filled = service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27").rendered_data
+    details = filled["employees"][0]["details"]
+    assert details["signatoryName"] == "Meena Krishnan, CA"
+    assert details["signatoryDesignation"] == "Manager - Payroll"
+    assert details["citTdsAddress"] == "Aayakar Bhavan, Hyderabad - 500004"
+    filled138 = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q3").rendered_data
+    assert filled138["details"]["deductorCategory"] == "Others"
+    assert filled138["details"]["signatoryPlace"] == "Hyderabad"
+
+    # A GSTIN mirrored into the main tax number is not a TAN.
+    company.tax_identifiers = {}
+    company.tax_no = "36AAACI1234F1Z9"
+    db.commit()
+    with pytest.raises(BadRequestException, match="TAN is missing"):
+        service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27")
+
+
+def test_india_tax_identifier_schema_tan_and_optional_form_settings():
+    from app.core.jurisdiction import primary_tax_value, validate_tax_identifiers
+
+    normalized, errors = validate_tax_identifiers("IN", {
+        "tan": "BLRA12345B", "signatory_name": "Meena Krishnan, CA", "signatory_place": "Hyderabad",
+        "cit_tds_address": "Aayakar Bhavan, Basheerbagh, Hyderabad - 500004", "deductor_category": "GOVERNMENT",
+    })
+    assert errors == []
+    assert normalized["tan"] == "BLRA12345B" and normalized["deductor_category"] == "GOVERNMENT"
+    # Blank settings are simply not stored — nothing is required.
+    assert validate_tax_identifiers("IN", {"signatory_name": "", "tan": ""}) == ({}, [])
+    _n, errors = validate_tax_identifiers("IN", {"tan": "BLR12345", "signatory_name": "<script>",
+                                                  "deductor_category": "PSU"})
+    assert {e["key"] for e in errors} == {"tan", "signatory_name", "deductor_category"}
+    # A form setting is never mirrored as the organisation's main tax number.
+    assert primary_tax_value("IN", {"signatory_name": "Meena Krishnan"}) is None
+    assert primary_tax_value("IN", {"tan": "BLRA12345B", "signatory_name": "Meena"}) == "BLRA12345B"
+
+
+def test_india_deductor_category_maps_only_clear_company_types():
+    assert service._india_deductor_category("Private Limited Company") == "Company (non-government)"
+    assert service._india_deductor_category("Central Government") == "Government"
+    assert service._india_deductor_category("Non-government organisation") is None
+    assert service._india_deductor_category("LLP") == "Firm"
+    assert service._india_deductor_category("Trust") is None
+    assert service._india_deductor_category(None) is None
+
+
+def test_india_form_138_figures_ignore_template_source_column(db, organization):
+    """Presentation only: a Super Admin who points a field at another column changes
+    its label / place, never the figure the backend computes."""
+    creator = _make_user(db, "creator_in138pres@test.example.com")
+    approver = _make_user(db, "approver_in138pres@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "P138")
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("1000"), gross=90000)
+    template = service.upsert_report_template(
+        db, ReportTemplateUpsert(templateKey="IN-FORM-138-PRES", name="Form 138", reportType="FORM_138",
+                                 jurisdictionCountry="IN", reportingYear="2026-27"), actor_id=creator.id)
+    tax = service.upsert_report_component(
+        db, template.id, ReportTemplateComponentUpsert(componentKey="tax", label="Tax"), actor_id=creator.id)
+    service.upsert_report_field(
+        db, tax.id, ReportTemplateFieldUpsert(fieldKey="total_tds", label="Renamed by Super Admin", fieldType="currency",
+                                              dataSourceKind="PAYSLIP_ITEM", sourceColumn="gross_pay"),
+        actor_id=creator.id)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    generated = service.generate_india_form_138(db, organization.id, template.id, "2026-27", "Q1")
+    assert generated.rendered_data["employer"]["total_tds"] == 1000.0
+    labels = [f["label"] for c in generated.rendered_data["templateSnapshot"]["components"] for f in c["fields"]]
+    assert labels == ["Renamed by Super Admin"]
+
+
+def test_india_tds_ledger_accrues_once_records_and_reverses_challans(db, organization):
+    from app.modules.organizations.models import Organization
+
+    _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "L138")
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("1000"))
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("9999"), status="Review")
+
+    first = service.build_india_tds_liability(db, organization.id, 2026, 4)
+    again = service.build_india_tds_liability(db, organization.id, 2026, 4)
+    assert first["tdsDeducted"] == again["tdsDeducted"] == 1000.0     # never counted twice
+    assert first["dueDate"] == "2026-05-07" and first["status"] == "ACCRUED"
+    _in_payslip(db, organization.id, employee.id, date(2026, 4, 30), Decimal("500"))   # a late finalized run
+    assert service.build_india_tds_liability(db, organization.id, 2026, 4)["tdsDeducted"] == 1500.0
+
+    with pytest.raises(BadRequestException, match="BSR"):
+        service.record_india_tds_challan(db, organization.id, first["id"], bsr_code="123", challan_serial="00001",
+                                         deposit_date=date(2026, 5, 6), tax_amount=Decimal("100"))
+    part = service.record_india_tds_challan(db, organization.id, first["id"], bsr_code="0510308", challan_serial="00001",
+                                            deposit_date=date(2026, 5, 9), tax_amount=Decimal("1000"))
+    assert part["status"] == "PART_PAID" and part["outstanding"] == 500.0
+    assert part["challans"][0]["late"] is True                         # after the 7 May due date
+    with pytest.raises(BadRequestException, match="already recorded"):
+        service.record_india_tds_challan(db, organization.id, first["id"], bsr_code="0510308", challan_serial="00001",
+                                         deposit_date=date(2026, 5, 9), tax_amount=Decimal("1000"))
+    reversed_view = service.reverse_india_tds_challan(db, organization.id, part["challans"][0]["id"], "Wrong amount")
+    assert reversed_view["deposited"] == 0.0 and reversed_view["status"] == "ACCRUED"
+    with pytest.raises(BadRequestException, match="already reversed"):
+        service.reverse_india_tds_challan(db, organization.id, part["challans"][0]["id"], "Again")
+    paid = service.record_india_tds_challan(db, organization.id, first["id"], bsr_code="0510308", challan_serial="00001",
+                                            deposit_date=date(2026, 5, 9), tax_amount=Decimal("1500"))
+    assert paid["status"] == "PAID" and paid["outstanding"] == 0.0
+
+    other = Organization(organization_name="Other Org", organization_code="OTHERIN")
+    db.add(other)
+    db.commit()
+    with pytest.raises(NotFoundException):
+        service.record_india_tds_challan(db, other.id, first["id"], bsr_code="0510308", challan_serial="00009",
+                                         deposit_date=date(2026, 5, 9), tax_amount=Decimal("1"))
+    assert service.list_india_tds_ledger(db, other.id, "2026-27")["months"] == []
+
+
+def test_india_tds_due_dates_follow_rule_218_without_weekend_moves():
+    assert service.india_tds_due_date(2026, 4) == date(2026, 5, 7)
+    assert service.india_tds_due_date(2026, 12) == date(2027, 1, 7)
+    assert service.india_tds_due_date(2027, 3) == date(2027, 4, 30)
+    assert service.india_tds_due_date(2026, 5) == date(2026, 6, 7)   # a Sunday, not moved
+    assert service.india_fy_bounds("2026-27") == (date(2026, 4, 1), date(2027, 3, 31))
+    with pytest.raises(BadRequestException):
+        service.india_fy_bounds("2026")
+
+
+def test_filing_calendar_upsert_saves_payment_date_variation_and_adjustment(db):
+    from app.modules.payroll.schemas import FilingCalendarUpsert
+
+    base = dict(jurisdictionCountry="IN", reportType="FORM_138", reportingYear="2026-27", periodKey="Q3",
+                periodLabel="October-December")
+    row = service.upsert_filing_calendar_entry(db, FilingCalendarUpsert(
+        **base, dueDate=date(2027, 2, 15), paymentDueDate=date(2027, 1, 7), variation="EXTENDED",
+        originalDueDate=date(2027, 1, 31), adjustmentSource="CBDT Circular (example)"))
+    assert (row.payment_due_date, row.variation) == (date(2027, 1, 7), "EXTENDED")
+    assert (row.original_due_date, row.adjustment_source) == (date(2027, 1, 31), "CBDT Circular (example)")
+    # A caller that does not send them (an older form, a seed) keeps what is stored.
+    again = service.upsert_filing_calendar_entry(db, FilingCalendarUpsert(**base, dueDate=date(2027, 2, 15)))
+    assert again.id == row.id and again.payment_due_date == date(2027, 1, 7) and again.original_due_date == date(2027, 1, 31)
+    with pytest.raises(BadRequestException, match="original statutory date"):
+        service.upsert_filing_calendar_entry(db, FilingCalendarUpsert(**base, dueDate=date(2027, 2, 15),
+                                                                      originalDueDate=date(2027, 1, 31)))
+
+
+def test_india_form_138_filing_receipts_recorded_reversed_and_shown_on_forms(db, organization):
+    """Sample-PDF Phase 4: the Form 138 acknowledgement (receipt / token number)
+    is recorded per quarter — one REGULAR, then CORRECTIONs; a wrong entry is
+    reversed, never edited. Form 130's quarter table shows the original
+    statement's receipt number and Form 138 shows its quarter's filing."""
+    from datetime import timedelta
+    from app.modules.payroll.models import PayrollInForm138Filing
+
+    creator = _make_user(db, "creator_in138f@test.example.com")
+    approver = _make_user(db, "approver_in138f@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "IN138F", "Meera")
+    _in_payslip(db, organization.id, employee.id, date(2026, 7, 31), Decimal("1000"), name="Meera")
+
+    record = lambda **kw: service.record_india_form138_filing(db, organization.id, **{  # noqa: E731
+        "tax_year": "2026-27", "quarter": "Q2", "statement_type": "REGULAR", "receipt_no": "QVBTRK123456789",
+        "filing_date": date(2026, 10, 30), **kw})
+    with pytest.raises(BadRequestException, match="REGULAR\\) statement for Q2 2026-27 first"):
+        record(statement_type="CORRECTION")
+    with pytest.raises(BadRequestException, match="6 to 20 letters or digits"):
+        record(receipt_no="12-34")
+    with pytest.raises(BadRequestException, match="cannot be in the future"):
+        record(filing_date=date.today() + timedelta(days=1))
+    with pytest.raises(BadRequestException, match="before the quarter starts"):
+        record(filing_date=date(2026, 6, 30))
+
+    wrong = record(receipt_no="999999999999999")
+    with pytest.raises(BadRequestException, match="already recorded"):
+        record()
+    wrong_id = wrong["quarters"][1]["regular"]["id"]
+    service.reverse_india_form138_filing(db, organization.id, wrong_id, "Typed the wrong token")
+    with pytest.raises(BadRequestException, match="already reversed"):
+        service.reverse_india_form138_filing(db, organization.id, wrong_id, "again")
+    record(quarter="q2", receipt_no="qvbtrk123456789")                       # normalised to upper case
+    listing = record(statement_type="CORRECTION", receipt_no="QVBTRK987654321", filing_date=date(2026, 11, 20))
+    q2 = listing["quarters"][1]
+    assert q2["regular"]["receiptNo"] == "QVBTRK123456789"
+    assert [c["receiptNo"] for c in q2["corrections"]] == ["QVBTRK987654321"]
+    assert q2["latestReceiptNo"] == "QVBTRK987654321"
+    assert len(listing["history"]) == 4                                         # wrong, its reversal, regular, correction
+    assert db.query(PayrollInForm138Filing).count() == 4                        # nothing deleted
+    with pytest.raises(BadRequestException, match="CORRECTION entries before the original"):
+        service.reverse_india_form138_filing(db, organization.id, q2["regular"]["id"], "no")
+    # Another organization sees nothing.
+    assert all(q["regular"] is None for q in service.list_india_form138_filings(db, organization.id + 999, "2026-27")["quarters"])
+
+    f130 = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-RCPT")
+    quarters = {q["quarter"]: q for q in service.generate_india_form_130(
+        db, organization.id, f130.id, employee.id, "2026-27").rendered_data["employees"][0]["partA"]["quarters"]}
+    assert quarters["Q2"]["form138ReceiptNo"] == "QVBTRK123456789"              # the original statement's number
+    assert quarters["Q1"]["form138ReceiptNo"] is None
+
+    f138 = _build_india_form_138_template(db, creator, approver, key="IN-FORM-138-RCPT")
+    data = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q2").rendered_data
+    assert data["details"]["originalReceiptNo"] == "QVBTRK123456789"
+    assert data["details"]["originalFilingDate"] == "2026-10-30"
+    assert [c["receiptNo"] for c in data["filing"]["corrections"]] == ["QVBTRK987654321"]
+    q3 = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q3").rendered_data
+    assert q3["details"]["originalReceiptNo"] is None and q3["filing"]["regular"] is None   # not filed: blank, no error
+
+
+def test_india_form_130_part_b_eighteen_lines_from_records_and_recorded_computation(db, organization):
+    """Sample-PDF Phase 5: Part B in 18 lines. Lines 1-9 from actual pay and the
+    Form 123 / 124 / 122 records, 10-17 as recorded on the payslip (what TDS
+    used), 18 = 16 - Part A. Records agreeing with the computation -> no warning;
+    a claim approved after the last payroll -> PART_B_DIFFERS, line 10 unchanged.
+    No recorded computation -> lines 4-6, 8, 10-16 'not recorded' (None), never 0."""
+    from app.modules.payroll.models import EmployeeBenefitValuation, SalaryTdsClaim
+
+    creator = _make_user(db, "creator_in130b@test.example.com")
+    approver = _make_user(db, "approver_in130b@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    ravi = _in_employee(db, organization.id, "IN130B", "Ravi")
+    ravi.tax_regime = "old"
+    db.add_all([
+        EmployeeBenefitValuation(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                                 benefit_type="CAR", taxable_value=Decimal("48000"), status="Issued"),
+        SalaryTdsClaim(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                       claim_type="HRA_EXEMPTION", claimed_amount=Decimal("312000"), approved_amount=Decimal("240000"),
+                       status="Approved"),
+        SalaryTdsClaim(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                       claim_type="SECTION_80C", claimed_amount=Decimal("150000"), status="Approved"),
+        SalaryTdsClaim(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                       claim_type="SECTION_80D", claimed_amount=Decimal("25000"), status="Approved"),
+        SalaryTdsClaim(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                       claim_type="SECTION_80E", claimed_amount=Decimal("9000"), status="Rejected"),
+    ])
+    db.commit()
+    snapshot = {"regime": "old", "projectionMethod": "MONTHLY_GROSS_X12", "annualGross": "1200000",
+                "perquisites": "48000", "standardDeduction": "50000", "professionalTaxDeducted": "2400",
+                "claimsDeducted": "415000", "employerNpsExempt": "0", "otherIncome": "0", "priorEmployerTds": "0",
+                "taxableIncome": "780600", "taxBeforeRebate": "68620", "rebate87a": "0", "annualTax": "68620",
+                "annualSurcharge": "0", "annualCess": "2744.80", "annualNetLiability": "71364.80"}
+    _in_payslip(db, organization.id, ravi.id, date(2026, 9, 30), Decimal("35000"), gross=600000, name="Ravi")
+    _in_payslip(db, organization.id, ravi.id, date(2026, 10, 31), Decimal("35000"), gross=600000, name="Ravi",
+                snapshot=snapshot)
+    template = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-PARTB18")
+
+    def generate():
+        data = service.generate_india_form_130(db, organization.id, template.id, ravi.id, "2026-27").rendered_data
+        return data, data["employees"][0]["partBLines"]
+
+    data, lines = generate()
+    main = {l["no"]: l["amount"] for l in lines if not l.get("sub")}
+    assert (main["1(a)"], main["1(b)"], main["1(c)"], main["1(d)"]) == (1200000.0, 48000.0, 0.0, 1248000.0)
+    assert (main["2"], main["3"], main["4(a)"], main["4(b)"], main["5"], main["6"]) == (
+        240000.0, 1008000.0, 50000.0, 2400.0, 52400.0, 955600.0)
+    assert (main["7(a)"], main["7(b)"], main["8"], main["9"]) == (0.0, 0.0, 955600.0, 175000.0)
+    assert [(l["particulars"], l["amount"]) for l in lines if l.get("sub")] == [("Section 80C", 150000.0),
+                                                                              ("Section 80D", 25000.0)]
+    assert (main["10"], main["11"], main["13"], main["14"], main["16"], main["17"], main["18"]) == (
+        780600.0, 68620.0, 2744.8, 71364.8, 71364.8, 70000.0, 1364.8)
+    assert not any(v["code"] == "PART_B_DIFFERS" for v in data["validation"])
+    assert (data["employerTotals"]["net_tax_payable"], data["employerTotals"]["tax_payable_or_refundable"]) == (71364.8, 1364.8)
+
+    # A claim approved after the last payroll: records move, the recorded computation does not.
+    db.add(SalaryTdsClaim(organization_id=organization.id, employee_id=ravi.id, tax_year="2026-27",
+                          claim_type="SECTION_80CCD_1B", claimed_amount=Decimal("50000"), status="Approved"))
+    db.commit()
+    data, lines = generate()
+    main = {l["no"]: l["amount"] for l in lines if not l.get("sub")}
+    assert main["9"] == 225000.0 and main["10"] == 780600.0
+    assert any(v["code"] == "PART_B_DIFFERS" for v in data["validation"])
+
+    # New regime, no recorded computation anywhere: claims don't apply, tax lines not recorded.
+    meera = _in_employee(db, organization.id, "IN130N", "Meera")
+    _in_payslip(db, organization.id, meera.id, date(2026, 10, 31), Decimal("1000"), gross=80000, name="Meera")
+    data = service.generate_india_form_130(db, organization.id, template.id, meera.id, "2026-27").rendered_data
+    main = {l["no"]: l["amount"] for l in data["employees"][0]["partBLines"] if not l.get("sub")}
+    assert (main["1(d)"], main["2"], main["9"]) == (80000.0, 0.0, None)
+    assert all(main[k] is None for k in ("4(a)", "5", "6", "8", "10", "14", "16", "18"))
+    assert main["17"] == 1000.0
+    assert not any(v["code"] == "PART_B_DIFFERS" for v in data["validation"])
+
+
+def test_india_form_pdfs_form_layout_full_pan_and_superseded_still_download(db, organization):
+    """Sample-PDF Phase 6: India Forms 130 / 138 as form-style PDFs read from the
+    stored report — header band, lettered sections, ₹ Indian grouping with Nil,
+    verification and the internal-copy footer. The employee's full PAN is on the
+    PDF only (the stored report keeps it masked). A superseded report still
+    downloads; another country's report is refused."""
+    import io
+
+    from pypdf import PdfReader
+    from app.modules.payroll import india_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+    from app.modules.payroll.india_form_pdf import inr
+
+    assert (inr(148200), inr(0), inr(None), inr(1234567.5), inr(-500)) == (
+        "₹ 1,48,200", "Nil", "-", "₹ 12,34,567.50", "(₹ 500)")
+
+    creator = _make_user(db, "creator_inpdf@test.example.com")
+    approver = _make_user(db, "approver_inpdf@test.example.com")
+    company = _make_company(db, organization.id, country="IN")
+    company.tax_identifiers = {**(company.tax_identifiers or {}), "signatory_name": "Lakshmi Rao",
+                               "signatory_designation": "Finance Manager", "signatory_place": "Hyderabad"}
+    employee = _in_employee(db, organization.id, "INPDF1", "Ravi Kumar")
+    employee.pan = "ABCDE1234F"
+    db.commit()
+    _in_payslip(db, organization.id, employee.id, date(2026, 7, 31), Decimal("148200"), gross=1100000,
+                name="Ravi Kumar", pan="ABCDE1234F")
+
+    f130 = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-PDF")
+    first = service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27")
+    stored = str(first.rendered_data)
+    assert "ABCDE1234F" not in stored                                  # masked everywhere it is stored
+
+    def text_of(report):
+        reader = PdfReader(io.BytesIO(india_form_pdf.india_form_pdf_bytes(db, organization.id, report)))
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+    text = text_of(first)
+    for expected in ("FORM 130", "Replaces Form 16", "2026-27", "ABCDE1234F", "A.", "B.", "Verification",
+                     "Lakshmi Rao", "Finance Manager", "Internal working copy", "1,48,200", "Nil"):
+        assert expected in text, expected
+
+    service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27")   # supersedes the first
+    db.refresh(first)
+    assert first.status == "Superseded" and "SUPERSEDED" in text_of(first)
+
+    f138 = _build_india_form_138_template(db, creator, approver, key="IN-FORM-138-PDF")
+    q2 = service.generate_india_form_138(db, organization.id, f138.id, "2026-27", "Q2")
+    text = text_of(q2)
+    for expected in ("FORM 138", "Replaces Form 24Q", "Q2", "Deductee-wise breakup", "ABCDE1234F", "Reconciliation"):
+        assert expected in text, expected
+
+    other = GeneratedReport(organization_id=organization.id, report_template_id=f130.id, template_version="1",
+                            report_type="P60", status="Generated", rendered_data={})
+    with pytest.raises(BadRequestException, match="not an India Form"):
+        india_form_pdf.india_form_pdf_bytes(db, organization.id, other)

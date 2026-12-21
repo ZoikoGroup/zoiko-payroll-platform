@@ -28,6 +28,9 @@ const GENERIC_DEDUCTION_FIELDS = [
 ];
 
 export const OTHER_DEDUCTIONS_ID = "other-deductions";
+// A country whose whole residual is ONE known amount names it instead of "Other deductions" (Bug 12, 2026-12-16:
+// Belgium's residual is the employee ONSS after the social work bonus — the withholding is the income-tax column).
+const RESIDUAL_LABELS = { BE: "Employee ONSS (after work bonus)" };
 const EPS = 0.005;
 const num = (v) => Number(v) || 0;
 const cents = (v) => Math.round(v * 100) / 100;
@@ -44,16 +47,33 @@ const rawOf = (row) => row.raw || row;
 export function deductionColumnsFor(country, rows, explicitColumns = []) {
   const labels = getPayrollLabels(country);
   const calculated = rows.filter(isCalculated);
+  // A named line can stand for combined fields (Germany's four social-insurance branches "cover" monthlyPf / monthlyEsi,
+  // Bug 21): on that row the combined field is 0, so nothing is counted twice; a column no row still needs is dropped.
+  const covered = (row, field) => (rawOf(row).deductionLines || []).some((l) => (l.covers || []).includes(field));
+  const fieldValue = (row, field) => (covered(row, field) ? 0 : num(rawOf(row)[field]));
+  const stillNeeded = (field) => !calculated.length || calculated.some((r) => !covered(r, field));
   let columns;
   if (explicitColumns.length) {
-    columns = explicitColumns.map((c) => ({ ...c, value: (row) => num(rawOf(row)[c.previewField]) }));
+    columns = explicitColumns.filter((c) => stillNeeded(c.previewField))
+      .map((c) => ({ ...c, value: (row) => fieldValue(row, c.previewField) }));
   } else {
     const generic = GENERIC_DEDUCTION_FIELDS
-      .filter((f) => calculated.some((r) => Math.abs(num(rawOf(r)[f.previewField])) > EPS))
+      .filter((f) => calculated.some((r) => Math.abs(fieldValue(r, f.previewField)) > EPS))
       .map((f) => ({ id: f.previewField, label: f.label || labels[f.labelKey], previewField: f.previewField,
-        value: (row) => num(rawOf(row)[f.previewField]) }));
+        value: (row) => fieldValue(row, f.previewField) }));
     columns = generic;
   }
+  // Named lines the API sends per row (deductionLines: Japan's health / pension / child-support / employment insurance /
+  // resident tax — Bug 13): one column each, in first-seen order, so they are not lumped into "Other deductions".
+  const lineAmount = (row, code) => num(((rawOf(row).deductionLines || []).find((l) => l.code === code) || {}).amount);
+  const lineColumns = [];
+  calculated.forEach((r) => (rawOf(r).deductionLines || []).forEach((l) => {
+    if (l && l.code && !columns.some((c) => c.id === l.code) && !lineColumns.some((c) => c.id === l.code)) {
+      lineColumns.push({ id: l.code, label: l.label, previewField: "deductionLines",
+        value: (row) => lineAmount(row, l.code) });
+    }
+  }));
+  columns.push(...lineColumns);
   // LOP (unpaid-leave) deduction is part of total deductions too.
   if (!columns.some((c) => c.previewField === "attendanceDeduction")
       && calculated.some((r) => num(rawOf(r).attendanceDeduction) > EPS)) {
@@ -66,7 +86,8 @@ export function deductionColumnsFor(country, rows, explicitColumns = []) {
   const named = (row) => namedColumns.reduce((s, c) => s + c.value(row), 0);
   const residual = (row) => cents(num(rawOf(row).monthlyContributions) - named(row));
   if (calculated.some((r) => residual(r) > EPS)) {
-    columns.push({ id: OTHER_DEDUCTIONS_ID, label: "Other deductions", previewField: "monthlyContributions",
+    columns.push({ id: OTHER_DEDUCTIONS_ID, label: RESIDUAL_LABELS[String(country || "").toUpperCase()] || "Other deductions",
+      previewField: "monthlyContributions",
       value: (row) => Math.max(0, residual(row)) });
   }
   return columns;

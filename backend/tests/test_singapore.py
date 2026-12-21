@@ -2154,7 +2154,7 @@ def test_statutory_template_seed_runs_and_seeds_both_singapore_outputs(db, monke
     seed.run()
     sg = {t.template_key: t for t in db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "SG")}
     assert {"SG-IR8A", "SG-SDL-MONTHLY", "SG-CPF-EZPAY"} <= set(sg)           # Phase 5: + the CPF EZPay file
-    assert len(sg) == 11                                                     # Phase 5.6: + 8 (test_singapore_phase56_admin.py)
+    assert len(sg) == 13                                                     # Phase 5.6: + 8; Bug 35: + Appendix 8A, payslip
     for template in (sg["SG-IR8A"], sg["SG-SDL-MONTHLY"], sg["SG-CPF-EZPAY"]):
         keys = [c.component_key for c in db.query(ReportTemplateComponent).filter(
             ReportTemplateComponent.report_template_id == template.id).order_by(ReportTemplateComponent.sort_order)]
