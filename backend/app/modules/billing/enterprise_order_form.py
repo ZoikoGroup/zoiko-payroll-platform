@@ -668,16 +668,18 @@ def _money(value) -> Optional[str]:
     return str(value) if value is not None else None
 
 
-def order_form_summaries(db: Session, today: Optional[date] = None) -> list[dict]:
+def order_form_summaries(db: Session, today: Optional[date] = None, include_test: bool = False) -> list[dict]:
     """Every order form with its contract status, value, invoices and the
     name of whoever recorded it - newest first."""
     from app.modules.billing.models import BillingDocument, BillingInvoice
     from app.modules.organizations.models import Organization
 
     today = today or date.today()
-    rows = (db.query(EnterpriseOrderForm, Organization)
-            .join(Organization, Organization.id == EnterpriseOrderForm.organization_id)
-            .order_by(EnterpriseOrderForm.created_at.desc()).all())
+    query = (db.query(EnterpriseOrderForm, Organization)
+             .join(Organization, Organization.id == EnterpriseOrderForm.organization_id))
+    if not include_test:                                   # A3: test organizations are hidden unless asked for
+        query = query.filter(Organization.is_test_org.is_(False))
+    rows = query.order_by(EnterpriseOrderForm.created_at.desc()).all()
     org_ids = [form.organization_id for form, _ in rows]
     subs = {s.organization_id: s for s in db.query(BillingSubscription)
             .filter(BillingSubscription.organization_id.in_(org_ids)).all()} if org_ids else {}
@@ -707,6 +709,7 @@ def order_form_summaries(db: Session, today: Optional[date] = None) -> list[dict
             "organization_id": form.organization_id,
             "organization_name": org.organization_name,
             "organization_code": org.organization_code,
+            "is_test_org": bool(org.is_test_org),
             "contract_reference": form.contract_reference,
             "negotiated_scale_limits": form.negotiated_scale_limits or {},
             "negotiated_price_terms": form.negotiated_price_terms or {},

@@ -64,7 +64,7 @@ export const createEntitlementOverride = (organizationId, payload) =>
 
 // ── Enterprise Order Forms (Step 6 / Part 12) ────────────────────────────
 
-export const listOrderForms = () => apiFetch("/api/super-admin/billing/order-forms");
+export const listOrderForms = (params) => apiFetch("/api/super-admin/billing/order-forms", { params });
 
 export const listOrderFormEligibleOrgs = () =>
   apiFetch("/api/super-admin/billing/order-form-eligible-orgs").then((data) => data.organizations || []);
@@ -299,3 +299,7 @@ export const updateIssuingEntity = (entity, reason) =>
 // ── QA 2026-12-15 diagnostics (read-only; billing/qa_diagnostics.py) ─────────────
 export const getCountryMismatchOrgs = () => apiFetch("/api/super-admin/billing/diagnostics/country-mismatch");
 export const getPlanChangesBeforeFix = () => apiFetch("/api/super-admin/billing/diagnostics/plan-changes-before-fix");
+
+// A3: mark / unmark an organization as a TEST organization (Super Admin only, needs a reason, audited).
+export const setTestOrgFlag = (organizationId, isTestOrg, reason) =>
+  apiFetch(`/api/super-admin/organizations/${organizationId}/test-flag`, { method: "PUT", body: { isTestOrg, reason } });

@@ -105,6 +105,7 @@ def list_all_subscriptions(
     renewal: Optional[str] = Query(None, description="'OVERDUE' for ACTIVE subscriptions past current_period_end"),
     signup_path: Optional[str] = Query(None, description="Filter by resolved signup path"),
     search: Optional[str] = Query(None, description="Search organization name, code or email"),
+    include_test: bool = Query(False, description="Include organizations a Super Admin marked as test organizations"),
     db: Session = Depends(get_db),
     _admin=Depends(get_current_super_admin),
 ):
@@ -121,6 +122,8 @@ def list_all_subscriptions(
     q = db.query(Organization, BillingSubscription).outerjoin(
         BillingSubscription, BillingSubscription.organization_id == Organization.id
     )
+    if not include_test:
+        q = q.filter(Organization.is_test_org.is_(False))
     if workspace_type:
         q = q.filter(Organization.workspace_type == workspace_type)
     if billing_classification:
@@ -239,6 +242,7 @@ def _build_subscription_registry_row(*, org, sub, comm, country_usage, dunning_r
         "organization_name": org.organization_name,
         "organization_code": org.organization_code,
         "organization_email": org.email,
+        "is_test_org": bool(org.is_test_org),
         "organization_created_at": _z(org.created_at),
         "duplicate_name_count": duplicate_name_count,
         "jurisdiction": org.country,
@@ -332,6 +336,7 @@ def revenue_collections(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     organization_id: Optional[int] = None,
+    include_test: bool = False,
     db: Session = Depends(get_db),
     _admin=Depends(get_current_super_admin),
 ):
@@ -348,6 +353,7 @@ def revenue_collections(
     return build_revenue_report(
         db, period=period, jurisdiction=jurisdiction, plan=plan, currency=currency,
         status=status, start_date=start_date, end_date=end_date, organization_id=organization_id,
+        include_test=include_test,
     )
 
 

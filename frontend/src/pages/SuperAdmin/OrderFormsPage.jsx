@@ -1,3 +1,4 @@
+import { IncludeTestToggle, TestBadge } from "../../components/superAdmin/TestOrgControls";
 import SendConfirmDialog from "../../components/superAdmin/SendConfirmDialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -276,11 +277,12 @@ export default function OrderFormsPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [recording, setRecording] = useState(false);
   const [openOrgId, setOpenOrgId] = useState(null);
+  const [includeTest, setIncludeTest] = useState(false);   // A3
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listOrderForms();
+      const res = await listOrderForms({ include_test: includeTest || undefined });
       setRows(res.order_forms || []);
       setLoaded(true);
     } catch (err) {
@@ -288,7 +290,7 @@ export default function OrderFormsPage() {
     } finally {
       setLoading(false);
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [includeTest]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load(); }, [load]); // eslint-disable-line react-hooks/set-state-in-effect
 
@@ -350,8 +352,9 @@ export default function OrderFormsPage() {
           >
             <RefreshCcw size={15} className={loading ? "animate-spin" : ""} /> Refresh
           </button>
-          <button type="button" onClick={() => setRecording(true)} className={primaryBtn}>
-            <Plus size={16} /> Record order form
+          <IncludeTestToggle checked={includeTest} onChange={setIncludeTest} />
+            <button type="button" onClick={() => setRecording(true)} className={primaryBtn}>
+            <Plus size={16} /> New order form
           </button>
         </div>
       </div>
@@ -425,7 +428,7 @@ export default function OrderFormsPage() {
                     className="cursor-pointer border-t border-border-light hover:bg-surface-muted/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
                   >
                     <td className="px-4 py-3">
-                      <p className="font-medium text-foreground">{r.organization_name}</p>
+                      <p className="font-medium text-foreground">{r.organization_name}<TestBadge show={r.is_test_org} /></p>
                       <p className="text-xs text-foreground-muted">{r.organization_code}</p>
                     </td>
                     <td className="px-4 py-3">
@@ -467,7 +470,7 @@ export default function OrderFormsPage() {
               <>
                 <p className="text-sm font-medium text-foreground">No order forms yet</p>
                 <p className="text-xs text-foreground-muted">Record a signed Enterprise contract to make an organization active on its terms.</p>
-                <button type="button" onClick={() => setRecording(true)} className={`${primaryBtn} mt-2`}><Plus size={16} /> Record order form</button>
+                <button type="button" onClick={() => setRecording(true)} className={`${primaryBtn} mt-2`}><Plus size={16} /> New order form</button>
               </>
             ) : (
               <>

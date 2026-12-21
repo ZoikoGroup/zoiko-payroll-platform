@@ -911,6 +911,7 @@ def _guard_contract_countries(db: Session, organization_id: int, limits: Optiona
 
 @router.get("/order-forms")
 def list_enterprise_order_forms(
+    include_test: bool = Query(False, description="Include test organizations"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -920,7 +921,7 @@ def list_enterprise_order_forms(
     whether the signed contract is on file and who recorded it."""
     from app.modules.billing.enterprise_order_form import order_form_summaries
 
-    items = order_form_summaries(db)
+    items = order_form_summaries(db, include_test=include_test)
     return {"order_forms": items, "total": len(items)}
 
 

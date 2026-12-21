@@ -22,6 +22,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { IncludeTestToggle, TestBadge } from "../../components/superAdmin/TestOrgControls";
 import BillingEmailsDrawer from "../../components/superAdmin/BillingEmailsDrawer";
 import PaymentTermsDialog from "../../components/superAdmin/PaymentTermsDialog";
 import BillingEmailSettingsDialog from "../../components/superAdmin/BillingEmailSettingsDialog";
@@ -230,7 +231,7 @@ function rowMatchesSearch(r, query) {
   return matchesSearch(query, [r.organization_name, r.organization_code, r.organization_email, r.plan_name, r.plan_code, r.jurisdiction]);
 }
 
-const FILTER_KEYS = ["segment", "search", "status", "plan", "jurisdiction", "workspace", "classification", "charge", "dunning", "currency", "limit", "renewal", "signup_path"];
+const FILTER_KEYS = ["test", "segment", "search", "status", "plan", "jurisdiction", "workspace", "classification", "charge", "dunning", "currency", "limit", "renewal", "signup_path"];
 
 export default function SubscriptionsBillingPage() {
   const { addToast } = useToast() || {};
@@ -258,6 +259,7 @@ export default function SubscriptionsBillingPage() {
 
   const f = Object.fromEntries(FILTER_KEYS.map((k) => [k, searchParams.get(k) || ""]));
   const segment = f.segment || "all";
+  const includeTest = f.test === "1";
 
   const setFilter = (key, value) => {
     setSearchParams((prev) => {
@@ -276,7 +278,7 @@ export default function SubscriptionsBillingPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await listAllSubscriptions({});
+      const res = await listAllSubscriptions({ include_test: includeTest || undefined });
       setRows(res.subscriptions || []);
       setLastUpdated(new Date());
     } catch (err) {
@@ -286,7 +288,7 @@ export default function SubscriptionsBillingPage() {
     } finally {
       setLoading(false);
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [includeTest]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load(); }, [load]); // eslint-disable-line react-hooks/set-state-in-effect
 
@@ -447,6 +449,7 @@ export default function SubscriptionsBillingPage() {
           <button type="button" onClick={exportCsv} disabled={loading} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted disabled:opacity-50">
             <Download size={15} /> Export CSV
           </button>
+          <IncludeTestToggle checked={includeTest} onChange={(v) => setFilter("test", v ? "1" : "")} />
           <button type="button" onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60">
             <RefreshCcw size={15} className={loading ? "animate-spin" : ""} /> {loading ? "Loading…" : "Refresh"}
           </button>
@@ -601,6 +604,7 @@ export default function SubscriptionsBillingPage() {
                       <span className="block max-w-[260px] truncate font-medium text-foreground" title={row.organization_name}>
                         {row.organization_name}
                       </span>
+                      {row.is_test_org && <TestBadge show />}
                       <span className="mt-0.5 block text-xs text-foreground-muted">
                         {[row.organization_code, row.jurisdiction].filter(Boolean).join(" · ") || "—"}
                         {row.workspace_type === "EVALUATION" && <span className="ml-1 text-amber-600">· Evaluation</span>}

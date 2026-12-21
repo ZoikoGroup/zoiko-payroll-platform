@@ -305,3 +305,36 @@ def test_organization_filter_limits_every_number_to_one_org():
     assert only_a["invoice_totals_by_currency"][0]["paid"] == "40.00"
     assert {r["organization_id"] for r in only_a["paying_subscriptions"]} == {a.id}
     assert {"id": a.id, "name": a.organization_name} in only_a["filter_options"]["organizations"]
+
+
+def test_a3_test_orgs_are_excluded_from_kpis_unless_included():
+    """A3: an org a Super Admin flagged is_test_org is out of MRR, counts and lists by default."""
+    real = _org("Testland A3")
+    _sub(real, _business, stripe_id="sub_A3_REAL")
+    fake = _org("Testland A3")
+    fake.is_test_org = True
+    _db.commit()
+    _sub(fake, _business, stripe_id="sub_A3_TEST")
+
+    hidden = _report(jurisdiction="Testland A3")
+    assert hidden["active_subscriptions"] == 1
+    assert hidden["mrr_by_currency"][0]["total"] == "200.00"
+    assert {r["organization_id"] for r in hidden["paying_subscriptions"]} == {real.id}
+
+    shown = _report(jurisdiction="Testland A3", include_test=True)
+    assert shown["active_subscriptions"] == 2 and shown["mrr_by_currency"][0]["total"] == "400.00"
+    flags = {r["organization_id"]: r["is_test_org"] for r in shown["paying_subscriptions"]}
+    assert flags == {real.id: False, fake.id: True}
+
+
+def test_a3_subscriptions_registry_hides_test_orgs_by_default():
+    from app.modules.super_admin.command_center_router import list_all_subscriptions
+
+    org = _org("Testland A3b")
+    org.is_test_org = True
+    _db.commit()
+    kw = dict(status=None, workspace_type=None, billing_classification=None, charge_enabled=None, dunning_stage=None,
+              country_limit=None, renewal=None, signup_path=None, search=org.organization_code, db=_db, _admin=_super)
+    assert list_all_subscriptions(include_test=False, **kw)["total"] == 0
+    rows = list_all_subscriptions(include_test=True, **kw)["subscriptions"]
+    assert [r["organization_id"] for r in rows] == [org.id] and rows[0]["is_test_org"] is True

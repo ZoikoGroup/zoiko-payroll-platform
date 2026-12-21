@@ -136,6 +136,7 @@ def build_revenue_report(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     organization_id: Optional[int] = None,
+    include_test: bool = False,
 ) -> dict:
     from app.modules.organizations.models import Organization
 
@@ -148,7 +149,11 @@ def build_revenue_report(
     status = status.upper() if status else None
 
     # ── Batched reads ────────────────────────────────────────────────────
-    orgs = db.query(Organization).order_by(Organization.organization_name.asc()).all()
+    # A3: organizations a Super Admin flagged is_test_org stay out of every KPI, count and list unless asked for.
+    org_query = db.query(Organization)
+    if not include_test:
+        org_query = org_query.filter(Organization.is_test_org.is_(False))
+    orgs = org_query.order_by(Organization.organization_name.asc()).all()
     subs = {s.organization_id: s for s in db.query(BillingSubscription).all()}
     order_form_by_org = {f.organization_id: f for f in db.query(EnterpriseOrderForm)
                          .filter(EnterpriseOrderForm.acceptance_status == "ACCEPTED").all()}   # drafts/sent are not revenue
@@ -301,6 +306,7 @@ def build_revenue_report(
                 "organization_id": org.id,
                 "organization_name": org.organization_name,
                 "organization_code": org.organization_code,
+                "is_test_org": bool(org.is_test_org),
                 "jurisdiction": org.country,
                 "plan_code": effective_code,
                 "plan_name": effective_name,
@@ -337,6 +343,7 @@ def build_revenue_report(
                 "organization_id": org.id,
                 "organization_name": org.organization_name,
                 "organization_code": org.organization_code,
+                "is_test_org": bool(org.is_test_org),
                 "jurisdiction": org.country,
                 "status": state["status"],          # TRIALING / GRACE / TRIAL_CLOSED / INCOMPLETE
                 "effective_plan_code": effective.get("code"),
@@ -371,6 +378,7 @@ def build_revenue_report(
             "organization_id": org.id,
             "organization_name": org.organization_name,
             "organization_code": org.organization_code,
+            "is_test_org": bool(org.is_test_org),
             "jurisdiction": org.country,
             "status": inv.status,
             "total": str(inv.total) if inv.total is not None else None,

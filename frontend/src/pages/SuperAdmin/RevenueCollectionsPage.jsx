@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import StatusPill from "../../components/StatusPill";
 import { useToast } from "../../context/ToastContext";
+import { IncludeTestToggle, TestBadge } from "../../components/superAdmin/TestOrgControls";
 import PdfPreviewModal from "../../components/superAdmin/PdfPreviewModal";
 import SendConfirmDialog from "../../components/superAdmin/SendConfirmDialog";
 import {
@@ -194,10 +195,10 @@ function FilterSelect({ label, value, onChange, children }) {
 
 // Organization name plus its code, so two orgs with the same name are
 // always distinguishable.
-function OrgCell({ name, code, country }) {
+function OrgCell({ name, code, country, test }) {
   return (
     <>
-      <span className="block font-medium text-foreground">{name}</span>
+      <span className="block font-medium text-foreground">{name}<TestBadge show={test} /></span>
       <span className="block text-xs text-foreground-muted">
         {[code, country].filter(Boolean).join(" · ") || "—"}
       </span>
@@ -225,6 +226,7 @@ export default function RevenueCollectionsPage() {
   const currency = searchParams.get("currency") || "";
   const status = searchParams.get("status") || "";
   const organizationId = searchParams.get("organization_id") || "";
+  const includeTest = searchParams.get("test") === "1";
   const startDate = searchParams.get("start_date") || "";
   const endDate = searchParams.get("end_date") || "";
   const customInvalid = period === "custom" && (!startDate || !endDate || startDate > endDate);
@@ -241,6 +243,7 @@ export default function RevenueCollectionsPage() {
         currency: currency || undefined,
         status: status || undefined,
         organization_id: organizationId || undefined,
+        include_test: includeTest || undefined,
         start_date: period === "custom" ? startDate : undefined,
         end_date: period === "custom" ? endDate : undefined,
       });
@@ -253,7 +256,7 @@ export default function RevenueCollectionsPage() {
     } finally {
       setLoading(false);
     }
-  }, [currency, customInvalid, endDate, jurisdiction, organizationId, period, plan, startDate, status]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currency, customInvalid, endDate, includeTest, jurisdiction, organizationId, period, plan, startDate, status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -458,6 +461,7 @@ export default function RevenueCollectionsPage() {
           <button type="button" onClick={exportCsv} disabled={loading} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted disabled:opacity-50">
             <Download size={15} /> Export CSV
           </button>
+          <IncludeTestToggle checked={includeTest} onChange={(v) => setSearchParams((prev) => { const n = new URLSearchParams(prev); if (v) n.set("test", "1"); else n.delete("test"); return n; }, { replace: true })} />
           <button type="button" onClick={load} disabled={loading || customInvalid} className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60">
             <RefreshCcw size={15} className={loading ? "animate-spin" : ""} /> {loading ? "Loading…" : "Refresh"}
           </button>
@@ -636,7 +640,7 @@ export default function RevenueCollectionsPage() {
               <tbody className="divide-y divide-border-light">
                 {pastDue.map((row) => (
                   <tr key={row.organization_id} className="hover:bg-surface-muted/40">
-                    <td className="px-4 py-3"><OrgCell name={row.organization_name} code={row.organization_code} country={row.jurisdiction} /></td>
+                    <td className="px-4 py-3"><OrgCell name={row.organization_name} code={row.organization_code} country={row.jurisdiction} test={row.is_test_org} /></td>
                     <td className="px-4 py-3 text-foreground-secondary">{row.plan_name || row.plan_code || "—"}</td>
                     <td className="px-4 py-3 text-right font-semibold tabular-nums text-foreground">
                       {row.amount_due != null ? money(row.amount_due, row.invoice_currency || row.billing_currency) : <span className="font-normal text-foreground-muted">No open invoice on record</span>}
@@ -689,7 +693,7 @@ export default function RevenueCollectionsPage() {
               <tbody className="divide-y divide-border-light">
                 {paying.length ? paying.map((p) => (
                   <tr key={p.organization_id} className="hover:bg-surface-muted/40">
-                    <td className="px-4 py-3"><OrgCell name={p.organization_name} code={p.organization_code} country={p.jurisdiction} /></td>
+                    <td className="px-4 py-3"><OrgCell name={p.organization_name} code={p.organization_code} country={p.jurisdiction} test={p.is_test_org} /></td>
                     <td className="px-4 py-3 text-foreground-secondary">{p.plan_name || p.plan_code || "—"}</td>
                     <td className="px-4 py-3">
                       <span className="inline-flex items-center gap-1.5 text-foreground-secondary">
@@ -759,7 +763,7 @@ export default function RevenueCollectionsPage() {
                   const meta = PRE_CHARGE_STATUS[t.status] || { pill: "inactive", label: t.status };
                   return (
                     <tr key={t.organization_id} className="hover:bg-surface-muted/40">
-                      <td className="px-4 py-3"><OrgCell name={t.organization_name} code={t.organization_code} country={t.jurisdiction} /></td>
+                      <td className="px-4 py-3"><OrgCell name={t.organization_name} code={t.organization_code} country={t.jurisdiction} test={t.is_test_org} /></td>
                       <td className="px-4 py-3"><StatusPill status={meta.pill} label={meta.label} /></td>
                       <td className="px-4 py-3 text-foreground-secondary">
                         {t.effective_plan_name || titleCase(t.effective_plan_code)} → {t.scheduled_plan_name || (t.scheduled_plan_code ? titleCase(t.scheduled_plan_code) : <span className="text-foreground-muted">not chosen</span>)}
@@ -811,7 +815,7 @@ export default function RevenueCollectionsPage() {
                   return (
                     <tr key={inv.invoice_id} className="hover:bg-surface-muted/40">
                       <td className="whitespace-nowrap px-4 py-3 text-foreground-secondary">{formatDate(inv.issued_at)}</td>
-                      <td className="px-4 py-3"><OrgCell name={inv.organization_name} code={inv.organization_code} country={inv.jurisdiction} /></td>
+                      <td className="px-4 py-3"><OrgCell name={inv.organization_name} code={inv.organization_code} country={inv.jurisdiction} test={inv.is_test_org} /></td>
                       <td className="px-4 py-3"><StatusPill status={meta.pill} label={meta.label} /></td>
                       <td className="px-4 py-3 text-right tabular-nums">
                         <span className="font-semibold text-foreground">{money(inv.total, inv.currency)}</span>
