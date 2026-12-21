@@ -1,0 +1,60 @@
+// Zoiko Commercial (Super Admin) checks that need no browser:
+//  A1  every action that emails a customer goes through the recipients confirm dialog and sends an explicit flag
+//  A5  a contract with no price / 0 price is refused unless "Complimentary" has a reason; Issue invoice is disabled with a tooltip
+//  B1  both pages and both CSV exports take their segment from the server's shared definition (billing/status_definitions.py)
+// The terms rules are executed for real (orderFormTerms.js is plain JS); the rest are wiring checks. The backend behaviour is
+// covered by backend/tests/test_billing_documents.py, test_order_form_lifecycle.py and test_revenue_report.py.
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { pathToFileURL } from "node:url";
+
+const SRC = join(resolve(dirname(fileURLToPath(import.meta.url)), ".."), "src");
+const read = (p) => readFileSync(join(SRC, p), "utf-8").replace(/\r\n/g, "\n");
+const failures = [];
+const need = (name, cond) => { if (!cond) failures.push(name); };
+
+// ── A5: the real validation rules ─────────────────────────────────────────────────────────────────────────────
+const terms = await import(pathToFileURL(join(SRC, "components/superAdmin/orderForms/orderFormTerms.js")).href);
+const base = () => ({ ...terms.emptyTerms(), contract_reference: "OF-1" });
+need("A5: no price is an error", Boolean(terms.validateTerms(base()).errors.amount));
+need("A5: price 0 is an error", Boolean(terms.validateTerms({ ...base(), amount: "0" }).errors.amount));
+need("A5: a real price passes", !terms.validateTerms({ ...base(), amount: "1200" }).errors.amount);
+need("A5: complimentary without a reason is an error", Boolean(terms.validateTerms({ ...base(), complimentary: true }).errors.complimentary_reason));
+const comp = { ...base(), complimentary: true, complimentary_reason: "Pilot approved by CEO" };
+need("A5: complimentary with a reason passes", !terms.validateTerms(comp).errors.amount && !terms.validateTerms(comp).errors.complimentary_reason);
+const compPayload = terms.payloadFromTerms(comp).negotiated_price_terms;
+need("A5: complimentary payload carries the flag and reason", compPayload.complimentary === true && compPayload.complimentary_reason === "Pilot approved by CEO" && compPayload.amount === undefined);
+
+const drawer = read("components/superAdmin/orderForms/ContractDrawer.jsx");
+need("A5: Issue invoice is disabled with the 'Add a price first' tooltip",
+  /disabled=\{!\(Number\(row\.price\?\.amount\) > 0\)\} title=\{Number\(row\.price\?\.amount\) > 0 \? undefined : "Add a price first"\}/.test(drawer));
+
+// ── A1: confirm dialogs + explicit flags ──────────────────────────────────────────────────────────────────────
+const svc = read("service/commandCenterService.js");
+need("A1: sendOrderForm sends confirm_send", /order-form\/send`, \{\s*method: "POST",\s*params: \{ confirm_send: true \}/.test(svc));
+need("A1: resend sends confirm_send", (svc.match(/confirm_send: true/g) || []).length >= 3);
+need("A1: accept sends send_email", /order-form\/accept`, \{[^}]*params: \{ send_email: Boolean\(sendEmail\) \}/s.test(svc));
+need("A1: contract drawer confirms send / record-as-signed / amend / renew",
+  (drawer.match(/<SendConfirmDialog/g) || []).length >= 4 && /send_email: sendEmail/.test(drawer) && /acceptOrderForm\(id, (true|false)\)/.test(drawer));
+need("A1: new order form page confirms 'Save and send' and 'Record as signed'",
+  (read("pages/SuperAdmin/OrderFormsPage.jsx").match(/<SendConfirmDialog/g) || []).length >= 2);
+need("A1: revenue page confirms the invoice email", /<SendConfirmDialog/.test(read("pages/SuperAdmin/RevenueCollectionsPage.jsx")));
+need("A1: email-log drawer confirms resend", (read("components/superAdmin/BillingEmailsDrawer.jsx").match(/<SendConfirmDialog/g) || []).length >= 3);
+const dlg = read("components/superAdmin/SendConfirmDialog.jsx");
+need("A1: dialog lists recipients, blocks double click, shows a spinner", /getBillingRecipients/.test(dlg) && /if \(busy\) return;/.test(dlg) && /animate-spin/.test(dlg));
+
+// ── B1: one segment definition, both pages, both CSVs ─────────────────────────────────────────────────────────
+const subs = read("pages/SuperAdmin/SubscriptionsBillingPage.jsx");
+const rev = read("pages/SuperAdmin/RevenueCollectionsPage.jsx");
+need("B1: subscription cards use the server segment", /r\.segment === "paying"/.test(subs) && /r\.segment === "free_plan"/.test(subs) && /r\.segment === "in_trial"/.test(subs) && /r\.segment === "trial_ended"/.test(subs));
+need("B1: no local 'Paying = ACTIVE' rule is left on the Subscriptions page", !/key: "paying"[^\n]*displayStatus\(r\) === "ACTIVE"/.test(subs));
+need("B1: Subscriptions CSV exports the server segment", /key: "segment", label: "Segment", accessor: \(r\) => r\.segment_label/.test(subs));
+need("B1: Revenue CSV derives its status from the server segment", /p\.segment === "free_plan"/.test(rev) && /p\.segment === "contract"/.test(rev));
+need("B1: Revenue trial lists split by the server segment", /t\.segment !== "trial_ended"/.test(rev) && /t\.segment === "trial_ended"/.test(rev));
+
+if (failures.length) {
+  console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
+  process.exit(1);
+}
+console.log("billing-commercial validation passed");

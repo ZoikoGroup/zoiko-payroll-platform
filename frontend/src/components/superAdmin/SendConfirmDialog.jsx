@@ -8,7 +8,9 @@ import { getBillingRecipients } from "../../service/commandCenterService";
 //   title        "Send ZP-INV-2026-000012"      what is being sent
 //   organizationId  loads the billing contacts from the API (or pass `recipients` directly)
 //   confirmLabel  default "Send email"
-export default function SendConfirmDialog({ title, organizationId, recipients: given, confirmLabel = "Send email", onConfirm, onClose }) {
+// `onSkip` (optional): for actions that do their work either way (record as signed, amend, renew) - a second
+// button does the work WITHOUT emailing, so the choice is always explicit.
+export default function SendConfirmDialog({ title, organizationId, recipients: given, confirmLabel = "Send email", onConfirm, onSkip, skipLabel = "Do it without emailing", onClose }) {
   const [recipients, setRecipients] = useState(given || null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -22,12 +24,12 @@ export default function SendConfirmDialog({ title, organizationId, recipients: g
     return () => { live = false; };
   }, [organizationId, given]);
 
-  const confirm = async () => {
+  const confirm = async (fn = onConfirm) => {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      await onConfirm();
+      await fn();
       onClose(true);
     } catch (e) {
       setError(e.message || "Sending failed.");
@@ -55,7 +57,11 @@ export default function SendConfirmDialog({ title, organizationId, recipients: g
         <div className="mt-5 flex justify-end gap-3">
           <button type="button" onClick={() => onClose(false)} disabled={busy}
             className="rounded-lg bg-surface-muted px-4 py-2 text-sm font-medium text-foreground-secondary disabled:opacity-50">Cancel</button>
-          <button type="button" onClick={confirm} disabled={busy || !recipients || none}
+          {onSkip && (
+            <button type="button" onClick={() => confirm(onSkip)} disabled={busy}
+              className="rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground-secondary disabled:opacity-50">{skipLabel}</button>
+          )}
+          <button type="button" onClick={() => confirm()} disabled={busy || !recipients || none}
             className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />} {busy ? "Sending…" : confirmLabel}
           </button>

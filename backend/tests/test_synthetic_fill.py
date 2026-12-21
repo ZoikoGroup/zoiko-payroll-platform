@@ -65,7 +65,7 @@ def test_a_non_test_organization_is_refused_whatever_else_is_true(db, organizati
     with pytest.raises(sf.FillRefused, match="NOT marked as a test organization"):
         sf.plan_fill(db, organization.id, "FR", PAY_DATE)
     with pytest.raises(sf.FillRefused):
-        sf.apply_fill(db, organization.id, "FR", PAY_DATE, 1)
+        sf.apply_fill(db, organization.id, "FR", PAY_DATE, 1, confirm_name=organization.organization_name)
 
 
 def test_an_unknown_organization_and_an_unsupported_country_are_refused(db, organization):
@@ -149,7 +149,7 @@ def test_every_write_is_audited_as_test_data_and_the_pas_rates_were_approved_by_
 
     _fr_test_org(db, organization, n=4)
     approver = _super_admin(db)
-    sf.apply_fill(db, organization.id, "FR", PAY_DATE, approver.id)
+    sf.apply_fill(db, organization.id, "FR", PAY_DATE, approver.id, confirm_name=organization.organization_name)
     rates = db.query(FrancePASRate).all()
     assert len(rates) == 4 and {r.status for r in rates} == {"ACTIVE"} and {r.created_by_id for r in rates} == {None}
     audits = db.query(TaxConfigurationAudit).filter(TaxConfigurationAudit.action == "test_data_fill").all()
@@ -168,7 +168,7 @@ def test_the_filler_never_writes_pack_or_compliance_data(db, organization):
     _fr_test_org(db, organization, n=3)
     pack_tables = ("payroll_jurisdiction_packs", "payroll_contribution_rates", "payroll_tax_slabs")
     before = {t: db.execute(text(f"SELECT count(*) FROM {t}")).scalar() for t in pack_tables}
-    sf.apply_fill(db, organization.id, "FR", PAY_DATE, _super_admin(db).id)
+    sf.apply_fill(db, organization.id, "FR", PAY_DATE, _super_admin(db).id, confirm_name=organization.organization_name)
     assert {t: db.execute(text(f"SELECT count(*) FROM {t}")).scalar() for t in pack_tables} == before
 
 
@@ -191,9 +191,9 @@ def test_a_second_apply_has_nothing_left_to_write(db, organization):
 
     _fr_test_org(db, organization, n=3)
     approver = _super_admin(db)
-    sf.apply_fill(db, organization.id, "FR", PAY_DATE, approver.id)
+    sf.apply_fill(db, organization.id, "FR", PAY_DATE, approver.id, confirm_name=organization.organization_name)
     assert sf.plan_fill(db, organization.id, "FR", PAY_DATE, approver.id).steps == []
-    assert sf.apply_fill(db, organization.id, "FR", PAY_DATE, approver.id)["done"] == []
+    assert sf.apply_fill(db, organization.id, "FR", PAY_DATE, approver.id, confirm_name=organization.organization_name)["done"] == []
 
 
 def test_personal_identifiers_are_never_generated(db, organization):
@@ -223,7 +223,7 @@ def test_ae_employee_facts_are_planned_from_the_engines_lists_and_applied(db, or
     plan = sf.plan_fill(db, organization.id, "AE", PAY_DATE)
     facts = [s for s in plan.steps if s.kind == "employee_facts"]
     assert facts and "nationality_category=EXPATRIATE" in facts[0].description
-    sf.apply_fill(db, organization.id, "AE", PAY_DATE, _super_admin(db).id)
+    sf.apply_fill(db, organization.id, "AE", PAY_DATE, _super_admin(db).id, confirm_name=organization.organization_name)
     db.refresh(e)
     assert e.compliance_fields["nationality_category"] == "EXPATRIATE"
     assert any("Active" in line or "pack" in line.lower() for line in sf.plan_fill(db, organization.id, "AE", PAY_DATE).needs_compliance) or True
@@ -246,7 +246,7 @@ def test_nz_needs_no_employee_facts_since_skip_and_continue(db, organization):
     assert not any(s.kind == "employee_facts" for s in plan.steps)
     assert [s.kind for s in plan.steps] == ["profile_approval"]
     assert plan.needs_manual == []
-    result = sf.apply_fill(db, organization.id, "NZ", PAY_DATE, approver.id)
+    result = sf.apply_fill(db, organization.id, "NZ", PAY_DATE, approver.id, confirm_name=organization.organization_name)
     assert [d["approved"] for d in result["done"]] == [[]]
     assert db.query(T).filter(T.employee_id == e.id).count() == 0
 
@@ -264,7 +264,7 @@ def test_jp_facts_create_draft_profiles_that_the_second_super_admin_approves(db,
     plan = sf.plan_fill(db, organization.id, "JP", PAY_DATE, approver.id)
     facts = [s for s in plan.steps if s.kind == "employee_facts"]
     assert facts and "jp_declaration_class=PRIMARY" in facts[0].description and any(s.kind == "profile_approval" for s in plan.steps)
-    sf.apply_fill(db, organization.id, "JP", PAY_DATE, approver.id)
+    sf.apply_fill(db, organization.id, "JP", PAY_DATE, approver.id, confirm_name=organization.organization_name)
     assert [p.status for p in db.query(P).filter(P.employee_id == e.id).all()] == ["ACTIVE"]
 
 
@@ -317,3 +317,70 @@ def test_the_flag_route_is_a_super_admin_only_route():
     for key in (("PUT", "/api/super-admin/organizations/{organization_id}/test-flag"), ("GET", "/api/super-admin/organizations/test-flags")):
         deps = [d.call.__name__ for d in routes[key].dependant.dependencies]
         assert "get_current_super_admin" in deps, key
+
+
+# ── the filler's extra guards: real activity, and the typed organization name ──────────────────────────────────
+
+def _real_run(db, organization, status):
+    from app.modules.payroll.models import PayrollRun
+
+    db.add(PayrollRun(organization_id=organization.id, period_label="Jun 2026", period_start=date(2026, 6, 1),
+                      period_end=date(2026, 6, 30), pay_date=date(2026, 6, 30), status=status))
+    db.commit()
+
+
+@pytest.mark.parametrize("status", ["Approved", "Authorized", "Paid", "Closed"])
+def test_a_flagged_org_with_an_approved_or_paid_run_is_refused(db, organization, status):
+    from app.modules.payroll import synthetic_fill as sf
+
+    _fr_test_org(db, organization, n=2)
+    _real_run(db, organization, status)
+    with pytest.raises(sf.FillRefused, match="real activity"):
+        sf.plan_fill(db, organization.id, "FR", PAY_DATE)
+    with pytest.raises(sf.FillRefused, match="real activity"):
+        sf.apply_fill(db, organization.id, "FR", PAY_DATE, 1, confirm_name=organization.organization_name)
+
+
+def test_a_draft_run_does_not_block_the_filler(db, organization):
+    from app.modules.payroll import synthetic_fill as sf
+
+    _fr_test_org(db, organization, n=2)
+    _real_run(db, organization, "Draft")
+    sf.plan_fill(db, organization.id, "FR", PAY_DATE)                              # no refusal
+
+
+def test_a_flagged_org_with_a_paid_invoice_is_refused(db, organization):
+    from decimal import Decimal as D
+    from app.modules.billing.models import BillingInvoice
+    from app.modules.payroll import synthetic_fill as sf
+
+    _fr_test_org(db, organization, n=2)
+    db.add(BillingInvoice(organization_id=organization.id, status="PAID", total=D("10"), currency="USD",
+                          stripe_invoice_id="in_fill_guard"))
+    db.commit()
+    with pytest.raises(sf.FillRefused, match="paid invoice"):
+        sf.plan_fill(db, organization.id, "FR", PAY_DATE)
+
+
+def test_a_flagged_org_with_a_paying_subscription_is_refused(db, organization, monkeypatch):
+    from app.modules.billing import plan_resolver
+    from app.modules.payroll import synthetic_fill as sf
+
+    _fr_test_org(db, organization, n=2)
+    monkeypatch.setattr(plan_resolver, "resolve_commercial_state", lambda *a, **k: {
+        "status": "ACTIVE", "billing_authority": "STANDALONE", "effective_plan": {"monthly_price": 50}})
+    with pytest.raises(sf.FillRefused, match="paying subscription"):
+        sf.plan_fill(db, organization.id, "FR", PAY_DATE)
+
+
+def test_writing_needs_the_exact_organization_name_typed(db, organization):
+    from app.modules.payroll import synthetic_fill as sf
+    from app.modules.payroll.models import PayrollEmployee
+
+    _fr_test_org(db, organization, n=2)
+    before = db.query(PayrollEmployee).count()
+    for wrong in (None, "", "wrong name", organization.organization_name + "x"):
+        with pytest.raises(sf.FillRefused, match="exact name"):
+            sf.apply_fill(db, organization.id, "FR", PAY_DATE, 1, confirm_name=wrong)
+    assert db.query(PayrollEmployee).count() == before
+    sf.plan_fill(db, organization.id, "FR", PAY_DATE)                              # reading needs no name

@@ -209,6 +209,51 @@ function OrgCell({ name, code, country, test }) {
 const TH = "px-4 py-3 font-medium";
 const TH_R = "px-4 py-3 text-right font-medium";
 
+function TrialTable({ title, subtitle, rows, emptyText, ended }) {
+  return (
+    <Panel title={title} subtitle={subtitle}>
+      <div className="max-h-[420px] overflow-auto">
+        <table className="w-full min-w-[920px] text-left text-sm">
+          <thead className="sticky top-0 bg-surface-muted text-xs text-foreground-muted">
+            <tr>
+              <th className={TH}>Organization</th>
+              <th className={TH}>Status</th>
+              <th className={TH}>Plan</th>
+              <th className={TH_R}>Chosen plan price</th>
+              <th className={TH}>{ended ? "Trial ended" : "Trial ends"}</th>
+              <th className={TH}>Card</th>
+              <th className={TH_R}>Revenue</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border-light">
+            {rows.length ? rows.map((t) => {
+              const meta = PRE_CHARGE_STATUS[t.status] || { pill: "inactive", label: t.status };
+              return (
+                <tr key={t.organization_id} className="hover:bg-surface-muted/40">
+                  <td className="px-4 py-3"><OrgCell name={t.organization_name} code={t.organization_code} country={t.jurisdiction} test={t.is_test_org} /></td>
+                  <td className="px-4 py-3"><StatusPill status={meta.pill} label={meta.label} /></td>
+                  <td className="px-4 py-3 text-foreground-secondary">
+                    {t.plan_wording || t.effective_plan_name}
+                    {t.scheduled_plan_inferred && <span className="block text-xs text-foreground-muted">from their sign-up choice</span>}
+                  </td>
+                  <td className="px-4 py-3 text-right tabular-nums">{t.scheduled_price != null ? `${money(t.scheduled_price, t.currency)}/mo` : "—"}</td>
+                  <td className="px-4 py-3 text-foreground-secondary">{t.status === "INCOMPLETE" ? "—" : formatDate(t.trial_end)}</td>
+                  <td className="px-4 py-3 text-foreground-secondary">
+                    {t.has_payment_method
+                      ? <>On file{t.next_charge_date && <span className="block text-xs text-foreground-muted">first charge {formatDate(t.next_charge_date)}</span>}</>
+                      : "No card"}
+                  </td>
+                  <td className="px-4 py-3 text-right tabular-nums text-foreground-muted">{money(0, t.currency)}</td>
+                </tr>
+              );
+            }) : <Empty colSpan={7}>{emptyText}</Empty>}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
 export default function RevenueCollectionsPage() {
   const { addToast } = useToast() || {};
   const [searchParams, setSearchParams] = useSearchParams();
@@ -302,6 +347,8 @@ export default function RevenueCollectionsPage() {
   const invoices = useMemo(() => data?.invoices || [], [data]);
   const paying = useMemo(() => data?.paying_subscriptions || [], [data]);
   const trials = useMemo(() => data?.trials || [], [data]);
+  const runningTrials = useMemo(() => trials.filter((t) => t.segment !== "trial_ended"), [trials]);
+  const endedTrials = useMemo(() => trials.filter((t) => t.segment === "trial_ended"), [trials]);
   const planRows = data?.revenue_by_plan || [];
   const countryRows = useMemo(() => {
     const all = data?.revenue_by_jurisdiction || [];
@@ -383,11 +430,11 @@ export default function RevenueCollectionsPage() {
         detail: `${ROUTE_LABEL[p.billing_route] || p.billing_route || ""} · ${p.invoices_total} invoice(s)`,
       })),
       ...trials.map((t) => ({
-        type: t.status === "INCOMPLETE" ? "Pending payment" : "Trial",
+        type: t.status === "INCOMPLETE" ? "Pending payment" : t.segment === "trial_ended" ? "Trial ended" : "Trial",
         organization: t.organization_name,
         code: t.organization_code || "",
         country: t.jurisdiction || "",
-        plan: `${t.effective_plan_name || t.effective_plan_code || ""} → ${t.scheduled_plan_name || t.scheduled_plan_code || "not chosen"}`,
+        plan: t.plan_wording || t.effective_plan_name || "",
         status: PRE_CHARGE_STATUS[t.status]?.label || t.status,
         amount: t.scheduled_price != null ? money(t.scheduled_price, t.currency) : "",
         currency: t.currency || "",
@@ -545,7 +592,7 @@ export default function RevenueCollectionsPage() {
               definition={DEFINITIONS.mrr}
               detail={mrr.length
                 ? [
-                  `${data?.active_subscriptions || 0} paying subscription(s)`,
+                  `${data?.paying_subscription_count || 0} paying subscription(s)`,
                   contractsPriced ? `${contractsPriced} contract(s) at the accepted order-form price (annual ÷ 12)` : null,
                   unpriced ? `${unpriced} on a free plan ($0, not counted)` : null,
                   contractsNoPrice ? `${contractsNoPrice} contract(s) without price — add a price on Order Forms` : null,
@@ -603,7 +650,7 @@ export default function RevenueCollectionsPage() {
       {/* Subscription mix */}
       {!firstLoad && (
         <section aria-label="Subscription mix" className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border bg-surface px-4 py-3 text-sm">
-          <span><b className="tabular-nums">{data?.active_subscriptions || 0}</b> <span className="text-foreground-muted">paying</span></span>
+          <span><b className="tabular-nums">{data?.paying_subscription_count || 0}</b> <span className="text-foreground-muted">paying</span></span>
           <span><b className="tabular-nums">{data?.free_plan_subscriptions || 0}</b> <span className="text-foreground-muted">free plan</span></span>
           <span><b className="tabular-nums">{data?.segment_counts?.contract || 0}</b> <span className="text-foreground-muted">contract(s)</span></span>
           <span><b className="tabular-nums">{data?.trialing_subscriptions || 0}</b> <span className="text-foreground-muted">in trial</span></span>
@@ -763,57 +810,23 @@ export default function RevenueCollectionsPage() {
         </Panel>
       )}
 
-      {/* Trials and pending payments */}
+      {/* Trials and pending payments, then ended trials (B6: separate lists, same wording as Subscriptions & Billing) */}
       {firstLoad ? <Skeleton className="h-[180px]" /> : (
-        <Panel
-          title={`Trials & pending payments · ${trials.length}`}
-          subtitle="A trial runs on Core; the plan it moves to starts at the first charge."
-        >
-          <div className="max-h-[420px] overflow-auto">
-            <table className="w-full min-w-[920px] text-left text-sm">
-              <thead className="sticky top-0 bg-surface-muted text-xs text-foreground-muted">
-                <tr>
-                  <th className={TH}>Organization</th>
-                  <th className={TH}>Status</th>
-                  <th className={TH}>Plan now → scheduled</th>
-                  <th className={TH_R}>Scheduled price</th>
-                  <th className={TH}>Trial ends</th>
-                  <th className={TH}>Card</th>
-                  <th className={TH_R}>Revenue</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-light">
-                {trials.length ? trials.map((t) => {
-                  const meta = PRE_CHARGE_STATUS[t.status] || { pill: "inactive", label: t.status };
-                  return (
-                    <tr key={t.organization_id} className="hover:bg-surface-muted/40">
-                      <td className="px-4 py-3"><OrgCell name={t.organization_name} code={t.organization_code} country={t.jurisdiction} test={t.is_test_org} /></td>
-                      <td className="px-4 py-3"><StatusPill status={meta.pill} label={meta.label} /></td>
-                      <td className="px-4 py-3 text-foreground-secondary">
-                        {t.effective_plan_name || titleCase(t.effective_plan_code)} → {t.scheduled_plan_name || (t.scheduled_plan_code ? titleCase(t.scheduled_plan_code) : <span className="text-foreground-muted">not chosen</span>)}
-                        {t.scheduled_plan_inferred && <span className="block text-xs text-foreground-muted">from their sign-up choice</span>}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">{t.scheduled_price != null ? `${money(t.scheduled_price, t.currency)}/mo` : "—"}</td>
-                      <td className="px-4 py-3 text-foreground-secondary">{t.status === "INCOMPLETE" ? "—" : formatDate(t.trial_end)}</td>
-                      <td className="px-4 py-3 text-foreground-secondary">
-                        {t.has_payment_method
-                          ? <>On file{t.next_charge_date && <span className="block text-xs text-foreground-muted">first charge {formatDate(t.next_charge_date)}</span>}</>
-                          : "No card"}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-foreground-muted">{money(0, t.currency)}</td>
-                    </tr>
-                  );
-                }) : (
-                  <Empty colSpan={7}>
-                    {filterCount
-                      ? "No trials or pending payments match these filters."
-                      : "No organization is in a free trial or waiting on a first payment."}
-                  </Empty>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
+        <>
+          <TrialTable
+            title={`Trials & pending payments · ${runningTrials.length}`}
+            subtitle="A trial runs on Core; the plan it moves to starts at the first charge."
+            rows={runningTrials}
+            emptyText={filterCount ? "No trials or pending payments match these filters." : "No organization is in a free trial or waiting on a first payment."}
+          />
+          <TrialTable
+            title={`Trial ended · ${endedTrials.length}`}
+            subtitle="Trial over (read-only grace or closed). Not in the pipeline and not revenue."
+            rows={endedTrials}
+            ended
+            emptyText="No ended trials match these filters."
+          />
+        </>
       )}
 
       {/* Invoices in period */}

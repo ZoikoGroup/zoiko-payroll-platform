@@ -103,7 +103,9 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
     setStep("review");
   }
 
-  const [confirmSendNow, setConfirmSendNow] = useState(false);   // A1: recipients confirmation before emailing
+  const [confirmSendNow, setConfirmSendNow] = useState(false);
+  const [confirmRecord, setConfirmRecord] = useState(false);   // A1: "Record as signed" emails the order form
+  const [recordSend, setRecordSend] = useState(false);   // A1: recipients confirmation before emailing
 
   async function saveDraft(sendNow) {
     const payload = payloadFromTerms(terms);
@@ -122,13 +124,14 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
     }
   }
 
-  async function submit(override = null) {
+  async function submit(override = null, sendEmail = recordSend) {
     const payload = payloadFromTerms(terms);
+    setRecordSend(sendEmail);
     setBusy(true);
     try {
       await createOrderForm(org.organization_id, override
-        ? { ...payload, override_country_limit: true, override_reason: override }
-        : payload);
+        ? { ...payload, send_email: sendEmail, override_country_limit: true, override_reason: override }
+        : { ...payload, send_email: sendEmail });
       if (file) {
         try {
           await uploadSignedContract(org.organization_id, file);
@@ -250,10 +253,15 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
               <button type="button" onClick={() => setStep("edit")} disabled={busy} className={ghostBtn}>Back</button>
               <button type="button" onClick={() => saveDraft(false)} disabled={busy} className={ghostBtn}>Save as draft</button>
               <button type="button" onClick={() => setConfirmSendNow(true)} disabled={busy} className={ghostBtn}>Save and send</button>
-              <button type="button" onClick={() => submit()} disabled={busy} className={primaryBtn}>
+              <button type="button" onClick={() => setConfirmRecord(true)} disabled={busy} className={primaryBtn}>
                 {busy && <Loader2 size={15} className="animate-spin" />} Record as signed (activate)
               </button>
             </div>
+            {confirmRecord && (
+              <SendConfirmDialog title={`Record ${terms.contract_reference || "the order form"} as signed and email it to ${org.organization_name}?`}
+                organizationId={org.organization_id} confirmLabel="Activate & email"
+                onConfirm={() => submit(null, true)} onSkip={() => submit(null, false)} onClose={() => setConfirmRecord(false)} />
+            )}
             {confirmSendNow && (
               <SendConfirmDialog title={`Send order form ${terms.contract_reference || ""} to ${org.organization_name}?`}
                 organizationId={org.organization_id} confirmLabel="Save and send"

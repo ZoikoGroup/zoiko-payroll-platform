@@ -87,8 +87,12 @@ export const sendOrderForm = (organizationId) =>
 export const getBillingRecipients = (organizationId) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/billing-recipients`).then((d) => d.recipients || []);
 
-export const acceptOrderForm = (organizationId) =>
-  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/accept`, { method: "POST" });
+// sendEmail (true/false) is required by the API: true emails the customer the signed copy.
+export const acceptOrderForm = (organizationId, sendEmail) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/accept`, {
+    method: "POST",
+    params: { send_email: Boolean(sendEmail) },
+  });
 
 export const getOrderForm = (organizationId) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form`);

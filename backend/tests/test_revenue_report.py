@@ -317,12 +317,12 @@ def test_a3_test_orgs_are_excluded_from_kpis_unless_included():
     _sub(fake, _business, stripe_id="sub_A3_TEST")
 
     hidden = _report(jurisdiction="Testland A3")
-    assert hidden["active_subscriptions"] == 1
+    assert hidden["active_subscriptions"] == 1 and hidden["paying_subscription_count"] == 1
     assert hidden["mrr_by_currency"][0]["total"] == "200.00"
     assert {r["organization_id"] for r in hidden["paying_subscriptions"]} == {real.id}
 
     shown = _report(jurisdiction="Testland A3", include_test=True)
-    assert shown["active_subscriptions"] == 2 and shown["mrr_by_currency"][0]["total"] == "400.00"
+    assert shown["active_subscriptions"] == 2 and shown["paying_subscription_count"] == 2 and shown["mrr_by_currency"][0]["total"] == "400.00"
     flags = {r["organization_id"]: r["is_test_org"] for r in shown["paying_subscriptions"]}
     assert flags == {real.id: False, fake.id: True}
 
@@ -352,7 +352,8 @@ def test_b1_one_status_definition_for_both_pages():
 
     r = _report(jurisdiction="Testland B1")
     assert r["segment_counts"]["paying"] == 1 and r["segment_counts"]["free_plan"] == 1
-    assert r["active_subscriptions"] == 1                       # strictly paying
+    assert r["paying_subscription_count"] == 1                       # strictly paying
+    assert r["active_subscriptions"] == 2                       # old meaning: paying + free plan
     assert r["mrr_by_currency"][0]["total"] == "200.00" and r["mrr_by_currency"][0]["subscriptions"] == 1
     assert {row["organization_id"]: row["segment"] for row in r["paying_subscriptions"]} == {
         paying_org.id: "paying", free_org.id: "free_plan"}
@@ -379,3 +380,27 @@ def test_b1_segment_rules():
     assert sd.resolved_status("TRIALING", "CLOSED") == "TRIAL_CLOSED"
     assert sd.plan_wording(segment=sd.SEGMENT_IN_TRIAL, effective_name="Core", chosen_name="Professional") == "Trial (Core) · chose Professional"
     assert sd.plan_wording(segment=sd.SEGMENT_TRIAL_ENDED, effective_name="Core", chosen_name=None) == "Trial (Core) · plan not chosen"
+
+
+def test_b6_ended_trials_are_segmented_apart_from_running_ones():
+    org = _org("Testland B6", billable=False)
+    admin = User(email="rev-b6-admin@example.com", hashed_password=hash_password("strong-password"),
+                 role=UserRole.ORG_ADMIN, first_name="T", last_name="A", organization_id=org.id, is_active=True)
+    _db.add(admin)
+    _db.commit()
+    billing_router.start_trial(BillingStartTrialRequest(plan_code="business"), _db, admin)
+
+    running = _report(jurisdiction="Testland B6")
+    assert running["segment_counts"]["in_trial"] == 1 and running["segment_counts"]["trial_ended"] == 0
+    assert running["trials"][0]["segment"] == "in_trial"
+    assert running["trials"][0]["plan_wording"] == "Trial (Core) · chose Business"
+    assert running["trial_pipeline"]["trials"] == 1
+
+    sub = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).first()
+    sub.current_period_end = datetime.utcnow() - timedelta(days=2)          # the trial has ended: grace (read-only)
+    sub.grace_period_ends_at = datetime.utcnow() + timedelta(days=5)
+    _db.commit()
+    ended = _report(jurisdiction="Testland B6")
+    assert ended["segment_counts"]["in_trial"] == 0 and ended["segment_counts"]["trial_ended"] == 1
+    assert ended["trial_pipeline"]["trials"] == 0 and ended["trial_pipeline"]["by_currency"] == []   # not in the pipeline
+    assert ended["trials"][0]["segment"] == "trial_ended"

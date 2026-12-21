@@ -638,6 +638,8 @@ class EnterpriseOrderFormCreate(BaseModel):
     # reason, which is written to the billing audit log.
     override_country_limit: bool = False
     override_reason: Optional[str] = Field(None, max_length=500)
+    # A1: required when the form is recorded as signed (that path emails the customer); true / false.
+    send_email: Optional[bool] = None
 
 
 class EnterpriseOrderFormResponse(BaseModel):
@@ -696,6 +698,7 @@ class EnterpriseOrderFormChange(BaseModel):
     clear_term_end: bool = False
     override_country_limit: bool = False
     override_reason: Optional[str] = Field(None, max_length=500)
+    send_email: Optional[bool] = None    # A1: required - amend / renew email the customer
 
 
 class EnterpriseOrderFormEnd(BaseModel):

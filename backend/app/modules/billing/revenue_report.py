@@ -367,6 +367,9 @@ def build_revenue_report(
                 "is_test_org": bool(org.is_test_org),
                 "jurisdiction": org.country,
                 "segment": segment,
+                "plan_wording": status_definitions.plan_wording(
+                    segment=segment, effective_name=(state["effective_plan"] or {}).get("name"),
+                    chosen_name=scheduled.get("name") if scheduled else None),
                 "status": state["status"],          # TRIALING / GRACE / TRIAL_CLOSED / INCOMPLETE
                 "effective_plan_code": effective.get("code"),
                 "effective_plan_name": effective.get("name"),
@@ -506,14 +509,17 @@ def build_revenue_report(
         "period": period,
         "period_start": period_start.isoformat(),
         "period_end": (period_end - timedelta(days=1)).isoformat(),
-        "unpriced_active_subscriptions": counts["unpriced_paying"] + counts["negotiated"],
+        "unpriced_active_subscriptions": counts["free_plan"] + counts["negotiated"],
         "unpriced_paying_subscriptions": counts["free_plan"],
         "free_plan_subscriptions": counts["free_plan"],
         "trial_ended_subscriptions": counts["trials_ended"],
         "negotiated_subscriptions": counts["negotiated"],
         "paid_invoices_this_month": sum(paid_counts.values()),
         "paid_invoices_in_period": sum(paid_counts.values()),
-        "active_subscriptions": paying,                 # strictly paying: MRR above 0, order-form contracts excluded
+        # Old meaning kept: every active subscription (paying + free plan + order-form contracts).
+        "active_subscriptions": active_total,
+        # New: strictly paying (MRR above 0, order-form contracts excluded). The B1 cards use this.
+        "paying_subscription_count": paying,
         "trialing_subscriptions": counts["trials"],
         "pending_payment_subscriptions": counts["pending_payment"],
         "cancelled_this_month": cancelled,

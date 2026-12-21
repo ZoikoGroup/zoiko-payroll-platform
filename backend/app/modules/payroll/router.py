@@ -4777,10 +4777,12 @@ def hk_test_data_plan(db: Session = Depends(get_db), current_user=Depends(get_cu
     "/hong-kong/test-data/profiles",
     summary="TEST organization only: record a default TEST statutory profile for every active HK employee without one (audited)",
 )
-def hk_test_data_create(db: Session = Depends(get_db), current_user=Depends(get_current_payroll_operator)):
+def hk_test_data_create(confirm_org_name: str = Query("", description="Type the organization's exact name to confirm"),
+                        db: Session = Depends(get_db), current_user=Depends(get_current_payroll_operator)):
     from app.modules.payroll import hong_kong_test_data
 
-    return _hk_test_data(hong_kong_test_data.create_hk_test_profiles, db, current_user.organization_id, getattr(current_user, "id", None))
+    return _hk_test_data(hong_kong_test_data.create_hk_test_profiles, db, current_user.organization_id,
+                         getattr(current_user, "id", None), confirm_org_name)
 
 
 # ── Saudi Arabia (ZP-SA-ENG-001) — org-scoped readiness, preflight, fingerprint, corrections, preview ──

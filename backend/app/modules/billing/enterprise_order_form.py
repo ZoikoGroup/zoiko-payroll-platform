@@ -238,6 +238,7 @@ def record_order_form(
     term_start: date,
     term_end: Optional[date],
     signed_by_user_id: int,
+    send_email: bool = True,
 ) -> EnterpriseOrderForm:
     """Records a signed Order Form and, in the same transaction:
       - sets Organization.commercial_route = ENTERPRISE_ORDER_FORM,
@@ -281,7 +282,7 @@ def record_order_form(
     db.commit()
     db.refresh(order_form)
 
-    _issue_order_form_document(db, order_form, signed_by_user_id)
+    _issue_order_form_document(db, order_form, signed_by_user_id, send_email=send_email)
     return order_form
 
 
@@ -373,7 +374,7 @@ def send_order_form(db: Session, organization_id: int, *, actor_user_id: int) ->
     return form
 
 
-def accept_order_form(db: Session, organization_id: int, *, actor_user_id: int) -> EnterpriseOrderForm:
+def accept_order_form(db: Session, organization_id: int, *, actor_user_id: int, send_email: bool = True) -> EnterpriseOrderForm:
     """The customer signed: record it as accepted. This is the moment the subscription becomes active."""
     from app.modules.organizations.models import Organization
 
@@ -395,7 +396,8 @@ def accept_order_form(db: Session, organization_id: int, *, actor_user_id: int) 
     # One email: the confirmation, with the accepted order form attached (not the document email as well).
     document = _issue_order_form_document(db, form, actor_user_id, note_prefix="Accepted: ", send_email=False)
     from app.modules.billing import lifecycle_emails, notifications as _n
-    _n.safe_notify(lifecycle_emails.notify_order_form_accepted, db, form, document)
+    if send_email:
+        _n.safe_notify(lifecycle_emails.notify_order_form_accepted, db, form, document)
     return form
 
 
@@ -418,6 +420,7 @@ def change_order_form(
     term_start: Optional[date] = None,
     term_end: Optional[date] = None,
     clear_term_end: bool = False,
+    send_email: bool = True,
 ) -> EnterpriseOrderForm:
     """Amend (mid-term change) or renew (a new term) the org's order form.
     Fields left None keep their value. A renewal re-activates an ended or
@@ -474,8 +477,8 @@ def change_order_form(
     db.refresh(form)
     document = _issue_order_form_document(db, form, actor_user_id,
                                           note_prefix="Amended" if change == CHANGE_AMENDED else "Renewed",
-                                          send_email=(change != CHANGE_RENEWED))
-    if change == CHANGE_RENEWED:   # one email: "Renewed" with the renewed order form attached
+                                          send_email=(send_email and change != CHANGE_RENEWED))
+    if change == CHANGE_RENEWED and send_email:   # one email: "Renewed" with the renewed order form attached
         from app.modules.billing import lifecycle_emails, notifications as _n
         renewed_sub = db.query(BillingSubscription).filter(BillingSubscription.organization_id == organization_id).first()
         if renewed_sub is not None:

@@ -101,11 +101,16 @@ function ChangeContractDialog({ row, mode, onClose, onDone }) {
   const [countryBlock, setCountryBlock] = useState(null);
   const { errors, warnings } = validateTerms(terms);
 
-  async function submit(override = null) {
+  const [confirmEmail, setConfirmEmail] = useState(false);     // A1: recipients confirmation
+  const [sendChoice, setSendChoice] = useState(false);         // the explicit choice, kept for a country-limit retry
+
+  async function submit(override = null, sendEmail = sendChoice) {
     const payload = payloadFromTerms(terms);
+    setSendChoice(sendEmail);
     setBusy(true);
     try {
       await changeOrderForm(row.organization_id, {
+        send_email: sendEmail,
         change: mode,
         reason: reason.trim(),
         contract_reference: payload.contract_reference,
@@ -131,11 +136,16 @@ function ChangeContractDialog({ row, mode, onClose, onDone }) {
     e.preventDefault();
     setShowErrors(true);
     if (Object.keys(errors).length || !reason.trim()) return;
-    submit();
+    setConfirmEmail(true);
   }
 
   return (
     <>
+      {confirmEmail && (
+        <SendConfirmDialog title={`${renewing ? "Renew" : "Amend"} the contract for ${row.organization_name} and email the new order form?`}
+          organizationId={row.organization_id} confirmLabel={renewing ? "Renew & email" : "Amend & email"}
+          onConfirm={() => submit(null, true)} onSkip={() => submit(null, false)} onClose={() => setConfirmEmail(false)} />
+      )}
       {countryBlock && (
         <CountryLimitOverrideDialog
           error={countryBlock}
@@ -412,6 +422,7 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
   const pendingForm = row.status === "draft" || row.status === "sent";
   const [stepBusy, setStepBusy] = useState(false);
   const [confirmSendForm, setConfirmSendForm] = useState(false);
+  const [confirmAccept, setConfirmAccept] = useState(false);       // A1: "Record as signed" emails the signed copy
   const [preview, setPreview] = useState(null);   // A2: in-app PDF preview   // A1: recipients confirmation
   async function runStep(fn, okMsg) {
     setStepBusy(true);
@@ -483,7 +494,7 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
               </button>
               <button type="button" className={btn} disabled={stepBusy || row.status !== "sent"}
                       title={row.status !== "sent" ? "Send the order form first" : undefined}
-                      onClick={() => runStep(acceptOrderForm, "Order form accepted. The subscription is now active.")}>
+                      onClick={() => setConfirmAccept(true)}>
                 <CheckCircle2 size={14} /> Record as signed (activate)
               </button>
             </>
@@ -709,6 +720,13 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
             onChanged?.();
           }}
           onClose={() => setConfirmSendForm(false)} />
+      )}
+      {confirmAccept && (
+        <SendConfirmDialog title={`Record ${row.contract_reference} as signed and email the signed copy?`}
+          organizationId={row.organization_id} confirmLabel="Activate & email"
+          onConfirm={() => runStep((id) => acceptOrderForm(id, true), "Order form accepted and emailed. The subscription is now active.")}
+          onSkip={() => runStep((id) => acceptOrderForm(id, false), "Order form accepted (not emailed). The subscription is now active.")}
+          onClose={() => setConfirmAccept(false)} />
       )}
       {preview && <PdfPreviewModal document={preview} onClose={() => setPreview(null)} />}
       {dialog?.type === "paid" && <MarkPaidDialog row={row} invoice={dialog.invoice} onClose={() => setDialog(null)} onDone={done} />}

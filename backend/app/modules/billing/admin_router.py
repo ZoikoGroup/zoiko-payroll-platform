@@ -69,6 +69,13 @@ router = APIRouter(prefix="/super-admin/billing", tags=["Super Admin Billing"])
 logger = logging.getLogger("zoiko_payroll.billing.admin")
 
 
+def require_explicit_send_choice(send_email: Optional[bool]) -> None:
+    """A1 for actions that always change something AND may email: the caller must state true (email the
+    recipients it confirmed) or false (do it silently); an omitted flag is refused."""
+    if send_email is None:
+        raise BadRequestException("Say explicitly whether to email the customer: send_email must be true or false.")
+
+
 def require_send_confirmation(confirm_send: bool) -> None:
     """A1: nothing that emails a customer goes out unless the caller says so explicitly
     (the UI sets it only after the Super Admin confirmed the exact recipients)."""
@@ -831,6 +838,7 @@ def create_enterprise_order_form(
     from app.modules.billing import jurisdiction_entitlement
     from app.modules.billing.feature_keys import MAX_JURISDICTIONS
 
+    require_explicit_send_choice(data.send_email)
     _guard_contract_countries(db, organization_id, data.negotiated_scale_limits, current_user,
                               data.override_country_limit, data.override_reason)
     return record_order_form(
@@ -842,6 +850,7 @@ def create_enterprise_order_form(
         term_start=data.term_start,
         term_end=data.term_end,
         signed_by_user_id=current_user.id,
+        send_email=data.send_email,
     )
 
 
@@ -878,15 +887,17 @@ def send_enterprise_order_form(
 @router.post("/organizations/{organization_id}/order-form/accept", response_model=EnterpriseOrderFormResponse)
 def accept_enterprise_order_form(
     organization_id: int,
+    send_email: Optional[bool] = Query(None, description="Required: true emails the customer the signed copy"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
     """Record the sent order form as signed/accepted. Accepting activates the Enterprise subscription."""
     from app.modules.billing.enterprise_order_form import accept_order_form, get_order_form
 
+    require_explicit_send_choice(send_email)
     form = get_order_form(db, organization_id)
     _guard_contract_countries(db, organization_id, form.negotiated_scale_limits, current_user, False, None)
-    return accept_order_form(db, organization_id, actor_user_id=current_user.id)
+    return accept_order_form(db, organization_id, actor_user_id=current_user.id, send_email=send_email)
 
 
 def _guard_contract_countries(db: Session, organization_id: int, limits: Optional[dict], current_user,
@@ -949,6 +960,7 @@ def change_enterprise_order_form(
     ZP-OF document; the before/after terms and the reason are audited."""
     from app.modules.billing.enterprise_order_form import change_order_form
 
+    require_explicit_send_choice(data.send_email)
     if data.negotiated_scale_limits is not None:
         _guard_contract_countries(db, organization_id, data.negotiated_scale_limits, current_user,
                                   data.override_country_limit, data.override_reason)
@@ -956,7 +968,7 @@ def change_enterprise_order_form(
         db, organization_id, change=data.change, actor_user_id=current_user.id, reason=data.reason,
         contract_reference=data.contract_reference, negotiated_scale_limits=data.negotiated_scale_limits,
         negotiated_price_terms=data.negotiated_price_terms, term_start=data.term_start, term_end=data.term_end,
-        clear_term_end=data.clear_term_end,
+        clear_term_end=data.clear_term_end, send_email=data.send_email,
     )
     return {"id": form.id, "organization_id": form.organization_id, "contract_reference": form.contract_reference}
 

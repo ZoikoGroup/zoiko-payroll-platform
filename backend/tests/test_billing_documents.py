@@ -391,3 +391,43 @@ def test_a1_emailing_actions_need_an_explicit_send_flag(client, headers):
     assert r.status_code == 400 and "send_email" in r.text
     r = client.get(f"{base}/billing-recipients", headers=headers)
     assert r.status_code == 200 and isinstance(r.json()["recipients"], list)
+
+
+def test_a1_record_signed_accept_amend_renew_need_an_explicit_send_flag(client, headers):
+    """A1: 'Record as signed' (quick path and accept of a sent form), Amend and Renew all email the customer,
+    so each refuses without send_email, and send_email=false does the work without any email."""
+    def emails(org):
+        return _db.query(CommunicationEvent).filter(CommunicationEvent.organization_id == org.id).count()
+
+    terms = {"currency": "USD", "amount": 1200, "billing_frequency": "annual"}
+    body = {"contract_reference": "OF-A1", "negotiated_scale_limits": {"max_jurisdictions": 3},
+            "negotiated_price_terms": terms, "term_start": date.today().isoformat(),
+            "term_end": (date.today() + timedelta(days=365)).isoformat()}
+
+    # quick "record as signed"
+    org = _org()
+    base = f"/api/super-admin/billing/organizations/{org.id}"
+    assert client.post(f"{base}/order-form", headers=headers, json=body).status_code == 400
+    assert emails(org) == 0
+    assert client.post(f"{base}/order-form", headers=headers, json={**body, "send_email": False}).status_code == 200
+    assert emails(org) == 0                                    # recorded, nobody emailed
+
+    # amend / renew
+    change = {"change": "AMENDED", "reason": "test"}
+    assert client.post(f"{base}/order-form/change", headers=headers, json=change).status_code == 400
+    assert client.post(f"{base}/order-form/change", headers=headers, json={**change, "send_email": False}).status_code == 200
+    renew = {"change": "RENEWED", "reason": "test", "term_start": date.today().isoformat(),
+             "term_end": (date.today() + timedelta(days=730)).isoformat()}
+    assert client.post(f"{base}/order-form/change", headers=headers, json=renew).status_code == 400
+    assert client.post(f"{base}/order-form/change", headers=headers, json={**renew, "send_email": False}).status_code == 200
+    assert emails(org) == 0
+
+    # accept a sent form
+    org2 = _org()
+    base2 = f"/api/super-admin/billing/organizations/{org2.id}"
+    assert client.post(f"{base2}/order-form/draft", headers=headers, json=body).status_code == 200
+    assert client.post(f"{base2}/order-form/send?confirm_send=true", headers=headers).status_code == 200
+    sent = emails(org2)
+    assert client.post(f"{base2}/order-form/accept", headers=headers).status_code == 400
+    assert client.post(f"{base2}/order-form/accept?send_email=false", headers=headers).status_code == 200
+    assert emails(org2) == sent                                # no confirmation email was added
