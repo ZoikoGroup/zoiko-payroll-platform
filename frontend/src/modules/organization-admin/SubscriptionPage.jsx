@@ -17,6 +17,7 @@ import {
   getMySubscription,
   listPublishedPlans,
   createCheckoutSession,
+  cancelScheduledPlanChange,
   getPlanChangeImpact,
   cancelMySubscription,
   createBillingPortalSession,
@@ -827,6 +828,7 @@ export default function SubscriptionPage() {
   const [billingActionLoading, setBillingActionLoading] = useState(false);
   // { planCode, planName, impact } while the country-impact dialog is open.
   const [pendingChange, setPendingChange] = useState(null);
+  const [notice, setNotice] = useState(null);       // { kind: "payment" | "card", message, url } after an upgrade that still needs money
   const [acknowledged, setAcknowledged] = useState(false);
 
   const fetchAll = () => {
@@ -872,6 +874,21 @@ export default function SubscriptionPage() {
     setCheckoutLoading(planCode);
     try {
       const result = await createCheckoutSession(planCode, { acknowledgeCountryPause });
+      if (result?.payment_required || result?.needs_card) {
+        // The plan has NOT changed: the server only applies an upgrade after the payment succeeds.
+        setPendingChange(null);
+        setCheckoutLoading(null);
+        setNotice({ kind: result.needs_card ? "card" : "payment", message: result.message, url: result.payment_url });
+        fetchAll();
+        return;
+      }
+      if (result?.scheduled) {
+        setPendingChange(null);
+        setCheckoutLoading(null);
+        setToast({ msg: result.message, type: "success" });
+        fetchAll();
+        return;
+      }
       if (result?.plan_changed) {
         // An active Stripe subscription was moved to the new plan in place
         // (prorated) — nothing to pay here, just show the new plan.
@@ -919,6 +936,19 @@ export default function SubscriptionPage() {
       window.location.href = portal_url;
     } catch (err) {
       setToast({ msg: err.message || "Could not open the billing portal.", type: "error" });
+      setBillingActionLoading(false);
+    }
+  };
+
+  const handleCancelScheduledChange = async () => {
+    setBillingActionLoading(true);
+    try {
+      const result = await cancelScheduledPlanChange();
+      setToast({ msg: result.message || "The scheduled plan change was cancelled.", type: "success" });
+      fetchAll();
+    } catch (err) {
+      setToast({ msg: err.response?.data?.detail || err.message || "Could not cancel the scheduled change.", type: "error" });
+    } finally {
       setBillingActionLoading(false);
     }
   };
@@ -1004,6 +1034,11 @@ export default function SubscriptionPage() {
   // sign-up); scheduled plan = what starts at the first successful charge.
   const commercial = planInfo.commercial || null;
   const scheduledPlan = commercial?.scheduled_plan || null;
+  // Server-decided (billing/plan_change.py): the page only shows what it says; the API enforces it again on every call.
+  const planChange = commercial?.plan_change || {};
+  const planChangeBlocked = planChange.allowed === false;
+  const scheduledChange = planChange.scheduled_change || null;       // a downgrade waiting for the period end (paying orgs)
+  const pendingUpgrade = planChange.pending_upgrade || null;         // an upgrade invoiced but not paid yet
   const isIncomplete = subscription?.status === "INCOMPLETE";
   const preCharge = isTrial || isIncomplete;
   const scheduledStarts = formatDate(commercial?.next_charge_date || commercial?.trial_end);
@@ -1049,6 +1084,54 @@ export default function SubscriptionPage() {
           )}
           </div>
         </div>
+
+        {canManage && pendingUpgrade && (
+          <div className="banner" data-testid="pending-upgrade-banner">
+            <div className="banner-icon">!</div>
+            <div className="banner-text">
+              <b>Payment needed to complete upgrade</b>
+              <span> to {pendingUpgrade.plan_name || pendingUpgrade.plan_code}. You stay on your current plan until the payment succeeds.</span>
+            </div>
+            {pendingUpgrade.payment_url && (
+              <a className="btn btn-primary" href={pendingUpgrade.payment_url} target="_blank" rel="noopener noreferrer">
+                <CreditCard className="w-3.5 h-3.5" /> Pay now
+              </a>
+            )}
+            <button className="btn btn-ghost" onClick={handleBillingPortal} disabled={billingActionLoading}>Update card</button>
+          </div>
+        )}
+        {canManage && notice && !pendingUpgrade && (
+          <div className="banner" data-testid="plan-change-notice">
+            <div className="banner-icon">!</div>
+            <div className="banner-text"><b>{notice.kind === "card" ? "Add a card first" : "Payment needed to complete upgrade"}</b><span> {notice.message}</span></div>
+            {notice.url && (
+              <a className="btn btn-primary" href={notice.url} target="_blank" rel="noopener noreferrer">
+                <CreditCard className="w-3.5 h-3.5" /> {notice.kind === "card" ? "Add card" : "Pay now"}
+              </a>
+            )}
+            <button className="btn btn-ghost" onClick={() => setNotice(null)}>Dismiss</button>
+          </div>
+        )}
+        {scheduledChange && (
+          <div className="banner" data-testid="scheduled-change-banner">
+            <div className="banner-icon"><Calendar size={14} /></div>
+            <div className="banner-text">
+              <b>Changes to {scheduledChange.plan_name || scheduledChange.plan_code} on {formatDate(scheduledChange.effective_on)}</b>
+              <span> Your current plan and features stay until then.</span>
+            </div>
+            {canManage && (
+              <button className="btn btn-ghost" onClick={handleCancelScheduledChange} disabled={billingActionLoading}>
+                Cancel scheduled change
+              </button>
+            )}
+          </div>
+        )}
+        {planChangeBlocked && (
+          <div className="banner" data-testid="plan-change-blocked">
+            <div className="banner-icon">i</div>
+            <div className="banner-text"><b>{planChange.reason}</b></div>
+          </div>
+        )}
 
         {/* Current Subscription Status */}
         {hasSubscription ? (
@@ -1163,7 +1246,9 @@ export default function SubscriptionPage() {
                   </div>
                   <div>
                     <p className="panel-title">Scheduled Plan</p>
-                    <p className="panel-sub">Starts with your first charge</p>
+                    <p className="panel-sub" data-testid="scheduled-label">
+                      {`Scheduled: ${scheduledPlan.name || scheduledPlan.code} – starts after payment`}
+                    </p>
                   </div>
                 </div>
                 <div style={{ padding: "0 24px 24px" }}>
@@ -1345,7 +1430,8 @@ export default function SubscriptionPage() {
                 // "Current Plan" with no button, so it couldn't be bought).
                 const isCurrent = !isEvaluation && plan.code === currentPlanCode;
                 const isEvaluated = isEvaluation && plan.code === currentPlanCode;
-                const isSelected = preCharge && plan.code === scheduledPlan?.code;
+                const isSelected = (preCharge && plan.code === scheduledPlan?.code)
+                  || (!!scheduledChange && plan.code === scheduledChange.plan_code);
                 const Icon = PLAN_ICONS[plan.code] || Package;
                 const isLoading = checkoutLoading === plan.code;
 
@@ -1395,7 +1481,10 @@ export default function SubscriptionPage() {
                           .join(" · ") || "Contact us for details";
                       })()}
                     </div>
-                    {canManage && !isCurrent && (
+                    {canManage && !isCurrent && planChangeBlocked && (
+                      <p style={{ fontSize: 12, color: "var(--ink-faint)", marginTop: 8 }}>{planChange.reason}</p>
+                    )}
+                    {canManage && !isCurrent && !planChangeBlocked && (
                       <button
                         className="btn btn-primary"
                         style={{ width: "100%", marginTop: 8, padding: "10px 16px" }}
