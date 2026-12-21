@@ -42585,6 +42585,18 @@ def payslip_line_items_coded(data: dict, country: str):
     deduction_items.extend(_snapshot_deduction_lines(data, country, with_codes=True))
     if country == "JP":
         deduction_items.extend(_jp_deduction_lines(data))
+    # F4 (QA 2026-12-15, payslip 1060): the lines must add up to Total Deductions. A component the line builder does not know
+    # about is shown as its own "Other deductions" line (and logged), never silently left out of the document.
+    stored_total = data.get("totalDeductions")
+    if stored_total not in (None, ""):
+        listed = sum((Decimal(str(v or 0)) for _c, _l, v in deduction_items), Decimal("0"))
+        gap = (Decimal(str(stored_total)) - listed).quantize(Decimal("0.01"))
+        if gap != 0:
+            import logging
+            logging.getLogger("zoiko").warning("Payslip deduction lines (%s) do not add up to Total Deductions (%s) for country %s, employee %s; difference %s.",
+                           listed, stored_total, country, data.get("employeeId") or data.get("employeeName"), gap)
+            if gap > 0:
+                deduction_items.append(("other_deductions", "Other deductions", float(gap)))
     # Employer-side contributions (Employer PF/ESI/Social Security/Medicare/
     # Pension/NI) are deliberately NOT shown here — this is the employee's
     # own payslip, and none of these are amounts deducted from the

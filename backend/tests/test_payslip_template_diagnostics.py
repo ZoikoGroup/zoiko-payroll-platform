@@ -81,14 +81,22 @@ def test_employee_lwf_is_a_line_so_the_template_ties_out(db):
     assert out["diagnostics"] is None and "Asha Rao" in out["renderedHtml"]
 
 
-def test_tie_out_mismatch_when_a_deduction_has_no_line(db):
+def test_a_deduction_with_no_line_is_shown_as_other_deductions(db):
+    """F4: a stored component without a line of its own is shown as an 'Other deductions' line, so the template renders and the lines add up."""
     org = _org(db, "DG_B2")
     item = _payslip(db, org, unlisted=Decimal("25"))
     out = tpl.preview(_HTML, _CSS, None, "IN", db=db, organization_id=org.id, payslip_id=item.id)
+    assert out["diagnostics"] is None and "Other deductions" in out["renderedHtml"]
+
+
+def test_tie_out_mismatch_when_the_lines_exceed_the_total(db):
+    """Lines larger than the stored total cannot be explained by an 'Other' line: the template refuses and the standard format is used."""
+    org = _org(db, "DG_B3")
+    item = _payslip(db, org, unlisted=Decimal("-25"))
+    out = tpl.preview(_HTML, _CSS, None, "IN", db=db, organization_id=org.id, payslip_id=item.id)
     d = out["diagnostics"]
     assert out["renderedHtml"] == "" and d["code"] == "TIE_OUT_MISMATCH"
-    assert d["detail"]["storedTotalDeductions"] == 7025.0 and d["detail"]["deductionLines"] == 7000.0
-    assert d["detail"]["deductionsDifference"] == 25.0 and d["detail"]["earningsDifference"] == 0.0
+    assert d["detail"]["deductionsDifference"] == -25.0 and d["detail"]["earningsDifference"] == 0.0
     with pytest.raises(HTTPException) as exc:
         tpl.preview_pdf(_HTML, _CSS, None, "IN", db=db, organization_id=org.id, payslip_id=item.id)
     assert exc.value.status_code == 409 and exc.value.detail["code"] == "TIE_OUT_MISMATCH"
@@ -137,7 +145,7 @@ def test_engine_failure_is_a_diagnostic(monkeypatch):
 
 def test_rendered_path_carries_the_reason_and_downloads_never_fail(db, caplog):
     org = _org(db, "DG_F")
-    item = _payslip(db, org, unlisted=Decimal("25"))
+    item = _payslip(db, org, unlisted=Decimal("-25"))
     with pytest.raises(HTTPException) as exc:
         tpl.render_payslip(db, org.id, item.id)
     assert exc.value.status_code == 404 and exc.value.detail["reason"] == "NOT_ASSIGNED"
@@ -147,7 +155,7 @@ def test_rendered_path_carries_the_reason_and_downloads_never_fail(db, caplog):
     with pytest.raises(HTTPException) as exc:
         tpl.render_payslip(db, org.id, item.id)
     assert exc.value.detail["code"] == "TEMPLATE_NOT_REPRESENTABLE"
-    assert exc.value.detail["reason"] == "TIE_OUT_MISMATCH" and exc.value.detail["detail"]["deductionsDifference"] == 25.0
+    assert exc.value.detail["reason"] == "TIE_OUT_MISMATCH" and exc.value.detail["detail"]["deductionsDifference"] == -25.0
     with caplog.at_level(logging.INFO, logger="zoiko_payroll.payslip_templates"):
         assert tpl.template_pdf_or_none(db, item.id, org.id) is None
     assert "TIE_OUT_MISMATCH" in caplog.text
