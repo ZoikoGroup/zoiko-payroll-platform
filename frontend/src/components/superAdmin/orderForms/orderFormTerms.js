@@ -95,6 +95,8 @@ export function emptyTerms(defaults = {}) {
     amount: "",
     currency: defaults.currency || "USD",
     frequency: "annual",
+    complimentary: false,          // A5: a contract with no price must say so, with a reason
+    complimentary_reason: "",
     extra_limits: {},
   };
 }
@@ -126,6 +128,8 @@ export function termsFromOrderForm(row) {
   state.amount = price.amount != null ? String(price.amount) : "";
   state.currency = price.currency || "USD";
   state.frequency = price.frequency || "annual";
+  state.complimentary = row?.negotiated_price_terms?.complimentary === true;
+  state.complimentary_reason = row?.negotiated_price_terms?.complimentary_reason || "";
   return state;
 }
 
@@ -162,14 +166,18 @@ export function validateTerms(state, { countriesInUse } = {}) {
       errors[key] = `${label}: enter a whole number of at least 1.`;
     }
   }
-  if (state.amount !== "" && !(Number(state.amount) > 0)) errors.amount = "Enter an amount above 0, or leave it empty.";
+  if (state.complimentary) {
+    if (!state.complimentary_reason.trim()) errors.complimentary_reason = "Give the reason this contract is complimentary.";
+  } else if (!(Number(state.amount) > 0)) {
+    errors.amount = "Enter a price above 0, or tick Complimentary and give a reason.";
+  }
   const countries = state.limits.max_jurisdictions;
   const warnings = [];
   if (countriesInUse && countries.mode === "limit" && Number(countries.value) < countriesInUse) {
     warnings.push(`This organization already uses ${countriesInUse} countries; the contract allows ${countries.value}. `
       + "You will be asked to confirm an override.");
   }
-  if (state.amount === "") warnings.push("No price entered: the order form PDF will show \"Per signed order form\" and the contract will not count in MRR.");
+  if (state.complimentary) warnings.push("Complimentary: no price, so the contract will not count in MRR and nothing can be invoiced.");
   return { errors, warnings };
 }
 
@@ -183,8 +191,8 @@ export function payloadFromTerms(state) {
   for (const { key } of FEATURES) {
     limits[key] = state.features[key] ? null : 0;
   }
-  const price = state.amount === ""
-    ? {}
+  const price = state.complimentary
+    ? { complimentary: true, complimentary_reason: state.complimentary_reason.trim() }
     : { amount: Number(state.amount), currency: state.currency, billing_frequency: state.frequency };
   return {
     contract_reference: state.contract_reference.trim(),

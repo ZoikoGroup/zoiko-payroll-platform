@@ -307,10 +307,12 @@ def add_entitlement_flag(
     if version is None:
         raise NotFoundException("Plan version", plan_version_id)
 
-    if version.status == PlanVersionStatus.PUBLISHED.value:
+    if version.status != PlanVersionStatus.DRAFT.value:
+        # A4: only a DRAFT can change. PUBLISHED / RETIRED are history customers bought; APPROVED is already
+        # checked by a second Super Admin, so editing it would skip the checker.
         raise BadRequestException(
-            "This plan version is PUBLISHED and immutable — create a new "
-            "version instead of adding flags to it."
+            f"This plan version is {version.status} and cannot be changed — use "
+            "Edit (new draft) to create a new version, which a second Super Admin approves."
         )
 
     exists = (

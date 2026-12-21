@@ -499,7 +499,8 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
             </button>
           )}
           {!ended && !pendingForm && (
-            <button type="button" className={btn} onClick={() => setDialog({ type: "invoice" })}>
+            <button type="button" className={btn} onClick={() => setDialog({ type: "invoice" })}
+                    disabled={!(Number(row.price?.amount) > 0)} title={Number(row.price?.amount) > 0 ? undefined : "Add a price first"}>
               <Receipt size={14} /> Issue invoice
             </button>
           )}
@@ -587,7 +588,8 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
           invoices.length === 0 ? (
             <div className="py-10 text-center text-sm text-foreground-muted">
               No contract invoices yet.
-              {!ended && <> <button type="button" className="font-medium text-primary" onClick={() => setDialog({ type: "invoice" })}>Issue the first one</button>.</>}
+              {!ended && Number(row.price?.amount) > 0 && <> <button type="button" className="font-medium text-primary" onClick={() => setDialog({ type: "invoice" })}>Issue the first one</button>.</>}
+              {!ended && !(Number(row.price?.amount) > 0) && <> Add a price first.</>}
             </div>
           ) : (
             <div className="overflow-hidden rounded-xl border border-border">

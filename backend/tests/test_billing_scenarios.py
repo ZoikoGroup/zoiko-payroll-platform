@@ -454,3 +454,22 @@ def test_9b_downgrade_mid_cycle_and_country_guard(client):
     assert modify.call_args.kwargs["proration_behavior"] == "create_prorations"
     s = _state(org)
     assert (s["status"], s["effective_plan"]["code"], s["scheduled_plan"]) == ("ACTIVE", "PROFESSIONAL", None)
+
+
+def test_a4_flags_cannot_change_on_published_retired_or_approved_versions():
+    """A4: only a DRAFT takes flags; a published / retired / approved version is refused."""
+    from app.core.exceptions import BadRequestException
+
+    plan = plan_catalog.create_plan(db=_db, code="A4PLAN", name="A4 plan", actor_user_id=_super.id)
+    version = plan_catalog.create_plan_version(db=_db, plan_id=plan.id, feature_set={}, scale_limits={},
+                                               actor_user_id=_super.id)
+    plan_catalog.add_entitlement_flag(_db, version.id, "assist", 1, actor_user_id=_super.id)      # draft: fine
+    plan_catalog.approve_plan_version(_db, version.id, actor_user_id=_super.id)
+    with pytest.raises(BadRequestException):                                                        # approved
+        plan_catalog.add_entitlement_flag(_db, version.id, "api_access", 1, actor_user_id=_super.id)
+    plan_catalog.publish_plan_version(_db, version.id, published_by_user_id=_super.id)
+    with pytest.raises(BadRequestException):                                                        # published
+        plan_catalog.add_entitlement_flag(_db, version.id, "api_access", 1, actor_user_id=_super.id)
+    plan_catalog.retire_plan_version(_db, version.id, actor_user_id=_super.id)
+    with pytest.raises(BadRequestException):                                                        # retired
+        plan_catalog.add_entitlement_flag(_db, version.id, "api_access", 1, actor_user_id=_super.id)

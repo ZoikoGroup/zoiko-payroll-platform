@@ -12,7 +12,6 @@ import {
   getPlanVersionChanges,
   transitionPriceItem,
   transitionPlanVersionStatus,
-  addEntitlementFlag,
   listEntitlementOverrides,
   createEntitlementOverride,
 } from "../../service/commandCenterService";
@@ -118,7 +117,6 @@ export default function PlansEntitlementsPage() {
   const [newPlan, setNewPlan] = useState({ code: "", name: "", price: "", currency: "USD", limits: {} });
   const [editing, setEditing] = useState(null);      // { column, limits } while editing a version
   const [diff, setDiff] = useState(null);            // "what changed" panel
-  const [newFlag, setNewFlag] = useState({ planVersionId: "", featureKey: "", limitValue: "" });
 
   const [overrideOrgId, setOverrideOrgId] = useState("");
   const [overrides, setOverrides] = useState([]);
@@ -212,19 +210,6 @@ export default function PlansEntitlementsPage() {
     withBusy(async () => {
       const res = await getPlanVersionChanges(column.plan_version_id);
       setDiff({ column, ...res });
-    });
-  }
-
-  function handleAddFlag(e) {
-    e.preventDefault();
-    withBusy(async () => {
-      await addEntitlementFlag(newFlag.planVersionId, {
-        feature_key: newFlag.featureKey,
-        limit_value: newFlag.limitValue === "" ? null : Number(newFlag.limitValue),
-      });
-      addToast?.("Entitlement flag added.", "success");
-      setNewFlag({ planVersionId: "", featureKey: "", limitValue: "" });
-      load();
     });
   }
 
@@ -500,24 +485,6 @@ export default function PlansEntitlementsPage() {
             )}
           </div>
         )}
-      </SectionCard>
-
-      <SectionCard title="Add Entitlement Flag to a Plan Version">
-        <form onSubmit={handleAddFlag} className="flex flex-wrap items-end gap-2">
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Plan Version ID</label>
-            <input required type="number" value={newFlag.planVersionId} onChange={(e) => setNewFlag({ ...newFlag, planVersionId: e.target.value })} className={`${inputCls} w-32`} />
-          </div>
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Feature Key</label>
-            <input required value={newFlag.featureKey} onChange={(e) => setNewFlag({ ...newFlag, featureKey: e.target.value })} className={inputCls} />
-          </div>
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Limit Value (optional)</label>
-            <input type="number" value={newFlag.limitValue} onChange={(e) => setNewFlag({ ...newFlag, limitValue: e.target.value })} className={`${inputCls} w-32`} />
-          </div>
-          <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Add Flag</button>
-        </form>
       </SectionCard>
 
       <SectionCard title="Entitlement Overrides (per organization)">

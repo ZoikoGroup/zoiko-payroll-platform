@@ -110,6 +110,19 @@ def contract_terms(price_terms: Optional[dict], term_start: Optional[date] = Non
     }
 
 
+def require_price_or_complimentary(form: EnterpriseOrderForm) -> None:
+    """A5: an order form with no price, or a 0 price, cannot be sent, recorded as signed or activated -
+    unless the Super Admin ticked "Complimentary" and gave a reason (kept in the price terms)."""
+    terms = form.negotiated_price_terms or {}
+    amount = contract_terms(terms, form.term_start, form.term_end)["amount"]
+    if amount is not None and amount > 0:
+        return
+    if terms.get("complimentary") is True and str(terms.get("complimentary_reason") or "").strip():
+        return
+    raise BadRequestException(
+        "This order form has no price. Add a price, or tick Complimentary and give a reason.")
+
+
 def invoice_amount_for_period(form: EnterpriseOrderForm) -> tuple[Optional[str], Optional[Decimal]]:
     """(currency, amount) one contract invoice bills: the fee per billing
     period (the whole fee for one_time)."""
@@ -262,6 +275,7 @@ def record_order_form(
         acceptance_status=ACCEPTED,
         accepted_at=datetime.utcnow(),
     )
+    require_price_or_complimentary(order_form)
     db.add(order_form)
     _activate_order_form(db, org, order_form, signed_by_user_id)
     db.commit()
@@ -348,6 +362,7 @@ def send_order_form(db: Session, organization_id: int, *, actor_user_id: int) ->
     form = _get_form(db, organization_id)
     if form.acceptance_status == ACCEPTED:
         raise BadRequestException("This order form is already accepted.")
+    require_price_or_complimentary(form)
     form.acceptance_status, form.sent_at = SENT, datetime.utcnow()
     db.add(BillingCommercialAuditEvent(
         organization_id=organization_id, actor_user_id=actor_user_id, event_type="ENTERPRISE_ORDER_FORM_SENT",
@@ -367,6 +382,7 @@ def accept_order_form(db: Session, organization_id: int, *, actor_user_id: int) 
         raise BadRequestException("This order form is already accepted.")
     if form.acceptance_status != SENT:
         raise BadRequestException("Send the order form first, then record it as signed.")
+    require_price_or_complimentary(form)
     org = db.query(Organization).filter(Organization.id == organization_id).first()
     entitlements.assert_no_overlapping_billable_ownership(db, organization_id, BillingAuthority.ENTERPRISE_ORDER_FORM.value)
     form.acceptance_status, form.accepted_at, form.signed_by = ACCEPTED, datetime.utcnow(), actor_user_id

@@ -191,8 +191,10 @@ def test_card_invoices_cannot_be_marked_paid(db, contract, actor):
 
 
 def test_invoice_without_a_readable_price_needs_an_amount(db, organization, actor):
+    # A5: a form with no price is only allowed as an explicit, reasoned "Complimentary" contract.
     eof.record_order_form(db, organization_id=organization.id, contract_reference="OF-NOPRICE",
-                          negotiated_scale_limits={}, negotiated_price_terms={},
+                          negotiated_scale_limits={},
+                          negotiated_price_terms={"complimentary": True, "complimentary_reason": "Pilot, agreed by CEO"},
                           term_start=date.today(), term_end=None, signed_by_user_id=actor.id)
     with pytest.raises(AppException):
         eof.issue_contract_invoice(db, organization.id, actor_user_id=actor.id,
@@ -447,3 +449,33 @@ def test_renewed_email_is_for_yearly_plans_only_monthly_stripe_renewals_get_the_
     monthly.current_period_end = now + timedelta(days=365)                      # a yearly plan
     db.commit()
     assert le.notify_renewed(db, monthly) == 1 and [s[1] for s in sent] == ["Your subscription has renewed"]
+
+
+# ── A5: no price / 0 price is blocked unless Complimentary with a reason ─────
+
+@pytest.mark.parametrize("terms", [
+    {},
+    {"currency": "USD", "amount": 0, "billing_frequency": "annual"},
+    {"currency": "USD", "amount": "0.00", "billing_frequency": "annual"},
+    {"complimentary": True},                                   # ticked but no reason
+    {"complimentary": True, "complimentary_reason": "  "},
+])
+def test_a5_zero_or_missing_price_blocks_record_send_and_accept(db, organization, actor, terms):
+    with pytest.raises(AppException):
+        eof.record_order_form(db, organization_id=organization.id, contract_reference="OF-A5",
+                              negotiated_scale_limits={}, negotiated_price_terms=terms,
+                              term_start=date.today(), term_end=None, signed_by_user_id=actor.id)
+    draft = eof.create_draft_order_form(db, organization.id, "OF-A5", {}, terms, date.today(), None, actor.id)
+    with pytest.raises(AppException):
+        eof.send_order_form(db, organization.id, actor_user_id=actor.id)
+    draft.acceptance_status = "SENT"                           # even if it somehow reached "sent"
+    db.commit()
+    with pytest.raises(AppException):
+        eof.accept_order_form(db, organization.id, actor_user_id=actor.id)
+
+
+def test_a5_priced_or_complimentary_forms_pass(db, organization, actor):
+    eof.create_draft_order_form(db, organization.id, "OF-A5-OK", {},
+                                {"currency": "USD", "amount": 1200, "billing_frequency": "annual"},
+                                date.today(), None, actor.id)
+    assert eof.send_order_form(db, organization.id, actor_user_id=actor.id).acceptance_status == "SENT"
