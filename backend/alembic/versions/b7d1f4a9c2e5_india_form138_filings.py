@@ -30,7 +30,7 @@ def upgrade() -> None:
     if _has_table(_TABLE):
         return
     op.create_table(
-        _TABLE,
+        'payroll_in_form138_filings',
         sa.Column('id', sa.Integer(), primary_key=True),
         sa.Column('organization_id', sa.Integer(), sa.ForeignKey('organizations.id', ondelete='CASCADE'), nullable=False),
         sa.Column('tax_year', sa.String(7), nullable=False),

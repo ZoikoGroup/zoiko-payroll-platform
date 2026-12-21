@@ -63,13 +63,15 @@ jurisdiction_router = APIRouter(prefix="/jurisdictions", tags=["Jurisdictions"])
 @jurisdiction_router.get("/tax-schemas")
 def list_jurisdiction_tax_schemas():
     from app.core.jurisdiction import (
-        CODE_TO_COUNTRY_NAME,
+        ALL_CODE_TO_COUNTRY_NAME,
         JURISDICTION_TAX_SCHEMAS,
     )
 
+    # ALL_ (not CODE_TO_COUNTRY_NAME): Canada has a tax schema (BN / RP / RQ / NEQ)
+    # but its name lives only in the extended map.
     return {
         "countries": [
-            {"code": code, "name": CODE_TO_COUNTRY_NAME[code]}
+            {"code": code, "name": ALL_CODE_TO_COUNTRY_NAME[code]}
             for code in JURISDICTION_TAX_SCHEMAS
         ],
         "schemas": JURISDICTION_TAX_SCHEMAS,

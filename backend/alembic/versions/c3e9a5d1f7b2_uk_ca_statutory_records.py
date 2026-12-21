@@ -32,7 +32,7 @@ def upgrade() -> None:
     if _has_table(_TABLE):
         return
     op.create_table(
-        _TABLE,
+        'payroll_statutory_records',
         sa.Column('id', sa.Integer(), primary_key=True),
         sa.Column('organization_id', sa.Integer(), sa.ForeignKey('organizations.id', ondelete='CASCADE'), nullable=False),
         sa.Column('employee_id', sa.Integer(), sa.ForeignKey('payroll_employees.id', ondelete='CASCADE'), nullable=True),

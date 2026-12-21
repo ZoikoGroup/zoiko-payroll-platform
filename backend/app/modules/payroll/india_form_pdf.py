@@ -210,7 +210,7 @@ def india_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
                     f'{escape(str(report.reporting_year or "-"))}'
                     + (f'  -  {escape(str(report.reporting_period))}' if report.report_type == "FORM_138" else "")
                     + f"{escape(status_note)}</font>", ParagraphStyle("b2", parent=body, fontName=regular, fontSize=9.5, leading=12))]],
-        colWidths=[32 * mm, width - 32 * mm])
+        colWidths=[40 * mm, width - 40 * mm])   # 40 mm: "FORM 130" fits on one line in DejaVu Bold (the Linux font)
     band.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                               ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
     story += [band, Spacer(1, 4 * mm)]

@@ -58,4 +58,8 @@ SOCIAL_SIGN_IN_TABLES = {"user_oauth_identities", "oauth_pending", "organization
 
 # Billing overhaul P4 (d304f3ca7228): billing document center tables, pending
 # on top of every earlier stamp.
-BILLING_OVERHAUL_TABLES = {"billing_documents", "billing_document_sequences", "billing_stripe_events", "billing_dunning_notices", "inapp_notifications"}  # + Batch A item 2 webhook ledger d1a7c3e9b5f2
+# India TDS ledger (f3b8d2a6c4e1), India Form 138 filings (b7d1f4a9c2e5) and UK / Canada
+# statutory records (c3e9a5d1f7b2): pending on top of every earlier stamp too.
+STATUTORY_REPORT_TABLES = {"payroll_in_tds_liabilities", "payroll_in_tds_liability_sources", "payroll_in_tds_challans",
+                           "payroll_in_form138_filings", "payroll_statutory_records"}
+BILLING_OVERHAUL_TABLES = {"billing_documents", "billing_document_sequences", "billing_stripe_events", "billing_dunning_notices", "inapp_notifications"} | STATUTORY_REPORT_TABLES  # + Batch A item 2 webhook ledger d1a7c3e9b5f2

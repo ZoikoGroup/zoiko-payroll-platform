@@ -134,7 +134,7 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
           Paragraph(f'<font color="white"><b>{escape(title)}</b><br/>{"Tax year" if country == "UK" else "Year"} '
                     f'{escape(str(year))}{escape(status_note)}</font>',
                     ParagraphStyle("b2", parent=body, fontName=regular, fontSize=9.5, leading=12))]],
-        colWidths=[38 * mm, width - 38 * mm])
+        colWidths=[48 * mm, width - 48 * mm])   # 48 mm: "P11D / P11D(b)" fits on one line in DejaVu Bold (the Linux font)
     band.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                               ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
     story += [band, Spacer(1, 4 * mm)]
