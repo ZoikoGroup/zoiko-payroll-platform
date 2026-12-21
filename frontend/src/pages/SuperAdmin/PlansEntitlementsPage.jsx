@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Layers, RefreshCcw, Plus, Check, X } from "lucide-react";
 import StatusPill from "../../components/StatusPill";
+import ReasonDialog from "../../components/superAdmin/ReasonDialog";
 import CountryLimitOverrideDialog from "../../components/superAdmin/CountryLimitOverrideDialog";
 import { isDowngradeBlockedError } from "../../utils/planLimits";
 import { useToast } from "../../context/ToastContext";
@@ -300,15 +301,11 @@ export default function PlansEntitlementsPage() {
     loadOverrides(row.organization_id);
   }
 
-  function handleRemoveOverride(o) {
-    const reason = window.prompt(`Why are you removing the "${featureLabel(o.feature_key)}" override? (required)`);
-    if (reason == null) return;
-    if (reason.trim().length < 5) { addToast?.("Give a reason of at least 5 characters.", "error"); return; }
-    withBusy(async () => {
-      await removeEntitlementOverride(overrideOrgId, o.id, reason.trim());
-      addToast?.("Override removed.", "success");
-      loadOverrides();
-    });
+  const [removing, setRemoving] = useState(null);
+  async function confirmRemoveOverride(reason) {
+    await removeEntitlementOverride(overrideOrgId, removing.id, reason);
+    addToast?.("Override removed.", "success");
+    loadOverrides();
   }
   const featureLabel = (key) => matrix.keys.find((k) => k.key === key)?.label || key;
 
@@ -611,6 +608,11 @@ export default function PlansEntitlementsPage() {
         )}
       </SectionCard>
 
+      {removing && (
+        <ReasonDialog title="Remove override" confirmLabel="Remove override" danger
+          body={`The "${featureLabel(removing.feature_key)}" override ends now and the organization goes back to its plan limit. The history is kept.`}
+          onConfirm={confirmRemoveOverride} onClose={() => setRemoving(null)} />
+      )}
       <SectionCard title="Entitlement Overrides (per organization)">
         <p className="mb-3 text-xs text-foreground-muted">
           A temporary exception to one organization&apos;s plan limits. Every override has an end date and a reason, and is recorded in the audit log.
@@ -665,7 +667,7 @@ export default function PlansEntitlementsPage() {
                     <td className="pr-3 whitespace-nowrap">{new Date(o.created_at).toLocaleDateString()}</td>
                     <td className="pr-3 whitespace-nowrap">{new Date(o.expires_at).toLocaleDateString()}</td>
                     <td className="pr-3 capitalize">{o.status}</td>
-                    <td>{o.status === "active" && <button type="button" disabled={busy} onClick={() => handleRemoveOverride(o)} className="underline text-error disabled:opacity-40">Remove</button>}</td>
+                    <td>{o.status === "active" && <button type="button" disabled={busy} onClick={() => setRemoving(o)} className="underline text-error disabled:opacity-40">Remove</button>}</td>
                   </tr>
                 ))}
               </tbody>

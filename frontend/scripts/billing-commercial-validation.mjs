@@ -80,6 +80,9 @@ need("D6: dunning text counts from the due date and validates the order", /invoi
 need("D7: billing emails are real switches with a per-change reason", /role="switch"/.test(emailSw) && /Reason \(required, recorded in the audit log\)/.test(emailSw));
 need("D8: payment terms limited to 0-120 days", /max="120"/.test(termsDlg) && /0 to 120/.test(termsDlg));
 
+need("no window.prompt/alert/confirm in the Super Admin billing pages", ![plans, subsPage, read("pages/SuperAdmin/RevenueCollectionsPage.jsx"), read("pages/SuperAdmin/OrderFormsPage.jsx")].some((t) => /window\.(prompt|alert|confirm)\(/.test(t)));
+need("override removal uses the in-app reason dialog", /ReasonDialog/.test(plans) && !/window\.prompt/.test(plans));
+
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
   process.exit(1);
