@@ -4,6 +4,8 @@ import { AlertTriangle, Download, Eye, FileText, Info, Loader2, Mail, Receipt, S
 import Drawer from "../Drawer";
 import Modal from "../Modal";
 import StatusPill from "../StatusPill";
+import PdfPreviewModal from "./PdfPreviewModal";
+import SendConfirmDialog from "./SendConfirmDialog";
 import {
   downloadBillingDocument,
   getBillingEmailLog,
@@ -14,6 +16,7 @@ import {
   listBillingDocuments,
   listOrganizationInvoices,
   previewBillingEmail,
+  viewBillingDocument,
   resendBillingDocument,
   resendOrganizationInvoice,
 } from "../../service/commandCenterService";
@@ -132,6 +135,8 @@ function InvoiceRow({ organizationId, invoice, onSent }) {
   const [busy, setBusy] = useState(null);
   const [note, setNote] = useState(null);
   const [form, setForm] = useState(null);        // "paid" | "credit" while its inline form is open
+  const [confirmKind, setConfirmKind] = useState(null);   // A1: resend kind awaiting the recipients confirmation
+  const [viewing, setViewing] = useState(false);          // A2: in-app PDF preview
   const [paidOn, setPaidOn] = useState("");
   const [reference, setReference] = useState("");
   const [amount, setAmount] = useState("");
@@ -161,14 +166,22 @@ function InvoiceRow({ organizationId, invoice, onSent }) {
   };
 
   const resend = async (kind) => {
-    setBusy(kind);
-    setNote(null);
+    const { results = [] } = await resendOrganizationInvoice(organizationId, invoice.id, kind);
+    setNote(resultNote(results));
+    onSent?.();
+  };
+
+  const view = async () => {
+    if (invoice.document_id) {
+      setViewing(true);
+      return;
+    }
+    setBusy("view");
     try {
-      const { results = [] } = await resendOrganizationInvoice(organizationId, invoice.id, kind);
-      setNote(resultNote(results));
-      onSent?.();
+      const links = await getOrganizationInvoiceDownload(organizationId, invoice.id);
+      window.open(links.hostedUrl || links.pdfUrl, "_blank", "noopener,noreferrer");
     } catch (err) {
-      setNote({ ok: false, text: err.message || "Resend failed." });
+      setNote({ ok: false, text: err.message || "PDF not available." });
     } finally {
       setBusy(null);
     }
@@ -222,15 +235,18 @@ function InvoiceRow({ organizationId, invoice, onSent }) {
           <span className="ml-2"><StatusPill status={paid ? "active" : "pending"} label={invoice.status} /></span>
         </div>
         <div className="flex flex-wrap gap-1.5">
-          <button type="button" className={BTN} onClick={download} disabled={!!busy}>
-            {busy === "download" ? spin : <Download size={13} />} {invoice.document_id ? "PDF" : "Stripe PDF"}
+          <button type="button" className={BTN} onClick={view} disabled={!!busy}>
+            {busy === "view" ? spin : <Eye size={13} />} View
           </button>
-          <button type="button" className={BTN} onClick={() => resend(paid ? "invoice" : "both")} disabled={!!busy}>
-            {busy === "invoice" || busy === "both" ? spin : <Send size={13} />} {paid ? "Resend invoice" : "Resend notice"}
+          <button type="button" className={BTN} onClick={download} disabled={!!busy} title="Download PDF" aria-label="Download PDF">
+            {busy === "download" ? spin : <Download size={13} />}
+          </button>
+          <button type="button" className={BTN} onClick={() => setConfirmKind(paid ? "invoice" : "both")} disabled={!!busy}>
+            <Send size={13} /> {paid ? "Resend invoice" : "Resend notice"}
           </button>
           {paid && (
-            <button type="button" className={BTN} onClick={() => resend("receipt")} disabled={!!busy}>
-              {busy === "receipt" ? spin : <Receipt size={13} />} Resend receipt
+            <button type="button" className={BTN} onClick={() => setConfirmKind("receipt")} disabled={!!busy}>
+              <Receipt size={13} /> Resend receipt
             </button>
           )}
           {manual && unpaid && (
@@ -256,6 +272,11 @@ function InvoiceRow({ organizationId, invoice, onSent }) {
         </form>
       )}
       {note && <p className={`mt-1 text-xs ${note.ok ? "text-success" : "text-error"}`}>{note.text}</p>}
+      {viewing && <PdfPreviewModal document={{ id: invoice.document_id, number: invoice.number }} onClose={() => setViewing(false)} />}
+      {confirmKind && (
+        <SendConfirmDialog title={`Send ${invoice.number || "this invoice"}?`} organizationId={organizationId}
+          onConfirm={() => resend(confirmKind)} onClose={() => setConfirmKind(null)} />
+      )}
     </li>
   );
 }
@@ -264,6 +285,8 @@ function DocumentRow({ document, showOrg, onPreview, onSent }) {
   const [busy, setBusy] = useState(null);
   const [note, setNote] = useState(null);
   const emailEvent = DOCUMENT_EMAIL[document.kind];
+  const [viewing, setViewing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   const run = async (key, fn) => {
     setBusy(key);
@@ -291,8 +314,14 @@ function DocumentRow({ document, showOrg, onPreview, onSent }) {
         </div>
         <div className="flex flex-wrap gap-1.5">
           <button type="button" className={BTN} disabled={!!busy || !document.hasPdf}
+            onClick={() => (document.source === "zoiko"
+              ? setViewing(true)
+              : run("view", async () => window.open(await viewBillingDocument(document), "_blank", "noopener,noreferrer")))}>
+            {busy === "view" ? spin : <Eye size={13} />} View
+          </button>
+          <button type="button" className={BTN} disabled={!!busy || !document.hasPdf} title="Download PDF" aria-label="Download PDF"
             onClick={() => run("download", () => downloadBillingDocument(document))}>
-            {busy === "download" ? spin : <Download size={13} />} {document.source === "zoiko" ? "PDF" : "Stripe PDF"}
+            {busy === "download" ? spin : <Download size={13} />}
           </button>
           {emailEvent && (
             <button type="button" className={BTN} disabled={!!busy}
@@ -300,17 +329,22 @@ function DocumentRow({ document, showOrg, onPreview, onSent }) {
               {busy === "preview" ? spin : <Eye size={13} />} Preview email
             </button>
           )}
-          <button type="button" className={BTN} disabled={!!busy}
-            onClick={() => run("resend", async () => {
-              const { results = [] } = await resendBillingDocument(document.id);
-              setNote(resultNote(results));
-              onSent?.();
-            })}>
-            {busy === "resend" ? spin : <Send size={13} />} Resend
+          <button type="button" className={BTN} disabled={!!busy} onClick={() => setConfirming(true)}>
+            <Send size={13} /> Resend
           </button>
         </div>
       </div>
       {note && <p className={`mt-1 text-xs ${note.ok ? "text-success" : "text-error"}`}>{note.text}</p>}
+      {viewing && <PdfPreviewModal document={document} onClose={() => setViewing(false)} />}
+      {confirming && (
+        <SendConfirmDialog title={`Send ${document.number || "this document"}?`} organizationId={document.organizationId}
+          onConfirm={async () => {
+            const { results = [] } = await resendBillingDocument(document.id);
+            setNote(resultNote(results));
+            onSent?.();
+          }}
+          onClose={() => setConfirming(false)} />
+      )}
     </li>
   );
 }
@@ -369,15 +403,12 @@ export default function BillingEmailsDrawer({ organization, onClose }) {
     }
   };
 
-  const resendRow = async (e) => {
-    setRowNote(null);
-    try {
-      const { results = [] } = await resendBillingDocument(e.documentId);
-      setRowNote(resultNote(results).text);
-      refresh();
-    } catch (err) {
-      setRowNote(err.message || "Resend failed.");
-    }
+  const [confirmRow, setConfirmRow] = useState(null);   // A1: email-log row awaiting the recipients confirmation
+  const resendRow = (e) => { setRowNote(null); setConfirmRow(e); };
+  const sendRow = async (e) => {
+    const { results = [] } = await resendBillingDocument(e.documentId);
+    setRowNote(resultNote(results).text);
+    refresh();
   };
 
   const tabBtn = (key, label, Icon) => (
@@ -503,6 +534,10 @@ export default function BillingEmailsDrawer({ organization, onClose }) {
       )}
 
       <PreviewModal preview={preview} onClose={() => setPreview(null)} />
+      {confirmRow && (
+        <SendConfirmDialog title={`Send ${confirmRow.documentNumber || "this document"} again?`} organizationId={confirmRow.organizationId}
+          onConfirm={() => sendRow(confirmRow)} onClose={() => setConfirmRow(null)} />
+      )}
     </Drawer>
   );
 }

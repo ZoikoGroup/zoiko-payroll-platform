@@ -25452,6 +25452,22 @@
    "overridden": false
   },
   {
+   "method": "GET",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/billing-recipients",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "billing-recipients",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "POST",
    "path": "/api/super-admin/billing/organizations/{organization_id}/convert-trial",
    "data_class": "platform",

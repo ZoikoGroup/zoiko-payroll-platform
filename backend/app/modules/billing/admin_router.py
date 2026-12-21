@@ -69,6 +69,14 @@ router = APIRouter(prefix="/super-admin/billing", tags=["Super Admin Billing"])
 logger = logging.getLogger("zoiko_payroll.billing.admin")
 
 
+def require_send_confirmation(confirm_send: bool) -> None:
+    """A1: nothing that emails a customer goes out unless the caller says so explicitly
+    (the UI sets it only after the Super Admin confirmed the exact recipients)."""
+    if not confirm_send:
+        raise BadRequestException(
+            "This action emails a customer. Confirm the recipients and send again with confirm_send=true.")
+
+
 # ── Plan catalog ─────────────────────────────────────────────────────────
 
 @router.post("/plans", response_model=BillingPlanResponse)
@@ -570,10 +578,31 @@ def get_organization_invoice_download(
 ):
     from app.modules.billing import notifications as billing_notifications
 
-    links = billing_notifications.invoice_links(_org_invoice(db, organization_id, invoice_id))
+    from app.modules.billing.models import BillingDocument, BillingDocumentKind
+
+    invoice = _org_invoice(db, organization_id, invoice_id)
+    # A Zoiko-issued invoice (contract / manual) has its own stored PDF: point the UI at the document so
+    # View can preview it in the app and Download can save it.
+    doc = (db.query(BillingDocument)
+           .filter(BillingDocument.billing_invoice_id == invoice.id, BillingDocument.organization_id == organization_id,
+                   BillingDocument.kind == BillingDocumentKind.INVOICE.value, BillingDocument.pdf_bytes.isnot(None))
+           .order_by(BillingDocument.id.desc()).first())
+    links = billing_notifications.invoice_links(invoice)
+    if doc is not None:
+        return {**links, "documentId": doc.id, "number": doc.number}
     if not links["pdfUrl"] and not links["hostedUrl"]:
         raise NotFoundException("Invoice PDF", invoice_id)
     return links
+
+
+@router.get("/organizations/{organization_id}/billing-recipients")
+def get_billing_recipients(
+    organization_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """The exact addresses a billing email to this organization would go to (for the confirm dialog)."""
+    return {"recipients": billing_notifications.billing_recipients(db, organization_id)}
 
 
 @router.post("/organizations/{organization_id}/invoices/{invoice_id}/resend")
@@ -581,6 +610,7 @@ def resend_organization_invoice(
     organization_id: int,
     invoice_id: int,
     kind: str = Query("both", description="both | invoice | receipt"),
+    confirm_send: bool = Query(False, description="Must be true: the caller confirmed the recipients"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -588,6 +618,8 @@ def resend_organization_invoice(
     Sends immediately and reports each recipient's real outcome."""
     from app.modules.billing import notifications as billing_notifications
     from app.modules.billing.router import _resend_kinds
+
+    require_send_confirmation(confirm_send)
 
     results = billing_notifications.resend_invoice_emails(
         db, _org_invoice(db, organization_id, invoice_id), kinds=_resend_kinds(kind), actor_user_id=current_user.id,
@@ -641,6 +673,7 @@ def list_billing_documents(
 @router.get("/documents/{document_id}/pdf")
 def download_billing_document(
     document_id: int,
+    inline: bool = Query(False, description="true = open in the browser (View); false = download"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -652,9 +685,16 @@ def download_billing_document(
 
     document = _document_or_404(db, document_id)
     if document.pdf_bytes:
+        import hashlib
+
         filename = f"{document.number or f'document-{document.id}'}.pdf"
-        return Response(content=document.pdf_bytes, media_type="application/pdf",
-                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+        # The PDF is rendered once at issue and stored; issued documents are immutable, so it is safely
+        # cacheable by the browser (A2: View/Download come back instantly the second time).
+        return Response(content=document.pdf_bytes, media_type="application/pdf", headers={
+            "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{filename}"',
+            "Cache-Control": "private, max-age=3600",
+            "ETag": '"' + hashlib.sha1(document.pdf_bytes).hexdigest() + '"',
+        })
     invoice = (db.query(BillingInvoice).filter(BillingInvoice.id == document.billing_invoice_id).first()
                if document.billing_invoice_id else None)
     links = billing_notifications.invoice_links(invoice) if invoice is not None else {}
@@ -667,10 +707,12 @@ def download_billing_document(
 @router.post("/documents/{document_id}/resend")
 def resend_billing_document(
     document_id: int,
+    confirm_send: bool = Query(False, description="Must be true: the caller confirmed the recipients"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
     """Send the document's email again now; reports each recipient's outcome."""
+    require_send_confirmation(confirm_send)
     document = _document_or_404(db, document_id)
     try:
         results = billing_notifications.resend_document(db, document, actor_user_id=current_user.id)
@@ -821,11 +863,14 @@ def draft_enterprise_order_form(
 @router.post("/organizations/{organization_id}/order-form/send", response_model=EnterpriseOrderFormResponse)
 def send_enterprise_order_form(
     organization_id: int,
+    confirm_send: bool = Query(False, description="Must be true: the caller confirmed the recipients"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
     """Email the order form to the organization's billing contacts for signature (can be sent again)."""
     from app.modules.billing.enterprise_order_form import send_order_form
+
+    require_send_confirmation(confirm_send)
 
     return send_order_form(db, organization_id, actor_user_id=current_user.id)
 
@@ -943,10 +988,12 @@ def issue_enterprise_contract_invoice(
     from app.modules.billing import documents
     from app.modules.billing.enterprise_order_form import issue_contract_invoice
 
+    if data.send_email is None:
+        raise BadRequestException("Say explicitly whether to email the invoice: send_email must be true or false.")
     invoice, document = issue_contract_invoice(
         db, organization_id, actor_user_id=current_user.id, period_start=data.period_start,
         period_end=data.period_end, amount=data.amount, currency=data.currency, note=data.note or "",
-        due_date=data.due_date,
+        due_date=data.due_date, send_email=data.send_email,
     )
     return {"invoice_id": invoice.id, "status": invoice.status, "document": documents.document_summary(document)}
 

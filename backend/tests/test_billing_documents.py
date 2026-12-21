@@ -361,14 +361,33 @@ def test_document_endpoints(client, headers):
     assert r.content.startswith(b"%PDF") and doc.number in r.headers["content-disposition"]
 
     # A plain manual invoice has no email flow to resend.
-    assert client.post(f"/api/super-admin/billing/documents/{doc.id}/resend", headers=headers).status_code == 400
+    assert client.post(f"/api/super-admin/billing/documents/{doc.id}/resend?confirm_send=true",
+                       headers=headers).status_code == 400
 
     form_doc = _db.query(BillingDocument).filter(BillingDocument.kind == "order_form").first()
     if form_doc is not None:
-        r = client.post(f"/api/super-admin/billing/documents/{form_doc.id}/resend", headers=headers)
+        # A1: without the explicit send flag nothing is emailed
+        assert client.post(f"/api/super-admin/billing/documents/{form_doc.id}/resend",
+                           headers=headers).status_code == 400
+        r = client.post(f"/api/super-admin/billing/documents/{form_doc.id}/resend?confirm_send=true", headers=headers)
         assert r.status_code == 200, r.text
         assert r.json()["results"] and r.json()["results"][0]["deliveryStatus"] == "suppressed_local_mode"
 
     assert client.get("/api/super-admin/billing/documents").status_code in (401, 403)
     assert client.get(f"/api/super-admin/billing/documents/{doc.id}/pdf").status_code in (401, 403)
     assert client.get("/api/super-admin/platform/email-health").status_code in (401, 403)
+
+
+def test_a1_emailing_actions_need_an_explicit_send_flag(client, headers):
+    """A1: invoice resend, order-form send and issue-invoice all refuse without the flag."""
+    org = _org()
+    base = f"/api/super-admin/billing/organizations/{org.id}"
+    inv = _db.query(BillingInvoice).filter(BillingInvoice.organization_id == org.id).first()
+    if inv is not None:
+        assert client.post(f"{base}/invoices/{inv.id}/resend", headers=headers).status_code == 400
+    assert client.post(f"{base}/order-form/send", headers=headers).status_code == 400
+    body = {"period_start": "2026-01-01", "period_end": "2026-12-31", "amount": "100", "currency": "USD"}
+    r = client.post(f"{base}/order-form/invoice", headers=headers, json=body)
+    assert r.status_code == 400 and "send_email" in r.text
+    r = client.get(f"{base}/billing-recipients", headers=headers)
+    assert r.status_code == 200 and isinstance(r.json()["recipients"], list)

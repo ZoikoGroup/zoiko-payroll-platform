@@ -712,6 +712,7 @@ class ContractInvoiceCreate(BaseModel):
     currency: Optional[str] = Field(None, min_length=3, max_length=3)
     note: Optional[str] = Field(None, max_length=300)
     due_date: Optional[date] = None      # default: due on the day it is issued (no payment term is configured)
+    send_email: Optional[bool] = None    # A1: required - true emails the billing contacts, false issues silently
 
 
 class InvoiceMarkPaid(BaseModel):

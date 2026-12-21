@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CalendarClock, CheckCircle2, Download, FilePen, FileText, Loader2, Receipt, RefreshCcw, Upload, XCircle,
+  CalendarClock, CheckCircle2, Download, Eye, FilePen, FileText, Loader2, Receipt, RefreshCcw, Upload, XCircle,
 } from "lucide-react";
 import Drawer from "../../Drawer";
 import Modal from "../../Modal";
+import SendConfirmDialog from "../SendConfirmDialog";
+import PdfPreviewModal from "../PdfPreviewModal";
 import StatusPill from "../../StatusPill";
 import CountryLimitOverrideDialog from "../CountryLimitOverrideDialog";
 import ContractTermsForm from "./ContractTermsForm";
@@ -248,19 +250,27 @@ function InvoiceDialog({ row, lastInvoiceEnd, onClose, onDone }) {
     note: "",
   });
   const [busy, setBusy] = useState(false);
+  const [confirmEmail, setConfirmEmail] = useState(false);   // A1: recipients confirmation before "Issue & email"
   const valid = form.period_start && form.period_end && form.period_end >= form.period_start && Number(form.amount) > 0;
+
+  // sendEmail is explicit: true emails the billing contacts (after the confirm dialog), false only issues it.
+  async function issue(sendEmail) {
+    const res = await issueContractInvoice(row.organization_id, {
+      period_start: form.period_start, period_end: form.period_end, amount: Number(form.amount),
+      currency: form.currency, note: form.note || undefined, send_email: sendEmail,
+    });
+    addToast?.(sendEmail
+      ? `Invoice ${res.document?.number || ""} issued and emailed to the organization's billing contacts.`
+      : `Invoice ${res.document?.number || ""} issued. It has not been emailed.`, "success");
+    onDone();
+  }
 
   async function submit(e) {
     e.preventDefault();
-    if (!valid) return;
+    if (!valid || busy) return;
     setBusy(true);
     try {
-      const res = await issueContractInvoice(row.organization_id, {
-        period_start: form.period_start, period_end: form.period_end, amount: Number(form.amount),
-        currency: form.currency, note: form.note || undefined,
-      });
-      addToast?.(`Invoice ${res.document?.number || ""} issued and emailed to the organization's billing contacts.`, "success");
-      onDone();
+      await issue(false);
     } catch (err) {
       addToast?.(err.message, "error");
     } finally {
@@ -272,7 +282,7 @@ function InvoiceDialog({ row, lastInvoiceEnd, onClose, onDone }) {
     <Modal title={`Issue invoice · ${row.organization_name}`} onClose={() => !busy && onClose()} maxWidth="max-w-lg">
       <form onSubmit={submit} className="space-y-4">
         <p className="text-sm text-foreground-muted">
-          A numbered Zoiko invoice (ZP-INV) with a PDF, emailed to the organization. It counts as outstanding in
+          A numbered Zoiko invoice (ZP-INV) with a PDF. Choose whether to email it to the organization now. It counts as outstanding in
           Revenue &amp; Collections until you mark it paid.
         </p>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -304,11 +314,19 @@ function InvoiceDialog({ row, lastInvoiceEnd, onClose, onDone }) {
         </p>
         <div className="flex justify-end gap-3">
           <button type="button" onClick={onClose} disabled={busy} className={ghostBtn}>Cancel</button>
-          <button type="submit" disabled={busy || !valid} className={primaryBtn}>
-            {busy && <Loader2 size={15} className="animate-spin" />} Issue &amp; email invoice
+          <button type="submit" disabled={busy || !valid} className={ghostBtn}>
+            {busy && <Loader2 size={15} className="animate-spin" />} Issue only (no email)
+          </button>
+          <button type="button" disabled={busy || !valid} onClick={() => setConfirmEmail(true)} className={primaryBtn}>
+            Issue &amp; email invoice
           </button>
         </div>
       </form>
+      {confirmEmail && (
+        <SendConfirmDialog title={`Issue and email this invoice to ${row.organization_name}?`}
+          organizationId={row.organization_id} confirmLabel="Issue & email"
+          onConfirm={() => issue(true)} onClose={() => setConfirmEmail(false)} />
+      )}
     </Modal>
   );
 }
@@ -393,6 +411,8 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
   const ended = row.status === "ended";
   const pendingForm = row.status === "draft" || row.status === "sent";
   const [stepBusy, setStepBusy] = useState(false);
+  const [confirmSendForm, setConfirmSendForm] = useState(false);
+  const [preview, setPreview] = useState(null);   // A2: in-app PDF preview   // A1: recipients confirmation
   async function runStep(fn, okMsg) {
     setStepBusy(true);
     try {
@@ -458,7 +478,7 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
           {pendingForm && (
             <>
               <button type="button" className={btn} disabled={stepBusy}
-                      onClick={() => runStep(sendOrderForm, "Order form emailed to the billing contacts.")}>
+                      onClick={() => setConfirmSendForm(true)}>
                 <FileText size={14} /> {row.status === "sent" ? "Send again" : "Send to customer"}
               </button>
               <button type="button" className={btn} disabled={stepBusy || row.status !== "sent"}
@@ -585,7 +605,13 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
                       <td className="px-3 py-2">
                         <div className="flex justify-end gap-1.5">
                           {inv.document_id && (
-                            <button type="button" className={btn} title="Download PDF"
+                            <button type="button" className={btn}
+                                    onClick={() => setPreview({ id: inv.document_id, number: inv.document_number })}>
+                              <Eye size={13} /> View
+                            </button>
+                          )}
+                          {inv.document_id && (
+                            <button type="button" className={btn} title="Download PDF" aria-label="Download PDF"
                                     onClick={() => download({ id: inv.document_id, number: inv.document_number })}>
                               <Download size={13} />
                             </button>
@@ -621,7 +647,10 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
                     </p>
                   </div>
                   {doc.hasPdf && (
-                    <button type="button" className={btn} onClick={() => download(doc)}><Download size={13} /> PDF</button>
+                    <span className="flex gap-1.5">
+                      <button type="button" className={btn} onClick={() => setPreview(doc)}><Eye size={13} /> View</button>
+                      <button type="button" className={btn} title="Download PDF" aria-label="Download PDF" onClick={() => download(doc)}><Download size={13} /></button>
+                    </span>
                   )}
                 </li>
               ))}
@@ -668,6 +697,18 @@ export default function ContractDrawer({ row, onClose, onChanged }) {
       {dialog?.type === "renew" && <ChangeContractDialog row={row} mode="RENEWED" onClose={() => setDialog(null)} onDone={done} />}
       {dialog?.type === "end" && <EndContractDialog row={row} onClose={() => setDialog(null)} onDone={done} />}
       {dialog?.type === "invoice" && <InvoiceDialog row={row} lastInvoiceEnd={lastInvoiceEnd} onClose={() => setDialog(null)} onDone={done} />}
+      {confirmSendForm && (
+        <SendConfirmDialog title={`Send order form ${row.contract_reference} to ${row.organization_name}?`}
+          organizationId={row.organization_id} confirmLabel="Send order form"
+          onConfirm={async () => {
+            await sendOrderForm(row.organization_id);
+            addToast?.("Order form emailed to the billing contacts.", "success");
+            load();
+            onChanged?.();
+          }}
+          onClose={() => setConfirmSendForm(false)} />
+      )}
+      {preview && <PdfPreviewModal document={preview} onClose={() => setPreview(null)} />}
       {dialog?.type === "paid" && <MarkPaidDialog row={row} invoice={dialog.invoice} onClose={() => setDialog(null)} onDone={done} />}
     </>
   );

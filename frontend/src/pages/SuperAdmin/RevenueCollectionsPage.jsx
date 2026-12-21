@@ -9,6 +9,7 @@ import {
   Download,
   FileText,
   Info,
+  Loader2,
   RefreshCcw,
   Send,
   ShieldCheck,
@@ -18,7 +19,10 @@ import {
 } from "lucide-react";
 import StatusPill from "../../components/StatusPill";
 import { useToast } from "../../context/ToastContext";
+import PdfPreviewModal from "../../components/superAdmin/PdfPreviewModal";
+import SendConfirmDialog from "../../components/superAdmin/SendConfirmDialog";
 import {
+  downloadBillingDocument,
   getOrganizationInvoiceDownload,
   getRevenueCollections,
   resendOrganizationInvoice,
@@ -212,6 +216,8 @@ export default function RevenueCollectionsPage() {
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
   const [rowAction, setRowAction] = useState("");
+  const [preview, setPreview] = useState(null);
+  const [confirmSend, setConfirmSend] = useState(null);
 
   const period = searchParams.get("period") || "this_month";
   const jurisdiction = searchParams.get("jurisdiction") || "";
@@ -319,21 +325,39 @@ export default function RevenueCollectionsPage() {
     }
   };
 
+  // View = in-app preview (never a download). Download is its own button. Email always asks first (A1).
   const openInvoice = (orgId, invoiceId) => runAction(`${invoiceId}:view`, async () => {
     const result = await getOrganizationInvoiceDownload(orgId, invoiceId);
-    const url = result?.pdfUrl || result?.hostedUrl || result?.url || result?.download_url || result?.pdf_url;
+    if (result?.documentId) {
+      setPreview({ id: result.documentId, number: result.number });
+      return;
+    }
+    const url = result?.hostedUrl || result?.pdfUrl || result?.url;
     if (!url) throw new Error("No invoice document is available for this invoice.");
     window.open(url, "_blank", "noopener,noreferrer");
   });
 
-  const resendInvoice = (orgId, invoiceId) => runAction(`${invoiceId}:send`, async () => {
+  const downloadInvoice = (orgId, invoiceId) => runAction(`${invoiceId}:download`, async () => {
+    const result = await getOrganizationInvoiceDownload(orgId, invoiceId);
+    if (result?.documentId) {
+      await downloadBillingDocument({ id: result.documentId, number: result.number });
+      return;
+    }
+    const url = result?.pdfUrl || result?.hostedUrl || result?.url;
+    if (!url) throw new Error("No invoice document is available for this invoice.");
+    window.open(url, "_blank", "noopener,noreferrer");
+  });
+
+  const resendInvoice = (orgId, invoiceId, number) => setConfirmSend({ orgId, invoiceId, number });
+
+  const sendConfirmed = async ({ orgId, invoiceId }) => {
     const result = await resendOrganizationInvoice(orgId, invoiceId, "invoice");
     const outcomes = result?.results || [];
     if (!outcomes.length) throw new Error("This organization has no billing contact to email.");
     const failed = outcomes.filter((o) => o.outcome !== "sent");
     if (failed.length) throw new Error(failed.map((o) => o.error || o.outcome).join("; "));
     addToast?.("Invoice email sent.", "success");
-  });
+  };
 
   const exportCsv = () => {
     if (!invoices.length && !pastDue.length && !paying.length && !trials.length) {
@@ -626,8 +650,8 @@ export default function RevenueCollectionsPage() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-2">
-                        <button type="button" disabled={!row.invoice_id || Boolean(rowAction)} onClick={() => resendInvoice(row.organization_id, row.invoice_id)} title={row.invoice_id ? "Email the invoice to the billing contact" : "No open invoice to send"} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40">
-                          <Send size={13} /> {rowAction === `${row.invoice_id}:send` ? "Sending…" : "Send reminder"}
+                        <button type="button" disabled={!row.invoice_id || Boolean(rowAction)} onClick={() => resendInvoice(row.organization_id, row.invoice_id, row.invoice_number)} title={row.invoice_id ? "Email the invoice to the billing contact" : "No open invoice to send"} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40">
+                          <Send size={13} /> Send reminder
                         </button>
                         <button type="button" disabled={!row.invoice_id || Boolean(rowAction)} onClick={() => openInvoice(row.organization_id, row.invoice_id)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40">
                           <ArrowUpRight size={13} /> {rowAction === `${row.invoice_id}:view` ? "Opening…" : "View invoice"}
@@ -795,11 +819,14 @@ export default function RevenueCollectionsPage() {
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-2">
-                          <button type="button" disabled={Boolean(rowAction)} onClick={() => resendInvoice(inv.organization_id, inv.invoice_id)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:opacity-40">
-                            <Send size={13} /> {rowAction === `${inv.invoice_id}:send` ? "Sending…" : "Email"}
+                          <button type="button" disabled={Boolean(rowAction)} onClick={() => resendInvoice(inv.organization_id, inv.invoice_id, inv.number)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:opacity-40">
+                            <Send size={13} /> Email
                           </button>
                           <button type="button" disabled={Boolean(rowAction)} onClick={() => openInvoice(inv.organization_id, inv.invoice_id)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:opacity-40">
                             <ArrowUpRight size={13} /> {rowAction === `${inv.invoice_id}:view` ? "Opening…" : "View"}
+                          </button>
+                          <button type="button" disabled={Boolean(rowAction)} onClick={() => downloadInvoice(inv.organization_id, inv.invoice_id)} title="Download PDF" aria-label="Download PDF" className="inline-flex items-center rounded-lg border border-border px-2 py-1.5 text-xs hover:bg-surface-muted disabled:opacity-40">
+                            {rowAction === `${inv.invoice_id}:download` ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
                           </button>
                         </div>
                       </td>
@@ -913,6 +940,15 @@ export default function RevenueCollectionsPage() {
           ))}
         </dl>
       </section>
+      {preview && <PdfPreviewModal document={preview} onClose={() => setPreview(null)} />}
+      {confirmSend && (
+        <SendConfirmDialog
+          title={`Send ${confirmSend.number || "the invoice"}?`}
+          organizationId={confirmSend.orgId}
+          onConfirm={() => sendConfirmed(confirmSend)}
+          onClose={() => setConfirmSend(null)}
+        />
+      )}
     </main>
   );
 }

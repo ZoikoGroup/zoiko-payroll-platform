@@ -1,3 +1,4 @@
+import SendConfirmDialog from "../../components/superAdmin/SendConfirmDialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle, Building2, CalendarClock, ChevronRight, CircleDollarSign, FileCheck2, FileSignature, Loader2, Plus,
@@ -100,6 +101,8 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
     if (Object.keys(allErrors).length) return;
     setStep("review");
   }
+
+  const [confirmSendNow, setConfirmSendNow] = useState(false);   // A1: recipients confirmation before emailing
 
   async function saveDraft(sendNow) {
     const payload = payloadFromTerms(terms);
@@ -245,11 +248,16 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
             <div className="flex justify-end gap-3">
               <button type="button" onClick={() => setStep("edit")} disabled={busy} className={ghostBtn}>Back</button>
               <button type="button" onClick={() => saveDraft(false)} disabled={busy} className={ghostBtn}>Save as draft</button>
-              <button type="button" onClick={() => saveDraft(true)} disabled={busy} className={ghostBtn}>Save and send</button>
+              <button type="button" onClick={() => setConfirmSendNow(true)} disabled={busy} className={ghostBtn}>Save and send</button>
               <button type="button" onClick={() => submit()} disabled={busy} className={primaryBtn}>
                 {busy && <Loader2 size={15} className="animate-spin" />} Record as signed (activate)
               </button>
             </div>
+            {confirmSendNow && (
+              <SendConfirmDialog title={`Send order form ${terms.contract_reference || ""} to ${org.organization_name}?`}
+                organizationId={org.organization_id} confirmLabel="Save and send"
+                onConfirm={() => saveDraft(true)} onClose={() => setConfirmSendNow(false)} />
+            )}
           </div>
         )}
       </Modal>

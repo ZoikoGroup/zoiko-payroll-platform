@@ -1320,6 +1320,7 @@ GET,/api/super-admin/billing/issuing-entity,platform,read,issuing-entity,super_a
 PUT,/api/super-admin/billing/issuing-entity,platform,update,issuing-entity,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/order-form-eligible-orgs,platform,read,order-form-eligible-orgs,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/order-forms,platform,read,order-forms,super_admin,platform,,,,no,
+GET,/api/super-admin/billing/organizations/{organization_id}/billing-recipients,platform,read,billing-recipients,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/convert-trial,platform,create,convert-trial,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/credit-note,platform,create,credit-note,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/organizations/{organization_id}/entitlement-overrides,platform,read,entitlement-overrides,super_admin,platform,,,,no,

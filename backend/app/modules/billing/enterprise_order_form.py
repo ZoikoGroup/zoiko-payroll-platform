@@ -518,7 +518,7 @@ def end_order_form(db: Session, organization_id: int, *, actor_user_id: int, rea
 def issue_contract_invoice(
     db: Session, organization_id: int, *, actor_user_id: int, period_start: date, period_end: date,
     amount: Optional[Decimal] = None, currency: Optional[str] = None, note: str = "",
-    due_date: Optional[date] = None,
+    due_date: Optional[date] = None, send_email: bool = True,
 ):
     """A Zoiko invoice (ZP-INV) for one contract period: a BillingInvoice row
     (OPEN - outstanding until marked paid) plus its numbered PDF, emailed to
@@ -569,8 +569,9 @@ def issue_contract_invoice(
     from app.modules.billing import inapp
     inapp.notify_invoice_issued(db, invoice)                # the bell, for the org admins
     db.commit()
-    notifications.safe_notify(notifications.notify_contract_invoice_issued, db, document,
-                              actor_user_id=actor_user_id)
+    if send_email:
+        notifications.safe_notify(notifications.notify_contract_invoice_issued, db, document,
+                                  actor_user_id=actor_user_id)
     return invoice, document
 
 
