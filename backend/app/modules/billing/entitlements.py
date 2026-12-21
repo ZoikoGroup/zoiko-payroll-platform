@@ -29,7 +29,7 @@ from fastapi import Depends
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.core.exceptions import BadRequestException, ForbiddenException
+from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.database import get_db
 from app.core.dependencies import get_current_user, get_organization_id
 from app.modules.auth.models import UserRole
@@ -484,6 +484,56 @@ def list_entitlement_overrides(db: Session, organization_id: int) -> list:
         .order_by(BillingEntitlementOverride.expires_at.desc())
         .all()
     )
+
+
+def override_rows(db: Session, organization_id: int) -> list[dict]:
+    """C6: every override with WHO granted it, WHEN, WHY, and whether it is live, expired or removed."""
+    from app.modules.auth.models import User
+    now = datetime.utcnow()
+    removed = {}
+    for ev in (db.query(BillingCommercialAuditEvent)
+               .filter(BillingCommercialAuditEvent.organization_id == organization_id,
+                       BillingCommercialAuditEvent.event_type == "ENTITLEMENT_OVERRIDE_REMOVED").all()):
+        removed[(ev.payload or {}).get("override_id")] = ev
+    rows = []
+    for o in list_entitlement_overrides(db, organization_id):
+        who = db.get(User, o.granted_by_user_id)
+        rem = removed.get(o.id)
+        rows.append({
+            "id": o.id, "organization_id": o.organization_id, "feature_key": o.feature_key,
+            "limit_value": o.limit_value, "reason": o.reason, "expires_at": o.expires_at, "created_at": o.created_at,
+            "granted_by_user_id": o.granted_by_user_id,
+            "granted_by": (f"{who.first_name} {who.last_name}".strip() or who.email) if who else None,
+            "status": "removed" if rem else ("expired" if o.expires_at <= now else "active"),
+            "removed_reason": (rem.payload or {}).get("reason") if rem else None,
+        })
+    return rows
+
+
+def remove_entitlement_override(db: Session, organization_id: int, override_id: int, actor_user_id: int, reason: str):
+    """C6: end an override now. The row is kept (history); expires_at is set to now and an audit row records why."""
+    reason = (reason or "").strip()
+    if len(reason) < 5:
+        raise BadRequestException("Give a reason of at least 5 characters for removing an override.")
+    o = (db.query(BillingEntitlementOverride)
+         .filter(BillingEntitlementOverride.id == override_id,
+                 BillingEntitlementOverride.organization_id == organization_id).first())
+    if o is None:
+        raise NotFoundException("Override not found for this organization.")
+    if o.expires_at <= datetime.utcnow():
+        raise BadRequestException("This override has already ended.")
+    was = o.expires_at
+    o.expires_at = datetime.utcnow()
+    db.add(BillingCommercialAuditEvent(
+        organization_id=organization_id, actor_user_id=actor_user_id, event_type="ENTITLEMENT_OVERRIDE_REMOVED",
+        payload={"override_id": o.id, "feature_key": o.feature_key, "limit_value": o.limit_value,
+                 "was_to_expire": was.isoformat(), "reason": reason}))
+    if o.feature_key == "max_jurisdictions":
+        from app.modules.billing.jurisdiction_entitlement import safe_reconcile
+        db.flush()
+        safe_reconcile(db, organization_id, actor_user_id=actor_user_id, reason="entitlement_override_removed")
+    db.commit()
+    return o
 
 
 def create_entitlement_override(

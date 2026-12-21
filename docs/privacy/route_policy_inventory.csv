@@ -1325,6 +1325,8 @@ POST,/api/super-admin/billing/organizations/{organization_id}/convert-trial,plat
 POST,/api/super-admin/billing/organizations/{organization_id}/credit-note,platform,create,credit-note,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/organizations/{organization_id}/entitlement-overrides,platform,read,entitlement-overrides,super_admin,platform,,,,no,
 POST,/api/super-admin/billing/organizations/{organization_id}/entitlement-overrides,platform,create,entitlement-overrides,super_admin,platform,,,,no,
+POST,/api/super-admin/billing/organizations/{organization_id}/entitlement-overrides/{override_id}/remove,platform,create,remove,super_admin,platform,,,,no,
+GET,/api/super-admin/billing/organizations/{organization_id}/entitlement-summary,platform,read,entitlement-summary,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/organizations/{organization_id}/invoices,platform,read,invoices,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/organizations/{organization_id}/invoices/{invoice_id}/download,platform,export,download,super_admin,platform,,,,no,
 GET,/api/super-admin/billing/organizations/{organization_id}/invoices/{invoice_id}/explanation,worker,read,explanation,,tenant,,worker-level data requires a live JIT support grant (ZP-PRIV A/B),billing_worker_month_records,yes,invoice explanation lists payroll_employee_id across tenants

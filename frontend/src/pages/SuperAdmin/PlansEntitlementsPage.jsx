@@ -14,6 +14,10 @@ import {
   transitionPlanVersionStatus,
   listEntitlementOverrides,
   createEntitlementOverride,
+  getEntitlementSummary,
+  proposePriceItem,
+  removeEntitlementOverride,
+  listAllSubscriptions,
 } from "../../service/commandCenterService";
 
 // One section-label scale, reused identically across all Command Center
@@ -166,7 +170,11 @@ export default function PlansEntitlementsPage() {
   const [diff, setDiff] = useState(null);            // "what changed" panel
 
   const [overrideOrgId, setOverrideOrgId] = useState("");
+  const [priceForm, setPriceForm] = useState({ code: "", currency: "", amount: "", reason: "" });
   const [overrides, setOverrides] = useState([]);
+  const [orgQuery, setOrgQuery] = useState("");
+  const [orgHits, setOrgHits] = useState([]);
+  const [orgSummary, setOrgSummary] = useState(null);
   const [newOverride, setNewOverride] = useState({ featureKey: "", limitValue: "", reason: "", expiresAt: "" });
 
   const visibleColumns = useMemo(
@@ -228,6 +236,19 @@ export default function PlansEntitlementsPage() {
     });
   }
 
+  function proposePrice(e) {
+    e.preventDefault();
+    const plan = matrix.columns.find((c) => c.kind === "plan" && c.plan_code === priceForm.code);
+    const live = (plan?.published_prices || []).find((p) => p.currency === priceForm.currency);
+    withBusy(async () => {
+      await proposePriceItem({ component_type: priceForm.code, currency: priceForm.currency, unit_amount: priceForm.amount,
+        reason: priceForm.reason, replaces_item_id: live ? live.id : null });
+      addToast?.("Price proposed. A different Super Admin must approve and publish it.", "success");
+      setPriceForm({ code: "", currency: "", amount: "", reason: "" });
+      load();
+    });
+  }
+
   function stepPrice(item, status) {
     withBusy(async () => {
       await transitionPriceItem(item.id, status);
@@ -254,12 +275,42 @@ export default function PlansEntitlementsPage() {
     });
   }
 
-  function loadOverrides() {
+  function loadOverrides(orgId = overrideOrgId) {
     withBusy(async () => {
-      const res = await listEntitlementOverrides(overrideOrgId);
+      const [res, sum] = await Promise.all([listEntitlementOverrides(orgId), getEntitlementSummary(orgId)]);
       setOverrides(res || []);
+      setOrgSummary(sum);
     });
   }
+
+  // C6: find the organization by name, code, country or email - never by typing a database id.
+  const searchOrgs = useCallback(async (text) => {
+    setOrgQuery(text);
+    if (text.trim().length < 2) { setOrgHits([]); return; }
+    try {
+      const res = await listAllSubscriptions({ search: text.trim(), include_test: true });
+      setOrgHits((res.subscriptions || []).slice(0, 8));
+    } catch { setOrgHits([]); }
+  }, []);
+
+  function pickOrg(row) {
+    setOverrideOrgId(String(row.organization_id));
+    setOrgQuery(`${row.organization_name} (${row.organization_code})`);
+    setOrgHits([]);
+    loadOverrides(row.organization_id);
+  }
+
+  function handleRemoveOverride(o) {
+    const reason = window.prompt(`Why are you removing the "${featureLabel(o.feature_key)}" override? (required)`);
+    if (reason == null) return;
+    if (reason.trim().length < 5) { addToast?.("Give a reason of at least 5 characters.", "error"); return; }
+    withBusy(async () => {
+      await removeEntitlementOverride(overrideOrgId, o.id, reason.trim());
+      addToast?.("Override removed.", "success");
+      loadOverrides();
+    });
+  }
+  const featureLabel = (key) => matrix.keys.find((k) => k.key === key)?.label || key;
 
   function handleCreateOverride(e) {
     e.preventDefault();
@@ -445,6 +496,35 @@ export default function PlansEntitlementsPage() {
         </form>
       </SectionCard>
 
+      <SectionCard title="Prices by currency">
+        <p className="mb-3 text-xs text-foreground-muted">
+          Each currency has its own price, typed in by you. Zoiko never converts one currency into another. A new price is a proposal:
+          a different Super Admin approves and publishes it before any customer sees it. To change the INR (or any) price, propose a new amount for that currency.
+        </p>
+        <form onSubmit={proposePrice} className="flex flex-wrap items-end gap-2">
+          <div>
+            <label htmlFor="pp-plan" className="block text-xs text-foreground-muted mb-1">Plan</label>
+            <select id="pp-plan" required value={priceForm.code} onChange={(e) => setPriceForm({ ...priceForm, code: e.target.value })} className={inputCls}>
+              <option value="">Choose…</option>
+              {[...new Set(matrix.columns.filter((c) => c.kind === "plan").map((c) => c.plan_code))].map((code) => <option key={code} value={code}>{code}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="pp-cur" className="block text-xs text-foreground-muted mb-1">Currency</label>
+            <input id="pp-cur" required maxLength={3} minLength={3} placeholder="INR" value={priceForm.currency} onChange={(e) => setPriceForm({ ...priceForm, currency: e.target.value.toUpperCase() })} className={`${inputCls} w-20`} />
+          </div>
+          <div>
+            <label htmlFor="pp-amt" className="block text-xs text-foreground-muted mb-1">Price per month</label>
+            <input id="pp-amt" required type="number" min="0" step="0.01" value={priceForm.amount} onChange={(e) => setPriceForm({ ...priceForm, amount: e.target.value })} className={`${inputCls} w-28`} />
+          </div>
+          <div>
+            <label htmlFor="pp-why" className="block text-xs text-foreground-muted mb-1">Reason (required)</label>
+            <input id="pp-why" required minLength={5} value={priceForm.reason} onChange={(e) => setPriceForm({ ...priceForm, reason: e.target.value })} className={inputCls} />
+          </div>
+          <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Propose price</button>
+        </form>
+      </SectionCard>
+
       <SectionCard title="Plan versions">
         <div className="overflow-x-auto">
           <table className="w-full text-sm min-w-[640px]">
@@ -466,7 +546,9 @@ export default function PlansEntitlementsPage() {
                     <td className="py-2.5 pr-3">v{c.version}</td>
                     <td className="py-2.5 pr-3"><StatusPill status={meta.pill} label={meta.label} /></td>
                     <td className="py-2.5 pr-3">
-                      {c.monthly_price_usd != null ? <span>${c.monthly_price_usd}/mo</span> : <span className="text-foreground-muted">not set</span>}
+                      {(c.published_prices || []).length > 0
+                        ? c.published_prices.map((p) => <div key={p.id}>{p.currency} {p.amount}/mo</div>)
+                        : c.monthly_price_usd != null ? <span>${c.monthly_price_usd}/mo</span> : <span className="text-foreground-muted">No price yet</span>}
                       {(c.pending_prices || []).map((p) => {
                         const pMine = p.created_by_user_id === user?.id;
                         return (
@@ -530,45 +612,89 @@ export default function PlansEntitlementsPage() {
       </SectionCard>
 
       <SectionCard title="Entitlement Overrides (per organization)">
-        <div className="flex flex-wrap items-end gap-2 mb-4">
-          <div>
-            <label className="block text-xs text-foreground-muted mb-1">Organization ID</label>
-            <input type="number" value={overrideOrgId} onChange={(e) => setOverrideOrgId(e.target.value)} className={`${inputCls} w-32`} />
-          </div>
-          <button type="button" disabled={busy || !overrideOrgId} onClick={loadOverrides} className="rounded-lg border border-border px-3.5 py-2 text-sm text-foreground-secondary hover:bg-slate-100 dark:hover:bg-white/5 disabled:opacity-50">
-            Load Overrides
-          </button>
+        <p className="mb-3 text-xs text-foreground-muted">
+          A temporary exception to one organization&apos;s plan limits. Every override has an end date and a reason, and is recorded in the audit log.
+        </p>
+        <div className="relative mb-4 max-w-md">
+          <label htmlFor="ov-org" className="block text-xs text-foreground-muted mb-1">Find organization (name, code, email or country)</label>
+          <input id="ov-org" autoComplete="off" placeholder="Start typing, e.g. Acme" value={orgQuery}
+            onChange={(e) => { setOverrideOrgId(""); setOrgSummary(null); setOverrides([]); searchOrgs(e.target.value); }} className={`${inputCls} w-full`} />
+          {orgHits.length > 0 && (
+            <ul className="absolute z-10 mt-1 w-full overflow-hidden rounded-lg border border-border bg-surface shadow-lg" role="listbox">
+              {orgHits.map((r) => (
+                <li key={r.organization_id}>
+                  <button type="button" onClick={() => pickOrg(r)} className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-white/5">
+                    <span><span className="font-medium text-foreground">{r.organization_name}</span> <span className="text-xs text-foreground-muted">{r.organization_code}</span></span>
+                    <span className="text-xs text-foreground-muted">{r.jurisdiction || "-"} · {r.plan_wording || r.status}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {orgQuery.trim().length >= 2 && !overrideOrgId && orgHits.length === 0 && <p className="mt-1 text-xs text-foreground-muted">No organization found.</p>}
         </div>
 
-        {overrides.length > 0 && (
-          <ul className="mb-4 text-sm text-foreground-secondary space-y-1">
-            {overrides.map((o) => (
-              <li key={o.id}>
-                {o.feature_key}{o.limit_value != null ? `: ${o.limit_value}` : ""} — {o.reason} (expires {new Date(o.expires_at).toLocaleDateString()})
-              </li>
-            ))}
-          </ul>
+        {orgSummary && (
+          <div className="mb-4 rounded-lg border border-border p-3 text-sm">
+            <p className="font-medium text-foreground">{orgSummary.name} <span className="text-xs text-foreground-muted">{orgSummary.code} · {orgSummary.country || "no country"}</span></p>
+            <p className="text-foreground-secondary">Plan: {orgSummary.plan_name || "none"}{orgSummary.status ? ` (${String(orgSummary.status).toLowerCase()})` : ""}</p>
+            {Object.keys(orgSummary.entitlements || {}).length > 0 && (
+              <ul className="mt-2 grid gap-x-6 gap-y-1 text-xs text-foreground-secondary sm:grid-cols-2">
+                {Object.entries(orgSummary.entitlements).map(([k, v]) => (
+                  <li key={k}>{featureLabel(k)}: <span className="text-foreground">{typeof v === "object" && v !== null ? (v.limit_value == null ? (v.enabled === false ? "Off" : "Unlimited / On") : v.limit_value) : String(v)}</span></li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {overrideOrgId && (
+          <div className="mb-4 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead><tr className="text-left text-xs uppercase tracking-wider text-foreground-muted">
+                <th className="py-1 pr-3">Feature</th><th className="pr-3">Value</th><th className="pr-3">Reason</th><th className="pr-3">Granted by</th><th className="pr-3">Granted</th><th className="pr-3">Ends</th><th className="pr-3">Status</th><th />
+              </tr></thead>
+              <tbody>
+                {overrides.length === 0 && <tr><td colSpan={8} className="py-3 text-foreground-muted">No overrides for this organization.</td></tr>}
+                {overrides.map((o) => (
+                  <tr key={o.id} className="border-t border-border align-top">
+                    <td className="py-2 pr-3">{featureLabel(o.feature_key)}</td>
+                    <td className="pr-3 whitespace-nowrap">{o.limit_value == null ? "Unlimited / On" : o.limit_value === 0 ? "0 / Off" : o.limit_value}</td>
+                    <td className="pr-3">{o.reason}{o.removed_reason && <span className="block text-xs text-foreground-muted">Removed: {o.removed_reason}</span>}</td>
+                    <td className="pr-3 whitespace-nowrap">{o.granted_by || "-"}</td>
+                    <td className="pr-3 whitespace-nowrap">{new Date(o.created_at).toLocaleDateString()}</td>
+                    <td className="pr-3 whitespace-nowrap">{new Date(o.expires_at).toLocaleDateString()}</td>
+                    <td className="pr-3 capitalize">{o.status}</td>
+                    <td>{o.status === "active" && <button type="button" disabled={busy} onClick={() => handleRemoveOverride(o)} className="underline text-error disabled:opacity-40">Remove</button>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
 
         {overrideOrgId && (
           <form onSubmit={handleCreateOverride} className="flex flex-wrap items-end gap-2">
             <div>
-              <label className="block text-xs text-foreground-muted mb-1">Feature Key</label>
-              <input required value={newOverride.featureKey} onChange={(e) => setNewOverride({ ...newOverride, featureKey: e.target.value })} className={inputCls} />
+              <label htmlFor="ov-key" className="block text-xs text-foreground-muted mb-1">What to change</label>
+              <select id="ov-key" required value={newOverride.featureKey} onChange={(e) => setNewOverride({ ...newOverride, featureKey: e.target.value })} className={inputCls}>
+                <option value="">Choose…</option>
+                {matrix.keys.map((k) => <option key={k.key} value={k.key}>{k.label}</option>)}
+              </select>
             </div>
             <div>
-              <label className="block text-xs text-foreground-muted mb-1">Limit Value (optional)</label>
-              <input type="number" value={newOverride.limitValue} onChange={(e) => setNewOverride({ ...newOverride, limitValue: e.target.value })} className={`${inputCls} w-32`} />
+              <label htmlFor="ov-val" className="block text-xs text-foreground-muted mb-1">New value (empty = Unlimited / On, 0 = Off)</label>
+              <input id="ov-val" type="number" min="0" step="1" value={newOverride.limitValue} onChange={(e) => setNewOverride({ ...newOverride, limitValue: e.target.value })} className={`${inputCls} w-40`} />
             </div>
             <div>
-              <label className="block text-xs text-foreground-muted mb-1">Reason</label>
-              <input required value={newOverride.reason} onChange={(e) => setNewOverride({ ...newOverride, reason: e.target.value })} className={inputCls} />
+              <label htmlFor="ov-reason" className="block text-xs text-foreground-muted mb-1">Reason (required)</label>
+              <input id="ov-reason" required minLength={5} value={newOverride.reason} onChange={(e) => setNewOverride({ ...newOverride, reason: e.target.value })} className={inputCls} />
             </div>
             <div>
-              <label className="block text-xs text-foreground-muted mb-1">Expires At</label>
-              <input required type="date" value={newOverride.expiresAt} onChange={(e) => setNewOverride({ ...newOverride, expiresAt: e.target.value })} className={inputCls} />
+              <label htmlFor="ov-exp" className="block text-xs text-foreground-muted mb-1">Ends on (required)</label>
+              <input id="ov-exp" required type="date" value={newOverride.expiresAt} onChange={(e) => setNewOverride({ ...newOverride, expiresAt: e.target.value })} className={inputCls} />
             </div>
-            <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Create Override</button>
+            <button type="submit" disabled={busy} className={btnCls}><Plus size={14} /> Add override</button>
           </form>
         )}
       </SectionCard>

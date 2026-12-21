@@ -62,6 +62,11 @@ need("C1: the payload sends 'unlimited' / 'on' / 'off', never null", /"unlimited
 need("C1: the form refuses to submit with a missing limit", (plans.match(/Every limit needs a number or Unlimited/g) || []).length >= 2);
 need("A4: the raw 'Add entitlement flag' panel is gone", !/Add Entitlement Flag/.test(plans) && !/Plan Version ID/.test(plans));
 
+// ── C4 / C6 ───────────────────────────────────────────────────────────────────────────────────────────────────────
+need("C4: prices are shown and proposed per currency, no conversion", /Prices by currency/.test(plans) && /never converts/.test(plans) && /published_prices/.test(plans));
+need("C6: override org is found by search, not a typed id", /Find organization \(name, code, email or country\)/.test(plans) && !/Organization ID/.test(plans));
+need("C6: overrides can be removed with a reason", /removeEntitlementOverride/.test(plans) && /Granted by/.test(plans));
+
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
   process.exit(1);

@@ -239,3 +239,40 @@ def test_c1_edit_draft_refuses_an_empty_field(client, headers, headers2):
         r = client.post(f"{_BASE}/plan-versions/{v1}/clone", json={"changes": {"max_entities": bad}}, headers=headers)
         assert r.status_code == 400, (bad, r.text)
     assert client.post(f"{_BASE}/plan-versions/{v1}/clone", json={"changes": {"max_entities": 7}}, headers=headers).status_code == 200
+
+
+def test_c6_override_shows_who_when_why_and_removal_needs_a_reason_and_is_audited(client, headers):
+    from datetime import datetime, timedelta
+    s = SessionLocal()
+    try:
+        org = Organization(organization_name="C6 Override Org", organization_code="C6OVR", country="Germany")
+        s.add(org)
+        s.commit()
+        org_id = org.id
+    finally:
+        s.close()
+    exp = (datetime.utcnow() + timedelta(days=30)).isoformat()
+    r = client.post(f"{_BASE}/organizations/{org_id}/entitlement-overrides", headers=headers,
+                    json={"feature_key": "max_entities", "limit_value": 9, "reason": "Pilot extension", "expires_at": exp})
+    assert r.status_code == 200, r.text
+    oid = r.json()["id"]
+    rows = client.get(f"{_BASE}/organizations/{org_id}/entitlement-overrides", headers=headers).json()
+    row = next(x for x in rows if x["id"] == oid)
+    assert row["status"] == "active" and row["reason"] == "Pilot extension" and "Mc Admin" in row["granted_by"]
+    summary = client.get(f"{_BASE}/organizations/{org_id}/entitlement-summary", headers=headers).json()
+    assert summary["name"] == "C6 Override Org" and summary["country"] == "Germany"
+    # removal needs a reason
+    assert client.post(f"{_BASE}/organizations/{org_id}/entitlement-overrides/{oid}/remove", headers=headers, json={"reason": "no"}).status_code == 400
+    assert client.post(f"{_BASE}/organizations/{org_id}/entitlement-overrides/{oid}/remove", headers=headers,
+                       json={"reason": "Pilot finished early"}).status_code == 200
+    row = next(x for x in client.get(f"{_BASE}/organizations/{org_id}/entitlement-overrides", headers=headers).json() if x["id"] == oid)
+    assert row["status"] == "removed" and row["removed_reason"] == "Pilot finished early"
+    s = SessionLocal()
+    try:
+        assert s.query(_Audit).filter_by(organization_id=org_id, event_type="ENTITLEMENT_OVERRIDE_REMOVED").count() == 1
+        assert s.query(_Audit).filter_by(organization_id=org_id, event_type="ENTITLEMENT_OVERRIDE_GRANTED").count() == 1
+    finally:
+        s.close()
+    # removing twice is refused
+    assert client.post(f"{_BASE}/organizations/{org_id}/entitlement-overrides/{oid}/remove", headers=headers,
+                       json={"reason": "Pilot finished early"}).status_code == 400

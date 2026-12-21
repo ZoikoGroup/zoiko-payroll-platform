@@ -25532,6 +25532,38 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/entitlement-overrides/{override_id}/remove",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "remove",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/entitlement-summary",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "entitlement-summary",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/super-admin/billing/organizations/{organization_id}/invoices",
    "data_class": "platform",

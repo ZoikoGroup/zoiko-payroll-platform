@@ -17,7 +17,7 @@ import logging
 from typing import List, Optional
 
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 
 import stripe
@@ -297,16 +297,46 @@ def add_entitlement_flag(
 
 # ── Entitlement overrides ────────────────────────────────────────────────
 
-@router.get(
-    "/organizations/{organization_id}/entitlement-overrides",
-    response_model=List[BillingEntitlementOverrideResponse],
-)
+@router.get("/organizations/{organization_id}/entitlement-overrides")
 def list_entitlement_overrides(
     organization_id: int,
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
-    return entitlements.list_entitlement_overrides(db, organization_id)
+    """C6: each override with who granted it, when, why, and live/expired/removed."""
+    return entitlements.override_rows(db, organization_id)
+
+
+@router.get("/organizations/{organization_id}/entitlement-summary")
+def entitlement_summary(
+    organization_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """C6: the org's plan and the limits it gets from that plan, shown above the override form."""
+    from app.modules.billing.plan_resolver import resolve_commercial_state
+    from app.modules.organizations.models import Organization
+    org = db.get(Organization, organization_id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Organization not found.")
+    st = resolve_commercial_state(db, organization_id)
+    plan = st.get("effective_plan") or {}
+    return {"organization_id": organization_id, "name": org.organization_name, "code": org.organization_code, "country": getattr(org, "country", None),
+            "status": st.get("status"), "plan_code": plan.get("code"), "plan_name": plan.get("name"),
+            "entitlements": st.get("entitlements") or {}}
+
+
+@router.post("/organizations/{organization_id}/entitlement-overrides/{override_id}/remove")
+def remove_entitlement_override(
+    organization_id: int,
+    override_id: int,
+    data: dict = Body(...),
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """C6: end an override now. Needs a reason; kept in history; audited."""
+    entitlements.remove_entitlement_override(db, organization_id, override_id, current_user.id, data.get("reason"))
+    return {"removed": True}
 
 
 @router.post(

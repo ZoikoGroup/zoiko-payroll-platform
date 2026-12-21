@@ -35,6 +35,9 @@ export const clonePlanVersion = (planVersionId, changes) =>
 export const getPlanVersionChanges = (planVersionId) =>
   apiFetch(`/api/super-admin/billing/plan-versions/${planVersionId}/changes`);
 
+export const proposePriceItem = (payload) =>
+  apiFetch("/api/super-admin/billing/price-catalog/items", { method: "POST", body: payload });
+
 export const transitionPriceItem = (itemId, status) =>
   apiFetch(`/api/super-admin/billing/price-catalog/items/${itemId}/status`, { method: "PUT", body: { status } });
 
@@ -55,6 +58,15 @@ export const addEntitlementFlag = (planVersionId, payload) =>
 
 export const listEntitlementOverrides = (organizationId) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/entitlement-overrides`);
+
+export const getEntitlementSummary = (organizationId) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/entitlement-summary`);
+
+export const removeEntitlementOverride = (organizationId, overrideId, reason) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/entitlement-overrides/${overrideId}/remove`, {
+    method: "POST",
+    body: { reason },
+  });
 
 export const createEntitlementOverride = (organizationId, payload) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/entitlement-overrides`, {
