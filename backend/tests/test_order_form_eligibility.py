@@ -76,7 +76,7 @@ def test_org_with_existing_order_form_is_ineligible(db, organization):
 
     entry = _snapshot(db)[organization.id]
     assert entry["eligible"] is False
-    assert "already has an enterprise order form" in entry["block_reason"].lower()
+    assert "has an order form on file" in entry["block_reason"].lower()
 
 
 def test_org_with_enterprise_route_sub_but_no_form_is_eligible(db, organization):
