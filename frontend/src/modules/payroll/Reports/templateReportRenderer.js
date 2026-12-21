@@ -1,4 +1,5 @@
 import { exportToCsv, exportToExcel, exportToPdf } from "../../../utils/exportTable";
+import { downloadIndiaFormPdf } from "../../../service/payrollService";
 
 // Renders a GeneratedReport API response (backend's frozen rendered_data
 // snapshot — see service.generate_report_from_template) into the
@@ -57,11 +58,48 @@ function reportFilenameBase(generatedReport) {
   return [name, period].filter(Boolean).join("_") || `report_${generatedReport?.id || ""}`;
 }
 
+// Reports with a form-style PDF built by the backend (india_form_pdf.INDIA_FORM_TYPES,
+// uk_ca_form_pdf.FORMS). For these, "PDF" means the form itself; the plain
+// table export below only lists the template's fields.
+export const INDIA_FORM_TYPES = ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138"];
+export const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A"];
+
+export function formPdfRegion(generatedReport) {
+  const type = generatedReport?.reportType;
+  if (INDIA_FORM_TYPES.includes(type)) return "india";
+  if (UK_CA_FORM_TYPES.includes(type)) return "uk-ca";
+  return null;
+}
+
+export async function downloadFormPdf(generatedReport) {
+  const type = generatedReport.reportType;
+  const name = [type.replace("FORM_", "form-"), generatedReport.reportingYear,
+                type === "FORM_138" ? generatedReport.reportingPeriod : null].filter(Boolean).join("-");
+  return downloadIndiaFormPdf(generatedReport.id, `${name}.pdf`, formPdfRegion(generatedReport));
+}
+
+export const NO_FIELDS_MESSAGE =
+  "This report's template has no fields, so there is nothing to download. Ask a Super Admin to add fields to the template (as a new version), then generate the report again.";
+
 export function downloadGeneratedReportAs(generatedReport, format = "pdf") {
   const { columns, rows } = buildReportTable(generatedReport);
+  // Never hand out a blank file: a template without fields has no columns.
+  if (!columns.length) throw new Error(NO_FIELDS_MESSAGE);
   const filenameBase = reportFilenameBase(generatedReport);
   if (format === "csv") return exportToCsv(columns, rows, `${filenameBase}.csv`);
   if (format === "xlsx") return exportToExcel(columns, rows, `${filenameBase}.xlsx`);
+  const isAggregate = generatedReport?.documentScope !== "PER_EMPLOYEE";
+  if (isAggregate) {
+    // One employer-level record: printed down the page as label / value,
+    // not as a single row as wide as the template.
+    const record = rows[0] || {};
+    const pairs = columns.map((c) => {
+      const raw = typeof c.accessor === "function" ? c.accessor(record) : record[c.key];
+      return { label: c.label, value: raw === null || raw === undefined || raw === "" ? "—" : raw };
+    });
+    return exportToPdf(generatedReport?.reportType || "Report",
+      [{ key: "label", label: "Field" }, { key: "value", label: "Value" }], pairs, `${filenameBase}.pdf`);
+  }
   return exportToPdf(generatedReport?.reportType || "Report", columns, rows, `${filenameBase}.pdf`);
 }
 

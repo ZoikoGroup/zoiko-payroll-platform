@@ -332,6 +332,29 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("ch_month / ch_year use the period panel", /\[[^\]]*"ch_month", "ch_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
 }
 
+// Generated report downloads (2026-12-21): a template without fields never
+// gives a blank PDF; India / UK / Canada forms download as their form PDF,
+// never as a ZIP of the generic certificate or a fields-only table.
+{
+  const renderer = read("modules/payroll/Reports/templateReportRenderer.js");
+  const preview = read("modules/payroll/Reports/GeneratedReportPreview.jsx");
+  const history = read("modules/payroll/Reports/GeneratedReportsHistoryTable.jsx");
+  check("no fields -> an error, not a blank file", /if \(!columns\.length\) throw new Error\(NO_FIELDS_MESSAGE\)/.test(renderer));
+  check("the no-fields message says how to fix it", /Ask a Super Admin to add fields to the template/.test(renderer));
+  check("an employer-level PDF prints label / value down the page",
+    renderer.includes('[{ key: "label", label: "Field" }, { key: "value", label: "Value" }]'));
+  for (const t of ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138", "P45", "P60", "UK_P11D", "UK_P32",
+                   "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A"]) {
+    check(`${t} has a form PDF`, renderer.includes(`"${t}"`));
+  }
+  check("form type lists live in one place", !/const (INDIA|UK_CA)_FORM_TYPES/.test(preview));
+  check("preview: per-employee forms show no ZIP", preview.includes("isPerEmployee ? (!hasFormPdf && ("));
+  check("preview: employer-level forms hide the fields-only PDF", preview.includes("{!hasFormPdf && (\n                <button"));
+  check("preview: table downloads show the error as a toast", /function handleTableDownload[\s\S]*addToast\?\.\(err\.message/.test(preview));
+  check("history: forms get the Form PDF action first", /formPdfRegion\(r\) \? \([\s\S]*handleDownloadFormPdf\(r\)[\s\S]*: r\.documentScope === "PER_EMPLOYEE"/.test(history));
+  check("history: download errors show their own message", /catch \(err\) \{\s*addToast\?\.\(err\?\.message \|\| "Failed to download report\."/.test(history));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

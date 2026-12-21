@@ -3734,6 +3734,65 @@ def test_india_form_pdfs_form_layout_full_pan_and_superseded_still_download(db, 
         india_form_pdf.india_form_pdf_bytes(db, organization.id, other)
 
 
+def test_certificates_zip_of_an_india_form_holds_the_form_pdf_not_the_generic_certificate(db, organization):
+    """2026-12-21: the ZIP of a Form 130 held the generic certificate (navy
+    banner, template fields only). Each file is now the same form-style PDF as
+    "Form PDF": Part A / Part B, verification, the full PAN; named after the
+    form. A report with several employees gets one form per employee."""
+    import io
+    import zipfile
+    from types import SimpleNamespace
+
+    from pypdf import PdfReader
+    from app.modules.payroll import india_form_pdf
+    from app.modules.payroll.router import download_report_certificates_zip
+
+    creator = _make_user(db, "creator_inzip@test.example.com")
+    approver = _make_user(db, "approver_inzip@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "INZIP1", "Ravi Kumar")
+    employee.pan = "ABCDE1234F"
+    db.commit()
+    _in_payslip(db, organization.id, employee.id, date(2026, 7, 31), Decimal("148200"), gross=1100000,
+                name="Ravi Kumar", pan="ABCDE1234F")
+    f130 = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-ZIP")
+    report = service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27")
+    user = SimpleNamespace(organization_id=organization.id, id=creator.id)
+
+    def zip_files(generated_report_id):
+        import asyncio
+
+        response = download_report_certificates_zip(generated_report_id, None, db, user)
+
+        async def collect():
+            return b"".join([chunk async for chunk in response.body_iterator])
+
+        body = asyncio.run(collect())
+        archive = zipfile.ZipFile(io.BytesIO(body))
+        return {name: "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(archive.read(name))).pages)
+                for name in archive.namelist()}
+
+    files = zip_files(report.id)
+    assert list(files) == [f"form-130-2026-27-{employee.id}-Ravi_Kumar.pdf"]
+    text = files[f"form-130-2026-27-{employee.id}-Ravi_Kumar.pdf"]
+    for expected in ("FORM 130", "Replaces Form 16", "ABCDE1234F", "Verification", "Internal working copy"):
+        assert expected in text, expected
+    assert "Statutory Certificate" not in text                     # not the generic certificate
+
+    # Several employees in one stored report: one form each, each with its own employee.
+    other = _in_employee(db, organization.id, "INZIP2", "Meera Shah")
+    other.pan = "PQRSX6789K"
+    db.commit()
+    second = {**report.rendered_data["employees"][0], "employeeId": other.id, "employeeName": "Meera Shah"}
+    report.rendered_data = {**report.rendered_data, "employees": [report.rendered_data["employees"][0], second]}
+    db.commit()
+    files = zip_files(report.id)
+    assert sorted(files) == sorted([f"form-130-2026-27-{employee.id}-Ravi_Kumar.pdf",
+                                    f"form-130-2026-27-{other.id}-Meera_Shah.pdf"])
+    assert "PQRSX6789K" in files[f"form-130-2026-27-{other.id}-Meera_Shah.pdf"]
+    assert india_form_pdf.filename(report) == f"form-130-2026-27-{employee.id}.pdf"
+
+
 # ── Seed: a released template with older sections gets the current ones as a new version (2026-12-21) ──
 
 def _seed_in_form(db, template_key, report_type, components):

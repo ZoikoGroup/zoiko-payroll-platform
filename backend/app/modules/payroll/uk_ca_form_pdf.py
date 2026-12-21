@@ -265,4 +265,11 @@ def filename(report) -> str:
     return "-".join(str(p) for p in parts) + ".pdf"
 
 
-__all__ = ["UK_CA_FORM_TYPES", "uk_ca_form_pdf_bytes", "filename", "money"]
+__all__ = ["UK_CA_FORM_TYPES", "uk_ca_form_pdf_bytes", "filename", "money", "one_employee_view"]
+
+
+def one_employee_view(report, entry: dict):
+    """The report seen through one employee (see india_form_pdf.one_employee_view)."""
+    from app.modules.payroll.india_form_pdf import one_employee_view as _view
+
+    return _view(report, entry)

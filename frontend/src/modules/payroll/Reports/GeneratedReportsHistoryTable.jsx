@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { Download, Eye, CheckCircle2, AlertTriangle, FileArchive } from "lucide-react";
+import { Download, Eye, CheckCircle2, AlertTriangle, FileArchive, FileText } from "lucide-react";
 import { getGeneratedReports, downloadReportCertificatesZip } from "../../../service/payrollService";
-import { downloadGeneratedReportAs } from "./templateReportRenderer";
+import { downloadFormPdf, downloadGeneratedReportAs, formPdfRegion } from "./templateReportRenderer";
 import { useToast } from "../ToastContext";
 import { getCountryNameFromCode } from "../../../utils/currency";
 
@@ -54,8 +54,22 @@ export default function GeneratedReportsHistoryTable({ refreshKey, onView, count
     try {
       downloadGeneratedReportAs(report, format);
       onDownloaded?.(report);
-    } catch {
-      addToast?.("Failed to download report.", "error");
+    } catch (err) {
+      addToast?.(err?.message || "Failed to download report.", "error");
+    } finally {
+      setDownloadingId(null);
+    }
+  }
+
+  // India / UK / Canada forms: the backend's form-style PDF (one employee
+  // per report for the per-employee forms, so never a ZIP).
+  async function handleDownloadFormPdf(report) {
+    setDownloadingId(`${report.id}-form`);
+    try {
+      await downloadFormPdf(report);
+      onDownloaded?.(report);
+    } catch (err) {
+      addToast?.(err?.message || "Failed to download the form PDF.", "error");
     } finally {
       setDownloadingId(null);
     }
@@ -150,7 +164,15 @@ export default function GeneratedReportsHistoryTable({ refreshKey, onView, count
                     <button onClick={() => onView?.(r)} title="View" className="rounded-[10px] border border-border p-2 text-foreground-secondary hover:bg-surface-muted">
                       <Eye size={13} />
                     </button>
-                    {r.documentScope === "PER_EMPLOYEE" ? (
+                    {formPdfRegion(r) ? (
+                      <button
+                        onClick={() => handleDownloadFormPdf(r)} disabled={downloadingId === `${r.id}-form`}
+                        title="Download the form PDF" data-testid="history-form-pdf"
+                        className="rounded-[10px] border border-border p-2 text-foreground-secondary hover:bg-surface-muted disabled:opacity-50"
+                      >
+                        <FileText size={13} />
+                      </button>
+                    ) : r.documentScope === "PER_EMPLOYEE" ? (
                       <button
                         onClick={() => handleDownloadCertificates(r)} disabled={downloadingId === `${r.id}-zip`}
                         title="Download all employee certificates (ZIP)" className="rounded-[10px] border border-border p-2 text-foreground-secondary hover:bg-surface-muted disabled:opacity-50"
