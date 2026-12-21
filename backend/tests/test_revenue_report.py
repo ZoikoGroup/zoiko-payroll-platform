@@ -338,3 +338,44 @@ def test_a3_subscriptions_registry_hides_test_orgs_by_default():
     assert list_all_subscriptions(include_test=False, **kw)["total"] == 0
     rows = list_all_subscriptions(include_test=True, **kw)["subscriptions"]
     assert [r["organization_id"] for r in rows] == [org.id] and rows[0]["is_test_org"] is True
+
+
+def test_b1_one_status_definition_for_both_pages():
+    """B1: a $0 plan is "free plan", not paying; an ended trial is not "in trial"; both pages agree."""
+    from app.modules.billing import status_definitions as sd
+    from app.modules.super_admin.command_center_router import list_all_subscriptions
+
+    free = _publish("FREEB1", "Free B1", "0.00")
+    paying_org, free_org = _org("Testland B1"), _org("Testland B1")
+    _sub(paying_org, _business, stripe_id="sub_B1_PAY")
+    _sub(free_org, free, stripe_id="sub_B1_FREE")
+
+    r = _report(jurisdiction="Testland B1")
+    assert r["segment_counts"]["paying"] == 1 and r["segment_counts"]["free_plan"] == 1
+    assert r["active_subscriptions"] == 1                       # strictly paying
+    assert r["mrr_by_currency"][0]["total"] == "200.00" and r["mrr_by_currency"][0]["subscriptions"] == 1
+    assert {row["organization_id"]: row["segment"] for row in r["paying_subscriptions"]} == {
+        paying_org.id: "paying", free_org.id: "free_plan"}
+
+    kw = dict(status=None, workspace_type=None, billing_classification=None, charge_enabled=None, dunning_stage=None,
+              country_limit=None, renewal=None, signup_path=None, include_test=False, db=_db, _admin=_super)
+    segs = {}
+    for org in (paying_org, free_org):
+        [row] = list_all_subscriptions(search=org.organization_code, **kw)["subscriptions"]
+        segs[org.id] = row["segment"]
+    assert segs == {paying_org.id: "paying", free_org.id: "free_plan"}   # the Subscriptions page agrees
+
+
+def test_b1_segment_rules():
+    from app.modules.billing import status_definitions as sd
+
+    assert sd.segment_for("ACTIVE", monthly_price="0") == sd.SEGMENT_FREE_PLAN
+    assert sd.segment_for("ACTIVE", monthly_price=None) == sd.SEGMENT_FREE_PLAN
+    assert sd.segment_for("ACTIVE", monthly_price="50") == sd.SEGMENT_PAYING
+    assert sd.segment_for("ACTIVE", is_contract=True, monthly_price="0") == sd.SEGMENT_CONTRACT
+    assert sd.segment_for("TRIALING") == sd.SEGMENT_IN_TRIAL
+    assert sd.segment_for("GRACE") == sd.segment_for("TRIAL_CLOSED") == sd.SEGMENT_TRIAL_ENDED
+    assert sd.segment_for("NONE") == sd.SEGMENT_NO_SUBSCRIPTION
+    assert sd.resolved_status("TRIALING", "CLOSED") == "TRIAL_CLOSED"
+    assert sd.plan_wording(segment=sd.SEGMENT_IN_TRIAL, effective_name="Core", chosen_name="Professional") == "Trial (Core) · chose Professional"
+    assert sd.plan_wording(segment=sd.SEGMENT_TRIAL_ENDED, effective_name="Core", chosen_name=None) == "Trial (Core) · plan not chosen"

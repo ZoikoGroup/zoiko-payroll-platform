@@ -38,7 +38,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.time_utils import utc_iso_z as _z
-from app.modules.billing import plan_resolver
+from app.modules.billing import plan_resolver, status_definitions
 from app.modules.billing.models import (
     BillingAuthority,
     BillingCommercialAuditEvent,
@@ -196,8 +196,11 @@ def build_revenue_report(
     plan_buckets: dict[str, dict] = {}
     country_rows: dict[tuple, dict] = {}
     paying_rows, pre_charge_rows = [], []
-    counts = {"paying": 0, "trials": 0, "trials_with_card": 0, "trials_unpriced": 0,
+    counts = {"paying": 0, "free_plan": 0, "contracts": 0, "contracts_without_price": 0,
+              "trials": 0, "trials_ended": 0, "trials_with_card": 0, "trials_unpriced": 0,
               "pending_payment": 0, "unpriced_paying": 0, "negotiated": 0}
+    mrr_paying: dict[str, Decimal] = {}
+    mrr_contract: dict[str, Decimal] = {}
     included_orgs: dict[int, object] = {}
     org_billing_currency: dict[int, Optional[str]] = {}
 
@@ -279,9 +282,23 @@ def build_revenue_report(
         })
         crow["organization_ids"].add(org.id)
 
-        if sub_status == SubscriptionStatus.ACTIVE.value or (is_enterprise and sub is None):
-            counts["paying"] += 1
-            crow["paying"] += 1
+        # B1: the segment comes from the one definition shared with Subscriptions & Billing.
+        total_monthly = sum(monthly.values(), Decimal("0"))
+        segment = status_definitions.segment_for(
+            status_definitions.resolved_status(sub_status, stage) if sub is not None else ("ACTIVE" if is_enterprise else "NONE"),
+            is_contract=is_enterprise, monthly_price=total_monthly)
+        if segment in (status_definitions.SEGMENT_PAYING, status_definitions.SEGMENT_FREE_PLAN,
+                       status_definitions.SEGMENT_CONTRACT):
+            if segment == status_definitions.SEGMENT_PAYING:
+                counts["paying"] += 1
+                crow["paying"] += 1
+            elif segment == status_definitions.SEGMENT_FREE_PLAN:
+                counts["free_plan"] += 1
+            else:
+                counts["contracts"] += 1
+                crow["paying"] += 1
+                if total_monthly <= 0:
+                    counts["contracts_without_price"] += 1
             pbucket = plan_buckets.setdefault(effective_code or "UNKNOWN", {
                 "plan_name": effective_name or effective_code or "Unknown plan",
                 "subscriptions": 0, "mrr": {}, "negotiated": is_enterprise,
@@ -289,20 +306,20 @@ def build_revenue_report(
             pbucket["subscriptions"] += 1
             if is_enterprise:
                 counts["negotiated"] += 1
-            if monthly:
-                for cur, amount in monthly.items():
-                    _add(mrr, cur, amount)
-                    mrr_subs[cur] = mrr_subs.get(cur, 0) + 1
-                    _add(pbucket["mrr"], cur, amount)
-                    if cur == billing_currency:
-                        crow["mrr"] += amount
-            elif not is_enterprise:
-                counts["unpriced_paying"] += 1
-            renewal_overdue = bool(
-                sub is not None and not is_enterprise and sub.current_period_end
-                and sub.current_period_end < now and not sub.cancel_requested_at
-            )
+            for cur, amount in monthly.items():
+                if amount <= 0:
+                    continue                                   # a $0 plan is not revenue and not "paying"
+                _add(mrr, cur, amount)
+                _add(mrr_contract if is_enterprise else mrr_paying, cur, amount)
+                mrr_subs[cur] = mrr_subs.get(cur, 0) + 1
+                _add(pbucket["mrr"], cur, amount)
+                if cur == billing_currency:
+                    crow["mrr"] += amount
+            renewal_overdue = status_definitions.renewal_overdue(
+                "ACTIVE", period_end=sub.current_period_end if sub is not None else None,
+                cancel_requested=bool(sub is not None and sub.cancel_requested_at), is_contract=is_enterprise, now=now)
             paying_rows.append({
+                "segment": segment,
                 "organization_id": org.id,
                 "organization_name": org.organization_name,
                 "organization_code": org.organization_code,
@@ -322,14 +339,18 @@ def build_revenue_report(
                 "collected_in_period": _money_rows(collected),
             })
         elif pre_charge and state is not None:
-            in_pipeline = sub_status == SubscriptionStatus.TRIALING.value and stage != TRIAL_STAGE_CLOSED
+            # B1/B6: "In trial" (still running) and "Trial ended" (grace / closed) are separate everywhere.
+            in_pipeline = sub_status == SubscriptionStatus.TRIALING.value and segment == status_definitions.SEGMENT_IN_TRIAL
             if sub_status == SubscriptionStatus.TRIALING.value:
-                counts["trials"] += 1
-                crow["in_trial"] += 1
+                if segment == status_definitions.SEGMENT_IN_TRIAL:
+                    counts["trials"] += 1
+                    crow["in_trial"] += 1
+                else:
+                    counts["trials_ended"] += 1
                 if state["has_payment_method"]:
                     counts["trials_with_card"] += 1
                 if in_pipeline:
-                    if scheduled_cur and scheduled_amount is not None:
+                    if scheduled_cur and scheduled_amount is not None and Decimal(str(scheduled_amount)) > 0:
                         _add(pipeline, scheduled_cur, scheduled_amount)
                         pipeline_trials[scheduled_cur] = pipeline_trials.get(scheduled_cur, 0) + 1
                     else:
@@ -345,6 +366,7 @@ def build_revenue_report(
                 "organization_code": org.organization_code,
                 "is_test_org": bool(org.is_test_org),
                 "jurisdiction": org.country,
+                "segment": segment,
                 "status": state["status"],          # TRIALING / GRACE / TRIAL_CLOSED / INCOMPLETE
                 "effective_plan_code": effective.get("code"),
                 "effective_plan_name": effective.get("name"),
@@ -422,6 +444,7 @@ def build_revenue_report(
     ]
 
     paying = counts["paying"]
+    active_total = counts["paying"] + counts["free_plan"] + counts["contracts"]
     cancelled = len(cancelled_orgs_in_period & set(included_orgs))
     churn_base = paying + cancelled
     revenue_by_plan = [
@@ -429,7 +452,7 @@ def build_revenue_report(
             "plan_code": code,
             "plan_name": b["plan_name"],
             "subscriptions": b["subscriptions"],
-            "share_pct": round(b["subscriptions"] / paying * 100, 2) if paying else 0,
+            "share_pct": round(b["subscriptions"] / active_total * 100, 2) if active_total else 0,
             "mrr_by_currency": _money_rows(b["mrr"]),
             **({"negotiated": True} if b["negotiated"] else {}),
         }
@@ -456,8 +479,18 @@ def build_revenue_report(
         # Kept for older consumers: only when exactly one currency exists.
         "mrr_this_month": mrr_rows[0]["total"] if len(mrr_rows) == 1 else None,
         "mrr_by_currency": mrr_rows,
+        "mrr_paying_by_currency": _money_rows(mrr_paying),
+        "mrr_contract_by_currency": _money_rows(mrr_contract),
+        # B1: the same segment counts Subscriptions & Billing shows (billing/status_definitions.py).
+        "segment_counts": {
+            "paying": counts["paying"], "free_plan": counts["free_plan"], "contract": counts["contracts"],
+            "in_trial": counts["trials"], "trial_ended": counts["trials_ended"],
+        },
+        "contracts_without_price": counts["contracts_without_price"],
         "trial_pipeline": {
             "by_currency": _money_rows(pipeline, trials=pipeline_trials),
+            "how": "Trials still running that have chosen a priced plan: the monthly price of that plan. "
+                   "Trials with no plan chosen, and trials that have ended, are not counted. Not revenue.",
             "trials": counts["trials"],
             "with_card": counts["trials_with_card"],
             "unpriced": counts["trials_unpriced"],
@@ -474,11 +507,13 @@ def build_revenue_report(
         "period_start": period_start.isoformat(),
         "period_end": (period_end - timedelta(days=1)).isoformat(),
         "unpriced_active_subscriptions": counts["unpriced_paying"] + counts["negotiated"],
-        "unpriced_paying_subscriptions": counts["unpriced_paying"],
+        "unpriced_paying_subscriptions": counts["free_plan"],
+        "free_plan_subscriptions": counts["free_plan"],
+        "trial_ended_subscriptions": counts["trials_ended"],
         "negotiated_subscriptions": counts["negotiated"],
         "paid_invoices_this_month": sum(paid_counts.values()),
         "paid_invoices_in_period": sum(paid_counts.values()),
-        "active_subscriptions": paying,
+        "active_subscriptions": paying,                 # strictly paying: MRR above 0, order-form contracts excluded
         "trialing_subscriptions": counts["trials"],
         "pending_payment_subscriptions": counts["pending_payment"],
         "cancelled_this_month": cancelled,

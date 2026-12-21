@@ -308,8 +308,10 @@ export default function RevenueCollectionsPage() {
     return [...all].sort((a, b) =>
       (b.paying - a.paying) || (b.in_trial - a.in_trial) || (Number(b.billed) - Number(a.billed)) || (b.organizations - a.organizations));
   }, [data]);
-  const negotiated = data?.negotiated_subscriptions || 0;
-  const unpriced = data?.unpriced_paying_subscriptions || 0;
+  const unpriced = data?.free_plan_subscriptions || 0;
+  const contractsNoPrice = data?.contracts_without_price || 0;
+  const contractsPriced = Math.max(0, (data?.segment_counts?.contract || 0) - contractsNoPrice);
+  const renewalOverdueRows = paying.filter((p) => p.renewal_overdue);
   const overdueRows = totals.filter((r) => Number(r.overdue) > 0 && r.currency);
   const outstandingTotal = totals.reduce((sum, r) => sum + Number(r.outstanding || 0), 0);
   const payingWithoutInvoices = paying.filter((p) => !p.negotiated && p.invoices_total === 0).length;
@@ -374,7 +376,7 @@ export default function RevenueCollectionsPage() {
         code: p.organization_code || "",
         country: p.jurisdiction || "",
         plan: p.plan_name || p.plan_code || "",
-        status: p.renewal_overdue ? "Paying · renewal overdue" : "Paying",
+        status: `${p.segment === "free_plan" ? "Free plan" : p.segment === "contract" ? "Contract" : "Paying"}${p.renewal_overdue ? " · renewal overdue" : ""}`,
         amount: (p.monthly_amounts || []).map((m) => money(m.total, m.currency)).join(" + ") || (p.negotiated ? "Per contract" : ""),
         currency: p.billing_currency || "",
         date: formatDate(p.current_period_end),
@@ -544,8 +546,9 @@ export default function RevenueCollectionsPage() {
               detail={mrr.length
                 ? [
                   `${data?.active_subscriptions || 0} paying subscription(s)`,
-                  negotiated ? `incl. ${negotiated} Enterprise order form(s) at their contract fee` : null,
-                  unpriced ? `${unpriced} without a catalog price` : null,
+                  contractsPriced ? `${contractsPriced} contract(s) at the accepted order-form price (annual ÷ 12)` : null,
+                  unpriced ? `${unpriced} on a free plan ($0, not counted)` : null,
+                  contractsNoPrice ? `${contractsNoPrice} contract(s) without price — add a price on Order Forms` : null,
                 ].filter(Boolean).join(" · ")
                 : (data?.trialing_subscriptions ? "Nobody is paying yet — see the trial pipeline." : "Appears once a subscription is paid.")}
             >
@@ -554,11 +557,12 @@ export default function RevenueCollectionsPage() {
             <Kpi
               title="Trial pipeline"
               icon={Sparkles}
-              definition={DEFINITIONS.pipeline}
+              definition={pipeline.how || DEFINITIONS.pipeline}
               detail={pipeline.trials
                 ? [
-                  `${pipeline.trials} trial(s), ${pipeline.with_card} with a card on file`,
-                  pipeline.unpriced ? `${pipeline.unpriced} without a chosen/priced plan` : null,
+                  `${pipeline.trials} running trial(s), ${pipeline.with_card} with a card on file`,
+                  pipeline.unpriced ? `${pipeline.unpriced} with no priced plan chosen (not counted)` : null,
+                  data?.trial_ended_subscriptions ? `${data.trial_ended_subscriptions} trial(s) already ended (not counted)` : null,
                 ].filter(Boolean).join(" · ")
                 : "No organizations are in a free trial."}
             >
@@ -580,14 +584,17 @@ export default function RevenueCollectionsPage() {
             <Kpi
               title="Outstanding"
               icon={Clock3}
-              tone={outstandingTotal > 0 || pastDue.length ? "error" : undefined}
+              tone={outstandingTotal > 0 || pastDue.length || renewalOverdueRows.length ? "error" : undefined}
               definition={DEFINITIONS.outstanding}
               detail={[
-                pastDue.length ? `${pastDue.length} organization(s) past due` : "Nobody is past due.",
+                pastDue.length ? `${pastDue.length} organization(s) past due` : null,
+                renewalOverdueRows.length ? `${renewalOverdueRows.length} renewal(s) overdue` : null,
+                !pastDue.length && !renewalOverdueRows.length ? "Nobody is past due." : null,
                 overdueRows.length ? `Overdue (past due date): ${overdueRows.map((r) => money(r.overdue, r.currency)).join(", ")}` : null,
               ].filter(Boolean).join(" · ")}
             >
-              <Amounts rows={totals.filter((r) => Number(r.outstanding) > 0)} field="outstanding" empty="Nothing owed" />
+              <Amounts rows={totals.filter((r) => Number(r.outstanding) > 0)} field="outstanding"
+                empty={pastDue.length || renewalOverdueRows.length ? "$0.00 invoiced" : "Nothing owed"} />
             </Kpi>
           </>
         )}
@@ -597,7 +604,10 @@ export default function RevenueCollectionsPage() {
       {!firstLoad && (
         <section aria-label="Subscription mix" className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border bg-surface px-4 py-3 text-sm">
           <span><b className="tabular-nums">{data?.active_subscriptions || 0}</b> <span className="text-foreground-muted">paying</span></span>
+          <span><b className="tabular-nums">{data?.free_plan_subscriptions || 0}</b> <span className="text-foreground-muted">free plan</span></span>
+          <span><b className="tabular-nums">{data?.segment_counts?.contract || 0}</b> <span className="text-foreground-muted">contract(s)</span></span>
           <span><b className="tabular-nums">{data?.trialing_subscriptions || 0}</b> <span className="text-foreground-muted">in trial</span></span>
+          <span><b className="tabular-nums">{data?.trial_ended_subscriptions || 0}</b> <span className="text-foreground-muted">trial ended</span></span>
           <span>
             <b className="tabular-nums">{pending.count}</b> <span className="text-foreground-muted">pending payment</span>
             {pending.by_currency.length > 0 && (
@@ -611,10 +621,24 @@ export default function RevenueCollectionsPage() {
       )}
 
       {/* Past due — the part that needs action */}
+      {!firstLoad && renewalOverdueRows.length > 0 && (
+        <div role="alert" className="rounded-xl border border-warning/40 bg-warning/5 px-4 py-3 text-sm">
+          <p className="flex items-center gap-2 font-semibold text-foreground">
+            <TriangleAlert size={16} className="text-warning" /> {renewalOverdueRows.length} renewal{renewalOverdueRows.length === 1 ? "" : "s"} overdue
+          </p>
+          <ul className="mt-1.5 space-y-0.5 text-foreground-secondary">
+            {renewalOverdueRows.map((r) => (
+              <li key={r.organization_id}>
+                {r.organization_name}<TestBadge show={r.is_test_org} /> — period ended {formatDay(r.current_period_end)}, no renewal recorded
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {firstLoad ? <Skeleton className="h-[140px]" /> : pastDue.length === 0 ? (
-        <div className="flex items-center gap-3 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm text-foreground">
+        renewalOverdueRows.length > 0 ? null : <div className="flex items-center gap-3 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm text-foreground">
           <CheckCircle2 size={18} className="shrink-0 text-success" />
-          No past-due accounts. An organization whose payment fails appears here with reminder actions.
+          No past-due accounts and no overdue renewals. An organization whose payment fails appears here with reminder actions.
         </div>
       ) : (
         <Panel

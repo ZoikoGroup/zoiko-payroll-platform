@@ -118,14 +118,18 @@ function needsAttention(row) {
 }
 
 // Quick segments shown as KPI cards - each one is also a filter.
+// B1: the segment of each row is decided on the server (billing/status_definitions.py), the same definition
+// Revenue & Collections uses, so a count here always matches the same count there.
 const SEGMENTS = [
   { key: "all", label: "All organizations", icon: Building2, test: () => true },
-  { key: "paying", label: "Paying", icon: CheckCircle2, test: (r) => displayStatus(r) === "ACTIVE" },
+  { key: "paying", label: "Paying", icon: CheckCircle2, test: (r) => r.segment === "paying", hint: "Active subscription on a priced plan (MRR above $0)" },
+  { key: "free_plan", label: "Free plan", icon: CheckCircle2, test: (r) => r.segment === "free_plan", hint: "Active on a $0 plan such as Core" },
+  { key: "contract", label: "Contract", icon: FileText, test: (r) => r.segment === "contract", hint: "Billed by an accepted order form" },
   { key: "renewal", label: "Renewal overdue", icon: Clock3, test: (r) => Boolean(r.renewal_overdue), tone: "error" },
-  { key: "trial", label: "In trial", icon: Hourglass, test: (r) => displayStatus(r) === "TRIALING" },
-  { key: "ended", label: "Trial ended", icon: Hourglass, test: (r) => ["GRACE", "TRIAL_CLOSED"].includes(displayStatus(r)) },
+  { key: "trial", label: "In trial", icon: Hourglass, test: (r) => r.segment === "in_trial" },
+  { key: "ended", label: "Trial ended", icon: Hourglass, test: (r) => r.segment === "trial_ended" },
   { key: "attention", label: "Needs attention", icon: AlertTriangle, test: needsAttention, tone: "error" },
-  { key: "none", label: "No subscription", icon: CreditCard, test: (r) => displayStatus(r) === "NONE" },
+  { key: "none", label: "No subscription", icon: CreditCard, test: (r) => r.segment === "no_subscription" },
 ];
 
 function keyDate(row) {
@@ -386,6 +390,7 @@ export default function SubscriptionsBillingPage() {
         { key: "jurisdiction", label: "Country" },
         { key: "signup_path", label: "Signup path", accessor: (r) => r.signup_path || "" },
         { key: "status", label: "Status", accessor: (r) => statusLabel(r) },
+        { key: "segment", label: "Segment", accessor: (r) => r.segment_label || "" },
         { key: "effective_plan", label: "Effective plan", accessor: (r) => r.effective_plan_name || r.plan_name || r.plan_code || "" },
         { key: "scheduled_plan", label: "Scheduled plan", accessor: (r) => r.scheduled_plan_name || r.scheduled_plan_code || "" },
         { key: "renewal_overdue", label: "Renewal overdue", accessor: (r) => (r.renewal_overdue ? "Yes" : "No") },
@@ -466,7 +471,7 @@ export default function SubscriptionsBillingPage() {
       )}
 
       {/* KPI / segment cards */}
-      <section aria-label="Subscription overview" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <section aria-label="Subscription overview" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-9">
         {loading && !rows.length
           ? SEGMENTS.map((s) => <div key={s.key} className="h-[88px] animate-pulse rounded-xl border border-border bg-surface-muted" />)
           : SEGMENTS.map((s) => (
@@ -629,7 +634,10 @@ export default function SubscriptionsBillingPage() {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      {row.plan_name || row.plan_code ? (
+                      {["in_trial", "trial_ended"].includes(row.segment) ? (
+                        // B6: same wording as Revenue & Collections (built by the server, billing/status_definitions.py)
+                        <span className="font-medium text-foreground">{row.plan_wording}</span>
+                      ) : row.plan_name || row.plan_code ? (
                         <span className="font-medium text-foreground">{row.plan_name || row.plan_code}</span>
                       ) : row.billing_authority === "ENTERPRISE_ORDER_FORM" ? (
                         <span className="font-medium text-foreground">Enterprise (negotiated)</span>

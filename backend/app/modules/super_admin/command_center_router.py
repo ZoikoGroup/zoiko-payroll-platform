@@ -215,6 +215,7 @@ def list_all_subscriptions(
 
 
 def _build_subscription_registry_row(*, org, sub, comm, country_usage, dunning_row, invoice_stats, duplicate_name_count, now):
+    from app.modules.billing import status_definitions
     from app.modules.billing.trial_lifecycle import resolve_trial_stage
 
     resolved_status = comm.get("status") or ("NONE" if sub is None else sub.status)
@@ -227,14 +228,13 @@ def _build_subscription_registry_row(*, org, sub, comm, country_usage, dunning_r
         billing_route = "stripe"
     elif sub is not None:
         billing_route = "manual"
-    renewal_overdue = bool(
-        resolved_status == "ACTIVE"
-        and sub is not None
-        and sub.current_period_end
-        and sub.current_period_end < now
-        and not sub.cancel_requested_at
-        and billing_route != "order_form"
-    )
+    # B1: segment and renewal-overdue come from the one shared definition (billing/status_definitions.py).
+    is_contract = billing_route == "order_form"
+    renewal_overdue = status_definitions.renewal_overdue(
+        resolved_status, period_end=sub.current_period_end if sub is not None else None,
+        cancel_requested=bool(sub is not None and sub.cancel_requested_at), is_contract=is_contract, now=now)
+    segment = status_definitions.segment_for(
+        resolved_status, is_contract=is_contract, monthly_price=effective_plan.get("monthly_price"))
     inv = invoice_stats or {"invoice_count": 0, "paid_invoice_count": 0, "last_invoice_at": None}
     return {
         "subscription_id": sub.id if sub is not None else None,
@@ -256,6 +256,10 @@ def _build_subscription_registry_row(*, org, sub, comm, country_usage, dunning_r
         "billing_authority": comm.get("billing_authority"),
         "status": sub.status if sub is not None else "NONE",
         "resolved_status": resolved_status,
+        "segment": segment,
+        "segment_label": status_definitions.SEGMENT_LABEL[segment],
+        "plan_wording": status_definitions.plan_wording(
+            segment=segment, effective_name=effective_plan.get("name"), chosen_name=scheduled_plan.get("name")),
         "trial_stage": resolve_trial_stage(sub) if sub is not None else None,
         "plan_code": effective_plan.get("code"),
         "plan_name": effective_plan.get("name"),
