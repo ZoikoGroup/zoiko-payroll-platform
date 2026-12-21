@@ -54,3 +54,17 @@ def test_the_engine_total_is_lop_plus_the_named_components():
     r = StandardStrategy().calculate(ctx)
     parts = (r.attendance_deduction + r.employee_pf + r.employee_esi + r.professional_tax + r.employee_lwf + r.tds)
     assert r.total_deductions == parts and r.attendance_deduction > 0
+
+
+def test_unknown_component_becomes_an_other_line_and_is_logged(caplog):
+    """F4: PF 1,800 + PT 200 listed, Total Deductions 3,000 -> a 1,000 'Other deductions' line so the lines add up; a warning is logged."""
+    import logging
+    from app.modules.payroll import service
+
+    data = _data(pf=1800, professionalTax=200, totalDeductions=3000)  # 1,000 of the total has no line
+    with caplog.at_level(logging.WARNING, logger="zoiko"):
+        _earn, deductions = service.payslip_line_items(dict(data), "IN")
+    total = sum(float(v) for _l, v in deductions)
+    assert round(total, 2) == 3000.0
+    assert any(l == "Other deductions" for l, _v in deductions)
+    assert any("do not add up" in r.message for r in caplog.records)
