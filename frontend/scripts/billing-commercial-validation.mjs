@@ -68,17 +68,17 @@ need("C6: override org is found by search, not a typed id", /Find organization \
 need("C6: overrides can be removed with a reason", /removeEntitlementOverride/.test(plans) && /Granted by/.test(plans));
 
 // ── D ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
-const subs = read("pages/SuperAdmin/SubscriptionsBillingPage.jsx");
-const dun = read("components/superAdmin/DunningPolicyDialog.jsx");
-const terms = read("components/superAdmin/PaymentTermsDialog.jsx");
+const subsPage = read("pages/SuperAdmin/SubscriptionsBillingPage.jsx");
+const dunDlg = read("components/superAdmin/DunningPolicyDialog.jsx");
+const termsDlg = read("components/superAdmin/PaymentTermsDialog.jsx");
 const emailSw = read("components/superAdmin/BillingEmailSettingsDialog.jsx");
 const emailLog = read("components/superAdmin/BillingEmailsDrawer.jsx");
-need("D1: toolbar actions are grouped into menus", /ToolbarMenu label="Billing settings"/.test(subs) && /ToolbarMenu label="Tools"/.test(subs));
-need("D3: the organization drawer opens on an Overview tab", /SubscriptionOverview/.test(subs) && /Account details/.test(read("components/superAdmin/OrganizationDetailDrawer.jsx")));
+need("D1: toolbar actions are grouped into menus", /ToolbarMenu label="Billing settings"/.test(subsPage) && /ToolbarMenu label="Tools"/.test(subsPage));
+need("D3: the organization drawer opens on an Overview tab", /SubscriptionOverview/.test(subsPage) && /Account details/.test(read("components/superAdmin/OrganizationDetailDrawer.jsx")));
 need("D5: email log is wide, recipients truncate, 'Welcome' label", /max-w-5xl/.test(emailLog) && /truncate[^"]*"[^>]*title=\{e\.recipient\}/.test(emailLog) && /organization_created": "Welcome"/.test(emailLog));
-need("D6: dunning text counts from the due date and validates the order", /invoice DUE DATE/.test(dun) && !/counts? from the first failed payment/i.test(dun) && /must come in order/.test(dun) && /warning email day must be before/.test(dun));
+need("D6: dunning text counts from the due date and validates the order", /invoice DUE DATE/.test(dunDlg) && !/counts? from the first failed payment/i.test(dunDlg) && /must come in order/.test(dunDlg) && /warning email day must be before/.test(dunDlg));
 need("D7: billing emails are real switches with a per-change reason", /role="switch"/.test(emailSw) && /Reason \(required, recorded in the audit log\)/.test(emailSw));
-need("D8: payment terms limited to 0-120 days", /max="120"/.test(terms) && /0 to 120/.test(terms));
+need("D8: payment terms limited to 0-120 days", /max="120"/.test(termsDlg) && /0 to 120/.test(termsDlg));
 
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
