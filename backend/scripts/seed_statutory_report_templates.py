@@ -64,6 +64,45 @@ def _existing_template_rows(db, template):
     return components, fields
 
 
+def _version_key(version):
+    """"1.10" sorts after "1.9"; a version that is not numeric sorts first."""
+    try:
+        return tuple(int(part) for part in str(version).split("."))
+    except ValueError:
+        return (-1,)
+
+
+def _next_version(versions):
+    """The next minor version after the highest numeric one: ["1.0"] -> "1.1", ["1.0", "1.1"] -> "1.2"."""
+    highest = max((_version_key(v) for v in versions if _version_key(v) != (-1,)), default=(1, 0))
+    major, minor = (highest + (0,))[:2]
+    return f"{major}.{minor + 1}"
+
+
+def _expected_template_columns(name, report_type, country, state, reporting_year, document_scope, description,
+                               regulatory_authority, effective_from, source_references):
+    return {"name": name, "report_type": report_type, "jurisdiction_country": country, "jurisdiction_state": state,
+            "reporting_year": reporting_year, "document_scope": document_scope, "description": description,
+            "regulatory_authority": regulatory_authority, "effective_from": effective_from,
+            "source_references": source_references}
+
+
+def _template_lacks_sections(db, template, components):
+    """True when `template` is missing a section or a field this definition has
+    (e.g. an early India Form 130 with one section). Names, labels and order a
+    Super Admin changed on a released version never count: the seed proposes a
+    new version only to ADD content, never to undo a person's edit."""
+    have_components, have_fields = _existing_template_rows(db, template)
+    for component_key, _label, fields in components:
+        component = have_components.get(component_key)
+        if component is None:
+            return True
+        have = {field_key for (component_id, field_key) in have_fields if component_id == component.id}
+        if any(field[0] not in have for field in fields):
+            return True
+    return False
+
+
 def _seed_template(db, *, template_key, name, report_type, country, reporting_year, document_scope, components, state=None,
                    description=None, regulatory_authority=None, effective_from=None, source_references=None):
     """`components` = [(component_key, label, [(field_key, label, field_type, data_source_kind, source_column, aggregation), ...])]
@@ -85,15 +124,34 @@ def _seed_template(db, *, template_key, name, report_type, country, reporting_ye
     status="Draft" and approvedById=None, which silently demoted a
     reviewed template and cleared its approver on every re-run. Only a
     template still in Draft is refreshed from this script.
+
+    New version (2026-12-21): when the latest version is Published or Active
+    and lacks a section or field of this definition, the definition is seeded as
+    the NEXT version (1.0 -> 1.1, ...) in Draft, linked to the released one,
+    which is never touched. Released templates seeded before sections were
+    added (e.g. India Forms 130 / 138 / 123) get the current sections this
+    way; a Super Admin approves and activates the new version as usual
+    (supersede the old Active one first). A released version that already
+    has every section and field (renamed or relabelled by a Super Admin or
+    not), a Superseded (retired) one and a Draft a person edited are left
+    alone.
     """
-    existing = (
-        db.query(ReportTemplate)
-        .filter(ReportTemplate.template_key == template_key, ReportTemplate.version == "1.0")
-        .first()
-    )
-    if existing is not None and existing.status != "Draft":
-        print(f"  SKIP {template_key} v{existing.version} — already {existing.status} (id={existing.id}); not re-seeding.")
-        return existing
+    versions = db.query(ReportTemplate).filter(ReportTemplate.template_key == template_key).all()
+    latest = max(versions, key=lambda t: (_version_key(t.version), t.id)) if versions else None
+    version, existing = "1.0", None
+    if latest is not None:
+        if latest.status == "Draft":
+            if latest.version != "1.0" and latest.content_editor_id is not None:
+                print(f"  SKIP {template_key} v{latest.version} — a Draft edited by a person (id={latest.id}); not re-seeding.")
+                return latest
+            version, existing = latest.version, latest
+        elif latest.status in ("Published", "Active") and _template_lacks_sections(db, latest, components):
+            version = _next_version([t.version for t in versions])
+            print(f"  NEW VERSION {template_key} v{version} (Draft) — v{latest.version} is {latest.status} and lacks "
+                  f"sections of the current definition; v{latest.version} is not changed.")
+        else:
+            print(f"  SKIP {template_key} v{latest.version} — already {latest.status} (id={latest.id}); not re-seeding.")
+            return latest
     # Only rows that are missing or differ from this definition are written.
     # Each write still goes through the same validated service upsert (Draft-
     # only editability, component allow-list, field validation, audit), but
@@ -101,10 +159,8 @@ def _seed_template(db, *, template_key, name, report_type, country, reporting_ye
     # cost one commit plus several round trips per row, so a re-run against a
     # remote database took minutes per template and wrote an audit row for
     # every no-op.
-    expected = {"name": name, "report_type": report_type, "jurisdiction_country": country, "jurisdiction_state": state,
-                "reporting_year": reporting_year, "document_scope": document_scope, "description": description,
-                "regulatory_authority": regulatory_authority, "effective_from": effective_from,
-                "source_references": source_references}
+    expected = _expected_template_columns(name, report_type, country, state, reporting_year, document_scope, description,
+                                          regulatory_authority, effective_from, source_references)
     have_components, have_fields = _existing_template_rows(db, existing) if existing is not None else ({}, {})
     writes = 0
     if existing is not None and all(_same(getattr(existing, col), val) for col, val in expected.items()):
@@ -112,9 +168,11 @@ def _seed_template(db, *, template_key, name, report_type, country, reporting_ye
     else:
         template = service.upsert_report_template(
             db, ReportTemplateUpsert(
-                templateKey=template_key, name=name, reportType=report_type,
+                templateKey=template_key, name=name, reportType=report_type, version=version,
                 jurisdictionCountry=country, jurisdictionState=state, reportingYear=reporting_year, documentScope=document_scope,
-                changeSummary="Seeded via scripts/seed_statutory_report_templates.py",
+                changeSummary="Seeded via scripts/seed_statutory_report_templates.py" + (
+                    f" (new version: v{latest.version} was {latest.status} with older content)"
+                    if existing is None and latest is not None else ""),
                 description=description, regulatoryAuthority=regulatory_authority, effectiveFrom=effective_from,
                 sourceReferences=source_references,
             ), actor_id=None,

@@ -3732,3 +3732,95 @@ def test_india_form_pdfs_form_layout_full_pan_and_superseded_still_download(db, 
                             report_type="P60", status="Generated", rendered_data={})
     with pytest.raises(BadRequestException, match="not an India Form"):
         india_form_pdf.india_form_pdf_bytes(db, organization.id, other)
+
+
+# ── Seed: a released template with older sections gets the current ones as a new version (2026-12-21) ──
+
+def _seed_in_form(db, template_key, report_type, components):
+    from scripts.seed_statutory_report_templates import _seed_template
+
+    return _seed_template(db, template_key=template_key, name=f"Early {template_key}", report_type=report_type,
+                          country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE", components=components)
+
+
+_EARLY_EMPLOYER_ONLY = [("employer_info", "Employer Information", [
+    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None)])]
+
+
+def _versions(db, template_key):
+    from app.modules.payroll.models import ReportTemplate
+
+    return {t.version: t for t in db.query(ReportTemplate).filter(ReportTemplate.template_key == template_key)}
+
+
+def _component_keys(db, template):
+    from app.modules.payroll.models import ReportTemplateComponent
+
+    return [c.component_key for c in db.query(ReportTemplateComponent)
+            .filter(ReportTemplateComponent.report_template_id == template.id).order_by(ReportTemplateComponent.sort_order)]
+
+
+def test_seed_adds_a_new_version_when_a_released_template_has_older_sections(db, capsys):
+    """Production's India Form 130 was seeded early (one section) and activated, so a straight re-seed skipped it
+    and the current sections never arrived. Now the seed adds v1.1 in Draft with every current section, linked to
+    v1.0, which stays exactly as it was; Form 124, missing entirely, is created; re-runs add nothing more."""
+    from scripts.seed_statutory_report_templates import _in_catalogue_templates, seed_india
+
+    creator, approver = _make_user(db, "seed-newver-creator@test.example.com"), _make_user(db, "seed-newver-approver@test.example.com")
+    current = {t["template_key"]: [c[0] for c in t["components"]] for t in _in_catalogue_templates()}
+    old = _seed_in_form(db, "IN-FORM-130", "FORM_130", _EARLY_EMPLOYER_ONLY)
+    service.set_report_template_approver(db, old.id, actor_id=approver.id)
+    service.set_report_template_status(db, old.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, old.id, "Active", actor_id=creator.id)
+    capsys.readouterr()
+
+    seed_india(db)
+    out = capsys.readouterr().out
+    rows = _versions(db, "IN-FORM-130")
+    assert set(rows) == {"1.0", "1.1"}
+    v10, v11 = rows["1.0"], rows["1.1"]
+    assert (v10.status, v10.approved_by_id, _component_keys(db, v10)) == ("Active", approver.id, ["employer_info"])
+    assert (v11.status, v11.approved_by_id, v11.previous_version_id) == ("Draft", None, v10.id)
+    assert _component_keys(db, v11) == current["IN-FORM-130"]
+    assert "NEW VERSION IN-FORM-130 v1.1 (Draft)" in out and "new version" in v11.change_summary
+    f124 = _versions(db, "IN-FORM-124")
+    assert set(f124) == {"1.0"} and f124["1.0"].status == "Draft"
+    assert _component_keys(db, f124["1.0"]) == current["IN-FORM-124"]
+
+    seed_india(db)                                               # a re-run refreshes the v1.1 Draft, never adds v1.2
+    assert set(_versions(db, "IN-FORM-130")) == {"1.0", "1.1"}
+
+    service.set_report_template_status(db, v10.id, "Superseded", actor_id=creator.id)
+    service.set_report_template_approver(db, v11.id, actor_id=approver.id)
+    service.set_report_template_status(db, v11.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, v11.id, "Active", actor_id=creator.id)
+    capsys.readouterr()
+    seed_india(db)                                               # released v1.1 already matches: left alone
+    assert set(_versions(db, "IN-FORM-130")) == {"1.0", "1.1"}
+    assert "SKIP IN-FORM-130 v1.1 — already Active" in capsys.readouterr().out
+
+
+def test_seed_new_version_leaves_reviewed_retired_and_hand_edited_templates_alone(db, capsys):
+    from app.modules.payroll.schemas import ReportTemplateUpsert
+    from scripts.seed_statutory_report_templates import _next_version, seed_india
+
+    assert (_next_version(["1.0"]), _next_version(["1.0", "1.1", "1.9"]), _next_version(["x"])) == ("1.1", "1.10", "1.1")
+    creator, approver = _make_user(db, "seed-keep-creator@test.example.com"), _make_user(db, "seed-keep-approver@test.example.com")
+    reviewed = _seed_in_form(db, "IN-FORM-123", "FORM_123", _EARLY_EMPLOYER_ONLY)
+    service.set_report_template_status(db, reviewed.id, "Review", actor_id=creator.id)
+    retired = _seed_in_form(db, "IN-FORM-138", "FORM_138", _EARLY_EMPLOYER_ONLY)
+    service.set_report_template_approver(db, retired.id, actor_id=approver.id)
+    service.set_report_template_status(db, retired.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, retired.id, "Superseded", actor_id=creator.id)
+    hand = service.upsert_report_template(db, ReportTemplateUpsert(
+        templateKey="IN-FORM-122", name="Hand-made Form 122", reportType="FORM_122", jurisdictionCountry="IN",
+        reportingYear="2026-27", version="2.0", documentScope="PER_EMPLOYEE"), actor_id=creator.id)
+    capsys.readouterr()
+
+    seed_india(db)
+    out = capsys.readouterr().out
+    assert set(_versions(db, "IN-FORM-123")) == {"1.0"} and _versions(db, "IN-FORM-123")["1.0"].status == "Review"
+    assert set(_versions(db, "IN-FORM-138")) == {"1.0"} and _versions(db, "IN-FORM-138")["1.0"].status == "Superseded"
+    assert set(_versions(db, "IN-FORM-122")) == {"2.0"} and _component_keys(db, hand) == []
+    assert "SKIP IN-FORM-123 v1.0 — already Review" in out and "SKIP IN-FORM-138 v1.0 — already Superseded" in out
+    assert "SKIP IN-FORM-122 v2.0 — a Draft edited by a person" in out
