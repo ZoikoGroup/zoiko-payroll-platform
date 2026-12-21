@@ -64,5 +64,8 @@ check("a run-level banner is built from blockedSummary", detail.includes("blocke
 check("Approve & Continue is disabled while a selected employee is blocked", detail.includes("selectedBlockedCount > 0") && /disabled=\{loading \|\| totals\.count === 0 \|\| selectedBlockedCount > 0/.test(detail));
 check("Payable Days never prints the literal \u2014 for blocked rows (display uses {\"\u2014\"})", !/>\u2014</.test(table));
 
+check("F5: simple view by default, breakdown behind a remembered toggle", table.includes("Show breakdown") && table.includes("zoiko.runReview.showBreakdown") && table.includes("Total Deductions"));
+check("F5: a TDS of 0 is neutral grey with 'below threshold', not red", table.includes("below threshold") && /monthlyTax != null && Number\(emp\.monthlyTax\) === 0/.test(table));
+
 if (failures.length) { console.error(`run-review-blocked validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("run-review-blocked validation passed");
