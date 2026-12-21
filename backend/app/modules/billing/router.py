@@ -966,7 +966,8 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
                 items=[{"id": items[0]["id"], "price": stripe_price_id}],
                 proration_behavior="always_invoice",
                 payment_behavior="pending_if_incomplete",
-                expand=["latest_invoice"], metadata=meta,
+                # Only price/quantity changes may ride a pending update, so no metadata here: the plan is derived from the price.
+                expand=["latest_invoice"],
                 idempotency_key=idem_key("subchange", sub.stripe_subscription_id, items[0]["id"],
                                          stripe_price_id, False, True, time_bucket(2)),
             ))
