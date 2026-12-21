@@ -438,7 +438,7 @@ export default function SubscriptionsBillingPage() {
             <FileText size={15} /> Order forms
           </Link>
           <ToolbarMenu label="Billing settings" icon={Settings} items={[
-            { key: "entity", label: "Issuing entity", icon: Building2, onClick: () => setEntityOpen(true) },
+            { key: "entity", label: "Issuing entities", icon: Building2, onClick: () => setEntityOpen(true) },
             { key: "dunning", label: "Dunning policy", icon: Settings, onClick: () => setPolicyOpen(true) },
             { key: "terms", label: "Payment terms", icon: Settings, onClick: () => setTermsOpen(true) },
             { key: "emails", label: "Billing emails", icon: Mail, onClick: () => setEmailSettingsOpen(true) },

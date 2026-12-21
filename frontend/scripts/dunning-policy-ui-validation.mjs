@@ -25,9 +25,9 @@ need("dialog has the Send dunning notices switch and tells the Super Admin to re
 need("page mounts the dialog", /<DunningPolicyDialog/.test(page) && /setPolicyOpen\(true\)/.test(page));
 
 const ent = read("components/superAdmin/IssuingEntityDialog.jsx");
-need("issuing entity service PUTs entity + reason", /issuing-entity", \{ method: "PUT", body: \{ entity, reason \} \}/.test(svc));
+need("issuing entities service PUTs entities + reason", /issuing-entities", \{ method: "PUT", body: \{ entities, reason \} \}/.test(svc));
 need("issuing entity reason is required", /id="ie-reason"[^>]*required/.test(ent));
-need("issuing entity submit blocked while saving", /if \(saving\) return;/.test(ent) && /disabled=\{saving\}/.test(ent));
+need("issuing entity submit blocked while saving", /if \(saving\) return;/.test(ent) && /disabled=\{saving/.test(ent));
 need("page mounts the issuing entity dialog", /<IssuingEntityDialog/.test(page) && /setEntityOpen\(true\)/.test(page));
 
 if (failures.length) { console.error("dunning-policy-ui-validation FAILED:\n - " + failures.join("\n - ")); process.exit(1); }

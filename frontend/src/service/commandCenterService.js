@@ -319,3 +319,17 @@ export const getPlanChangesBeforeFix = () => apiFetch("/api/super-admin/billing/
 // A3: mark / unmark an organization as a TEST organization (Super Admin only, needs a reason, audited).
 export const setTestOrgFlag = (organizationId, isTestOrg, reason) =>
   apiFetch(`/api/super-admin/organizations/${organizationId}/test-flag`, { method: "PUT", body: { isTestOrg, reason } });
+
+// G3: dunning email wording - draft (editable), confirmed (what customers get), and a preview with sample values.
+export const getDunningWording = () => apiFetch("/api/super-admin/billing/dunning-wording");
+export const saveDunningWording = (wording, reason) =>
+  apiFetch("/api/super-admin/billing/dunning-wording", { method: "PUT", body: { wording, reason } });
+export const confirmDunningWording = (reason) =>
+  apiFetch("/api/super-admin/billing/dunning-wording/confirm", { method: "POST", body: { reason } });
+export const sendDunningWordingTest = (kind) =>
+  apiFetch("/api/super-admin/billing/dunning-wording/test", { method: "POST", body: { kind } });
+
+// G2: several issuing entities (one default); documents pick by customer country / currency.
+export const getIssuingEntities = () => apiFetch("/api/super-admin/billing/issuing-entities");
+export const updateIssuingEntities = (entities, reason) =>
+  apiFetch("/api/super-admin/billing/issuing-entities", { method: "PUT", body: { entities, reason } });

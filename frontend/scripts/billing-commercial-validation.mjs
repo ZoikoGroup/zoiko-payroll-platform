@@ -83,6 +83,13 @@ need("D8: payment terms limited to 0-120 days", /max="120"/.test(termsDlg) && /0
 need("no window.prompt/alert/confirm in the Super Admin billing pages", ![plans, subsPage, read("pages/SuperAdmin/RevenueCollectionsPage.jsx"), read("pages/SuperAdmin/OrderFormsPage.jsx")].some((t) => /window\.(prompt|alert|confirm)\(/.test(t)));
 need("override removal uses the in-app reason dialog", /ReasonDialog/.test(plans) && !/window\.prompt/.test(plans));
 
+// ── G1 / G3 ───────────────────────────────────────────────────────────────────────────────────────────────────────
+const wordDlg = read("components/superAdmin/DunningWordingDialog.jsx");
+need("G3: wording dialog previews, sends a test to me and needs a confirm", /Send test to me/.test(wordDlg) && /Confirm wording/.test(wordDlg) && /Preview/.test(wordDlg));
+need("G3: switching notices ON asks first and names the overdue organizations", /overdue right now/.test(dunDlg) && /setConfirmOn\(true\)/.test(dunDlg));
+need("G1: Set by <Super Admin> on <date> is shown", /Set by/.test(read("components/superAdmin/SetByLine.jsx")) && /SetByLine/.test(termsDlg) && /SetByLine/.test(dunDlg));
+need("G1: no 'pending finance' wording left in the Super Admin screens", ![dunDlg, termsDlg, wordDlg, emailSw, subsPage].some((t) => /pending finance|finance approval/i.test(t)));
+
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
   process.exit(1);

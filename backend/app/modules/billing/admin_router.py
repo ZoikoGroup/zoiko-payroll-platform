@@ -176,7 +176,31 @@ def get_issuing_entity(current_user=Depends(get_current_super_admin), db: Sessio
 
     entity = issuing_entity.get_entity(db)
     return {"entity": entity, "configured": entity is not None,
-            "warning": None if entity else issuing_entity.NOT_CONFIGURED_WARNING}
+            "warning": None if entity else issuing_entity.NOT_CONFIGURED_WARNING,
+            "set_by": _last_change(db, "ISSUING_ENTITY_UPDATED")}
+
+
+class IssuingEntitiesUpdate(BaseModel):
+    entities: list
+    reason: str
+
+
+@router.get("/issuing-entities")
+def list_issuing_entities(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """G2: every issuing entity (one is the default). The "not configured" warning stays until at least one exists."""
+    from app.modules.billing import issuing_entity
+
+    ents = issuing_entity.entities(db)
+    return {"entities": ents, "configured": bool(ents), "warning": None if ents else issuing_entity.NOT_CONFIGURED_WARNING,
+            "set_by": _last_change(db, "ISSUING_ENTITIES_UPDATED", "ISSUING_ENTITY_UPDATED")}
+
+
+@router.put("/issuing-entities")
+def update_issuing_entities(body: IssuingEntitiesUpdate, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Add / edit / remove entities in one audited save (reason required). Documents already issued never change."""
+    from app.modules.billing import issuing_entity
+
+    return {"entities": issuing_entity.save_entities(db, body.entities, actor_user_id=current_user.id, reason=body.reason)}
 
 
 @router.put("/issuing-entity")
@@ -1144,16 +1168,90 @@ class DunningPolicyUpdate(BaseModel):
 def get_dunning_policy(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
     from app.modules.billing import dunning_policy
 
-    return {"policy": dunning_policy.get_policy(db), "defaults": dunning_policy.DEFAULT_POLICY}
+    from app.modules.billing import dunning, dunning_notice_copy
+
+    return {"policy": dunning_policy.get_policy(db), "defaults": dunning_policy.DEFAULT_POLICY,
+            "overdue_org_count": dunning.overdue_org_count(db), "wording_confirmed": dunning_notice_copy.is_confirmed(db),
+            "set_by": _last_change(db, "DUNNING_POLICY_UPDATED")}
 
 
 @router.put("/dunning-policy")
 def update_dunning_policy(body: DunningPolicyUpdate, current_user=Depends(get_current_super_admin),
                           db: Session = Depends(get_db)):
     """Validated and audited (DUNNING_POLICY_UPDATED with before/after/reason)."""
-    from app.modules.billing import dunning_policy
+    from app.modules.billing import dunning_notice_copy, dunning_policy
 
+    # G3: dunning notices cannot be switched ON until a Super Admin has confirmed the wording customers will receive.
+    if body.policy.get("notices_enabled") is True and not dunning_policy.get_policy(db).get("notices_enabled") \
+            and not dunning_notice_copy.is_confirmed(db):
+        raise BadRequestException("Confirm the dunning email wording first (Dunning policy > Email wording), then switch notices on.")
     return {"policy": dunning_policy.save_policy(db, body.policy, actor_user_id=current_user.id, reason=body.reason)}
+
+
+def _last_change(db, *event_types) -> Optional[dict]:
+    """G1: who last changed a Super Admin setting and when, from its audit row (shown as "Set by X on date")."""
+    from app.modules.auth.models import User
+    from app.modules.billing.models import BillingCommercialAuditEvent as Ev
+
+    ev = (db.query(Ev).filter(Ev.event_type.in_(event_types)).order_by(Ev.id.desc()).first())
+    if ev is None:
+        return None
+    who = db.get(User, ev.actor_user_id) if ev.actor_user_id else None
+    return {"by": (f"{who.first_name} {who.last_name}".strip() or who.email) if who else "a Super Admin",
+            "at": ev.created_at.isoformat() + "Z" if ev.created_at else None}
+
+
+class DunningWordingTest(BaseModel):
+    kind: str
+
+
+@router.post("/dunning-wording/test")
+def send_dunning_wording_test(body: DunningWordingTest, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """G3: send one notice (the saved draft, sample values) to the logged-in Super Admin only."""
+    from app.modules.billing import dunning_notice_copy as c
+    from app.services import email_service
+
+    item = next((p for p in c.state(db)["preview"] if p["kind"] == body.kind), None)
+    if item is None:
+        raise BadRequestException("Unknown notice.")
+    subject = item["subject"].split(" — ")[0]
+    ok = email_service.send_dunning_notice_email(
+        current_user.email, c.SAMPLE["org"], "Sample plan", f"[TEST] {subject}", item["heading"],
+        item["intro"].removesuffix(f" {c.SAMPLE['org']}."), item["consequence"], organization_id=None, db=db)
+    return {"sent_to": current_user.email, "ok": bool(ok)}
+
+
+class DunningWordingEdit(BaseModel):
+    wording: dict
+    reason: str
+
+
+class DunningWordingConfirm(BaseModel):
+    reason: str
+
+
+@router.get("/dunning-wording")
+def get_dunning_wording(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """G3: the editable draft, the confirmed (live) wording, and a preview of every notice with sample values."""
+    from app.modules.billing import dunning_notice_copy
+
+    return {**dunning_notice_copy.state(db), "set_by": _last_change(db, "DUNNING_WORDING_CONFIRMED")}
+
+
+@router.put("/dunning-wording")
+def edit_dunning_wording(body: DunningWordingEdit, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Save a DRAFT of the wording. Nothing customers receive changes until it is confirmed. Audited."""
+    from app.modules.billing import dunning_notice_copy
+
+    return dunning_notice_copy.save_draft(db, body.wording, actor_user_id=current_user.id, reason=body.reason)
+
+
+@router.post("/dunning-wording/confirm")
+def confirm_dunning_wording(body: DunningWordingConfirm, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Make the draft the wording customers receive. Audited (DUNNING_WORDING_CONFIRMED)."""
+    from app.modules.billing import dunning_notice_copy
+
+    return dunning_notice_copy.confirm_wording(db, actor_user_id=current_user.id, reason=body.reason)
 
 
 class PaymentTermsUpdate(BaseModel):
@@ -1165,7 +1263,7 @@ class PaymentTermsUpdate(BaseModel):
 def get_payment_terms(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
     from app.modules.billing import payment_terms
 
-    return payment_terms.get_settings(db)
+    return {**payment_terms.get_settings(db), "set_by": _last_change(db, "PAYMENT_TERMS_UPDATED")}
 
 
 @router.put("/payment-terms")

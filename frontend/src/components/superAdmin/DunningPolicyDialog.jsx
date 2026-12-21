@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import Modal from "../Modal";
+import DunningWordingDialog from "./DunningWordingDialog";
+import SetByLine from "./SetByLine";
 import { getDunningPolicy, updateDunningPolicy } from "../../service/commandCenterService";
 
 // Days are counted from the invoice DUE DATE (day 0 = the due date). Negative reminder days (before the due date) only
@@ -15,10 +17,14 @@ const parseOffsets = (text) =>
 
 export default function DunningPolicyDialog({ onClose, onSaved }) {
   const [policy, setPolicy] = useState(null);
+  const [meta, setMeta] = useState({ overdue: 0, setBy: null });
+  const [confirmOn, setConfirmOn] = useState(false);
   const [defaults, setDefaults] = useState(null);
   const [offsets, setOffsets] = useState("");
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
+  const [wasOn, setWasOn] = useState(false);
+  const [wordingOpen, setWordingOpen] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -28,6 +34,8 @@ export default function DunningPolicyDialog({ onClose, onSaved }) {
         if (!live) return;
         setPolicy(res.policy);
         setDefaults(res.defaults);
+        setMeta({ overdue: res.overdue_org_count || 0, setBy: res.set_by });
+        setWasOn(!!res.policy.notices_enabled);
         setOffsets(res.policy.reminder_offsets_days.join(", "));
       })
       .catch((e) => live && setError(e?.message || "Could not load the dunning policy."));
@@ -53,6 +61,8 @@ export default function DunningPolicyDialog({ onClose, onSaved }) {
     }
     const early = STAGES.find((s) => p[s.warn] >= p[s.day]);
     if (early) { setError(`${early.label}: the warning email day must be before the day the restriction applies.`); return; }
+    if (policy.notices_enabled && !wasOn && !confirmOn) { setConfirmOn(true); return; }
+    setConfirmOn(false);
     setSaving(true);
     setError("");
     try {
@@ -90,8 +100,12 @@ export default function DunningPolicyDialog({ onClose, onSaved }) {
                 : "OFF (default): no dunning emails are sent and no organization is moved to a stricter stage. Overdue organizations stay exactly where they are."}
             </p>
             <p className="mt-1 text-xs text-foreground-muted">
-              Before switching this on, read the email wording (Billing settings → Dunning policy → preview) and be sure you are happy with it. You are the approver.
+              Before switching this on, read and confirm the email wording customers will receive. You are the approver.
             </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3">
+            <p className="text-sm text-foreground-secondary">The four dunning emails: preview, edit and confirm the wording.</p>
+            <button type="button" onClick={() => setWordingOpen(true)} className="rounded-lg border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-surface-muted">Email wording</button>
           </div>
           <div>
             <label htmlFor="dp-offsets" className="block text-sm font-medium text-foreground">Reminder emails (days from the due date, -30 to 120)</label>
@@ -132,6 +146,20 @@ export default function DunningPolicyDialog({ onClose, onSaved }) {
               className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground" />
           </div>
           {error && <p role="alert" className="text-sm text-error">{error}</p>}
+          <SetByLine setBy={meta.setBy} />
+          {confirmOn && (
+            <div role="alertdialog" aria-label="Switch dunning notices on" className="rounded-lg border border-warning bg-warning/10 p-3 text-sm">
+              <p className="font-medium text-foreground">Switch dunning notices ON?</p>
+              <p className="mt-1 text-foreground-secondary">
+                {meta.overdue === 0 ? "No organization is overdue right now, so nobody would be emailed today."
+                  : `${meta.overdue} organization${meta.overdue === 1 ? " is" : "s are"} overdue right now and could receive real emails on the schedule above.`}
+              </p>
+              <div className="mt-2 flex justify-end gap-2">
+                <button type="button" onClick={() => setConfirmOn(false)} className="rounded-lg border border-border px-3 py-1.5 text-xs">Not yet</button>
+                <button type="submit" className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white">Yes, switch on and save</button>
+              </div>
+            </div>
+          )}
           <div className="flex justify-end gap-2">
             <button type="button" onClick={onClose} className="rounded-lg border border-border px-4 py-2 text-sm text-foreground-secondary hover:bg-surface-muted">Cancel</button>
             <button type="submit" disabled={saving} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60">
@@ -141,6 +169,7 @@ export default function DunningPolicyDialog({ onClose, onSaved }) {
         </form>
       )}
       {!policy && error && <p role="alert" className="text-sm text-error">{error}</p>}
+      {wordingOpen && <DunningWordingDialog onClose={() => setWordingOpen(false)} />}
     </Modal>
   );
 }

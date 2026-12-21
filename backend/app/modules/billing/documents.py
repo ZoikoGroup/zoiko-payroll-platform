@@ -183,6 +183,9 @@ def render_pdf(*, kind: str, number: str, issued_at: datetime, currency: str, or
         story += [Spacer(1, 6 * mm), Paragraph(
             f"<font size=9 color='#b91c1c'><b>Warning: {issuing_entity.NOT_CONFIGURED_WARNING}.</b> "
             "The legal name, address and tax ID of the issuing company have not been set.</font>", styles["Normal"])]
+    bank = issuing_entity.bank_lines(issuer)
+    if bank and kind == "invoice":
+        story += [Spacer(1, 6 * mm), Paragraph("<b>Pay by bank transfer</b><br/>" + "<br/>".join(_xml(x) for x in bank), styles["Normal"])]
     story += [Spacer(1, 10 * mm), Paragraph(f"<font size=8 color='#6b7a90'>{FOOTER}</font>", styles["Normal"])]
     doc.build(story)
     return buf.getvalue()
@@ -214,7 +217,7 @@ def issue_document(
         number = next_document_number(db, kind, issued_at.year)
         pdf = render_pdf(kind=kind, number=number, issued_at=issued_at, currency=currency, organization=org,
                          lines=lines, subtotal=subtotal, tax_amount=tax, total=total, reference=reference, note=note,
-                         issuer=issuing_entity.get_entity(db))
+                         issuer=issuing_entity.get_entity(db, getattr(org, "country", None), currency))
         document = BillingDocument(
             organization_id=organization_id, kind=kind, number=number, source=SOURCE_ZOIKO,
             billing_invoice_id=billing_invoice_id, credit_note_id=credit_note_id, order_form_id=order_form_id,

@@ -1,6 +1,6 @@
 # Zoiko Commercial: how to use the four pages
 
-Written for: Super Admins and the Zoiko operations / finance team who run customer billing day to day.
+Written for: Super Admins and the Zoiko operations people who run customer billing day to day.
 
 Super Admin › **Zoiko Commercial** is where Zoiko runs **its own business**: what it sells, who is
 paying, and what money comes in. It never shows customers' payroll money. That is
