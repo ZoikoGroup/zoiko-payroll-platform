@@ -9,6 +9,7 @@ import {
   Tooltip,
 } from "recharts";
 import { Loader2 } from "lucide-react";
+import ChartTooltip from "../../../components/charts/ChartTooltip";
 import { getDashboardTrend } from "../../../service/payrollService";
 import { formatCompactCurrency, formatCurrency } from "../../../utils/currency";
 
@@ -24,21 +25,6 @@ function niceCeiling(max) {
   const pow = 10 ** Math.floor(Math.log10(target));
   const step = [1, 2, 2.5, 5, 10].find((m) => m * pow >= target);
   return step * pow;
-}
-
-function ChartTooltip({ active, payload, label, currencyCode }) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="rounded-[14px] border border-border bg-surface-muted px-4 py-3 shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
-      <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-foreground-muted">{label}</p>
-      {payload.map((p) => (
-        <p key={p.dataKey} className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: p.color }}>
-          <span className="inline-block h-2 w-2 rounded-full" style={{ background: p.color }} />
-          {p.name}: {fmt(p.value, currencyCode)}
-        </p>
-      ))}
-    </div>
-  );
 }
 
 function PillToggle({ options, value, onChange }) {
@@ -203,7 +189,7 @@ export default function CostTrendChart({ refreshTick, currencyCode: viewCurrency
                 style: { fontSize: 11, fill: "var(--color-foreground-muted)", fontWeight: 600, textAnchor: "middle" },
               } : undefined}
             />
-            <Tooltip content={<ChartTooltip currencyCode={currencyCode} />} />
+            <Tooltip content={<ChartTooltip formatter={(v) => fmt(v, currencyCode)} />} cursor={{ stroke: "rgba(148, 163, 184, 0.5)", strokeWidth: 1 }} />
             {showGross && (
               <Area
                 type="monotone"

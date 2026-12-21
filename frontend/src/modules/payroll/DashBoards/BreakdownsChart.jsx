@@ -12,6 +12,7 @@ import {
   CartesianGrid,
 } from "recharts";
 import { Loader2 } from "lucide-react";
+import ChartTooltip from "../../../components/charts/ChartTooltip";
 import { getDashboardBreakdowns } from "../../../service/payrollService";
 import { getCurrencySymbol } from "../../../utils/currency";
 
@@ -45,22 +46,11 @@ function fmt(n, currencyCode) {
   return `${symbol}${v.toLocaleString()}`;
 }
 
-function ChartTooltip({ active, payload, label, currencyCode }) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="rounded-[14px] border border-border bg-surface-muted px-4 py-3 shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
-      <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-foreground-muted">{label || payload[0]?.name}</p>
-      {payload.map((p) => (
-        <p key={p.dataKey || p.name} className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: p.color || p.fill }}>
-          <span className="inline-block h-2 w-2 rounded-full" style={{ background: p.color || p.fill }} />
-          {p.name}: {p.dataKey === "value" && payload[0]?.payload?.value != null && payload[0]?.payload?.amount != null
-            ? `${p.value}% (${fmt(payload[0].payload.amount, currencyCode)})`
-            : fmt(p.value, currencyCode)}
-        </p>
-      ))}
-    </div>
-  );
-}
+// Shared themed tooltip (components/charts/ChartTooltip). The pie's slices carry a percentage plus the amount.
+const tooltipValue = (currencyCode) => (v, _name, p) =>
+  p?.dataKey === "value" && p?.payload?.value != null && p?.payload?.amount != null
+    ? `${v}% (${fmt(p.payload.amount, currencyCode)})`
+    : fmt(v, currencyCode);
 
 // `mixedCurrencies` (dashboard summary byCountry.length > 1): the breakdown
 // endpoint adds amounts across currencies, so no currency symbol is shown
@@ -148,7 +138,7 @@ export default function BreakdownsChart({ filter, refreshTick, currencyCode: org
                     <Cell key={i} fill={DEPT_COLORS[i % DEPT_COLORS.length]} />
                   ))}
                 </Pie>
-                <Tooltip content={<ChartTooltip currencyCode={currencyCode} />} />
+                <Tooltip content={<ChartTooltip formatter={tooltipValue(currencyCode)} />} />
               </PieChart>
             </ResponsiveContainer>
           </div>
@@ -187,7 +177,7 @@ export default function BreakdownsChart({ filter, refreshTick, currencyCode: org
                 tickFormatter={(v) => `${currencyCode ? getCurrencySymbol(currencyCode) : ""}${(v / 1000).toFixed(0)}k`}
                 width={50}
               />
-              <Tooltip content={<ChartTooltip currencyCode={currencyCode} />} cursor={{ fill: "rgba(0,0,0,0.02)" }} />
+              <Tooltip content={<ChartTooltip formatter={tooltipValue(currencyCode)} />} cursor={{ fill: "rgba(148, 163, 184, 0.15)" }} />
               <Bar dataKey="value" name="Amount" radius={[8, 8, 0, 0]} barSize={40}>
                 {payTypeData.map((_, i) => (
                   <Cell key={i} fill={BAR_COLORS[i % BAR_COLORS.length]} />
