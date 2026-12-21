@@ -26,6 +26,9 @@ import { IncludeTestToggle, TestBadge } from "../../components/superAdmin/TestOr
 import BillingEmailsDrawer from "../../components/superAdmin/BillingEmailsDrawer";
 import PaymentTermsDialog from "../../components/superAdmin/PaymentTermsDialog";
 import BillingEmailSettingsDialog from "../../components/superAdmin/BillingEmailSettingsDialog";
+import OrganizationDetailDrawer from "../../components/superAdmin/OrganizationDetailDrawer";
+import SubscriptionOverview from "../../components/superAdmin/SubscriptionOverview";
+import ToolbarMenu from "../../components/superAdmin/ToolbarMenu";
 import QaDiagnosticsDialog from "../../components/superAdmin/QaDiagnosticsDialog";
 import DunningPolicyDialog from "../../components/superAdmin/DunningPolicyDialog";
 import IssuingEntityDialog from "../../components/superAdmin/IssuingEntityDialog";
@@ -250,6 +253,7 @@ export default function SubscriptionsBillingPage() {
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
   const [emailsDrawer, setEmailsDrawer] = useState(null);
+  const [orgDrawerId, setOrgDrawerId] = useState(null);
   const [showMore, setShowMore] = useState(false);
   const [sort, setSort] = useState({ key: "attention", dir: "asc" });
   const [now, setNow] = useState(() => Date.now());
@@ -433,24 +437,16 @@ export default function SubscriptionsBillingPage() {
           <Link to="/super-admin/order-forms" className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
             <FileText size={15} /> Order forms
           </Link>
-          <button type="button" onClick={() => setEntityOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Building2 size={15} /> Issuing entity
-          </button>
-          <button type="button" onClick={() => setPolicyOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Settings size={15} /> Dunning policy
-          </button>
-          <button type="button" onClick={() => setTermsOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Settings size={15} /> Payment terms
-          </button>
-          <button type="button" onClick={() => setDiagnosticsOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Settings size={15} /> Diagnostics
-          </button>
-          <button type="button" onClick={() => setEmailSettingsOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Mail size={15} /> Billing emails
-          </button>
-          <button type="button" onClick={() => setEmailsDrawer({ org: null })} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Mail size={15} /> Email log
-          </button>
+          <ToolbarMenu label="Billing settings" icon={Settings} items={[
+            { key: "entity", label: "Issuing entity", icon: Building2, onClick: () => setEntityOpen(true) },
+            { key: "dunning", label: "Dunning policy", icon: Settings, onClick: () => setPolicyOpen(true) },
+            { key: "terms", label: "Payment terms", icon: Settings, onClick: () => setTermsOpen(true) },
+            { key: "emails", label: "Billing emails", icon: Mail, onClick: () => setEmailSettingsOpen(true) },
+          ]} />
+          <ToolbarMenu label="Tools" icon={Mail} items={[
+            { key: "log", label: "Email log", icon: Mail, onClick: () => setEmailsDrawer({ org: null }) },
+            { key: "diag", label: "Diagnostics", icon: Settings, onClick: () => setDiagnosticsOpen(true) },
+          ]} />
           <button type="button" onClick={exportCsv} disabled={loading} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted disabled:opacity-50">
             <Download size={15} /> Export CSV
           </button>
@@ -606,9 +602,10 @@ export default function SubscriptionsBillingPage() {
                 return (
                   <tr key={row.organization_id} className="border-t border-border-light align-top hover:bg-surface-muted/40">
                     <td className="px-4 py-3">
-                      <span className="block max-w-[260px] truncate font-medium text-foreground" title={row.organization_name}>
+                      <button type="button" onClick={() => setOrgDrawerId(row.organization_id)} title={`Open ${row.organization_name}`}
+                        className="block max-w-[260px] truncate text-left font-medium text-foreground hover:text-primary hover:underline">
                         {row.organization_name}
-                      </span>
+                      </button>
                       {row.is_test_org && <TestBadge show />}
                       <span className="mt-0.5 block text-xs text-foreground-muted">
                         {[row.organization_code, row.jurisdiction].filter(Boolean).join(" · ") || "—"}
@@ -740,6 +737,13 @@ export default function SubscriptionsBillingPage() {
           onSaved={() => addToast?.("Dunning policy saved.", "success")}
         />
       )}
+      {orgDrawerId !== null && (() => {
+        const orgRow = rows.find((r) => r.organization_id === orgDrawerId);
+        return (
+          <OrganizationDetailDrawer organizationId={orgDrawerId} onClose={() => setOrgDrawerId(null)}
+            overview={orgRow ? <SubscriptionOverview row={orgRow} addToast={addToast} onChanged={load} /> : null} />
+        );
+      })()}
       {emailsDrawer && <BillingEmailsDrawer organization={emailsDrawer.org} onClose={() => setEmailsDrawer(null)} />}
       {/* Modal has no `open` prop: it is shown only while rendered. */}
       {syncTarget && (

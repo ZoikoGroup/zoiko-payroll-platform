@@ -2,7 +2,7 @@
 
 Due date = issue date + terms. An order form may override the terms with
 negotiated_price_terms["payment_terms_days"]. Card invoices keep Stripe's due
-date. The default (30 days) is pending finance confirmation. Existing invoices
+date. The default is 30 days; a Super Admin can change it (0 to 120 days). Existing invoices
 are never recalculated.
 """
 
@@ -16,8 +16,8 @@ from app.core.exceptions import BadRequestException
 
 SETTING_KEY = "billing.payment_terms"
 DEFAULT_DAYS = 30
-MAX_DAYS = 365
-STATUS_NOTE = "pending finance confirmation"
+MAX_DAYS = 120
+STATUS_NOTE = "set by the Super Admin"
 
 
 def _valid_days(value) -> int:

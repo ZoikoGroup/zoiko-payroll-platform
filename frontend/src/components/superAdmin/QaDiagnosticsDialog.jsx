@@ -12,14 +12,14 @@ const TABS = [
   { id: "plans", label: "Plan changes before fix" },
 ];
 
-const cell = "px-2 py-1 text-xs text-foreground align-top";
-const th = "px-2 py-1 text-left text-[11px] font-semibold uppercase tracking-wide text-foreground-muted";
+const cell = "px-2 py-1.5 text-xs break-words text-foreground align-top";
+const th = "whitespace-nowrap px-2 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wide text-foreground-muted";
 
 function Table({ head, rows, empty }) {
   if (!rows.length) return <p className="py-3 text-sm text-foreground-muted">{empty}</p>;
   return (
-    <div className="max-h-80 overflow-auto rounded-lg border border-border">
-      <table className="w-full border-collapse">
+    <div className="max-h-[60vh] overflow-auto rounded-lg border border-border">
+      <table className="w-full min-w-[640px] border-collapse">
         <thead className="sticky top-0 bg-surface-muted"><tr>{head.map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
         <tbody className="divide-y divide-border-light">
           {rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} className={cell}>{c}</td>)}</tr>)}
@@ -46,7 +46,7 @@ export default function QaDiagnosticsDialog({ onClose }) {
   const plans = data.plans;
 
   return (
-    <Modal title="Diagnostics (read-only)" onClose={onClose} maxWidth="max-w-4xl">
+    <Modal title="Diagnostics (read-only)" onClose={onClose} maxWidth="max-w-5xl">
       <div className="mb-3 flex flex-wrap gap-1">
         {TABS.map((t) => (
           <button key={t.id} type="button" onClick={() => { setTab(t.id); setError(""); }}

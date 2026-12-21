@@ -372,14 +372,20 @@ def test_contract_invoice_due_date_is_issue_date_plus_default_terms_and_is_audit
         payment_terms.save_default_days(db, 45, actor_user_id=actor.id, reason="x")     # reason required
     with pytest.raises(Exception):
         payment_terms.save_default_days(db, -1, actor_user_id=actor.id, reason="not valid")
-    payment_terms.save_default_days(db, 14, actor_user_id=actor.id, reason="finance confirmed 14 days")
+    for bad in (121, 365, 1.5, "abc"):                                                   # D8: 0 to 120 days only
+        with pytest.raises(Exception):
+            payment_terms.save_default_days(db, bad, actor_user_id=actor.id, reason="out of range")
+    payment_terms.save_default_days(db, 120, actor_user_id=actor.id, reason="longest allowed is fine")
+    payment_terms.save_default_days(db, 0, actor_user_id=actor.id, reason="due on receipt is fine")
+    payment_terms.save_default_days(db, 30, actor_user_id=actor.id, reason="back to the standard 30 days")
+    payment_terms.save_default_days(db, 14, actor_user_id=actor.id, reason="agreed 14 days")
     second, _ = eof.issue_contract_invoice(db, contract.organization_id, actor_user_id=actor.id,
                                            period_start=contract.term_start + timedelta(days=30),
                                            period_end=contract.term_start + timedelta(days=59))
     assert second.due_date == date.today() + timedelta(days=14)
     db.refresh(first)
     assert first.due_date == date.today() + timedelta(days=30)                           # existing invoices unchanged
-    ev = db.query(BillingCommercialAuditEvent).filter_by(event_type="PAYMENT_TERMS_UPDATED").one()
+    ev = db.query(BillingCommercialAuditEvent).filter_by(event_type="PAYMENT_TERMS_UPDATED").order_by(BillingCommercialAuditEvent.id.desc()).first()
     assert ev.payload["before"] == 30 and ev.payload["after"] == 14
 
 

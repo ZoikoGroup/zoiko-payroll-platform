@@ -46,7 +46,7 @@ const EVENT_LABEL = {
   "billing.contract_invoice_issued": "Contract invoice",
   "billing.contract_expiring": "Contract expiring",
   "billing.dunning_notice": "Payment reminder (dunning)",
-  "commercial.organization_created": "Organization created (welcome)",
+  "commercial.organization_created": "Welcome",
   "commercial.evaluation_created": "Trial created (welcome)",
 };
 
@@ -428,7 +428,7 @@ export default function BillingEmailsDrawer({ organization, onClose }) {
       title={organization ? `${organization.organization_name} — documents & emails` : "Billing documents & emails"}
       subtitle="Invoices, order forms, credit notes, and every billing email with its delivery status"
       onClose={onClose}
-      width="max-w-3xl"
+      width="max-w-5xl"
     >
       <HealthBanner health={health} fallbackProblems={problems} />
       {error && <p className="mb-4 rounded-lg bg-error-light px-3 py-2 text-sm text-error">{error}</p>}
@@ -519,7 +519,7 @@ export default function BillingEmailsDrawer({ organization, onClose }) {
                           {EVENT_LABEL[e.eventType] || e.eventType}
                           {e.documentNumber && <span className="block text-foreground-muted">{e.documentNumber}</span>}
                         </td>
-                        <td className="break-all py-2 pr-3 text-foreground-secondary">{e.recipient}</td>
+                        <td className="max-w-[240px] truncate py-2 pr-3 text-foreground-secondary" title={e.recipient}>{e.recipient}</td>
                         <td className="whitespace-nowrap py-2 pr-3" title={e.error || undefined}>
                           <StatusPill status={meta.pill} label={meta.label} />
                           {e.attempts > 1 && <span className="ml-1 text-foreground-muted">×{e.attempts}</span>}
