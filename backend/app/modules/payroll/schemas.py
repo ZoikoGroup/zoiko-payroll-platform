@@ -3043,7 +3043,7 @@ class FilingCalendarUpsert(BaseModel):
     # See FilingCalendarResponse — Sweden AGI §10/§27; optional so every
     # existing country's upsert payload behaves exactly as before.
     paymentDueDate: Optional[date] = None
-    variation: Optional[str] = None
+    variation: Optional[str] = Field(None, max_length=300)       # column VARCHAR(300) (a7d3e9f2c5b8)
     originalDueDate: Optional[date] = None
     adjustmentSource: Optional[str] = Field(None, max_length=300)
     status: str = "Draft"

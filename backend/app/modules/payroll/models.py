@@ -4047,7 +4047,7 @@ class StatutoryFilingCalendar(Base):
     # the payment date. Weekend/holiday rolls are NEVER computed at payroll
     # execution time (§27): the ADJUSTED date is stored here as content.
     payment_due_date = Column(Date, nullable=True)
-    variation        = Column(String(50), nullable=True)
+    variation        = Column(String(300), nullable=True)
     # When an authority moves a deadline (e.g. a CBDT extension circular),
     # due_date holds the date now in force and original_due_date the statutory
     # one; adjustment_source names what moved it. Both NULL = not adjusted.

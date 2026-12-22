@@ -237,6 +237,34 @@ def test_uk_p11d_and_canada_due_dates_are_seeded_as_draft_with_their_source(db):
     assert "https://www.gov.uk/employer-reporting-expenses-benefits/deadlines" in urls
 
 
+def test_every_seeded_value_fits_its_postgres_column(db, monkeypatch):
+    """Production "Seed report templates" run (2026-12-22): PostgreSQL refused the UK P11D date because its note
+    (65 characters) did not fit filing_calendar.variation VARCHAR(50); SQLite ignores VARCHAR lengths, so no test
+    saw it. Runs the WHOLE seed (every country) and checks each written text against its column's length."""
+    from sqlalchemy import String
+    from sqlalchemy.orm import sessionmaker
+    from app.modules.payroll.models import (
+        ReportTemplateComponent, ReportTemplateComponentField, SourceArtifact,
+    )
+    from scripts import seed_statutory_report_templates as seed
+
+    monkeypatch.setattr(seed, "SessionLocal", sessionmaker(bind=db.get_bind()))   # never the configured database
+    seed.run()
+    db.expire_all()
+    too_long = []
+    for model in (ReportTemplate, ReportTemplateComponent, ReportTemplateComponentField, StatutoryFilingCalendar,
+                  SourceArtifact):
+        limits = {c.key: c.type.length for c in model.__table__.columns
+                  if isinstance(c.type, String) and c.type.length}
+        for row in db.query(model).all():
+            for column, limit in limits.items():
+                value = getattr(row, column, None)
+                if isinstance(value, str) and len(value) > limit:
+                    too_long.append(f"{model.__tablename__}.{column} ({len(value)} > {limit}): {value[:60]!r}")
+    assert db.query(StatutoryFilingCalendar).filter_by(jurisdiction_country="UK", report_type="UK_P11D").count() == 1
+    assert not too_long, "seeded values longer than their column:" + "".join(f"\n  {t}" for t in too_long)
+
+
 def test_united_kingdom_forms_use_their_own_generators(db, organization, monkeypatch):
     """Bugs 19 / 20 (2026-12-16): UK P45 / P60 / EPS fell through to the run panel."""
     monkeypatch.setattr(service, "_org_report_countries", lambda db, org_id: ("UK", ["UK"]))
