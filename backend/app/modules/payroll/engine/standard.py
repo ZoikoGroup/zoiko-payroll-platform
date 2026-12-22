@@ -294,9 +294,7 @@ class StandardStrategy(PayrollStrategy):
         unpaid = max(ctx.unpaid_leave_days, 0)
         payable_days = max(calendar_days - unpaid, 0)
 
-        # The day rate is the REGULAR salary's: overtime is extra pay for extra hours, so it never raises what an unpaid day costs.
-        regular_gross = ctx.gross - (ctx.overtime or Decimal("0"))
-        per_day_salary = _round2(regular_gross / Decimal(payroll_days)) if payroll_days else Decimal("0")
+        per_day_salary = _round2(ctx.gross / Decimal(payroll_days)) if payroll_days else Decimal("0")
         attendance_deduction = min(_round2(per_day_salary * Decimal(unpaid)), ctx.gross)
 
         # Country-specific compliance deductions (computed on full gross)

@@ -643,14 +643,8 @@ def _worker(db, org_id, code, country="IN", **kw):
 def _overtime_policy(db, org_id, **rule):
     from app.modules.payroll.policy.schemas import PayrollPolicyUpdate
     from app.modules.payroll.policy.service import get_active_policy, update_policy
-    rule = {"enabled": True, "approvalRequired": False, "minimumOvertimeMinutes": 0, "overtimeHourlyRates": {"INR": "250"}, **rule}
+    rule = {"enabled": True, "approvalRequired": False, "minimumOvertimeMinutes": 0, "overtimeBasis": "daily", "overtimeMultiplier": "1.5", **rule}
     update_policy(db, get_active_policy(db, org_id).id, PayrollPolicyUpdate(overtimeRule=rule), org_id)
-
-
-def _weekly_pack(monkeypatch):
-    """Overtime counted per week comes only from a country pack's own weekly threshold now (the policy counts above the standard day)."""
-    from app.modules.payroll import overtime_service
-    monkeypatch.setattr(overtime_service, "_pack_rate_map", lambda db, country, on: {"ot_weekly_threshold_hours": "40"})
 
 
 def _request(rows, **kw):
@@ -668,12 +662,10 @@ CELL_FIELDS = ("code", "workedMinutes", "shortMinutes", "halfDay", "leaveType", 
 
 
 @pytest.mark.parametrize("basis, ot", [("daily", 180), ("weekly", 0)])
-def test_bulk_upload_save_and_grid_give_the_same_day(db, organization, leave_sync_off, monkeypatch, basis, ot):
+def test_bulk_upload_save_and_grid_give_the_same_day(db, organization, leave_sync_off, basis, ot):
     from app.modules.payroll import attendance_service as S
     e = _worker(db, ORG, "G1")
-    if basis == "weekly":
-        _weekly_pack(monkeypatch)
-    _overtime_policy(db, ORG)
+    _overtime_policy(db, ORG, overtimeBasis=basis)
     rows = _week_rows(e.id)
     bulk = S.preview_attendance(db, _request(rows), ORG)
     upload = S.preview_attendance(db, _request(rows, source="csv_import"), ORG)
@@ -692,11 +684,10 @@ def test_bulk_upload_save_and_grid_give_the_same_day(db, organization, leave_syn
     assert {r["action"] for r in S.preview_attendance(db, _request(rows), ORG)["rows"]} == {"same"}
 
 
-def test_weekly_overtime_is_shown_once_and_uses_saved_days(db, organization, monkeypatch):
+def test_weekly_overtime_is_shown_once_and_uses_saved_days(db, organization):
     from app.modules.payroll import attendance_service as S
     e = _worker(db, ORG, "W1")
-    _weekly_pack(monkeypatch)
-    _overtime_policy(db, ORG)
+    _overtime_policy(db, ORG, overtimeBasis="weekly")
     mon = JAN[0]
     service.bulk_save_attendance(db, _request([(e.id, mon + timedelta(days=i), {"hours": "9"}) for i in range(4)]), ORG)
     res = S.preview_attendance(db, _request([(e.id, mon + timedelta(days=4), {"hours": "9"})]), ORG)
@@ -808,8 +799,7 @@ def test_preview_counts_the_chosen_period_and_shows_approvals_and_the_base(db, o
     assert ask()["employees"][0]["workingDays"] == 1
     res = ask(periodStart=JAN[0], periodEnd=JAN[1])
     assert res["employees"][0]["workingDays"] == 5 and res["employees"][0]["expectedMinutes"] == 5 * 480
-    ot = res["employees"][0]["rule"]["overtime"]
-    assert (ot["rateSource"], ot["currency"], ot["hourlyRate"]) == ("organisation", "INR", "250.00") and "base" not in ot
+    assert res["employees"][0]["rule"]["overtime"]["base"] == "basic", "India without a DA component"
     assert res["rows"][0]["overtimeUnits"][0]["status"] == "pending"
     overtime_service.decide_overtime(db, ORG, None, [{"employeeId": e.id, "unit": "day", "key": JAN[0].isoformat(), "action": "approve", "overtimeMinutes": 120}])
     assert (ask()["rows"][0]["overtimeUnits"][0]["status"], ask()["rows"][0]["overtimeUnits"][0]["approvedMinutes"]) == ("approved", 120)
@@ -863,7 +853,7 @@ def test_overtime_state_is_explained_and_country_managed_is_left_alone(db, organ
     states = lambda: [e["rule"]["overtime"]["state"] for e in S.preview_attendance(db, _request(rows), ORG)["employees"]]
     _overtime_policy(db, ORG)
     assert states() == ["ON", "COUNTRY_MANAGED"]
-    _overtime_policy(db, ORG, overtimeHourlyRates={})
+    _overtime_policy(db, ORG, overtimeMultiplier=None)
     assert states()[0] == "RULE_NOT_CONFIGURED"
     _overtime_policy(db, ORG, enabled=False)
     assert states()[0] == "OFF"

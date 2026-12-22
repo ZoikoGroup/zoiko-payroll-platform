@@ -262,15 +262,9 @@ class PolicyOvertimeRule(Base):
     minimum_overtime_minutes = Column(Integer, nullable=False, default=_POLICY_DEFAULT_MINIMUM_OVERTIME_MINUTES)
     approval_required    = Column(Boolean, nullable=False, default=True)
 
-    # The organisation's own overtime pay per hour, per payroll currency (migration d8a2f6c4e1b9):
-    # {"INR": "250.00", "GBP": "12.50"}. Overtime = approved hours x this rate, for every country
-    # whose engine has no overtime of its own and whose pack sets no statutory overtime multiplier
-    # (ZA / AE keep their legal multiplier). No rate for an employee's currency = overtime not paid,
-    # with a readiness row, never assumed or converted (payroll/overtime.py).
-    overtime_hourly_rates = Column(JSON, nullable=True)
-
-    # Multiplier-era columns (migration b9e5c1a7d3f4), NO LONGER READ OR WRITTEN since
-    # d8a2f6c4e1b9: kept so the change is additive; past payslips carry their own frozen facts.
+    # Explicit overtime rate (migration b9e5c1a7d3f4). Used only where the country pack
+    # carries no overtime multiplier of its own; NULL = not set, overtime is then blocked
+    # with a readiness row, never assumed (payroll/overtime.py).
     overtime_basis                    = Column(String(10), nullable=True)    # "daily" | "weekly"
     overtime_multiplier               = Column(Numeric(6, 3), nullable=True)
     overtime_tier2_multiplier         = Column(Numeric(6, 3), nullable=True)

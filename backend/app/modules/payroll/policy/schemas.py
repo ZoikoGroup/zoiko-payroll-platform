@@ -71,13 +71,12 @@ class OvertimeRuleResponse(BaseModel):
     enabled: bool
     minimum_overtime_minutes: int = Field(..., alias="minimumOvertimeMinutes")
     approval_required: bool = Field(..., alias="approvalRequired")
-    # The organisation's overtime pay per hour, per payroll currency: {"INR": "250.00"} ({} = none set).
-    overtime_hourly_rates: Dict[str, str] = Field(default_factory=dict, alias="overtimeHourlyRates")
-
-    @field_validator("overtime_hourly_rates", mode="before")
-    @classmethod
-    def _rates_out(cls, value):
-        return {str(k): str(v) for k, v in (value or {}).items()}
+    # Explicit rate, used only where the country pack has no overtime multiplier (null = not set).
+    overtime_basis: Optional[str] = Field(None, alias="overtimeBasis")
+    overtime_multiplier: Optional[Decimal] = Field(None, alias="overtimeMultiplier")
+    overtime_tier2_multiplier: Optional[Decimal] = Field(None, alias="overtimeTier2Multiplier")
+    overtime_tier2_after_weekly_hours: Optional[Decimal] = Field(None, alias="overtimeTier2AfterWeeklyHours")
+    overtime_base: Optional[str] = Field(None, alias="overtimeBase")
 
 
 # ── Integration ───────────────────────────────────────────────────────────
@@ -152,8 +151,6 @@ class PayrollPolicyResponse(BaseModel):
     # the pack sets no defaults, so the frontend can tell "not locked"
     # apart from "locked to this value" per field.
     policy_locks: dict = Field(default_factory=dict, alias="policyLocks")
-    # Where the overtime rate per hour applies: [{currency, countries, lawCountries}] (in-memory, policy/service.overtime_rate_currencies).
-    overtime_rate_currencies: List[Dict[str, Any]] = Field(default_factory=list, alias="overtimeRateCurrencies")
 
 
 class OvertimeRuleUpdate(BaseModel):
@@ -162,16 +159,32 @@ class OvertimeRuleUpdate(BaseModel):
     enabled: Optional[bool] = None
     minimum_overtime_minutes: Optional[int] = Field(None, alias="minimumOvertimeMinutes")
     approval_required: Optional[bool] = Field(None, alias="approvalRequired")
-    # {currency: amount per hour}. The whole map is replaced; a currency left out (or blank) has no rate.
-    overtime_hourly_rates: Optional[Dict[str, Any]] = Field(None, alias="overtimeHourlyRates")
+    overtime_basis: Optional[str] = Field(None, alias="overtimeBasis")
+    overtime_multiplier: Optional[Decimal] = Field(None, alias="overtimeMultiplier", gt=0, le=10)
+    overtime_tier2_multiplier: Optional[Decimal] = Field(None, alias="overtimeTier2Multiplier", gt=0, le=10)
+    overtime_tier2_after_weekly_hours: Optional[Decimal] = Field(None, alias="overtimeTier2AfterWeeklyHours", gt=0, le=168)
 
-    @field_validator("overtime_hourly_rates")
+    overtime_base: Optional[str] = Field(None, alias="overtimeBase")
+
+    @field_validator("overtime_base")
     @classmethod
-    def _rates(cls, value):
-        if value is None:
+    def _base(cls, value):
+        if value in (None, ""):
             return None
-        from app.modules.payroll.overtime import clean_hourly_rates
-        return clean_hourly_rates(value)
+        v = str(value).lower()
+        if v not in ("gross", "basic", "basic_da"):
+            raise ValueError("overtimeBase must be 'gross', 'basic' or 'basic_da'.")
+        return v
+
+    @field_validator("overtime_basis")
+    @classmethod
+    def _basis(cls, value):
+        if value in (None, ""):
+            return None
+        v = str(value).lower()
+        if v not in ("daily", "weekly"):
+            raise ValueError("overtimeBasis must be 'daily' or 'weekly'.")
+        return v
 
 
 class PayrollPolicyUpdate(BaseModel):

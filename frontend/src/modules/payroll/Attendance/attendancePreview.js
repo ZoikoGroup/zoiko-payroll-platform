@@ -1,4 +1,3 @@
-import { getCurrencySymbol } from "../../../utils/currency.js";
 // Pure helpers behind the Bulk and Upload previews and the overtime card. Every day code, hour and overtime minute comes from the server's
 // preview; nothing here calculates pay.
 
@@ -104,12 +103,7 @@ export function problemRows(rows) {
 const STATE_TEXT = { OFF: "Off", COUNTRY_MANAGED: "Country's own rules", RULE_NOT_CONFIGURED: "Rate not set" };
 export const overtimeStateText = (state) => STATE_TEXT[state] || "";
 
-// "Rate" shown for an overtime rule: the organisation's amount per hour in the employee's currency, or the country's legal multiplier.
-export function overtimeRateText(o) {
-  if (o?.rateSource === "country law") return `${Number(o.multiplier)}x (country law)`;
-  if (o?.hourlyRate == null) return "Not set";
-  return `${getCurrencySymbol(o.currency)}${Number(o.hourlyRate).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })} per hour`;
-}
+export const OVERTIME_BASE_LABELS = { gross: "Monthly gross", basic: "Basic", basic_da: "Basic + DA" };
 
 // What the card shows. groups: [{ country, overtime }] from the preview's rules, one per country and employee category.
 // workedMinutes: worked time of one day (null until both clock times are entered). minutes: the admin's own figure, null = suggested.
@@ -134,7 +128,7 @@ export function overtimeCardView({ groups, workedMinutes, minutes }) {
   };
 }
 
-const ruleText = (o) => [o.rateSource, o.currency, o.hourlyRate, o.multiplier, o.basis, o.dailyThresholdMinutes, o.weeklyThresholdMinutes, o.minimumMinutes].join("|");
+const ruleText = (o) => [o.multiplier, o.base, o.basis, o.dailyThresholdMinutes, o.weeklyThresholdMinutes, o.minimumMinutes].join("|");
 
 // What a generated row carries: undefined = nothing is sent (no overtime rule applies), null = counted automatically, 0 = none, n = at most n.
 export function overtimeOverride(view, enabled) {

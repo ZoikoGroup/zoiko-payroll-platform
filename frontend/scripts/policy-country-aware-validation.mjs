@@ -17,9 +17,11 @@ assert.ok(!unknown.hasIndia && !unknown.showIndiaCtc && !unknown.showSalaryStruc
 
 // India-only copy is behind the India gates; the always-rendered copy never names India deductions.
 assert.ok(pol.includes("scope.showIndiaCtc &&") && pol.includes("scope.hasIndia ?"));
+assert.ok(pol.includes('"Default (monthly gross)"'), "non-India overtime base default text is neutral");
 const simple = pol.match(/Net = Gross − Unpaid Leave\. No statutory deductions\./);
 assert.ok(simple, "non-India Simple text has no PF/ESI/PT/TDS");
-assert.ok(!pol.includes("overtime-base") && !pol.includes("basedFallback"), "overtime has no Basic / gross base any more: the organisation's hourly rate");
+assert.ok(pol.includes("scope.showSalaryStructure && <option value=\"basic\">") && pol.includes("scope.showSalaryStructure && <option value=\"basic_da\">"), "Basic options only where an engine reads Basic");
+assert.ok(pol.includes('data-testid="overtime-base-fallback"') && pol.includes("basedFallback ? \"gross\""), "saved Basic base falls back to gross with a visible note");
 // Per country: only IN sees India content; Basic/HRA follows the engine audit; unknown never means India.
 for (const c of ["FR", "HK", "ZA", "JP"]) {
   const sc = policyScope([c], true);

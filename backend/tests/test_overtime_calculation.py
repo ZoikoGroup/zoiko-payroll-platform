@@ -1,7 +1,5 @@
-"""Policy/pack-driven overtime (pure calculation). Every policy-path country pays approved hours x the organisation's own hourly rate
-in the employee's payroll currency; only a pack with a legal overtime multiplier (ZA, AE, or the generic ot_* keys) is priced from the
-monthly base. The pack multipliers below are TEST FIXTURES, not statutory values: the real FR pack carries no overtime premium keys,
-so FR is paid at the organisation's rate."""
+"""Policy/pack-driven overtime (pure calculation). The pack multipliers below are TEST FIXTURES, not statutory values: the real FR pack
+carries no overtime premium keys, so FR reads 'not configured' until its spec supplies them."""
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
@@ -23,11 +21,8 @@ FR_FIXTURE_PACK = {"fr_fulltime_monthly_hours": "151.67", "ot_weekly_threshold_h
 
 
 def _policy(**kw):
-    return SimpleNamespace(**{"overtime_hourly_rates": None, **kw})
-
-
-def _inr(rate="250"):
-    return _policy(overtime_hourly_rates={"INR": rate})
+    return SimpleNamespace(**{"overtime_basis": None, "overtime_multiplier": None, "overtime_tier2_multiplier": None,
+                              "overtime_tier2_after_weekly_hours": None, **kw})
 
 
 def test_fr_weekly_example_39h_over_35h():
@@ -60,77 +55,36 @@ def test_weekly_unit_belongs_to_run_holding_the_weeks_sunday():
     assert len(O.overtime_units(recs, rule, 0, date(2026, 2, 1), date(2026, 2, 28))) == 1
 
 
-def test_no_pack_multiplier_and_no_rate_for_the_currency_is_not_configured():
+def test_no_pack_multiplier_and_no_policy_rate_is_not_configured():
     from app.modules.payroll import overtime as O
-    for country, cur in (("FR", "EUR"), ("IN", "INR")):
-        r = O.resolve_rule(country, {"fr_fulltime_monthly_hours": "151.67"}, _policy(), 480, 5, currency=cur)
-        assert r["configured"] is False and f"Overtime hourly rate not set for {cur}" in r["reason"]
-        assert r["fixWhere"] == "Policy > Leave & Overtime > Overtime payment rate per hour"
+    for country in ("FR", "IN"):
+        r = O.resolve_rule(country, {"fr_fulltime_monthly_hours": "151.67"}, _policy(), 480, 5)
+        assert r["configured"] is False and f"Overtime rule not configured for {country}" in r["reason"]
     assert O.overtime_units([_rec(date(2026, 1, 5), 12)], r, 0, date(2026, 1, 1), date(2026, 1, 31)) == []
 
 
-def test_a_rate_in_another_currency_is_never_used_or_converted():
+def test_policy_needs_basis_as_well_as_rate():
     from app.modules.payroll import overtime as O
-    r = O.resolve_rule("UK", {}, _policy(overtime_hourly_rates={"INR": "250"}), 480, 5, currency="GBP")
-    assert r["configured"] is False and "GBP" in r["reason"]
-    ok = O.resolve_rule("UK", {}, _policy(overtime_hourly_rates={"INR": "250", "GBP": "12.50"}), 480, 5, currency="gbp")
-    assert ok["configured"] and ok["hourlyRate"] == D("12.50") and ok["currency"] == "GBP"
+    r = O.resolve_rule("IN", {}, _policy(overtime_multiplier="2"), 480, 5)
+    assert r["configured"] is False and "no overtime basis" in r["reason"]
 
 
-def test_organisation_rate_250_for_5_hours_is_1250():
-    """The spec example: rate 250 / h, 5 approved hours (one 13 h day against an 8 h standard day) -> 1,250.00. No Basic, no multiplier."""
+def test_india_daily_policy_rate():
     from app.modules.payroll import overtime as O
-    rule = O.resolve_rule("IN", {}, _inr("250"), 480, 5, currency="INR")
-    assert rule["configured"] and rule["mode"] == "organisation_rate" and rule["basis"] == "daily"
-    assert rule["source"] == "policy:overtime_hourly_rates.INR+policy:standard working day" and rule["divisor"] is None
-    assert (rule["tier1Multiplier"], rule["tier2Multiplier"]) == (D(1), None)
-    units = O.overtime_units([_rec(date(2026, 1, 5), 13)], rule, 30, date(2026, 1, 1), date(2026, 1, 31))
-    assert [(u["key"], u["tier1Minutes"]) for u in units] == [("2026-01-05", 300)]
-    for base in (D("30000"), D("999999"), None):                      # the monthly salary plays no part
-        priced = O.price_overtime(units, rule, base, True, {"day:2026-01-05": 300})
-        assert priced["amount"] == D("1250.00") and priced["hours"] == D("5") and priced["hourlyRate"] == D("250")
-    assert O.price_overtime(units, rule, None, True, {})["amount"] == 0             # pending: nothing paid
-
-
-def test_india_daily_organisation_rate_with_decimals():
-    from app.modules.payroll import overtime as O
-    rule = O.resolve_rule("IN", {}, _inr("250.50"), 480, 5, currency="INR")
+    rule = O.resolve_rule("IN", {}, _policy(overtime_basis="daily", overtime_multiplier="2"), 480, 5)
+    assert rule["configured"] and rule["basis"] == "daily" and rule["source"] == "policy:overtime_multiplier+policy:basis+standard day"
+    assert rule["divisor"] == D(40) * 52 / 12 and rule["divisorSource"].startswith("policy")      # 173.333..., never rounded to 173.33
     recs = [_rec(date(2026, 1, 5), 10), _rec(date(2026, 1, 6), 8), _rec(date(2026, 1, 7), 8.5)]
     units = O.overtime_units(recs, rule, 0, date(2026, 1, 1), date(2026, 1, 31))
     assert [(u["key"], u["tier1Minutes"]) for u in units] == [("2026-01-05", 120), ("2026-01-07", 30)]
     priced = O.price_overtime(units, rule, D("50000"), False)
-    assert priced["hours"] == D("2.5") and priced["amount"] == D("626.25")          # 2.5 h x 250.50, rounded once
-    third = O.price_overtime(O.overtime_units([_rec(date(2026, 1, 5), 8 + 1 / 3)], rule, 0, date(2026, 1, 1), date(2026, 1, 31)),
-                             rule, None, False)
-    assert third["amount"] == D("83.50")                                            # 20 min x 250.50 / 60 = 83.50
-
-
-def test_whole_unit_currency_rounds_to_whole_yen():
-    from app.modules.payroll import overtime as O
-    rule = O.resolve_rule("XX", {}, _policy(overtime_hourly_rates={"JPY": "1500"}), 480, 5, currency="JPY")
-    assert rule["decimals"] == 0
-    units = O.overtime_units([_rec(date(2026, 1, 5), 8 + 0.5 + 1 / 60)], rule, 0, date(2026, 1, 1), date(2026, 1, 31))
-    priced = O.price_overtime(units, rule, None, False)
-    assert priced["amount"] == D("775") and "0 dp" in priced["rounding"]           # 31 min x 1500 / 60 = 775
-
-
-def test_clean_hourly_rates_validates_and_formats():
-    import pytest
-    from app.modules.payroll import overtime as O
-    assert O.clean_hourly_rates({"inr": "250", "GBP": 12.5, "JPY": "1500", "EUR": ""}) == {"INR": "250.00", "GBP": "12.50", "JPY": "1500"}
-    assert O.clean_hourly_rates({"INR": "1,250.5"}) == {"INR": "1250.50"}
-    assert O.clean_hourly_rates({}) == {}
-    for bad, msg in (({"INR": "-1"}, "more than 0"), ({"INR": "0"}, "more than 0"), ({"INR": "abc"}, "must be a number"),
-                     ({"INR": "12.345"}, "at most 2 decimal places"), ({"JPY": "10.5"}, "whole amounts only"),
-                     ({"RUPEE": "10"}, "not a currency code"), ({"INR": "5000000"}, "too high"), ({"INR": True}, "must be a number"),
-                     ({"INR": "NaN"}, "must be a number"), (["INR"], "must be an object")):
-        with pytest.raises(ValueError, match=msg):
-            O.clean_hourly_rates(bad)
+    exact = D(2.5) * D(50000) * 12 / (D(40) * 52) * 2          # 2.5 h x (50000 x 12 / (40 x 52)) x 2, rounded once at the end
+    assert priced["hours"] == D("2.5") and priced["amount"] == exact.quantize(D("0.01")) == D("1442.31")
 
 
 def test_minimum_overtime_minutes_filters_small_excess():
     from app.modules.payroll import overtime as O
-    rule = O.resolve_rule("IN", {}, _inr(), 480, 5, currency="INR")
+    rule = O.resolve_rule("IN", {}, _policy(overtime_basis="daily", overtime_multiplier="1.5"), 480, 5)
     recs = [_rec(date(2026, 1, 5), 8.25), _rec(date(2026, 1, 6), 9)]
     units = O.overtime_units(recs, rule, 30, date(2026, 1, 1), date(2026, 1, 31))
     assert [u["key"] for u in units] == ["2026-01-06"]
@@ -138,20 +92,20 @@ def test_minimum_overtime_minutes_filters_small_excess():
 
 def test_approval_required_pays_only_approved_minutes():
     from app.modules.payroll import overtime as O
-    rule = O.resolve_rule("IN", {}, _inr(), 480, 5, currency="INR")
+    rule = O.resolve_rule("IN", {}, _policy(overtime_basis="daily", overtime_multiplier="1.5"), 480, 5)
     recs = [_rec(date(2026, 1, 5), 10), _rec(date(2026, 1, 6), 10)]
     units = O.overtime_units(recs, rule, 0, date(2026, 1, 1), date(2026, 1, 31))
     none = O.price_overtime(units, rule, D("40000"), True, {})
     assert none["amount"] == 0 and none["pendingMinutes"] == 240
     one = O.price_overtime(units, rule, D("40000"), True, {"day:2026-01-05": 120})
-    assert one["hours"] == D("2") and one["pendingMinutes"] == 120 and len(one["pendingUnits"]) == 1 and one["amount"] == D("500.00")
+    assert one["hours"] == D("2") and one["pendingMinutes"] == 120 and len(one["pendingUnits"]) == 1
     free = O.price_overtime(units, rule, D("40000"), False, {})
     assert free["hours"] == D("4")
 
 
 def test_absent_and_leave_days_do_not_count():
     from app.modules.payroll import overtime as O
-    rule = O.resolve_rule("IN", {}, _inr(), 480, 5, currency="INR")
+    rule = O.resolve_rule("IN", {}, _policy(overtime_basis="daily", overtime_multiplier="1.5"), 480, 5)
     recs = [_rec(date(2026, 1, 5), 12, "leave"), _rec(date(2026, 1, 6), 12, "absent")]
     assert O.overtime_units(recs, rule, 0, date(2026, 1, 1), date(2026, 1, 31)) == []
 
@@ -185,7 +139,7 @@ def _override(rec, minutes):
 def test_override_lowers_or_stops_overtime_but_never_adds_hours_not_worked():
     from app.modules.payroll import overtime as O
     start, end = date(2026, 1, 5), date(2026, 1, 11)
-    daily = O.resolve_rule("IN", {}, _inr(), 480, 5, currency="INR")
+    daily = O.resolve_rule("IN", {}, _policy(overtime_basis="daily", overtime_multiplier="2"), 480, 5)
     run = lambda rule, recs, **kw: _ot_minutes(O.overtime_units(recs, rule, 0, start, end, **kw))
     ten = lambda: _rec(start, 10)
     assert run(daily, [ten()]) == 120 and run(daily, [_override(ten(), None)]) == 120
@@ -194,7 +148,7 @@ def test_override_lowers_or_stops_overtime_but_never_adds_hours_not_worked():
     assert run(daily, [_override(ten(), 600)]) == 120, "more than was worked is never paid"
     assert run(daily, [_override(_rec(start, 7), 60)]) == 0, "a short day has no extra time to pay"
 
-    weekly = O.resolve_rule("IN", {"ot_weekly_threshold_hours": "40"}, _inr(), 480, 5, currency="INR")   # a pack's weekly threshold
+    weekly = O.resolve_rule("IN", {}, _policy(overtime_basis="weekly", overtime_multiplier="2"), 480, 5)
     week = lambda: _week(start, [9, 8, 8, 8, 8])
     assert run(weekly, week()) == 60
     recs = week(); _override(recs[0], 0)

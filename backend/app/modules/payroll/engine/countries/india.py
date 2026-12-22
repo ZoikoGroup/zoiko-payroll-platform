@@ -315,14 +315,6 @@ def _classify_wage_base(ctx: PayrollContext, rules: dict, default_included: set 
     return total
 
 
-def _overtime_in_base(ctx: PayrollContext, rules: dict) -> Decimal:
-    """The overtime counted inside a _classify_wage_base(ctx, rules) total (default_included=None): ctx.overtime unless a rule leaves it
-    out. Taken off the total wherever a THRESHOLD is tested (ESI coverage, the PT bracket), so a month's overtime never moves the
-    employee into another ESI / PT position; it is still part of the amount a contribution is charged on where the base includes it."""
-    ot = ctx.overtime or Decimal("0")
-    return ot if (rules or {}).get("overtime", True) else Decimal("0")
-
-
 def _apply_cess(tax_plus_surcharge: Decimal, rate_map: dict) -> Decimal:
     cess_pct = resolve_jurisdiction_parameter(rate_map, "cess_pct", _IN_CESS_PCT, country="IN")
     return _round2(tax_plus_surcharge * (cess_pct / Decimal("100")))
@@ -512,8 +504,7 @@ def employer_statutory_contributions(ctx) -> dict:
     # the engine's original gross-based ESI ceiling test/contribution
     # calculation byte-for-byte.
     esi_wage_base = _classify_wage_base(ctx, ctx.esi_base_rules, default_included=None)
-    # Coverage is decided on the regular wage (overtime left out), the contribution is charged on the wage base as before.
-    esi_applicable = (esi_wage_base - _overtime_in_base(ctx, ctx.esi_base_rules)) <= esi_ceiling
+    esi_applicable = esi_wage_base <= esi_ceiling
     employee_esi = _round2(esi_wage_base * (esi_rate.employee_rate_pct / 100)) if esi_rate and esi_rate.employee_rate_pct and esi_applicable else Decimal("0")
     employer_esi = _round2(esi_wage_base * (esi_rate.employer_rate_pct / 100)) if esi_rate and esi_rate.employer_rate_pct and esi_applicable else Decimal("0")
     return {
@@ -570,8 +561,6 @@ def calculate(ctx: PayrollContext) -> dict:
     # flat-rate (non-bracketed) fallback below never depended on gross
     # for its own lookup, so it's unaffected either way.
     pt_wage_base = _classify_wage_base(ctx, ctx.pt_base_rules, default_included=None)
-    # The bracket is chosen on the regular monthly wage: a month's overtime never moves the employee into another PT slab.
-    pt_wage_base = pt_wage_base - _overtime_in_base(ctx, ctx.pt_base_rules)
     pt_bracket = _resolve_state_pt_bracket(pt_wage_base, ctx.state_slabs, gender=ctx.gender, pay_date=ctx.pay_date)
     if pt_bracket is not None:
         professional_tax = pt_bracket.flat_amount or Decimal("0")
@@ -607,10 +596,7 @@ def calculate(ctx: PayrollContext) -> dict:
             employee_lwf = lwf_employee_row.flat_amount if lwf_employee_row and lwf_employee_row.flat_amount else Decimal("0")
             employer_lwf = lwf_employer_row.flat_amount if lwf_employer_row and lwf_employer_row.flat_amount else Decimal("0")
 
-    # Overtime is a one-off earning of THIS month: the regular salary is projected x12 exactly as without overtime (so regular
-    # monthly TDS is unchanged), and the extra tax the overtime causes is deducted once, now (see overtime_tax below).
-    overtime_pay = ctx.overtime or Decimal("0")
-    annual_gross = (gross - overtime_pay) * MONTHS_PER_YEAR
+    annual_gross = gross * MONTHS_PER_YEAR
     age_category = _resolve_old_regime_age_category(ctx.date_of_birth, ctx.tax_residency_status, ctx.pay_date)
     # Section 80CCD(2) cap (§3.2's own "up to statutory percentage" —
     # flagged in this function's requirements from the start but never
@@ -630,19 +616,16 @@ def calculate(ctx: PayrollContext) -> dict:
             annual_employer_nps_taxexempt,
             _round2(basic * MONTHS_PER_YEAR * nps_cap_row.flat_amount / Decimal("100")),
         )
-    def _annual_tax(annual_income):
-        return _calculate_annual_tax_in(
-            annual_income, ctx.slabs, rate_map, tax_regime=ctx.tax_regime, age_category=age_category,
-            annual_professional_tax=professional_tax * MONTHS_PER_YEAR,
-            annual_employer_nps=annual_employer_nps_taxexempt,
-            # Forms 122/123/124 (§6.2) already carry whole-tax-year figures —
-            # unlike professional_tax/employer_nps above, these are NOT
-            # multiplied by MONTHS_PER_YEAR.
-            annual_other_income=ctx.other_income_for_tds, annual_claims_total=ctx.annual_claims_total,
-            annual_perquisites_total=ctx.annual_perquisites_total, annual_tds_already_deducted=ctx.tds_already_deducted,
-        )
-
-    tax_breakdown = _annual_tax(annual_gross)
+    tax_breakdown = _calculate_annual_tax_in(
+        annual_gross, ctx.slabs, rate_map, tax_regime=ctx.tax_regime, age_category=age_category,
+        annual_professional_tax=professional_tax * MONTHS_PER_YEAR,
+        annual_employer_nps=annual_employer_nps_taxexempt,
+        # Forms 122/123/124 (§6.2) already carry whole-tax-year figures —
+        # unlike professional_tax/employer_nps above, these are NOT
+        # multiplied by MONTHS_PER_YEAR.
+        annual_other_income=ctx.other_income_for_tds, annual_claims_total=ctx.annual_claims_total,
+        annual_perquisites_total=ctx.annual_perquisites_total, annual_tds_already_deducted=ctx.tds_already_deducted,
+    )
     annual_tax = tax_breakdown["annual_tax"]
     annual_surcharge = tax_breakdown["annual_surcharge"]
     annual_cess = tax_breakdown["annual_cess"]
@@ -657,27 +640,13 @@ def calculate(ctx: PayrollContext) -> dict:
     surcharge = _round2(annual_surcharge / MONTHS_PER_YEAR)
     cess = _round2(annual_cess / MONTHS_PER_YEAR)
 
-    # One-off tax on this month's overtime: the year's tax with the overtime added ONCE, minus the year's tax without it, all deducted
-    # in this month (never spread x12, never projected into later months). Same regime, claims, Form 122 credit, PT and NPS as above,
-    # so the difference is exactly the tax the overtime itself causes, at the employee's marginal rate (0 below the taxable limit).
-    overtime_tax = overtime_surcharge = overtime_cess = Decimal("0")
-    if overtime_pay > 0:
-        with_ot = _annual_tax(annual_gross + overtime_pay)
-        overtime_tax = max(Decimal("0"), _round2(with_ot["annual_net_liability"] - annual_net_liability))
-        overtime_surcharge = max(Decimal("0"), _round2(with_ot["annual_surcharge"] - annual_surcharge))
-        overtime_cess = max(Decimal("0"), _round2(with_ot["annual_cess"] - annual_cess))
-    regular_tds = tds
-    tds = tds + overtime_tax
-    surcharge = surcharge + overtime_surcharge
-    cess = cess + overtime_cess
-
     # What the TDS was worked out from — frozen on PayslipItem.in_calculation_snapshot
     # for Form 130 Part B and Form 138's annexure. Explanation only: nothing reads it
     # back into a calculation.
     is_old = tax_breakdown["tax_regime"] == "old"
     in_calculation_snapshot = {
         "regime": tax_breakdown["tax_regime"],
-        "projectionMethod": "MONTHLY_GROSS_X12" if overtime_pay <= 0 else "REGULAR_GROSS_X12_PLUS_OVERTIME_ONCE",
+        "projectionMethod": "MONTHLY_GROSS_X12",
         "annualGross": str(annual_gross),
         "perquisites": str(ctx.annual_perquisites_total or Decimal("0")),
         "standardDeduction": str(tax_breakdown["standard_deduction"]),
@@ -698,11 +667,6 @@ def calculate(ctx: PayrollContext) -> dict:
         "monthlyCess": str(cess),
         "ageCategory": age_category,
     }
-    if overtime_pay > 0:
-        in_calculation_snapshot.update({
-            "overtimeThisMonth": str(overtime_pay), "regularMonthlyTds": str(regular_tds), "overtimeTds": str(overtime_tax),
-            "overtimeSurcharge": str(overtime_surcharge), "overtimeCess": str(overtime_cess),
-        })
 
     return dict(
         employee_pf=employee_pf, employer_pf=employer_pf,

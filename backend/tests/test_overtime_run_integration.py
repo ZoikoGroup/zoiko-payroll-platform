@@ -44,12 +44,11 @@ def _ot(row):
 
 
 DAYS = [(date(2026, 1, 5), 10), (date(2026, 1, 6), 8), (date(2026, 1, 7), 9)]     # 3 h over an 8 h day
-RATE = {"INR": "250"}                                                                # the organisation's own overtime pay per hour
 
 
 def test_disabled_pays_nothing(db, organization):
     e = _employee(db, organization); _attend(db, organization, e, DAYS)
-    _policy(db, organization, enabled=False, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=False, overtimeBasis="daily", overtimeMultiplier="2")
     assert _ot(_preview(db, organization, e)) == 0
 
 
@@ -61,35 +60,35 @@ def test_enabled_without_rate_pays_nothing_and_never_assumes(db, organization):
 
 def test_enabled_no_approval_pays_with_policy_rate(db, organization):
     e = _employee(db, organization); _attend(db, organization, e, DAYS)
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
     row = _preview(db, organization, e)
-    assert _ot(row) == D("750.00")                                                  # 3 h x 250; salary, Basic and DA play no part
-    assert row["overtimeLabel"] == "Overtime — 3 h × 250.00"
+    gross_no_ot = None
+    ot = _ot(row)
+    assert ot > 0
+    # India default base = Basic (no DA component): basic is 50% of the 50000 monthly gross; 3 h x (25000 x 12 / (40 x 52)) x 2
+    assert ot == (D(3) * D(25000) * 12 / (D(40) * 52) * 2).quantize(D("0.01")) == D("865.38")
 
 
 def test_approval_required_pays_only_approved(db, organization):
     from app.modules.payroll.policy.models import PayrollOvertimeApproval
     e = _employee(db, organization); _attend(db, organization, e, DAYS)
-    _policy(db, organization, enabled=True, approvalRequired=True, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=True, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
     assert _ot(_preview(db, organization, e)) == 0                                   # pending
     db.add(PayrollOvertimeApproval(organization_id=organization.id, employee_id=e.id, unit="day", unit_key=date(2026, 1, 5), status="approved", approved_minutes=120))
     db.commit()
-    assert _ot(_preview(db, organization, e)) == D("500.00")                         # 2 approved h x 250; the 7 Jan hour stays pending
-    db.add(PayrollOvertimeApproval(organization_id=organization.id, employee_id=e.id, unit="day", unit_key=date(2026, 1, 7), status="rejected", approved_minutes=0))
-    db.commit()
-    assert _ot(_preview(db, organization, e)) == D("500.00")                         # rejected: never paid
+    assert _ot(_preview(db, organization, e)) == (D(2) * D(25000) * 12 / (D(40) * 52) * 2).quantize(D("0.01"))
 
 
 def test_below_minimum_not_paid(db, organization):
     e = _employee(db, organization); _attend(db, organization, e, [(date(2026, 1, 5), 8.25)])
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=30, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=30, overtimeBasis="daily", overtimeMultiplier="2")
     assert _ot(_preview(db, organization, e)) == 0
 
 
 def test_country_managed_engine_is_never_double_counted(db, organization):
     from app.modules.payroll.overtime_service import policy_overtime
     e = _employee(db, organization, country="HK"); _attend(db, organization, e, DAYS)
-    _policy(db, organization, enabled=True, approvalRequired=False, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=False, overtimeBasis="daily", overtimeMultiplier="2")
     amount, facts = policy_overtime(db, organization.id, e, "HK", {}, PS, PE, D("50000"))
     assert amount == 0 and facts == {}
 
@@ -97,7 +96,7 @@ def test_country_managed_engine_is_never_double_counted(db, organization):
 def test_list_and_decide_overtime_roundtrip(db, organization):
     from app.modules.payroll import overtime_service as S
     e = _employee(db, organization); _attend(db, organization, e, DAYS)
-    _policy(db, organization, enabled=True, approvalRequired=True, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=True, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
     listing = S.list_overtime(db, organization.id, PS, PE)
     assert [(i["key"], i["overtimeMinutes"], i["status"]) for i in listing["items"]] == [("2026-01-05", 120, "pending"), ("2026-01-07", 60, "pending")]
     S.decide_overtime(db, organization.id, 7, [{"employeeId": e.id, "unit": "day", "key": "2026-01-05", "action": "approve", "overtimeMinutes": 120},
@@ -111,7 +110,7 @@ def test_list_reports_blocked_country_when_no_rate(db, organization):
     e = _employee(db, organization); _attend(db, organization, e, DAYS)
     _policy(db, organization, enabled=True)
     out = S.list_overtime(db, organization.id, PS, PE)
-    assert out["items"] == [] and out["blocked"] and "Overtime hourly rate not set for INR" in out["blocked"][0]["reason"]
+    assert out["items"] == [] and out["blocked"] and "Overtime rule not configured for IN" in out["blocked"][0]["reason"]
 
 
 def test_readiness_row_when_enabled_without_rate(db, organization):
@@ -123,10 +122,7 @@ def test_readiness_row_when_enabled_without_rate(db, organization):
     assert req.check(ctx) is None                                  # switched off: nothing to say
     _policy(db, organization, enabled=True)
     ctx = Ctx(db=db, org_id=organization.id, country="FR", period_start=PS, period_end=PE, pay_date=PE)
-    assert "Overtime hourly rate not set for EUR" in req.check(ctx)
-    _policy(db, organization, overtimeHourlyRates={"EUR": "18.50"})
-    ctx = Ctx(db=db, org_id=organization.id, country="FR", period_start=PS, period_end=PE, pay_date=PE)
-    assert req.check(ctx) is None
+    assert "Overtime rule not configured for FR" in req.check(ctx)
     assert not any(r.key.startswith(("hk.", "sg.", "de.", "jp.")) and r.key.endswith("org.overtime_rule") for r in REQUIREMENTS)
 
 
@@ -135,11 +131,6 @@ def test_payslip_label_names_hours_rate_and_multiplier():
     facts = {"hourlyRate": "23.0764", "lines": [{"band": 1, "hours": "4.00", "multiplier": "1.25", "amount": "115.38"}]}
     assert overtime_line_label(facts) == "Overtime — 4 h × 23.08 × 1.25"
     assert overtime_line_label(None) == "Overtime"
-    flat = {"mode": "organisation_rate", "currency": "INR", "hourlyRate": "250.5000",
-            "lines": [{"band": 1, "hours": "5.00", "multiplier": "1", "amount": "1252.50"}]}
-    assert overtime_line_label(flat) == "Overtime — 5 h × 250.50"
-    yen = {"mode": "organisation_rate", "currency": "JPY", "hourlyRate": "1500.0000", "lines": [{"band": 1, "hours": "2.00", "multiplier": "1", "amount": "3000"}]}
-    assert overtime_line_label(yen) == "Overtime — 2 h × 1500"
 
 
 # ── ZA / AE / SA, base, premium days, week carry-over ───────────────────────
@@ -157,7 +148,7 @@ AE_ROWS = {"ae_ot_ordinary": _row(employee_rate_pct=D("0.25")), "ae_ot_rest_day"
 
 def test_za_reads_its_own_bcea_keys_not_a_typed_in_rate(db, organization):
     from app.modules.payroll import overtime_service as S
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0)
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily")
     rule = S.rule_for(db, organization.id, "ZA", ZA_ROWS)
     assert rule["configured"] and rule["tier1Multiplier"] == D("1.5") and rule["sundayMultiplier"] == D("2.0") and rule["publicHolidayMultiplier"] == D("2.0")
     assert rule["source"].startswith("pack:ot_tier1_multiplier")
@@ -167,7 +158,7 @@ def test_za_sunday_is_one_premium_unit_and_not_counted_again_as_daily_excess(db,
     from app.modules.payroll import overtime_service as S
     e = _employee(db, organization, country="ZA", ctc="600000")
     _attend(db, organization, e, [(date(2026, 1, 4), 6), (date(2026, 1, 5), 10)])        # Sun 6 h, Mon 10 h
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0)
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily")
     amount, facts = S.policy_overtime(db, organization.id, e, "ZA", ZA_ROWS, PS, PE, D("50000"), basic=D("50000"))
     hourly = D(50000) * 12 / (D(40) * 52)
     assert facts["overtimeBase"] == "gross" and {u["key"]: u.get("premium") for u in facts["units"]} == {"2026-01-04": "rest_day", "2026-01-05": None}
@@ -187,7 +178,7 @@ def test_ae_reads_ae_ot_keys_and_pays_on_basic_only(db, organization):
     from app.modules.payroll import overtime_service as S
     e = _employee(db, organization, country="AE", ctc="240000")
     _attend(db, organization, e, [(date(2026, 1, 5), 10)])                              # Monday: 2 h over the 8 h day
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0)   # the law's Basic wage, whatever the policy
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBase="gross")   # engine's Basic wins
     amount, facts = S.policy_overtime(db, organization.id, e, "AE", AE_ROWS, PS, PE, D("20000"), basic=D("10000"))
     assert facts["overtimeBase"] == "basic" and facts["divisor"] == "240.0000" and facts["basis"] == "daily"
     assert amount == (D(2) * D(10000) / D(240) * D("1.25")).quantize(D("0.01"))
@@ -207,7 +198,7 @@ def test_saudi_engine_owns_overtime_so_generic_path_pays_nothing(db, organizatio
     from app.modules.payroll import overtime_service as S
     from app.modules.payroll.overtime import COUNTRY_MANAGED
     e = _employee(db, organization, country="SA"); _attend(db, organization, e, DAYS)
-    _policy(db, organization, enabled=True, approvalRequired=False, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=False, overtimeBasis="daily", overtimeMultiplier="2")
     assert "SA" in COUNTRY_MANAGED and S.policy_overtime(db, organization.id, e, "SA", {}, PS, PE, D("50000")) == (D("0"), {})
 
 
@@ -216,43 +207,37 @@ def test_real_pack_rows_use_flat_amount_not_total():
     from types import SimpleNamespace as N
     rows = {"fr_fulltime_monthly_hours": N(flat_amount=D("151.67"), total="ceilings"), "ot_tier1_multiplier": N(flat_amount=D("1.25"), total="x"),
             "ot_weekly_threshold_hours": N(flat_amount=D("35"), total="x")}
-    r = O.resolve_rule("FR", rows, N(overtime_hourly_rates={"EUR": "20"}), 420, 5, currency="EUR")   # a legal multiplier wins
-    assert r["configured"] and r["mode"] == "statutory" and r["divisor"] == D("151.67") and r["tier1Multiplier"] == D("1.25")
-    assert r["hourlyRate"] is None
+    r = O.resolve_rule("FR", rows, N(overtime_basis=None, overtime_multiplier=None), 420, 5)
+    assert r["configured"] and r["divisor"] == D("151.67") and r["tier1Multiplier"] == D("1.25")
 
 
-def test_organisation_rate_ignores_salary_basic_and_da(db, organization):
-    """The organisation-defined rate replaces the Basic / Basic + DA / gross overtime base: the amount is the same whatever the pay."""
+def test_overtime_base_choices_and_defaults(db, organization):
+    from app.modules.payroll import overtime_service as S
+    e = _employee(db, organization); _attend(db, organization, e, [(date(2026, 1, 5), 10)])
+    args = (db, organization.id, e, "IN", {}, PS, PE, D("50000"))
+    items = [{"key": "da", "label": "Dearness Allowance", "amount": D("5000")}, {"key": "transport", "label": "Transport", "amount": D("2000")}]
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
+    _, f = S.policy_overtime(*args, basic=D("25000"), allowance_items=items)
+    assert (f["overtimeBase"], f["monthlyBase"]) == ("basic", "25000")                  # India default; the policy has no DA component
+    _policy(db, organization, overtimeBase="gross")
+    assert S.policy_overtime(*args, basic=D("25000"), allowance_items=items)[1]["monthlyBase"] == "50000"
+    _policy(db, organization, overtimeBase="basic_da")
+    _, f = S.policy_overtime(*args, basic=D("25000"), allowance_items=items)
+    assert (f["overtimeBase"], f["monthlyBase"]) == ("basic_da", "30000")               # basic + DA only, not Transport
+
+
+def test_india_default_is_basic_plus_da_when_pay_structure_has_da(db, organization):
     from app.modules.payroll import overtime_service as S
     from app.modules.payroll.policy.models import PolicyAllowanceComponent
     from app.modules.payroll.policy.service import get_active_policy
-    db.add(PolicyAllowanceComponent(policy_id=get_active_policy(db, organization.id).id, key="da", label="Dearness Allowance", pct=D("10")))
+    p = get_active_policy(db, organization.id)
+    db.add(PolicyAllowanceComponent(policy_id=p.id, key="da", label="Dearness Allowance", pct=D("10")))
     db.commit()
-    e = _employee(db, organization); _attend(db, organization, e, [(date(2026, 1, 5), 13)])          # 5 h over the 8 h day
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
-    items = [{"key": "da", "label": "Dearness Allowance", "amount": D("5000")}]
-    for gross, basic in ((D("50000"), D("25000")), (D("200000"), D("90000"))):
-        amount, f = S.policy_overtime(db, organization.id, e, "IN", {}, PS, PE, gross, basic=basic, allowance_items=items)
-        assert amount == D("1250.00") and f["hourlyRate"] == "250.0000" and f["rateSource"] == "organisation" and f["currency"] == "INR"
-        assert "overtimeBase" not in f and "divisor" not in f and f["paidUnits"] == ["day:2026-01-05"]
-
-
-def test_policy_saves_and_returns_hourly_rates_and_refuses_bad_input(db, organization):
-    from pydantic import ValidationError
-    from app.modules.payroll.policy.schemas import OvertimeRuleResponse, PayrollPolicyUpdate
-    from app.modules.payroll.policy.service import get_active_policy
-    _policy(db, organization, enabled=True, overtimeHourlyRates={"inr": "250.5", "GBP": "12"})
-    rule = get_active_policy(db, organization.id).overtime_rule
-    assert rule.overtime_hourly_rates == {"INR": "250.50", "GBP": "12.00"}
-    out = OvertimeRuleResponse.model_validate(rule).model_dump(by_alias=True)
-    assert out["overtimeHourlyRates"] == {"INR": "250.50", "GBP": "12.00"} and "overtimeMultiplier" not in out and "overtimeBasis" not in out
-    _policy(db, organization, overtimeHourlyRates={"INR": "300"})                    # the whole map is replaced
-    assert get_active_policy(db, organization.id).overtime_rule.overtime_hourly_rates == {"INR": "300.00"}
-    _policy(db, organization, overtimeHourlyRates={})                                # cleared: overtime unpaid again
-    assert not get_active_policy(db, organization.id).overtime_rule.overtime_hourly_rates
-    for bad in ({"INR": "-5"}, {"INR": "2.555"}, {"JPY": "1.5"}, {"XX1": "5"}):
-        with pytest.raises(ValidationError):
-            PayrollPolicyUpdate(overtimeRule={"overtimeHourlyRates": bad})
+    e = _employee(db, organization); _attend(db, organization, e, [(date(2026, 1, 5), 10)])
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
+    _, f = S.policy_overtime(db, organization.id, e, "IN", {}, PS, PE, D("50000"), basic=D("25000"),
+                             allowance_items=[{"key": "da", "label": "Dearness Allowance", "amount": D("5000")}])
+    assert (f["overtimeBase"], f["monthlyBase"]) == ("basic_da", "30000")
 
 
 def _locked_run(db, org, emp, status, period, paid_units=None, code="R-1"):
@@ -272,17 +257,17 @@ def test_week_owned_by_an_approved_run_is_paid_in_the_next_open_run_once(db, org
     from app.modules.payroll import overtime_service as S
     e = _employee(db, organization)
     _attend(db, organization, e, [(date(2026, 1, 30), 10)])                              # 2 h over, inside the January run
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
     _locked_run(db, organization, e, "Approved", (PS, PE), paid_units=[])                # January run closed WITHOUT paying it
     amount, facts = S.policy_overtime(db, organization.id, e, "IN", {}, *FEB, D("50000"), basic=D("25000"))
-    assert facts["carriedIn"] == ["day:2026-01-30"] and amount == D("500.00")
+    assert facts["carriedIn"] == ["day:2026-01-30"] and amount == (D(2) * D(25000) * 12 / (D(40) * 52) * 2).quantize(D("0.01"))
 
 
 def test_carried_overtime_is_never_paid_twice(db, organization):
     from app.modules.payroll import overtime_service as S
     e = _employee(db, organization)
     _attend(db, organization, e, [(date(2026, 1, 30), 10)])
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
     _locked_run(db, organization, e, "Paid", (PS, PE), paid_units=["day:2026-01-30"], code="R-1")      # January already paid it
     assert S.policy_overtime(db, organization.id, e, "IN", {}, *FEB, D("50000"), basic=D("25000")) == (D("0"), {})
     # a second run (still open) that carried it does not get it again either
@@ -294,7 +279,7 @@ def test_open_owning_run_keeps_its_own_overtime(db, organization):
     from app.modules.payroll import overtime_service as S
     e = _employee(db, organization)
     _attend(db, organization, e, [(date(2026, 1, 30), 10)])
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
     _locked_run(db, organization, e, "Review", (PS, PE), paid_units=None)                # January still open: it will pay its own
     assert S.policy_overtime(db, organization.id, e, "IN", {}, *FEB, D("50000"), basic=D("25000")) == (D("0"), {})
 
@@ -304,77 +289,23 @@ def test_overtime_from_a_period_with_no_run_is_carried_with_its_period_label(db,
     from app.modules.payroll import overtime_service as S
     e = _employee(db, organization)
     _attend(db, organization, e, [(date(2026, 11, 12), 12), (date(2026, 12, 8), 9)])     # Nov 4 h over, Dec 1 h over
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
     _locked_run(db, organization, e, "Paid", (date(2026, 10, 1), date(2026, 10, 31)), paid_units=[], code="R-OCT")
     amount, facts = S.policy_overtime(db, organization.id, e, "IN", {}, date(2026, 12, 1), date(2026, 12, 31), D("50000"), basic=D("25000"))
+    hourly = D(25000) * 12 / (D(40) * 52)
     assert facts["carriedIn"] == ["day:2026-11-12"]
-    assert amount == D("1250.00")                                                    # (4 + 1) h x 250
+    assert amount == (D(5) * hourly * 2).quantize(D("0.01"))
     label = S.overtime_line_label(facts)
-    assert label == "Overtime — 1 h × 250.00; Overtime — Nov 2026 — 4 h × 250.00"
+    assert label.startswith("Overtime — 1 h × 144.23 × 2") and "Overtime — Nov 2026 — 4 h × 144.23 × 2" in label
 
 
 def test_no_run_carry_never_back_pays_before_payroll_started_and_never_twice(db, organization):
     from app.modules.payroll import overtime_service as S
     e = _employee(db, organization)
     _attend(db, organization, e, [(date(2026, 9, 10), 12)])                              # before this employee was ever paid
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates=RATE)
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeBasis="daily", overtimeMultiplier="2")
     _locked_run(db, organization, e, "Paid", (date(2026, 10, 1), date(2026, 10, 31)), paid_units=[], code="R-OCT")
     assert S.policy_overtime(db, organization.id, e, "IN", {}, date(2026, 12, 1), date(2026, 12, 31), D("50000"), basic=D("25000")) == (D("0"), {})
     _attend(db, organization, e, [(date(2026, 11, 12), 12)])
     _locked_run(db, organization, e, "Paid", (date(2026, 12, 1), date(2026, 12, 31)), paid_units=["day:2026-11-12"], code="R-DEC")
     assert S.policy_overtime(db, organization.id, e, "IN", {}, date(2027, 1, 1), date(2027, 1, 31), D("50000"), basic=D("25000")) == (D("0"), {})
-
-
-# ── Overtime is extra pay after the monthly gross: regular deductions and regular TDS are unchanged ──
-
-def test_india_overtime_1250_is_taxed_once_and_leaves_regular_deductions_alone(db, organization):
-    """Spec example: 250 / h x 5 approved h = 1,250. Gross rises by exactly 1,250; PF / ESI / PT, the per-day rate and the regular
-    monthly TDS are what they are without overtime; TDS rises only by the one-off tax on the 1,250 (here 20% slab + 4% cess = 260),
-    never by 12 x that as a x12 projection of a gross that includes overtime would."""
-    from app.modules.payroll.policy.models import PayrollOvertimeApproval
-    e = _employee(db, organization, ctc="1800000"); _attend(db, organization, e, [(date(2026, 1, 5), 13)])
-    _policy(db, organization, enabled=False, overtimeHourlyRates=RATE)
-    base = _preview(db, organization, e)
-    _policy(db, organization, enabled=True, approvalRequired=True, minimumOvertimeMinutes=30)
-    pending = _preview(db, organization, e)
-    assert _ot(pending) == 0 and pending["monthlyTax"] == base["monthlyTax"] and pending["monthlyGross"] == base["monthlyGross"]
-    db.add(PayrollOvertimeApproval(organization_id=organization.id, employee_id=e.id, unit="day", unit_key=date(2026, 1, 5), status="approved", approved_minutes=300))
-    db.commit()
-    paid = _preview(db, organization, e)
-    assert _ot(paid) == D("1250.00") and paid["overtimeLabel"] == "Overtime — 5 h × 250.00"
-    assert D(str(paid["monthlyGross"])) - D(str(base["monthlyGross"])) == D("1250")
-    for k in ("monthlyContributions", "perDaySalary", "attendanceDeduction"):
-        assert paid[k] == base[k], k
-    one_off = D(str(paid["monthlyTax"])) - D(str(base["monthlyTax"]))
-    assert one_off == D("260.00")
-    assert D(str(paid["monthlyNet"])) - D(str(base["monthlyNet"])) == D("1250") - one_off
-    assert _preview(db, organization, e)["monthlyTax"] == paid["monthlyTax"]          # recalculating gives the same, never twice
-
-
-def test_india_engine_overtime_tax_snapshot_and_regular_thresholds():
-    """Engine level: ESI coverage and the PT bracket are tested on the regular wage; the snapshot records the one-off overtime tax."""
-    from types import SimpleNamespace
-    from app.modules.payroll.engine.countries import india
-    ctx = SimpleNamespace(overtime=D("1250"))
-    assert india._overtime_in_base(ctx, None) == D("1250") and india._overtime_in_base(ctx, {"overtime": False}) == 0
-    assert india._overtime_in_base(SimpleNamespace(overtime=None), {}) == 0
-
-
-def test_policy_lists_the_currencies_the_overtime_rate_is_entered_in(db, organization, monkeypatch):
-    """One row per payroll currency of the org's policy-path countries; a country whose engine owns overtime is left out, and a country
-    whose pack sets a legal multiplier is listed as following the law."""
-    from app.modules.billing.models import OrganizationJurisdiction
-    from app.modules.payroll import overtime_service
-    from app.modules.payroll.policy.schemas import PayrollPolicyResponse
-    from app.modules.payroll.policy.service import get_active_policy, overtime_rate_currencies
-    for code in ("UK", "HK", "ZA"):
-        db.add(OrganizationJurisdiction(organization_id=organization.id, country_code=code, status="ACTIVE"))
-    db.commit()
-    monkeypatch.setattr(overtime_service, "_pack_rate_map", lambda db, c, on: ZA_ROWS if c == "ZA" else {})
-    rows = {r["currency"]: r for r in overtime_rate_currencies(db, organization.id, "IN")}
-    assert rows["INR"] == {"currency": "INR", "countries": ["IN"], "lawCountries": []}
-    assert rows["GBP"]["countries"] == ["UK"] and rows["ZAR"] == {"currency": "ZAR", "countries": [], "lawCountries": ["ZA"]}
-    assert "HKD" not in rows
-    out = PayrollPolicyResponse.model_validate(get_active_policy(db, organization.id)).model_dump(by_alias=True)
-    assert {r["currency"] for r in out["overtimeRateCurrencies"]} >= {"GBP", "ZAR"}         # + the test org's own country
-    assert out["overtimeRule"]["overtimeHourlyRates"] == {}

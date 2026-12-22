@@ -463,8 +463,7 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
         prorated: e.prorated,
         currency: currencyForEmployee(e),
         raw: e,
-        // Overtime is extra pay on top of the monthly gross: shown in Extra / Benefits (the server's monthlyGross includes it).
-        monthlyExtra: Number(e.overtime) || 0,
+        monthlyExtra: 0,
       }));
     }
     return employees.map((emp) => ({
