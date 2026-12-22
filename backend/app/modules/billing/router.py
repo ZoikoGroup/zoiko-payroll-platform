@@ -1005,7 +1005,8 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
             stripe.SubscriptionSchedule.modify(
                 schedule_id, end_behavior="release", proration_behavior="none", metadata=meta,
                 phases=[{"items": [{"price": current_price, "quantity": quantity}], "start_date": start, "end_date": end_ts},
-                        {"items": [{"price": stripe_price_id, "quantity": quantity}], "iterations": 1}],
+                        {"items": [{"price": stripe_price_id, "quantity": quantity}],
+                         "duration": {"interval": "month", "interval_count": 1}}],
                 idempotency_key=idem_key("sched-modify", sub.stripe_subscription_id, stripe_price_id, time_bucket(2)))
     except stripe.error.CardError as e:
         raise BadRequestException(
@@ -1031,6 +1032,10 @@ def _change_subscription_plan(db: Session, org, sub: BillingSubscription, plan: 
             "direction": "upgrade", "payment_reference": payment_reference,
             "stripe_subscription_id": sub.stripe_subscription_id,
             "countries": impact.get("countries") or [], "country_limit": impact.get("newLimit")})
+        # The payment is already confirmed here, so the "upgrade paid" row is written now (the webhook path writes it for delayed payments).
+        plan_change.record(db, org.id, actor_user_id, plan_change.EV_UPGRADED, {
+            "from_plan_version_id": old_version_id, "to_plan_version_id": version.id,
+            "payment_reference": payment_reference, "stripe_subscription_id": sub.stripe_subscription_id})
         jurisdiction_entitlement.safe_reconcile(db, org.id, actor_user_id=actor_user_id, reason="plan_changed")
     else:
         old_version_id = sub.plan_version_id
@@ -1967,8 +1972,9 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
                 # plan (trial / incomplete sign-up -> paying).
                 # Only the first charge (sign-up / trial end) or a renewal moves the scheduled plan in: a mid-period invoice
                 # (for example an upgrade's proration) must not trigger a waiting downgrade early.
+                # An already-ACTIVE subscription only moves on a renewal invoice: a re-delivered sign-up invoice must not trigger it.
                 if sub.scheduled_plan_version_id and (
-                        was_active is False or data_object.get("billing_reason") in (None, "subscription_create", "subscription_cycle")):
+                        was_active is False or data_object.get("billing_reason") == "subscription_cycle"):
                     sub.plan_version_id = sub.scheduled_plan_version_id
                     sub.scheduled_plan_version_id = None
                     promoted = True
