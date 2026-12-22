@@ -27,6 +27,7 @@ import re
 import copy
 import json
 import hashlib
+import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -14636,6 +14637,11 @@ def generate_report_from_template(
         "employees": list(employee_values.values()),
         "totals": totals,
     }
+    if template.report_type in ("FPS", "UK_PENSION_AE") and template.jurisdiction_country in ("UK", "GB"):
+        try:   # the form page is extra; the report itself never fails because of it
+            rendered_data.update(_uk_run_form_sections(db, organization_id, template, run, items))
+        except Exception:
+            logging.getLogger("zoiko").warning("UK %s form page could not be built for run %s", template.report_type, run.id, exc_info=True)
     reconciliation = _compute_report_reconciliation(run, rendered_data, float(template.reconciliation_tolerance) if template.reconciliation_tolerance is not None else None)
 
     distinct_pack_ids = {i.tax_policy_pack_id for i in items if i.tax_policy_pack_id}
@@ -14926,8 +14932,100 @@ def _generate_uk_ca_certificate(db: Session, organization_id: int, template, emp
         template.report_type)
     records = ([r.data for r in statutory_records.active_records(db, organization_id, record_type, ctx["yearLabel"],
                                                                   employee.id)] if record_type else [])
-    rendered_data.update(builder.form_sections(template.report_type, employee, rows, ctx, employer, ids, records))
+    extra = {}
+    if template.report_type == "P60":
+        extra = {"ni_bands": _uk_p60_ni_bands(db, organization_id, employee, rows),
+                 "statutory_pay": _uk_statutory_pay_in_year(db, organization_id, employee.id, ctx["periodStart"], ctx["periodEnd"])}
+    rendered_data.update(builder.form_sections(template.report_type, employee, rows, ctx, employer, ids, records, **extra))
     return _save_employee_form(db, organization_id, template, employee, ctx["yearLabel"], rendered_data, actor_id)
+
+
+# ── UK specimen pack (2026-12-22): report-only figures. None of these is read by a payroll calculation. ──
+def _uk_report_limits(db: Session, organization_id: int, pay_frequency: Optional[str], on) -> Optional[dict]:
+    """Per-period NI limits and pension band for one pay date (engine/countries/uk.report_period_limits); None if the rate
+    map cannot be resolved, so the report shows "Not recorded" instead of a guessed figure."""
+    from app.modules.payroll.engine.countries.uk import report_period_limits
+    try:
+        rate_map = _resolve_effective_rate_inputs(db, organization_id, "UK", on, _org_uses_canonical_tax_pack(db, organization_id))[0]
+        return report_period_limits(rate_map or {}, pay_frequency or "Monthly")
+    except Exception:   # a report never fails (or blocks payroll) because a threshold could not be read
+        logging.getLogger("zoiko").warning("UK report limits could not be resolved for org %s on %s", organization_id, on, exc_info=True)
+        return None
+
+
+def _uk_p60_ni_bands(db: Session, organization_id: int, employee, rows: list) -> Optional[dict]:
+    """The P60's NI earnings bands from each finalized payslip's NI-able pay (contribution_pay: overtime left out of
+    contributions is left out here too) against that pay date's limits."""
+    from app.modules.payroll import uk_reports
+    pairs, cache = [], {}
+    for item, run, _when in rows:
+        on = run.pay_date or run.period_end
+        if on not in cache:
+            cache[on] = _uk_report_limits(db, organization_id, getattr(employee, "pay_frequency", None), on)
+        if cache[on] is None:
+            return None
+        pairs.append((_contribution_pay(item), cache[on]))
+    return uk_reports.ni_earnings_bands(pairs)
+
+
+def _uk_statutory_pay_in_year(db: Session, organization_id: int, employee_id: int, start, end) -> Optional[Decimal]:
+    """Statutory payments (SSP, SMP, SPP ...) paid in the tax year: the same approved statutory leave amounts the payslips
+    and the Statutory Pay Records report use. Decimal 0 = none; None = an amount could not be worked out."""
+    try:
+        return Decimal(str(_uk_statutory_pay_for_period(db, employee_id, organization_id, start, end) or 0))
+    except Exception:
+        logging.getLogger("zoiko").warning("UK statutory pay total could not be read for employee %s", employee_id, exc_info=True)
+        return None
+
+
+def _uk_run_form_sections(db: Session, organization_id: int, template, run, items: list) -> dict:
+    """FPS and auto-enrolment pension schedule pages (specimen pages 7 and 10) for one run, from its own payslips."""
+    from app.modules.payroll import uk_reports
+    from app.modules.payroll.employee_validation import mask_identifier
+    employees = {e.id: e for e in db.query(PayrollEmployee).filter(
+        PayrollEmployee.id.in_([i.employee_id for i in items])).all()} if items else {}
+    nino = lambda e: mask_identifier(((getattr(e, "compliance_fields", None) or {}).get("nino") or "").strip() or None) if e else None
+    on = run.pay_date or run.period_end
+    if template.report_type == "FPS":
+        company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+        ids = employer_registration_ids(db, organization_id, company)
+        year_start = _uk_tax_year_start(on)
+        ytd = {}
+        for item, _run, _when in report_finalized_payslips(db, organization_id, year_start, on, country_codes=("UK", "GB")):
+            acc = ytd.setdefault(item.employee_id, {"pay": Decimal("0"), "tax": Decimal("0")})
+            acc["pay"] += Decimal(str(_income_tax_pay(item)))
+            acc["tax"] += Decimal(str(item.tds or 0))
+        rows = []
+        for item in items:
+            e = employees.get(item.employee_id)
+            acc = ytd.get(item.employee_id) or {"pay": Decimal(str(_income_tax_pay(item))), "tax": Decimal(str(item.tds or 0))}
+            rows.append({
+                "employeeId": item.employee_id, "nino": nino(e), "name": e.name if e else f"Employee #{item.employee_id}",
+                "payThisPeriod": float(item.gross_pay or 0), "taxablePayYtd": uk_reports._round(acc["pay"]),
+                "taxYtd": uk_reports._round(acc["tax"]), "niEmployee": float(getattr(item, "ni_employee", 0) or 0),
+                "niEmployer": float(getattr(item, "employer_ni", 0) or 0),
+                "studentLoan": float((item.study_loan_deduction or 0) + (item.postgrad_loan_deduction or 0)),
+                "leavingDate": e.date_of_leaving.isoformat() if e and getattr(e, "date_of_leaving", None) else None,
+            })
+        frequency = next((e.pay_frequency for e in employees.values() if getattr(e, "pay_frequency", None)), None)
+        return uk_reports.fps_sections(run, rows, ids, _uk_tax_year(on), _uk_tax_month(on), frequency)
+    rows, skipped = [], []
+    for item in items:
+        e = employees.get(item.employee_id)
+        name = e.name if e else f"Employee #{item.employee_id}"
+        ee, er = Decimal(str(getattr(item, "employee_pension", 0) or 0)), Decimal(str(getattr(item, "employer_pension", 0) or 0))
+        if ee == 0 and er == 0:
+            skipped.append(name)
+            continue
+        limits = _uk_report_limits(db, organization_id, getattr(e, "pay_frequency", None), on)
+        rows.append({
+            "employeeId": item.employee_id, "nino": nino(e), "name": name, "grossPay": float(item.gross_pay or 0),
+            "qualifyingEarnings": float(uk_reports.qualifying_earnings(_contribution_pay(item), limits)) if limits else None,
+            "employeePct": float(limits["employeePensionPct"]) if limits else None,
+            "employerPct": float(limits["employerPensionPct"]) if limits else None,
+            "employee": float(ee), "employer": float(er), "total": uk_reports._round(ee + er),
+        })
+    return uk_reports.pension_sections(run, rows, skipped)
 
 
 def generate_uk_eps(

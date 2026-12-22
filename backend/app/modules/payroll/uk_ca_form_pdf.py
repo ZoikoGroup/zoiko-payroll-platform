@@ -27,6 +27,10 @@ FORMS = {
     "P60": ("UK", "P60", "End of year certificate", True),
     "UK_P11D": ("UK", "P11D / P11D(b)", "Expenses and benefits, and return of Class 1A NICs", False),
     "UK_P32": ("UK", "P32", "Employer payment record", False),
+    "FPS": ("UK", "FPS", "Full Payment Submission (RTI)", False),
+    "EPS": ("UK", "EPS", "Employer Payment Summary", False),
+    "UK_PAYE_PAYMENT": ("UK", "PAYE / NIC payment", "HMRC liability and payment for the tax month", False),
+    "UK_PENSION_AE": ("UK", "Pension", "Auto-enrolment contribution schedule", False),
     "T4": ("CA", "T4", "Statement of remuneration paid", True),
     "CA_T4_SUMMARY": ("CA", "T4 Summary", "Summary of remuneration paid", False),
     "RL1": ("CA", "RL-1", "Employment and other income (Relevé 1)", True),
@@ -194,6 +198,10 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
 
     for s in data.get("formSections") or []:
         rows = s.get("rows") or []
+        if s.get("kind") == "text":
+            story.append(Paragraph(f"{next(letters)}. {escape(s.get('title') or s.get('key') or '')}", heading))
+            story.append(p(s.get("text") or "", small))
+            continue
         if s.get("kind") == "rows":
             kv_section(s.get("title") or s.get("key"),
                        [(r.get("label") or r.get("key"),
@@ -216,8 +224,8 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
                     v = _date(v)
                 cells.append(p(v, small))
             table.append(cells)
-            label = str(row.get("taxMonth") or row.get("item") or row.get("month") or "")
-            if row.get("total") or label.lower().startswith("total"):
+            label = str(row.get("taxMonth") or row.get("item") or row.get("month") or row.get("name") or "")
+            if row.get("total") is True or label.lower().startswith("total"):
                 bold_rows.append(i)
         weights = [weight(c, t) for c, _l, t in columns]
         section(s.get("title") or s.get("key"), table, [width * w / sum(weights) for w in weights], header=True,

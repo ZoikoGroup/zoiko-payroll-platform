@@ -1245,6 +1245,10 @@ _UK_FLAT_RATE_CODES = {
 _UK_NI_PRIMARY_THRESHOLD_BY_FREQUENCY = {"Weekly": Decimal("242"), "Monthly": Decimal("1048")}
 _UK_NI_UPPER_THRESHOLD_BY_FREQUENCY = {"Weekly": Decimal("967"), "Monthly": Decimal("4189")}
 _UK_NI_SECONDARY_THRESHOLD_BY_FREQUENCY = {"Weekly": Decimal("96"), "Monthly": Decimal("417")}
+# NI Lower Earnings Limit 2026-27 (HMRC rates and thresholds for employers): GBP 6,708 a year, 129 a week, 559 a month. Read only by
+# reports (the P60's "earnings at the LEL" band); no contribution is charged on it. Overridable per pack: ni_lel / ni_lel_thresh_wk / _mo.
+_UK_NI_LOWER_EARNINGS_LIMIT = Decimal("6708")
+_UK_NI_LEL_BY_FREQUENCY = {"Weekly": Decimal("129"), "Monthly": Decimal("559")}
 # NI category derivation (ZP-TAX-UK-2026-27-001 §8.2/§9.1/§9.3 gap-closure
 # Part 2, 2026-09-09) — the current real State Pension age. A genuine
 # simplification: the real UK State Pension age is a phased schedule that

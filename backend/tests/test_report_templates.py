@@ -1903,8 +1903,9 @@ def test_uk_ca_certificates_show_the_sample_sections_from_stored_payroll(db, org
     this_year = sections["payAndTax"]["rows"][1]
     assert (this_year["pay"], this_year["tax"]) == (6000.0, 800.0)
     assert sections["payAndTax"]["rows"][0]["pay"] == "Not recorded"
-    assert sections["niContributions"]["rows"][0] == {"niLetter": "A", "atLel": "Not recorded", "lelToPt": "Not recorded",
-                                                      "ptToUel": "Not recorded", "contributions": 300.0}
+    # Specimen pack: two monthly 3,000 payslips against LEL 559 / PT 1,048 / UEL 4,189.
+    assert sections["niContributions"]["rows"][0] == {"niLetter": "A", "atLel": 1118.0, "lelToPt": 978.0,
+                                                      "ptToUel": 3904.0, "contributions": 300.0}
     other = {r["key"]: r["value"] for r in sections["otherDetails"]["rows"]}
     assert other["finalTaxCode"] == "1257L" and other["studentLoan"] == 40.0 and other["employeePension"] == 100.0
 
@@ -3883,3 +3884,72 @@ def test_seed_new_version_leaves_reviewed_retired_and_hand_edited_templates_alon
     assert set(_versions(db, "IN-FORM-122")) == {"2.0"} and _component_keys(db, hand) == []
     assert "SKIP IN-FORM-123 v1.0 — already Review" in out and "SKIP IN-FORM-138 v1.0 — already Superseded" in out
     assert "SKIP IN-FORM-122 v2.0 — a Draft edited by a person" in out
+
+
+def test_uk_specimen_p60_ni_bands_statutory_pay_and_p45_guidance(db, organization):
+    """UK specimen pack: the P60's NI earnings bands come from each payslip against that month's LEL / PT / UEL
+    (559 / 1,048 / 4,189), statutory payments read "Nil" when there are none, and the P45 carries the employee guidance."""
+    creator = _make_user(db, "creator_ukspec@test.example.com")
+    approver = _make_user(db, "approver_ukspec@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    employee = _uk_employee(db, organization.id, "UKSP1", "Oliver Smith", pay_frequency="Monthly")
+    _uk_payslip(db, organization.id, employee, date(2026, 7, 31))
+    _uk_payslip(db, organization.id, employee, date(2026, 8, 31))
+    _uk_payslip(db, organization.id, employee, date(2026, 9, 30), gross_pay=500)        # below the LEL: no band
+    p60 = _build_uk_p60_template(db, creator, approver, key="UK-P60-SPEC")
+    report = service.generate_uk_employee_report(db, organization.id, p60.id, employee.id, date(2027, 4, 5))
+    sections = {s["key"]: s for s in report.rendered_data["formSections"]}
+    (ni,) = sections["niContributions"]["rows"]
+    assert (ni["atLel"], ni["lelToPt"], ni["ptToUel"]) == (1118.0, 978.0, 3904.0)
+    other = {r["key"]: r for r in sections["otherDetails"]["rows"]}
+    assert other["statutoryPayments"]["value"] == "Nil"
+
+    p45 = _build_uk_p60_template(db, creator, approver, key="UK-P45-SPEC", report_type="P45")
+    leaver = service.generate_uk_employee_report(db, organization.id, p45.id, employee.id, date(2026, 9, 30))
+    guidance = [s for s in leaver.rendered_data["formSections"] if s["key"] == "employeeGuidance"]
+    assert guidance and guidance[0]["kind"] == "text" and "new employer" in guidance[0]["text"]
+
+
+def test_uk_specimen_fps_and_pension_schedule_form_pages(db, organization):
+    """FPS: masked NI number, taxable pay and tax for the tax year to date; pension schedule: qualifying earnings
+    (pay minus the 520 monthly lower limit), rates and a row total, with non-members listed in the note. Both print."""
+    import io
+
+    from pypdf import PdfReader
+
+    from app.modules.payroll import uk_ca_form_pdf
+
+    creator = _make_user(db, "creator_ukspec2@test.example.com")
+    approver = _make_user(db, "approver_ukspec2@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    templates = {t: _seed_uk_template(db, t, creator, approver) for t in ("FPS", "UK_PENSION_AE")}
+    a = _uk_employee(db, organization.id, "UKSP2", "Oliver Smith", pay_frequency="Monthly")
+    b = _uk_employee(db, organization.id, "UKSP3", "Amelia Jones", pay_frequency="Monthly")
+    _uk_payslip(db, organization.id, a, date(2026, 7, 31))
+    run, _ = _uk_payslip(db, organization.id, a, date(2026, 8, 31), employee_pension=124, employer_pension=74.4)
+    from app.modules.payroll.models import PayslipItem
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=b.id, organization_id=organization.id, employee_name=b.name,
+                       country_code="UK", gross_pay=2000, tds=200, total_deductions=200, net_pay=1800))
+    db.commit()
+
+    fps = service.generate_report_from_template(db, organization.id, templates["FPS"].id, run.id,
+                                                reporting_period=run.period_label, actor_id=creator.id)
+    rows = {r["name"]: r for r in fps.rendered_data["formSections"][0]["rows"]}
+    assert rows["Oliver Smith"]["nino"] != "QQ123456C" and rows["Oliver Smith"]["nino"].endswith("6C")
+    assert (rows["Oliver Smith"]["taxablePayYtd"], rows["Oliver Smith"]["taxYtd"]) == (6000.0, 800.0)
+    assert rows["Oliver Smith"]["studentLoan"] == 20.0 and rows["Oliver Smith"]["niEmployer"] == 280.0
+    details = {d["key"]: d["value"] for d in fps.rendered_data["formDetails"]}
+    assert details["payeReference"] == "123/AB45678" and details["taxMonth"] == "Month 5" and details["employees"] == 2
+
+    pension = service.generate_report_from_template(db, organization.id, templates["UK_PENSION_AE"].id, run.id,
+                                                    reporting_period=run.period_label, actor_id=creator.id)
+    section = pension.rendered_data["formSections"][0]
+    oliver, total = section["rows"]
+    assert oliver["qualifyingEarnings"] == 2480.0 and oliver["total"] == 198.4 and oliver["employerPct"] is not None
+    assert total["name"] == "Total" and total["total"] == 198.4
+    assert "Amelia Jones" in section["note"]
+
+    for report in (fps, pension):
+        text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(
+            uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report))).pages)
+        assert "Oliver Smith" in text and "Internal working copy" in text

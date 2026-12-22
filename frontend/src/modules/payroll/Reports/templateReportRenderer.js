@@ -62,7 +62,8 @@ function reportFilenameBase(generatedReport) {
 // uk_ca_form_pdf.FORMS). For these, "PDF" means the form itself; the plain
 // table export below only lists the template's fields.
 export const INDIA_FORM_TYPES = ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138"];
-export const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A"];
+export const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "FPS", "EPS", "UK_PAYE_PAYMENT", "UK_PENSION_AE",
+  "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A"];
 
 export function formPdfRegion(generatedReport) {
   const type = generatedReport?.reportType;
@@ -303,8 +304,11 @@ export function buildReportSections(generatedReport) {
   // UK / Canada certificates (P45, P60, T4, RL-1, ROE) describe their own
   // details and sections, in the order of the official form.
   (rendered.formDetails || []).forEach((d) => details.push({ key: d.key, label: d.label, type: d.type, value: d.value }));
+  const textNotes = [];
   (rendered.formSections || []).forEach((s) => {
-    if (s.kind === "rows") {
+    if (s.kind === "text") {
+      textNotes.push(`${s.title}: ${s.text}`);
+    } else if (s.kind === "rows") {
       blocks.push({ key: s.key, title: s.title, rows: s.rows || [] });
     } else if (Array.isArray(s.rows) && s.rows.length > 0) {
       sections.push({ key: s.key, title: s.title, columns: toColumns(s.columns || []), rows: s.rows, note: s.note });
@@ -317,7 +321,7 @@ export function buildReportSections(generatedReport) {
     partB,
     partBNotRecorded: (rendered.employees || []).length > 0 && "partA" in first && !first.partB,
     validation: rendered.validation || [],
-    notes: rendered.notes || [],
+    notes: [...(rendered.notes || []), ...textNotes],
   };
 }
 

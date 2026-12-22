@@ -103,7 +103,7 @@ def _previous(records: list) -> tuple:
 
 
 def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: dict, employer_ids: dict,
-                  records: Optional[list] = None) -> dict:
+                  records: Optional[list] = None, ni_bands: Optional[dict] = None, statutory_pay=None) -> dict:
     """formDetails / formSections in the sample's order (P60 page 4, P45 page 5).
     Every figure is a total of finalized payslips or a value already on the
     employee record; anything not stored says "Not recorded", never 0."""
@@ -142,16 +142,22 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                         ["lelToPt", "Earnings above LEL up to PT", "currency"],
                         ["ptToUel", "Earnings above PT up to UEL", "currency"],
                         ["contributions", "Employee's contributions", "currency"]],
-            # The LEL / PT / UEL earnings are not stored per payslip yet (Phase 3, D1).
-            "rows": [{"niLetter": ni_letter, "atLel": NOT_RECORDED, "lelToPt": NOT_RECORDED, "ptToUel": NOT_RECORDED,
+            # Earnings bands: each payslip's pay against that period's LEL / PT / UEL (ni_earnings_bands); "Not recorded"
+            # only when the caller could not work them out.
+            "rows": [{"niLetter": ni_letter,
+                      **({"atLel": ni_bands["atLel"], "lelToPt": ni_bands["lelToPt"], "ptToUel": ni_bands["ptToUel"]} if ni_bands
+                         else {"atLel": NOT_RECORDED, "lelToPt": NOT_RECORDED, "ptToUel": NOT_RECORDED}),
                       "contributions": _money(items, "ni_employee")}],
+            "note": "LEL = Lower Earnings Limit, PT = Primary Threshold, UEL = Upper Earnings Limit, per pay period.",
         })
         plan = _loan_plan(employee)
         sections.append({
             "key": "otherDetails", "title": "Other details", "kind": "rows",
             "rows": [
                 {"key": "finalTaxCode", "label": "Final tax code", "value": tax_code},
-                {"key": "statutoryPayments", "label": "Statutory payments included in pay above", "value": NOT_RECORDED},
+                {"key": "statutoryPayments", "label": "Statutory payments included in pay above",
+                 **({"type": "currency", "value": round(float(statutory_pay), 2)} if statutory_pay else
+                    {"value": "Nil" if statutory_pay is not None else NOT_RECORDED})},
                 {"key": "studentLoan", "label": f"Student loan deductions{f' ({plan})' if plan else ''}", "type": "currency",
                  "value": _money(items, "study_loan_deduction")},
                 {"key": "postgradLoan", "label": "Postgraduate loan deductions", "type": "currency",
@@ -187,6 +193,12 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                 {"key": "postgradLoan", "label": "Postgraduate loan deductions to continue",
                  "value": "Yes" if getattr(employee, "has_postgrad_loan", False) else "No"},
             ],
+        })
+        sections.append({
+            "key": "employeeGuidance", "title": "What the employee should do", "kind": "text",
+            "text": "Give Parts 2 and 3 to your new employer. If you do not have a new job straight away, keep the form safe and "
+                    "use Part 1A if you claim Jobseeker's Allowance or tax back. If you cannot provide a P45 to a new employer, "
+                    "they will ask you to complete a starter checklist instead.",
         })
         signatory = ", ".join(v for v in (employer_ids.get("signatory_name"), employer_ids.get("signatory_title")) if v)
         sections.append({
@@ -317,4 +329,79 @@ def p11d_sections(benefits: list, employees: dict, class_1a: dict) -> dict:
             {"key": "p11db", "title": "P11D(b) — employer return of Class 1A NICs", "kind": "rows",
              "rows": p11db},
         ],
+    }
+
+
+# ── Specimen pack (2026-12-22): NI earnings bands, FPS and pension schedule pages ──
+def ni_earnings_bands(pays_and_limits: list) -> dict:
+    """The P60's NI earnings bands for a year: for each payslip, its pay against that period's limits (report_period_limits),
+    summed. At the LEL: the LEL itself once pay reaches it; LEL to PT and PT to UEL: the pay inside each band."""
+    at_lel = lel_pt = pt_uel = Decimal("0")
+    for pay, limits in pays_and_limits:
+        pay = Decimal(str(pay or 0))
+        if pay < limits["lel"]:
+            continue
+        at_lel += limits["lel"]
+        lel_pt += max(Decimal("0"), min(pay, limits["pt"]) - limits["lel"])
+        pt_uel += max(Decimal("0"), min(pay, limits["uel"]) - limits["pt"])
+    return {"atLel": _round(at_lel), "lelToPt": _round(lel_pt), "ptToUel": _round(pt_uel)}
+
+
+def qualifying_earnings(pay, limits: dict) -> Decimal:
+    """Auto-enrolment qualifying earnings for one pay period: pay inside the qualifying-earnings band."""
+    pay = Decimal(str(pay or 0))
+    return max(Decimal("0"), min(pay, limits["qeUpper"]) - limits["qeLower"]).quantize(Decimal("0.01"))
+
+
+def fps_sections(run, rows: list, employer_ids: dict, tax_year: str, tax_month: Optional[int], frequency: Optional[str]) -> dict:
+    """The FPS page (specimen page 7): employer header and one line per employee. `rows` are dicts already worked out by the
+    caller: nino (masked), name, payThisPeriod, taxablePayYtd, taxYtd, niEmployee, niEmployer, studentLoan, leavingDate.
+    Zoiko produces the figures; it does not send the FPS to HMRC."""
+    from app.modules.payroll.service import employer_reference_value
+    money = lambda key, label: [key, label, "currency"]
+    return {
+        "formDetails": [
+            {"key": "payeReference", "label": "Employer PAYE reference", "value": employer_reference_value("paye_reference", employer_ids)},
+            {"key": "accountsOfficeReference", "label": "Accounts Office reference",
+             "value": employer_reference_value("accounts_office_reference", employer_ids)},
+            {"key": "taxYear", "label": "Tax year", "value": tax_year},
+            {"key": "taxMonth", "label": "Tax month", "value": f"Month {tax_month}" if tax_month else None},
+            {"key": "payDate", "label": "Pay date", "value": run.pay_date.isoformat() if run.pay_date else None},
+            {"key": "frequency", "label": "Payment frequency", "value": frequency},
+            {"key": "employees", "label": "Number of employees", "value": len(rows)},
+            {"key": "submission", "label": "Submission", "value": "Not sent by Zoiko - submit through your RTI software"},
+        ],
+        "formSections": [{
+            "key": "employees", "title": "Employee payment details", "kind": "table",
+            "columns": [["nino", "NI no.", "text"], ["name", "Name", "text"], money("payThisPeriod", "Pay this period"),
+                        money("taxablePayYtd", "Taxable pay YTD"), money("taxYtd", "Tax YTD"), money("niEmployee", "Employee NIC"),
+                        money("niEmployer", "Employer NIC"), money("studentLoan", "Student loan"), ["leavingDate", "Leaving date", "date"]],
+            "rows": rows,
+            "note": "Each line also carries the tax code, NI category, pay frequency and starter details held on the employee. "
+                    "Taxable pay is the pay income tax was worked out on.",
+        }],
+    }
+
+
+def pension_sections(run, rows: list, skipped: list) -> dict:
+    """The auto-enrolment contribution schedule page (specimen page 10). `rows`: nino (masked), name, grossPay,
+    qualifyingEarnings, employeePct, employerPct, employee, employer, total. `skipped`: names with no contribution."""
+    money = lambda key, label: [key, label, "currency"]
+    total = lambda key: _round(sum(Decimal(str(r[key] or 0)) for r in rows))
+    table = rows + [{"nino": None, "name": "Total", "grossPay": None, "qualifyingEarnings": None, "employeePct": None,
+                     "employerPct": None, "employee": total("employee"), "employer": total("employer"), "total": total("total")}]
+    note = "Contributions must reach the provider by the 22nd of the month after deduction (electronic payment)."
+    if skipped:
+        note += " Not shown (no pension contribution this period - opted out or not enrolled): " + ", ".join(skipped) + "."
+    return {
+        "formDetails": [{"key": "payDate", "label": "Pay date", "value": run.pay_date.isoformat() if run.pay_date else None},
+                        {"key": "period", "label": "Pay period", "value": run.period_label}],
+        "formSections": [{
+            "key": "contributions", "title": "Auto-enrolment contribution schedule", "kind": "table",
+            "columns": [["nino", "NI no.", "text"], ["name", "Name", "text"], money("grossPay", "Gross pay"),
+                        money("qualifyingEarnings", "Qualifying earnings"), ["employeePct", "Employee %", "number"],
+                        ["employerPct", "Employer %", "number"], money("employee", "Employee"), money("employer", "Employer"),
+                        money("total", "Total")],
+            "rows": table, "note": note,
+        }],
     }
