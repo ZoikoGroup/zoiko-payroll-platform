@@ -397,6 +397,10 @@ def fps_sections(run, rows: list, employer_ids: dict, tax_year: str, tax_month: 
             "rows": rows,
             "note": "Each line also carries the tax code, NI category, pay frequency and starter details held on the employee. "
                     "Taxable pay is the pay income tax was worked out on.",
+        }, {
+            "key": "declaration", "title": "Declaration", "kind": "text",
+            "text": "The employer confirms that the information in this Full Payment Submission is correct and complete to the "
+                    "best of their knowledge, and is sent to HMRC on or before each pay date.",
         }],
     }
 

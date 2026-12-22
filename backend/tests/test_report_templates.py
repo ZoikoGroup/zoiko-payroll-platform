@@ -3935,6 +3935,7 @@ def test_uk_specimen_fps_and_pension_schedule_form_pages(db, organization):
     fps = service.generate_report_from_template(db, organization.id, templates["FPS"].id, run.id,
                                                 reporting_period=run.period_label, actor_id=creator.id)
     rows = {r["name"]: r for r in fps.rendered_data["formSections"][0]["rows"]}
+    assert fps.rendered_data["formSections"][-1]["key"] == "declaration"
     assert rows["Oliver Smith"]["nino"] != "QQ123456C" and rows["Oliver Smith"]["nino"].endswith("6C")
     assert (rows["Oliver Smith"]["taxablePayYtd"], rows["Oliver Smith"]["taxYtd"]) == (6000.0, 800.0)
     assert rows["Oliver Smith"]["studentLoan"] == 20.0 and rows["Oliver Smith"]["niEmployer"] == 280.0

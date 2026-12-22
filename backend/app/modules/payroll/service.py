@@ -14995,7 +14995,8 @@ def _uk_ea_eligibility(db: Session, organization_id: int, tax_year: str, claimed
     above = {item.employee_id for item, _r, _w in report_finalized_payslips(db, organization_id, start, start.replace(
         year=start.year + 1, day=5), country_codes=("UK", "GB")) if (item.employer_ni or 0) > 0}
     if len(above) == 1:
-        only = db.query(PayrollEmployee).filter(PayrollEmployee.id == next(iter(above))).first()
+        from app.core.authz.scopes import organization_scoped
+        only = organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.id == next(iter(above))).first()
         if only is not None and getattr(only, "is_director", False):
             return "Not eligible - the only employee paid above the Secondary Threshold is a director"
     text = "Eligible on the payroll held" if above else "No employer NI yet this tax year"
@@ -15031,7 +15032,8 @@ def _uk_run_form_sections(db: Session, organization_id: int, template, run, item
     """FPS and auto-enrolment pension schedule pages (specimen pages 7 and 10) for one run, from its own payslips."""
     from app.modules.payroll import uk_reports
     from app.modules.payroll.employee_validation import mask_identifier
-    employees = {e.id: e for e in db.query(PayrollEmployee).filter(
+    from app.core.authz.scopes import organization_scoped
+    employees = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id).filter(
         PayrollEmployee.id.in_([i.employee_id for i in items])).all()} if items else {}
     nino = lambda e: mask_identifier(((getattr(e, "compliance_fields", None) or {}).get("nino") or "").strip() or None) if e else None
     on = run.pay_date or run.period_end

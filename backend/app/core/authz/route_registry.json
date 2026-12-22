@@ -5851,6 +5851,7 @@
     "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_leave_requests",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
     "payroll_statutory_records",
@@ -5877,6 +5878,7 @@
     "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_leave_requests",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
     "payroll_statutory_records",
@@ -5903,6 +5905,7 @@
     "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_leave_requests",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
     "payroll_statutory_records",
@@ -6434,6 +6437,7 @@
     "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_leave_requests",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
     "payroll_statutory_records",
@@ -7926,7 +7930,8 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -8410,6 +8415,7 @@
     "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_leave_requests",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
     "payroll_statutory_records",
@@ -8516,6 +8522,7 @@
     "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_leave_requests",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
     "payroll_statutory_records",
@@ -25386,6 +25393,7 @@
     "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_leave_requests",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
     "payroll_statutory_records",
@@ -25687,6 +25695,7 @@
     "payroll_employee_benefit_valuations",
     "payroll_employees",
     "payroll_generated_reports",
+    "payroll_leave_requests",
     "payroll_salary_tds_claims",
     "payroll_salary_tds_declarations",
     "payroll_statutory_records",
@@ -25713,7 +25722,8 @@
     "organization_ytd_accumulators",
     "payroll_employees",
     "payroll_generated_reports",
-    "payslip_items"
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
@@ -25754,6 +25764,7 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_generated_reports",
+    "payroll_statutory_records",
     "payslip_items",
     "payslip_revisions"
    ],
@@ -25775,7 +25786,9 @@
    "note": null,
    "scan_worker_tables": [
     "payroll_generated_reports",
-    "payslip_items"
+    "payroll_statutory_records",
+    "payslip_items",
+    "payslip_revisions"
    ],
    "overridden": false
   },
