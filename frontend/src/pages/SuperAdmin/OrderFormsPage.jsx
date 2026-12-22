@@ -1,3 +1,5 @@
+import { IncludeTestToggle, TestBadge } from "../../components/superAdmin/TestOrgControls";
+import SendConfirmDialog from "../../components/superAdmin/SendConfirmDialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle, Building2, CalendarClock, ChevronRight, CircleDollarSign, FileCheck2, FileSignature, Loader2, Plus,
@@ -22,6 +24,8 @@ import { useSearchInput } from "../../utils/useSearchInput";
 
 const STATUS_FILTERS = [
   { key: "all", label: "All" },
+  { key: "draft", label: "Draft" },
+  { key: "sent", label: "Sent (awaiting signature)" },
   { key: "active", label: "Active" },
   { key: "expiring", label: "Ending soon" },
   { key: "expired", label: "Term ended" },
@@ -76,10 +80,13 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
   const org = orgs?.find((o) => o.organization_id === Number(orgId)) || null;
   const { errors, warnings } = validateTerms(terms, { countriesInUse: org?.countries_in_use });
   const allErrors = { ...errors, ...(org ? {} : { organization: "Choose the organization." }) };
+  const [showTest, setShowTest] = useState(false);
   const filteredOrgs = useMemo(() => {
-    const list = (orgs || []).filter((o) => matchesSearch(orgQuery, [o.organization_name, o.organization_code]));
+    const seen = new Set();
+    const list = (orgs || []).filter((o) => (showTest || !o.is_test_org) && !seen.has(o.organization_id) && seen.add(o.organization_id)
+      && matchesSearch(orgQuery, [o.organization_name, o.organization_code]));
     return [...list].sort((a, b) => Number(b.eligible) - Number(a.eligible));
-  }, [orgs, orgQuery]);
+  }, [orgs, orgQuery, showTest]);
 
   function chooseOrg(o) {
     setOrgId(String(o.organization_id));
@@ -101,6 +108,10 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
     setStep("review");
   }
 
+  const [confirmSendNow, setConfirmSendNow] = useState(false);
+  const [confirmRecord, setConfirmRecord] = useState(false);   // A1: "Record as signed" emails the order form
+  const [recordSend, setRecordSend] = useState(false);   // A1: recipients confirmation before emailing
+
   async function saveDraft(sendNow) {
     const payload = payloadFromTerms(terms);
     setBusy(true);
@@ -118,13 +129,14 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
     }
   }
 
-  async function submit(override = null) {
+  async function submit(override = null, sendEmail = recordSend) {
     const payload = payloadFromTerms(terms);
+    setRecordSend(sendEmail);
     setBusy(true);
     try {
       await createOrderForm(org.organization_id, override
-        ? { ...payload, override_country_limit: true, override_reason: override }
-        : payload);
+        ? { ...payload, send_email: sendEmail, override_country_limit: true, override_reason: override }
+        : { ...payload, send_email: sendEmail });
       if (file) {
         try {
           await uploadSignedContract(org.organization_id, file);
@@ -157,7 +169,10 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
           <form onSubmit={review} className="space-y-4">
             <section className="rounded-xl border border-border bg-background/40 p-4">
               <h3 className="text-sm font-semibold text-foreground">Organization</h3>
-              <p className="mt-0.5 text-xs text-foreground-muted">Organizations already paying by card, or with an order form on file, cannot be chosen.</p>
+              <p className="mt-0.5 text-xs text-foreground-muted">Organizations that already pay by card or have an order form are shown greyed out with the reason.</p>
+              <label className="mt-1 inline-flex items-center gap-2 text-xs text-foreground-secondary">
+                <input type="checkbox" checked={showTest} onChange={(e) => setShowTest(e.target.checked)} /> Include test organizations
+              </label>
               <div className="relative mt-3">
                 <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted" />
                 <input
@@ -186,6 +201,7 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
                       <span className="block truncate text-sm font-medium text-foreground">{o.organization_name}</span>
                       <span className="block truncate text-[11px] text-foreground-muted">
                         {[o.organization_code, o.country, `${o.countries_in_use} countr${o.countries_in_use === 1 ? "y" : "ies"} in use`].filter(Boolean).join(" · ")}
+                        {o.is_test_org && " · TEST"}
                         {!o.eligible && ` · ${o.block_reason}`}
                       </span>
                     </span>
@@ -245,11 +261,21 @@ function RecordOrderFormDialog({ onClose, onRecorded }) {
             <div className="flex justify-end gap-3">
               <button type="button" onClick={() => setStep("edit")} disabled={busy} className={ghostBtn}>Back</button>
               <button type="button" onClick={() => saveDraft(false)} disabled={busy} className={ghostBtn}>Save as draft</button>
-              <button type="button" onClick={() => saveDraft(true)} disabled={busy} className={ghostBtn}>Save and send</button>
-              <button type="button" onClick={() => submit()} disabled={busy} className={primaryBtn}>
+              <button type="button" onClick={() => setConfirmSendNow(true)} disabled={busy} className={ghostBtn}>Save and send</button>
+              <button type="button" onClick={() => setConfirmRecord(true)} disabled={busy} className={primaryBtn}>
                 {busy && <Loader2 size={15} className="animate-spin" />} Record as signed (activate)
               </button>
             </div>
+            {confirmRecord && (
+              <SendConfirmDialog title={`Record ${terms.contract_reference || "the order form"} as signed and email it to ${org.organization_name}?`}
+                organizationId={org.organization_id} confirmLabel="Activate & email"
+                onConfirm={() => submit(null, true)} onSkip={() => submit(null, false)} onClose={() => setConfirmRecord(false)} />
+            )}
+            {confirmSendNow && (
+              <SendConfirmDialog title={`Send order form ${terms.contract_reference || ""} to ${org.organization_name}?`}
+                organizationId={org.organization_id} confirmLabel="Save and send"
+                onConfirm={() => saveDraft(true)} onClose={() => setConfirmSendNow(false)} />
+            )}
           </div>
         )}
       </Modal>
@@ -268,11 +294,12 @@ export default function OrderFormsPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [recording, setRecording] = useState(false);
   const [openOrgId, setOpenOrgId] = useState(null);
+  const [includeTest, setIncludeTest] = useState(false);   // A3
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listOrderForms();
+      const res = await listOrderForms({ include_test: includeTest || undefined });
       setRows(res.order_forms || []);
       setLoaded(true);
     } catch (err) {
@@ -280,7 +307,7 @@ export default function OrderFormsPage() {
     } finally {
       setLoading(false);
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [includeTest]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load(); }, [load]); // eslint-disable-line react-hooks/set-state-in-effect
 
@@ -290,6 +317,11 @@ export default function OrderFormsPage() {
     c.active += c.expiring; // "Active" includes contracts ending soon
     return c;
   }, [rows]);
+  const attention = useMemo(() => ({
+    uninvoiced: rows.filter((r) => r.uninvoiced).length,
+    due: rows.filter((r) => r.invoice_due).length,
+    noPdf: rows.filter((r) => r.signed_pdf_missing && !["ended", "draft", "sent"].includes(r.status)).length,
+  }), [rows]);
   const matchesStatus = (r) => statusFilter === "all" || r.status === statusFilter
     || (statusFilter === "active" && r.status === "expiring");
 
@@ -306,13 +338,13 @@ export default function OrderFormsPage() {
 
   const filtered = useMemo(() => {
     return rows.filter((r) => matchesStatus(r)
-      && matchesSearch(keywordQuery, [r.organization_name, r.organization_code, r.contract_reference]));
+      && matchesSearch(keywordQuery, [r.organization_name, r.organization_code, r.contract_reference, r.order_form_number]));
   }, [rows, keywordQuery, statusFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openRow = rows.find((r) => r.organization_id === openOrgId) || null;
   const moneyLines = (byCurrency) => {
     const entries = Object.entries(byCurrency);
-    return entries.length ? entries.map(([c, v]) => <span key={c} className="block">{money(v, c)}</span>) : "—";
+    return entries.length ? entries.map(([c, v]) => <span key={c} className="block">{money(v, c)}</span>) : money(0, "USD");   // B7: "0", never "—"
   };
 
   return (
@@ -342,8 +374,9 @@ export default function OrderFormsPage() {
           >
             <RefreshCcw size={15} className={loading ? "animate-spin" : ""} /> Refresh
           </button>
-          <button type="button" onClick={() => setRecording(true)} className={primaryBtn}>
-            <Plus size={16} /> Record order form
+          <IncludeTestToggle checked={includeTest} onChange={setIncludeTest} />
+            <button type="button" onClick={() => setRecording(true)} className={primaryBtn}>
+            <Plus size={16} /> New order form
           </button>
         </div>
       </div>
@@ -362,6 +395,15 @@ export default function OrderFormsPage() {
         <Kpi icon={CircleDollarSign} label="Contract value per year (active)">{moneyLines(totals.annual)}</Kpi>
         <Kpi icon={AlertTriangle} label="Outstanding contract invoices" tone="warning">{moneyLines(totals.outstanding)}</Kpi>
       </div>
+
+      {(attention.uninvoiced > 0 || attention.due > 0 || attention.noPdf > 0) && (
+        <div role="status" className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-1 rounded-xl border border-warning/40 bg-warning-light px-4 py-3 text-sm text-foreground">
+          <b>Needs attention</b>
+          {attention.uninvoiced > 0 && <span><b>{attention.uninvoiced}</b> uninvoiced contract{attention.uninvoiced === 1 ? "" : "s"} (running, nothing invoiced yet)</span>}
+          {attention.due - attention.uninvoiced > 0 && <span><b>{attention.due - attention.uninvoiced}</b> invoice{attention.due - attention.uninvoiced === 1 ? "" : "s"} due for the next period</span>}
+          {attention.noPdf > 0 && <span><b>{attention.noPdf}</b> without a signed PDF</span>}
+        </div>
+      )}
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {STATUS_FILTERS.map((f) => (
@@ -392,7 +434,7 @@ export default function OrderFormsPage() {
             <thead className="bg-background text-left text-xs text-foreground-muted">
               <tr>
                 <th className="px-4 py-3">Organization</th>
-                <th className="px-4 py-3">Contract</th>
+                <th className="px-4 py-3">Order form</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3">Term</th>
                 <th className="px-4 py-3">Price</th>
@@ -417,12 +459,20 @@ export default function OrderFormsPage() {
                     className="cursor-pointer border-t border-border-light hover:bg-surface-muted/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
                   >
                     <td className="px-4 py-3">
-                      <p className="font-medium text-foreground">{r.organization_name}</p>
+                      <p className="font-medium text-foreground">{r.organization_name}<TestBadge show={r.is_test_org} /></p>
                       <p className="text-xs text-foreground-muted">{r.organization_code}</p>
                     </td>
                     <td className="px-4 py-3">
-                      <p className="text-foreground-secondary">{r.contract_reference}</p>
-                      <p className="text-xs text-foreground-muted">{r.has_signed_contract ? "Signed PDF on file" : "No signed PDF"}</p>
+                      <p className="font-mono text-xs font-semibold text-foreground">{r.order_form_number || "Number issued when sent"}</p>
+                      {r.contract_reference && <p className="text-xs text-foreground-muted" title="The customer's own reference">Customer ref: {r.contract_reference}</p>}
+                      {r.signed_pdf_missing
+                        ? <span className="mt-0.5 inline-flex rounded-full bg-error/10 px-2 py-0.5 text-[11px] font-semibold text-error" title="Upload the customer-signed PDF in the contract drawer. Nothing is blocked.">Signed PDF missing</span>
+                        : <p className="text-xs text-foreground-muted">{r.has_signed_contract ? "Signed PDF on file" : ""}</p>}
+                      {r.invoice_due && (
+                        <span className="mt-0.5 ml-1 inline-flex rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-semibold text-warning">
+                          {r.invoice_due_reason === "never_invoiced" ? "Never invoiced" : "Invoice due"}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <StatusPill status={meta.pill} label={meta.label} />
@@ -459,7 +509,7 @@ export default function OrderFormsPage() {
               <>
                 <p className="text-sm font-medium text-foreground">No order forms yet</p>
                 <p className="text-xs text-foreground-muted">Record a signed Enterprise contract to make an organization active on its terms.</p>
-                <button type="button" onClick={() => setRecording(true)} className={`${primaryBtn} mt-2`}><Plus size={16} /> Record order form</button>
+                <button type="button" onClick={() => setRecording(true)} className={`${primaryBtn} mt-2`}><Plus size={16} /> New order form</button>
               </>
             ) : (
               <>

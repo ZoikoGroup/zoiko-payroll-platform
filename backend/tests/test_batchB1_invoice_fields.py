@@ -177,8 +177,10 @@ def test_invoice_numbers_are_unique():
 
 def test_marking_a_manual_invoice_paid_records_the_paid_date():
     org, inv = _org()
-    out = mark_invoice_paid(_db, org.id, inv.id, actor_user_id=_super.id, paid_on=date(2026, 12, 1))
-    assert out.status == "PAID" and out.paid_at == datetime(2026, 12, 1)
+    today = date.today()
+    out, _receipt = mark_invoice_paid(_db, org.id, inv.id, actor_user_id=_super.id, paid_on=today, method="other",
+                                      reason="Confirmed by the customer", send_email=False)
+    assert out.status == "PAID" and out.paid_at == datetime(today.year, today.month, today.day)
 
 
 def test_invoice_lists_return_number_due_and_paid_dates(client, headers):

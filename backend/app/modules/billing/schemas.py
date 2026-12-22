@@ -578,6 +578,12 @@ class BillingCheckoutResponse(BaseModel):
     plan_changed: bool = False
     plan_code: Optional[str] = None
     message: Optional[str] = None
+    # Plan-change outcomes that are NOT an immediate change (plan_change.py):
+    payment_required: bool = False      # upgrade invoiced; the plan changes only when payment_url is paid
+    needs_card: bool = False            # no card on file; payment_url opens Stripe to add one
+    payment_url: Optional[str] = None
+    scheduled: bool = False             # downgrade scheduled for the period end
+    effective_on: Optional[str] = None
 
 
 class BillingCheckoutConfirmRequest(BaseModel):
@@ -627,7 +633,8 @@ class BillingCancelRequest(BaseModel):
 
 class EnterpriseOrderFormCreate(BaseModel):
     """Body for POST /super-admin/billing/organizations/{organization_id}/order-form."""
-    contract_reference: str = Field(..., min_length=1, max_length=100)
+    # E3: the customer's OWN reference, optional. The contract's ID is the auto ZP-OF number. Blank is stored as "-".
+    contract_reference: str = Field("-", max_length=100)
     negotiated_scale_limits: dict
     negotiated_price_terms: dict
     term_start: date
@@ -638,6 +645,8 @@ class EnterpriseOrderFormCreate(BaseModel):
     # reason, which is written to the billing audit log.
     override_country_limit: bool = False
     override_reason: Optional[str] = Field(None, max_length=500)
+    # A1: required when the form is recorded as signed (that path emails the customer); true / false.
+    send_email: Optional[bool] = None
 
 
 class EnterpriseOrderFormResponse(BaseModel):
@@ -696,6 +705,7 @@ class EnterpriseOrderFormChange(BaseModel):
     clear_term_end: bool = False
     override_country_limit: bool = False
     override_reason: Optional[str] = Field(None, max_length=500)
+    send_email: Optional[bool] = None    # A1: required - amend / renew email the customer
 
 
 class EnterpriseOrderFormEnd(BaseModel):
@@ -711,13 +721,18 @@ class ContractInvoiceCreate(BaseModel):
     amount: Optional[Decimal] = Field(None, gt=0)
     currency: Optional[str] = Field(None, min_length=3, max_length=3)
     note: Optional[str] = Field(None, max_length=300)
-    due_date: Optional[date] = None      # default: due on the day it is issued (no payment term is configured)
+    due_date: Optional[date] = None      # default: issue date + the contract's / default payment terms
+    due_date_reason: Optional[str] = Field(None, max_length=300)   # required when due_date differs from the terms
+    send_email: Optional[bool] = None    # A1: required - true emails the billing contacts, false issues silently
 
 
 class InvoiceMarkPaid(BaseModel):
     """POST .../invoices/{invoice_id}/mark-paid - a manual invoice was paid."""
-    paid_on: Optional[date] = None
+    paid_on: date
+    method: str = Field(..., description="bank_transfer | card | other")
     payment_reference: Optional[str] = Field(None, max_length=200)
+    reason: str = Field(..., min_length=5, max_length=500)
+    send_email: Optional[bool] = None
 
 
 class BillingRefundRequest(BaseModel):

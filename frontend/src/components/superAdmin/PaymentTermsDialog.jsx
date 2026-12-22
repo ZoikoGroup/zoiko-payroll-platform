@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import Modal from "../Modal";
+import SetByLine from "./SetByLine";
 import { getPaymentTerms, updatePaymentTerms } from "../../service/commandCenterService";
 
 // Zoiko-issued invoices fall due issue date + these days. Card invoices keep Stripe's due date.
@@ -21,7 +22,8 @@ export default function PaymentTermsDialog({ onClose, onSaved }) {
   const save = async (e) => {
     e.preventDefault();
     if (saving) return;
-    if (!/^\d+$/.test(days)) { setError("Enter a whole number of days."); return; }
+    if (!/^\d+$/.test(days) || Number(days) > 120) { setError("Enter a whole number of days from 0 to 120."); return; }
+    if (reason.trim().length < 5) { setError("Give a reason of at least 5 characters."); return; }
     setSaving(true);
     setError("");
     try {
@@ -41,8 +43,8 @@ export default function PaymentTermsDialog({ onClose, onSaved }) {
       {settings && (
         <form onSubmit={save} className="space-y-4">
           <label className="block text-sm font-medium text-foreground">
-            Default payment terms (days) <span className="font-normal text-warning">- {settings.status_note}</span>
-            <input type="number" min="0" max="365" value={days} onChange={(e) => setDays(e.target.value)}
+            Default payment terms (days, 0 to 120)
+            <input type="number" min="0" max="120" step="1" required value={days} onChange={(e) => setDays(e.target.value)}
                    className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground" />
           </label>
           <p className="text-xs text-foreground-muted">
@@ -51,10 +53,11 @@ export default function PaymentTermsDialog({ onClose, onSaved }) {
           </p>
           <label className="block text-sm font-medium text-foreground">
             Reason for the change
-            <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Finance confirmed 30 days"
+            <input required minLength={5} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Recorded in the audit trail"
                    className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground" />
           </label>
           {error && <p className="text-xs text-error">{error}</p>}
+          <SetByLine setBy={settings.set_by} />
           <div className="flex justify-end gap-3">
             <button type="button" onClick={onClose} className="rounded-lg border border-border px-3 py-2 text-sm">Cancel</button>
             <button type="submit" disabled={saving} className="rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Save</button>

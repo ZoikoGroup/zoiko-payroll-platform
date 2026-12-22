@@ -50,6 +50,8 @@ def build_entitlement_matrix(db: Session) -> dict:
     all_keys: dict[str, Optional[str]] = {}
     for f in db.query(BillingEntitlementFlag).all():
         flags_by_version.setdefault(f.plan_version_id, {})[f.feature_key] = f.limit_value
+    # C2/C3: legacy spellings (max_payroll_schedules) are the same entitlement as the canonical key.
+    flags_by_version = {vid: feature_keys.canonical_flags(flags) for vid, flags in flags_by_version.items()}
 
     keys = []
     seen = set()
@@ -80,6 +82,12 @@ def build_entitlement_matrix(db: Session) -> dict:
                               BillingPriceCatalogItem.component_type == plan.code,
                               BillingPriceCatalogItem.status.in_([CatalogItemStatus.DRAFT.value,
                                                                   CatalogItemStatus.APPROVED.value])).all()]
+        # C4: every LIVE price of this plan, one per currency, exactly as a Super Admin entered it (no conversion).
+        published_prices = [{"id": i.id, "currency": i.currency, "amount": str(i.unit_amount)}
+                            for i in db.query(BillingPriceCatalogItem).filter(
+                                BillingPriceCatalogItem.component_type == plan.code,
+                                BillingPriceCatalogItem.status == CatalogItemStatus.PUBLISHED.value)
+                            .order_by(BillingPriceCatalogItem.currency).all()]
         for v in versions:
             codes_with_versions.add(plan.code)
             flags = flags_by_version.get(v.id, {})
@@ -92,6 +100,7 @@ def build_entitlement_matrix(db: Session) -> dict:
                 "created_by_user_id": v.created_by_user_id, "approved_by_user_id": v.approved_by_user_id,
                 "published_by_user_id": v.published_by_user_id,
                 "pending_prices": pending_prices,
+                "published_prices": published_prices,
                 "note": ENTERPRISE_NOTE if plan.code == "ENTERPRISE" else None,
                 "cells": {k["key"]: cell_for(k["kind"], k["key"] in flags, flags.get(k["key"])) for k in keys},
             })

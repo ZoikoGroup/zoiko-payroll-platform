@@ -569,8 +569,8 @@ def test_checkout_refuses_org_with_enterprise_order_form(client):
 
     token = _login(client, "enterprise-admin@example.com")
     r = client.post("/api/billing/checkout", json={"plan_code": "PROFESSIONAL"}, headers=_auth(token))
-    assert r.status_code == 403, r.text
-    assert "enterprise order form" in r.text.lower()
+    assert r.status_code == 409, r.text
+    assert "set by your contract" in r.text.lower()
 
     db = SessionLocal()
     try:
@@ -825,7 +825,7 @@ def test_require_active_subscription_blocks_production_org_without_active_sub(cl
 
 def test_upgrade_whose_payment_fails_does_not_change_the_plan(client):
     """The plan only changes once the upgrade is paid: Stripe is asked to invoice and charge now
-    (error_if_incomplete); when the card is declined nothing changes at Stripe or locally."""
+    (pending_if_incomplete); when the card is declined nothing changes at Stripe or locally."""
     stripe_sub = MagicMock()
     stripe_sub.to_dict.return_value = {"id": "sub_FAKE_PAID", "items": {"data": [{"id": "si_FAKE_ITEM"}]}}
     with patch.object(stripe.Subscription, "retrieve", return_value=stripe_sub), \
@@ -836,7 +836,7 @@ def test_upgrade_whose_payment_fails_does_not_change_the_plan(client):
     assert r.status_code == 400, r.text
     assert "has not changed" in r.text
     assert modify.call_args.kwargs["proration_behavior"] == "always_invoice"
-    assert modify.call_args.kwargs["payment_behavior"] == "error_if_incomplete"
+    assert modify.call_args.kwargs["payment_behavior"] == "pending_if_incomplete"
     _db.expire_all()
     sub = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == _paid_org.id).one()
     assert sub.plan_version_id == _version.id                      # still on the old plan
@@ -852,7 +852,9 @@ def test_active_subscription_changes_plan_in_place_not_a_second_checkout(client)
     stripe_sub = MagicMock()
     stripe_sub.to_dict.return_value = {"id": "sub_FAKE_PAID", "items": {"data": [{"id": "si_FAKE_ITEM"}]}}
     with patch.object(stripe.Subscription, "retrieve", return_value=stripe_sub), \
-         patch.object(stripe.Subscription, "modify") as modify, \
+         patch.object(stripe.Subscription, "modify", return_value={      # paid: Stripe now shows the new price, nothing pending
+             "id": "sub_FAKE_PAID", "items": {"data": [{"id": "si_FAKE_ITEM", "price": {"id": "price_FAKE_BUSINESS"}}]},
+             "pending_update": None, "latest_invoice": {"id": "in_FAKE_UPGRADE", "status": "paid"}}) as modify, \
          patch.object(stripe.checkout.Session, "create") as session_create:
         token = _login(client, "paid-admin@example.com")
         r = client.post("/api/billing/checkout", json={"plan_code": "BUSINESS"}, headers=_auth(token))
@@ -864,7 +866,7 @@ def test_active_subscription_changes_plan_in_place_not_a_second_checkout(client)
     assert modify.call_args.args[0] == "sub_FAKE_PAID"
     assert modify.call_args.kwargs["items"] == [{"id": "si_FAKE_ITEM", "price": "price_FAKE_BUSINESS"}]
     assert modify.call_args.kwargs["proration_behavior"] == "always_invoice"      # upgrade: invoiced + charged now
-    assert modify.call_args.kwargs["payment_behavior"] == "error_if_incomplete"
+    assert modify.call_args.kwargs["payment_behavior"] == "pending_if_incomplete"
 
     _db.expire_all()
     sub = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == _paid_org.id).one()
@@ -1395,10 +1397,257 @@ def test_a_paid_upgrade_never_changes_the_plan_unless_the_payment_succeeds(clien
         token = _login(client, "paid-admin@example.com")
         r = client.post("/api/billing/checkout", json={"plan_code": "BUSINESS"}, headers=_auth(token))
     assert r.status_code == 400, r.text
-    assert modify.call_args.kwargs["payment_behavior"] == "error_if_incomplete"        # Stripe must collect it now
+    assert modify.call_args.kwargs["payment_behavior"] == "pending_if_incomplete"        # Stripe must collect it now
     _db.expire_all()
     sub = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == _paid_org.id).one()
     assert sub.plan_version_id == _version.id
     assert _db.query(BillingCommercialAuditEvent).filter(
         BillingCommercialAuditEvent.event_type == "SELF_SERVICE_PLAN_CHANGED").count() == changed_before
 
+
+
+def test_c7_super_admin_renames_existing_stripe_products_with_a_reason_and_an_audit_row(client):
+    """C7: an audited action renames "Core v2" products to the plan's display name; Prices are never touched."""
+    plan = plan_catalog.create_plan(db=_db, code="RENAMECHK", name="Renamechk", actor_user_id=_super.id)
+    version = plan_catalog.create_plan_version(db=_db, plan_id=plan.id, feature_set={"features": []}, scale_limits={},
+                                               actor_user_id=_super.id)
+    version.stripe_price_id = "price_RENAME_OLD"
+    _db.commit()
+    token = _login(client, _super.email)
+    from app.modules.billing.models import BillingPlan, BillingPlanVersion
+    names = {f"prod_{v.stripe_price_id}": p.name for v, p in _db.query(BillingPlanVersion, BillingPlan)
+             .join(BillingPlan, BillingPlan.id == BillingPlanVersion.plan_id).filter(
+                 BillingPlanVersion.stripe_price_id.isnot(None)).all()}
+    names["prod_price_RENAME_OLD"] = "Renamechk v2"                             # every other product is already clean
+    with patch.object(stripe.Price, "retrieve", side_effect=lambda pid: {"product": f"prod_{pid}"}), \
+         patch.object(stripe.Product, "retrieve", side_effect=lambda pid: {"id": pid, "name": names[pid]}), \
+         patch.object(stripe.Product, "modify") as modify, \
+         patch.object(stripe.Price, "modify") as price_modify:
+        preview = client.get("/api/super-admin/billing/stripe-products/renames", headers=_auth(token))
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["renames"] == [{"product_id": "prod_price_RENAME_OLD", "current_name": "Renamechk v2",
+                                              "new_name": "Renamechk", "plan_code": "RENAMECHK",
+                                              "plan_version_id": version.id, "plan_version": version.version}]
+        modify.assert_not_called()                                              # the preview changes nothing
+        assert client.post("/api/super-admin/billing/stripe-products/rename", json={"reason": ""},
+                           headers=_auth(token)).status_code == 422             # a reason is required
+        r = client.post("/api/super-admin/billing/stripe-products/rename",
+                        json={"reason": "Customers saw 'v2' at checkout"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert modify.call_args.args[0] == "prod_price_RENAME_OLD" and modify.call_args.kwargs["name"] == "Renamechk"
+    assert modify.call_args.kwargs["metadata"]["plan_version"] == str(version.version)
+    price_modify.assert_not_called()
+    audit = _db.query(BillingCommercialAuditEvent).filter(
+        BillingCommercialAuditEvent.event_type == "STRIPE_PRODUCTS_RENAMED").one()
+    assert audit.payload["reason"] == "Customers saw 'v2' at checkout" and audit.payload["stripe_mode"] == "test"
+
+
+# ── 2026-12-21: no plan change without payment (plan_change.py) ──────────
+
+def _events(org_id, event_type):
+    _db.expire_all()
+    return _db.query(BillingCommercialAuditEvent).filter(
+        BillingCommercialAuditEvent.organization_id == org_id,
+        BillingCommercialAuditEvent.event_type == event_type).order_by(BillingCommercialAuditEvent.id).all()
+
+
+def _stripe_sub_obj(sub_id, price_id="price_FAKE12345", **extra):
+    obj = MagicMock()
+    obj.to_dict.return_value = {"id": sub_id, "customer": "cus_FAKE", "items": {"data": [{"id": "si_X", "price": {"id": price_id}, "quantity": 1}]}, **extra}
+    return obj
+
+
+def test_upgrade_is_applied_only_after_the_payment_arrives(client):
+    """The upgrade is invoiced now with pending_if_incomplete. While the payment is pending the org stays on its old plan and gets a
+    pay link; the new plan arrives with the Stripe subscription update that follows the payment, with the invoice as the reference."""
+    org, sub = _make_org_with_admin("UPGPAY", "upgpay-admin@example.com", sub_status=SubscriptionStatus.ACTIVE.value,
+                                    stripe_sub_id="sub_FAKE_UPGPAY")
+    pending = {"id": "sub_FAKE_UPGPAY", "items": {"data": [{"id": "si_X", "price": {"id": "price_FAKE12345"}}]},
+               "pending_update": {"subscription_items": [{"price": {"id": "price_FAKE_BUSINESS"}}]},
+               "latest_invoice": {"id": "in_FAKE_UP1", "status": "open", "hosted_invoice_url": "https://pay.stripe.test/in_FAKE_UP1"}}
+    with patch.object(stripe.Subscription, "retrieve", return_value=_stripe_sub_obj("sub_FAKE_UPGPAY")), \
+         patch.object(stripe.Subscription, "modify", return_value=pending) as modify:
+        token = _login(client, "upgpay-admin@example.com")
+        r = client.post("/api/billing/checkout", json={"plan_code": "BUSINESS"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["payment_required"] is True and body["plan_changed"] is False
+    assert body["payment_url"] == "https://pay.stripe.test/in_FAKE_UP1" and "Payment needed" in body["message"]
+    assert modify.call_args.kwargs["payment_behavior"] == "pending_if_incomplete"
+    assert modify.call_args.kwargs["idempotency_key"]
+    _db.expire_all()
+    assert _db.query(BillingSubscription).filter(BillingSubscription.id == sub.id).one().plan_version_id == _version.id   # still the old plan
+    assert len(_events(org.id, "UPGRADE_PENDING_PAYMENT")) == 1
+    me = client.get("/api/billing/my-subscription", headers=_auth(token)).json()["commercial_state"]["plan_change"]
+    assert me["pending_upgrade"]["plan_code"] == "BUSINESS" and me["pending_upgrade"]["payment_url"].endswith("in_FAKE_UP1")
+
+    # The payment succeeds: Stripe updates the subscription to the new price.
+    paid = _stripe_sub_obj("sub_FAKE_UPGPAY", "price_FAKE_BUSINESS", status="active", latest_invoice="in_FAKE_UP1")
+    with patch.object(stripe.Subscription, "retrieve", return_value=paid):
+        w = _post_webhook(client, "customer.subscription.updated", {
+            "id": "sub_FAKE_UPGPAY", "status": "active", "items": {"data": [{"price": {"id": "price_FAKE_BUSINESS"}}]}},
+            event_id="evt_upgpay_paid_001")
+    assert w.status_code == 200, w.text
+    _db.expire_all()
+    assert _db.query(BillingSubscription).filter(BillingSubscription.id == sub.id).one().plan_version_id == _business_version.id
+    upgraded = _events(org.id, "PLAN_UPGRADED")
+    assert len(upgraded) == 1 and upgraded[0].payload["payment_reference"] == "in_FAKE_UP1"
+    me = client.get("/api/billing/my-subscription", headers=_auth(token)).json()["commercial_state"]["plan_change"]
+    assert me["pending_upgrade"] is None
+
+
+def test_a_subscription_update_with_a_pending_payment_never_applies_the_new_plan(client):
+    org, sub = _make_org_with_admin("UPGPEND", "upgpend-admin@example.com", sub_status=SubscriptionStatus.ACTIVE.value,
+                                    stripe_sub_id="sub_FAKE_UPGPEND")
+    state = {"id": "sub_FAKE_UPGPEND", "status": "active", "items": {"data": [{"price": {"id": "price_FAKE_BUSINESS"}}]},
+             "pending_update": {"subscription_items": []}}
+    with patch.object(stripe.Subscription, "retrieve", return_value=MagicMock(to_dict=MagicMock(return_value=state))):
+        w = _post_webhook(client, "customer.subscription.updated", state, event_id="evt_upgpend_001")
+    assert w.status_code == 200, w.text
+    _db.expire_all()
+    assert _db.query(BillingSubscription).filter(BillingSubscription.id == sub.id).one().plan_version_id == _version.id
+
+
+def test_a_paying_org_without_a_card_cannot_upgrade_and_is_sent_to_add_one(client):
+    org, sub = _make_org_with_admin("NOCARDUP", "nocardup-admin@example.com", sub_status=SubscriptionStatus.ACTIVE.value,
+                                    stripe_sub_id="sub_FAKE_NOCARD")
+    with patch.object(stripe.Subscription, "retrieve", return_value=_stripe_sub_obj("sub_FAKE_NOCARD")), \
+         patch.object(stripe.Customer, "retrieve", return_value={"id": "cus_FAKE", "invoice_settings": {}}), \
+         patch.object(stripe.PaymentMethod, "list", return_value={"data": []}), \
+         patch.object(stripe.billing_portal.Session, "create", return_value=MagicMock(url="https://portal.stripe.test/add")), \
+         patch.object(stripe.Subscription, "modify") as modify:
+        token = _login(client, "nocardup-admin@example.com")
+        r = client.post("/api/billing/checkout", json={"plan_code": "BUSINESS"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["needs_card"] is True and r.json()["plan_changed"] is False and r.json()["payment_url"].endswith("/add")
+    modify.assert_not_called()
+    _db.expire_all()
+    assert _db.query(BillingSubscription).filter(BillingSubscription.id == sub.id).one().plan_version_id == _version.id
+    assert len(_events(org.id, "PLAN_CHANGE_REFUSED")) == 1
+
+
+def test_a_downgrade_waits_for_the_end_of_the_period_and_can_be_cancelled(client):
+    org, sub = _make_org_with_admin("DOWNSCH", "downsch-admin@example.com", sub_status=SubscriptionStatus.ACTIVE.value,
+                                    stripe_sub_id="sub_FAKE_DOWN", version=_business_version)
+    current = _stripe_sub_obj("sub_FAKE_DOWN", "price_FAKE_BUSINESS", default_payment_method="pm_FAKE")
+    with patch.object(stripe.Subscription, "retrieve", return_value=current), \
+         patch.object(stripe.Subscription, "modify") as modify, \
+         patch.object(stripe.SubscriptionSchedule, "create", return_value={"id": "sched_FAKE", "phases": [{"start_date": 1700000000, "end_date": 1702600000}]}) as create, \
+         patch.object(stripe.SubscriptionSchedule, "modify") as sched_modify:
+        token = _login(client, "downsch-admin@example.com")
+        r = client.post("/api/billing/checkout", json={"plan_code": "PROFESSIONAL"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["scheduled"] is True and body["plan_changed"] is False and body["message"].startswith("Changes to Professional on ")
+    modify.assert_not_called()                                         # the subscription itself is untouched now
+    assert create.call_args.kwargs["idempotency_key"] and sched_modify.call_args.kwargs["idempotency_key"]
+    phases = sched_modify.call_args.kwargs["phases"]
+    assert phases[0]["items"][0]["price"] == "price_FAKE_BUSINESS" and phases[1]["items"][0]["price"] == "price_FAKE12345"
+    _db.expire_all()
+    row = _db.query(BillingSubscription).filter(BillingSubscription.id == sub.id).one()
+    assert row.plan_version_id == _business_version.id and row.scheduled_plan_version_id == _version.id   # entitlements unchanged now
+    assert len(_events(org.id, "DOWNGRADE_SCHEDULED")) == 1
+    state = client.get("/api/billing/my-subscription", headers=_auth(token)).json()["commercial_state"]["plan_change"]
+    assert state["scheduled_change"]["plan_code"] == "PROFESSIONAL"
+
+    # Stripe attaching the schedule must not wipe the scheduled change; a mid-period invoice must not apply it early.
+    with_schedule = {"id": "sub_FAKE_DOWN", "status": "active", "schedule": "sched_FAKE",
+                     "items": {"data": [{"price": {"id": "price_FAKE_BUSINESS"}}]}}
+    with patch.object(stripe.Subscription, "retrieve", return_value=MagicMock(to_dict=MagicMock(return_value=with_schedule))):
+        assert _post_webhook(client, "customer.subscription.updated", with_schedule, event_id="evt_down_sched_001").status_code == 200
+    _db.expire_all()
+    assert _db.query(BillingSubscription).filter(BillingSubscription.id == sub.id).one().scheduled_plan_version_id == _version.id
+
+    # Cancel the scheduled change.
+    with patch.object(stripe.Subscription, "retrieve", return_value=_stripe_sub_obj("sub_FAKE_DOWN", "price_FAKE_BUSINESS", schedule="sched_FAKE")), \
+         patch.object(stripe.SubscriptionSchedule, "release") as release:
+        c = client.post("/api/billing/my-subscription/scheduled-change/cancel", headers=_auth(token))
+    assert c.status_code == 200, c.text
+    release.assert_called_once()
+    assert release.call_args.kwargs["idempotency_key"]
+    _db.expire_all()
+    assert _db.query(BillingSubscription).filter(BillingSubscription.id == sub.id).one().scheduled_plan_version_id is None
+    assert len(_events(org.id, "SCHEDULED_CHANGE_CANCELLED")) == 1
+
+
+def test_a_mid_period_invoice_does_not_apply_a_waiting_downgrade_but_the_renewal_does(client):
+    org, sub = _make_org_with_admin("DOWNREN", "downren-admin@example.com", sub_status=SubscriptionStatus.ACTIVE.value,
+                                    stripe_sub_id="sub_FAKE_DOWNREN", version=_business_version)
+    sub.scheduled_plan_version_id = _version.id
+    _db.commit()
+    live = MagicMock()
+    live.__getitem__.side_effect = lambda k: {"items": {"data": [{"current_period_end": int(time.time()) + 86400 * 30}]}}[k]
+    def invoice(reason):
+        return {"id": f"in_{reason}", "subscription": "sub_FAKE_DOWNREN", "amount_paid": 5000, "billing_reason": reason,
+                "status": "paid", "parent": {"subscription_details": {"subscription": "sub_FAKE_DOWNREN"}}}
+    with patch.object(stripe.Subscription, "retrieve", return_value=live):
+        _post_webhook(client, "invoice.paid", invoice("subscription_update"), event_id="evt_downren_001")
+        _db.expire_all()
+        assert _db.query(BillingSubscription).filter(BillingSubscription.id == sub.id).one().plan_version_id == _business_version.id
+        _post_webhook(client, "invoice.paid", invoice("subscription_cycle"), event_id="evt_downren_002")
+    _db.expire_all()
+    row = _db.query(BillingSubscription).filter(BillingSubscription.id == sub.id).one()
+    assert row.plan_version_id == _version.id and row.scheduled_plan_version_id is None
+
+
+def test_a_trial_org_choosing_a_plan_goes_to_checkout_and_keeps_trial_entitlements(client):
+    org, sub = _make_org_with_admin("TRIALPAY", "trialpay-admin@example.com", sub_status=SubscriptionStatus.TRIALING.value,
+                                    workspace_type="EVALUATION")
+    with patch.object(stripe.checkout.Session, "create", return_value=MagicMock(url="https://checkout.stripe.test/c")) as create, \
+         patch.object(stripe.Subscription, "modify") as modify:
+        token = _login(client, "trialpay-admin@example.com")
+        r = client.post("/api/billing/checkout", json={"plan_code": "BUSINESS"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["checkout_url"] == "https://checkout.stripe.test/c" and r.json()["plan_changed"] is False
+    modify.assert_not_called()
+    assert create.call_args.kwargs["idempotency_key"]
+    _db.expire_all()
+    row = _db.query(BillingSubscription).filter(BillingSubscription.id == sub.id).one()
+    assert row.plan_version_id == _version.id and row.scheduled_plan_version_id is None      # nothing assigned before payment
+
+
+def test_a_contract_org_cannot_change_plan_and_the_page_says_why(client):
+    token = _login(client, "enterprise-admin@example.com")
+    r = client.post("/api/billing/checkout", json={"plan_code": "BUSINESS"}, headers=_auth(token))
+    assert r.status_code == 409 and "set by your contract" in r.text
+    assert r.json().get("detail") and _events(_enterprise_chk_org.id, "PLAN_CHANGE_REFUSED")
+    me = client.get("/api/billing/my-subscription", headers=_auth(token)).json()["commercial_state"]["plan_change"]
+    assert me["allowed"] is False and me["code"] == "PLAN_SET_BY_CONTRACT"
+    cancel = client.post("/api/billing/my-subscription/scheduled-change/cancel", headers=_auth(token))
+    assert cancel.status_code == 409
+
+
+def test_an_overdue_org_cannot_change_plan_until_it_pays(client):
+    org, sub = _make_org_with_admin("OVERDUE1", "overdue1-admin@example.com", sub_status=SubscriptionStatus.PAST_DUE.value,
+                                    stripe_sub_id="sub_FAKE_OVERDUE")
+    with patch.object(stripe.checkout.Session, "create") as create, patch.object(stripe.Subscription, "modify") as modify:
+        token = _login(client, "overdue1-admin@example.com")
+        r = client.post("/api/billing/checkout", json={"plan_code": "BUSINESS"}, headers=_auth(token))
+    assert r.status_code == 409 and "overdue" in r.text.lower()
+    create.assert_not_called(); modify.assert_not_called()
+
+
+def test_the_api_has_no_org_admin_route_that_assigns_a_plan_directly(client):
+    """Every write route an Org Admin can reach under /api/billing goes through Stripe. A new one must be reviewed on purpose."""
+    from app.main import app
+    routes = set()
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        if path.startswith("/api/billing/") and not path.startswith("/api/billing/webhooks"):
+            for m in (getattr(route, "methods", None) or ()):
+                if m in {"POST", "PUT", "PATCH", "DELETE"}:
+                    routes.add((m, path))
+    assert routes == {
+        ("POST", "/api/billing/checkout"), ("POST", "/api/billing/checkout/confirm"), ("POST", "/api/billing/start-trial"),
+        ("POST", "/api/billing/cancel"), ("POST", "/api/billing/my-subscription/billing-portal"),
+        ("POST", "/api/billing/my-subscription/scheduled-change/cancel"),
+        ("POST", "/api/billing/my-subscription/invoices/{invoice_id}/resend"),
+        ("POST", "/api/billing/my-notifications/read-all"), ("POST", "/api/billing/my-notifications/{notification_id}/read"),
+    }, routes
+    # start-trial never makes the chosen paid plan effective.
+    org, sub = _make_org_with_admin("NOPLAN", "noplan-admin@example.com")
+    token = _login(client, "noplan-admin@example.com")
+    client.post("/api/billing/start-trial", json={"plan_code": "BUSINESS", "plan_version_id": _business_version.id}, headers=_auth(token))
+    _db.expire_all()
+    row = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).first()
+    assert row is None or row.plan_version_id != _business_version.id

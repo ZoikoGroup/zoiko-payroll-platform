@@ -19,7 +19,8 @@ def _emp(db, org, code, **kw):
 
 
 def _call(fn, db, org):
-    return fn(organization_id=org.id, current_user=SimpleNamespace(id=7, role="org_admin"), db=db)
+    extra = {"confirm_org_name": org.organization_name} if fn.__name__.endswith("_create") else {}
+    return fn(organization_id=org.id, current_user=SimpleNamespace(id=7, role="org_admin"), db=db, **extra)
 
 
 def _flag(db, org):

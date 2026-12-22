@@ -233,11 +233,29 @@ def test_collected_and_outstanding_by_invoice_status():
     _invoice(org, sub, "VOID", "50.00")
     r = _report(jurisdiction="Testland Invoices")
     assert r["invoice_totals_by_currency"] == [
-        {"currency": "USD", "billed": "200.00", "paid": "100.00", "outstanding": "50.00", "overdue": "0"}
+        {"currency": "USD", "billed": "200.00", "paid": "100.00", "outstanding": "50.00", "overdue": "0",
+         "tax_billed": "0", "tax_collected": "0"}
     ]
     [row] = r["paying_subscriptions"]
     assert row["invoices_in_period"] == 5 and row["collected_in_period"] == [{"currency": "USD", "total": "100.00"}]
     assert {"PARTIALLY_REFUNDED", "DISPUTED"} <= set(r["filter_options"]["invoice_statuses"])
+
+
+def test_h3_revenue_is_net_of_tax_and_tax_is_shown_separately():
+    org = _org("Testland Taxed")
+    sub = _sub(org, _pro, stripe_id="sub_TAX")
+    for status in ("PAID", "OPEN"):
+        inv = BillingInvoice(organization_id=org.id, subscription_id=sub.id, status=status, total=Decimal("118.00"),
+                             subtotal=Decimal("100.00"), tax_amount=Decimal("18.00"), currency="USD",
+                             issued_at=datetime.utcnow() - timedelta(days=1))
+        _db.add(inv)
+    _db.commit()
+    r = _report(jurisdiction="Testland Taxed")
+    [t] = r["invoice_totals_by_currency"]
+    assert (t["billed"], t["paid"], t["outstanding"]) == ("200.00", "100.00", "100.00")        # net of the 18.00 tax each
+    assert (t["tax_billed"], t["tax_collected"]) == ("36.00", "18.00")
+    [row] = r["paying_subscriptions"]
+    assert row["collected_in_period"] == [{"currency": "USD", "total": "100.00"}]
 
 
 def test_failed_invoice_later_paid_becomes_paid():
@@ -305,3 +323,178 @@ def test_organization_filter_limits_every_number_to_one_org():
     assert only_a["invoice_totals_by_currency"][0]["paid"] == "40.00"
     assert {r["organization_id"] for r in only_a["paying_subscriptions"]} == {a.id}
     assert {"id": a.id, "name": a.organization_name} in only_a["filter_options"]["organizations"]
+
+
+def test_a3_test_orgs_are_excluded_from_kpis_unless_included():
+    """A3: an org a Super Admin flagged is_test_org is out of MRR, counts and lists by default."""
+    real = _org("Testland A3")
+    _sub(real, _business, stripe_id="sub_A3_REAL")
+    fake = _org("Testland A3")
+    fake.is_test_org = True
+    _db.commit()
+    _sub(fake, _business, stripe_id="sub_A3_TEST")
+
+    hidden = _report(jurisdiction="Testland A3")
+    assert hidden["active_subscriptions"] == 1 and hidden["paying_subscription_count"] == 1
+    assert hidden["mrr_by_currency"][0]["total"] == "200.00"
+    assert {r["organization_id"] for r in hidden["paying_subscriptions"]} == {real.id}
+
+    shown = _report(jurisdiction="Testland A3", include_test=True)
+    assert shown["active_subscriptions"] == 2 and shown["paying_subscription_count"] == 2 and shown["mrr_by_currency"][0]["total"] == "400.00"
+    flags = {r["organization_id"]: r["is_test_org"] for r in shown["paying_subscriptions"]}
+    assert flags == {real.id: False, fake.id: True}
+
+
+def test_a3_subscriptions_registry_hides_test_orgs_by_default():
+    from app.modules.super_admin.command_center_router import list_all_subscriptions
+
+    org = _org("Testland A3b")
+    org.is_test_org = True
+    _db.commit()
+    kw = dict(status=None, workspace_type=None, billing_classification=None, charge_enabled=None, dunning_stage=None,
+              country_limit=None, renewal=None, signup_path=None, search=org.organization_code, db=_db, _admin=_super)
+    assert list_all_subscriptions(include_test=False, **kw)["total"] == 0
+    rows = list_all_subscriptions(include_test=True, **kw)["subscriptions"]
+    assert [r["organization_id"] for r in rows] == [org.id] and rows[0]["is_test_org"] is True
+
+
+def test_b1_one_status_definition_for_both_pages():
+    """B1: a $0 plan is "free plan", not paying; an ended trial is not "in trial"; both pages agree."""
+    from app.modules.billing import status_definitions as sd
+    from app.modules.super_admin.command_center_router import list_all_subscriptions
+
+    free = _publish("FREEB1", "Free B1", "0.00")
+    paying_org, free_org = _org("Testland B1"), _org("Testland B1")
+    _sub(paying_org, _business, stripe_id="sub_B1_PAY")
+    _sub(free_org, free, stripe_id="sub_B1_FREE")
+
+    r = _report(jurisdiction="Testland B1")
+    assert r["segment_counts"]["paying"] == 1 and r["segment_counts"]["free_plan"] == 1
+    assert r["paying_subscription_count"] == 1                       # strictly paying
+    assert r["active_subscriptions"] == 2                       # old meaning: paying + free plan
+    assert r["mrr_by_currency"][0]["total"] == "200.00" and r["mrr_by_currency"][0]["subscriptions"] == 1
+    assert {row["organization_id"]: row["segment"] for row in r["paying_subscriptions"]} == {
+        paying_org.id: "paying", free_org.id: "free_plan"}
+
+    kw = dict(status=None, workspace_type=None, billing_classification=None, charge_enabled=None, dunning_stage=None,
+              country_limit=None, renewal=None, signup_path=None, include_test=False, db=_db, _admin=_super)
+    segs = {}
+    for org in (paying_org, free_org):
+        [row] = list_all_subscriptions(search=org.organization_code, **kw)["subscriptions"]
+        segs[org.id] = row["segment"]
+    assert segs == {paying_org.id: "paying", free_org.id: "free_plan"}   # the Subscriptions page agrees
+
+
+def test_b1_segment_rules():
+    from app.modules.billing import status_definitions as sd
+
+    assert sd.segment_for("ACTIVE", monthly_price="0") == sd.SEGMENT_FREE_PLAN
+    assert sd.segment_for("ACTIVE", monthly_price=None) == sd.SEGMENT_FREE_PLAN
+    assert sd.segment_for("ACTIVE", monthly_price="50") == sd.SEGMENT_PAYING
+    assert sd.segment_for("ACTIVE", is_contract=True, monthly_price="0") == sd.SEGMENT_CONTRACT
+    assert sd.segment_for("TRIALING") == sd.SEGMENT_IN_TRIAL
+    assert sd.segment_for("GRACE") == sd.segment_for("TRIAL_CLOSED") == sd.SEGMENT_TRIAL_ENDED
+    assert sd.segment_for("NONE") == sd.SEGMENT_NO_SUBSCRIPTION
+    assert sd.resolved_status("TRIALING", "CLOSED") == "TRIAL_CLOSED"
+    assert sd.plan_wording(segment=sd.SEGMENT_IN_TRIAL, effective_name="Core", chosen_name="Professional") == "Trial (Core) · chose Professional"
+    assert sd.plan_wording(segment=sd.SEGMENT_TRIAL_ENDED, effective_name="Core", chosen_name=None) == "Trial (Core) · plan not chosen"
+
+
+def test_b6_ended_trials_are_segmented_apart_from_running_ones():
+    org = _org("Testland B6", billable=False)
+    admin = User(email="rev-b6-admin@example.com", hashed_password=hash_password("strong-password"),
+                 role=UserRole.ORG_ADMIN, first_name="T", last_name="A", organization_id=org.id, is_active=True)
+    _db.add(admin)
+    _db.commit()
+    billing_router.start_trial(BillingStartTrialRequest(plan_code="business"), _db, admin)
+
+    running = _report(jurisdiction="Testland B6")
+    assert running["segment_counts"]["in_trial"] == 1 and running["segment_counts"]["trial_ended"] == 0
+    assert running["trials"][0]["segment"] == "in_trial"
+    assert running["trials"][0]["plan_wording"] == "Trial (Core) · chose Business"
+    assert running["trial_pipeline"]["trials"] == 1
+
+    sub = _db.query(BillingSubscription).filter(BillingSubscription.organization_id == org.id).first()
+    sub.current_period_end = datetime.utcnow() - timedelta(days=2)          # the trial has ended: grace (read-only)
+    sub.grace_period_ends_at = datetime.utcnow() + timedelta(days=5)
+    _db.commit()
+    ended = _report(jurisdiction="Testland B6")
+    assert ended["segment_counts"]["in_trial"] == 0 and ended["segment_counts"]["trial_ended"] == 1
+    assert ended["trial_pipeline"]["trials"] == 0 and ended["trial_pipeline"]["by_currency"] == []   # not in the pipeline
+    assert ended["trials"][0]["segment"] == "trial_ended"
+
+
+def test_b4_per_org_invoice_counts_and_collected_match_the_invoice_list():
+    org = _org("Testland B4")
+    sub = _sub(org, _business, stripe_id="sub_B4")
+    _invoice(org, sub, "PAID", "200.00", days_ago=2, stripe_id="in_b4_1")
+    _invoice(org, sub, "PAID", "200.00", days_ago=3, stripe_id="in_b4_2")
+    _invoice(org, sub, "OPEN", "200.00", days_ago=1, stripe_id="in_b4_3")
+
+    for kw in ({}, {"status": "PAID"}, {"currency": "USD"}):
+        r = _report(jurisdiction="Testland B4", **kw)
+        [row] = r["paying_subscriptions"]
+        listed = [i for i in r["invoices"] if i["organization_id"] == org.id]
+        assert row["invoices_in_period"] == len(listed), kw
+        listed_paid = sum(Decimal(i["total"]) for i in listed if i["status"] in ("PAID", "PARTIALLY_REFUNDED"))
+        collected = sum(Decimal(m["total"]) for m in row["collected_in_period"])
+        assert collected == listed_paid, kw
+    r = _report(jurisdiction="Testland B4")
+    assert r["paying_subscriptions"][0]["invoices_in_period"] == 3 and r["paying_subscriptions"][0]["invoices_total"] == 3
+    assert r["paying_subscriptions"][0]["collected_in_period"][0]["total"] == "400.00"
+
+
+def test_b5_one_country_row_and_a_subline_for_orgs_without_billing_currency():
+    from app.modules.super_admin.command_center_router import list_all_subscriptions
+
+    paying = _org("Testland B5")
+    _sub(paying, _business, stripe_id="sub_B5")
+    nothing = _org("Testland B5")                 # no subscription, no invoice: no billing currency
+
+    r = _report(jurisdiction="Testland B5")
+    rows = [x for x in r["revenue_by_jurisdiction"] if x["jurisdiction"] == "Testland B5"]
+    assert len(rows) == 1 and rows[0]["currency"] == "USD"          # not a second "no currency" row
+    assert rows[0]["no_billing_currency_orgs"] == 1
+
+    # One source of truth: Subscriptions & Billing shows the same currency (not the payroll currency).
+    kw = dict(status=None, workspace_type=None, billing_classification=None, charge_enabled=None, dunning_stage=None,
+              country_limit=None, renewal=None, signup_path=None, include_test=False, db=_db, _admin=_super)
+    [row] = list_all_subscriptions(search=paying.organization_code, **kw)["subscriptions"]
+    assert row["billing_currency"] == "USD"
+    [row] = list_all_subscriptions(search=nothing.organization_code, **kw)["subscriptions"]
+    assert row["billing_currency"] is None and row["payroll_currency"]
+
+
+def test_card_column_reflects_the_real_card_not_just_a_stripe_subscription():
+    """2026-12-21: a no-card trial is a neutral 'No card'; a paying org shows its real card, and red only when it has none or it expired."""
+    from app.modules.billing import card_status
+
+    trial = _org("Testland Card", billable=False)
+    admin = User(email="rev-card-admin@example.com", hashed_password=hash_password("strong-password"),
+                 role=UserRole.ORG_ADMIN, first_name="C", last_name="A", organization_id=trial.id, is_active=True)
+    _db.add(admin)
+    _db.commit()
+    billing_router.start_trial(BillingStartTrialRequest(plan_code="business"), _db, admin)
+    [row] = _report(jurisdiction="Testland Card")["trials"]
+    assert row["card"]["label"] == "No card" and row["card"]["tone"] == "neutral" and row["has_payment_method"] is False
+
+    paid = _org("Testland Card Paid")
+    version = _publish("CARDPLAN", "Card Plan", "30.00")
+    sub = _sub(paid, version, stripe_id="sub_CARD_PAID")
+    _invoice(paid, sub, "PAID", "30.00", stripe_id="in_CARD_PAID")
+    [prow] = _report(jurisdiction="Testland Card Paid")["paying_subscriptions"]
+    assert prow["card"]["state"] == "unsynced" and prow["card"]["label"] == "Card on file"     # Stripe sub, card not read yet
+    card_status.store(_db, paid.id, customer_id="cus_P", payment_method_id="pm_P", brand="visa", last4="4242",
+                      exp_month=8, exp_year=2099, source="test")
+    _db.commit()
+    [prow] = _report(jurisdiction="Testland Card Paid")["paying_subscriptions"]
+    assert prow["card"]["label"] == "Visa •••• 4242 · exp 08/99" and prow["card"]["tone"] == "ok"
+    card_status.store(_db, paid.id, customer_id="cus_P", payment_method_id="pm_P", brand="visa", last4="4242",
+                      exp_month=1, exp_year=2020, source="test")
+    _db.commit()
+    [prow] = _report(jurisdiction="Testland Card Paid")["paying_subscriptions"]
+    assert prow["card"]["state"] == "expired" and prow["card"]["tone"] == "error"
+    card_status.clear(_db, paid.id, source="test")
+    _db.commit()
+    [prow] = _report(jurisdiction="Testland Card Paid")["paying_subscriptions"]
+    assert prow["card"]["label"] == "No card" and prow["card"]["tone"] == "error"

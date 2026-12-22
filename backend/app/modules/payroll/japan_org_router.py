@@ -418,19 +418,23 @@ def jp_test_data_plan(current_user=Depends(get_current_org_admin), db: Session =
 
 
 @router.post("/test-data/drafts", summary="TEST organization only: create DRAFT Japan records for every active Japan employee (skips what exists)")
-def jp_test_data_create(current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
+def jp_test_data_create(confirm_org_name: str = Query("", description="Type the organization's exact name to confirm"),
+                        current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
     from app.modules.payroll import japan_test_data
 
-    return _test_data(japan_test_data.create_jp_test_drafts, db, _org_id(current_user), _actor(current_user))
+    return _test_data(japan_test_data.create_jp_test_drafts, db, _org_id(current_user), _actor(current_user),
+                      confirm_name=confirm_org_name)
 
 
 @router.post("/test-data/approve-all",
              summary="TEST organization only: approve every DRAFT Japan record (org admin; approving your own records needs the confirmation)")
-def jp_test_data_approve_all(confirmed: bool = Body(False, embed=True), current_user=Depends(get_current_org_admin),
-                             db: Session = Depends(get_db)):
+def jp_test_data_approve_all(confirmed: bool = Body(False, embed=True),
+                             confirm_org_name: str = Query("", description="Type the organization's exact name to confirm"),
+                             current_user=Depends(get_current_org_admin), db: Session = Depends(get_db)):
     from app.modules.payroll import japan_test_data
 
-    return _test_data(japan_test_data.approve_all_jp_test_records, db, _org_id(current_user), _actor(current_user), _role_value(current_user), confirmed)
+    return _test_data(japan_test_data.approve_all_jp_test_records, db, _org_id(current_user), _actor(current_user),
+                      _role_value(current_user), confirmed, confirm_name=confirm_org_name)
 
 
 # ── run preflight & approval fingerprint ────────────────────────────────────

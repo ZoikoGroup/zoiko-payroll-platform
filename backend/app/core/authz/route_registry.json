@@ -2302,6 +2302,22 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/billing/my-subscription/scheduled-change/cancel",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "cancel",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/billing/plan-change-impact",
    "data_class": "tenant_config",
@@ -26408,6 +26424,70 @@
   },
   {
    "method": "GET",
+   "path": "/api/super-admin/billing/dunning-wording",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "dunning-wording",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/super-admin/billing/dunning-wording",
+   "data_class": "platform",
+   "action": "update",
+   "resource": "dunning-wording",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/dunning-wording/confirm",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "confirm",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/dunning-wording/test",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "test",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
    "path": "/api/super-admin/billing/email-log",
    "data_class": "platform",
    "action": "read",
@@ -26444,6 +26524,38 @@
    "data_class": "platform",
    "action": "read",
    "resource": "entitlement-matrix",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/issuing-entities",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "issuing-entities",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/super-admin/billing/issuing-entities",
+   "data_class": "platform",
+   "action": "update",
+   "resource": "issuing-entities",
    "principals": [
     "super_admin"
    ],
@@ -26519,6 +26631,22 @@
    "overridden": false
   },
   {
+   "method": "GET",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/billing-recipients",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "billing-recipients",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "POST",
    "path": "/api/super-admin/billing/organizations/{organization_id}/convert-trial",
    "data_class": "platform",
@@ -26572,6 +26700,38 @@
    "data_class": "platform",
    "action": "create",
    "resource": "entitlement-overrides",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/entitlement-overrides/{override_id}/remove",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "remove",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/entitlement-summary",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "entitlement-summary",
    "principals": [
     "super_admin"
    ],
@@ -26780,6 +26940,22 @@
    "data_class": "platform",
    "action": "create",
    "resource": "invoice",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/order-form/invoice-preview",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "invoice-preview",
    "principals": [
     "super_admin"
    ],
@@ -27047,11 +27223,75 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/super-admin/billing/stripe-products/rename",
+   "data_class": "platform",
+   "action": "create",
+   "resource": "rename",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/stripe-products/renames",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "renames",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/super-admin/billing/subscriptions",
    "data_class": "platform",
    "action": "read",
    "resource": "subscriptions",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/tax-rules",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "tax-rules",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/super-admin/billing/tax-rules",
+   "data_class": "platform",
+   "action": "update",
+   "resource": "tax-rules",
    "principals": [
     "super_admin"
    ],

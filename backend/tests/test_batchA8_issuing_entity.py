@@ -201,3 +201,55 @@ def test_reason_is_required_and_endpoints_need_super_admin(client, headers):
     assert client.put("/api/super-admin/billing/issuing-entity", headers=headers,
                       json={"entity": ENTITY, "reason": "x"}).status_code == 400
     assert client.get("/api/super-admin/billing/issuing-entity").status_code in (401, 403)
+
+
+# ── G2: several entities, picked by customer country / currency, one default ───────────────────────────────────────────
+def _two_entities():
+    return [dict(ENTITY, legal_name="Zoiko India Pvt Ltd", countries=["India"], currencies=["INR"], is_default=False,
+                 bank_details=["Bank: Example Bank", "IBAN: IN00 0000 0000"]),
+            dict(ENTITY, legal_name="Zoiko Global Ltd", countries=[], currencies=["USD", "EUR"], is_default=True)]
+
+
+def test_g2_entities_are_picked_by_country_then_currency_then_default(client, headers):
+    r = client.put("/api/super-admin/billing/issuing-entities", headers=headers, json={"entities": _two_entities(), "reason": "Added India entity"})
+    assert r.status_code == 200, r.text
+    ents = r.json()["entities"]
+    assert len(ents) == 2 and sum(e["is_default"] for e in ents) == 1 and all(isinstance(e["id"], int) for e in ents)
+    pick = lambda c, cur: (issuing_entity.get_entity(_db, c, cur) or {}).get("legal_name")
+    assert pick("India", "USD") == "Zoiko India Pvt Ltd"          # country wins
+    assert pick("india", None) == "Zoiko India Pvt Ltd"           # case-insensitive
+    assert pick("Brazil", "INR") == "Zoiko India Pvt Ltd"         # then currency
+    assert pick("Brazil", "EUR") == "Zoiko Global Ltd"
+    assert pick("Brazil", "JPY") == "Zoiko Global Ltd"            # then the default
+    assert pick(None, None) == "Zoiko Global Ltd"
+    g = client.get("/api/super-admin/billing/issuing-entities", headers=headers).json()
+    assert g["configured"] is True and g["warning"] is None and g["set_by"]["by"]
+
+
+def test_g2_a_new_invoice_uses_the_matching_entity_and_prints_bank_details_old_ones_unchanged(client, headers):
+    org = _org()
+    old = documents.issue_document(_db, organization_id=org.id, kind="invoice", currency="USD",
+                                   lines=[{"description": "Plan", "quantity": 1, "amount": Decimal("1.00")}])
+    sha = old.pdf_sha256
+    org.country = "India"
+    _db.commit()
+    inv = documents.issue_document(_db, organization_id=org.id, kind="invoice", currency="INR",
+                                   lines=[{"description": "Plan", "quantity": 1, "amount": Decimal("100.00")}])
+    text = PdfReader(io.BytesIO(inv.pdf_bytes)).pages[0].extract_text()
+    assert "Zoiko India Pvt Ltd" in text and "Pay by bank transfer" in text and "IBAN: IN00" in text
+    credit = documents.issue_document(_db, organization_id=org.id, kind="credit_note", currency="INR",
+                                      lines=[{"description": "Credit", "quantity": 1, "amount": Decimal("10.00")}])
+    assert "Pay by bank transfer" not in PdfReader(io.BytesIO(credit.pdf_bytes)).pages[0].extract_text()
+    _db.expire_all()
+    assert _db.query(documents.BillingDocument).filter_by(id=old.id).one().pdf_sha256 == sha     # issued documents never change
+
+
+def test_g2_validation_one_default_unique_names_reason(client, headers):
+    two_defaults = [dict(e, is_default=True) for e in _two_entities()]
+    assert client.put("/api/super-admin/billing/issuing-entities", headers=headers, json={"entities": two_defaults, "reason": "two defaults"}).status_code == 400
+    none_default = [dict(e, is_default=False) for e in _two_entities()]
+    assert client.put("/api/super-admin/billing/issuing-entities", headers=headers, json={"entities": none_default, "reason": "no default"}).status_code == 400
+    dup = [dict(e, legal_name="Same Ltd") for e in _two_entities()]
+    assert client.put("/api/super-admin/billing/issuing-entities", headers=headers, json={"entities": dup, "reason": "same names"}).status_code == 400
+    assert client.put("/api/super-admin/billing/issuing-entities", headers=headers, json={"entities": _two_entities(), "reason": "x"}).status_code == 400
+    assert client.put("/api/super-admin/billing/issuing-entities", headers=headers, json={"entities": [], "reason": "remove all of them"}).status_code == 400

@@ -44,13 +44,14 @@ EVENT_CREDIT_NOTE_ISSUED, TPL_CREDIT_NOTE_ISSUED = "billing.credit_note_issued",
 EVENT_CONTRACT_INVOICE, TPL_CONTRACT_INVOICE = "billing.contract_invoice_issued", "BIL-008"
 EVENT_CONTRACT_EXPIRING, TPL_CONTRACT_EXPIRING = "billing.contract_expiring", "BIL-009"
 EVENT_DUNNING_NOTICE, TPL_DUNNING_NOTICE = "billing.dunning_notice", "BIL-010"
+EVENT_PAYMENT_RECEIPT, TPL_PAYMENT_RECEIPT = "billing.payment_receipt_issued", "BIL-019"
 
 # Events shown in the billing email log (org admin + Super Admin), with the
 # organization-created welcome emails the same customer expects to see.
 BILLING_LOG_EVENTS = (
     EVENT_PAYMENT_SUCCEEDED, EVENT_INVOICE_ISSUED, EVENT_PAYMENT_FAILED, EVENT_RENEWAL_UPCOMING,
     EVENT_TRIAL_ENDING, EVENT_ORDER_FORM_ISSUED, EVENT_CREDIT_NOTE_ISSUED,
-    EVENT_CONTRACT_INVOICE, EVENT_CONTRACT_EXPIRING, EVENT_DUNNING_NOTICE,
+    EVENT_CONTRACT_INVOICE, EVENT_CONTRACT_EXPIRING, EVENT_DUNNING_NOTICE, EVENT_PAYMENT_RECEIPT,
     "billing.subscription_started", "billing.trial_ended", "billing.plan_changed", "billing.subscription_renewed",
     "billing.cancellation_scheduled", "billing.plan_ending", "billing.subscription_ended", "billing.order_form_accepted",
     "commercial.organization_created", "commercial.evaluation_created",
@@ -721,6 +722,27 @@ def notify_contract_invoice_issued(db: Session, document, *, recipients: Optiona
             send_contract_invoice_email, send_kwargs=contract_invoice_kwargs(db, document, email=rcpt),
             organization_id=document.organization_id, actor_user_id=actor_user_id, db=db,
             billing_document_id=document.id,
+        )
+    return len(to)
+
+
+def notify_payment_receipt(db: Session, document, invoice, *, recipients: Optional[List[str]] = None,
+                           resend_nonce: Optional[str] = None, actor_user_id=None) -> int:
+    """E7: the ZP-RCT receipt for a manually paid (bank transfer / other) invoice, PDF attached."""
+    from app.services.email_service import send_payment_receipt_email
+
+    to = recipients or billing_recipients(db, document.organization_id)
+    for rcpt in to:
+        queue_email(
+            MODULE, EVENT_PAYMENT_RECEIPT, TPL_PAYMENT_RECEIPT, rcpt,
+            _key(document.organization_id, EVENT_PAYMENT_RECEIPT, rcpt, TPL_PAYMENT_RECEIPT, f"doc:{document.number}", resend_nonce),
+            send_payment_receipt_email,
+            send_kwargs=dict(email=rcpt, organization_name=organization_name(db, document.organization_id),
+                             document_number=document.number, invoice_number=(invoice.number if invoice else "") or "",
+                             amount_display=_money_display(document.total, document.currency),
+                             paid_on=invoice.paid_at.strftime("%d %b %Y") if invoice and invoice.paid_at else "",
+                             pdf_bytes=document.pdf_bytes, organization_id=document.organization_id),
+            organization_id=document.organization_id, actor_user_id=actor_user_id, db=db, billing_document_id=document.id,
         )
     return len(to)
 

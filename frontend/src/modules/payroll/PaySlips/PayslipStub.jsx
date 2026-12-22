@@ -437,10 +437,11 @@ export default function PayslipStub({ payslip, onClose, currencyCode = "INR", co
               payslip.payableDays < payslip.totalWorkingDays && (
               <div className="rounded-[8px] bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 px-4 py-2.5 flex items-start gap-2 mb-6">
                 <span className="text-amber-500 text-[13px] mt-0.5">⚠</span>
-                <p className="text-[12px] text-amber-700 dark:text-amber-400">
-                  Prorated for <strong>{payslip.payableDays} of {payslip.totalWorkingDays}</strong> payable working days
-                  this period ({Math.round((payslip.payableDays / payslip.totalWorkingDays) * 100)}% of full pay) —
-                  {isUk ? "basic pay and fixed allowance" : "basic, HRA, and special allowance"} below are already scaled down for recorded absence/unpaid leave.
+                <p className="text-[12px] text-amber-700 dark:text-amber-400" data-testid="proration-banner">
+                  <strong>{payslip.payableDays} of {payslip.totalWorkingDays}</strong> days payable this period.
+                  {Number(payslip.attendanceDeduction) > 0
+                    ? ` Unpaid leave of ${Number(payslip.unpaidLeaveDays) || 0} day${Number(payslip.unpaidLeaveDays) === 1 ? "" : "s"} is taken off as the LOP Deduction below (one day = monthly gross ÷ 30); the earnings lines stay at their full monthly amounts.`
+                    : " No unpaid-leave deduction was calculated for the missing days."}
                 </p>
               </div>
             )}

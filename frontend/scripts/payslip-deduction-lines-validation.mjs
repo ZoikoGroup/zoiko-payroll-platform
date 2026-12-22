@@ -44,5 +44,7 @@ check("DE: German style", money.createCurrencyFormatterForCode("EUR", "DE")(3291
 check("Unlisted country keeps formatCurrency", money.formatMoneyForCountry(1583.33, "INR", "IN") === money.formatCurrency(1583.33, "INR"));
 check("PayslipStub formats with the country's style", /formatMoneyForCountry\(n \|\| 0, currencyCode, payslip\.country/.test(stub));
 
+check("F4: the proration banner states the LOP deduction, not an invented 'scaled down' percentage", /proration-banner/.test(stub) && !/% of full pay/.test(stub) && !/already scaled down/.test(stub));
+
 if (failures.length) { console.error(`payslip-deduction-lines validation FAILED:\n- ${failures.join("\n- ")}`); process.exit(1); }
 console.log("payslip-deduction-lines validation passed");

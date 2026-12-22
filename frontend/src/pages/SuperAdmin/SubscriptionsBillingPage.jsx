@@ -22,9 +22,14 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { IncludeTestToggle, TestBadge } from "../../components/superAdmin/TestOrgControls";
 import BillingEmailsDrawer from "../../components/superAdmin/BillingEmailsDrawer";
 import PaymentTermsDialog from "../../components/superAdmin/PaymentTermsDialog";
 import BillingEmailSettingsDialog from "../../components/superAdmin/BillingEmailSettingsDialog";
+import OrganizationDetailDrawer from "../../components/superAdmin/OrganizationDetailDrawer";
+import SubscriptionOverview from "../../components/superAdmin/SubscriptionOverview";
+import TaxRulesDialog from "../../components/superAdmin/TaxRulesDialog";
+import ToolbarMenu from "../../components/superAdmin/ToolbarMenu";
 import QaDiagnosticsDialog from "../../components/superAdmin/QaDiagnosticsDialog";
 import DunningPolicyDialog from "../../components/superAdmin/DunningPolicyDialog";
 import IssuingEntityDialog from "../../components/superAdmin/IssuingEntityDialog";
@@ -117,14 +122,18 @@ function needsAttention(row) {
 }
 
 // Quick segments shown as KPI cards - each one is also a filter.
+// B1: the segment of each row is decided on the server (billing/status_definitions.py), the same definition
+// Revenue & Collections uses, so a count here always matches the same count there.
 const SEGMENTS = [
   { key: "all", label: "All organizations", icon: Building2, test: () => true },
-  { key: "paying", label: "Paying", icon: CheckCircle2, test: (r) => displayStatus(r) === "ACTIVE" },
+  { key: "paying", label: "Paying", icon: CheckCircle2, test: (r) => r.segment === "paying", hint: "Active subscription on a priced plan (MRR above $0)" },
+  { key: "free_plan", label: "Free plan", icon: CheckCircle2, test: (r) => r.segment === "free_plan", hint: "Active on a $0 plan such as Core" },
+  { key: "contract", label: "Contract", icon: FileText, test: (r) => r.segment === "contract", hint: "Billed by an accepted order form" },
   { key: "renewal", label: "Renewal overdue", icon: Clock3, test: (r) => Boolean(r.renewal_overdue), tone: "error" },
-  { key: "trial", label: "In trial", icon: Hourglass, test: (r) => displayStatus(r) === "TRIALING" },
-  { key: "ended", label: "Trial ended", icon: Hourglass, test: (r) => ["GRACE", "TRIAL_CLOSED"].includes(displayStatus(r)) },
+  { key: "trial", label: "In trial", icon: Hourglass, test: (r) => r.segment === "in_trial" },
+  { key: "ended", label: "Trial ended", icon: Hourglass, test: (r) => r.segment === "trial_ended" },
   { key: "attention", label: "Needs attention", icon: AlertTriangle, test: needsAttention, tone: "error" },
-  { key: "none", label: "No subscription", icon: CreditCard, test: (r) => displayStatus(r) === "NONE" },
+  { key: "none", label: "No subscription", icon: CreditCard, test: (r) => r.segment === "no_subscription" },
 ];
 
 function keyDate(row) {
@@ -230,7 +239,7 @@ function rowMatchesSearch(r, query) {
   return matchesSearch(query, [r.organization_name, r.organization_code, r.organization_email, r.plan_name, r.plan_code, r.jurisdiction]);
 }
 
-const FILTER_KEYS = ["segment", "search", "status", "plan", "jurisdiction", "workspace", "classification", "charge", "dunning", "currency", "limit", "renewal", "signup_path"];
+const FILTER_KEYS = ["test", "segment", "search", "status", "plan", "jurisdiction", "workspace", "classification", "charge", "dunning", "currency", "limit", "renewal", "signup_path"];
 
 export default function SubscriptionsBillingPage() {
   const { addToast } = useToast() || {};
@@ -245,6 +254,8 @@ export default function SubscriptionsBillingPage() {
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
   const [emailsDrawer, setEmailsDrawer] = useState(null);
+  const [orgDrawerId, setOrgDrawerId] = useState(null);
+  const [taxOpen, setTaxOpen] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [sort, setSort] = useState({ key: "attention", dir: "asc" });
   const [now, setNow] = useState(() => Date.now());
@@ -258,6 +269,7 @@ export default function SubscriptionsBillingPage() {
 
   const f = Object.fromEntries(FILTER_KEYS.map((k) => [k, searchParams.get(k) || ""]));
   const segment = f.segment || "all";
+  const includeTest = f.test === "1";
 
   const setFilter = (key, value) => {
     setSearchParams((prev) => {
@@ -276,7 +288,7 @@ export default function SubscriptionsBillingPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await listAllSubscriptions({});
+      const res = await listAllSubscriptions({ include_test: includeTest || undefined });
       setRows(res.subscriptions || []);
       setLastUpdated(new Date());
     } catch (err) {
@@ -286,7 +298,7 @@ export default function SubscriptionsBillingPage() {
     } finally {
       setLoading(false);
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [includeTest]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load(); }, [load]); // eslint-disable-line react-hooks/set-state-in-effect
 
@@ -384,6 +396,7 @@ export default function SubscriptionsBillingPage() {
         { key: "jurisdiction", label: "Country" },
         { key: "signup_path", label: "Signup path", accessor: (r) => r.signup_path || "" },
         { key: "status", label: "Status", accessor: (r) => statusLabel(r) },
+        { key: "segment", label: "Segment", accessor: (r) => r.segment_label || "" },
         { key: "effective_plan", label: "Effective plan", accessor: (r) => r.effective_plan_name || r.plan_name || r.plan_code || "" },
         { key: "scheduled_plan", label: "Scheduled plan", accessor: (r) => r.scheduled_plan_name || r.scheduled_plan_code || "" },
         { key: "renewal_overdue", label: "Renewal overdue", accessor: (r) => (r.renewal_overdue ? "Yes" : "No") },
@@ -426,27 +439,21 @@ export default function SubscriptionsBillingPage() {
           <Link to="/super-admin/order-forms" className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
             <FileText size={15} /> Order forms
           </Link>
-          <button type="button" onClick={() => setEntityOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Building2 size={15} /> Issuing entity
-          </button>
-          <button type="button" onClick={() => setPolicyOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Settings size={15} /> Dunning policy
-          </button>
-          <button type="button" onClick={() => setTermsOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Settings size={15} /> Payment terms
-          </button>
-          <button type="button" onClick={() => setDiagnosticsOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Settings size={15} /> Diagnostics
-          </button>
-          <button type="button" onClick={() => setEmailSettingsOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Mail size={15} /> Billing emails
-          </button>
-          <button type="button" onClick={() => setEmailsDrawer({ org: null })} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted">
-            <Mail size={15} /> Email log
-          </button>
+          <ToolbarMenu label="Billing settings" icon={Settings} items={[
+            { key: "entity", label: "Issuing entities", icon: Building2, onClick: () => setEntityOpen(true) },
+            { key: "dunning", label: "Dunning policy", icon: Settings, onClick: () => setPolicyOpen(true) },
+            { key: "tax", label: "Tax rules", icon: Settings, onClick: () => setTaxOpen(true) },
+            { key: "terms", label: "Payment terms", icon: Settings, onClick: () => setTermsOpen(true) },
+            { key: "emails", label: "Billing emails", icon: Mail, onClick: () => setEmailSettingsOpen(true) },
+          ]} />
+          <ToolbarMenu label="Tools" icon={Mail} items={[
+            { key: "log", label: "Email log", icon: Mail, onClick: () => setEmailsDrawer({ org: null }) },
+            { key: "diag", label: "Diagnostics", icon: Settings, onClick: () => setDiagnosticsOpen(true) },
+          ]} />
           <button type="button" onClick={exportCsv} disabled={loading} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted disabled:opacity-50">
             <Download size={15} /> Export CSV
           </button>
+          <IncludeTestToggle checked={includeTest} onChange={(v) => setFilter("test", v ? "1" : "")} />
           <button type="button" onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60">
             <RefreshCcw size={15} className={loading ? "animate-spin" : ""} /> {loading ? "Loading…" : "Refresh"}
           </button>
@@ -463,7 +470,7 @@ export default function SubscriptionsBillingPage() {
       )}
 
       {/* KPI / segment cards */}
-      <section aria-label="Subscription overview" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <section aria-label="Subscription overview" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-9">
         {loading && !rows.length
           ? SEGMENTS.map((s) => <div key={s.key} className="h-[88px] animate-pulse rounded-xl border border-border bg-surface-muted" />)
           : SEGMENTS.map((s) => (
@@ -598,9 +605,11 @@ export default function SubscriptionsBillingPage() {
                 return (
                   <tr key={row.organization_id} className="border-t border-border-light align-top hover:bg-surface-muted/40">
                     <td className="px-4 py-3">
-                      <span className="block max-w-[260px] truncate font-medium text-foreground" title={row.organization_name}>
+                      <button type="button" onClick={() => setOrgDrawerId(row.organization_id)} title={`Open ${row.organization_name}`}
+                        className="block max-w-[260px] truncate text-left font-medium text-foreground hover:text-primary hover:underline">
                         {row.organization_name}
-                      </span>
+                      </button>
+                      {row.is_test_org && <TestBadge show />}
                       <span className="mt-0.5 block text-xs text-foreground-muted">
                         {[row.organization_code, row.jurisdiction].filter(Boolean).join(" · ") || "—"}
                         {row.workspace_type === "EVALUATION" && <span className="ml-1 text-amber-600">· Evaluation</span>}
@@ -625,7 +634,10 @@ export default function SubscriptionsBillingPage() {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      {row.plan_name || row.plan_code ? (
+                      {["in_trial", "trial_ended"].includes(row.segment) ? (
+                        // B6: same wording as Revenue & Collections (built by the server, billing/status_definitions.py)
+                        <span className="font-medium text-foreground">{row.plan_wording}</span>
+                      ) : row.plan_name || row.plan_code ? (
                         <span className="font-medium text-foreground">{row.plan_name || row.plan_code}</span>
                       ) : row.billing_authority === "ENTERPRISE_ORDER_FORM" ? (
                         <span className="font-medium text-foreground">Enterprise (negotiated)</span>
@@ -663,8 +675,8 @@ export default function SubscriptionsBillingPage() {
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums text-foreground-secondary">
                       <div>{row.invoice_count ?? 0}</div>
-                      {(row.invoice_count ?? 0) === 0 && row.billing_route === "manual" && <div className="text-[11px] text-foreground-muted">billed manually</div>}
-                      {(row.invoice_count ?? 0) === 0 && row.billing_route === "order_form" && <div className="text-[11px] text-foreground-muted">per contract</div>}
+                      {(row.invoice_count ?? 0) === 0 && row.segment === "contract" && <div className="text-[11px] text-foreground-muted">billed manually · per contract</div>}
+                      {(row.invoice_count ?? 0) === 0 && !["contract", "free_plan", "no_subscription"].includes(row.segment) && <div className="text-[11px] text-foreground-muted">Not billed yet</div>}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex justify-end gap-2">
@@ -728,6 +740,14 @@ export default function SubscriptionsBillingPage() {
           onSaved={() => addToast?.("Dunning policy saved.", "success")}
         />
       )}
+      {orgDrawerId !== null && (() => {
+        const orgRow = rows.find((r) => r.organization_id === orgDrawerId);
+        return (
+          <OrganizationDetailDrawer organizationId={orgDrawerId} onClose={() => setOrgDrawerId(null)}
+            overview={orgRow ? <SubscriptionOverview row={orgRow} addToast={addToast} onChanged={load} /> : null} />
+        );
+      })()}
+      {taxOpen && <TaxRulesDialog onClose={() => setTaxOpen(false)} onSaved={() => addToast?.("Tax rules saved.", "success")} />}
       {emailsDrawer && <BillingEmailsDrawer organization={emailsDrawer.org} onClose={() => setEmailsDrawer(null)} />}
       {/* Modal has no `open` prop: it is shown only while rendered. */}
       {syncTarget && (

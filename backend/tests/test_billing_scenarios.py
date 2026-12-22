@@ -445,12 +445,67 @@ def test_9b_downgrade_mid_cycle_and_country_guard(client):
     _db.query(OrganizationJurisdiction).filter(OrganizationJurisdiction.organization_id == org.id,
                                                OrganizationJurisdiction.country_code == "BE").delete()
     _db.commit()
+    # A downgrade waits for the end of the period: a Stripe schedule, nothing changes now.
     stripe_sub = MagicMock()
-    stripe_sub.to_dict.return_value = {"id": "sub_s9b", "items": {"data": [{"id": "si_s9b"}]}}
+    stripe_sub.to_dict.return_value = {"id": "sub_s9b", "items": {"data": [{"id": "si_s9b", "quantity": 1}]}}
+    created = MagicMock()
+    created.to_dict.return_value = {"id": "sched_s9b", "phases": [{"start_date": 1700000000, "end_date": 1800000000}]}
     with patch.object(stripe.Subscription, "retrieve", return_value=stripe_sub), \
-         patch.object(stripe.Subscription, "modify") as modify:
+         patch.object(stripe.Subscription, "modify") as modify, \
+         patch.object(stripe.SubscriptionSchedule, "create", return_value=created) as create, \
+         patch.object(stripe.SubscriptionSchedule, "modify") as sched_modify:
         r = client.post("/api/billing/checkout", headers=h, json={"plan_code": "PROFESSIONAL"})
-    assert r.status_code == 200 and r.json()["plan_changed"] is True, r.text
-    assert modify.call_args.kwargs["proration_behavior"] == "create_prorations"
+    assert r.status_code == 200 and r.json()["scheduled"] is True and r.json()["plan_changed"] is False, r.text
+    modify.assert_not_called()
+    create.assert_called_once()
+    assert len(sched_modify.call_args.kwargs["phases"]) == 2
     s = _state(org)
-    assert (s["status"], s["effective_plan"]["code"], s["scheduled_plan"]) == ("ACTIVE", "PROFESSIONAL", None)
+    assert (s["status"], s["effective_plan"]["code"]) == ("ACTIVE", "BUSINESS")
+    _db.expire_all()
+    assert _sub(org).scheduled_plan_version_id is not None            # the waiting downgrade
+    assert client.get("/api/billing/my-subscription", headers=h).json()["commercial_state"]["plan_change"]["scheduled_change"]["plan_code"] == "PROFESSIONAL"
+
+
+def test_a4_flags_cannot_change_on_published_retired_or_approved_versions():
+    """A4: only a DRAFT takes flags; a published / retired / approved version is refused."""
+    from app.core.exceptions import BadRequestException
+
+    plan = plan_catalog.create_plan(db=_db, code="A4PLAN", name="A4 plan", actor_user_id=_super.id)
+    version = plan_catalog.create_plan_version(db=_db, plan_id=plan.id, feature_set={}, scale_limits={},
+                                               actor_user_id=_super.id)
+    plan_catalog.add_entitlement_flag(_db, version.id, "assist", 1, actor_user_id=_super.id)      # draft: fine
+    plan_catalog.approve_plan_version(_db, version.id, actor_user_id=_super.id)
+    with pytest.raises(BadRequestException):                                                        # approved
+        plan_catalog.add_entitlement_flag(_db, version.id, "api_access", 1, actor_user_id=_super.id)
+    plan_catalog.publish_plan_version(_db, version.id, published_by_user_id=_super.id)
+    with pytest.raises(BadRequestException):                                                        # published
+        plan_catalog.add_entitlement_flag(_db, version.id, "api_access", 1, actor_user_id=_super.id)
+    plan_catalog.retire_plan_version(_db, version.id, actor_user_id=_super.id)
+    with pytest.raises(BadRequestException):                                                        # retired
+        plan_catalog.add_entitlement_flag(_db, version.id, "api_access", 1, actor_user_id=_super.id)
+
+
+def test_c2_c3_legacy_schedule_key_is_the_same_entitlement_everywhere():
+    """C2/C3: a plan seeded with max_payroll_schedules=2 reads as max_schedules=2 in the matrix, /billing/plans data
+    and enforcement - one row, one value; adding the legacy spelling to a draft stores the canonical key."""
+    from app.modules.billing import entitlement_matrix, entitlements, feature_keys
+    from app.modules.billing.models import BillingEntitlementFlag
+
+    plan = plan_catalog.create_plan(db=_db, code="C3PLAN", name="C3 plan", actor_user_id=_super.id)
+    version = plan_catalog.create_plan_version(db=_db, plan_id=plan.id, feature_set={}, scale_limits={},
+                                               actor_user_id=_super.id)
+    _db.add(BillingEntitlementFlag(plan_version_id=version.id, feature_key="max_payroll_schedules", limit_value=2))
+    _db.commit()                                                          # as scripts/seed_core_plan.py wrote it
+    assert plan_catalog.list_entitlement_flags(_db, version.id)[feature_keys.MAX_SCHEDULES] == 2
+    assert "max_payroll_schedules" not in plan_catalog.list_entitlement_flags(_db, version.id)
+
+    matrix = entitlement_matrix.build_entitlement_matrix(_db)
+    assert "max_payroll_schedules" not in [k["key"] for k in matrix["keys"]]          # no duplicate "Max payroll schedules" row
+    col = next(c for c in matrix["columns"] if c["plan_version_id"] == version.id)
+    assert col["cells"][feature_keys.MAX_SCHEDULES] == {"state": "limit", "value": 2}
+
+    assert feature_keys.key_spellings("max_schedules") == ("max_schedules", "max_payroll_schedules")
+    flag = plan_catalog.add_entitlement_flag(_db, plan_catalog.create_plan_version(
+        db=_db, plan_id=plan.id, feature_set={}, scale_limits={}, actor_user_id=_super.id).id,
+        "max_payroll_schedules", 5, actor_user_id=_super.id)
+    assert flag.feature_key == "max_schedules"

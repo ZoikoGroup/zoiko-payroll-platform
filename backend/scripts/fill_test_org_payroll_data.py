@@ -24,7 +24,8 @@ import sys
 from datetime import date
 
 
-def run(db, org_id: int, country: str, pay_date: date, apply: bool, approver_email: str | None, out=print) -> int:
+def run(db, org_id: int, country: str, pay_date: date, apply: bool, approver_email: str | None, out=print,
+        confirm_org_name: str | None = None) -> int:
     from app.modules.payroll import synthetic_fill as sf
 
     try:
@@ -48,7 +49,11 @@ def run(db, org_id: int, country: str, pay_date: date, apply: bool, approver_ema
     if not apply:
         out("Re-run with --apply and --approver-email to write this.")
         return 0
-    result = sf.apply_fill(db, org_id, country, pay_date, approver.id)
+    try:
+        result = sf.apply_fill(db, org_id, country, pay_date, approver.id, confirm_name=confirm_org_name)
+    except sf.FillRefused as exc:
+        out(f"REFUSED: {exc}")
+        return 1
     out(f"Wrote {len(result['done'])} item(s); each is in the audit trail as '{sf.TEST_DATA_REASON}'.")
     counts = sf.preview_counts_for_test_org(db, org_id, country, pay_date)
     out(f"Preview (read only): {counts['calculated']} calculated, {counts['blocked']} blocked, of {counts['total']}.")
@@ -63,13 +68,15 @@ def main(argv=None) -> int:
     ap.add_argument("--country", required=True, help="FR, AE, MX, NZ or JP")
     ap.add_argument("--pay-date", type=date.fromisoformat, default=date.today(), help="YYYY-MM-DD; its month is the period (default today)")
     ap.add_argument("--apply", action="store_true", help="write the data (default is a dry run)")
+    ap.add_argument("--confirm-org-name", help="the organization's exact name; required with --apply")
     ap.add_argument("--approver-email", help="an active platform Super Admin who approves as the second person")
     args = ap.parse_args(argv)
     from app.database import SessionLocal
 
     db = SessionLocal()
     try:
-        return run(db, args.org_id, args.country, args.pay_date, args.apply, args.approver_email)
+        return run(db, args.org_id, args.country, args.pay_date, args.apply, args.approver_email,
+                   confirm_org_name=args.confirm_org_name)
     finally:
         db.close()
 

@@ -17,7 +17,7 @@ import logging
 from typing import List, Optional
 
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 
 import stripe
@@ -67,6 +67,21 @@ from app.modules.billing.schemas import (
 router = APIRouter(prefix="/super-admin/billing", tags=["Super Admin Billing"])
 
 logger = logging.getLogger("zoiko_payroll.billing.admin")
+
+
+def require_explicit_send_choice(send_email: Optional[bool]) -> None:
+    """A1 for actions that always change something AND may email: the caller must state true (email the
+    recipients it confirmed) or false (do it silently); an omitted flag is refused."""
+    if send_email is None:
+        raise BadRequestException("Say explicitly whether to email the customer: send_email must be true or false.")
+
+
+def require_send_confirmation(confirm_send: bool) -> None:
+    """A1: nothing that emails a customer goes out unless the caller says so explicitly
+    (the UI sets it only after the Super Admin confirmed the exact recipients)."""
+    if not confirm_send:
+        raise BadRequestException(
+            "This action emails a customer. Confirm the recipients and send again with confirm_send=true.")
 
 
 # ── Plan catalog ─────────────────────────────────────────────────────────
@@ -161,7 +176,54 @@ def get_issuing_entity(current_user=Depends(get_current_super_admin), db: Sessio
 
     entity = issuing_entity.get_entity(db)
     return {"entity": entity, "configured": entity is not None,
-            "warning": None if entity else issuing_entity.NOT_CONFIGURED_WARNING}
+            "warning": None if entity else issuing_entity.NOT_CONFIGURED_WARNING,
+            "set_by": _last_change(db, "ISSUING_ENTITY_UPDATED")}
+
+
+class TaxRulesUpdate(BaseModel):
+    rules: list
+    reason: str
+
+
+@router.get("/tax-rules")
+def get_tax_rules(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """H1: the tax rules a Super Admin entered. Empty = documents show "Tax (not configured)" at 0."""
+    from app.modules.billing import issuing_entity, tax_rules
+
+    return {"rules": tax_rules.list_rules(db), "entities": [{"id": e["id"], "legal_name": e["legal_name"], "countries": e["countries"]}
+                                                           for e in issuing_entity.entities(db)],
+            "set_by": _last_change(db, "TAX_RULES_UPDATED")}
+
+
+@router.put("/tax-rules")
+def update_tax_rules(body: TaxRulesUpdate, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Replace the rule list. Reason required; audited. Applies only to documents issued from now on."""
+    from app.modules.billing import tax_rules
+
+    return {"rules": tax_rules.save_rules(db, body.rules, actor_user_id=current_user.id, reason=body.reason)}
+
+
+class IssuingEntitiesUpdate(BaseModel):
+    entities: list
+    reason: str
+
+
+@router.get("/issuing-entities")
+def list_issuing_entities(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """G2: every issuing entity (one is the default). The "not configured" warning stays until at least one exists."""
+    from app.modules.billing import issuing_entity
+
+    ents = issuing_entity.entities(db)
+    return {"entities": ents, "configured": bool(ents), "warning": None if ents else issuing_entity.NOT_CONFIGURED_WARNING,
+            "set_by": _last_change(db, "ISSUING_ENTITIES_UPDATED", "ISSUING_ENTITY_UPDATED")}
+
+
+@router.put("/issuing-entities")
+def update_issuing_entities(body: IssuingEntitiesUpdate, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Add / edit / remove entities in one audited save (reason required). Documents already issued never change."""
+    from app.modules.billing import issuing_entity
+
+    return {"entities": issuing_entity.save_entities(db, body.entities, actor_user_id=current_user.id, reason=body.reason)}
 
 
 @router.put("/issuing-entity")
@@ -172,6 +234,27 @@ def update_issuing_entity(body: IssuingEntityUpdate, current_user=Depends(get_cu
 
     return {"entity": issuing_entity.save_entity(db, body.entity, actor_user_id=current_user.id, reason=body.reason),
             "configured": True, "warning": None}
+
+
+class StripeProductRenameRequest(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=500)
+
+
+@router.get("/stripe-products/renames")
+def preview_stripe_product_renames(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """C7: Stripe Products whose customer-visible name differs from the plan's display name (read only)."""
+    from app.modules.billing import stripe_products
+
+    return {"stripe_mode": stripe_products.stripe_mode(), "renames": stripe_products.plan_product_renames(db)}
+
+
+@router.post("/stripe-products/rename")
+def rename_stripe_products(body: StripeProductRenameRequest, current_user=Depends(get_current_super_admin),
+                           db: Session = Depends(get_db)):
+    """C7: rename those Products to the plan's display name ("Core", never "Core v2"). Audited, needs a reason."""
+    from app.modules.billing import stripe_products
+
+    return stripe_products.rename_plan_products(db, actor_user_id=current_user.id, reason=body.reason)
 
 
 @router.get("/entitlement-matrix")
@@ -261,16 +344,46 @@ def add_entitlement_flag(
 
 # ── Entitlement overrides ────────────────────────────────────────────────
 
-@router.get(
-    "/organizations/{organization_id}/entitlement-overrides",
-    response_model=List[BillingEntitlementOverrideResponse],
-)
+@router.get("/organizations/{organization_id}/entitlement-overrides")
 def list_entitlement_overrides(
     organization_id: int,
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
-    return entitlements.list_entitlement_overrides(db, organization_id)
+    """C6: each override with who granted it, when, why, and live/expired/removed."""
+    return entitlements.override_rows(db, organization_id)
+
+
+@router.get("/organizations/{organization_id}/entitlement-summary")
+def entitlement_summary(
+    organization_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """C6: the org's plan and the limits it gets from that plan, shown above the override form."""
+    from app.modules.billing.plan_resolver import resolve_commercial_state
+    from app.modules.organizations.models import Organization
+    org = db.get(Organization, organization_id)
+    if org is None:
+        raise HTTPException(status_code=404, detail="Organization not found.")
+    st = resolve_commercial_state(db, organization_id)
+    plan = st.get("effective_plan") or {}
+    return {"organization_id": organization_id, "name": org.organization_name, "code": org.organization_code, "country": getattr(org, "country", None),
+            "status": st.get("status"), "plan_code": plan.get("code"), "plan_name": plan.get("name"),
+            "entitlements": st.get("entitlements") or {}}
+
+
+@router.post("/organizations/{organization_id}/entitlement-overrides/{override_id}/remove")
+def remove_entitlement_override(
+    organization_id: int,
+    override_id: int,
+    data: dict = Body(...),
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """C6: end an override now. Needs a reason; kept in history; audited."""
+    entitlements.remove_entitlement_override(db, organization_id, override_id, current_user.id, data.get("reason"))
+    return {"removed": True}
 
 
 @router.post(
@@ -570,10 +683,31 @@ def get_organization_invoice_download(
 ):
     from app.modules.billing import notifications as billing_notifications
 
-    links = billing_notifications.invoice_links(_org_invoice(db, organization_id, invoice_id))
+    from app.modules.billing.models import BillingDocument, BillingDocumentKind
+
+    invoice = _org_invoice(db, organization_id, invoice_id)
+    # A Zoiko-issued invoice (contract / manual) has its own stored PDF: point the UI at the document so
+    # View can preview it in the app and Download can save it.
+    doc = (db.query(BillingDocument)
+           .filter(BillingDocument.billing_invoice_id == invoice.id, BillingDocument.organization_id == organization_id,
+                   BillingDocument.kind == BillingDocumentKind.INVOICE.value, BillingDocument.pdf_bytes.isnot(None))
+           .order_by(BillingDocument.id.desc()).first())
+    links = billing_notifications.invoice_links(invoice)
+    if doc is not None:
+        return {**links, "documentId": doc.id, "number": doc.number}
     if not links["pdfUrl"] and not links["hostedUrl"]:
         raise NotFoundException("Invoice PDF", invoice_id)
     return links
+
+
+@router.get("/organizations/{organization_id}/billing-recipients")
+def get_billing_recipients(
+    organization_id: int,
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """The exact addresses a billing email to this organization would go to (for the confirm dialog)."""
+    return {"recipients": billing_notifications.billing_recipients(db, organization_id)}
 
 
 @router.post("/organizations/{organization_id}/invoices/{invoice_id}/resend")
@@ -581,6 +715,7 @@ def resend_organization_invoice(
     organization_id: int,
     invoice_id: int,
     kind: str = Query("both", description="both | invoice | receipt"),
+    confirm_send: bool = Query(False, description="Must be true: the caller confirmed the recipients"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -588,6 +723,8 @@ def resend_organization_invoice(
     Sends immediately and reports each recipient's real outcome."""
     from app.modules.billing import notifications as billing_notifications
     from app.modules.billing.router import _resend_kinds
+
+    require_send_confirmation(confirm_send)
 
     results = billing_notifications.resend_invoice_emails(
         db, _org_invoice(db, organization_id, invoice_id), kinds=_resend_kinds(kind), actor_user_id=current_user.id,
@@ -641,6 +778,7 @@ def list_billing_documents(
 @router.get("/documents/{document_id}/pdf")
 def download_billing_document(
     document_id: int,
+    inline: bool = Query(False, description="true = open in the browser (View); false = download"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -652,9 +790,16 @@ def download_billing_document(
 
     document = _document_or_404(db, document_id)
     if document.pdf_bytes:
+        import hashlib
+
         filename = f"{document.number or f'document-{document.id}'}.pdf"
-        return Response(content=document.pdf_bytes, media_type="application/pdf",
-                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+        # The PDF is rendered once at issue and stored; issued documents are immutable, so it is safely
+        # cacheable by the browser (A2: View/Download come back instantly the second time).
+        return Response(content=document.pdf_bytes, media_type="application/pdf", headers={
+            "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{filename}"',
+            "Cache-Control": "private, max-age=3600",
+            "ETag": '"' + hashlib.sha1(document.pdf_bytes).hexdigest() + '"',
+        })
     invoice = (db.query(BillingInvoice).filter(BillingInvoice.id == document.billing_invoice_id).first()
                if document.billing_invoice_id else None)
     links = billing_notifications.invoice_links(invoice) if invoice is not None else {}
@@ -667,10 +812,12 @@ def download_billing_document(
 @router.post("/documents/{document_id}/resend")
 def resend_billing_document(
     document_id: int,
+    confirm_send: bool = Query(False, description="Must be true: the caller confirmed the recipients"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
     """Send the document's email again now; reports each recipient's outcome."""
+    require_send_confirmation(confirm_send)
     document = _document_or_404(db, document_id)
     try:
         results = billing_notifications.resend_document(db, document, actor_user_id=current_user.id)
@@ -789,6 +936,7 @@ def create_enterprise_order_form(
     from app.modules.billing import jurisdiction_entitlement
     from app.modules.billing.feature_keys import MAX_JURISDICTIONS
 
+    require_explicit_send_choice(data.send_email)
     _guard_contract_countries(db, organization_id, data.negotiated_scale_limits, current_user,
                               data.override_country_limit, data.override_reason)
     return record_order_form(
@@ -800,6 +948,7 @@ def create_enterprise_order_form(
         term_start=data.term_start,
         term_end=data.term_end,
         signed_by_user_id=current_user.id,
+        send_email=data.send_email,
     )
 
 
@@ -821,11 +970,14 @@ def draft_enterprise_order_form(
 @router.post("/organizations/{organization_id}/order-form/send", response_model=EnterpriseOrderFormResponse)
 def send_enterprise_order_form(
     organization_id: int,
+    confirm_send: bool = Query(False, description="Must be true: the caller confirmed the recipients"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
     """Email the order form to the organization's billing contacts for signature (can be sent again)."""
     from app.modules.billing.enterprise_order_form import send_order_form
+
+    require_send_confirmation(confirm_send)
 
     return send_order_form(db, organization_id, actor_user_id=current_user.id)
 
@@ -833,15 +985,17 @@ def send_enterprise_order_form(
 @router.post("/organizations/{organization_id}/order-form/accept", response_model=EnterpriseOrderFormResponse)
 def accept_enterprise_order_form(
     organization_id: int,
+    send_email: Optional[bool] = Query(None, description="Required: true emails the customer the signed copy"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
     """Record the sent order form as signed/accepted. Accepting activates the Enterprise subscription."""
     from app.modules.billing.enterprise_order_form import accept_order_form, get_order_form
 
+    require_explicit_send_choice(send_email)
     form = get_order_form(db, organization_id)
     _guard_contract_countries(db, organization_id, form.negotiated_scale_limits, current_user, False, None)
-    return accept_order_form(db, organization_id, actor_user_id=current_user.id)
+    return accept_order_form(db, organization_id, actor_user_id=current_user.id, send_email=send_email)
 
 
 def _guard_contract_countries(db: Session, organization_id: int, limits: Optional[dict], current_user,
@@ -866,6 +1020,7 @@ def _guard_contract_countries(db: Session, organization_id: int, limits: Optiona
 
 @router.get("/order-forms")
 def list_enterprise_order_forms(
+    include_test: bool = Query(False, description="Include test organizations"),
     current_user=Depends(get_current_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -875,7 +1030,7 @@ def list_enterprise_order_forms(
     whether the signed contract is on file and who recorded it."""
     from app.modules.billing.enterprise_order_form import order_form_summaries
 
-    items = order_form_summaries(db)
+    items = order_form_summaries(db, include_test=include_test)
     return {"order_forms": items, "total": len(items)}
 
 
@@ -903,6 +1058,7 @@ def change_enterprise_order_form(
     ZP-OF document; the before/after terms and the reason are audited."""
     from app.modules.billing.enterprise_order_form import change_order_form
 
+    require_explicit_send_choice(data.send_email)
     if data.negotiated_scale_limits is not None:
         _guard_contract_countries(db, organization_id, data.negotiated_scale_limits, current_user,
                                   data.override_country_limit, data.override_reason)
@@ -910,7 +1066,7 @@ def change_enterprise_order_form(
         db, organization_id, change=data.change, actor_user_id=current_user.id, reason=data.reason,
         contract_reference=data.contract_reference, negotiated_scale_limits=data.negotiated_scale_limits,
         negotiated_price_terms=data.negotiated_price_terms, term_start=data.term_start, term_end=data.term_end,
-        clear_term_end=data.clear_term_end,
+        clear_term_end=data.clear_term_end, send_email=data.send_email,
     )
     return {"id": form.id, "organization_id": form.organization_id, "contract_reference": form.contract_reference}
 
@@ -931,6 +1087,32 @@ def end_enterprise_order_form(
             "term_end": form.term_end.isoformat() if form.term_end else None}
 
 
+@router.get("/organizations/{organization_id}/order-form/invoice-preview")
+def preview_enterprise_contract_invoice(
+    organization_id: int,
+    amount: Optional[Decimal] = Query(None, gt=0),
+    current_user=Depends(get_current_super_admin),
+    db: Session = Depends(get_db),
+):
+    """E5: what the invoice would look like - default amount/currency, due date and terms, the tax line from the Super
+    Admin's rules, and the issuing entity. Nothing is created or sent."""
+    from datetime import date as _date
+    from app.modules.billing import enterprise_order_form as eof, payment_terms, tax_rules
+    from app.modules.organizations.models import Organization
+
+    form = eof._get_form(db, organization_id)
+    currency, default_amount = eof.invoice_amount_for_period(form)
+    use = amount if amount is not None else default_amount
+    org = db.query(Organization).filter(Organization.id == organization_id).first()
+    entity, rule, tax = tax_rules.for_organization(db, org, currency or "USD", use or 0)
+    due = payment_terms.due_date_for(db, _date.today(), form)
+    return {"currency": currency, "default_amount": str(default_amount) if default_amount is not None else None,
+            "amount": str(use) if use is not None else None, "due_date": due.isoformat(), "terms_days": (due - _date.today()).days,
+            "tax": {"name": rule["name"] if rule else None, "rate": str(rule["rate"]) if rule else None,
+                    "amount": str(tax), "note": rule["note"] if rule else None, "configured": rule is not None},
+            "total": str((use or 0) + tax), "issuing_entity": entity["legal_name"] if entity else None}
+
+
 @router.post("/organizations/{organization_id}/order-form/invoice")
 def issue_enterprise_contract_invoice(
     organization_id: int,
@@ -943,10 +1125,12 @@ def issue_enterprise_contract_invoice(
     from app.modules.billing import documents
     from app.modules.billing.enterprise_order_form import issue_contract_invoice
 
+    if data.send_email is None:
+        raise BadRequestException("Say explicitly whether to email the invoice: send_email must be true or false.")
     invoice, document = issue_contract_invoice(
         db, organization_id, actor_user_id=current_user.id, period_start=data.period_start,
         period_end=data.period_end, amount=data.amount, currency=data.currency, note=data.note or "",
-        due_date=data.due_date,
+        due_date=data.due_date, send_email=data.send_email, due_date_reason=data.due_date_reason or "",
     )
     return {"invoice_id": invoice.id, "status": invoice.status, "document": documents.document_summary(document)}
 
@@ -963,9 +1147,10 @@ def mark_manual_invoice_paid(
     Card invoices are settled by Stripe and refused here."""
     from app.modules.billing.enterprise_order_form import mark_invoice_paid
 
-    invoice = mark_invoice_paid(db, organization_id, invoice_id, actor_user_id=current_user.id,
-                                paid_on=data.paid_on, payment_reference=data.payment_reference or "")
-    return {"invoice_id": invoice.id, "status": invoice.status}
+    invoice, receipt = mark_invoice_paid(
+        db, organization_id, invoice_id, actor_user_id=current_user.id, paid_on=data.paid_on, method=data.method,
+        payment_reference=data.payment_reference or "", reason=data.reason, send_email=data.send_email)
+    return {"invoice_id": invoice.id, "status": invoice.status, "receiptDocumentId": receipt.id, "receiptNumber": receipt.number}
 
 
 @router.post("/organizations/{organization_id}/order-form/signed-contract")
@@ -1033,16 +1218,90 @@ class DunningPolicyUpdate(BaseModel):
 def get_dunning_policy(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
     from app.modules.billing import dunning_policy
 
-    return {"policy": dunning_policy.get_policy(db), "defaults": dunning_policy.DEFAULT_POLICY}
+    from app.modules.billing import dunning, dunning_notice_copy
+
+    return {"policy": dunning_policy.get_policy(db), "defaults": dunning_policy.DEFAULT_POLICY,
+            "overdue_org_count": dunning.overdue_org_count(db), "wording_confirmed": dunning_notice_copy.is_confirmed(db),
+            "set_by": _last_change(db, "DUNNING_POLICY_UPDATED")}
 
 
 @router.put("/dunning-policy")
 def update_dunning_policy(body: DunningPolicyUpdate, current_user=Depends(get_current_super_admin),
                           db: Session = Depends(get_db)):
     """Validated and audited (DUNNING_POLICY_UPDATED with before/after/reason)."""
-    from app.modules.billing import dunning_policy
+    from app.modules.billing import dunning_notice_copy, dunning_policy
 
+    # G3: dunning notices cannot be switched ON until a Super Admin has confirmed the wording customers will receive.
+    if body.policy.get("notices_enabled") is True and not dunning_policy.get_policy(db).get("notices_enabled") \
+            and not dunning_notice_copy.is_confirmed(db):
+        raise BadRequestException("Confirm the dunning email wording first (Dunning policy > Email wording), then switch notices on.")
     return {"policy": dunning_policy.save_policy(db, body.policy, actor_user_id=current_user.id, reason=body.reason)}
+
+
+def _last_change(db, *event_types) -> Optional[dict]:
+    """G1: who last changed a Super Admin setting and when, from its audit row (shown as "Set by X on date")."""
+    from app.modules.auth.models import User
+    from app.modules.billing.models import BillingCommercialAuditEvent as Ev
+
+    ev = (db.query(Ev).filter(Ev.event_type.in_(event_types)).order_by(Ev.id.desc()).first())
+    if ev is None:
+        return None
+    who = db.get(User, ev.actor_user_id) if ev.actor_user_id else None
+    return {"by": (f"{who.first_name} {who.last_name}".strip() or who.email) if who else "a Super Admin",
+            "at": ev.created_at.isoformat() + "Z" if ev.created_at else None}
+
+
+class DunningWordingTest(BaseModel):
+    kind: str
+
+
+@router.post("/dunning-wording/test")
+def send_dunning_wording_test(body: DunningWordingTest, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """G3: send one notice (the saved draft, sample values) to the logged-in Super Admin only."""
+    from app.modules.billing import dunning_notice_copy as c
+    from app.services import email_service
+
+    item = next((p for p in c.state(db)["preview"] if p["kind"] == body.kind), None)
+    if item is None:
+        raise BadRequestException("Unknown notice.")
+    subject = item["subject"].split(" — ")[0]
+    ok = email_service.send_dunning_notice_email(
+        current_user.email, c.SAMPLE["org"], "Sample plan", f"[TEST] {subject}", item["heading"],
+        item["intro"].removesuffix(f" {c.SAMPLE['org']}."), item["consequence"], organization_id=None, db=db)
+    return {"sent_to": current_user.email, "ok": bool(ok)}
+
+
+class DunningWordingEdit(BaseModel):
+    wording: dict
+    reason: str
+
+
+class DunningWordingConfirm(BaseModel):
+    reason: str
+
+
+@router.get("/dunning-wording")
+def get_dunning_wording(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """G3: the editable draft, the confirmed (live) wording, and a preview of every notice with sample values."""
+    from app.modules.billing import dunning_notice_copy
+
+    return {**dunning_notice_copy.state(db), "set_by": _last_change(db, "DUNNING_WORDING_CONFIRMED")}
+
+
+@router.put("/dunning-wording")
+def edit_dunning_wording(body: DunningWordingEdit, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Save a DRAFT of the wording. Nothing customers receive changes until it is confirmed. Audited."""
+    from app.modules.billing import dunning_notice_copy
+
+    return dunning_notice_copy.save_draft(db, body.wording, actor_user_id=current_user.id, reason=body.reason)
+
+
+@router.post("/dunning-wording/confirm")
+def confirm_dunning_wording(body: DunningWordingConfirm, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Make the draft the wording customers receive. Audited (DUNNING_WORDING_CONFIRMED)."""
+    from app.modules.billing import dunning_notice_copy
+
+    return dunning_notice_copy.confirm_wording(db, actor_user_id=current_user.id, reason=body.reason)
 
 
 class PaymentTermsUpdate(BaseModel):
@@ -1054,7 +1313,7 @@ class PaymentTermsUpdate(BaseModel):
 def get_payment_terms(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
     from app.modules.billing import payment_terms
 
-    return payment_terms.get_settings(db)
+    return {**payment_terms.get_settings(db), "set_by": _last_change(db, "PAYMENT_TERMS_UPDATED")}
 
 
 @router.put("/payment-terms")

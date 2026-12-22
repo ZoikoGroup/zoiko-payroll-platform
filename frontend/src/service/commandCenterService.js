@@ -35,6 +35,9 @@ export const clonePlanVersion = (planVersionId, changes) =>
 export const getPlanVersionChanges = (planVersionId) =>
   apiFetch(`/api/super-admin/billing/plan-versions/${planVersionId}/changes`);
 
+export const proposePriceItem = (payload) =>
+  apiFetch("/api/super-admin/billing/price-catalog/items", { method: "POST", body: payload });
+
 export const transitionPriceItem = (itemId, status) =>
   apiFetch(`/api/super-admin/billing/price-catalog/items/${itemId}/status`, { method: "PUT", body: { status } });
 
@@ -56,6 +59,15 @@ export const addEntitlementFlag = (planVersionId, payload) =>
 export const listEntitlementOverrides = (organizationId) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/entitlement-overrides`);
 
+export const getEntitlementSummary = (organizationId) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/entitlement-summary`);
+
+export const removeEntitlementOverride = (organizationId, overrideId, reason) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/entitlement-overrides/${overrideId}/remove`, {
+    method: "POST",
+    body: { reason },
+  });
+
 export const createEntitlementOverride = (organizationId, payload) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/entitlement-overrides`, {
     method: "POST",
@@ -64,7 +76,7 @@ export const createEntitlementOverride = (organizationId, payload) =>
 
 // ── Enterprise Order Forms (Step 6 / Part 12) ────────────────────────────
 
-export const listOrderForms = () => apiFetch("/api/super-admin/billing/order-forms");
+export const listOrderForms = (params) => apiFetch("/api/super-admin/billing/order-forms", { params });
 
 export const listOrderFormEligibleOrgs = () =>
   apiFetch("/api/super-admin/billing/order-form-eligible-orgs").then((data) => data.organizations || []);
@@ -76,11 +88,23 @@ export const draftOrderForm = (organizationId, payload) =>
     body: payload,
   });
 
+// Emails the customer: the API refuses unless confirm_send is set (callers confirm the recipients first).
 export const sendOrderForm = (organizationId) =>
-  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/send`, { method: "POST" });
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/send`, {
+    method: "POST",
+    params: { confirm_send: true },
+  });
 
-export const acceptOrderForm = (organizationId) =>
-  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/accept`, { method: "POST" });
+// The exact addresses a billing email to this organization goes to (shown in the confirm dialog).
+export const getBillingRecipients = (organizationId) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/billing-recipients`).then((d) => d.recipients || []);
+
+// sendEmail (true/false) is required by the API: true emails the customer the signed copy.
+export const acceptOrderForm = (organizationId, sendEmail) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/accept`, {
+    method: "POST",
+    params: { send_email: Boolean(sendEmail) },
+  });
 
 export const getOrderForm = (organizationId) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form`);
@@ -108,6 +132,7 @@ export const endOrderForm = (organizationId, reason) =>
     body: { reason },
   });
 
+// payload.send_email (true/false) is required: true emails the billing contacts, false issues without email.
 export const issueContractInvoice = (organizationId, payload) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/invoice`, {
     method: "POST",
@@ -205,7 +230,7 @@ export const syncOrganizationFromStripe = (organizationId) =>
 export const resendOrganizationInvoice = (organizationId, invoiceId, kind = "both") =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/invoices/${invoiceId}/resend`, {
     method: "POST",
-    params: { kind },
+    params: { kind, confirm_send: true },
   });
 
 // ── Billing document center (P4) ───────────────────────────────────────────
@@ -214,33 +239,48 @@ export const resendOrganizationInvoice = (organizationId, invoiceId, kind = "bot
 export const listBillingDocuments = (params) =>
   apiFetch("/api/super-admin/billing/documents", { params });
 
-// A Zoiko document downloads its stored PDF; a Stripe invoice opens Stripe's
-// own copy (Stripe's invoice is the legal document for card payments).
-export async function downloadBillingDocument(document) {
+// A Zoiko document streams its stored PDF; a Stripe invoice opens Stripe's own copy
+// (Stripe's invoice is the legal document for card payments).
+async function fetchDocumentPdf(document, inline) {
   const token = getAccessToken();
-  const res = await fetch(`${API_BASE_URL}/api/super-admin/billing/documents/${document.id}/pdf`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
+  const res = await fetch(
+    `${API_BASE_URL}/api/super-admin/billing/documents/${document.id}/pdf${inline ? "?inline=true" : ""}`,
+    { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+  );
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
     throw new Error(detail?.detail || "This document has no PDF available.");
   }
   if ((res.headers.get("content-type") || "").includes("application/pdf")) {
-    const url = URL.createObjectURL(await res.blob());
-    const a = window.document.createElement("a");
-    a.href = url;
-    a.download = `${document.number || `document-${document.id}`}.pdf`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    return;
+    return { blobUrl: URL.createObjectURL(await res.blob()) };
   }
   const links = await res.json();
-  window.open(links.url || links.pdfUrl || links.hostedUrl, "_blank", "noopener,noreferrer");
+  return { externalUrl: links.url || links.pdfUrl || links.hostedUrl };
+}
+
+// Download = save the file.
+export async function downloadBillingDocument(document) {
+  const { blobUrl, externalUrl } = await fetchDocumentPdf(document, false);
+  if (externalUrl) {
+    window.open(externalUrl, "_blank", "noopener,noreferrer");
+    return;
+  }
+  const a = window.document.createElement("a");
+  a.href = blobUrl;
+  a.download = `${document.number || `document-${document.id}`}.pdf`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+}
+
+// View = read it in the browser (an in-app preview tab), never a download. Returns the URL to show in a viewer.
+export async function viewBillingDocument(document) {
+  const { blobUrl, externalUrl } = await fetchDocumentPdf(document, true);
+  return blobUrl || externalUrl;
 }
 
 // -> { results: [{ recipient, eventType, outcome, deliveryStatus, error }] }
 export const resendBillingDocument = (documentId) =>
-  apiFetch(`/api/super-admin/billing/documents/${documentId}/resend`, { method: "POST" });
+  apiFetch(`/api/super-admin/billing/documents/${documentId}/resend`, { method: "POST", params: { confirm_send: true } });
 
 // -> { eventType, subject, html, recipient, template, attachments } - nothing is sent or logged.
 export const previewBillingEmail = (params) =>
@@ -275,3 +315,30 @@ export const updateIssuingEntity = (entity, reason) =>
 // ── QA 2026-12-15 diagnostics (read-only; billing/qa_diagnostics.py) ─────────────
 export const getCountryMismatchOrgs = () => apiFetch("/api/super-admin/billing/diagnostics/country-mismatch");
 export const getPlanChangesBeforeFix = () => apiFetch("/api/super-admin/billing/diagnostics/plan-changes-before-fix");
+
+// A3: mark / unmark an organization as a TEST organization (Super Admin only, needs a reason, audited).
+export const setTestOrgFlag = (organizationId, isTestOrg, reason) =>
+  apiFetch(`/api/super-admin/organizations/${organizationId}/test-flag`, { method: "PUT", body: { isTestOrg, reason } });
+
+// G3: dunning email wording - draft (editable), confirmed (what customers get), and a preview with sample values.
+export const getDunningWording = () => apiFetch("/api/super-admin/billing/dunning-wording");
+export const saveDunningWording = (wording, reason) =>
+  apiFetch("/api/super-admin/billing/dunning-wording", { method: "PUT", body: { wording, reason } });
+export const confirmDunningWording = (reason) =>
+  apiFetch("/api/super-admin/billing/dunning-wording/confirm", { method: "POST", body: { reason } });
+export const sendDunningWordingTest = (kind) =>
+  apiFetch("/api/super-admin/billing/dunning-wording/test", { method: "POST", body: { kind } });
+
+// G2: several issuing entities (one default); documents pick by customer country / currency.
+export const getIssuingEntities = () => apiFetch("/api/super-admin/billing/issuing-entities");
+export const updateIssuingEntities = (entities, reason) =>
+  apiFetch("/api/super-admin/billing/issuing-entities", { method: "PUT", body: { entities, reason } });
+
+// H1: tax rules entered by the Super Admin (per issuing entity + customer country).
+export const getTaxRules = () => apiFetch("/api/super-admin/billing/tax-rules");
+export const updateTaxRules = (rules, reason) =>
+  apiFetch("/api/super-admin/billing/tax-rules", { method: "PUT", body: { rules, reason } });
+
+// E5: what a contract invoice would look like (due date, tax line, issuing entity). Nothing is created or sent.
+export const getInvoicePreview = (organizationId, amount) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/invoice-preview`, { params: { amount } });

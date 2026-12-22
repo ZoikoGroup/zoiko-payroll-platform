@@ -34,16 +34,16 @@ export default function ContractTermsForm({ value, onChange, errors = {}, warnin
 
   return (
     <div className="space-y-4">
-      <Section title="Contract" subtitle="As written on the signed order form.">
+      <Section title="Contract" subtitle="The contract ID is the ZP-OF number Zoiko issues automatically. Add the customer's own reference only if they have one.">
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block sm:col-span-2">
-            <span className={labelCls}>Contract reference *</span>
+            <span className={labelCls}>Customer&apos;s own reference (optional)</span>
             <input
               type="text"
               value={value.contract_reference}
               onChange={(e) => set({ contract_reference: e.target.value })}
               maxLength={100}
-              placeholder="e.g. OF-2026-0001"
+              placeholder="Their PO or contract number, if they have one"
               className={inputCls}
               aria-invalid={Boolean(errors.contract_reference)}
             />
@@ -168,6 +168,7 @@ export default function ContractTermsForm({ value, onChange, errors = {}, warnin
               step="0.01"
               value={value.amount}
               onChange={(e) => set({ amount: e.target.value })}
+              disabled={value.complimentary}
               placeholder="e.g. 100000"
               className={inputCls}
             />
@@ -186,6 +187,19 @@ export default function ContractTermsForm({ value, onChange, errors = {}, warnin
             </select>
           </label>
         </div>
+        <label className="mt-3 flex items-center gap-2 text-sm text-foreground-secondary">
+          <input type="checkbox" checked={value.complimentary} onChange={(e) => set({ complimentary: e.target.checked })}
+                 className="h-4 w-4 rounded border-border" />
+          Complimentary (no charge)
+        </label>
+        {value.complimentary && (
+          <label className="mt-2 block">
+            <span className={labelCls}>Reason (required)</span>
+            <input value={value.complimentary_reason} maxLength={200} onChange={(e) => set({ complimentary_reason: e.target.value })}
+                   placeholder="e.g. Pilot approved by the CEO until 31 Mar" className={inputCls} />
+            <FieldError message={errors.complimentary_reason} />
+          </label>
+        )}
         {equivalents.monthly != null && (
           <p className="mt-2 text-xs text-foreground-muted">
             ≈ <span className="font-semibold text-foreground">{money(equivalents.monthly, value.currency)}</span> per month

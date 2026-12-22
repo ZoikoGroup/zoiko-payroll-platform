@@ -50,13 +50,13 @@ def hk_test_data_plan(db: Session, org_id: int) -> dict:
     return out
 
 
-def create_hk_test_profiles(db: Session, org_id: int, actor_id: Optional[int]) -> dict:
+def create_hk_test_profiles(db: Session, org_id: int, actor_id: Optional[int], confirm_name: Optional[str] = None) -> dict:
     """Record the default TEST profile version for every active HK employee without one. Audited. Refuses a non-test organization."""
     from app.modules.payroll import hong_kong_service as hk
     from app.modules.payroll import service
     from app.modules.payroll.schemas import EmployeeStatutoryProfileCreate
 
-    sf.assert_test_org(db, org_id)
+    sf.assert_test_org(db, org_id, write=True, confirm_name=confirm_name)
     created = []
     for emp in _hk_td_employees(db, org_id):
         if hk._has_statutory_profile(db, emp.id):

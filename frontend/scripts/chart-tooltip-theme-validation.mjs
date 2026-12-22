@@ -34,6 +34,13 @@ const shared = readFileSync(join(SRC, "components/charts/ChartTooltip.jsx"), "ut
 if (!/bg-surface-muted/.test(shared) || !/text-foreground/.test(shared) || /#fff|white|black/i.test(shared)) {
   failures.push("ChartTooltip must use the theme tokens (bg-surface-muted / text-foreground), no hard-coded white or black");
 }
+// F3 (2026-12-21): the payroll dashboard charts use the shared tooltip too, so dark mode matches on every page.
+for (const name of ["CostTrendChart.jsx", "BreakdownsChart.jsx"]) {
+  const text = readFileSync(join(SRC, "modules/payroll/DashBoards", name), "utf-8");
+  if (!/import ChartTooltip from "\.\.\/\.\.\/\.\.\/components\/charts\/ChartTooltip"/.test(text) || /function ChartTooltip\(/.test(text)) {
+    failures.push(`${name}: must use the shared components/charts/ChartTooltip, not a local copy`);
+  }
+}
 if (checked < 8) failures.push(`expected to check the dashboards' tooltips (found ${checked})`);
 if (failures.length) { console.error("chart-tooltip-theme-validation FAILED:\n - " + failures.join("\n - ")); process.exit(1); }
 console.log(`chart-tooltip-theme-validation: ok (${checked} tooltips)`);

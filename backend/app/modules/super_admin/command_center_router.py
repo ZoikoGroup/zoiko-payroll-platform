@@ -105,6 +105,7 @@ def list_all_subscriptions(
     renewal: Optional[str] = Query(None, description="'OVERDUE' for ACTIVE subscriptions past current_period_end"),
     signup_path: Optional[str] = Query(None, description="Filter by resolved signup path"),
     search: Optional[str] = Query(None, description="Search organization name, code or email"),
+    include_test: bool = Query(False, description="Include organizations a Super Admin marked as test organizations"),
     db: Session = Depends(get_db),
     _admin=Depends(get_current_super_admin),
 ):
@@ -121,6 +122,8 @@ def list_all_subscriptions(
     q = db.query(Organization, BillingSubscription).outerjoin(
         BillingSubscription, BillingSubscription.organization_id == Organization.id
     )
+    if not include_test:
+        q = q.filter(Organization.is_test_org.is_(False))
     if workspace_type:
         q = q.filter(Organization.workspace_type == workspace_type)
     if billing_classification:
@@ -150,6 +153,13 @@ def list_all_subscriptions(
         }
         for row in invoice_stats_rows
     }
+    latest_currency: dict[int, str] = {}
+    for oid, cur in (db.query(BillingInvoice.organization_id, BillingInvoice.currency)
+                     .filter(BillingInvoice.currency.isnot(None))
+                     .order_by(BillingInvoice.issued_at.asc(), BillingInvoice.id.asc()).all()):
+        latest_currency[oid] = cur
+    for oid, cur in latest_currency.items():
+        invoice_stats.setdefault(oid, {"invoice_count": 0, "paid_invoice_count": 0, "last_invoice_at": None})["last_invoice_currency"] = cur
 
     pairs = q.order_by(Organization.organization_name.asc()).all()
     org_ids = [org.id for org, _ in pairs]
@@ -212,6 +222,7 @@ def list_all_subscriptions(
 
 
 def _build_subscription_registry_row(*, org, sub, comm, country_usage, dunning_row, invoice_stats, duplicate_name_count, now):
+    from app.modules.billing import status_definitions
     from app.modules.billing.trial_lifecycle import resolve_trial_stage
 
     resolved_status = comm.get("status") or ("NONE" if sub is None else sub.status)
@@ -224,14 +235,13 @@ def _build_subscription_registry_row(*, org, sub, comm, country_usage, dunning_r
         billing_route = "stripe"
     elif sub is not None:
         billing_route = "manual"
-    renewal_overdue = bool(
-        resolved_status == "ACTIVE"
-        and sub is not None
-        and sub.current_period_end
-        and sub.current_period_end < now
-        and not sub.cancel_requested_at
-        and billing_route != "order_form"
-    )
+    # B1: segment and renewal-overdue come from the one shared definition (billing/status_definitions.py).
+    is_contract = billing_route == "order_form"
+    renewal_overdue = status_definitions.renewal_overdue(
+        resolved_status, period_end=sub.current_period_end if sub is not None else None,
+        cancel_requested=bool(sub is not None and sub.cancel_requested_at), is_contract=is_contract, now=now)
+    segment = status_definitions.segment_for(
+        resolved_status, is_contract=is_contract, monthly_price=effective_plan.get("monthly_price"))
     inv = invoice_stats or {"invoice_count": 0, "paid_invoice_count": 0, "last_invoice_at": None}
     return {
         "subscription_id": sub.id if sub is not None else None,
@@ -239,10 +249,14 @@ def _build_subscription_registry_row(*, org, sub, comm, country_usage, dunning_r
         "organization_name": org.organization_name,
         "organization_code": org.organization_code,
         "organization_email": org.email,
+        "is_test_org": bool(org.is_test_org),
         "organization_created_at": _z(org.created_at),
         "duplicate_name_count": duplicate_name_count,
         "jurisdiction": org.country,
-        "billing_currency": _organization_billing_currency(org),
+        # B5: the currency actually billed (same rule as Revenue & Collections); the payroll currency is separate.
+        "billing_currency": status_definitions.pick_billing_currency(
+            effective_plan.get("currency"), scheduled_plan.get("currency"), (invoice_stats or {}).get("last_invoice_currency")),
+        "payroll_currency": _organization_billing_currency(org),
         "invoice_count": inv.get("invoice_count", 0),
         "paid_invoice_count": inv.get("paid_invoice_count", 0),
         "last_invoice_at": _z(inv.get("last_invoice_at")),
@@ -252,6 +266,10 @@ def _build_subscription_registry_row(*, org, sub, comm, country_usage, dunning_r
         "billing_authority": comm.get("billing_authority"),
         "status": sub.status if sub is not None else "NONE",
         "resolved_status": resolved_status,
+        "segment": segment,
+        "segment_label": status_definitions.SEGMENT_LABEL[segment],
+        "plan_wording": status_definitions.plan_wording(
+            segment=segment, effective_name=effective_plan.get("name"), chosen_name=scheduled_plan.get("name")),
         "trial_stage": resolve_trial_stage(sub) if sub is not None else None,
         "plan_code": effective_plan.get("code"),
         "plan_name": effective_plan.get("name"),
@@ -298,6 +316,9 @@ def get_subscription_registry_row(db: Session, organization_id: int) -> Optional
         "invoice_count": int(getattr(inv_row, "invoice_count", 0) or 0),
         "paid_invoice_count": int(getattr(inv_row, "paid_invoice_count", 0) or 0),
         "last_invoice_at": getattr(inv_row, "last_invoice_at", None),
+        "last_invoice_currency": (db.query(BillingInvoice.currency).filter(
+            BillingInvoice.organization_id == organization_id, BillingInvoice.currency.isnot(None))
+            .order_by(BillingInvoice.issued_at.desc(), BillingInvoice.id.desc()).limit(1).scalar()),
     }
     dup = (
         db.query(func.count(Organization.id))
@@ -332,6 +353,7 @@ def revenue_collections(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     organization_id: Optional[int] = None,
+    include_test: bool = False,
     db: Session = Depends(get_db),
     _admin=Depends(get_current_super_admin),
 ):
@@ -348,6 +370,7 @@ def revenue_collections(
     return build_revenue_report(
         db, period=period, jurisdiction=jurisdiction, plan=plan, currency=currency,
         status=status, start_date=start_date, end_date=end_date, organization_id=organization_id,
+        include_test=include_test,
     )
 
 

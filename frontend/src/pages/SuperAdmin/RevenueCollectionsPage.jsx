@@ -9,6 +9,7 @@ import {
   Download,
   FileText,
   Info,
+  Loader2,
   RefreshCcw,
   Send,
   ShieldCheck,
@@ -18,7 +19,11 @@ import {
 } from "lucide-react";
 import StatusPill from "../../components/StatusPill";
 import { useToast } from "../../context/ToastContext";
+import { IncludeTestToggle, TestBadge } from "../../components/superAdmin/TestOrgControls";
+import PdfPreviewModal from "../../components/superAdmin/PdfPreviewModal";
+import SendConfirmDialog from "../../components/superAdmin/SendConfirmDialog";
 import {
+  downloadBillingDocument,
   getOrganizationInvoiceDownload,
   getRevenueCollections,
   resendOrganizationInvoice,
@@ -31,8 +36,8 @@ import { parseUtc } from "../../utils/time";
 const DEFINITIONS = {
   mrr: "Paying (active) subscriptions only: each one's monthly catalog price. An Enterprise order form counts with its contract fee per month (annual / 12, quarterly / 3, a one-time fee spread over the term). Trials and pending payments are not included.",
   pipeline: "Organizations in a free trial (in trial or grace): the monthly price of the plan they move to at their first charge. Not revenue yet.",
-  collected: "Paid invoices issued in the selected period.",
-  outstanding: "Open, past-due and failed invoices issued in the selected period.",
+  collected: "Paid invoices issued in the selected period, NOT including tax. Tax collected is shown on its own line.",
+  outstanding: "Open, past-due and failed invoices issued in the selected period, not including tax.",
   churn: "Subscriptions cancelled in the period ÷ (paying + cancelled).",
   currency: "Billing currency: the currency an organization is charged in (its subscription price), not its payroll currency. Currencies are never added together and no exchange rate is applied.",
 };
@@ -47,8 +52,8 @@ const PERIODS = [
 const INVOICE_STATUS = {
   PAID: { pill: "active", label: "Paid" },
   PARTIALLY_REFUNDED: { pill: "active", label: "Partly refunded" },
-  OPEN: { pill: "pending", label: "Open" },
-  PAST_DUE: { pill: "suspended", label: "Past due" },
+  OPEN: { pill: "pending", label: "Outstanding" },
+  PAST_DUE: { pill: "suspended", label: "Overdue" },
   OVERDUE: { pill: "suspended", label: "Overdue" },
   FAILED: { pill: "rejected", label: "Payment failed" },
   REFUNDED: { pill: "inactive", label: "Refunded" },
@@ -56,6 +61,7 @@ const INVOICE_STATUS = {
   DISPUTED: { pill: "on_hold", label: "Disputed" },
   DISPUTE_WON: { pill: "active", label: "Dispute won" },
   DISPUTE_LOST: { pill: "rejected", label: "Dispute lost" },
+  CREDITED: { pill: "approved", label: "Credited" },
   VOID: { pill: "deactivated", label: "Void" },
   DRAFT: { pill: "inactive", label: "Draft" },
 };
@@ -84,9 +90,9 @@ function money(amount, currency) {
   if (amount === null || amount === undefined || amount === "") return "—";
   const n = Number(amount);
   if (!Number.isFinite(n)) return "—";
-  if (!currency) return n.toFixed(2);
+  // B7: one money format everywhere ($0.00, never "0.00"); an amount with no currency is shown in the platform's USD.
   try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(n);
+    return new Intl.NumberFormat(undefined, { style: "currency", currency: currency || "USD" }).format(n);
   } catch {
     return `${currency} ${n.toFixed(2)}`;
   }
@@ -165,6 +171,14 @@ function Panel({ title, subtitle, action, children }) {
   );
 }
 
+// The real default card from Stripe (server: billing/card_status.py). Grey for a trial's missing card (sign-up never asks for one),
+// red only for a paying org whose card is missing or expired.
+function CardCell({ card, fallbackOnFile }) {
+  if (!card) return fallbackOnFile ? <>On file</> : <span className="text-foreground-muted">No card</span>;
+  const tone = card.tone === "error" ? "font-medium text-error" : card.tone === "ok" ? "text-foreground-secondary" : "text-foreground-muted";
+  return <span className={tone} data-testid="card-cell" data-card-state={card.state}>{card.label}</span>;
+}
+
 function Empty({ colSpan, children }) {
   return (
     <tr>
@@ -190,10 +204,10 @@ function FilterSelect({ label, value, onChange, children }) {
 
 // Organization name plus its code, so two orgs with the same name are
 // always distinguishable.
-function OrgCell({ name, code, country }) {
+function OrgCell({ name, code, country, test }) {
   return (
     <>
-      <span className="block font-medium text-foreground">{name}</span>
+      <span className="block font-medium text-foreground">{name}<TestBadge show={test} /></span>
       <span className="block text-xs text-foreground-muted">
         {[code, country].filter(Boolean).join(" · ") || "—"}
       </span>
@@ -201,8 +215,53 @@ function OrgCell({ name, code, country }) {
   );
 }
 
-const TH = "px-4 py-3 font-medium";
-const TH_R = "px-4 py-3 text-right font-medium";
+const TH = "whitespace-nowrap px-4 py-3 font-medium";
+const TH_R = "whitespace-nowrap px-4 py-3 text-right font-medium";
+
+function TrialTable({ title, subtitle, rows, emptyText, ended }) {
+  return (
+    <Panel title={title} subtitle={subtitle}>
+      <div className="max-h-[420px] overflow-auto">
+        <table className="w-full min-w-[920px] text-left text-sm">
+          <thead className="sticky top-0 bg-surface-muted text-xs text-foreground-muted">
+            <tr>
+              <th className={TH}>Organization</th>
+              <th className={TH}>Status</th>
+              <th className={TH}>Plan</th>
+              <th className={TH_R}>Chosen plan price</th>
+              <th className={TH}>{ended ? "Trial ended" : "Trial ends"}</th>
+              <th className={TH}>Card</th>
+              <th className={TH_R}>Revenue</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border-light">
+            {rows.length ? rows.map((t) => {
+              const meta = PRE_CHARGE_STATUS[t.status] || { pill: "inactive", label: t.status };
+              return (
+                <tr key={t.organization_id} className="hover:bg-surface-muted/40">
+                  <td className="px-4 py-3"><OrgCell name={t.organization_name} code={t.organization_code} country={t.jurisdiction} test={t.is_test_org} /></td>
+                  <td className="px-4 py-3"><StatusPill status={meta.pill} label={meta.label} /></td>
+                  <td className="px-4 py-3 text-foreground-secondary">
+                    {t.plan_wording || t.effective_plan_name}
+                    {t.scheduled_plan_inferred && <span className="block text-xs text-foreground-muted">from their sign-up choice</span>}
+                  </td>
+                  <td className="px-4 py-3 text-right tabular-nums">{t.scheduled_price != null ? `${money(t.scheduled_price, t.currency)}/mo` : "—"}</td>
+                  <td className="px-4 py-3 text-foreground-secondary">{t.status === "INCOMPLETE" ? "—" : formatDate(t.trial_end)}</td>
+                  <td className="px-4 py-3 text-foreground-secondary">
+                    <CardCell card={t.card} fallbackOnFile={t.has_payment_method} />
+                    {t.has_payment_method && t.next_charge_date && <span className="block text-xs text-foreground-muted">first charge {formatDate(t.next_charge_date)}</span>}
+                    {!t.has_payment_method && t.card?.state === "none" && <span className="block text-xs text-foreground-muted">trial sign-up does not ask for a card</span>}
+                  </td>
+                  <td className="px-4 py-3 text-right tabular-nums text-foreground-muted">{money(0, t.currency)}</td>
+                </tr>
+              );
+            }) : <Empty colSpan={7}>{emptyText}</Empty>}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
 
 export default function RevenueCollectionsPage() {
   const { addToast } = useToast() || {};
@@ -212,6 +271,8 @@ export default function RevenueCollectionsPage() {
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
   const [rowAction, setRowAction] = useState("");
+  const [preview, setPreview] = useState(null);
+  const [confirmSend, setConfirmSend] = useState(null);
 
   const period = searchParams.get("period") || "this_month";
   const jurisdiction = searchParams.get("jurisdiction") || "";
@@ -219,6 +280,7 @@ export default function RevenueCollectionsPage() {
   const currency = searchParams.get("currency") || "";
   const status = searchParams.get("status") || "";
   const organizationId = searchParams.get("organization_id") || "";
+  const includeTest = searchParams.get("test") === "1";
   const startDate = searchParams.get("start_date") || "";
   const endDate = searchParams.get("end_date") || "";
   const customInvalid = period === "custom" && (!startDate || !endDate || startDate > endDate);
@@ -235,6 +297,7 @@ export default function RevenueCollectionsPage() {
         currency: currency || undefined,
         status: status || undefined,
         organization_id: organizationId || undefined,
+        include_test: includeTest || undefined,
         start_date: period === "custom" ? startDate : undefined,
         end_date: period === "custom" ? endDate : undefined,
       });
@@ -247,7 +310,7 @@ export default function RevenueCollectionsPage() {
     } finally {
       setLoading(false);
     }
-  }, [currency, customInvalid, endDate, jurisdiction, organizationId, period, plan, startDate, status]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currency, customInvalid, endDate, includeTest, jurisdiction, organizationId, period, plan, startDate, status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -293,14 +356,18 @@ export default function RevenueCollectionsPage() {
   const invoices = useMemo(() => data?.invoices || [], [data]);
   const paying = useMemo(() => data?.paying_subscriptions || [], [data]);
   const trials = useMemo(() => data?.trials || [], [data]);
+  const runningTrials = useMemo(() => trials.filter((t) => t.segment !== "trial_ended"), [trials]);
+  const endedTrials = useMemo(() => trials.filter((t) => t.segment === "trial_ended"), [trials]);
   const planRows = data?.revenue_by_plan || [];
   const countryRows = useMemo(() => {
     const all = data?.revenue_by_jurisdiction || [];
     return [...all].sort((a, b) =>
       (b.paying - a.paying) || (b.in_trial - a.in_trial) || (Number(b.billed) - Number(a.billed)) || (b.organizations - a.organizations));
   }, [data]);
-  const negotiated = data?.negotiated_subscriptions || 0;
-  const unpriced = data?.unpriced_paying_subscriptions || 0;
+  const unpriced = data?.free_plan_subscriptions || 0;
+  const contractsNoPrice = data?.contracts_without_price || 0;
+  const contractsPriced = Math.max(0, (data?.segment_counts?.contract || 0) - contractsNoPrice);
+  const renewalOverdueRows = paying.filter((p) => p.renewal_overdue);
   const overdueRows = totals.filter((r) => Number(r.overdue) > 0 && r.currency);
   const outstandingTotal = totals.reduce((sum, r) => sum + Number(r.outstanding || 0), 0);
   const payingWithoutInvoices = paying.filter((p) => !p.negotiated && p.invoices_total === 0).length;
@@ -319,21 +386,39 @@ export default function RevenueCollectionsPage() {
     }
   };
 
+  // View = in-app preview (never a download). Download is its own button. Email always asks first (A1).
   const openInvoice = (orgId, invoiceId) => runAction(`${invoiceId}:view`, async () => {
     const result = await getOrganizationInvoiceDownload(orgId, invoiceId);
-    const url = result?.pdfUrl || result?.hostedUrl || result?.url || result?.download_url || result?.pdf_url;
+    if (result?.documentId) {
+      setPreview({ id: result.documentId, number: result.number });
+      return;
+    }
+    const url = result?.hostedUrl || result?.pdfUrl || result?.url;
     if (!url) throw new Error("No invoice document is available for this invoice.");
     window.open(url, "_blank", "noopener,noreferrer");
   });
 
-  const resendInvoice = (orgId, invoiceId) => runAction(`${invoiceId}:send`, async () => {
+  const downloadInvoice = (orgId, invoiceId) => runAction(`${invoiceId}:download`, async () => {
+    const result = await getOrganizationInvoiceDownload(orgId, invoiceId);
+    if (result?.documentId) {
+      await downloadBillingDocument({ id: result.documentId, number: result.number });
+      return;
+    }
+    const url = result?.pdfUrl || result?.hostedUrl || result?.url;
+    if (!url) throw new Error("No invoice document is available for this invoice.");
+    window.open(url, "_blank", "noopener,noreferrer");
+  });
+
+  const resendInvoice = (orgId, invoiceId, number) => setConfirmSend({ orgId, invoiceId, number });
+
+  const sendConfirmed = async ({ orgId, invoiceId }) => {
     const result = await resendOrganizationInvoice(orgId, invoiceId, "invoice");
     const outcomes = result?.results || [];
     if (!outcomes.length) throw new Error("This organization has no billing contact to email.");
     const failed = outcomes.filter((o) => o.outcome !== "sent");
     if (failed.length) throw new Error(failed.map((o) => o.error || o.outcome).join("; "));
     addToast?.("Invoice email sent.", "success");
-  });
+  };
 
   const exportCsv = () => {
     if (!invoices.length && !pastDue.length && !paying.length && !trials.length) {
@@ -347,23 +432,23 @@ export default function RevenueCollectionsPage() {
         code: p.organization_code || "",
         country: p.jurisdiction || "",
         plan: p.plan_name || p.plan_code || "",
-        status: p.renewal_overdue ? "Paying · renewal overdue" : "Paying",
+        status: `${p.segment === "free_plan" ? "Free plan" : p.segment === "contract" ? "Contract" : "Paying"}${p.renewal_overdue ? " · renewal overdue" : ""}`,
         amount: (p.monthly_amounts || []).map((m) => money(m.total, m.currency)).join(" + ") || (p.negotiated ? "Per contract" : ""),
         currency: p.billing_currency || "",
         date: formatDate(p.current_period_end),
         detail: `${ROUTE_LABEL[p.billing_route] || p.billing_route || ""} · ${p.invoices_total} invoice(s)`,
       })),
       ...trials.map((t) => ({
-        type: t.status === "INCOMPLETE" ? "Pending payment" : "Trial",
+        type: t.status === "INCOMPLETE" ? "Pending payment" : t.segment === "trial_ended" ? "Trial ended" : "Trial",
         organization: t.organization_name,
         code: t.organization_code || "",
         country: t.jurisdiction || "",
-        plan: `${t.effective_plan_name || t.effective_plan_code || ""} → ${t.scheduled_plan_name || t.scheduled_plan_code || "not chosen"}`,
+        plan: t.plan_wording || t.effective_plan_name || "",
         status: PRE_CHARGE_STATUS[t.status]?.label || t.status,
         amount: t.scheduled_price != null ? money(t.scheduled_price, t.currency) : "",
         currency: t.currency || "",
         date: formatDate(t.trial_end),
-        detail: t.has_payment_method ? "Card on file" : "No card",
+        detail: t.card?.label || (t.has_payment_method ? "Card on file" : "No card"),
       })),
       ...invoices.map((i) => ({
         type: "Invoice",
@@ -434,6 +519,7 @@ export default function RevenueCollectionsPage() {
           <button type="button" onClick={exportCsv} disabled={loading} className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-foreground-secondary hover:bg-surface-muted disabled:opacity-50">
             <Download size={15} /> Export CSV
           </button>
+          <IncludeTestToggle checked={includeTest} onChange={(v) => setSearchParams((prev) => { const n = new URLSearchParams(prev); if (v) n.set("test", "1"); else n.delete("test"); return n; }, { replace: true })} />
           <button type="button" onClick={load} disabled={loading || customInvalid} className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60">
             <RefreshCcw size={15} className={loading ? "animate-spin" : ""} /> {loading ? "Loading…" : "Refresh"}
           </button>
@@ -515,9 +601,10 @@ export default function RevenueCollectionsPage() {
               definition={DEFINITIONS.mrr}
               detail={mrr.length
                 ? [
-                  `${data?.active_subscriptions || 0} paying subscription(s)`,
-                  negotiated ? `incl. ${negotiated} Enterprise order form(s) at their contract fee` : null,
-                  unpriced ? `${unpriced} without a catalog price` : null,
+                  `${data?.paying_subscription_count || 0} paying subscription(s)`,
+                  contractsPriced ? `${contractsPriced} contract(s) at the accepted order-form price (annual ÷ 12)` : null,
+                  unpriced ? `${unpriced} on a free plan ($0, not counted)` : null,
+                  contractsNoPrice ? `${contractsNoPrice} contract(s) without price — add a price on Order Forms` : null,
                 ].filter(Boolean).join(" · ")
                 : (data?.trialing_subscriptions ? "Nobody is paying yet — see the trial pipeline." : "Appears once a subscription is paid.")}
             >
@@ -526,11 +613,12 @@ export default function RevenueCollectionsPage() {
             <Kpi
               title="Trial pipeline"
               icon={Sparkles}
-              definition={DEFINITIONS.pipeline}
+              definition={pipeline.how || DEFINITIONS.pipeline}
               detail={pipeline.trials
                 ? [
-                  `${pipeline.trials} trial(s), ${pipeline.with_card} with a card on file`,
-                  pipeline.unpriced ? `${pipeline.unpriced} without a chosen/priced plan` : null,
+                  `${pipeline.trials} running trial(s), ${pipeline.with_card} with a card on file`,
+                  pipeline.unpriced ? `${pipeline.unpriced} with no priced plan chosen (not counted)` : null,
+                  data?.trial_ended_subscriptions ? `${data.trial_ended_subscriptions} trial(s) already ended (not counted)` : null,
                 ].filter(Boolean).join(" · ")
                 : "No organizations are in a free trial."}
             >
@@ -548,18 +636,27 @@ export default function RevenueCollectionsPage() {
                   : "No invoices were issued in this period.")}
             >
               <Amounts rows={totals} field="paid" empty="Nothing collected" />
+              {totals.some((r) => Number(r.tax_billed) > 0) && (
+                <p className="mt-1 text-xs text-foreground-muted" data-testid="tax-collected">
+                  Tax collected (not revenue): {totals.filter((r) => Number(r.tax_billed) > 0).map((r) => money(r.tax_collected, r.currency)).join(", ")}
+                  {" · "}tax invoiced: {totals.filter((r) => Number(r.tax_billed) > 0).map((r) => money(r.tax_billed, r.currency)).join(", ")}
+                </p>
+              )}
             </Kpi>
             <Kpi
               title="Outstanding"
               icon={Clock3}
-              tone={outstandingTotal > 0 || pastDue.length ? "error" : undefined}
+              tone={outstandingTotal > 0 || pastDue.length || renewalOverdueRows.length ? "error" : undefined}
               definition={DEFINITIONS.outstanding}
               detail={[
-                pastDue.length ? `${pastDue.length} organization(s) past due` : "Nobody is past due.",
+                pastDue.length ? `${pastDue.length} organization(s) past due` : null,
+                renewalOverdueRows.length ? `${renewalOverdueRows.length} renewal(s) overdue` : null,
+                !pastDue.length && !renewalOverdueRows.length ? "Nobody is past due." : null,
                 overdueRows.length ? `Overdue (past due date): ${overdueRows.map((r) => money(r.overdue, r.currency)).join(", ")}` : null,
               ].filter(Boolean).join(" · ")}
             >
-              <Amounts rows={totals.filter((r) => Number(r.outstanding) > 0)} field="outstanding" empty="Nothing owed" />
+              <Amounts rows={totals.filter((r) => Number(r.outstanding) > 0)} field="outstanding"
+                empty={pastDue.length || renewalOverdueRows.length ? "$0.00 invoiced" : "Nothing owed"} />
             </Kpi>
           </>
         )}
@@ -568,8 +665,11 @@ export default function RevenueCollectionsPage() {
       {/* Subscription mix */}
       {!firstLoad && (
         <section aria-label="Subscription mix" className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border bg-surface px-4 py-3 text-sm">
-          <span><b className="tabular-nums">{data?.active_subscriptions || 0}</b> <span className="text-foreground-muted">paying</span></span>
+          <span><b className="tabular-nums">{data?.paying_subscription_count || 0}</b> <span className="text-foreground-muted">paying</span></span>
+          <span><b className="tabular-nums">{data?.free_plan_subscriptions || 0}</b> <span className="text-foreground-muted">free plan</span></span>
+          <span><b className="tabular-nums">{data?.segment_counts?.contract || 0}</b> <span className="text-foreground-muted">contract(s)</span></span>
           <span><b className="tabular-nums">{data?.trialing_subscriptions || 0}</b> <span className="text-foreground-muted">in trial</span></span>
+          <span><b className="tabular-nums">{data?.trial_ended_subscriptions || 0}</b> <span className="text-foreground-muted">trial ended</span></span>
           <span>
             <b className="tabular-nums">{pending.count}</b> <span className="text-foreground-muted">pending payment</span>
             {pending.by_currency.length > 0 && (
@@ -583,10 +683,24 @@ export default function RevenueCollectionsPage() {
       )}
 
       {/* Past due — the part that needs action */}
+      {!firstLoad && renewalOverdueRows.length > 0 && (
+        <div role="alert" className="rounded-xl border border-warning/40 bg-warning/5 px-4 py-3 text-sm">
+          <p className="flex items-center gap-2 font-semibold text-foreground">
+            <TriangleAlert size={16} className="text-warning" /> {renewalOverdueRows.length} renewal{renewalOverdueRows.length === 1 ? "" : "s"} overdue
+          </p>
+          <ul className="mt-1.5 space-y-0.5 text-foreground-secondary">
+            {renewalOverdueRows.map((r) => (
+              <li key={r.organization_id}>
+                {r.organization_name}<TestBadge show={r.is_test_org} /> — period ended {formatDay(r.current_period_end)}, no renewal recorded
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {firstLoad ? <Skeleton className="h-[140px]" /> : pastDue.length === 0 ? (
-        <div className="flex items-center gap-3 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm text-foreground">
+        renewalOverdueRows.length > 0 ? null : <div className="flex items-center gap-3 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm text-foreground">
           <CheckCircle2 size={18} className="shrink-0 text-success" />
-          No past-due accounts. An organization whose payment fails appears here with reminder actions.
+          No past-due accounts and no overdue renewals. An organization whose payment fails appears here with reminder actions.
         </div>
       ) : (
         <Panel
@@ -612,7 +726,7 @@ export default function RevenueCollectionsPage() {
               <tbody className="divide-y divide-border-light">
                 {pastDue.map((row) => (
                   <tr key={row.organization_id} className="hover:bg-surface-muted/40">
-                    <td className="px-4 py-3"><OrgCell name={row.organization_name} code={row.organization_code} country={row.jurisdiction} /></td>
+                    <td className="px-4 py-3"><OrgCell name={row.organization_name} code={row.organization_code} country={row.jurisdiction} test={row.is_test_org} /></td>
                     <td className="px-4 py-3 text-foreground-secondary">{row.plan_name || row.plan_code || "—"}</td>
                     <td className="px-4 py-3 text-right font-semibold tabular-nums text-foreground">
                       {row.amount_due != null ? money(row.amount_due, row.invoice_currency || row.billing_currency) : <span className="font-normal text-foreground-muted">No open invoice on record</span>}
@@ -626,8 +740,8 @@ export default function RevenueCollectionsPage() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-2">
-                        <button type="button" disabled={!row.invoice_id || Boolean(rowAction)} onClick={() => resendInvoice(row.organization_id, row.invoice_id)} title={row.invoice_id ? "Email the invoice to the billing contact" : "No open invoice to send"} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40">
-                          <Send size={13} /> {rowAction === `${row.invoice_id}:send` ? "Sending…" : "Send reminder"}
+                        <button type="button" disabled={!row.invoice_id || Boolean(rowAction)} onClick={() => resendInvoice(row.organization_id, row.invoice_id, row.invoice_number)} title={row.invoice_id ? "Email the invoice to the billing contact" : "No open invoice to send"} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40">
+                          <Send size={13} /> Send reminder
                         </button>
                         <button type="button" disabled={!row.invoice_id || Boolean(rowAction)} onClick={() => openInvoice(row.organization_id, row.invoice_id)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40">
                           <ArrowUpRight size={13} /> {rowAction === `${row.invoice_id}:view` ? "Opening…" : "View invoice"}
@@ -656,6 +770,7 @@ export default function RevenueCollectionsPage() {
                   <th className={TH}>Organization</th>
                   <th className={TH}>Plan</th>
                   <th className={TH}>Billed by</th>
+                  <th className={TH}>Card</th>
                   <th className={TH_R}>MRR</th>
                   <th className={TH}>Renews</th>
                   <th className={TH_R}>Invoices (period / all)</th>
@@ -665,7 +780,7 @@ export default function RevenueCollectionsPage() {
               <tbody className="divide-y divide-border-light">
                 {paying.length ? paying.map((p) => (
                   <tr key={p.organization_id} className="hover:bg-surface-muted/40">
-                    <td className="px-4 py-3"><OrgCell name={p.organization_name} code={p.organization_code} country={p.jurisdiction} /></td>
+                    <td className="px-4 py-3"><OrgCell name={p.organization_name} code={p.organization_code} country={p.jurisdiction} test={p.is_test_org} /></td>
                     <td className="px-4 py-3 text-foreground-secondary">{p.plan_name || p.plan_code || "—"}</td>
                     <td className="px-4 py-3">
                       <span className="inline-flex items-center gap-1.5 text-foreground-secondary">
@@ -676,6 +791,7 @@ export default function RevenueCollectionsPage() {
                         <span className="block text-xs text-foreground-muted">No Stripe subscription, so no automatic invoices</span>
                       )}
                     </td>
+                    <td className="px-4 py-3"><CardCell card={p.card} /></td>
                     <td className="px-4 py-3 text-right">
                       {p.monthly_amounts?.length
                         ? (
@@ -699,7 +815,7 @@ export default function RevenueCollectionsPage() {
                     </td>
                   </tr>
                 )) : (
-                  <Empty colSpan={7}>
+                  <Empty colSpan={8}>
                     {filterCount
                       ? "No paying subscriptions match these filters."
                       : "No organization is paying yet. Trials and pending payments are listed below."}
@@ -711,57 +827,23 @@ export default function RevenueCollectionsPage() {
         </Panel>
       )}
 
-      {/* Trials and pending payments */}
+      {/* Trials and pending payments, then ended trials (B6: separate lists, same wording as Subscriptions & Billing) */}
       {firstLoad ? <Skeleton className="h-[180px]" /> : (
-        <Panel
-          title={`Trials & pending payments · ${trials.length}`}
-          subtitle="A trial runs on Core; the plan it moves to starts at the first charge."
-        >
-          <div className="max-h-[420px] overflow-auto">
-            <table className="w-full min-w-[920px] text-left text-sm">
-              <thead className="sticky top-0 bg-surface-muted text-xs text-foreground-muted">
-                <tr>
-                  <th className={TH}>Organization</th>
-                  <th className={TH}>Status</th>
-                  <th className={TH}>Plan now → scheduled</th>
-                  <th className={TH_R}>Scheduled price</th>
-                  <th className={TH}>Trial ends</th>
-                  <th className={TH}>Card</th>
-                  <th className={TH_R}>Revenue</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-light">
-                {trials.length ? trials.map((t) => {
-                  const meta = PRE_CHARGE_STATUS[t.status] || { pill: "inactive", label: t.status };
-                  return (
-                    <tr key={t.organization_id} className="hover:bg-surface-muted/40">
-                      <td className="px-4 py-3"><OrgCell name={t.organization_name} code={t.organization_code} country={t.jurisdiction} /></td>
-                      <td className="px-4 py-3"><StatusPill status={meta.pill} label={meta.label} /></td>
-                      <td className="px-4 py-3 text-foreground-secondary">
-                        {t.effective_plan_name || titleCase(t.effective_plan_code)} → {t.scheduled_plan_name || (t.scheduled_plan_code ? titleCase(t.scheduled_plan_code) : <span className="text-foreground-muted">not chosen</span>)}
-                        {t.scheduled_plan_inferred && <span className="block text-xs text-foreground-muted">from their sign-up choice</span>}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">{t.scheduled_price != null ? `${money(t.scheduled_price, t.currency)}/mo` : "—"}</td>
-                      <td className="px-4 py-3 text-foreground-secondary">{t.status === "INCOMPLETE" ? "—" : formatDate(t.trial_end)}</td>
-                      <td className="px-4 py-3 text-foreground-secondary">
-                        {t.has_payment_method
-                          ? <>On file{t.next_charge_date && <span className="block text-xs text-foreground-muted">first charge {formatDate(t.next_charge_date)}</span>}</>
-                          : "No card"}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-foreground-muted">{money(0, t.currency)}</td>
-                    </tr>
-                  );
-                }) : (
-                  <Empty colSpan={7}>
-                    {filterCount
-                      ? "No trials or pending payments match these filters."
-                      : "No organization is in a free trial or waiting on a first payment."}
-                  </Empty>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
+        <>
+          <TrialTable
+            title={`Trials & pending payments · ${runningTrials.length}`}
+            subtitle="A trial runs on Core; the plan it moves to starts at the first charge."
+            rows={runningTrials}
+            emptyText={filterCount ? "No trials or pending payments match these filters." : "No organization is in a free trial or waiting on a first payment."}
+          />
+          <TrialTable
+            title={`Trial ended · ${endedTrials.length}`}
+            subtitle="Trial over (read-only grace or closed). Not in the pipeline and not revenue."
+            rows={endedTrials}
+            ended
+            emptyText="No ended trials match these filters."
+          />
+        </>
       )}
 
       {/* Invoices in period */}
@@ -783,11 +865,13 @@ export default function RevenueCollectionsPage() {
               </thead>
               <tbody className="divide-y divide-border-light">
                 {invoices.length ? invoices.map((inv) => {
-                  const meta = INVOICE_STATUS[inv.status] || { pill: "inactive", label: inv.status };
+                  // E7: one set of labels (Outstanding / Paid / Overdue / Credited); an open invoice past its due date reads Overdue.
+                  const meta = (inv.status === "OPEN" && inv.due_date && inv.due_date < new Date().toISOString().slice(0, 10))
+                    ? { pill: "suspended", label: "Overdue" } : (INVOICE_STATUS[inv.status] || { pill: "inactive", label: inv.status });
                   return (
                     <tr key={inv.invoice_id} className="hover:bg-surface-muted/40">
                       <td className="whitespace-nowrap px-4 py-3 text-foreground-secondary">{formatDate(inv.issued_at)}</td>
-                      <td className="px-4 py-3"><OrgCell name={inv.organization_name} code={inv.organization_code} country={inv.jurisdiction} /></td>
+                      <td className="px-4 py-3"><OrgCell name={inv.organization_name} code={inv.organization_code} country={inv.jurisdiction} test={inv.is_test_org} /></td>
                       <td className="px-4 py-3"><StatusPill status={meta.pill} label={meta.label} /></td>
                       <td className="px-4 py-3 text-right tabular-nums">
                         <span className="font-semibold text-foreground">{money(inv.total, inv.currency)}</span>
@@ -795,11 +879,14 @@ export default function RevenueCollectionsPage() {
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-2">
-                          <button type="button" disabled={Boolean(rowAction)} onClick={() => resendInvoice(inv.organization_id, inv.invoice_id)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:opacity-40">
-                            <Send size={13} /> {rowAction === `${inv.invoice_id}:send` ? "Sending…" : "Email"}
+                          <button type="button" disabled={Boolean(rowAction)} onClick={() => resendInvoice(inv.organization_id, inv.invoice_id, inv.number)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:opacity-40">
+                            <Send size={13} /> Email
                           </button>
                           <button type="button" disabled={Boolean(rowAction)} onClick={() => openInvoice(inv.organization_id, inv.invoice_id)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-surface-muted disabled:opacity-40">
                             <ArrowUpRight size={13} /> {rowAction === `${inv.invoice_id}:view` ? "Opening…" : "View"}
+                          </button>
+                          <button type="button" disabled={Boolean(rowAction)} onClick={() => downloadInvoice(inv.organization_id, inv.invoice_id)} title="Download PDF" aria-label="Download PDF" className="inline-flex items-center rounded-lg border border-border px-2 py-1.5 text-xs hover:bg-surface-muted disabled:opacity-40">
+                            {rowAction === `${inv.invoice_id}:download` ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
                           </button>
                         </div>
                       </td>
@@ -880,6 +967,9 @@ export default function RevenueCollectionsPage() {
                         <td className="px-4 py-3">
                           <span className="font-medium text-foreground">{row.jurisdiction}</span>
                           <span className="ml-1.5 text-xs text-foreground-muted">{row.currency || "no billing currency"}</span>
+                          {row.no_billing_currency_orgs > 0 && (
+                            <span className="block text-xs text-foreground-muted">+ {row.no_billing_currency_orgs} org{row.no_billing_currency_orgs === 1 ? "" : "s"} with no billing currency</span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums">{row.organizations}</td>
                         <td className="px-4 py-3 text-right tabular-nums">{row.paying}</td>
@@ -913,6 +1003,15 @@ export default function RevenueCollectionsPage() {
           ))}
         </dl>
       </section>
+      {preview && <PdfPreviewModal document={preview} onClose={() => setPreview(null)} />}
+      {confirmSend && (
+        <SendConfirmDialog
+          title={`Send ${confirmSend.number || "the invoice"}?`}
+          organizationId={confirmSend.orgId}
+          onConfirm={() => sendConfirmed(confirmSend)}
+          onClose={() => setConfirmSend(null)}
+        />
+      )}
     </main>
   );
 }
