@@ -342,3 +342,12 @@ export const updateTaxRules = (rules, reason) =>
 // E5: what a contract invoice would look like (due date, tax line, issuing entity). Nothing is created or sent.
 export const getInvoicePreview = (organizationId, amount) =>
   apiFetch(`/api/super-admin/billing/organizations/${organizationId}/order-form/invoice-preview`, { params: { amount } });
+
+// ── Plan limits: Off / Warn / Enforce per key (billing/plan_limits.py) ───
+export const getPlanLimits = () => apiFetch("/api/super-admin/billing/plan-limits");
+export const getPlanLimitOverLimit = (key) => apiFetch(`/api/super-admin/billing/plan-limits/${encodeURIComponent(key)}/over-limit`);
+export const setPlanLimitMode = (key, mode, reason) =>
+  apiFetch(`/api/super-admin/billing/plan-limits/${encodeURIComponent(key)}`, { method: "PUT", body: { mode, reason } });
+export const getOrganizationPlanLimits = (organizationId) =>
+  apiFetch(`/api/super-admin/billing/organizations/${organizationId}/plan-limits`);
+export const getOverLimitOrganizations = () => apiFetch("/api/super-admin/billing/plan-limits-over-limit/organizations");

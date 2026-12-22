@@ -22,6 +22,8 @@ import useRunAdvance from "./useRunAdvance";
 import { WIZARD_GUIDE, canOperatePayroll } from "./runWorkflow";
 import { GuideTooltip } from "./RunWorkflowTracker";
 import Stepper from "./Stepper";
+import usePlanLimits, { blockedReason } from "../../../hooks/usePlanLimits";
+import PlanLimitHint from "../../../components/PlanLimitHint";
 import { useAuth } from "../../../context/AuthContext";
 import { chunkIds, previewInBatches } from "./previewBatches";
 import { lastCompletedPeriod, organizationToday, periodProblem } from "./payPeriods";
@@ -56,6 +58,9 @@ function createCurrencyFormatter(currencyInfo) {
 
 export default function PayrollRunsPage() {
   const { addToast } = useToast();
+  const planLimits = usePlanLimits();
+  const runsLimit = planLimits.get("payroll_runs");
+  const runsBlocked = planLimits.blocked("payroll_runs");      // Enforce mode and this month's runs are used up
   const [runs, setRuns] = useState([]);
   const [view, setView] = useState("list");
   const [wizardStep, setWizardStep] = useState(0);
@@ -513,6 +518,7 @@ export default function PayrollRunsPage() {
             advancingId={advancingId}
             onCreateRun={startWizard}
             creating={loadingEmployees}
+            createBlockedReason={runsBlocked ? blockedReason(runsLimit) : ""}
             onHighlight={setHoverHighlightId}
           />
         )}
@@ -602,14 +608,18 @@ export default function PayrollRunsPage() {
           </div>
           <div className="flex items-center gap-4">
             {!isWizard ? (
+              <div className="flex flex-col items-end">
               <button
                 onClick={startWizard}
-                disabled={loadingEmployees}
+                disabled={loadingEmployees || runsBlocked}
+                title={runsBlocked ? blockedReason(runsLimit) : undefined}
                 className="flex items-center gap-2 bg-primary rounded-[12px] px-5 py-2.5 text-[13px] font-bold text-white transition-all duration-200 hover:bg-primary-hover shadow-[0_2px_8px_rgba(25,197,138,0.3)] hover:shadow-[0_4px_14px_rgba(25,197,138,0.4)] hover:-translate-y-[1px] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Plus size={15} />
                 {loadingEmployees ? "Loading…" : "Create New Run"}
               </button>
+              <PlanLimitHint limit={runsLimit} />
+              </div>
             ) : (
               <button
                 onClick={() => { setView("list"); setWizardStep(0); setEmployees([]); setSelectedEmployees([]); resetCalculation(); }}

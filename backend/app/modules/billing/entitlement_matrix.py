@@ -55,8 +55,10 @@ def build_entitlement_matrix(db: Session) -> dict:
 
     keys = []
     seen = set()
+    from app.modules.billing import plan_limits
     for key, meta in feature_keys.ENTITLEMENT_REGISTRY.items():
-        keys.append({"key": key, **meta})
+        # mode = what happens when an organization goes past this limit today: off | warn | enforce
+        keys.append({"key": key, **meta, "mode": plan_limits.plan_limit_mode(db, key)})
         seen.add(key)
     for flags in flags_by_version.values():            # keys seeded but not in the registry
         for key, value in flags.items():

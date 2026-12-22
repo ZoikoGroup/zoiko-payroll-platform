@@ -113,6 +113,8 @@ def _new_secret() -> str:
 def create_client(db: Session, owner, *, name: str, scopes: Iterable[str], expires_in_days: int) -> dict:
     from app.modules.security.models import MachineClient
 
+    from app.modules.billing import plan_limits
+    plan_limits.check_api_access(db, owner.organization_id, getattr(owner, "id", None), creating=True)
     name = (name or "").strip()
     if not name:
         raise BadRequestException("A name is required.")
@@ -196,6 +198,10 @@ def resolve(db: Session, credential: str, ip: Optional[str] = None) -> MachinePr
     row.last_used_at = _now()
     row.last_used_ip = ip
     db.commit()
+    # api_access OFF on the plan: an API-key request is refused (403). Only credentials reach this function, so ordinary
+    # logged-in use is never affected.
+    from app.modules.billing import plan_limits
+    plan_limits.check_api_access(db, row.organization_id, row.owner_user_id)
     return MachinePrincipal(client_id=row.id, organization_id=row.organization_id, scopes=frozenset(row.scopes),
                             name=row.name, owner_user_id=row.owner_user_id)
 

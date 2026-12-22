@@ -2141,7 +2141,8 @@
    "retired_reason": null,
    "note": "reviewed: org subscription + country usage counts; no worker row returned",
    "scan_worker_tables": [
-    "payroll_employees"
+    "payroll_employees",
+    "payslip_items"
    ],
    "overridden": true
   },
@@ -26999,6 +27000,25 @@
    "overridden": false
   },
   {
+   "method": "GET",
+   "path": "/api/super-admin/billing/organizations/{organization_id}/plan-limits",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "plan-limits",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "plan-limit usage COUNTS only (runs, schedules, API clients, entities, countries); the worker count is never computed on these routes; no worker rows returned",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_items"
+   ],
+   "overridden": true
+  },
+  {
    "method": "POST",
    "path": "/api/super-admin/billing/organizations/{organization_id}/refund",
    "data_class": "platform",
@@ -27061,6 +27081,82 @@
    "note": null,
    "scan_worker_tables": [],
    "overridden": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/plan-limits",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "plan-limits",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "plan-limit usage COUNTS only (runs, schedules, API clients, entities, countries); the worker count is never computed on these routes; no worker rows returned",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_items"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/plan-limits-over-limit/organizations",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "organizations",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "plan-limit usage COUNTS only (runs, schedules, API clients, entities, countries); the worker count is never computed on these routes; no worker rows returned",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_items"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "PUT",
+   "path": "/api/super-admin/billing/plan-limits/{key}",
+   "data_class": "platform",
+   "action": "update",
+   "resource": "plan-limits",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "plan-limit usage COUNTS only (runs, schedules, API clients, entities, countries); the worker count is never computed on these routes; no worker rows returned",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_items"
+   ],
+   "overridden": true
+  },
+  {
+   "method": "GET",
+   "path": "/api/super-admin/billing/plan-limits/{key}/over-limit",
+   "data_class": "platform",
+   "action": "read",
+   "resource": "over-limit",
+   "principals": [
+    "super_admin"
+   ],
+   "scope_level": "platform",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": "plan-limit usage COUNTS only (runs, schedules, API clients, entities, countries); the worker count is never computed on these routes; no worker rows returned",
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payslip_items"
+   ],
+   "overridden": true
   },
   {
    "method": "GET",

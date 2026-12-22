@@ -39899,6 +39899,16 @@ def create_payroll_run(db: Session, created_by: int, data: PayrollRunCreate, org
             bad_key = readiness["missingKeys"][0]["key"] if readiness["missingKeys"] else "tax slabs"
             raise MissingComplianceConfigurationError(bad_key, org_country, organization_id)
 
+    # Plan limits (billing/plan_limits.py): only a NEW run is ever counted or refused; extending an existing period's run,
+    # approving, paying and corrections never reach this point. Off / Warn / Enforce is set per key by a Super Admin.
+    if organization_id is not None:
+        from app.modules.billing import plan_limits
+        from app.modules.billing.feature_keys import MAX_SCHEDULES, PAYROLL_RUNS
+        _schedule_ctx = {"pay_schedule": pay_schedule}
+        plan_limits.check_new_plan_limit(db, organization_id, PAYROLL_RUNS, user_id=created_by, context=_schedule_ctx)
+        if pay_schedule not in plan_limits.plan_limit_schedules_in_use(db, organization_id):
+            plan_limits.check_new_plan_limit(db, organization_id, MAX_SCHEDULES, user_id=created_by, context=_schedule_ctx)
+
     payload = data.model_dump(exclude={"auto_generate_payslips", "schedule", "employeeIds", "totals", "calculation_mode",
                                        "attendance_override_reason"})
     run = PayrollRun(created_by=created_by, calculation_mode=calculation_mode, pay_schedule=pay_schedule, **payload)
