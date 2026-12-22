@@ -7,6 +7,8 @@ import Modal from "../../components/Modal";
 import { Badge, Banner, NotAvailable, Tabs, actionError, card, danger, input, primary, subtle } from "../../components/SecurityUi";
 import { API_CLIENT_MAX_DAYS, WEBHOOK_EVENTS, isUnavailable, securityTenant as svc } from "../../service/securityService";
 import { formatDateTime } from "../../utils/time";
+import usePlanLimits, { blockedReason } from "../../hooks/usePlanLimits";
+import PlanLimitHint from "../../components/PlanLimitHint";
 
 // API Clients & Webhooks (ZP-PRIV D06). Secrets (client credential, webhook
 // signing secret) are returned once by the server and shown once here: they
@@ -178,6 +180,8 @@ function ClientsTab({ onSecret }) {
   const [unavailable, setUnavailable] = useState(false);
   const [creating, setCreating] = useState(false);
   const [confirm, setConfirm] = useState(null);
+  const apiLimit = usePlanLimits().get("api_access");
+  const apiBlocked = Boolean(apiLimit?.blocked_now);
 
   const load = useCallback(async () => {
     try {
@@ -215,8 +219,13 @@ function ClientsTab({ onSecret }) {
   if (unavailable) return <NotAvailable what="API clients" />;
   return (
     <div className="space-y-3">
-      <div className="flex justify-end">
-        <button type="button" className={primary} onClick={() => setCreating(true)} disabled={!scopes.length}>New API client</button>
+      {apiLimit && apiLimit.at_limit && apiLimit.mode === "warn" && (
+        <Banner tone="warning">API access isn&apos;t included in your plan. It still works for now, but it will need an upgrade. {apiLimit.upgrade_text}</Banner>
+      )}
+      <div className="flex flex-col items-end">
+        <button type="button" className={primary} onClick={() => setCreating(true)} disabled={!scopes.length || apiBlocked}
+                title={apiBlocked ? blockedReason(apiLimit) : undefined}>New API client</button>
+        <PlanLimitHint limit={apiLimit} />
       </div>
       {error && <Banner tone="error">{error}</Banner>}
       <div className={`${card} overflow-x-auto`}>

@@ -28,6 +28,7 @@ import PaymentTermsDialog from "../../components/superAdmin/PaymentTermsDialog";
 import BillingEmailSettingsDialog from "../../components/superAdmin/BillingEmailSettingsDialog";
 import OrganizationDetailDrawer from "../../components/superAdmin/OrganizationDetailDrawer";
 import SubscriptionOverview from "../../components/superAdmin/SubscriptionOverview";
+import PlanLimitsDialog from "../../components/superAdmin/PlanLimitsDialog";
 import TaxRulesDialog from "../../components/superAdmin/TaxRulesDialog";
 import ToolbarMenu from "../../components/superAdmin/ToolbarMenu";
 import QaDiagnosticsDialog from "../../components/superAdmin/QaDiagnosticsDialog";
@@ -36,7 +37,7 @@ import IssuingEntityDialog from "../../components/superAdmin/IssuingEntityDialog
 import Modal from "../../components/Modal";
 import StatusPill from "../../components/StatusPill";
 import { useToast } from "../../context/ToastContext";
-import { listAllSubscriptions, syncOrganizationFromStripe } from "../../service/commandCenterService";
+import { getOverLimitOrganizations, listAllSubscriptions, syncOrganizationFromStripe } from "../../service/commandCenterService";
 import { exportToCsv } from "../../utils/exportTable";
 import { calendarDaysUntil, formatBillingDate, relativeBillingDays } from "../../utils/billingDates";
 import { matchesSearch } from "../../utils/search";
@@ -133,6 +134,7 @@ const SEGMENTS = [
   { key: "trial", label: "In trial", icon: Hourglass, test: (r) => r.segment === "in_trial" },
   { key: "ended", label: "Trial ended", icon: Hourglass, test: (r) => r.segment === "trial_ended" },
   { key: "attention", label: "Needs attention", icon: AlertTriangle, test: needsAttention, tone: "error" },
+  { key: "over_limit", label: "Over a plan limit", icon: AlertTriangle, test: (r) => (r.plan_limits_over || []).length > 0, tone: "error", hint: "Above a pay schedule, payroll run, entity, country or worker limit of its plan" },
   { key: "none", label: "No subscription", icon: CreditCard, test: (r) => r.segment === "no_subscription" },
 ];
 
@@ -249,6 +251,7 @@ export default function SubscriptionsBillingPage() {
   const [emailSettingsOpen, setEmailSettingsOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [entityOpen, setEntityOpen] = useState(false);
+  const [limitsOpen, setLimitsOpen] = useState(false);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -289,7 +292,9 @@ export default function SubscriptionsBillingPage() {
     setError("");
     try {
       const res = await listAllSubscriptions({ include_test: includeTest || undefined });
-      setRows(res.subscriptions || []);
+      let over = {};
+      try { over = (await getOverLimitOrganizations()).organizations || {}; } catch { /* the page works without the limits overlay */ }
+      setRows((res.subscriptions || []).map((r) => ({ ...r, plan_limits_over: over[r.organization_id] || [] })));
       setLastUpdated(new Date());
     } catch (err) {
       const message = err?.message || "Subscriptions could not be loaded.";
@@ -444,6 +449,7 @@ export default function SubscriptionsBillingPage() {
             { key: "dunning", label: "Dunning policy", icon: Settings, onClick: () => setPolicyOpen(true) },
             { key: "tax", label: "Tax rules", icon: Settings, onClick: () => setTaxOpen(true) },
             { key: "terms", label: "Payment terms", icon: Settings, onClick: () => setTermsOpen(true) },
+            { key: "limits", label: "Plan limits", icon: Settings, onClick: () => setLimitsOpen(true) },
             { key: "emails", label: "Billing emails", icon: Mail, onClick: () => setEmailSettingsOpen(true) },
           ]} />
           <ToolbarMenu label="Tools" icon={Mail} items={[
@@ -728,6 +734,7 @@ export default function SubscriptionsBillingPage() {
       )}
       {emailSettingsOpen && <BillingEmailSettingsDialog onClose={() => setEmailSettingsOpen(false)} />}
       {diagnosticsOpen && <QaDiagnosticsDialog onClose={() => setDiagnosticsOpen(false)} />}
+      {limitsOpen && <PlanLimitsDialog onClose={() => setLimitsOpen(false)} onChanged={load} addToast={addToast} />}
       {termsOpen && (
         <PaymentTermsDialog
           onClose={() => setTermsOpen(false)}
