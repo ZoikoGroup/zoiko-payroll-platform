@@ -2302,6 +2302,22 @@
    "overridden": false
   },
   {
+   "method": "POST",
+   "path": "/api/billing/my-subscription/scheduled-change/cancel",
+   "data_class": "tenant_config",
+   "action": "create",
+   "resource": "cancel",
+   "principals": [
+    "org_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [],
+   "overridden": false
+  },
+  {
    "method": "GET",
    "path": "/api/billing/plan-change-impact",
    "data_class": "tenant_config",

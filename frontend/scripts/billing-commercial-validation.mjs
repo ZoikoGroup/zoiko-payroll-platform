@@ -112,6 +112,17 @@ need("E7: statuses read Outstanding / Paid / Overdue / Credited", ["Outstanding"
 need("E9: the ended-contract drawer says what the organization became", /org_status_after/.test(cDrawer) && /After the contract ended/.test(cDrawer));
 need("E10: every drawer action reloads the drawer and the list", /const done = \(\) => \{ setDialog\(null\); load\(\); onChanged\?\.\(\); \}/.test(cDrawer));
 
+// 2026-12-21: no plan change without payment; the real card in Revenue & Collections.
+const orgSub = read("modules/organization-admin/SubscriptionPage.jsx");
+const billingSvc = read("service/billingService.js");
+if (!/payment_required \|\| result\?\.needs_card/.test(orgSub) || !orgSub.includes("Payment needed to complete upgrade") || !orgSub.includes("pending-upgrade-banner"))
+  failures.push("Subscription page: an upgrade that still needs payment must say 'Payment needed to complete upgrade' with a Pay button, not claim the plan changed");
+if (!orgSub.includes("Cancel scheduled change") || !orgSub.includes("Changes to ") || !billingSvc.includes("scheduled-change/cancel"))
+  failures.push("Subscription page: a scheduled downgrade shows 'Changes to <plan> on <date>' with a Cancel scheduled change button");
+if (!orgSub.includes("starts after payment") || !orgSub.includes("planChangeBlocked") || !orgSub.includes("planChange.reason"))
+  failures.push("Subscription page: trial choice reads 'Scheduled: <plan> - starts after payment'; contract orgs see the server's reason instead of plan buttons");
+if (!rev.includes("function CardCell") || !rev.includes("card.tone") || !rev.includes("<CardCell card={p.card} />") || !rev.includes("<CardCell card={t.card}"))
+  failures.push("Revenue & Collections: the Card column (trials, pending and paying) renders the server's card status, red only for a paying org");
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
   process.exit(1);

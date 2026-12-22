@@ -88,6 +88,10 @@ export const createBillingPortalSession = () =>
 export const cancelMySubscription = () =>
   api.post("/api/billing/cancel");
 
+/** Cancel a downgrade that is scheduled for the end of the period. */
+export const cancelScheduledPlanChange = () =>
+  api.post("/api/billing/my-subscription/scheduled-change/cancel", {});
+
 /** The bell: this user's in-app notifications ({ unread, notifications: [{ id, kind, title, body, link, createdAt, read }] }). */
 export const getMyNotifications = () => api.get("/api/billing/my-notifications");
 export const markNotificationRead = (id) => api.post(`/api/billing/my-notifications/${id}/read`, {});

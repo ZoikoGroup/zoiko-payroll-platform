@@ -445,15 +445,25 @@ def test_9b_downgrade_mid_cycle_and_country_guard(client):
     _db.query(OrganizationJurisdiction).filter(OrganizationJurisdiction.organization_id == org.id,
                                                OrganizationJurisdiction.country_code == "BE").delete()
     _db.commit()
+    # A downgrade waits for the end of the period: a Stripe schedule, nothing changes now.
     stripe_sub = MagicMock()
-    stripe_sub.to_dict.return_value = {"id": "sub_s9b", "items": {"data": [{"id": "si_s9b"}]}}
+    stripe_sub.to_dict.return_value = {"id": "sub_s9b", "items": {"data": [{"id": "si_s9b", "quantity": 1}]}}
+    created = MagicMock()
+    created.to_dict.return_value = {"id": "sched_s9b", "phases": [{"start_date": 1700000000, "end_date": 1800000000}]}
     with patch.object(stripe.Subscription, "retrieve", return_value=stripe_sub), \
-         patch.object(stripe.Subscription, "modify") as modify:
+         patch.object(stripe.Subscription, "modify") as modify, \
+         patch.object(stripe.SubscriptionSchedule, "create", return_value=created) as create, \
+         patch.object(stripe.SubscriptionSchedule, "modify") as sched_modify:
         r = client.post("/api/billing/checkout", headers=h, json={"plan_code": "PROFESSIONAL"})
-    assert r.status_code == 200 and r.json()["plan_changed"] is True, r.text
-    assert modify.call_args.kwargs["proration_behavior"] == "create_prorations"
+    assert r.status_code == 200 and r.json()["scheduled"] is True and r.json()["plan_changed"] is False, r.text
+    modify.assert_not_called()
+    create.assert_called_once()
+    assert len(sched_modify.call_args.kwargs["phases"]) == 2
     s = _state(org)
-    assert (s["status"], s["effective_plan"]["code"], s["scheduled_plan"]) == ("ACTIVE", "PROFESSIONAL", None)
+    assert (s["status"], s["effective_plan"]["code"]) == ("ACTIVE", "BUSINESS")
+    _db.expire_all()
+    assert _sub(org).scheduled_plan_version_id is not None            # the waiting downgrade
+    assert client.get("/api/billing/my-subscription", headers=h).json()["commercial_state"]["plan_change"]["scheduled_change"]["plan_code"] == "PROFESSIONAL"
 
 
 def test_a4_flags_cannot_change_on_published_retired_or_approved_versions():

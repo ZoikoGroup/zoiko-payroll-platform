@@ -171,6 +171,14 @@ function Panel({ title, subtitle, action, children }) {
   );
 }
 
+// The real default card from Stripe (server: billing/card_status.py). Grey for a trial's missing card (sign-up never asks for one),
+// red only for a paying org whose card is missing or expired.
+function CardCell({ card, fallbackOnFile }) {
+  if (!card) return fallbackOnFile ? <>On file</> : <span className="text-foreground-muted">No card</span>;
+  const tone = card.tone === "error" ? "font-medium text-error" : card.tone === "ok" ? "text-foreground-secondary" : "text-foreground-muted";
+  return <span className={tone} data-testid="card-cell" data-card-state={card.state}>{card.label}</span>;
+}
+
 function Empty({ colSpan, children }) {
   return (
     <tr>
@@ -240,9 +248,9 @@ function TrialTable({ title, subtitle, rows, emptyText, ended }) {
                   <td className="px-4 py-3 text-right tabular-nums">{t.scheduled_price != null ? `${money(t.scheduled_price, t.currency)}/mo` : "—"}</td>
                   <td className="px-4 py-3 text-foreground-secondary">{t.status === "INCOMPLETE" ? "—" : formatDate(t.trial_end)}</td>
                   <td className="px-4 py-3 text-foreground-secondary">
-                    {t.has_payment_method
-                      ? <>On file{t.next_charge_date && <span className="block text-xs text-foreground-muted">first charge {formatDate(t.next_charge_date)}</span>}</>
-                      : "No card"}
+                    <CardCell card={t.card} fallbackOnFile={t.has_payment_method} />
+                    {t.has_payment_method && t.next_charge_date && <span className="block text-xs text-foreground-muted">first charge {formatDate(t.next_charge_date)}</span>}
+                    {!t.has_payment_method && t.card?.state === "none" && <span className="block text-xs text-foreground-muted">trial sign-up does not ask for a card</span>}
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums text-foreground-muted">{money(0, t.currency)}</td>
                 </tr>
@@ -440,7 +448,7 @@ export default function RevenueCollectionsPage() {
         amount: t.scheduled_price != null ? money(t.scheduled_price, t.currency) : "",
         currency: t.currency || "",
         date: formatDate(t.trial_end),
-        detail: t.has_payment_method ? "Card on file" : "No card",
+        detail: t.card?.label || (t.has_payment_method ? "Card on file" : "No card"),
       })),
       ...invoices.map((i) => ({
         type: "Invoice",
@@ -762,6 +770,7 @@ export default function RevenueCollectionsPage() {
                   <th className={TH}>Organization</th>
                   <th className={TH}>Plan</th>
                   <th className={TH}>Billed by</th>
+                  <th className={TH}>Card</th>
                   <th className={TH_R}>MRR</th>
                   <th className={TH}>Renews</th>
                   <th className={TH_R}>Invoices (period / all)</th>
@@ -782,6 +791,7 @@ export default function RevenueCollectionsPage() {
                         <span className="block text-xs text-foreground-muted">No Stripe subscription, so no automatic invoices</span>
                       )}
                     </td>
+                    <td className="px-4 py-3"><CardCell card={p.card} /></td>
                     <td className="px-4 py-3 text-right">
                       {p.monthly_amounts?.length
                         ? (
@@ -805,7 +815,7 @@ export default function RevenueCollectionsPage() {
                     </td>
                   </tr>
                 )) : (
-                  <Empty colSpan={7}>
+                  <Empty colSpan={8}>
                     {filterCount
                       ? "No paying subscriptions match these filters."
                       : "No organization is paying yet. Trials and pending payments are listed below."}

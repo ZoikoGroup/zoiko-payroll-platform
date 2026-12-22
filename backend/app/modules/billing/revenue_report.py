@@ -172,6 +172,8 @@ def build_revenue_report(
                             .join(BillingPriceCatalogItem,
                                   BillingPriceCatalogItem.id == BillingSubscriptionItem.unit_price_catalog_ref)):
         sub_items.setdefault(sub_item.subscription_id, []).append((price, sub_item.quantity or 0))
+    from app.modules.billing import card_status
+    cards = card_status.load_all(db)       # the real default card per org, synced from Stripe by webhooks
     all_invoices = db.query(BillingInvoice).all()
     invoices_by_org: dict[int, list] = {}
     for inv in all_invoices:
@@ -227,6 +229,12 @@ def build_revenue_report(
         pre_charge = sub_status in (SubscriptionStatus.TRIALING.value, SubscriptionStatus.INCOMPLETE.value)
         if pre_charge and not is_enterprise:
             state = plan_resolver.resolve_commercial_state(db, org.id, org=org)
+        has_stripe_sub = bool(sub is not None and sub.stripe_subscription_id)
+        card_kind = "contract" if is_enterprise else ("trial" if pre_charge else "paying")
+        card = card_status.describe(cards.get(org.id), kind=card_kind, has_stripe_subscription=has_stripe_sub)
+        if state is not None:
+            # A real card (or a Stripe subscription whose card has not been read yet) - not only "has a Stripe subscription".
+            state["has_payment_method"] = card["state"] in ("card", "expired", "unsynced")
         scheduled = (state or {}).get("scheduled_plan")
         scheduled_code = scheduled.get("code") if scheduled else None
 
@@ -340,6 +348,9 @@ def build_revenue_report(
                 "billing_currency": billing_currency,
                 "current_period_end": _z(sub.current_period_end) if sub is not None else None,
                 "renewal_overdue": renewal_overdue,
+                # A free plan charges nothing, so a missing card is not a problem there (neutral, like a trial).
+                "card": card if segment != status_definitions.SEGMENT_FREE_PLAN else card_status.describe(
+                    cards.get(org.id), kind="trial", has_stripe_subscription=has_stripe_sub),
                 "invoices_in_period": len(period_invoices),
                 "invoices_total": len(org_invoices),
                 "last_invoice_at": _z(last_invoice),
@@ -388,6 +399,7 @@ def build_revenue_report(
                 "trial_end": state["trial_end"],
                 "next_charge_date": state["next_charge_date"],
                 "has_payment_method": state["has_payment_method"],
+                "card": card,
                 "revenue": "0",
                 "in_pipeline": in_pipeline,
             })
