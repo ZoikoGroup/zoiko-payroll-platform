@@ -3984,3 +3984,47 @@ def test_uk_specimen_eps_page_declarations_cis_levy_and_due_date(db, organizatio
     text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(
         uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, eps))).pages)
     assert "Employer declarations" in text and "CIS deductions suffered" in text
+
+
+def test_uk_specimen_hmrc_payments_and_employment_allowance_on_p32_and_paye_payment(db, organization, monkeypatch):
+    """HMRC PAYE payments recorded per tax month show as Paid / Part paid on the P32 and the PAYE / NIC payment page;
+    Employment Allowance comes off employer NI month by month up to the cap, only when an EPS claims it."""
+    from app.modules.payroll import statutory_records as records, uk_reports
+
+    creator = _make_user(db, "creator_ukpay3@test.example.com")
+    approver = _make_user(db, "approver_ukpay3@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    uk = _uk_employee(db, organization.id, "UKPAY3", "Priya Sharma")
+    _uk_payslip(db, organization.id, uk, date(2026, 4, 27))                    # M01: due 850, employer NI 280
+    _uk_payslip(db, organization.id, uk, date(2026, 5, 27))                    # M02
+    records.record(db, organization.id, record_type="UK_PAYE_PAYMENT", period_key="2026-27",
+                   data={"taxMonth": "M01", "amount": 850, "paidDate": "2026-05-20", "reference": "123PX00012345"})
+    records.record(db, organization.id, record_type="UK_PAYE_PAYMENT", period_key="2026-27",
+                   data={"taxMonth": 2, "amount": 100, "paidDate": "2026-06-20"})
+    with pytest.raises(BadRequestException, match="tax month"):
+        records.record(db, organization.id, record_type="UK_PAYE_PAYMENT", period_key="2026-27",
+                       data={"taxMonth": "M13", "amount": 1, "paidDate": "2026-06-20"})
+    assert "ukTaxMonths" in records.list_records(db, organization.id, "UK_PAYE_PAYMENT", "2026-27")["options"]
+
+    p32 = service.generate_uk_p32(db, organization.id, _seed_uk_template(db, "UK_P32", creator, approver).id,
+                                  "2026-27", actor_id=creator.id).rendered_data
+    months = p32["formSections"][0]["rows"]
+    assert (months[0]["paid"], months[0]["status"], months[0]["reference"]) == (850.0, "Paid", "123PX00012345")
+    assert (months[1]["paid"], months[1]["status"]) == (100.0, "Part paid")
+    assert months[0]["employmentAllowance"] == 0.0 and "not claimed" in p32["formSections"][0]["note"]
+
+    # With a cap of 400: M01 takes 280 of employer NI, M02 the remaining 120.
+    built = uk_reports.p32_sections(
+        [(item, None, when) for item, _r, when in service.report_finalized_payslips(
+            db, organization.id, date(2026, 4, 6), date(2027, 4, 5), country_codes=("UK", "GB"))],
+        "2026-27", service._uk_tax_month, service.uk_paye_payment_due_date, ea_cap=Decimal("400"), today=date(2026, 12, 1))
+    rows = built["formSections"][0]["rows"]
+    assert (rows[0]["employmentAllowance"], rows[0]["netDue"], rows[0]["status"]) == (280.0, 570.0, "Overdue")
+    assert (rows[1]["employmentAllowance"], rows[1]["netDue"]) == (120.0, 730.0)
+    assert rows[-1]["employmentAllowance"] == 400.0 and rows[2]["status"] == "Nil"
+
+    pay = service.generate_uk_paye_payment(db, organization.id, _seed_uk_template(db, "UK_PAYE_PAYMENT", creator, approver).id,
+                                           "2026-27", 1, actor_id=creator.id)
+    data = pay.rendered_data
+    assert data["status"] == "Paid" and data["payment"]["amountPaid"] == 850.0 and data["amountDue"]["netDue"] == 850.0
+    assert {s["key"] for s in data["formSections"]} == {"liability", "payments"}

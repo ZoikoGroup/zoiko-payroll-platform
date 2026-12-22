@@ -20215,11 +20215,63 @@ def generate_uk_paye_payment(db: Session, organization_id: int, report_template_
         "amountDue": due,
         "dueDate": uk_paye_payment_due_date(tax_year, tax_month).isoformat(),
         "payment": {"paidOn": None, "amountPaid": None, "paymentReference": None, "paidBy": None},
-        "notes": ["Complete the payment lines when HMRC is paid and keep the bank confirmation with this statement.",
-                  "Employment Allowance, recovered statutory pay and other EPS offsets reduce what is actually paid; "
-                  "they are declared on the EPS and are not deducted in this figure."],
+        "notes": ["Record the payment under Reports → UK statutory records (HMRC PAYE payment) when HMRC is paid.",
+                  "Employment Allowance (when an EPS for the tax year claims it) comes off employer NI; recovered "
+                  "statutory pay and CIS are declared on the EPS and are not deducted here."],
     }
+    # Specimen pack: Employment Allowance offset, recorded payments and the form page (report-only; never fails the report).
+    try:
+        from app.modules.payroll import uk_reports
+        year_start = date(_uk_tax_year_first_year(tax_year), 4, 6)
+        year_rows = report_finalized_payslips(db, organization_id, year_start, end,
+                                              country_codes=uk_reports.UK_PAYSLIP_COUNTRY_CODES)
+        ea = _uk_employment_allowance_for_year(db, organization_id, tax_year)
+        payments = _uk_paye_payments_by_month(db, organization_id, tax_year)
+        line = uk_reports.p32_sections(year_rows, tax_year, _uk_tax_month, uk_paye_payment_due_date, ea_cap=ea["cap"],
+                                       ea_note=ea["note"], payments=payments)["formSections"][0]["rows"][tax_month - 1]
+        mine = payments.get(tax_month, [])
+        rendered["amountDue"].update({"employmentAllowance": line["employmentAllowance"], "netDue": line["netDue"]})
+        rendered["status"] = line["status"]
+        if mine:
+            rendered["payment"] = {"paidOn": line["paidOn"], "amountPaid": line["paid"], "paymentReference": line["reference"],
+                                   "paidBy": None}
+        if ea["note"]:
+            rendered["notes"].append(ea["note"])
+        rendered.update(uk_reports.paye_payment_sections(line, tax_year, tax_month, employer_registration_ids(db, organization_id),
+                                                         mine))
+    except Exception:
+        logging.getLogger("zoiko").warning("UK PAYE payment extras could not be built for org %s", organization_id, exc_info=True)
     return _save_period_report(db, organization_id, template, start, end, tax_year, period_key, rendered, actor_id)
+
+
+def _uk_paye_payments_by_month(db: Session, organization_id: int, tax_year: str) -> dict:
+    """HMRC PAYE payments the employer recorded for a tax year, by tax month (report-only)."""
+    from app.modules.payroll import statutory_records
+    by_month: dict = {}
+    for r in statutory_records.active_records(db, organization_id, "UK_PAYE_PAYMENT", tax_year):
+        data = r.data or {}
+        if data.get("taxMonth"):
+            by_month.setdefault(int(data["taxMonth"]), []).append(data)
+    return by_month
+
+
+def _uk_employment_allowance_for_year(db: Session, organization_id: int, tax_year: str) -> dict:
+    """Employment Allowance for the P32 / PAYE payment: claimed when a current EPS for the tax year says so; the cap is
+    the configured empl_allowance_cap (no built-in figure - unconfigured means it is not taken off, and the note says so)."""
+    claimed = any((r.rendered_data or {}).get("declaration", {}).get("employerHasClaimedAllowance")
+                  for r in db.query(GeneratedReport).filter(
+                      GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "EPS",
+                      GeneratedReport.status == "Generated", GeneratedReport.scope_key.like(f"PERIOD:{tax_year}:%")).all())
+    if not claimed:
+        return {"cap": None, "note": "Employment Allowance: not claimed on an EPS for this tax year, so nothing is taken off."}
+    on = date(_uk_tax_year_first_year(tax_year), 4, 6)
+    rate_map = _resolve_effective_rate_inputs(db, organization_id, "UK", on, _org_uses_canonical_tax_pack(db, organization_id))[0] or {}
+    row = rate_map.get("empl_allowance_cap")
+    if not row or row.flat_amount is None:
+        return {"cap": None, "note": "Employment Allowance is claimed on the EPS, but its yearly limit is not configured "
+                                     "for the UK pack, so it is not taken off here."}
+    return {"cap": Decimal(str(row.flat_amount)), "note": f"Employment Allowance claimed on the EPS: up to {row.flat_amount:,.2f} "
+                                                         "this tax year, taken off employer NI month by month."}
 
 
 def generate_uk_statutory_pay_records(db: Session, organization_id: int, report_template_id: int, tax_year: str,
@@ -20305,7 +20357,9 @@ def generate_uk_p32(db: Session, organization_id: int, report_template_id: int, 
     start, end = date(start_year, 4, 6), date(start_year + 1, 4, 5)
     paye_reference = uk_reports.require_paye_reference("P32", employer_registration_ids(db, organization_id))
     rows = report_finalized_payslips(db, organization_id, start, end, country_codes=uk_reports.UK_PAYSLIP_COUNTRY_CODES)
-    built = uk_reports.p32_sections(rows, tax_year, _uk_tax_month, uk_paye_payment_due_date)
+    ea = _uk_employment_allowance_for_year(db, organization_id, tax_year)
+    built = uk_reports.p32_sections(rows, tax_year, _uk_tax_month, uk_paye_payment_due_date, ea_cap=ea["cap"],
+                                    ea_note=ea["note"], payments=_uk_paye_payments_by_month(db, organization_id, tax_year))
     t = built["totals"]
     box_values = {"employer_name": _report_employer_name(db, organization_id), "employer_paye_reference": paye_reference,
                   "total_paye": t["paye"], "total_student_loan": t["loans"], "total_ni_employee": t["niEmployee"],

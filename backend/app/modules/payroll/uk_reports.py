@@ -230,7 +230,8 @@ def _round(value) -> float:
     return round(float(value or 0), 2)
 
 
-def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of) -> dict:
+def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of, *, ea_cap: Optional[Decimal] = None,
+                 ea_note: Optional[str] = None, payments: Optional[dict] = None, today: Optional[date] = None) -> dict:
     """The employer payment record for a tax year: one line per tax month
     (6th - 5th) with PAYE, student / postgraduate loans and Class 1 NIC from
     finalized payslips paid in it, the amount due and its due date. EPS
@@ -246,20 +247,35 @@ def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of) -> dict:
         bucket["niEmployer"] += float(item.employer_ni or 0)
         bucket["employees"].add(item.employee_id)
     names = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr"]
-    table, totals = [], {"paye": 0.0, "loans": 0.0, "niEmployee": 0.0, "niEmployer": 0.0, "nic": 0.0, "due": 0.0}
+    today = today or date.today()
+    payments = payments or {}
+    allowance_left = float(ea_cap) if ea_cap is not None else 0.0
+    table, totals = [], {"paye": 0.0, "loans": 0.0, "niEmployee": 0.0, "niEmployer": 0.0, "nic": 0.0, "due": 0.0,
+                         "employmentAllowance": 0.0, "netDue": 0.0, "paid": 0.0}
     for m in range(1, 13):
         b = months[m]
         nic = b["niEmployee"] + b["niEmployer"]
         due = b["paye"] + b["loans"] + nic
+        # Employment Allowance comes off employer (secondary) NI, month by month, until the year's cap is used.
+        allowance = min(allowance_left, b["niEmployer"])
+        allowance_left -= allowance
+        net = due - allowance
+        paid = sum(float(p.get("amount") or 0) for p in payments.get(m, []))
+        due_date = due_date_of(tax_year, m)
+        status = ("Nil" if _round(net) == 0 and not paid else "Paid" if paid >= _round(net) - 0.005
+                  else "Part paid" if paid > 0 else "Overdue" if due_date < today else "Due")
         row = {"taxMonth": f"M{m:02d} (6 {names[m - 1]} – 5 {names[m]})", "employees": len(b["employees"]),
                "paye": _round(b["paye"]), "loans": _round(b["loans"]), "niEmployee": _round(b["niEmployee"]),
                "niEmployer": _round(b["niEmployer"]), "nic": _round(nic), "due": _round(due),
-               "dueDate": due_date_of(tax_year, m).isoformat()}
+               "employmentAllowance": _round(allowance), "netDue": _round(net), "paid": _round(paid),
+               "dueDate": due_date.isoformat(), "status": status,
+               "paidOn": max((p.get("paidDate") for p in payments.get(m, []) if p.get("paidDate")), default=None),
+               "reference": ", ".join(p["reference"] for p in payments.get(m, []) if p.get("reference")) or None}
         for key in totals:
             totals[key] += row[key]
         table.append(row)
     totals = {k: _round(v) for k, v in totals.items()}
-    table.append({"taxMonth": "Total for the year", "employees": None, **totals, "dueDate": None})
+    table.append({"taxMonth": "Total for the year", "employees": None, **totals, "dueDate": None, "status": None})
     money = lambda key, label: [key, label, "currency"]
     return {
         "totals": totals,
@@ -269,10 +285,12 @@ def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of) -> dict:
                         money("paye", "PAYE tax"), money("loans", "Student / postgraduate loans"),
                         money("niEmployee", "Employee NI"), money("niEmployer", "Employer NI"),
                         money("nic", "Total Class 1 NIC"), money("due", "Amount due"),
-                        ["dueDate", "Due (electronic)", "date"]],
+                        money("employmentAllowance", "Employment Allowance"), money("netDue", "Net due"),
+                        ["dueDate", "Due (electronic)", "date"], money("paid", "Paid"), ["status", "Status", "text"]],
             "rows": table,
-            "note": "Employment Allowance, recovered statutory pay and CIS deductions are claimed on the EPS and "
-                    "are not taken off these amounts.",
+            "note": " ".join(filter(None, [
+                ea_note, "Paid comes from the HMRC payments recorded under Reports → UK statutory records.",
+                "Recovered statutory pay and CIS deductions are claimed on the EPS and are not taken off here."])),
         }],
     }
 
@@ -440,5 +458,34 @@ def eps_sections(employer_ids: dict, tax_year: str, period_key: str, declaration
                  "value": declaration.get("cumulativeEmployerNi")},
                 {"key": "levy", "label": "Apprenticeship Levy", "value": levy},
             ]},
+        ],
+    }
+
+
+def paye_payment_sections(row: dict, tax_year: str, tax_month: int, employer_ids: dict, payments: list) -> dict:
+    """The PAYE / NIC liability and payment page (specimen page 2) for one tax month: the month's P32 line plus the
+    HMRC payments recorded against it."""
+    from app.modules.payroll.service import employer_reference_value
+    cur = lambda key, label: {"key": key, "label": label, "type": "currency", "value": row.get(key)}
+    return {
+        "formDetails": [
+            {"key": "payeReference", "label": "Employer PAYE reference", "value": employer_reference_value("paye_reference", employer_ids)},
+            {"key": "accountsOfficeReference", "label": "Accounts Office reference",
+             "value": employer_reference_value("accounts_office_reference", employer_ids)},
+            {"key": "taxYear", "label": "Tax year", "value": tax_year},
+            {"key": "taxMonth", "label": "Tax month", "value": row.get("taxMonth") or f"M{tax_month:02d}"},
+            {"key": "dueDate", "label": "Due (electronic)", "value": row.get("dueDate")},
+            {"key": "status", "label": "Status", "value": row.get("status")},
+        ],
+        "formSections": [
+            {"key": "liability", "title": "Liability for the tax month", "kind": "rows", "rows": [
+                cur("paye", "PAYE income tax"), cur("loans", "Student / postgraduate loan deductions"),
+                cur("niEmployee", "Employee Class 1 NIC"), cur("niEmployer", "Employer Class 1 NIC"),
+                cur("due", "Total before Employment Allowance"), cur("employmentAllowance", "Employment Allowance offset"),
+                cur("netDue", "Net amount due to HMRC")]},
+            {"key": "payments", "title": "Payments to HMRC", "kind": "table",
+             "columns": [["paidDate", "Date paid", "date"], ["amount", "Amount", "currency"], ["reference", "Reference", "text"]],
+             "rows": payments or [{"paidDate": None, "amount": None, "reference": "No payment recorded yet"}],
+             "note": "Record a payment under Reports → UK statutory records → HMRC PAYE payment."},
         ],
     }

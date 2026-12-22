@@ -7,6 +7,7 @@ produce, typed in by the payroll operator from the source document:
 - UK_P11D_BENEFIT         one benefit in kind, as its cash equivalent (Zoiko does not value benefits)
 - CA_ROE_DETAILS          the ROE facts for one interruption of earnings
 - CA_REMITTANCE_PAYMENT   a payment made to the CRA for a month's source deductions
+- UK_PAYE_PAYMENT         a payment made to HMRC for a tax month's PAYE / NIC (period = tax year, taxMonth in data)
 
 Recorded only: a wrong entry is corrected by a reversal row (reverses_id),
 never edited or deleted. Nothing here is read by the tax calculation, and a
@@ -48,7 +49,13 @@ RECORD_TYPES = {
     "UK_P11D_BENEFIT": ("UK", True, "UK tax year, e.g. 2026-27"),
     "CA_ROE_DETAILS": ("CA", True, "last day for which paid, e.g. 2026-11-20"),
     "CA_REMITTANCE_PAYMENT": ("CA", False, "remittance month, e.g. 2026-11"),
+    "UK_PAYE_PAYMENT": ("UK", False, "UK tax year, e.g. 2026-27"),
 }
+
+# UK tax months (6th to 5th), for the PAYE payment record's tax-month choice.
+UK_TAX_MONTHS = {str(m): f"M{m:02d} (6 {a} - 5 {b})" for m, (a, b) in enumerate(zip(
+    ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"],
+    ["May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr"]), start=1)}
 
 
 def _amount(data: dict, key: str, label: str, *, required: bool = True, positive: bool = False) -> Optional[float]:
@@ -128,6 +135,12 @@ def _clean_data(record_type: str, data: dict) -> dict:
                 "hoursByPeriod": [_amount({"h": h}, "h", "Hours in a pay period") for h in hours][:53],
                 "vacationPay": _amount(data, "vacationPay", "Vacation pay", required=False),
                 "comments": _text(data, "comments", 300)}
+    if record_type == "UK_PAYE_PAYMENT":
+        month = str(data.get("taxMonth") or "").strip().upper().lstrip("M").lstrip("0")
+        if month not in UK_TAX_MONTHS:
+            raise BadRequestException("Choose the tax month this payment was for (M01 to M12).")
+        return {"taxMonth": int(month), "amount": _amount(data, "amount", "Amount paid to HMRC", positive=True),
+                "paidDate": _iso_date(data.get("paidDate"), "Date paid"), "reference": _text(data, "reference", 40)}
     return {"amount": _amount(data, "amount", "Amount remitted", positive=True),
             "paidDate": _iso_date(data.get("paidDate"), "Date paid"),
             "confirmationNumber": _text(data, "confirmationNumber", 40)}
@@ -175,7 +188,7 @@ def list_records(db: Session, organization_id: int, record_type: str, period_key
                                            employee_id)}
     return {"recordType": record_type, "active": [_view(r, names) for r in rows if r.id in active],
             "history": [_view(r, names) for r in rows],
-            "options": {"roeReasonCodes": ROE_REASON_CODES, "p11dSections": P11D_SECTIONS},
+            "options": {"roeReasonCodes": ROE_REASON_CODES, "p11dSections": P11D_SECTIONS, "ukTaxMonths": UK_TAX_MONTHS},
             "notes": ["Recorded from your own documents - Zoiko does not file these. A wrong entry is "
                       "corrected by reversing it; nothing is deleted. Payroll never depends on these records."]}
 
@@ -203,7 +216,7 @@ def record(db: Session, organization_id: int, *, record_type: str, period_key: s
             db, organization_id, record_type, period_key, employee_id):
         raise BadRequestException("A record already exists for this employee and period. Reverse it first, "
                                   "then record the corrected one.")
-    if record_type == "CA_REMITTANCE_PAYMENT" and date.fromisoformat(clean["paidDate"]) > date.today():
+    if record_type in ("CA_REMITTANCE_PAYMENT", "UK_PAYE_PAYMENT") and date.fromisoformat(clean["paidDate"]) > date.today():
         raise BadRequestException("The payment date cannot be in the future.")
     db.add(PayrollStatutoryRecord(organization_id=organization_id, employee_id=employee_id, country=country,
                                   record_type=record_type, period_key=period_key, data=clean, status="RECORDED",
