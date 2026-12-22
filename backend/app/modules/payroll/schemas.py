@@ -3226,6 +3226,8 @@ class UKEpsGenerateRequest(BaseModel):
     # total for this period (§11.1) — computed via the Statutory Pay
     # Calculator (Part 5/7), then supplied here as a filing declaration.
     total_statutory_pay_recovered: Optional[Decimal] = None
+    # CIS deductions suffered (limited companies working as subcontractors): the employer's own declared figure.
+    cis_deductions_suffered: Optional[Decimal] = Field(None, ge=0)
     as_of: Optional[date] = None
 
 

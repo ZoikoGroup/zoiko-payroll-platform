@@ -432,6 +432,7 @@ function UkPeriodFormPanel({ form, onGenerated }) {
   const [taxMonth, setTaxMonth] = useState("");
   const [flags, setFlags] = useState({ employerHasClaimedAllowance: false, noEmployeesPaid: false, finalSubmission: false });
   const [recovered, setRecovered] = useState("");
+  const [cis, setCis] = useState("");
   const [status, setStatus] = useState("idle");
   const [message, setMessage] = useState("");
   const perMonth = form.generator !== "uk_tax_year";
@@ -442,7 +443,7 @@ function UkPeriodFormPanel({ form, onGenerated }) {
     try {
       const base = { reportTemplateId: selected.templateId, taxYear: year };
       const report = form.generator === "uk_eps"
-        ? await generateUkEps({ ...base, periodKey: `M${String(taxMonth).padStart(2, "0")}`, ...flags, totalStatutoryPayRecovered: recovered })
+        ? await generateUkEps({ ...base, periodKey: `M${String(taxMonth).padStart(2, "0")}`, ...flags, totalStatutoryPayRecovered: recovered, cisDeductionsSuffered: cis })
         : form.generator === "uk_tax_month"
         ? await generateUkPayePayment({ ...base, taxMonth: Number(taxMonth) })
         : form.reportType === "UK_P32"
@@ -483,6 +484,10 @@ function UkPeriodFormPanel({ form, onGenerated }) {
           ))}
           <Field label="Statutory pay recovered (optional)">
             <input className={inputClass} type="number" min="0" step="0.01" value={recovered} onChange={(e) => setRecovered(e.target.value)} />
+          </Field>
+          <Field label="CIS deductions suffered (optional)">
+            <input className={inputClass} type="number" min="0" step="0.01" value={cis} onChange={(e) => setCis(e.target.value)}
+              data-testid="uk-eps-cis" />
           </Field>
         </div>
       )}

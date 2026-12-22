@@ -3914,6 +3914,7 @@ def generate_uk_eps(
         employer_has_claimed_allowance=data.employer_has_claimed_allowance,
         no_employees_paid=data.no_employees_paid, final_submission=data.final_submission,
         total_statutory_pay_recovered=data.total_statutory_pay_recovered,
+        cis_deductions_suffered=data.cis_deductions_suffered,
         as_of=data.as_of, actor_id=current_user.id,
     )
 

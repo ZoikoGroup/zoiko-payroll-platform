@@ -3953,3 +3953,34 @@ def test_uk_specimen_fps_and_pension_schedule_form_pages(db, organization):
         text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(
             uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report))).pages)
         assert "Oliver Smith" in text and "Internal working copy" in text
+
+
+def test_uk_specimen_eps_page_declarations_cis_levy_and_due_date(db, organization):
+    """EPS page: PAYE / AO refs, the 19th-after-the-tax-month due date, Employment Allowance eligibility (not for a lone
+    director above the Secondary Threshold), CIS deductions, Nil statutory pay, and a levy line. It prints as a form."""
+    import io
+
+    from pypdf import PdfReader
+
+    from app.modules.payroll import uk_ca_form_pdf
+
+    creator = _make_user(db, "creator_ukeps@test.example.com")
+    approver = _make_user(db, "approver_ukeps@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    template = _seed_uk_template(db, "EPS", creator, approver)
+    director = _uk_employee(db, organization.id, "UKE1", "Oliver Smith", is_director=True)
+    _uk_payslip(db, organization.id, director, date(2026, 8, 31))
+
+    eps = service.generate_uk_eps(db, organization.id, template.id, "2026-27", "M05", employer_has_claimed_allowance=True,
+                                  cis_deductions_suffered=Decimal("125.50"), actor_id=creator.id)
+    data = eps.rendered_data
+    assert data["declaration"]["cisDeductionsSuffered"] == 125.5
+    details = {d["key"]: d["value"] for d in data["formDetails"]}
+    assert details["payeReference"] == "123/AB45678" and details["dueDate"] == "2026-09-19"
+    rows = {r["key"]: r for s in data["formSections"] for r in s["rows"]}
+    assert rows["eligibility"]["value"].startswith("Not eligible") and rows["employmentAllowance"]["value"] == "Yes"
+    assert rows["cis"]["value"] == 125.5 and rows["statutoryPay"]["value"] == "Nil" and rows["levy"]["value"]
+    assert service._uk_eps_due_date("2026-27", "M12") == date(2027, 4, 19)
+    text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(
+        uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, eps))).pages)
+    assert "Employer declarations" in text and "CIS deductions suffered" in text

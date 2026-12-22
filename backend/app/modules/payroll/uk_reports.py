@@ -405,3 +405,40 @@ def pension_sections(run, rows: list, skipped: list) -> dict:
             "rows": table, "note": note,
         }],
     }
+
+
+def eps_sections(employer_ids: dict, tax_year: str, period_key: str, declaration: dict, *, submitted_on: date,
+                 due_date: Optional[date], eligibility: str, levy: str) -> dict:
+    """The EPS page (specimen page 6): the employer's declarations for the tax month. Zoiko prepares it; the employer
+    sends it to HMRC through their RTI software."""
+    from app.modules.payroll.service import employer_reference_value
+    yes_no = lambda v: "Yes" if v else "No"
+    money_or = lambda key, empty: ({"type": "currency", "value": declaration[key]} if declaration.get(key) is not None
+                                   else {"value": empty})
+    return {
+        "formDetails": [
+            {"key": "payeReference", "label": "Employer PAYE reference", "value": employer_reference_value("paye_reference", employer_ids)},
+            {"key": "accountsOfficeReference", "label": "Accounts Office reference",
+             "value": employer_reference_value("accounts_office_reference", employer_ids)},
+            {"key": "taxYear", "label": "Tax year", "value": tax_year},
+            {"key": "taxMonth", "label": "Tax month", "value": period_key},
+            {"key": "preparedOn", "label": "Prepared on", "value": submitted_on.isoformat()},
+            {"key": "dueDate", "label": "Due to HMRC by", "value": due_date.isoformat() if due_date else None},
+        ],
+        "formSections": [
+            {"key": "declarations", "title": "Employer declarations", "kind": "rows", "rows": [
+                {"key": "employmentAllowance", "label": "Employment Allowance indicator", "value": yes_no(declaration.get("employerHasClaimedAllowance"))},
+                {"key": "eligibility", "label": "Employment Allowance eligibility", "value": eligibility},
+                {"key": "noPayment", "label": "No employees paid in this period", "value": yes_no(declaration.get("noEmployeesPaidThisPeriod"))},
+                {"key": "final", "label": "Final submission for the tax year", "value": yes_no(declaration.get("finalSubmissionForTaxYear"))},
+            ]},
+            {"key": "recoveries", "title": "Amounts to recover or report", "kind": "rows", "rows": [
+                {"key": "statutoryPay", "label": "Statutory pay recovered (SMP, SPP, SAP, ShPP, SPBP, SNCP)",
+                 **money_or("totalStatutoryPayRecovered", "Nil")},
+                {"key": "cis", "label": "CIS deductions suffered", **money_or("cisDeductionsSuffered", "Nil")},
+                {"key": "employerNi", "label": "Employer NI to date (before Employment Allowance)", "type": "currency",
+                 "value": declaration.get("cumulativeEmployerNi")},
+                {"key": "levy", "label": "Apprenticeship Levy", "value": levy},
+            ]},
+        ],
+    }

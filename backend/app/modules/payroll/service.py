@@ -14978,6 +14978,55 @@ def _uk_statutory_pay_in_year(db: Session, organization_id: int, employee_id: in
         return None
 
 
+def _uk_eps_due_date(tax_year: str, period_key: str) -> Optional[date]:
+    """An EPS is due by the 19th after the tax month ends (tax month 1 = 6 Apr - 5 May, so due 19 May)."""
+    m = re.fullmatch(r"M(\d{1,2})", (period_key or "").strip().upper())
+    if not m or not 1 <= int(m.group(1)) <= 12:
+        return None
+    month = 4 + int(m.group(1))
+    year = _uk_tax_year_first_year(tax_year) + (1 if month > 12 else 0)
+    return date(year, month - 12 if month > 12 else month, 19)
+
+
+def _uk_ea_eligibility(db: Session, organization_id: int, tax_year: str, claimed: bool) -> str:
+    """Employment Allowance eligibility as far as the payroll shows it: not available when the only employee paid above
+    the Secondary Threshold this tax year is a director (HMRC's single-director rule)."""
+    start = date(_uk_tax_year_first_year(tax_year), 4, 6)
+    above = {item.employee_id for item, _r, _w in report_finalized_payslips(db, organization_id, start, start.replace(
+        year=start.year + 1, day=5), country_codes=("UK", "GB")) if (item.employer_ni or 0) > 0}
+    if len(above) == 1:
+        only = db.query(PayrollEmployee).filter(PayrollEmployee.id == next(iter(above))).first()
+        if only is not None and getattr(only, "is_director", False):
+            return "Not eligible - the only employee paid above the Secondary Threshold is a director"
+    text = "Eligible on the payroll held" if above else "No employer NI yet this tax year"
+    return f"{text}; {'claimed' if claimed else 'not claimed'} on this EPS"
+
+
+def _uk_levy_statement(db: Session, organization_id: int, pay_bill: Decimal, as_of) -> str:
+    """Apprenticeship Levy line: due only when the pay bill's levy is above the annual allowance."""
+    from app.modules.payroll.engine.countries.uk import _annual_apprenticeship_levy_amount
+    rate_map = _resolve_effective_rate_inputs(db, organization_id, "UK", as_of, _org_uses_canonical_tax_pack(db, organization_id))[0] or {}
+    rate_row, allowance_row = rate_map.get("appr_levy_rate"), rate_map.get("appr_levy_allowance")
+    if not rate_row or rate_row.employer_rate_pct is None or not allowance_row or allowance_row.flat_amount is None:
+        return "Not worked out - the Apprenticeship Levy rate and allowance are not configured"
+    levy = _annual_apprenticeship_levy_amount(pay_bill, rate_row.employer_rate_pct, allowance_row.flat_amount)
+    if levy <= 0:
+        return f"Not liable - pay bill to date {pay_bill:,.2f} is within the levy allowance"
+    return f"Levy due to date {levy:,.2f} on a pay bill of {pay_bill:,.2f}"
+
+
+def _uk_eps_form_sections(db: Session, organization_id: int, company, tax_year: str, period_key: str, declaration: dict,
+                          charges_summary: dict, as_of) -> dict:
+    from app.modules.payroll import uk_reports
+    ids = employer_registration_ids(db, organization_id, company)
+    due = _uk_eps_due_date(tax_year, period_key)
+    return uk_reports.eps_sections(
+        ids, tax_year, period_key, declaration, submitted_on=date.today(), due_date=due,
+        eligibility=_uk_ea_eligibility(db, organization_id, tax_year, declaration.get("employerHasClaimedAllowance")),
+        levy=_uk_levy_statement(db, organization_id, Decimal(str(charges_summary.get("cumulative_apprenticeship_levy_pay_bill") or 0)),
+                                as_of))
+
+
 def _uk_run_form_sections(db: Session, organization_id: int, template, run, items: list) -> dict:
     """FPS and auto-enrolment pension schedule pages (specimen pages 7 and 10) for one run, from its own payslips."""
     from app.modules.payroll import uk_reports
@@ -15033,6 +15082,7 @@ def generate_uk_eps(
     tax_year: str, period_key: str, *,
     employer_has_claimed_allowance: bool = False, no_employees_paid: bool = False, final_submission: bool = False,
     total_statutory_pay_recovered: Optional[Decimal] = None,
+    cis_deductions_suffered: Optional[Decimal] = None,
     as_of=None, actor_id: Optional[int] = None,
 ) -> GeneratedReport:
     """Generates an Employer Payment Summary — period-based, employer-
@@ -15110,6 +15160,8 @@ def generate_uk_eps(
     }
     if total_statutory_pay_recovered is not None:
         declaration["totalStatutoryPayRecovered"] = float(total_statutory_pay_recovered)
+    if cis_deductions_suffered is not None:
+        declaration["cisDeductionsSuffered"] = float(cis_deductions_suffered)
 
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
@@ -15117,6 +15169,12 @@ def generate_uk_eps(
         "period": {"taxYear": tax_year, "periodKey": period_key},
         "declaration": declaration,
     }
+    # Specimen pack: the EPS page (eligibility, CIS, levy statement, dates). Extra - it never fails the EPS.
+    try:
+        rendered_data.update(_uk_eps_form_sections(db, organization_id, company, tax_year, period_key, declaration,
+                                                   charges_summary, as_of))
+    except Exception:
+        logging.getLogger("zoiko").warning("UK EPS form page could not be built for org %s", organization_id, exc_info=True)
 
     scope_key = f"PERIOD:{tax_year}:{period_key}"
     existing = (

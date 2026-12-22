@@ -2055,6 +2055,8 @@ export const generateUkEps = async (payload) => {
     final_submission: Boolean(payload.finalSubmission),
     ...(payload.totalStatutoryPayRecovered !== "" && payload.totalStatutoryPayRecovered != null
       ? { total_statutory_pay_recovered: payload.totalStatutoryPayRecovered } : {}),
+    ...(payload.cisDeductionsSuffered !== "" && payload.cisDeductionsSuffered != null
+      ? { cis_deductions_suffered: payload.cisDeductionsSuffered } : {}),
   });
 };
 
