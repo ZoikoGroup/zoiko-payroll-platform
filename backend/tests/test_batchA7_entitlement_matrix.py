@@ -162,7 +162,7 @@ def test_lists_every_status_and_renders_core_booleans_as_crosses(client, headers
     core_v1 = _col(m, "CORE", 1)
     assert core_v1["cells"]["multi_entity"]["state"] == "no" and core_v1["cells"]["assist"]["state"] == "no"
     assert core_v1["cells"]["max_entities"] == {"state": "limit", "value": 1}
-    assert core_v1["cells"]["payroll_runs"]["state"] == "yes"
+    assert core_v1["cells"]["payroll_runs"]["state"] == "unlimited"   # payroll_runs is now a per-month count: NULL = Unlimited
     pro_v1 = _col(m, "PROFESSIONAL", 2)   # v1 is the harness version (no flags)
     assert pro_v1["cells"]["max_billable_worker_months"]["state"] == "unlimited"
     assert pro_v1["cells"]["multi_entity"]["state"] == "yes"
@@ -176,7 +176,7 @@ def test_no_cell_is_na_for_a_normal_plan_and_every_registry_key_is_listed(client
             assert all(cell["state"] != "na" for cell in c["cells"].values())
             assert set(c["cells"]) == {k["key"] for k in m["keys"]}
     flagged = {k["key"]: k for k in m["keys"]}
-    assert flagged["max_schedules"]["enforced"] is False and flagged["api_access"]["enforced"] is False
+    assert flagged["max_schedules"]["enforced"] is True and flagged["api_access"]["enforced"] is True
     assert flagged["multi_entity"]["enforced"] is True
 
 

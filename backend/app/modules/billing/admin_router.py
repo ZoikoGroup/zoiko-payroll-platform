@@ -1309,6 +1309,61 @@ class PaymentTermsUpdate(BaseModel):
     reason: str
 
 
+# ── Plan limits: per-key Off / Warn / Enforce, usage and who is over ────────
+
+@router.get("/plan-limits")
+def list_plan_limits(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Each limit with its mode (off | warn | enforce), whether it can be switched, and how many orgs are over it today."""
+    from app.modules.billing import plan_limits
+    from app.modules.billing.feature_keys import ENTITLEMENT_REGISTRY
+    out = []
+    for key, meta in plan_limits.LIMIT_KEYS.items():
+        out.append({"key": key, "label": meta["label"], "help": (ENTITLEMENT_REGISTRY.get(key) or {}).get("help", ""),
+                    "mode": plan_limits.plan_limit_mode(db, key), "locked": bool(meta.get("locked")),
+                    "was_enforced_before": not meta["new"],
+                    "over_limit_orgs": len(plan_limits.plan_limit_orgs_over(db, key)) if key in plan_limits.PLATFORM_VISIBLE_KEYS else None})
+    return {"items": out}
+
+
+@router.get("/plan-limits/{key}/over-limit")
+def plan_limit_over_limit(key: str, current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """The organizations currently over one limit (shown in the 'switch to Enforce' confirmation)."""
+    from app.modules.billing import plan_limits
+    if key not in plan_limits.LIMIT_KEYS:
+        raise HTTPException(status_code=404, detail="Unknown plan limit.")
+    return {"key": key, "organizations": plan_limits.plan_limit_orgs_over(db, key)}
+
+
+@router.put("/plan-limits/{key}")
+def set_plan_limit_mode(key: str, data: dict = Body(...), current_user=Depends(get_current_super_admin),
+                        db: Session = Depends(get_db)):
+    """Switch one limit to off / warn / enforce. Needs a reason; audited (PLAN_LIMIT_MODE_CHANGED)."""
+    from app.modules.billing import plan_limits
+    return plan_limits.set_plan_limit_mode(db, key, data.get("mode"), data.get("reason"), current_user.id)
+
+
+@router.get("/organizations/{organization_id}/plan-limits")
+def organization_plan_limits(organization_id: int, current_user=Depends(get_current_super_admin),
+                             db: Session = Depends(get_db)):
+    """Usage vs limit per key for the organization drawer ('Pay schedules 3 / 2')."""
+    from app.modules.billing import plan_limits
+    return {"organization_id": organization_id, "items": plan_limits.plan_limit_status(db, organization_id, keys=plan_limits.PLATFORM_VISIBLE_KEYS)}
+
+
+@router.get("/plan-limits-over-limit/organizations")
+def organizations_over_any_limit(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
+    """Organization ids that are over at least one limit, with which keys: feeds the 'Over limit' filter and count."""
+    from app.modules.billing import plan_limits
+    from app.modules.organizations.models import Organization
+    result: dict[int, list] = {}
+    for org in db.query(Organization).all():
+        # the worker count loads every employee, so the fleet-wide scan leaves it out (it is still in each org's drawer)
+        over = [r["key"] for r in plan_limits.plan_limit_status(db, org.id, keys=plan_limits.FLEET_SCAN_KEYS) if r["over_limit"]]
+        if over:
+            result[org.id] = over
+    return {"count": len(result), "organizations": result}
+
+
 @router.get("/payment-terms")
 def get_payment_terms(current_user=Depends(get_current_super_admin), db: Session = Depends(get_db)):
     from app.modules.billing import payment_terms

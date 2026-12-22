@@ -151,6 +151,8 @@ def get_my_subscription(
     if subscription.billing_authority == BillingAuthority.ENTERPRISE_ORDER_FORM.value:
         flags["plan_code"] = "ENTERPRISE"
     state["plan_change"] = plan_change.capability(db, current_user.organization_id, subscription)
+    from app.modules.billing import plan_limits
+    state["plan_limits"] = plan_limits.plan_limit_status(db, current_user.organization_id)
     return BillingMySubscriptionResponse(
         subscription=subscription,
         entitlement_flags=flags,
@@ -1385,6 +1387,57 @@ def _reconcile_latest_paid_invoice(db: Session, sub: BillingSubscription) -> Non
         logger.exception("[checkout-confirm] could not reconcile the latest invoice for organization %s", sub.organization_id)
 
 
+def _invoice_id_for_charge(charge: dict) -> Optional[str]:
+    """Stripe invoice behind a charge: the charge's own `invoice` (older API versions), else via its payment intent."""
+    inv = charge.get("invoice")
+    inv = inv.get("id") if isinstance(inv, dict) else inv
+    if inv:
+        return inv
+    pi = charge.get("payment_intent")
+    pi = pi.get("id") if isinstance(pi, dict) else pi
+    if not pi:
+        return None
+    try:
+        rows = _as_dict(stripe.InvoicePayment.list(payment={"type": "payment_intent", "payment_intent": pi}, limit=1))
+        for row in rows.get("data") or []:
+            value = _as_dict(row).get("invoice")
+            return value.get("id") if isinstance(value, dict) else value
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[refund-webhook] no invoice found for payment intent %s: %s", pi, exc)
+    return None
+
+
+def _apply_charge_refund(db: Session, charge: dict, event_id: Optional[str]) -> bool:
+    """Set the invoice's refunded total from the charge's CUMULATIVE amount_refunded. Because the figure is cumulative and
+    the ledger only ever moves up to it, a replayed or duplicate event changes nothing and writes no second audit row;
+    a refund already recorded by the Super Admin refund action is not counted twice. Returns True when the ledger moved."""
+    from decimal import Decimal
+    from app.modules.billing.models import BillingInvoice
+
+    stripe_invoice_id = _invoice_id_for_charge(charge)
+    if not stripe_invoice_id:
+        return False
+    invoice = (db.query(BillingInvoice).filter(BillingInvoice.stripe_invoice_id == stripe_invoice_id)
+               .with_for_update().first())
+    if invoice is None:
+        return False
+    cumulative = Decimal(int(charge.get("amount_refunded") or 0)) / 100
+    ceiling = max(Decimal(invoice.total or 0) - Decimal(invoice.amount_credited or 0), Decimal("0"))
+    target = min(cumulative, ceiling)                       # credits + refunds can never pass the total (DB check)
+    if target <= Decimal(invoice.amount_refunded or 0):
+        return False
+    before = Decimal(invoice.amount_refunded or 0)
+    invoice.amount_refunded = target
+    invoice.status = "REFUNDED" if target >= Decimal(invoice.total or 0) else "PARTIALLY_REFUNDED"
+    db.add(BillingCommercialAuditEvent(
+        organization_id=invoice.organization_id, actor_user_id=None, event_type="REFUND_RECONCILED",
+        payload={"stripe_invoice_id": stripe_invoice_id, "stripe_charge_id": charge.get("id"), "source": "stripe_dashboard",
+                 "refunded_before": str(before), "refunded_total": str(target), "status": invoice.status,
+                 "capped": cumulative > ceiling},
+        stripe_event_id=event_id))
+    return True
+
+
 def _update_invoice_status_from_stripe_event(db: Session, stripe_invoice_id: Optional[str], status: str) -> None:
     """Keep the local invoice ledger aligned with non-payment Stripe events."""
     if not stripe_invoice_id:
@@ -2084,21 +2137,15 @@ def _process_stripe_event(db: Session, event_dict: dict, event_id: str, event_ty
             )
 
     elif event_type in {"charge.refunded", "refund.created"}:
-        stripe_invoice_id = data_object.get("invoice")
-        if stripe_invoice_id:
-            from app.modules.billing.models import BillingInvoice
-            invoice = db.query(BillingInvoice).filter(
-                BillingInvoice.stripe_invoice_id == stripe_invoice_id
-            ).first()
-            if invoice:
-                refunded_cents = data_object.get("amount") or data_object.get("amount_refunded") or 0
-                invoice.status = "REFUNDED" if refunded_cents >= int(invoice.total * 100) else "PARTIALLY_REFUNDED"
-                db.add(BillingCommercialAuditEvent(
-                    organization_id=invoice.organization_id,
-                    event_type="REFUND_RECONCILED",
-                    payload={"stripe_invoice_id": stripe_invoice_id, "status": invoice.status},
-                    stripe_event_id=event_id,
-                ))
+        # A refund made directly in the Stripe dashboard. Policy is "no refunds", so this only keeps the books honest:
+        # the invoice ledger (amount_refunded + status) follows Stripe, Revenue subtracts it, one audit row. No email.
+        try:
+            charge = data_object
+            if event_type == "refund.created" and data_object.get("charge"):
+                charge = _as_dict(stripe.Charge.retrieve(data_object["charge"]))
+            _apply_charge_refund(db, _as_dict(charge), event_id)
+        except stripe.error.StripeError as exc:
+            logger.warning("[refund-webhook] could not read the charge for %s: %s", event_id, exc)
         db.commit()
 
     elif event_type in {"charge.dispute.created", "charge.dispute.closed"}:
