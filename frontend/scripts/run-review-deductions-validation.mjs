@@ -134,6 +134,30 @@ check("blocked row has no deduction values", blocked[0].contribComponents.every(
 const detail = readFileSync(resolve(SRC, `${dir}RunDetailPage.jsx`), "utf-8");
 check("RunDetailPage uses withDeductionColumns", detail.includes("withDeductionColumns(enrichedRows"));
 
+// 2026-12-22: Total deductions beside the breakdown, Extra / Benefits only when used, parts on hover, toggle names its columns.
+for (const c of cfs.COUNTRIES) {
+  const rows = rd.withDeductionColumns(shapes["mixed with LOP and a loan"](c.code), c.code, () => []);
+  for (const r of rows) {
+    const total = rd.rowTotalDeductions(r);
+    const parts = rd.deductionParts(r, "Income tax", true).reduce((sum, x) => sum + x.value, 0);
+    check(`${c.code}: total deductions = Gross + Extra - Net`, total === cents(r.monthlyGross + rd.rowExtra(r) - r.monthlyNet));
+    check(`${c.code}: hover parts add up to the total`, cents(parts) === total);
+  }
+}
+const za = rd.withDeductionColumns([row("ZA", 1, { gross: 32500, tax: 5211.87, ss: 325 })], "ZA", () => []);
+check("ZA hover parts name UIF/contribution and income tax",
+  rd.deductionParts(za[0], "PAYE").map((x) => x.label).includes("PAYE") && rd.deductionParts(za[0], "PAYE").length === 2);
+check("overtime: extra comes from monthlyExtra", rd.rowExtra({ monthlyExtra: 1250, bonus: 99 }) === 1250);
+check("no extra pay: 0", rd.rowExtra({}) === 0);
+check("blocked row: no total", rd.rowTotalDeductions({ blocked: true, monthlyGross: 1, monthlyNet: 1 }) === null);
+check("toggle names its columns", rd.breakdownToggleLabel(["UIF", "PAYE"], false) === "Show breakdown (UIF, PAYE)");
+check("toggle caps long lists", rd.breakdownToggleLabel(["A", "B", "C", "D", "E", "F"], false) === "Show breakdown (A, B, C, D, +2 more)");
+check("toggle when showing", rd.breakdownToggleLabel(["UIF"], true) === "Hide breakdown");
+const table = readFileSync(resolve(SRC, `${dir}RunsTable.jsx`), "utf-8");
+check("Total Deductions header no longer swapped for Extra / Benefits", !table.includes('showBreakdown ? "Extra / Benefits" : "Total Deductions"'));
+check("Extra / Benefits column only when a row has extra pay", table.includes("showExtra &&"));
+check("toggle is in each country header", table.includes('data-testid="toggle-breakdown"') && table.indexOf('data-testid="toggle-breakdown"') > table.indexOf("employeesByCountry.entries()"));
+
 if (failures.length) {
   console.error(`run-review-deductions validation FAILED (${failures.length}):\n- ${failures.join("\n- ")}`);
   process.exit(1);

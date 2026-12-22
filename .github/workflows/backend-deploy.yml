@@ -188,6 +188,10 @@ jobs:
     needs: [changes, build, test, privacy-isolation]
     if: github.event_name == 'push' && needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    # Shared with the "Seed report templates" workflow: a deploy and a seed never run on the server at once.
+    concurrency:
+      group: backend-deploy-production
+      cancel-in-progress: false
     env:
       HAS_SMOKE: ${{ secrets.ZP_SMOKE_BASE_URL != '' }}
     steps:

@@ -119,3 +119,37 @@ export function reviewRowDifference(row) {
   const shown = (row.contribComponents || []).reduce((s, c) => s + num(c.value), 0);
   return cents(num(row.monthlyGross) - num(row.monthlyTax) - shown - num(row.monthlyNet));
 }
+
+/**
+ * Extra pay shown beside the regular gross (overtime, rewards, bonus, other compensation): the amount the review table puts in
+ * "Extra / Benefits", so that Gross + Extra - Total deductions = Net.
+ */
+export function rowExtra(row) {
+  if (row.monthlyExtra != null) return num(row.monthlyExtra);
+  return num(row.rewards) + num(row.bonus) + num(row.otherCompensation);
+}
+
+/** Total deductions for one row (null when the row is not calculated): Gross + Extra - Net, never below 0. */
+export function rowTotalDeductions(row) {
+  if (row.blocked || row.notCalculated || row.attendanceMissing || row.monthlyGross == null || row.monthlyNet == null) return null;
+  return cents(Math.max(0, num(row.monthlyGross) + rowExtra(row) - num(row.monthlyNet)));
+}
+
+/**
+ * The parts of a row's total deductions, for the hover text and the toggle label: every shown deduction column, then income
+ * tax (when the country has one). [{ label, value }]; zero amounts are left out.
+ */
+export function deductionParts(row, incomeTaxLabel, showIncomeTax = true) {
+  const parts = (row.contribComponents || []).filter((c) => num(c.value) > EPS).map((c) => ({ label: c.label, value: num(c.value) }));
+  if (showIncomeTax && num(row.monthlyTax) > EPS) parts.push({ label: incomeTaxLabel, value: num(row.monthlyTax) });
+  return parts;
+}
+
+/** "Show breakdown (UIF, PAYE)": the column names the breakdown reveals, at most `max` then "+N more". */
+export function breakdownToggleLabel(columnLabels, showing, max = 4) {
+  if (showing) return "Hide breakdown";
+  const names = [...new Set((columnLabels || []).filter(Boolean))];
+  if (!names.length) return "Show breakdown";
+  const shown = names.slice(0, max).join(", ");
+  return `Show breakdown (${shown}${names.length > max ? `, +${names.length - max} more` : ""})`;
+}

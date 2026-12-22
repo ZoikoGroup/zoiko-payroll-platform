@@ -7,9 +7,12 @@ import RunCurrencyAmount from "../../../components/payroll/RunCurrencyAmount";
 import { shortBlockedReason } from "./reviewBlocked";
 import { auBreakdownLines } from "./auBreakdown";
 import { getPayrollLabels } from "../../../utils/jurisdictionLabels";
+import { rowExtra, rowTotalDeductions, deductionParts, breakdownToggleLabel } from "./reviewDeductions";
 
 // F5: the review table opens in a simple view (Total deductions only); the per-component columns sit behind a
-// "Show breakdown" toggle, and the choice is remembered in this browser.
+// "Show breakdown" toggle, and the choice is remembered in this browser. 2026-12-22: the toggle sits in every country's
+// header and names the columns it reveals; Total deductions stays visible beside the breakdown; Extra / Benefits appears
+// only when a row has extra pay; hovering Total deductions lists its parts.
 const BREAKDOWN_KEY = "zoiko.runReview.showBreakdown";
 function readBreakdownPref() {
   try { return window.localStorage.getItem(BREAKDOWN_KEY) === "1"; } catch { return false; }
@@ -154,14 +157,6 @@ export default function RunsTable({
 
     return (
       <div className="space-y-5">
-        {!isSimple && (
-          <div className="flex justify-end">
-            <button type="button" onClick={toggleBreakdown} aria-pressed={showBreakdown} data-testid="toggle-breakdown"
-              className="rounded-[10px] border border-border px-3 py-1.5 text-xs font-semibold text-foreground-muted hover:bg-surface-muted">
-              {showBreakdown ? "Hide breakdown" : "Show breakdown"}
-            </button>
-          </div>
-        )}
         {[...employeesByCountry.entries()].map(([country, countryEmployees]) => {
           const contributionColumns = countryEmployees[0]?.contribComponents || [];
           const countryLabels = getPayrollLabels(country);
@@ -175,6 +170,10 @@ export default function RunsTable({
           const currency = countryEmployees.find((emp) => emp.currency)?.currency
             || getCurrencyForJurisdiction(country)?.code;
           const countryLabel = getCountryNameFromCode(country) || country;
+          // Extra / Benefits only when a row in this country has extra pay (overtime, bonus ...).
+          const showExtra = !isSimple && countryEmployees.some((emp) => rowExtra(emp) > 0);
+          const toggleLabel = breakdownToggleLabel(
+            [...contributionColumns.map((c) => c.label), ...(showIncomeTax ? [incomeTaxLabel] : [])], showBreakdown);
 
           return (
             <section key={country} className="overflow-hidden rounded-[16px] border border-border bg-surface">
@@ -186,9 +185,19 @@ export default function RunsTable({
                     {currency ? ` · ${currency}` : ""}
                   </p>
                 </div>
-                <span className="rounded-full bg-primary/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-primary">
-                  Country payroll
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isSimple && (
+                    <button type="button" onClick={toggleBreakdown} aria-pressed={showBreakdown} data-testid="toggle-breakdown"
+                      title="Show or hide each deduction as its own column (remembered in this browser)"
+                      className={`rounded-[10px] border px-2.5 py-1 text-[11px] font-semibold ${showBreakdown
+                        ? "border-primary/40 bg-primary/10 text-primary" : "border-border text-foreground-muted hover:bg-surface"}`}>
+                      {toggleLabel}
+                    </button>
+                  )}
+                  <span className="rounded-full bg-primary/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-primary">
+                    Country payroll
+                  </span>
+                </div>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -211,7 +220,8 @@ export default function RunsTable({
                         <th key={col.id} className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{col.label}</th>
                       ))}
                       {showIncomeTax && showBreakdown && <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{incomeTaxLabel}</th>}
-                      <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{isSimple ? "LOP Deduction" : showBreakdown ? "Extra / Benefits" : "Total Deductions"}</th>
+                      <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{isSimple ? "LOP Deduction" : "Total Deductions"}</th>
+                      {showExtra && <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Extra / Benefits</th>}
                       <th className="px-3 py-2.5 text-right text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Net Pay</th>
                       <th className="px-3 py-2.5 text-center text-[10px] font-bold uppercase tracking-widest text-foreground-muted">Status</th>
                     </tr>
@@ -220,7 +230,9 @@ export default function RunsTable({
                     {countryEmployees.map((emp) => {
                       const dept = DEPT_COLORS[emp.department] || { bg: "bg-surface-muted", text: "text-foreground-muted" };
                       const isSelected = selectedEmployees.includes(emp.id);
-                      const extraBenefits = emp.monthlyExtra ?? ((Number(emp.rewards) || 0) + (Number(emp.bonus) || 0) + (Number(emp.otherCompensation) || 0));
+                      const extraBenefits = rowExtra(emp);
+                      const totalDeductions = rowTotalDeductions(emp);
+                      const parts = deductionParts(emp, incomeTaxLabel, showIncomeTax);
                       // Standard: Gross Pay is the regular monthly gross and overtime sits in Extra / Benefits, so Gross + Extra - deductions = Net.
                       const grossShown = emp.monthlyGross == null || isSimple ? emp.monthlyGross : Number(emp.monthlyGross) - (Number(emp.overtime) || 0);
                       const empContribs = Object.fromEntries((emp.contribComponents || []).map((c) => [c.id, c.value]));
@@ -313,16 +325,21 @@ export default function RunsTable({
                               )}
                             </td>
                           )}
-                          <td className="px-3 py-2.5 text-right text-xs font-semibold text-category-teal whitespace-nowrap">
+                          <td className="px-3 py-2.5 text-right text-xs font-semibold text-category-teal whitespace-nowrap"
+                            data-testid="total-deductions"
+                            title={!isSimple && totalDeductions != null && parts.length
+                              ? parts.map((pt) => `${pt.label} ${fmtCurrencyLocal(pt.value, empFmt)}`).join(" · ") : undefined}>
                             {emp.blocked || emp.notCalculated || emp.attendanceMissing
                               ? "—"
                               : isSimple
                                 ? fmtCurrencyLocal((emp.monthlyGross || 0) - (emp.monthlyNet || 0), empFmt)
-                                : showBreakdown
-                                  ? fmtCurrencyLocal(extraBenefits, empFmt)
-                                  : fmtCurrencyLocal(emp.monthlyGross == null || emp.monthlyNet == null
-                                    ? null : Math.max(0, (Number(emp.monthlyGross) || 0) + extraBenefits - (Number(emp.monthlyNet) || 0)), empFmt)}
+                                : fmtCurrencyLocal(totalDeductions, empFmt)}
                           </td>
+                          {showExtra && (
+                            <td className="px-3 py-2.5 text-right text-xs font-semibold text-foreground whitespace-nowrap" data-testid="extra-benefits">
+                              {emp.blocked || emp.notCalculated || emp.attendanceMissing ? "—" : fmtCurrencyLocal(extraBenefits, empFmt)}
+                            </td>
+                          )}
                           <td className="px-3 py-2.5 text-right text-xs font-bold text-info whitespace-nowrap">
                             {fmtCurrencyLocal(emp.monthlyNet, empFmt)}
                           </td>
