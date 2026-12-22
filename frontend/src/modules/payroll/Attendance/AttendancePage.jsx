@@ -8,8 +8,7 @@ import { useCountryScope } from "../useCountryScope";
 import CountryScopeSelect from "../CountryScopeSelect";
 import * as XLSX from "xlsx";
 import PeriodSelector from "./PeriodSelector";
-import RecordedAttendanceSection from "./RecordedAttendanceSection";
-import { recordedIdSet, savedEmployeeIds, sortRecordedFirst } from "./recordedAttendance";
+import { recordedIdSet, sortRecordedFirst } from "./recordedAttendance";
 import { daysBetween, loadSavedPeriod, savePeriod } from "./periodPresets";
 import OverwriteDialog from "./OverwriteDialog";
 import EmployeeMultiSelect from "./EmployeeMultiSelect";
@@ -267,7 +266,6 @@ export default function AttendancePage() {
     const saved = loadSavedPeriod(orgId ? `${orgId}_${user?.id ?? user?.email ?? ""}` : "");
     if (saved) { setMonthRange(false); setTimeRange(daysBetween(saved.start, saved.end)); setFilterStartDate(saved.start); }
   }, [user, orgId]);
-  const [justSavedIds, setJustSavedIds] = useState([]);
   const [recordedScrollKey, setRecordedScrollKey] = useState(0);
   const SUMMARY_PAGE_SIZE = 50;
 
@@ -735,10 +733,8 @@ export default function AttendancePage() {
     }
     const result = await saveAttendanceRecordsInBatches(records, { mode, reason, source });
     setRecalcNotice(recalcBanner(result.recalculateRuns));
-    // Item 6: scroll to / highlight the rows that were just written (the section above the form).
-    setJustSavedIds(savedEmployeeIds(records));
+    // Refreshes the Records / Summary lists that key on it.
     setRecordedScrollKey((k) => k + 1);
-    setTimeout(() => setJustSavedIds([]), 8000);
     setTimeout(() => loadSummary(0, employeeQuery), 300);
     return result;
   }
@@ -811,7 +807,6 @@ export default function AttendancePage() {
 
   const recordedIds = useMemo(() => recordedIdSet(summaryRows), [summaryRows]);
   const sortedVisibleRecords = useMemo(() => sortRecordedFirst(visibleRecords, recordedIds), [visibleRecords, recordedIds]);
-  const periodLabel = `${formatDisplayDate(periodRange.start)} → ${formatDisplayDate(periodRange.end)}`;
   const bulkTargetIds = resolveBulkTargetIds(bulkMode === "all" ? "all" : "single", bulkSelectedIds, visibleRecords);
   const bulkTargetKey = bulkTargetIds.join(",");
   const bulkTargets = useMemo(() => {
@@ -1225,9 +1220,6 @@ export default function AttendancePage() {
               </div>
             </div>
           </div>
-
-          <RecordedAttendanceSection rows={summaryRows} periodLabel={periodLabel} loading={summaryLoading} highlightIds={justSavedIds} scrollKey={recordedScrollKey}
-            onShowAll={() => setActiveTab("records")} />
 
           <div className="bg-surface border border-border rounded-[18px] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             <h3 className="text-[15px] font-bold text-foreground mb-4">
