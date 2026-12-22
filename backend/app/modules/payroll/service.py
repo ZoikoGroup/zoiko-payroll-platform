@@ -14937,6 +14937,8 @@ def _generate_uk_ca_certificate(db: Session, organization_id: int, template, emp
         extra = {"ni_bands": _uk_p60_ni_bands(db, organization_id, employee, rows),
                  "statutory_pay": _uk_statutory_pay_in_year(db, organization_id, employee.id, ctx["periodStart"], ctx["periodEnd"])}
     rendered_data.update(builder.form_sections(template.report_type, employee, rows, ctx, employer, ids, records, **extra))
+    # Warnings the form itself raises (Canada: Québec EI not deducted) join the report's own.
+    rendered_data["validation"] = list(rendered_data.get("validation") or []) + list(rendered_data.pop("formWarnings", None) or [])
     return _save_employee_form(db, organization_id, template, employee, ctx["yearLabel"], rendered_data, actor_id)
 
 
@@ -18346,11 +18348,10 @@ def generate_ca_pd7a(
     period_end], exactly like generate_india_form_138's cross-run
     summation. Sums both employee and employer sides of CPP/CPP2 (or
     QPP/QPP2 for Quebec employees, same columns per canada.py's own
-    "QPP replaces CPP" convention) and EI (or QPIP), plus combined
-    income tax withheld (`tds`, federal+provincial/QC combined — same
-    canonical field every country's report uses for "tax withheld"),
-    since that combined total is what an employer actually remits to
-    CRA, not a per-program breakdown."""
+    "QPP replaces CPP" convention) and EI (or QPIP), plus income tax
+    withheld. 2026-12-22: Québec QPP / QPIP and Québec income tax go to
+    Revenu Québec, so for a Québec employee only the federal income tax
+    (federal_income_tax) is counted (ca_reports.cra_total)."""
     if period_end < period_start:
         raise BadRequestException(f"period_end ({period_end}) cannot be before period_start ({period_start}).")
     template = get_report_template(db, report_template_id)
@@ -18406,6 +18407,7 @@ def generate_ca_pd7a(
     payments = [p for p in statutory_records.active_records(db, organization_id, "CA_REMITTANCE_PAYMENT")
                 if p.period_key in month_keys]
     monthly = ca_reports.monthly_remittance_rows(rows, provinces, payments, months)
+    pd7a_layout = ca_reports.pd7a_sections(rows, provinces, payments, months)
     validation = []
     if not employer_reference_value("ca_payroll_account_number", employer_registration_ids(db, organization_id, company)):
         validation.append({"level": "WARNING", "code": "PAYROLL_ACCOUNT_MISSING",
@@ -18423,9 +18425,13 @@ def generate_ca_pd7a(
         "period": {"periodStart": period_start.isoformat(), "periodEnd": period_end.isoformat()},
         "employeeCount": len({i.employee_id for i in period_items}),
         "totalRemittance": float(total_remittance),
-        "formSections": [{"key": "months", "title": "Remittance by month (pay date)", "kind": "table",
+        # Specimen page 5 (2026-12-22): header, components per pay date and the per-pay-date summary, then by month.
+        "formDetails": pd7a_layout["formDetails"],
+        "formSections": [*pd7a_layout["formSections"],
+                         {"key": "months", "title": "Remittance by month (pay date)", "kind": "table",
                           "columns": ca_reports.MONTHLY_COLUMNS, "rows": monthly,
-                          "note": "Québec employees' QPP and QPIP are paid to Revenu Québec and are not included."}],
+                          "note": "Québec employees' QPP, QPIP and Québec income tax are paid to Revenu Québec and "
+                                  "are not included; their federal income tax is."}],
         "validation": validation,
     }
 

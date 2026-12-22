@@ -1942,6 +1942,40 @@ def test_uk_ca_certificates_show_the_sample_sections_from_stored_payroll(db, org
     t4_details = {d["key"]: d["value"] for d in slip["formDetails"]}
     assert t4_details["sin"] == "XXX-XXX-286" and t4_details["province"] == "ON"
     assert t4_details["account"] == "123456789RP0001"
+    assert all(w["code"] != "QC_EI_NOT_DEDUCTED" for w in slip["validation"])
+
+    # Québec (specimen pages 7 and 10): box 22 federal tax only, QPIP in 55 / 56 after box 26, EI "Not recorded"
+    # with a warning (payroll takes QPIP instead of EI); RL-1 cases A to I.
+    qc = PayrollEmployee(organization_id=organization.id, employee_code="MRT-022", name="Élise Gagnon",
+                         country_code="CA", work_state="QC", compliance_fields={"sin": "046454294"})
+    db.add(qc)
+    db.commit()
+    run = PayrollRun(organization_id=organization.id, period_label="QC1", period_start=date(2026, 11, 1),
+                     period_end=date(2026, 11, 7), pay_date=date(2026, 11, 13), status="Approved")
+    db.add(run)
+    db.commit()
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=qc.id, organization_id=organization.id,
+                       employee_name=qc.name, country_code="CA", gross_pay=2300, social_security=139.95, esi=10.75,
+                       tds=420.0, federal_income_tax=180.0, state_income_tax=240.0, employee_pension=50, net_pay=1679.3,
+                       ytd_snapshot={"qpp": {"ytd_before": "0", "ytd_after": "2300"},
+                                     "qpip": {"ytd_before": "0", "ytd_after": "2300"}}))
+    db.commit()
+    qc_slip = service.generate_uk_employee_report(db, organization.id, t4.id, qc.id, date(2026, 12, 31)).rendered_data
+    qc_rows = qc_slip["formSections"][0]["rows"]
+    qc_boxes = {r["box"]: r["amount"] for r in qc_rows}
+    assert (qc_boxes["17"], qc_boxes["18"], qc_boxes["22"], qc_boxes["24"]) == (139.95, "Not recorded", 180.0, "Not recorded")
+    assert (qc_boxes["55"], qc_boxes["56"]) == (10.75, 2300.0)
+    order = [r["box"] for r in qc_rows]
+    assert order.index("26") < order.index("55") < order.index("56") < order.index("44")
+    assert "QC_EI_NOT_DEDUCTED" in {w["code"] for w in qc_slip["validation"]}
+    rl1 = service.generate_uk_employee_report(
+        db, organization.id, _build_ca_t4_template(db, creator, approver, key="CA-RL1-P2", report_type="RL1").id,
+        qc.id, date(2026, 12, 31)).rendered_data
+    cases = {r["box"]: r["amount"] for r in rl1["formSections"][0]["rows"]}
+    assert list(cases) == ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
+    assert (cases["A"], cases["C"], cases["D"], cases["E"], cases["F"], cases["H"]) == \
+        (2300.0, "Not recorded", 50.0, 240.0, "Not recorded", 10.75)
+    assert "QC_EI_NOT_DEDUCTED" in {w["code"] for w in rl1["validation"]}
 
     roe = _build_ca_t4_template(db, creator, approver, key="CA-ROE-P2", report_type="ROE")
     record = service.generate_uk_employee_report(db, organization.id, roe.id, ca.id, date(2026, 11, 27)).rendered_data
@@ -2113,8 +2147,8 @@ def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(d
     db.commit()
     ca_pay(on, date(2026, 1, 15), gross_pay=5000, tds=800, social_security=250, employer_social_security=250,
            esi=80, employer_esi=112)
-    ca_pay(qc, date(2026, 1, 15), gross_pay=4000, tds=600, social_security=260, employer_social_security=260,
-           esi=20, employer_esi=28)
+    ca_pay(qc, date(2026, 1, 15), gross_pay=4000, tds=600, federal_income_tax=350, state_income_tax=250,
+           social_security=260, employer_social_security=260, esi=20, employer_esi=28)
     ca_pay(on, date(2026, 1, 30), status="Review", gross_pay=9999, tds=9999)
     records.record(db, organization.id, record_type="CA_REMITTANCE_PAYMENT", period_key="2026-01",
                    data={"amount": 2000, "paidDate": "2026-02-13", "confirmationNumber": "CRA-1"})
@@ -2132,10 +2166,18 @@ def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(d
     service.set_report_template_status(db, t4s_template.id, "Active", actor_id=creator.id)
     summary = service.generate_ca_t4_summary(db, organization.id, t4s_template.id, 2026).rendered_data
     boxes = {r["box"]: r["amount"] for r in {s["key"]: s for s in summary["formSections"]}["boxes"]["rows"]}
-    assert (boxes["14"], boxes["16"], boxes["18"], boxes["22"]) == (9000.0, 250.0, 80.0, 1400.0)   # QC QPP / QPIP out
-    assert (boxes["80"], boxes["82"], boxes["84"], boxes["86"]) == (2092.0, 2000.0, 0.0, 92.0)
-    assert summary["employer"]["balance_due"] == 92.0 and summary["dueDate"] == "2027-03-01"   # 28 Feb 2027 is a Sunday
-    assert {d["key"]: d["value"] for d in summary["formDetails"]}["slips"] == 2
+    # QC QPP / QPIP out; QC income tax counts only its federal part (350 of 600) - 2026-12-22 specimen fix.
+    assert (boxes["14"], boxes["16"], boxes["18"], boxes["22"]) == (9000.0, 250.0, 80.0, 1150.0)
+    assert (boxes["80"], boxes["82"], boxes["84"], boxes["86"]) == (1842.0, 2000.0, 158.0, 0.0)
+    assert summary["employer"]["balance_due"] == 0.0 and summary["dueDate"] == "2027-03-01"   # 28 Feb 2027 is a Sunday
+    assert {d["key"]: d["value"] for d in summary["formDetails"]}["slips"] == "2 (1 ON, 1 QC)"
+    t4s_sections = {s["key"]: s for s in summary["formSections"]}
+    slips = {r["employee"]: r for r in t4s_sections["slips"]["rows"]}
+    assert (slips["Léa Tremblay"]["box16"], slips["Léa Tremblay"]["box18"], slips["Léa Tremblay"]["box22"]) == \
+        (0.0, "Not recorded", 350.0)
+    assert (slips["Aiden Campbell"]["box22"], slips["Total"]["box22"]) == (800.0, 1150.0)
+    recon = {r["item"]: r["amount"] for r in t4s_sections["reconciliation"]["rows"]}
+    assert (recon["Employer CPP (incl. CPP2)"], recon["Employer EI"], recon["Difference"]) == (250.0, 112.0, -158.0)
     assert {w["code"] for w in summary["validation"]} == {"QC_EMPLOYEES"}
     with pytest.raises(BadRequestException, match="no finalized Canadian payroll paid in 2025"):
         service.generate_ca_t4_summary(db, organization.id, t4s_template.id, 2025)
@@ -2145,9 +2187,19 @@ def test_uk_p32_p11d_and_canada_t4_summary_pd7a_from_finalized_pay_and_records(d
     pd7a = service.generate_ca_pd7a(db, organization.id, _build_ca_pd7a_template(db, creator, approver, key="CA-PD7A-P4").id,
                                     date(2026, 1, 1), date(2026, 2, 28)).rendered_data
     assert (pd7a["employer"]["cpp_employee"], pd7a["employer"]["income_tax_withheld"], pd7a["totalRemittance"]) == \
-        (250.0, 1400.0, 2092.0)
-    jan, feb = {s["key"]: s for s in pd7a["formSections"]}["months"]["rows"]
-    assert (jan["owed"], jan["paid"], jan["difference"], jan["dueDate"]) == (2092.0, 2000.0, 92.0, "2026-02-16")
+        (250.0, 1150.0, 1842.0)
+    pd7a_sections = {s["key"]: s for s in pd7a["formSections"]}
+    jan, feb = pd7a_sections["months"]["rows"]
+    assert (jan["owed"], jan["paid"], jan["difference"], jan["dueDate"]) == (1842.0, 2000.0, -158.0, "2026-02-16")
+    # Specimen page 5: components per pay date (Review run on 30 Jan ignored) and the summary by pay date.
+    assert [c[1] for c in pd7a_sections["components"]["columns"]] == ["Component", "2026-01-15", "Total"]
+    comp = {r["component"]: r["total"] for r in pd7a_sections["components"]["rows"]}
+    assert comp["Income tax withheld – outside Québec (federal + provincial)"] == 800.0
+    assert comp["Federal income tax withheld – Québec employees"] == 350.0 and comp["Total"] == 1842.0
+    assert [(r["payDate"], r["employees"], r["due"]) for r in pd7a_sections["payDates"]["rows"]] == \
+        [("2026-01-15", 2, 1842.0), ("Total", 2, 1842.0)]
+    header = {d["key"]: d["value"] for d in pd7a["formDetails"]}
+    assert header["dueDate"] == "2026-02-16, 2026-03-16" and "2026-02-13" in header["paid"] and "CRA-1" in header["paid"]
     assert (feb["owed"], feb["paid"]) == (0.0, "Not recorded") and pd7a["validation"] == []
 
 

@@ -78,6 +78,11 @@ def certificate_context(report_type: str, employee, as_of_date: Optional[date], 
 
 # ── Phase 2: the sample's sections, from stored payroll / employee data ──────
 NOT_RECORDED = "Not recorded"
+# Payroll deducts QPIP instead of EI for Québec employees (engine/countries/canada.py); the slips say so rather than
+# showing an EI figure that was never taken. Owner decision 2026-12-22: reports only, no calculation change.
+QC_EI_WARNING = {"level": "WARNING", "code": "QC_EI_NOT_DEDUCTED",
+                 "message": "Québec employees: payroll deducts QPIP but not employment insurance (EI) today, so the EI "
+                            "boxes (T4 18 and 24, RL-1 C) read \"Not recorded\". Check the employee's EI before filing."}
 # Block 16 wording: the same list the ROE record is checked against.
 from app.modules.payroll.statutory_records import ROE_REASON_CODES as ROE_REASON_TEXT  # noqa: E402
 
@@ -140,6 +145,7 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
     pensionable = _recorded_total(items, ("qpp", "cpp") if is_qc else ("cpp",))
     insurable = _recorded_total(items, ("ei",))
     sections = []
+    warnings = []
 
     def box(no, description, value):
         return {"box": no, "description": description, "amount": NOT_RECORDED if value is None else value}
@@ -162,14 +168,18 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
             box("16A" if not is_qc else "17A", "Employee's second CPP/QPP contributions", _money(items, "cpp2")),
             box("18", "Employee's EI premiums", None if is_qc else _money(items, "esi")),
             box("20", "RPP contributions", _money(items, "employee_pension")),
-            box("22", "Income tax deducted", _money(items, "tds")),
+            # Québec: box 22 is the FEDERAL tax only; Québec tax goes on the RL-1 (box E). `tds` holds both.
+            box("22", "Income tax deducted" + (" (federal portion only)" if is_qc else ""),
+                _money(items, "federal_income_tax") if is_qc else _money(items, "tds")),
             box("24", "EI insurable earnings", None if is_qc else insurable),
             box("26", "CPP/QPP pensionable earnings", pensionable),
-            box("44", "Union dues", None), box("46", "Charitable donations", None),
-            box("52", "Pension adjustment", None),
         ]
-        if is_qc:
-            boxes.insert(4, box("55", "Employee's PPIP premiums", _money(items, "esi")))
+        if is_qc:   # Specimen page 7: QPIP premiums (55) and QPIP insurable earnings (56) after box 26.
+            boxes += [box("55", "Employee's PPIP premiums", _money(items, "esi")),
+                      box("56", "PPIP insurable earnings", _recorded_total(items, ("qpip", "ei")))]
+            warnings.append(QC_EI_WARNING)
+        boxes += [box("44", "Union dues", None), box("46", "Charitable donations", None),
+                  box("52", "Pension adjustment", None)]
         sections.append({"key": "boxes", "title": "Boxes", "kind": "table",
                          "columns": [["box", "Box", "text"], ["description", "Description", "text"],
                                      ["amount", "Amount", "currency"]], "rows": boxes})
@@ -182,15 +192,21 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
             {"key": "sin", "label": "Social insurance number", "value": sin},
         ]
         state_tax = [getattr(i, "state_income_tax", None) for i in items]
+        # Specimen page 10: cases A to I. C (EI) is not deducted by payroll for Québec employees today (QPIP only);
+        # F (union dues) is not stored - both print "Not recorded".
         boxes = [
             box("A", "Employment income", _income_tax_money(items)),
             box("B", "QPP contributions", round(_money(items, "social_security") + _money(items, "cpp2"), 2)),
+            box("C", "Employment insurance premiums", None),
+            box("D", "Registered pension plan (RPP) contributions", _money(items, "employee_pension")),
             box("E", "Québec income tax withheld",
                 _money(items, "state_income_tax") if any(v is not None for v in state_tax) else None),
+            box("F", "Union dues", None),
             box("G", "Pensionable salary under the QPP", _recorded_total(items, ("qpp", "cpp"))),
             box("H", "QPIP premium", _money(items, "esi")),
             box("I", "Eligible salary under the QPIP", _recorded_total(items, ("qpip", "ei"))),
         ]
+        warnings.append(QC_EI_WARNING)
         sections.append({"key": "boxes", "title": "Boxes", "kind": "table",
                          "columns": [["box", "Box", "text"], ["description", "Description", "text"],
                                      ["amount", "Amount", "currency"]], "rows": boxes})
@@ -243,7 +259,7 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                          "rows": periods,
                          "note": "Earnings are each period's gross pay from finalized payroll; remove any amount that "
                                  "is not insurable before filing on ROE Web."})
-    return {"formDetails": details, "formSections": sections}
+    return {"formDetails": details, "formSections": sections, "formWarnings": warnings}
 
 
 # ── Phase 4: T4 Summary and the PD7A monthly breakdown (UK/CA reports, 2026-12-18) ─
@@ -254,9 +270,22 @@ CRA_EXCLUDED_FOR_QC = ("social_security", "cpp2", "esi", "employer_social_securi
 CRA_REMITTED_COLUMNS = ("tds", "social_security", "employer_social_security", "cpp2", "employer_cpp2", "esi", "employer_esi")
 
 
+def _cra_value(item, column, is_qc: bool) -> float:
+    """What the CRA is owed from this payslip's column. A Québec employee's `tds` holds federal AND Québec tax; only
+    the federal part (federal_income_tax) is remitted to the CRA, the Québec part goes to Revenu Québec."""
+    if is_qc and column == "tds":
+        return float(getattr(item, "federal_income_tax", 0) or 0)
+    return float(getattr(item, column, 0) or 0)
+
+
 def cra_total(items, column, provinces: dict) -> float:
-    return round(sum(float(getattr(i, column, 0) or 0) for i in items
-                     if not (column in CRA_EXCLUDED_FOR_QC and (provinces.get(i.employee_id) or "").upper() == "QC")), 2)
+    total = 0.0
+    for i in items:
+        is_qc = (provinces.get(i.employee_id) or "").upper() == "QC"
+        if column in CRA_EXCLUDED_FOR_QC and is_qc:
+            continue
+        total += _cra_value(i, column, is_qc)
+    return round(total, 2)
 
 
 def require_payroll_account(form_name: str, employer_ids: dict) -> str:
@@ -325,6 +354,89 @@ MONTHLY_COLUMNS = [["month", "Month", "text"], ["employees", "Employees paid", "
 PAYMENT_FIX = "Reports → Canada → Statutory records → CRA remittance payment"
 
 
+def _is_qc(item, provinces: dict) -> bool:
+    return (provinces.get(item.employee_id) or "").upper() == "QC"
+
+
+def pd7a_sections(rows: list, provinces: dict, payments: list, months: list) -> dict:
+    """Specimen page 5 (2026-12-22): the components owed to the CRA for each pay date (employee / employer CPP and
+    EI, income tax outside Québec, federal tax of Québec employees) and what is due per pay date, plus the header
+    (remitter type, due date, paid). Same finalized payslips and CRA rules as the monthly table."""
+    by_date: dict = {}
+    for item, run, when in rows:
+        by_date.setdefault(when, []).append((item, run))
+    dates = sorted(by_date)
+
+    def components(items):
+        outside = [i for i in items if not _is_qc(i, provinces)]
+        inside = [i for i in items if _is_qc(i, provinces)]
+        return [
+            ("Employee CPP (incl. CPP2) – outside Québec",
+             round(cra_total(items, "social_security", provinces) + cra_total(items, "cpp2", provinces), 2)),
+            ("Employer CPP (incl. CPP2) – outside Québec",
+             round(cra_total(items, "employer_social_security", provinces) + cra_total(items, "employer_cpp2", provinces), 2)),
+            ("Employee EI", cra_total(items, "esi", provinces)),
+            ("Employer EI", cra_total(items, "employer_esi", provinces)),
+            ("Income tax withheld – outside Québec (federal + provincial)", _money(outside, "tds")),
+            ("Federal income tax withheld – Québec employees", _money(inside, "federal_income_tax")),
+        ]
+
+    columns = [["component", "Component", "text"]]
+    per_date = {}
+    for n, when in enumerate(dates):
+        columns.append([f"d{n}", when.isoformat(), "currency"])
+        per_date[n] = components([i for i, _r in by_date[when]])
+    columns.append(["total", "Total", "currency"])
+    all_items = [item for item, _run, _when in rows]
+    total_components = components(all_items)
+    table = []
+    for k, (label, total) in enumerate(total_components):
+        row = {"component": label, "total": total}
+        for n in per_date:
+            row[f"d{n}"] = per_date[n][k][1]
+        table.append(row)
+    total_row = {"component": "Total", "total": round(sum(v for _l, v in total_components), 2), "total_row": True}
+    for n in per_date:
+        total_row[f"d{n}"] = round(sum(v for _l, v in per_date[n]), 2)
+    table.append(total_row)
+
+    pay_dates = []
+    for when in dates:
+        items = [i for i, _r in by_date[when]]
+        runs = {r.id: r for _i, r in by_date[when]}
+        periods = ", ".join(sorted({f"{r.period_start:%d %b} – {r.period_end:%d %b %Y}" for r in runs.values()
+                                    if getattr(r, "period_start", None) and getattr(r, "period_end", None)}))
+        pay_dates.append({"payDate": when.isoformat(), "period": periods or None,
+                          "employees": len({i.employee_id for i in items}),
+                          "due": round(sum(cra_total(items, c, provinces) for c in CRA_REMITTED_COLUMNS), 2)})
+    pay_dates.append({"payDate": "Total", "period": None, "employees": len({i.employee_id for i in all_items}),
+                      "due": round(sum(r["due"] for r in pay_dates), 2), "total_row": True})
+
+    paid = _payments_by_month(payments)
+    month_labels = [date(y, m, 1).strftime("%B %Y") for y, m in months]
+    due_dates = [remittance_due_date(y, m).isoformat() for y, m in months]
+    paid_text = "; ".join(
+        ", ".join(filter(None, [f"${float(p.get('amount') or 0):,.2f}", p.get("paidDate"), p.get("confirmationNumber")]))
+        for y, m in months for p in paid.get(f"{y}-{m:02d}", [])) or NOT_RECORDED
+    details = [
+        {"key": "remitterType", "label": "Remitter type", "value": "Regular (monthly) – as assigned by the CRA"},
+        {"key": "remittancePeriod", "label": "Remittance period", "value": ", ".join(month_labels)},
+        {"key": "dueDate", "label": "Due date", "value": ", ".join(due_dates)},
+        {"key": "paid", "label": "Paid", "value": paid_text},
+    ]
+    sections = [
+        {"key": "components", "title": "Source deductions payable to the CRA (per pay date)", "kind": "table",
+         "columns": columns, "rows": table,
+         "note": "Québec employees: only federal income tax (and EI, when deducted) goes to the CRA; QPP, QPIP, "
+                 "Québec income tax and the Health Services Fund go to Revenu Québec."},
+        {"key": "payDates", "title": "Remittance summary by pay date", "kind": "table",
+         "columns": [["payDate", "Pay date", "text"], ["period", "Pay period", "text"],
+                     ["employees", "Employees paid", "number"], ["due", "Amount due", "currency"]],
+         "rows": pay_dates},
+    ]
+    return {"formDetails": details, "formSections": sections}
+
+
 def t4_summary(rows: list, provinces: dict, payments: list, year: int) -> dict:
     """T4 Summary boxes for a calendar year: totals of the year's T4 slips
     (finalized payroll; Québec QPP / QPIP left out as on the slips) and box 82
@@ -364,13 +476,47 @@ def t4_summary(rows: list, provinces: dict, payments: list, year: int) -> dict:
                     ("82", "Minus: remittances"), ("84", "Overpayment"), ("86", "Balance due")]
     table = [{"box": b, "description": d,
               "amount": boxes[b] if boxes[b] is not None else NOT_RECORDED} for b, d in descriptions]
+    # Specimen page 8 (2026-12-22): slips by province, one line per slip, and the reconciliation to the CRA account.
+    by_employee: dict = {}
+    for item in items:
+        by_employee.setdefault(item.employee_id, []).append(item)
+    slip_rows, by_province = [], {}
+    for employee_id, mine in sorted(by_employee.items(), key=lambda kv: (kv[1][0].employee_name or "").lower()):
+        qc = _is_qc(mine[0], provinces)
+        province = (provinces.get(employee_id) or "").upper() or "—"
+        by_province[province] = by_province.get(province, 0) + 1
+        slip_rows.append({"employee": mine[0].employee_name, "province": province, "box14": _income_tax_money(mine),
+                          "box16": 0.0 if qc else _money(mine, "social_security"),
+                          "box18": NOT_RECORDED if qc else _money(mine, "esi"),
+                          "box22": round(sum(_cra_value(i, "tds", qc) for i in mine), 2)})
+    slip_rows.append({"employee": "Total", "province": None, "box14": boxes["14"], "box16": boxes["16"],
+                      "box18": boxes["18"], "box22": boxes["22"], "total_row": True})
+    split = ", ".join(f"{n} {p}" for p, n in sorted(by_province.items()))
+    reconciliation = [
+        {"item": "Employer CPP (incl. CPP2)", "amount": round(boxes["27"] + boxes["27A"], 2)},
+        {"item": "Employer EI", "amount": boxes["19"]},
+        {"item": "Total deductions reported (box 80)", "amount": boxes["80"], "total_row": True},
+        {"item": "Total CRA remittances recorded for the year (box 82)",
+         "amount": boxes["82"] if boxes["82"] is not None else NOT_RECORDED},
+        {"item": "Difference", "amount": difference if difference is not None else NOT_RECORDED, "total_row": True},
+    ]
     return {
         "boxes": boxes, "warnings": warnings,
-        "formDetails": [{"key": "slips", "label": "Total number of T4 slips filed (box 88)", "value": boxes["88"]}],
+        "formDetails": [{"key": "slips", "label": "Total number of T4 slips filed (box 88)",
+                         "value": f"{boxes['88']} ({split})" if split else boxes["88"]}],
         "formSections": [
             {"key": "boxes", "title": "T4 Summary", "kind": "table",
              "columns": [["box", "Box", "text"], ["description", "Description", "text"], ["amount", "Amount", "currency"]],
              "rows": table},
+            {"key": "reconciliation", "title": "Reconciliation to the CRA payroll account", "kind": "table",
+             "columns": [["item", "Item", "text"], ["amount", "Amount", "currency"]], "rows": reconciliation,
+             "note": "Québec employees' QPP, QPIP and Québec income tax are remitted to Revenu Québec and are not in "
+                     "these totals."},
+            {"key": "slips", "title": "Slip detail", "kind": "table",
+             "columns": [["employee", "Employee", "text"], ["province", "Province", "text"],
+                         ["box14", "Box 14", "currency"], ["box16", "Box 16 CPP", "currency"],
+                         ["box18", "Box 18 EI", "currency"], ["box22", "Box 22 tax", "currency"]],
+             "rows": slip_rows},
             {"key": "months", "title": "Remittances by month", "kind": "table", "columns": MONTHLY_COLUMNS,
              "rows": monthly, "note": f"Payments come from {PAYMENT_FIX}; months are by pay date."},
         ],

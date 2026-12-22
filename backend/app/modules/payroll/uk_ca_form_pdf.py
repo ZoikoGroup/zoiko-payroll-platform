@@ -224,7 +224,8 @@ def uk_ca_form_pdf_bytes(db: Session, organization_id: int, report) -> bytes:
                     v = _date(v)
                 cells.append(p(v, small))
             table.append(cells)
-            label = str(row.get("taxMonth") or row.get("item") or row.get("month") or row.get("name") or "")
+            label = str(row.get("taxMonth") or row.get("item") or row.get("month") or row.get("name")
+                        or row.get("component") or row.get("payDate") or row.get("employee") or "")
             if row.get("total") is True or label.lower().startswith("total"):
                 bold_rows.append(i)
         weights = [weight(c, t) for c, _l, t in columns]
