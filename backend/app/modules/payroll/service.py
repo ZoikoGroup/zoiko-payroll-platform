@@ -20600,6 +20600,80 @@ def generate_ca_rl1_summary(db: Session, organization_id: int, report_template_i
     return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
 
 
+# ── Canada P3 (2026-12-22): CPP / QPP, CPP2 and EI / QPIP reconciliation ─────────────────────────────────────────
+def _ca_contribution_maximums(db: Session, organization_id: int, year: int) -> dict:
+    """Yearly employee maximums from the Canada rates in force on 31 December, resolved with the same keys and
+    fallbacks as engine/countries/canada.py. A plan whose rate row isn't configured is None ("not configured")."""
+    from app.modules.payroll.engine.countries import canada as _ca
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter as _param
+
+    on = date(year, 12, 31)
+    rate_map, _slabs, _canonical, _pack = _resolve_effective_rate_inputs(
+        db, organization_id, "CA", on, _org_uses_canonical_tax_pack(db, organization_id))
+    qc_map, _qc_slabs = get_state_scoped_config(db, "CA", "QC", as_of=on)
+    ympe = Decimal(str(_param(rate_map, "cpp_ympe", _ca._CA_CPP_YMPE, country="CA")))
+    exemption = Decimal(str(_param(rate_map, "cpp_basic_exemption", _ca._CA_CPP_BASIC_EXEMPTION, country="CA")))
+    yampe = Decimal(str(_param(rate_map, "cpp2_yampe", _ca._CA_CPP2_YAMPE, country="CA")))
+    cpp2_rate = Decimal(str(_param(rate_map, "cpp2_rate", _ca._CA_CPP2_RATE, side="employee", country="CA")))
+    ei_mie = Decimal(str(_param(rate_map, "ei_mie", _ca._CA_EI_MIE, country="CA")))
+
+    def pct(row):
+        return Decimal(str(row.employee_rate_pct)) / 100 if row is not None and row.employee_rate_pct else None
+
+    def capped(base, rate):
+        return float(round(base * rate, 2)) if rate is not None else None
+
+    qpip_mie_row = qc_map.get("qpip_mie")
+    qpip_mie = Decimal(str(qpip_mie_row.flat_amount)) if qpip_mie_row is not None and qpip_mie_row.flat_amount else None
+    return {
+        "cpp": capped(ympe - exemption, pct(rate_map.get("cpp"))),
+        "cpp2": capped(yampe - ympe, cpp2_rate / 100 if cpp2_rate else None),
+        "ei": capped(ei_mie, pct(rate_map.get("ei"))),
+        "qpp": capped(ympe - exemption, pct(qc_map.get("qpp"))),
+        "qpip": capped(qpip_mie, pct(qc_map.get("qpip"))) if qpip_mie is not None else None,
+    }
+
+
+def generate_ca_cpp_ei_reconciliation(db: Session, organization_id: int, report_template_id: int, year: int,
+                                      actor_id: Optional[int] = None) -> GeneratedReport:
+    """CPP / QPP, CPP2 and EI / QPIP per employee for a calendar year from finalized payroll: employer matching,
+    yearly maximums and over-deductions. Report only; payroll is never recalculated or blocked."""
+    from app.modules.payroll import ca_reports
+
+    template = _do_month_template(db, report_template_id, "CA_CPP_EI_RECON", "generate_ca_cpp_ei_reconciliation")
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    rows, provinces = _ca_rows_and_provinces(db, organization_id, start, end)
+    if not rows:
+        raise BadRequestException(
+            f"CPP / EI reconciliation can't be produced: there is no finalized Canadian payroll paid in {year}. "
+            "Approve this year's payroll run(s) under Payroll → Runs, then generate again. Payroll is not affected."
+        )
+    maximums = _ca_contribution_maximums(db, organization_id, year)
+    built = ca_reports.cpp_ei_reconciliation(rows, provinces, maximums)
+    t = built["totals"]
+    box_values = {"employer_name": _report_employer_name(db, organization_id),
+                  "employer_bn": employer_reference_value("ca_payroll_account_number",
+                                                          employer_registration_ids(db, organization_id)),
+                  "employee_count": built["employeeCount"], "pension_employee": t["pensionEmployee"],
+                  "pension_employer": t["pensionEmployer"], "cpp2_employee": t["cpp2Employee"],
+                  "cpp2_employer": t["cpp2Employer"], "premium_employee": t["premiumEmployee"],
+                  "premium_employer": t["premiumEmployer"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "maximums": maximums,
+        "formDetails": [{"key": "year", "label": "Year", "value": str(year)},
+                        {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "account", "label": "Payroll program account number", "value": box_values["employer_bn"]},
+                        {"key": "employees", "label": "Employees paid", "value": built["employeeCount"]}],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
 # ── Trinidad and Tobago: PAYE annual return / TD4 summary, NIS remittance (Bugs 17/18, 2026-12-16) ─────────────────
 # The TT consolidated catalogue (ZP-TT-ENG-001 §9) lists these; the platform had the monthly return, NIBTT data and
 # TD4 only. Both are built from the same finalized TT payslips (never Draft / Review) as the existing forms.

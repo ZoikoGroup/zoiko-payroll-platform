@@ -5076,6 +5076,21 @@ def generate_ca_rl1_summary(
     )
 
 
+@payroll_router.post(
+    "/canada/reports/cpp-ei-reconciliation", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Canada CPP / QPP, CPP2 and EI / QPIP reconciliation for a calendar year",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ca_cpp_ei_reconciliation(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ca_cpp_ei_reconciliation(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
 # ── Guyana: GRA Form 5 (monthly PAYE) + NIS Electronic Schedule (monthly)
 # + Form 7B (per-employee, annual) generation (Caribbean forms gap-
 # closure, 2026-09-22).

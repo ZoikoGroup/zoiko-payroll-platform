@@ -5791,6 +5791,28 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/canada/reports/cpp-ei-reconciliation",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "cpp-ei-reconciliation",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_employees",
+    "payroll_generated_reports",
+    "payslip_items",
+    "payslip_revisions"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/canada/reports/employee-form",
    "data_class": "worker",
    "action": "create",

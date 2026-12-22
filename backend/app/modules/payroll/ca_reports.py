@@ -675,3 +675,113 @@ def rl1_summary(rows: list, provinces: dict, payments: list, year: int) -> dict:
              "rows": slips},
         ],
     }
+
+
+# ── P3 (2026-12-22): CPP / QPP, CPP2 and EI / QPIP reconciliation (specimen Category B) ─────────────────────────────
+# Per employee for the year (or a payroll period): what payroll deducted and the employer matched, the yearly maximum
+# from the Active Canada pack (same keys the calculation uses), and checks. Report only - nothing is recalculated.
+
+_CENT = 0.01
+
+
+def _max_status(total: float, maximum, dated: list, label: str) -> str:
+    """Under / at / over the yearly maximum; `dated` is [(pay date, amount)] in date order."""
+    if maximum is None:
+        return f"{label} maximum not configured"
+    maximum = float(maximum)
+    if total > maximum + _CENT:
+        return f"Over maximum by ${total - maximum:,.2f}: refund on the employee's return / adjust before year end"
+    if abs(total - maximum) <= _CENT:
+        running = 0.0
+        for when, amount in dated:
+            running += amount
+            if running >= maximum - _CENT:
+                return f"Reached maximum on {when.isoformat()}"
+    return "Under maximum"
+
+
+def cpp_ei_reconciliation(rows: list, provinces: dict, maximums: dict) -> dict:
+    """`maximums`: {"cpp", "cpp2", "ei", "qpp", "qpip"} -> yearly employee maximum (None when not configured)."""
+    by_employee: dict = {}
+    for item, _run, when in sorted(rows, key=lambda r: r[2]):
+        by_employee.setdefault(item.employee_id, []).append((item, when))
+    pension_rows, insurance_rows, warnings = [], [], []
+    flagged = False
+    for employee_id, mine in sorted(by_employee.items(), key=lambda kv: (kv[1][0][0].employee_name or "").lower()):
+        items = [i for i, _w in mine]
+        qc = _is_qc(items[0], provinces)
+        name = items[0].employee_name
+        pension, employer_pension = _money(items, "social_security"), _money(items, "employer_social_security")
+        cpp2, employer_cpp2 = _money(items, "cpp2"), _money(items, "employer_cpp2")
+        premium, employer_premium = _money(items, "esi"), _money(items, "employer_esi")
+        tolerance = _CENT * len(items)
+        pension_ok = abs(pension - employer_pension) <= tolerance and abs(cpp2 - employer_cpp2) <= tolerance
+        premium_ok = abs(employer_premium - round(premium * 1.4, 2)) <= tolerance
+        pension_status = _max_status(pension, maximums.get("qpp" if qc else "cpp"),
+                                     [(w, float(i.social_security or 0)) for i, w in mine], "QPP" if qc else "CPP")
+        cpp2_status = _max_status(cpp2, maximums.get("cpp2"), [(w, float(i.cpp2 or 0)) for i, w in mine],
+                                  "QPP2" if qc else "CPP2")
+        premium_status = _max_status(premium, maximums.get("qpip" if qc else "ei"),
+                                     [(w, float(i.esi or 0)) for i, w in mine], "QPIP" if qc else "EI")
+        flagged = flagged or not (pension_ok and premium_ok) or any(
+            s.startswith("Over") for s in (pension_status, cpp2_status, premium_status))
+        pension_rows.append({
+            "employee": name, "plan": "QPP" if qc else "CPP",
+            "pensionable": _recorded_total(items, ("qpp", "cpp") if qc else ("cpp",)),
+            "employee1": pension, "employer1": employer_pension, "employee2": cpp2, "employer2": employer_cpp2,
+            "check": "OK – employer matches" if pension_ok else "Mismatch – employer should equal employee",
+            "maximum": pension_status if cpp2_status == "Under maximum" else f"{pension_status}; second tier: {cpp2_status}",
+        })
+        insurance_rows.append({
+            "employee": name, "plan": "QPIP" if qc else "EI",
+            "insurable": _recorded_total(items, ("qpip", "ei") if qc else ("ei",)),
+            "employeePremium": premium, "employerPremium": employer_premium,
+            "check": "OK – employer is 1.4 × employee" if premium_ok else "Mismatch – employer should be 1.4 × employee",
+            "maximum": premium_status,
+            "ei": "Not deducted (payroll deducts QPIP only)" if qc else "Deducted",
+        })
+    totals = lambda rows_, keys: {k: round(sum(r[k] for r in rows_), 2) for k in keys}
+    pension_rows.append({"employee": "Total", "plan": None, "pensionable": None,
+                         **totals(pension_rows, ("employee1", "employer1", "employee2", "employer2"))})
+    insurance_rows.append({"employee": "Total", "plan": None, "insurable": None,
+                           **totals(insurance_rows, ("employeePremium", "employerPremium"))})
+    if any(_is_qc(i, provinces) for i, _r, _w in rows):
+        warnings.append(QC_EI_WARNING)
+    missing = [k.upper() for k, v in maximums.items() if v is None]
+    if missing:
+        warnings.append({"level": "WARNING", "code": "MAXIMUM_NOT_CONFIGURED",
+                         "message": f"The yearly maximum for {', '.join(missing)} can't be worked out because its rate "
+                                    "isn't configured in the Active Canada pack (Super Admin → Jurisdictions → Canada). "
+                                    "Those employees show \"maximum not configured\"."})
+    if flagged:
+        warnings.append({"level": "WARNING", "code": "RECONCILIATION_DIFFERENCES",
+                         "message": "Some lines don't reconcile (see the Check and Maximum columns). Review those "
+                                    "employees' payslips before filing the T4 / RL-1."})
+    max_rows = [{"item": label, "amount": float(maximums[key]) if maximums.get(key) is not None else NOT_RECORDED}
+                for key, label in (("cpp", "CPP – employee maximum"), ("cpp2", "CPP2 / QPP2 – employee maximum"),
+                                   ("ei", "EI – employee maximum"), ("qpp", "QPP – employee maximum"),
+                                   ("qpip", "QPIP – employee maximum"))]
+    return {
+        "warnings": warnings, "employeeCount": len(by_employee),
+        "totals": {"pensionEmployee": pension_rows[-1]["employee1"], "pensionEmployer": pension_rows[-1]["employer1"],
+                   "cpp2Employee": pension_rows[-1]["employee2"], "cpp2Employer": pension_rows[-1]["employer2"],
+                   "premiumEmployee": insurance_rows[-1]["employeePremium"],
+                   "premiumEmployer": insurance_rows[-1]["employerPremium"]},
+        "formSections": [
+            {"key": "pension", "title": "CPP / QPP and CPP2 / QPP2", "kind": "table",
+             "columns": [["employee", "Employee", "text"], ["plan", "Plan", "text"],
+                         ["pensionable", "Pensionable earnings", "currency"], ["employee1", "Employee", "currency"],
+                         ["employer1", "Employer", "currency"], ["employee2", "Employee (2nd tier)", "currency"],
+                         ["employer2", "Employer (2nd tier)", "currency"], ["check", "Check", "text"],
+                         ["maximum", "Maximum", "text"]],
+             "rows": pension_rows},
+            {"key": "insurance", "title": "EI / QPIP", "kind": "table",
+             "columns": [["employee", "Employee", "text"], ["plan", "Plan", "text"],
+                         ["insurable", "Insurable earnings", "currency"], ["employeePremium", "Employee", "currency"],
+                         ["employerPremium", "Employer", "currency"], ["check", "Check", "text"],
+                         ["maximum", "Maximum", "text"], ["ei", "EI", "text"]],
+             "rows": insurance_rows},
+            {"key": "maximums", "title": "Yearly maximums (Active Canada pack)", "kind": "table",
+             "columns": [["item", "Item", "text"], ["amount", "Amount", "currency"]], "rows": max_rows},
+        ],
+    }

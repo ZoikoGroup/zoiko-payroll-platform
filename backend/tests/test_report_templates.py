@@ -4250,3 +4250,48 @@ def test_ca_rq_payment_and_t4a_records_are_checked(db, organization):
     with pytest.raises(BadRequestException, match="already recorded for this recipient and year"):
         records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
                        data={"recipientName": "pierre lavoie", "box048": 100})
+
+
+def test_ca_cpp_ei_reconciliation_checks_matching_and_yearly_maximums(db, organization, monkeypatch):
+    """Canada P3 (2026-12-22, specimen Category B): per employee CPP / QPP, CPP2 and EI / QPIP with employer matching,
+    the yearly maximum from the Active pack and "not configured" when a rate is missing."""
+    from app.modules.payroll.models import PayslipItem
+
+    creator = _make_user(db, "creator_rec@test.example.com")
+    approver = _make_user(db, "approver_rec@test.example.com")
+    _make_company(db, organization.id, country="CA", tax_identifiers=dict(CA_IDS["tax_identifiers"]))
+    on, qc = _ca_on_qc_payroll(db, organization.id)
+    template = _active_ca_report_template(db, creator, approver, "CA-REC-P3", "CA_CPP_EI_RECON",
+                                          ("employee_count", "pension_employee", "premium_employer"))
+    real = service._ca_contribution_maximums(db, organization.id, 2026)
+    assert set(real) == {"cpp", "cpp2", "ei", "qpp", "qpip"}
+
+    # Ontario has reached the EI maximum (2 x 45.64) on the second pay date; Québec QPP is over its maximum.
+    monkeypatch.setattr(service, "_ca_contribution_maximums",
+                        lambda db, org, year: {"cpp": 4034.10, "cpp2": 396.0, "ei": 91.28, "qpp": 250.0, "qpip": None})
+    report = service.generate_ca_cpp_ei_reconciliation(db, organization.id, template.id, 2026).rendered_data
+    sections = {s["key"]: s for s in report["formSections"]}
+    pension = {r["employee"]: r for r in sections["pension"]["rows"]}
+    insurance = {r["employee"]: r for r in sections["insurance"]["rows"]}
+    assert (pension["Aiden Campbell"]["plan"], pension["Aiden Campbell"]["employee1"], pension["Aiden Campbell"]["check"]) == \
+        ("CPP", 317.18, "OK – employer matches")
+    assert pension["Aiden Campbell"]["maximum"] == "Under maximum"
+    assert pension["Élise Gagnon"]["maximum"].startswith("Over maximum by $29.90")
+    assert insurance["Aiden Campbell"]["maximum"] == "Reached maximum on 2026-11-27"
+    assert insurance["Aiden Campbell"]["check"] == "OK – employer is 1.4 × employee"     # 63.90 = 1.4 x 45.64
+    assert insurance["Élise Gagnon"]["maximum"] == "QPIP maximum not configured"
+    assert insurance["Élise Gagnon"]["ei"].startswith("Not deducted")
+    assert (pension["Total"]["employee1"], insurance["Total"]["employerPremium"]) == (597.08, 157.9)
+    assert report["employer"] == {"employee_count": 2, "pension_employee": 597.08, "premium_employer": 157.9}
+    assert {w["code"] for w in report["validation"]} == {"QC_EI_NOT_DEDUCTED", "MAXIMUM_NOT_CONFIGURED",
+                                                         "RECONCILIATION_DIFFERENCES"}
+
+    # Employer side not matching is flagged, never "fixed".
+    item = db.query(PayslipItem).filter(PayslipItem.employee_id == on.id).first()
+    item.employer_social_security = 100
+    db.commit()
+    again = service.generate_ca_cpp_ei_reconciliation(db, organization.id, template.id, 2026).rendered_data
+    row = {r["employee"]: r for r in {s["key"]: s for s in again["formSections"]}["pension"]["rows"]}["Aiden Campbell"]
+    assert row["check"] == "Mismatch – employer should equal employee"
+    with pytest.raises(BadRequestException, match="no finalized Canadian payroll paid in 2025"):
+        service.generate_ca_cpp_ei_reconciliation(db, organization.id, template.id, 2025)

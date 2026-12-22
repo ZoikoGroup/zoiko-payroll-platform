@@ -320,6 +320,7 @@ GET,/api/payroll/brazil/readiness,tenant_config,read,readiness,org_admin|payroll
 PUT,/api/payroll/brazil/risk-assignments/{risk_id}/activate,tenant_config,update,activate,org_admin,tenant,,,,no,
 GET,/api/payroll/brazil/runs/{run_id}/fingerprint,worker,read,fingerprint,org_admin|payroll_admin,tenant,,,payslip_items,no,
 GET,/api/payroll/brazil/runs/{run_id}/preflight,worker,read,preflight,org_admin|payroll_admin,tenant,,,payroll_employee_statutory_profiles|payroll_employees|payslip_items,no,
+POST,/api/payroll/canada/reports/cpp-ei-reconciliation,worker,create,cpp-ei-reconciliation,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payslip_items|payslip_revisions,no,
 POST,/api/payroll/canada/reports/employee-form,worker,create,employee-form,org_admin|payroll_admin,tenant,,,payroll_employee_establishments|payroll_employees|payroll_generated_reports|payslip_items,no,
 POST,/api/payroll/canada/reports/pd7a,worker,create,pd7a,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/canada/reports/rl1,worker,create,rl1,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_leave_requests|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
