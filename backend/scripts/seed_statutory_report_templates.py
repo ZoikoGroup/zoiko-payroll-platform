@@ -1066,6 +1066,253 @@ def seed_uk(db):
     seed_uk_ca_calendars(db, countries=("UK",))
 
 
+def _ca_aggregate_template(db, template_key, name, report_type, employer_number, totals_label, totals):
+    """Canada employer-wide report: employer name + number, and the totals the generator fills in (the field keys
+    match the generator's box values; the generator works the figures out, not these columns)."""
+    number_key, number_label, number_source = employer_number
+    _seed_template(
+        db, template_key=template_key, name=name, report_type=report_type,
+        country="CA", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                (number_key, number_label, "text", "EMPLOYER_PROFILE", number_source, None),
+            ]),
+            ("totals", totals_label, [(k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in totals]),
+        ],
+    )
+
+
+_CA_PAYROLL_ACCOUNT = ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "ca_payroll_account_number")
+_CA_RQ_NUMBER = ("rq_id", "Revenu Québec Identification Number", "ca_rq_identification_number")
+
+
+def seed_canada(db):
+    """Canada (CRA / Revenu Québec): T4, RL-1, ROE, PD7A, T4 Summary, the employee declarations and, from the 2026
+    specimen pack (2026-12-22), the Revenu Québec return, RL-1 Summary, CPP / EI reconciliation, T4A, T4A Summary and
+    the combined TD1; then the Canada due dates. All Draft."""
+    print("Seeding Canada T4 (Statement of Remuneration Paid, per-employee)...")
+    _seed_template(
+        db, template_key="CA-T4", name="T4 - Statement of Remuneration Paid", report_type="T4",
+        country="CA", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_bn", "Employer's Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+            ]),
+            ("earnings", "Earnings (Year-to-Date)", [
+                ("employment_income", "Box 14 - Employment Income", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+            ]),
+            ("tax", "Tax (Year-to-Date)", [
+                ("income_tax_deducted", "Box 22 - Income Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+            ]),
+            ("cpp", "CPP (Year-to-Date)", [
+                ("cpp_contributions", "Box 16 - CPP Contributions", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+                ("cpp2_contributions", "Box 16A - CPP2 Contributions", "currency", "PAYSLIP_ITEM", "cpp2", "SUM_YTD"),
+            ]),
+            ("ei", "EI (Year-to-Date)", [
+                ("ei_premiums", "Box 18 - EI Premiums", "currency", "PAYSLIP_ITEM", "esi", "SUM_YTD"),
+            ]),
+            ("employer_contributions", "Employer Contributions (Year-to-Date, informational)", [
+                ("employer_cpp", "Employer CPP", "currency", "PAYSLIP_ITEM", "employer_social_security", "SUM_YTD"),
+                ("employer_cpp2", "Employer CPP2", "currency", "PAYSLIP_ITEM", "employer_cpp2", "SUM_YTD"),
+                ("employer_ei", "Employer EI", "currency", "PAYSLIP_ITEM", "employer_esi", "SUM_YTD"),
+            ]),
+        ],
+    )
+    # Box numbers above match CRA's published T4 layout at the time this
+    # template was authored — re-verify against the current T4 guide
+    # before relying on box numbers for anything beyond internal display.
+
+    print("Seeding Quebec RL-1 (Relevé 1, per-employee)...")
+    _seed_template(
+        db, template_key="CA-QC-RL1", name="RL-1 - Releve de renseignements", report_type="RL1",
+        country="CA", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_bn", "Revenu Québec Identification Number", "text", "EMPLOYER_PROFILE", "ca_rq_identification_number", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+            ]),
+            ("earnings", "Earnings (Year-to-Date)", [
+                ("employment_income", "Employment Income", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+            ]),
+            ("tax", "Tax (Year-to-Date)", [
+                ("quebec_income_tax", "Quebec Income Tax Withheld", "currency", "PAYSLIP_ITEM", "state_income_tax", "SUM_YTD"),
+            ]),
+            ("qpp_qpip", "QPP / QPIP (Year-to-Date)", [
+                ("qpp_contributions", "QPP Contributions", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
+                ("qpp2_contributions", "QPP2 Contributions", "currency", "PAYSLIP_ITEM", "cpp2", "SUM_YTD"),
+                ("qpip_premiums", "QPIP Premiums", "currency", "PAYSLIP_ITEM", "esi", "SUM_YTD"),
+            ]),
+        ],
+    )
+    # Field labels use descriptive names rather than asserting exact RL-1
+    # box letters (A/B/E/etc.) — verify against Revenu Quebec's current
+    # RL-1 form/guide before relying on box lettering specifically.
+
+    print("Seeding Canada ROE (Record of Employment, per-employee, triggered by an interruption of earnings)...")
+    _seed_template(
+        db, template_key="CA-ROE", name="ROE - Record of Employment", report_type="ROE",
+        country="CA", reporting_year="2026", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
+            ]),
+            ("earnings", "Insurable Earnings (Year-to-Date, approximation)", [
+                ("insurable_earnings", "Insurable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
+                ("ei_premiums_deducted", "EI Premiums Deducted", "currency", "PAYSLIP_ITEM", "esi", "SUM_YTD"),
+            ]),
+        ],
+    )
+    # Block 15C (insurable hours per pay period) is NOT populated — this
+    # codebase has no insurable-hours accumulator wired to reports yet;
+    # see generate_uk_employee_report's own docstring for this
+    # disclosed limitation. The interruption/last-day-worked date is
+    # captured generically as rendered_data.asOfDate, not a template field.
+
+    print("Seeding Canada PD7A (Statement of Account for Current Source Deductions, aggregate/period)...")
+    _seed_template(
+        db, template_key="CA-PD7A", name="PD7A - Statement of Account for Current Source Deductions", report_type="PD7A",
+        country="CA", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
+            ]),
+            ("remittance", "Remittance Totals (Period)", [
+                ("income_tax_withheld", "Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
+                ("cpp_employee", "CPP - Employee", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
+                ("cpp_employer", "CPP - Employer", "currency", "PAYSLIP_ITEM", "employer_social_security", "SUM_RUN"),
+                ("cpp2_employee", "CPP2 - Employee", "currency", "PAYSLIP_ITEM", "cpp2", "SUM_RUN"),
+                ("cpp2_employer", "CPP2 - Employer", "currency", "PAYSLIP_ITEM", "employer_cpp2", "SUM_RUN"),
+                ("ei_employee", "EI - Employee", "currency", "PAYSLIP_ITEM", "esi", "SUM_RUN"),
+                ("ei_employer", "EI - Employer", "currency", "PAYSLIP_ITEM", "employer_esi", "SUM_RUN"),
+            ]),
+        ],
+    )
+    print("Seeding Canada T4 Summary (aggregate, per calendar year)...")
+    _seed_template(
+        db, template_key="CA-T4-SUMMARY", name="T4 Summary - Summary of Remuneration Paid", report_type="CA_T4_SUMMARY",
+        country="CA", reporting_year="2026", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
+            ]),
+            ("totals", "T4 Summary Totals", [
+                (k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in (
+                    ("total_slips", "Total Number of T4 Slips (88)", "number"),
+                    ("employment_income", "Employment Income (14)", "currency"),
+                    ("cpp_employee", "Employees' CPP Contributions (16)", "currency"),
+                    ("cpp2_employee", "Employees' Second CPP Contributions (16A)", "currency"),
+                    ("cpp_employer", "Employer's CPP Contributions (27)", "currency"),
+                    ("cpp2_employer", "Employer's Second CPP Contributions (27A)", "currency"),
+                    ("ei_employee", "Employees' EI Premiums (18)", "currency"),
+                    ("ei_employer", "Employer's EI Premiums (19)", "currency"),
+                    ("income_tax", "Income Tax Deducted (22)", "currency"),
+                    ("total_deductions", "Total Deductions Reported (80)", "currency"),
+                    ("remittances", "Remittances (82)", "currency"),
+                    ("overpayment", "Overpayment (84)", "currency"),
+                    ("balance_due", "Balance Due (86)", "currency"),
+                )
+            ]),
+        ],
+    )
+
+    # PD7A's own SUM_RUN fields are reinterpreted by generate_ca_pd7a as
+    # "sum across every finalized CA payslip in the given date range,"
+    # the same cross-run reinterpretation Form 138 uses for SUM_RUN
+    # above — service.py's own docstring explains why. totalRemittance
+    # (the actual amount owed) is computed directly in that function,
+    # not as a mapped field, since it's a sum-of-sums no single
+    # PayslipItem column represents.
+
+    # Canada employee declarations (ZP-TAX-CA-2026-001 §6/§18): per-
+    # employee, event-driven, no filing calendar. The body comes from
+    # the values on the employee record at generation time
+    # (service.generate_ca_employee_form), like India Forms 122-124.
+    for template_key, report_type, name in [
+        ("CA-TD1", "CA_TD1", "TD1 - Personal Tax Credits Return (Federal)"),
+        ("CA-TD1-PROV", "CA_TD1_PROVINCIAL", "TD1 - Provincial/Territorial Personal Tax Credits Return"),
+        ("CA-TD1X", "CA_TD1X", "TD1X - Statement of Commission Income and Expenses"),
+        ("CA-QC-TP1015-3", "QC_TP1015_3", "TP-1015.3-V - Source Deductions Return (Québec)"),
+        ("CA-CPT30", "CA_CPT30", "CPT30 - Election to Stop/Revoke CPP Contributions"),
+        ("CA-ADDITIONAL-TAX", "CA_ADDITIONAL_TAX", "Additional Tax Deduction Request"),
+        ("CA-TD1-COMBINED", "CA_TD1_COMBINED", "TD1 / TD1 (provincial) - Personal Tax Credits Returns (combined)"),
+    ]:
+        print(f"Seeding Canada {name} (per-employee)...")
+        _seed_template(
+            db, template_key=template_key, name=name, report_type=report_type,
+            country="CA", reporting_year="2026", document_scope="PER_EMPLOYEE",
+            components=[
+                ("employer_info", "Employer Information", [
+                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                    ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "ca_business_number", None),
+                ]),
+            ],
+        )
+
+    print("Seeding Canada Revenu Québec source deductions return (aggregate, per month)...")
+    _ca_aggregate_template(db, "CA-RQ-RETURN", "Revenu Québec - Source Deductions and Employer Contributions Return",
+                           "CA_RQ_RETURN", _CA_RQ_NUMBER, "Amounts Due to Revenu Québec", (
+                               ("qpp_employee", "QPP - Employee (incl. QPP2)", "currency"),
+                               ("qpp_employer", "QPP - Employer (incl. QPP2)", "currency"),
+                               ("qpip_employee", "QPIP - Employee", "currency"),
+                               ("qpip_employer", "QPIP - Employer", "currency"),
+                               ("qc_income_tax", "Québec Income Tax Withheld", "currency"),
+                               ("hsf", "Health Services Fund", "currency"),
+                               ("cnt", "Labour Standards Contribution (CNT)", "currency"),
+                               ("total_due", "Total Due", "currency"),
+                           ))
+    print("Seeding Canada RL-1 Summary (aggregate, per calendar year)...")
+    _ca_aggregate_template(db, "CA-RL1-SUMMARY", "RL-1 Summary (RLZ-1.S) - Summary of Source Deductions and Contributions",
+                           "CA_RL1_SUMMARY", _CA_RQ_NUMBER, "RL-1 Summary Totals", (
+                               ("total_slips", "Number of RL-1 Slips", "number"),
+                               ("employment_income", "Employment Income (box A)", "currency"),
+                               ("qpp_employee", "QPP Contributions - Employees (box B)", "currency"),
+                               ("qc_income_tax", "Québec Income Tax Withheld (box E)", "currency"),
+                               ("qpip_employee", "QPIP Premiums - Employees (box H)", "currency"),
+                               ("qpp_employer", "QPP Contributions - Employer", "currency"),
+                               ("qpip_employer", "QPIP Premiums - Employer", "currency"),
+                               ("hsf", "Health Services Fund", "currency"),
+                               ("cnt", "Labour Standards Contribution (CNT)", "currency"),
+                               ("total", "Total Source Deductions and Contributions", "currency"),
+                               ("remittances", "Remittances", "currency"),
+                               ("balance_due", "Balance Due", "currency"),
+                           ))
+    print("Seeding Canada CPP / QPP, CPP2 and EI / QPIP reconciliation (aggregate, per calendar year)...")
+    _ca_aggregate_template(db, "CA-CPP-EI-RECON", "CPP / QPP, CPP2 and EI / QPIP Reconciliation", "CA_CPP_EI_RECON",
+                           _CA_PAYROLL_ACCOUNT, "Reconciliation Totals", (
+                               ("employee_count", "Employees", "number"),
+                               ("pension_employee", "CPP / QPP - Employees", "currency"),
+                               ("pension_employer", "CPP / QPP - Employer", "currency"),
+                               ("cpp2_employee", "CPP2 / QPP2 - Employees", "currency"),
+                               ("cpp2_employer", "CPP2 / QPP2 - Employer", "currency"),
+                               ("premium_employee", "EI / QPIP - Employees", "currency"),
+                               ("premium_employer", "EI / QPIP - Employer", "currency"),
+                           ))
+    t4a_totals = (("total_slips", "Number of T4A Slips (88)", "number"), ("fees", "Fees for Services (048)", "currency"),
+                  ("commissions", "Self-employed Commissions (020)", "currency"),
+                  ("other_income", "Other Income (028)", "currency"), ("income_tax", "Income Tax Deducted (022)", "currency"))
+    print("Seeding Canada T4A and T4A Summary (contractor payments, per calendar year)...")
+    _ca_aggregate_template(db, "CA-T4A", "T4A - Statement of Pension, Retirement, Annuity, and Other Income", "CA_T4A",
+                           _CA_PAYROLL_ACCOUNT, "T4A Totals", t4a_totals)
+    _ca_aggregate_template(db, "CA-T4A-SUMMARY", "T4A Summary - Summary of Pension, Retirement, Annuity, and Other Income",
+                           "CA_T4A_SUMMARY", _CA_PAYROLL_ACCOUNT, "T4A Summary Totals", t4a_totals)
+
+    seed_uk_ca_calendars(db, countries=("CA",))
+
+
 def run():
     db = SessionLocal()
     try:
@@ -1074,177 +1321,7 @@ def run():
         seed_india(db)
 
         seed_uk(db)
-        seed_uk_ca_calendars(db, countries=("CA",))
-
-        print("Seeding Canada T4 (Statement of Remuneration Paid, per-employee)...")
-        _seed_template(
-            db, template_key="CA-T4", name="T4 - Statement of Remuneration Paid", report_type="T4",
-            country="CA", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Employer's Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
-                ]),
-                ("earnings", "Earnings (Year-to-Date)", [
-                    ("employment_income", "Box 14 - Employment Income", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                ]),
-                ("tax", "Tax (Year-to-Date)", [
-                    ("income_tax_deducted", "Box 22 - Income Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
-                ]),
-                ("cpp", "CPP (Year-to-Date)", [
-                    ("cpp_contributions", "Box 16 - CPP Contributions", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
-                    ("cpp2_contributions", "Box 16A - CPP2 Contributions", "currency", "PAYSLIP_ITEM", "cpp2", "SUM_YTD"),
-                ]),
-                ("ei", "EI (Year-to-Date)", [
-                    ("ei_premiums", "Box 18 - EI Premiums", "currency", "PAYSLIP_ITEM", "esi", "SUM_YTD"),
-                ]),
-                ("employer_contributions", "Employer Contributions (Year-to-Date, informational)", [
-                    ("employer_cpp", "Employer CPP", "currency", "PAYSLIP_ITEM", "employer_social_security", "SUM_YTD"),
-                    ("employer_cpp2", "Employer CPP2", "currency", "PAYSLIP_ITEM", "employer_cpp2", "SUM_YTD"),
-                    ("employer_ei", "Employer EI", "currency", "PAYSLIP_ITEM", "employer_esi", "SUM_YTD"),
-                ]),
-            ],
-        )
-        # Box numbers above match CRA's published T4 layout at the time this
-        # template was authored — re-verify against the current T4 guide
-        # before relying on box numbers for anything beyond internal display.
-
-        print("Seeding Quebec RL-1 (Relevé 1, per-employee)...")
-        _seed_template(
-            db, template_key="CA-QC-RL1", name="RL-1 - Releve de renseignements", report_type="RL1",
-            country="CA", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Revenu Québec Identification Number", "text", "EMPLOYER_PROFILE", "ca_rq_identification_number", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
-                ]),
-                ("earnings", "Earnings (Year-to-Date)", [
-                    ("employment_income", "Employment Income", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                ]),
-                ("tax", "Tax (Year-to-Date)", [
-                    ("quebec_income_tax", "Quebec Income Tax Withheld", "currency", "PAYSLIP_ITEM", "state_income_tax", "SUM_YTD"),
-                ]),
-                ("qpp_qpip", "QPP / QPIP (Year-to-Date)", [
-                    ("qpp_contributions", "QPP Contributions", "currency", "PAYSLIP_ITEM", "social_security", "SUM_YTD"),
-                    ("qpp2_contributions", "QPP2 Contributions", "currency", "PAYSLIP_ITEM", "cpp2", "SUM_YTD"),
-                    ("qpip_premiums", "QPIP Premiums", "currency", "PAYSLIP_ITEM", "esi", "SUM_YTD"),
-                ]),
-            ],
-        )
-        # Field labels use descriptive names rather than asserting exact RL-1
-        # box letters (A/B/E/etc.) — verify against Revenu Quebec's current
-        # RL-1 form/guide before relying on box lettering specifically.
-
-        print("Seeding Canada ROE (Record of Employment, per-employee, triggered by an interruption of earnings)...")
-        _seed_template(
-            db, template_key="CA-ROE", name="ROE - Record of Employment", report_type="ROE",
-            country="CA", reporting_year="2026", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYROLL_EMPLOYEE", "name", None),
-                ]),
-                ("earnings", "Insurable Earnings (Year-to-Date, approximation)", [
-                    ("insurable_earnings", "Insurable Earnings", "currency", "PAYSLIP_ITEM", "gross_pay", "SUM_YTD"),
-                    ("ei_premiums_deducted", "EI Premiums Deducted", "currency", "PAYSLIP_ITEM", "esi", "SUM_YTD"),
-                ]),
-            ],
-        )
-        # Block 15C (insurable hours per pay period) is NOT populated — this
-        # codebase has no insurable-hours accumulator wired to reports yet;
-        # see generate_uk_employee_report's own docstring for this
-        # disclosed limitation. The interruption/last-day-worked date is
-        # captured generically as rendered_data.asOfDate, not a template field.
-
-        print("Seeding Canada PD7A (Statement of Account for Current Source Deductions, aggregate/period)...")
-        _seed_template(
-            db, template_key="CA-PD7A", name="PD7A - Statement of Account for Current Source Deductions", report_type="PD7A",
-            country="CA", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
-                ]),
-                ("remittance", "Remittance Totals (Period)", [
-                    ("income_tax_withheld", "Income Tax Withheld", "currency", "PAYSLIP_ITEM", "tds", "SUM_RUN"),
-                    ("cpp_employee", "CPP - Employee", "currency", "PAYSLIP_ITEM", "social_security", "SUM_RUN"),
-                    ("cpp_employer", "CPP - Employer", "currency", "PAYSLIP_ITEM", "employer_social_security", "SUM_RUN"),
-                    ("cpp2_employee", "CPP2 - Employee", "currency", "PAYSLIP_ITEM", "cpp2", "SUM_RUN"),
-                    ("cpp2_employer", "CPP2 - Employer", "currency", "PAYSLIP_ITEM", "employer_cpp2", "SUM_RUN"),
-                    ("ei_employee", "EI - Employee", "currency", "PAYSLIP_ITEM", "esi", "SUM_RUN"),
-                    ("ei_employer", "EI - Employer", "currency", "PAYSLIP_ITEM", "employer_esi", "SUM_RUN"),
-                ]),
-            ],
-        )
-        print("Seeding Canada T4 Summary (aggregate, per calendar year)...")
-        _seed_template(
-            db, template_key="CA-T4-SUMMARY", name="T4 Summary - Summary of Remuneration Paid", report_type="CA_T4_SUMMARY",
-            country="CA", reporting_year="2026", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_bn", "Employer's Payroll Account Number (BN + RP)", "text", "EMPLOYER_PROFILE", "ca_payroll_account_number", None),
-                ]),
-                ("totals", "T4 Summary Totals", [
-                    (k, label, kind, "PAYSLIP_ITEM", "gross_pay", None) for k, label, kind in (
-                        ("total_slips", "Total Number of T4 Slips (88)", "number"),
-                        ("employment_income", "Employment Income (14)", "currency"),
-                        ("cpp_employee", "Employees' CPP Contributions (16)", "currency"),
-                        ("cpp2_employee", "Employees' Second CPP Contributions (16A)", "currency"),
-                        ("cpp_employer", "Employer's CPP Contributions (27)", "currency"),
-                        ("cpp2_employer", "Employer's Second CPP Contributions (27A)", "currency"),
-                        ("ei_employee", "Employees' EI Premiums (18)", "currency"),
-                        ("ei_employer", "Employer's EI Premiums (19)", "currency"),
-                        ("income_tax", "Income Tax Deducted (22)", "currency"),
-                        ("total_deductions", "Total Deductions Reported (80)", "currency"),
-                        ("remittances", "Remittances (82)", "currency"),
-                        ("overpayment", "Overpayment (84)", "currency"),
-                        ("balance_due", "Balance Due (86)", "currency"),
-                    )
-                ]),
-            ],
-        )
-
-        # PD7A's own SUM_RUN fields are reinterpreted by generate_ca_pd7a as
-        # "sum across every finalized CA payslip in the given date range,"
-        # the same cross-run reinterpretation Form 138 uses for SUM_RUN
-        # above — service.py's own docstring explains why. totalRemittance
-        # (the actual amount owed) is computed directly in that function,
-        # not as a mapped field, since it's a sum-of-sums no single
-        # PayslipItem column represents.
-
-        # Canada employee declarations (ZP-TAX-CA-2026-001 §6/§18): per-
-        # employee, event-driven, no filing calendar. The body comes from
-        # the values on the employee record at generation time
-        # (service.generate_ca_employee_form), like India Forms 122-124.
-        for template_key, report_type, name in [
-            ("CA-TD1", "CA_TD1", "TD1 - Personal Tax Credits Return (Federal)"),
-            ("CA-TD1-PROV", "CA_TD1_PROVINCIAL", "TD1 - Provincial/Territorial Personal Tax Credits Return"),
-            ("CA-TD1X", "CA_TD1X", "TD1X - Statement of Commission Income and Expenses"),
-            ("CA-QC-TP1015-3", "QC_TP1015_3", "TP-1015.3-V - Source Deductions Return (Québec)"),
-            ("CA-CPT30", "CA_CPT30", "CPT30 - Election to Stop/Revoke CPP Contributions"),
-            ("CA-ADDITIONAL-TAX", "CA_ADDITIONAL_TAX", "Additional Tax Deduction Request"),
-        ]:
-            print(f"Seeding Canada {name} (per-employee)...")
-            _seed_template(
-                db, template_key=template_key, name=name, report_type=report_type,
-                country="CA", reporting_year="2026", document_scope="PER_EMPLOYEE",
-                components=[
-                    ("employer_info", "Employer Information", [
-                        ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                        ("employer_bn", "Business Number (BN)", "text", "EMPLOYER_PROFILE", "ca_business_number", None),
-                    ]),
-                ],
-            )
+        seed_canada(db)
 
         print("Seeding US W-2 (Wage and Tax Statement, per-employee, calendar year)...")
         _seed_template(
@@ -4758,6 +4835,19 @@ _UK_CA_CALENDAR_SOURCES = {
                               "completing-filing-information-returns/t4-information-employers.html", False),
     ("CA", "RL1"): ("Revenu Québec", "RL-1 slips and RLZ-1.S summary (filing deadline)", "RL-1",
                     "https://www.revenuquebec.ca/en/businesses/rl-slips-and-summaries/", False),
+    # Canada specimen pack (2026-12-22).
+    ("CA", "CA_RL1_SUMMARY"): ("Revenu Québec", "RL-1 slips and RLZ-1.S summary (filing deadline)", "RLZ-1.S",
+                               "https://www.revenuquebec.ca/en/businesses/rl-slips-and-summaries/", False),
+    ("CA", "CA_RQ_RETURN"): ("Revenu Québec", "Source deductions and employer contributions: remittance due dates",
+                             "TPZ-1015.R.14",
+                             "https://www.revenuquebec.ca/en/businesses/source-deductions-and-employer-contributions/",
+                             False),
+    ("CA", "CA_T4A"): ("CRA", "T4A - Information for payers (filing deadline)", "T4A",
+                       "https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/"
+                       "completing-filing-information-returns/t4a-information-payers.html", False),
+    ("CA", "CA_T4A_SUMMARY"): ("CRA", "T4A - Information for payers (filing deadline)", "T4A Summary",
+                               "https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/"
+                               "completing-filing-information-returns/t4a-information-payers.html", False),
 }
 
 _PENDING_VERIFICATION = ("Pending verification against the official page (it could not be read when seeding): last day "
@@ -4782,9 +4872,18 @@ def uk_ca_extra_calendar_rows():
                          variation="Regular (monthly) remitter. Quarterly and accelerated remitters have other dates."))
     slips_due = service.ca_t4_summary_due_date(2026)
     for report_type, label in (("T4", "T4 slips for 2026"), ("CA_T4_SUMMARY", "T4 Summary for 2026"),
-                               ("RL1", "RL-1 slips and RLZ-1.S summary for 2026")):
+                               ("RL1", "RL-1 slips and RLZ-1.S summary for 2026"),
+                               ("CA_RL1_SUMMARY", "RL-1 Summary (RLZ-1.S) for 2026"),
+                               ("CA_T4A", "T4A slips for 2026"), ("CA_T4A_SUMMARY", "T4A Summary for 2026")):
         rows.append(dict(country="CA", reportingYear="2026", reportType=report_type, periodKey="ANNUAL",
                          periodLabel=label, dueDate=slips_due, variation=_PENDING_VERIFICATION))
+    # Revenu Québec, regular (monthly) remitter: the 15th of the next month, like the CRA (specimen 2026-12-22).
+    for month in range(1, 13):
+        rows.append(dict(country="CA", reportingYear="2026", reportType="CA_RQ_RETURN", periodKey=f"2026-{month:02d}",
+                         periodLabel=date(2026, month, 1).strftime("%B %Y") + " - Revenu Québec source deductions",
+                         dueDate=ca_reports.remittance_due_date(2026, month),
+                         variation="Pending verification against the Revenu Québec page: regular (monthly) "
+                                   "remitter, the 15th of the next month, moved to the next business day at a weekend."))
     return rows
 
 
@@ -4812,7 +4911,7 @@ def seed_uk_ca_calendars(db, countries=("UK", "CA")):
             db, FilingCalendarUpsert(jurisdictionCountry=country, **row,
                                      sourceDocumentId=_calendar_source_artifact(db, country, row["reportType"])),
             actor_id=None)
-    print(f"  seeded {len(rows)} UK P11D / Canada PD7A, T4, T4 Summary and RL-1 due dates (Draft, each with its source).")
+    print(f"  seeded {len(rows)} UK P11D / Canada due dates (Draft, each with its source).")
 
 
 def in_filing_calendar_2026():
@@ -4877,9 +4976,9 @@ SEED_COMING_SOON_COUNTRIES = (seed_belgium, seed_france, seed_italy, seed_japan,
 
 # One country at a time (scripts/seed_statutory_report_templates.py --country IN), used by the GitHub
 # "Seed report templates" workflow. Only countries with their own seed function are listed; the rest
-# (US, Canada, Australia, the Caribbean, Germany, Singapore, Ireland, Sweden, ...) seed with ALL.
+# (US, Australia, the Caribbean, Germany, Singapore, Ireland, Sweden, ...) seed with ALL.
 COUNTRY_SEEDERS = {
-    "IN": seed_india, "UK": seed_uk, "HK": seed_hong_kong, "MX": seed_mexico, "NL": seed_netherlands,
+    "IN": seed_india, "UK": seed_uk, "CA": seed_canada, "HK": seed_hong_kong, "MX": seed_mexico, "NL": seed_netherlands,
     "ZA": seed_south_africa, "BE": seed_belgium, "FR": seed_france, "IT": seed_italy, "JP": seed_japan,
     "MY": seed_malaysia, "NZ": seed_new_zealand, "PL": seed_poland, "SA": seed_saudi_arabia,
     "AE": seed_united_arab_emirates, "ES": seed_spain, "CH": seed_switzerland,

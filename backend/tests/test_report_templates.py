@@ -3998,6 +3998,20 @@ def test_seed_one_country_at_a_time_for_the_github_seed_workflow(db, monkeypatch
     assert {"UK-P60", "UK-EPS-FPS-SUMMARY"} <= {t.template_key for t in db.query(ReportTemplate)
                                                .filter(ReportTemplate.jurisdiction_country == "UK")}
 
+    # Canada (2026-12-22): its own button choice, with the specimen-pack templates and the Revenu Québec dates.
+    seed.run_country("CA")
+    templates, dates = countries()
+    assert templates == {"IN", "UK", "CA"} and dates == {"IN", "UK", "CA"}
+    ca_keys = {t.template_key for t in db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "CA")}
+    assert {"CA-T4", "CA-PD7A", "CA-RQ-RETURN", "CA-RL1-SUMMARY", "CA-CPP-EI-RECON", "CA-T4A", "CA-T4A-SUMMARY",
+            "CA-TD1-COMBINED"} <= ca_keys
+    ca_dates = db.query(FilingCalendarEntry).filter(FilingCalendarEntry.jurisdiction_country == "CA").all()
+    assert len([d for d in ca_dates if d.report_type == "CA_RQ_RETURN"]) == 12
+    assert {d.report_type for d in ca_dates} >= {"PD7A", "T4", "CA_T4A", "CA_RL1_SUMMARY"}
+    counts = (db.query(ReportTemplate).count(), db.query(FilingCalendarEntry).count())
+    seed.run_country("CA")
+    assert (db.query(ReportTemplate).count(), db.query(FilingCalendarEntry).count()) == counts
+
     with pytest.raises(ValueError, match="No seed for country 'XX'"):
         seed.run_country("xx")
     assert "Seeding IN only..." in capsys.readouterr().out
@@ -4362,3 +4376,12 @@ def test_ca_t4a_slips_and_summary_from_contractor_payment_records(db, organizati
     totals = {r["key"]: r["value"] for r in sections["summary"]["rows"]}
     assert (totals["slips"], totals["box048"], totals["box020"]) == (2, 8850.0, 0.0) and "slips" in sections
     assert summary["employer"] == {"total_slips": 2, "fees": 8850.0, "income_tax": 0.0}
+
+    # Form PDF for the new Canada reports (P6).
+    from app.modules.payroll import uk_ca_form_pdf
+    from app.modules.payroll.models import GeneratedReport
+
+    report = db.query(GeneratedReport).filter(GeneratedReport.report_type == "CA_T4A_SUMMARY").first()
+    pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)
+    assert pdf.startswith(b"%PDF") and len(pdf) > 1500
+    assert {"CA_RQ_RETURN", "CA_RL1_SUMMARY", "CA_CPP_EI_RECON", "CA_T4A", "CA_TD1_COMBINED"} <= set(uk_ca_form_pdf.FORMS)

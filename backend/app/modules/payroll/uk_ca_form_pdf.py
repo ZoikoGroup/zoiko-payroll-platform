@@ -36,6 +36,13 @@ FORMS = {
     "RL1": ("CA", "RL-1", "Employment and other income (Relevé 1)", True),
     "ROE": ("CA", "ROE", "Record of employment", True),
     "PD7A": ("CA", "PD7A", "Statement of account for current source deductions", False),
+    # Canada specimen pack (2026-12-22).
+    "CA_RQ_RETURN": ("CA", "Revenu Québec", "Source deductions and employer contributions return", False),
+    "CA_RL1_SUMMARY": ("CA", "RL-1 Summary", "Summary of source deductions and employer contributions (RLZ-1.S)", False),
+    "CA_CPP_EI_RECON": ("CA", "CPP / EI", "CPP / QPP, CPP2 and EI / QPIP reconciliation", False),
+    "CA_T4A": ("CA", "T4A", "Statement of pension, retirement, annuity, and other income", False),
+    "CA_T4A_SUMMARY": ("CA", "T4A Summary", "Summary of pension, retirement, annuity, and other income", False),
+    "CA_TD1_COMBINED": ("CA", "TD1", "Personal tax credits returns (federal and provincial)", True),
 }
 UK_CA_FORM_TYPES = tuple(FORMS)
 

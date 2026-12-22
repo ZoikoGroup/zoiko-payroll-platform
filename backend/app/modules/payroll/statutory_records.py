@@ -60,7 +60,9 @@ PAYMENT_RECORD_TYPES = ("CA_REMITTANCE_PAYMENT", "UK_PAYE_PAYMENT", "CA_RQ_REMIT
 # income tax deducted.
 T4A_BOXES = {"048": "Fees for services", "020": "Self-employed commissions", "028": "Other income",
              "022": "Income tax deducted"}
-CA_PROVINCES = ("AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT")
+CA_PROVINCES = {"AB": "Alberta", "BC": "British Columbia", "MB": "Manitoba", "NB": "New Brunswick",
+                "NL": "Newfoundland and Labrador", "NS": "Nova Scotia", "NT": "Northwest Territories", "NU": "Nunavut",
+                "ON": "Ontario", "PE": "Prince Edward Island", "QC": "Québec", "SK": "Saskatchewan", "YT": "Yukon"}
 
 # UK tax months (6th to 5th), for the PAYE payment record's tax-month choice.
 UK_TAX_MONTHS = {str(m): f"M{m:02d} (6 {a} - 5 {b})" for m, (a, b) in enumerate(zip(
@@ -220,7 +222,7 @@ def list_records(db: Session, organization_id: int, record_type: str, period_key
     return {"recordType": record_type, "active": [_view(r, names) for r in rows if r.id in active],
             "history": [_view(r, names) for r in rows],
             "options": {"roeReasonCodes": ROE_REASON_CODES, "p11dSections": P11D_SECTIONS, "ukTaxMonths": UK_TAX_MONTHS,
-                        "t4aBoxes": T4A_BOXES, "caProvinces": list(CA_PROVINCES)},
+                        "t4aBoxes": T4A_BOXES, "caProvinces": CA_PROVINCES},
             "notes": ["Recorded from your own documents - Zoiko does not file these. A wrong entry is "
                       "corrected by reversing it; nothing is deleted. Payroll never depends on these records."]}
 

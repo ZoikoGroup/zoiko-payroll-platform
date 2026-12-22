@@ -63,7 +63,8 @@ function reportFilenameBase(generatedReport) {
 // table export below only lists the template's fields.
 export const INDIA_FORM_TYPES = ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138"];
 export const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "FPS", "EPS", "UK_PAYE_PAYMENT", "UK_PENSION_AE",
-  "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A"];
+  "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A", "CA_RQ_RETURN", "CA_RL1_SUMMARY", "CA_CPP_EI_RECON", "CA_T4A",
+  "CA_T4A_SUMMARY", "CA_TD1_COMBINED"];
 
 export function formPdfRegion(generatedReport) {
   const type = generatedReport?.reportType;

@@ -217,7 +217,9 @@ def test_uk_p11d_and_canada_due_dates_are_seeded_as_draft_with_their_source(db):
     from scripts.seed_statutory_report_templates import seed_uk_ca_calendars, uk_ca_extra_calendar_rows
 
     rows = {(r["country"], r["reportType"], r["periodKey"]): r for r in uk_ca_extra_calendar_rows()}
-    assert len(rows) == 1 + 12 + 3
+    assert len(rows) == 1 + 12 + 3 + 3 + 12        # + RL-1 Summary / T4A / T4A Summary and 12 Revenu Québec months
+    assert rows[("CA", "CA_RQ_RETURN", "2026-02")]["dueDate"] == date(2026, 3, 16)  # Sun 15 Mar -> Mon 16
+    assert rows[("CA", "CA_T4A", "ANNUAL")]["dueDate"] == date(2027, 3, 1)
     p11d = rows[("UK", "UK_P11D", "ANNUAL")]
     assert (p11d["dueDate"], p11d["paymentDueDate"]) == (date(2027, 7, 6), date(2027, 7, 22))
     assert rows[("CA", "PD7A", "2026-01")]["dueDate"] == date(2026, 2, 16)          # Sun 15 Feb -> Mon 16
@@ -231,7 +233,7 @@ def test_uk_p11d_and_canada_due_dates_are_seeded_as_draft_with_their_source(db):
     seed_uk_ca_calendars(db)
     seed_uk_ca_calendars(db)
     seeded = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country.in_(("UK", "CA"))).all()
-    assert len(seeded) == 16 and {r.status for r in seeded} == {"Draft"}
+    assert len(seeded) == 31 and {r.status for r in seeded} == {"Draft"}
     assert all(r.source_document_id for r in seeded)
     urls = {db.get(SourceArtifact, r.source_document_id).source_url for r in seeded}
     assert "https://www.gov.uk/employer-reporting-expenses-benefits/deadlines" in urls

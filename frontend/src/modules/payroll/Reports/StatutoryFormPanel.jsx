@@ -22,6 +22,11 @@ import {
   generateUkP32,
   generateUkP11d,
   generateCaT4Summary,
+  generateCaRqReturn,
+  generateCaRl1Summary,
+  generateCaCppEiReconciliation,
+  generateCaT4a,
+  generateCaT4aSummary,
   generateFrPasStatement,
   generateFrCertificatTravail,
   generateNlModelOpgaaf,
@@ -86,7 +91,8 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   uk_employee               one UK P45 / P60 per employee (P60: tax-year end; P45: the employee's leaving date)
 //   uk_eps / uk_tax_month     one UK EPS / PAYE-NIC payment statement per tax month (6th - 5th)
 //   uk_tax_year               one UK statutory pay record, P32 or P11D / P11D(b) per tax year
-//   ca_year                   one Canada T4 Summary per calendar year
+//   ca_year / ca_month        Canada T4 Summary, RL-1 Summary, CPP / EI reconciliation, T4A, T4A Summary per calendar
+//                             year / Revenu Québec source deductions return per month
 //   fr_month / fr_employee    France PAS statement per month / certificat de travail per employee who has left
 //   nl_employee               Netherlands Model opgaaf statement per employee
 //   bb_month / bb_year / bb_employee  Barbados TAMIS PAYE, NIS schedule, NIS payment per month / annual PAYE return per
@@ -392,6 +398,11 @@ const PERIOD_GENERATORS = {
   TT_NIS_REMITTANCE: ["month", generateTtNisRemittance],
   TT_PAYE_ANNUAL_RETURN: ["year", generateTtPayeAnnualReturn],
   CA_T4_SUMMARY: ["year", generateCaT4Summary],
+  CA_RQ_RETURN: ["month", generateCaRqReturn],
+  CA_RL1_SUMMARY: ["year", generateCaRl1Summary],
+  CA_CPP_EI_RECON: ["year", generateCaCppEiReconciliation],
+  CA_T4A: ["year", generateCaT4a],
+  CA_T4A_SUMMARY: ["year", generateCaT4aSummary],
   FR_PAS_MONTHLY: ["month", generateFrPasStatement],
   BB_TAMIS_MONTHLY_PAYE: ["month", generateBbTamisMonthlyPaye],
   BB_NIS_EARNINGS_SCHEDULE: ["month", generateBbNisEarningsSchedule],
@@ -601,7 +612,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
         <YearFormPanel form={form} onGenerated={onGenerated} />
       ) : ["uk_eps", "uk_tax_month", "uk_tax_year"].includes(form.generator) ? (
         <UkPeriodFormPanel form={form} onGenerated={onGenerated} />
-      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year"].includes(form.generator) ? (
+      ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year", "ca_month"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
         <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
