@@ -133,7 +133,7 @@ _BASE = "/api/super-admin/billing"
 def _flags(**over):
     """C1: the Create-plan form sends EVERY limit (a number or "unlimited") and EVERY feature ("on"/"off")."""
     return {"max_entities": 2, "max_jurisdictions": 1, "max_schedules": 2, "max_billable_worker_months": "unlimited",
-            "multi_entity": "on", "multi_currency": "off", "api_access": "off", "assist": "off", "payroll_runs": "on",
+            "multi_entity": "on", "multi_currency": "off", "api_access": "off", "assist": "off", "payroll_runs": "unlimited",
             **over}
 
 

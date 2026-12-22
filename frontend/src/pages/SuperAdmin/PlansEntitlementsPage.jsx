@@ -433,6 +433,16 @@ export default function PlansEntitlementsPage() {
                           not enforced yet
                         </span>
                       )}
+                      {k.enforced !== false && k.mode === "warn" && (
+                        <span className="ml-2 rounded bg-warning/10 px-1.5 py-0.5 text-[10px] text-warning" title="Going over this limit is recorded and the organization sees a banner, but nothing is blocked. Change it in Billing settings → Plan limits.">
+                          warn only
+                        </span>
+                      )}
+                      {k.enforced !== false && k.mode === "off" && (
+                        <span className="ml-2 rounded bg-surface-muted px-1.5 py-0.5 text-[10px] text-foreground-muted">
+                          switched off
+                        </span>
+                      )}
                     </td>
                     {visibleColumns.map((c) => {
                       const muted = c.status !== "PUBLISHED" && c.status !== "ORDER_FORM";

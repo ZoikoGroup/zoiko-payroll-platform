@@ -59,6 +59,15 @@ from app.modules.billing.trial_lifecycle import (
 )
 
 PAID_STATUSES = {"PAID", "PARTIALLY_REFUNDED"}
+
+
+def refunded_net(inv) -> Decimal:
+    """The part of what was refunded that came out of revenue (refunds are split pro rata between net and tax)."""
+    total, refunded = Decimal(inv.total or 0), Decimal(getattr(inv, "amount_refunded", 0) or 0)
+    if total <= 0 or refunded <= 0:
+        return Decimal("0")
+    net = total - Decimal(inv.tax_amount or 0)
+    return (refunded * net / total).quantize(Decimal("0.01"))
 OUTSTANDING_STATUSES = {"OPEN", "PAST_DUE", "OVERDUE", "FAILED"}
 NOT_BILLED_STATUSES = {"VOID", "DRAFT"}
 KNOWN_INVOICE_STATUSES = (
@@ -287,7 +296,8 @@ def build_revenue_report(
         collected: dict[str, Decimal] = {}
         for inv in period_invoices:
             if inv.status in PAID_STATUSES:
-                _add(collected, (inv.currency or "").upper(), Decimal(inv.total or 0) - Decimal(inv.tax_amount or 0))   # H3: net of tax
+                _add(collected, (inv.currency or "").upper(),
+                     Decimal(inv.total or 0) - Decimal(inv.tax_amount or 0) - refunded_net(inv))   # H3: net of tax; refunds come off
         last_invoice = max((i.issued_at for i in org_invoices if i.issued_at), default=None)
 
         country_key = (org.country or UNASSIGNED_COUNTRY, billing_currency)
@@ -433,11 +443,13 @@ def build_revenue_report(
             "number": inv.number,
             "due_date": inv.due_date.isoformat() if inv.due_date else None,
             "paid_at": _z(inv.paid_at),
+            "amount_refunded": str(inv.amount_refunded or 0),
         })
         if inv.status in NOT_BILLED_STATUSES or not inv_currency:
             continue
         t = totals.setdefault(inv_currency, {"billed": Decimal("0"), "paid": Decimal("0"), "outstanding": Decimal("0"),
-                                             "overdue": Decimal("0"), "tax_billed": Decimal("0"), "tax_collected": Decimal("0")})
+                                             "overdue": Decimal("0"), "tax_billed": Decimal("0"), "tax_collected": Decimal("0"),
+                                             "refunded": Decimal("0")})
         crow = country_rows.setdefault((org.country or UNASSIGNED_COUNTRY, inv_currency), {
             "organization_ids": set(), "paying": 0, "in_trial": 0, "mrr": Decimal("0"),
             "billed": Decimal("0"), "paid": Decimal("0"), "outstanding": Decimal("0"),
@@ -451,7 +463,9 @@ def build_revenue_report(
             t["tax_collected"] += tax_part
         t["billed"] += amount
         crow["billed"] += amount
+        t["refunded"] += refunded_net(inv)               # shown on its own line, and already taken off Collected below
         if inv.status in PAID_STATUSES:
+            amount = amount - refunded_net(inv)
             t["paid"] += amount
             crow["paid"] += amount
             paid_counts[inv_currency] = paid_counts.get(inv_currency, 0) + 1

@@ -69,6 +69,7 @@ export default function RunTrackerPanel({
   onAdvance,
   advancingId,
   onCreateRun,
+  createBlockedReason = "",
   creating,
   onHighlight,
 }) {
@@ -130,7 +131,8 @@ export default function RunTrackerPanel({
               <button
                 type="button"
                 onClick={onCreateRun}
-                disabled={creating}
+                disabled={creating || Boolean(createBlockedReason)}
+                title={createBlockedReason || undefined}
                 className="mt-2 inline-flex items-center gap-1.5 rounded-[10px] bg-primary px-3 py-1.5 text-[12px] font-bold text-white hover:bg-primary-hover disabled:opacity-60"
               >
                 <CalendarPlus size={13} aria-hidden="true" /> {creating ? "Loading…" : "Create run"}

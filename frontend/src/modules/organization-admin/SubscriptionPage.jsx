@@ -53,6 +53,7 @@ import {
   Mail,
 } from "lucide-react";
 import { PlanChangeCountryDialog } from "../../components/billing/PlanChangeCountryNotice";
+import { usageText } from "../../hooks/usePlanLimits";
 import { getCountryNameFromCode } from "../../utils/currency";
 import {
   COMPLIANCE_COUNTRIES_ROUTE,
@@ -1039,6 +1040,10 @@ export default function SubscriptionPage() {
   const planChangeBlocked = planChange.allowed === false;
   const scheduledChange = planChange.scheduled_change || null;       // a downgrade waiting for the period end (paying orgs)
   const pendingUpgrade = planChange.pending_upgrade || null;         // an upgrade invoiced but not paid yet
+  // Usage vs plan limits (billing/plan_limits.py). Over a limit while the mode is Warn: a notice, nothing is blocked.
+  const planLimits = commercial?.plan_limits || [];
+  const usageRows = planLimits.filter((l) => l.kind === "limit" && (l.key === "max_schedules" || l.key === "payroll_runs" || l.key === "max_entities" || l.key === "max_billable_worker_months"));
+  const overWarn = planLimits.filter((l) => l.over_limit && l.mode === "warn");
   const isIncomplete = subscription?.status === "INCOMPLETE";
   const preCharge = isTrial || isIncomplete;
   const scheduledStarts = formatDate(commercial?.next_charge_date || commercial?.trial_end);
@@ -1124,6 +1129,26 @@ export default function SubscriptionPage() {
                 Cancel scheduled change
               </button>
             )}
+          </div>
+        )}
+        {overWarn.length > 0 && (
+          <div className="banner" data-testid="plan-limit-warning">
+            <div className="banner-icon">!</div>
+            <div className="banner-text">
+              <b>You are over your plan&apos;s limit for {overWarn.map((l) => l.label.toLowerCase()).join(", ")}.</b>
+              <span> Nothing is blocked right now, but this will need an upgrade{overWarn.some((l) => l.contract) ? " (contact us to change your contract)" : ""}.</span>
+            </div>
+          </div>
+        )}
+        {usageRows.length > 0 && (
+          <div className="banner" data-testid="plan-usage">
+            <div className="banner-icon">i</div>
+            <div className="banner-text">
+              <b>Plan usage</b>
+              <ul style={{ margin: "4px 0 0 16px", listStyle: "disc" }}>
+                {usageRows.map((l) => (<li key={l.key} style={l.over_limit ? { color: "var(--error)", fontWeight: 600 } : undefined}>{usageText(l)}{l.over_limit ? " ⚠" : ""}</li>))}
+              </ul>
+            </div>
           </div>
         )}
         {planChangeBlocked && (

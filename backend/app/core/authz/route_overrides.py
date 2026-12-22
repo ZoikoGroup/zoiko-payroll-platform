@@ -159,6 +159,20 @@ _set("GET", "/api/super-admin/dashboard/charts", data_class="aggregate",
 _set("GET", "/api/super-admin/compliance/exceptions", data_class="aggregate",
      note="billing reconciliation (plan-limit overages, invoice quantity mismatches per organization) "
           "plus stuck-run COUNTS; no run, worker or payroll detail")
+# Plan limits (billing/plan_limits.py): the usage figures are COUNTS per organization (runs this month, pay schedules in use,
+# API clients, legal entities, countries). The static scan reaches the worker table only through the billable-worker count,
+# which these routes never compute (plan_limits.PLATFORM_VISIBLE_KEYS leaves it out; the runtime guard would refuse it anyway).
+# No worker row, name or identifier is read or returned. Flagged for the privacy owner.
+for _method, _path in (
+        ("GET", "/api/super-admin/billing/plan-limits"),
+        ("PUT", "/api/super-admin/billing/plan-limits/{key}"),
+        ("GET", "/api/super-admin/billing/plan-limits/{key}/over-limit"),
+        ("GET", "/api/super-admin/billing/organizations/{organization_id}/plan-limits"),
+        ("GET", "/api/super-admin/billing/plan-limits-over-limit/organizations")):
+    _set(_method, _path, data_class="platform",
+         note="plan-limit usage COUNTS only (runs, schedules, API clients, entities, countries); the worker count is "
+              "never computed on these routes; no worker rows returned")
+
 _retire("GET", "/api/super-admin/billing/organizations/{organization_id}/invoices/{invoice_id}/explanation",
         R_JIT, "invoice explanation lists payroll_employee_id across tenants")
 

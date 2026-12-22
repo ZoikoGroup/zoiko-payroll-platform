@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { CreditCard } from "lucide-react";
 import { Row, Section } from "./OrganizationDetailDrawer";
-import { setTestOrgFlag } from "../../service/commandCenterService";
+import { getOrganizationPlanLimits, setTestOrgFlag } from "../../service/commandCenterService";
 import { formatBillingDate } from "../../utils/billingDates";
 import { TestBadge } from "./TestOrgControls";
 
@@ -12,6 +12,15 @@ export default function SubscriptionOverview({ row, onChanged, addToast }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [limits, setLimits] = useState(null);
+
+  useEffect(() => {
+    let live = true;
+    getOrganizationPlanLimits(row.organization_id)
+      .then((r) => { if (live) setLimits(r.items || []); })
+      .catch(() => { if (live) setLimits([]); });
+    return () => { live = false; };
+  }, [row.organization_id]);
 
   const flip = async (e) => {
     e.preventDefault();
@@ -29,8 +38,22 @@ export default function SubscriptionOverview({ row, onChanged, addToast }) {
   };
 
   const money = row.invoice_count > 0 ? `${row.paid_invoice_count} paid of ${row.invoice_count}` : "Not billed yet";
+  const limitText = (l) => {
+    if (l.kind === "boolean") return l.included ? "Included" : (l.usage > 0 ? `Not included (${l.usage} in use)` : "Not included");
+    if (!l.included) return `${l.usage ?? 0} / none in plan`;
+    return `${l.usage ?? 0} / ${l.limit === null ? "Unlimited" : l.limit}`;
+  };
   return (
     <>
+      {limits && limits.length > 0 && (
+        <Section icon={CreditCard} title="Usage vs plan limits">
+          {limits.map((l) => (
+            <Row key={l.key} label={l.label}
+                 value={<span className={l.over_limit ? "font-semibold text-error" : ""}>{limitText(l)}{l.over_limit ? " ⚠" : ""}
+                   {l.over_limit && <span className="ml-2 text-xs font-normal text-foreground-muted">({l.mode === "enforce" ? "blocked" : l.mode === "warn" ? "warn only" : "not checked"})</span>}</span>} />
+          ))}
+        </Section>
+      )}
       <Section icon={CreditCard} title="Subscription">
         <Row label="Status" value={row.segment_label} />
         <Row label="Plan" value={row.plan_wording || row.plan_name || row.plan_code || "No plan"} />

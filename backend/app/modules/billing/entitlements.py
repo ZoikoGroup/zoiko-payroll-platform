@@ -54,6 +54,25 @@ def _enforcement_mode() -> str:
     return getattr(settings, "BILLING_ENFORCEMENT_MODE", "off")
 
 
+def _mode_for(db: Session, key: str) -> str:
+    """Per-key Off/Warn/Enforce (plan_limits.plan_limit_mode); falls back to the global switch for keys never configured."""
+    try:
+        from app.modules.billing import plan_limits
+        return plan_limits.plan_limit_mode(db, key, global_mode=_enforcement_mode())
+    except Exception:  # noqa: BLE001 - the switch must never take a request down
+        db.rollback()
+        return _enforcement_mode()
+
+
+def _record_blocked(db: Session, organization_id: Optional[int], user_id: Optional[int], key: str, detail: dict) -> None:
+    """ENTITLEMENT_BLOCKED (enforce) / ENTITLEMENT_LIMIT_EXCEEDED (warn) with org, key, limit, usage and user."""
+    from app.modules.billing import plan_limits
+    event = plan_limits.EV_BLOCKED if detail.pop("_blocked", False) else plan_limits.EV_EXCEEDED
+    db.add(BillingCommercialAuditEvent(organization_id=organization_id, actor_user_id=user_id, event_type=event,
+                                       payload={"feature_key": key, **detail}))
+    db.commit()
+
+
 def _record_would_have_blocked(
     db: Session, organization_id: Optional[int], resource_or_feature: str, detail: dict
 ) -> None:
@@ -660,7 +679,7 @@ def require_entitlement(feature_key: str):
         current_user=Depends(get_current_user),
         db: Session = Depends(get_db),
     ) -> bool:
-        mode = _enforcement_mode()
+        mode = _mode_for(db, feature_key)
         if mode == "off":
             return True
 
@@ -677,7 +696,11 @@ def require_entitlement(feature_key: str):
                 _record_would_have_blocked(
                     db, organization_id, feature_key, {"reason": "not_entitled"}
                 )
+                _record_blocked(db, organization_id, getattr(current_user, "id", None), feature_key,
+                                {"reason": "not_entitled", "limit": 0, "usage": None})
                 return True
+            _record_blocked(db, organization_id, getattr(current_user, "id", None), feature_key,
+                            {"reason": "not_entitled", "limit": 0, "usage": None, "_blocked": True})
             raise ForbiddenException(
                 f"Your plan does not include access to '{feature_key}'. "
                 f"Upgrade your plan to unlock this.",
@@ -708,7 +731,7 @@ def require_scope_limit(resource: str, requested_qty: int = 1):
         current_user=Depends(get_current_user),
         db: Session = Depends(get_db),
     ) -> bool:
-        mode = _enforcement_mode()
+        mode = _mode_for(db, resource)
         if mode == "off":
             return True
 
@@ -741,7 +764,11 @@ def require_scope_limit(resource: str, requested_qty: int = 1):
                     resource,
                     {"reason": "over_limit", "requested_qty": requested_qty, "limit_value": limit_value},
                 )
+                _record_blocked(db, organization_id, getattr(current_user, "id", None), resource,
+                                {"reason": "over_limit", "limit": limit_value, "usage": requested_qty - 1})
                 return True
+            _record_blocked(db, organization_id, getattr(current_user, "id", None), resource,
+                            {"reason": "over_limit", "limit": limit_value, "usage": requested_qty - 1, "_blocked": True})
             raise ForbiddenException(
                 f"This action would exceed your plan's limit for '{resource}' ({limit_value}). "
                 f"Upgrade your plan to raise this limit.",

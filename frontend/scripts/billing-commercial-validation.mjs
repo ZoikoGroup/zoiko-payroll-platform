@@ -123,6 +123,22 @@ if (!orgSub.includes("starts after payment") || !orgSub.includes("planChangeBloc
   failures.push("Subscription page: trial choice reads 'Scheduled: <plan> - starts after payment'; contract orgs see the server's reason instead of plan buttons");
 if (!rev.includes("function CardCell") || !rev.includes("card.tone") || !rev.includes("<CardCell card={p.card} />") || !rev.includes("<CardCell card={t.card}"))
   failures.push("Revenue & Collections: the Card column (trials, pending and paying) renders the server's card status, red only for a paying org");
+// 2026-12-22: plan limits (Off / Warn / Enforce), usage vs limit, disabled buttons with a reason.
+const limitsDialog = read("components/superAdmin/PlanLimitsDialog.jsx");
+const subsLimitsPage = read("pages/SuperAdmin/SubscriptionsBillingPage.jsx");
+const overview = read("components/superAdmin/SubscriptionOverview.jsx");
+const runsPage = read("modules/payroll/PayRollRuns/PayrollRunsPage.jsx");
+const apiPage = read("modules/organization-admin/ApiClientsPage.jsx");
+if (!limitsDialog.includes("already over this limit") || !limitsDialog.includes("Reason for the change") || !limitsDialog.includes("Enforce"))
+  failures.push("Plan limits dialog: switching to Enforce lists the organizations already over the limit and needs a reason");
+if (!subsLimitsPage.includes("PlanLimitsDialog") || !subsLimitsPage.includes("over_limit") || !subsLimitsPage.includes("Plan limits"))
+  failures.push("Subscriptions & Billing: Billing settings -> Plan limits and the 'Over a plan limit' segment");
+if (!overview.includes("Usage vs plan limits") || !overview.includes("getOrganizationPlanLimits"))
+  failures.push("Organization drawer Overview shows usage vs limit per key");
+if (!runsPage.includes("runsBlocked") || !runsPage.includes("PlanLimitHint") || !apiPage.includes("apiBlocked") || !apiPage.includes("PlanLimitHint"))
+  failures.push("Create run / New API client are disabled with a reason and an Upgrade plan link when the limit is enforced");
+if (!orgSub.includes("plan-limit-warning") || !orgSub.includes("plan-usage"))
+  failures.push("Subscription page shows plan usage and a warning when over a limit in Warn mode");
 if (failures.length) {
   console.error("billing-commercial validation FAILED:\n - " + failures.join("\n - "));
   process.exit(1);

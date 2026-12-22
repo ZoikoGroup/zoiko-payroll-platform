@@ -234,11 +234,28 @@ def test_collected_and_outstanding_by_invoice_status():
     r = _report(jurisdiction="Testland Invoices")
     assert r["invoice_totals_by_currency"] == [
         {"currency": "USD", "billed": "200.00", "paid": "100.00", "outstanding": "50.00", "overdue": "0",
-         "tax_billed": "0", "tax_collected": "0"}
+         "tax_billed": "0", "tax_collected": "0", "refunded": "0"}
     ]
     [row] = r["paying_subscriptions"]
     assert row["invoices_in_period"] == 5 and row["collected_in_period"] == [{"currency": "USD", "total": "100.00"}]
     assert {"PARTIALLY_REFUNDED", "DISPUTED"} <= set(r["filter_options"]["invoice_statuses"])
+
+
+def test_refunds_come_off_collected_and_are_shown_separately():
+    org = _org("Testland Refunds")
+    sub = _sub(org, _pro, stripe_id="sub_RFD")
+    _invoice(org, sub, "PAID", "100.00")
+    part = _invoice(org, sub, "PARTIALLY_REFUNDED", "100.00")
+    part.amount_refunded = Decimal("30.00")
+    full = _invoice(org, sub, "REFUNDED", "100.00")
+    full.amount_refunded = Decimal("100.00")
+    _db.commit()
+    r = _report(jurisdiction="Testland Refunds")
+    [t] = r["invoice_totals_by_currency"]
+    assert t["paid"] == "170.00"                 # 100 + (100 - 30); the fully refunded invoice collected nothing
+    assert t["refunded"] == "130.00"             # shown on its own line
+    [row] = r["paying_subscriptions"]
+    assert row["collected_in_period"] == [{"currency": "USD", "total": "170.00"}]
 
 
 def test_h3_revenue_is_net_of_tax_and_tax_is_shown_separately():
@@ -254,6 +271,7 @@ def test_h3_revenue_is_net_of_tax_and_tax_is_shown_separately():
     [t] = r["invoice_totals_by_currency"]
     assert (t["billed"], t["paid"], t["outstanding"]) == ("200.00", "100.00", "100.00")        # net of the 18.00 tax each
     assert (t["tax_billed"], t["tax_collected"]) == ("36.00", "18.00")
+    assert t["refunded"] == "0"
     [row] = r["paying_subscriptions"]
     assert row["collected_in_period"] == [{"currency": "USD", "total": "100.00"}]
 
