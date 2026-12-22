@@ -8,9 +8,11 @@ certificate with what is missing, why and where to add it; it never blocks
 payroll.
 """
 from datetime import date
+from decimal import Decimal
 from typing import Optional
 
 from app.core.exceptions import BadRequestException
+from app.modules.payroll.overtime_service import income_tax_pay
 
 UK_PAYSLIP_COUNTRY_CODES = ("UK", "GB")
 
@@ -109,7 +111,7 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
     surname, forenames = _split_name(employee.name)
     tax_code = getattr(employee, "tax_code", None) or None
     ni_letter = getattr(employee, "ni_category", None) or None
-    gross, tax = _money(items, "gross_pay"), _money(items, "tds")
+    gross, tax = round(float(sum((income_tax_pay(i) for i in items), Decimal("0"))), 2), _money(items, "tds")
     prev_pay, prev_tax = _previous(records or [])
     refs = ctx["employerReferences"]
     details = [

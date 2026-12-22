@@ -15252,6 +15252,18 @@ def india_tds_due_date(year: int, month: int) -> date:
 _INDIA_TDS_DUE_RULE_REF = "Income-tax Rules 2026, rule 218 (7th of next month; March by 30 April)"
 
 
+def _income_tax_pay(item) -> Decimal:
+    """Gross pay as income tax saw it (overtime paid untaxed left out) - overtime_service.income_tax_pay."""
+    from app.modules.payroll.overtime_service import income_tax_pay
+    return income_tax_pay(item)
+
+
+def _contribution_pay(item) -> Decimal:
+    """Gross pay as statutory contributions saw it (policy overtime left out) - overtime_service.contribution_pay."""
+    from app.modules.payroll.overtime_service import contribution_pay
+    return contribution_pay(item)
+
+
 def _india_employee_year_summary(rows: list) -> dict:
     """One employee's tax year from their finalized payslips: month-by-month
     gross / TDS / surcharge / cess, the totals, and the latest payslip's frozen
@@ -15263,7 +15275,7 @@ def _india_employee_year_summary(rows: list) -> dict:
         m = months.setdefault(key, {"month": key, "grossPay": Decimal("0"), "tds": Decimal("0"),
                                     "surcharge": Decimal("0"), "cess": Decimal("0"), "payslipCount": 0,
                                     "deductionDates": []})
-        m["grossPay"] += Decimal(str(item.gross_pay or 0))
+        m["grossPay"] += _income_tax_pay(item)
         m["tds"] += Decimal(str(item.tds or 0))
         m["surcharge"] += Decimal(str(item.surcharge or 0))
         m["cess"] += Decimal(str(item.cess or 0))
@@ -15689,7 +15701,7 @@ def generate_india_form_138(
             "payslipId": item.id, "payrollRunId": run.id, "employeeId": item.employee_id,
             "employeeName": item.employee_name, "pan": mask_identifier(item.pan),
             "month": _india_month_key(when), "deductionDate": when.isoformat(),
-            "amountPaid": _in_money(item.gross_pay), "tds": _in_money(item.tds),
+            "amountPaid": _in_money(_income_tax_pay(item)), "tds": _in_money(item.tds),
             "surcharge": _in_money(item.surcharge), "cess": _in_money(item.cess),
             "regime": snapshot.get("regime"),
         })
@@ -16330,7 +16342,7 @@ def generate_india_form_123(
     # Section B: salary paid in the year from finalized payroll (perquisites are
     # not paid through payroll, so this is the salary excluding perquisites).
     fy_start, fy_end = india_fy_bounds(tax_year)
-    salary_paid = round(sum(_in_money(item.gross_pay) for item, _r, _w in
+    salary_paid = round(sum(_in_money(_income_tax_pay(item)) for item, _r, _w in
                             india_finalized_payslips(db, organization_id, fy_start, fy_end, employee_id=employee.id)), 2)
     sections = _india_form_123_sections(issued)
     perquisites = sections["totals"]["chargeable"]
@@ -16866,7 +16878,7 @@ def generate_us_w2(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in items), z)
+    total_wages = sum((_income_tax_pay(i) for i in items), z)
     total_federal_tax = sum((i.federal_income_tax or z for i in items), z)
     total_ss_tax = sum((i.social_security or z for i in items), z)
     total_medicare_tax = sum((i.medicare or z for i in items), z)
@@ -16874,7 +16886,7 @@ def generate_us_w2(
     total_state_program = sum((i.state_program_deductions or z for i in items), z)
     total_state_tax = sum((i.state_income_tax or z for i in items), z)
     total_local_tax = sum((i.local_tax or z for i in items), z)
-    total_local_wages = sum((i.gross_pay or z for i in items if i.work_locality), z)
+    total_local_wages = sum((_income_tax_pay(i) for i in items if i.work_locality), z)
 
     # Box 3's wage-base cap reuses the SAME configured/canonical source of
     # truth the engine itself resolves against at calculation time — never
@@ -16899,7 +16911,7 @@ def generate_us_w2(
     for i in items:
         st = i.work_state or "—"
         entry = state_totals.setdefault(st, {"wages": z, "stateTax": z})
-        entry["wages"] += i.gross_pay or z
+        entry["wages"] += _income_tax_pay(i)
         entry["stateTax"] += i.state_income_tax or z
     state_lines = [
         {"state": st, "stateWages": float(v["wages"]), "stateIncomeTax": float(v["stateTax"])}
@@ -16911,7 +16923,7 @@ def generate_us_w2(
         if not i.work_locality:
             continue
         entry = locality_totals.setdefault(i.work_locality, {"wages": z, "localTax": z})
-        entry["wages"] += i.gross_pay or z
+        entry["wages"] += _income_tax_pay(i)
         entry["localTax"] += i.local_tax or z
     locality_lines = [
         {"locality": loc, "localWages": float(v["wages"]), "localIncomeTax": float(v["localTax"])}
@@ -17130,7 +17142,7 @@ def generate_us_941(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in period_items), z)
+    total_wages = sum((_income_tax_pay(i) for i in period_items), z)
     total_federal_tax = sum((i.federal_income_tax or z for i in period_items), z)
     total_ss_tax_employee = sum((i.social_security or z for i in period_items), z)
     total_ss_tax_employer = sum((i.employer_social_security or z for i in period_items), z)
@@ -17250,7 +17262,7 @@ def generate_us_940(
     )
 
     z = Decimal("0")
-    total_payments = sum((i.gross_pay or z for i in year_items), z)
+    total_payments = sum((_contribution_pay(i) for i in year_items), z)
     total_futa_tax = sum((i.employer_futa or z for i in year_items), z)
 
     # Per-employee $7,000/year cap — the SAME wage base the engine's own
@@ -17266,7 +17278,7 @@ def generate_us_940(
     futa_wage_base = resolve_jurisdiction_parameter(rate_map, "futa_wage_base", _US_FUTA_WAGE_BASE, country="US")
     per_employee_gross: dict = {}
     for i in year_items:
-        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (i.gross_pay or z)
+        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (_contribution_pay(i))
     futa_taxable_wages = sum((min(g, futa_wage_base) for g in per_employee_gross.values()), z)
     employee_count = len(per_employee_gross)
 
@@ -17367,7 +17379,7 @@ def generate_pr_499r1b(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in period_items), z)
+    total_wages = sum((_income_tax_pay(i) for i in period_items), z)
     total_withholding = sum((i.tds or z for i in period_items), z)
     employee_count = len({i.employee_id for i in period_items})
     due_month, due_day = _PR_499R1B_QUARTER_DUE_DATES[quarter]
@@ -17454,7 +17466,7 @@ def generate_pr_941(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in period_items), z)
+    total_wages = sum((_contribution_pay(i) for i in period_items), z)
     total_ss_tax_employee = sum((i.social_security or z for i in period_items), z)
     total_ss_tax_employer = sum((i.employer_social_security or z for i in period_items), z)
     total_medicare_tax_employee = sum((i.medicare or z for i in period_items), z)
@@ -17561,7 +17573,7 @@ def generate_pr_940(
     )
 
     z = Decimal("0")
-    total_payments = sum((i.gross_pay or z for i in year_items), z)
+    total_payments = sum((_contribution_pay(i) for i in year_items), z)
     total_futa_tax = sum((i.employer_futa or z for i in year_items), z)
 
     from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
@@ -17573,7 +17585,7 @@ def generate_pr_940(
     futa_wage_base = resolve_jurisdiction_parameter(rate_map, "pr_futa_wage_base", _PR_FUTA_WAGE_BASE, country="PR")
     per_employee_gross: dict = {}
     for i in year_items:
-        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (i.gross_pay or z)
+        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (_contribution_pay(i))
     futa_taxable_wages = sum((min(g, futa_wage_base) for g in per_employee_gross.values()), z)
     employee_count = len(per_employee_gross)
 
@@ -17671,7 +17683,7 @@ def generate_pr_w2pr(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in items), z)
+    total_wages = sum((_income_tax_pay(i) for i in items), z)
     total_pr_tax = sum((i.tds or z for i in items), z)
     total_ss_tax = sum((i.social_security or z for i in items), z)
     total_medicare_tax = sum((i.medicare or z for i in items), z)
@@ -17842,7 +17854,7 @@ def generate_pr_499r3(
     for quarter in (1, 2, 3, 4):
         q_start, q_end = _us_federal_quarter_date_range(year, quarter)
         q_items = [i for i in items if run_dates.get(i.payroll_run_id) and q_start <= run_dates[i.payroll_run_id] <= q_end]
-        wages = sum((i.gross_pay or z for i in q_items), z)
+        wages = sum((_income_tax_pay(i) for i in q_items), z)
         withheld = sum((i.tds or z for i in q_items), z)
         r1b = (
             db.query(GeneratedReport)
@@ -17870,7 +17882,7 @@ def generate_pr_499r3(
             "status": status,
         })
 
-    total_wages = sum((i.gross_pay or z for i in items), z)
+    total_wages = sum((_income_tax_pay(i) for i in items), z)
     total_withheld = sum((i.tds or z for i in items), z)
     box_values = {
         "employer_name": company.name if company else None,
@@ -17922,7 +17934,7 @@ def generate_pr_w3pr(
     z = Decimal("0")
     gross_by_employee: dict = {}
     for i in items:
-        gross_by_employee[i.employee_id] = gross_by_employee.get(i.employee_id, z) + (i.gross_pay or z)
+        gross_by_employee[i.employee_id] = gross_by_employee.get(i.employee_id, z) + (_income_tax_pay(i))
     total_wages = sum(gross_by_employee.values(), z)
     box_values = {
         "employer_name": company.name if company else None,
@@ -18061,7 +18073,7 @@ def generate_pr_dtrh_quarterly(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in period_items), z)
+    total_wages = sum((_contribution_pay(i) for i in period_items), z)
 
     from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
     from app.modules.payroll.engine.countries.puerto_rico import _PR_UNEMPLOYMENT_WAGE_BASE, _PR_SINOT_WAGE_BASE
@@ -18086,7 +18098,7 @@ def generate_pr_dtrh_quarterly(
     # from committed payslips) remain correct.
     per_employee_gross: dict = {}
     for i in period_items:
-        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (i.gross_pay or z)
+        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (_contribution_pay(i))
     unemployment_taxable_wages = sum((min(g, unemployment_wage_base) for g in per_employee_gross.values()), z)
     sinot_taxable_wages = sum((min(g, sinot_wage_base) for g in per_employee_gross.values()), z)
 
@@ -18353,7 +18365,7 @@ def _gy_employee_rows(db: Session, items: list) -> list:
     for employee_id, emp_items in by_employee.items():
         employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((i.gross_pay or z for i in emp_items), z)
+        gross = sum((_income_tax_pay(i) for i in emp_items), z)
         paye = sum((i.tds or z for i in emp_items), z)
         nis_employee = sum((i.social_security or z for i in emp_items), z)
         nis_employer = sum((i.employer_social_security or z for i in emp_items), z)
@@ -18365,6 +18377,7 @@ def _gy_employee_rows(db: Session, items: list) -> list:
             "nisNumber": cf.get("nis_number"),
             "dateOfBirth": employee.date_of_birth.isoformat() if employee and employee.date_of_birth else None,
             "salaryWages": float(gross),
+            "contributionPay": float(sum((_contribution_pay(i) for i in emp_items), Decimal("0"))),
             "totalIncome": float(gross),
             "payeTaxDeducted": float(paye),
             "nisEmployee": float(nis_employee),
@@ -18404,7 +18417,7 @@ def generate_gy_form_5(
     employee_rows = _gy_employee_rows(db, items)
 
     z = Decimal("0")
-    total_salary_wages = sum((i.gross_pay or z for i in items), z)
+    total_salary_wages = sum((_income_tax_pay(i) for i in items), z)
     total_paye = sum((i.tds or z for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
     total_nis_employer = sum((i.employer_social_security or z for i in items), z)
@@ -18478,7 +18491,7 @@ def generate_gy_nis_schedule(
     employee_rows = _gy_employee_rows(db, items)
 
     z = Decimal("0")
-    total_earnings = sum((i.gross_pay or z for i in items), z)
+    total_earnings = sum((_contribution_pay(i) for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
     total_nis_employer = sum((i.employer_social_security or z for i in items), z)
 
@@ -18499,7 +18512,7 @@ def generate_gy_nis_schedule(
         "employeeRows": [
             {
                 "employeeId": r["employeeId"], "employeeName": r["employeeName"], "nisNumber": r["nisNumber"],
-                "insurableEarnings": r["salaryWages"], "nisEmployee": r["nisEmployee"], "nisEmployer": r["nisEmployer"],
+                "insurableEarnings": r["contributionPay"], "nisEmployee": r["nisEmployee"], "nisEmployer": r["nisEmployer"],
             }
             for r in employee_rows
         ],
@@ -18571,7 +18584,7 @@ def generate_gy_form_2(
     employee_rows = _gy_employee_rows(db, items)
 
     z = Decimal("0")
-    total_salary_wages = sum((i.gross_pay or z for i in items), z)
+    total_salary_wages = sum((_income_tax_pay(i) for i in items), z)
     total_paye = sum((i.tds or z for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
     total_nis_employer = sum((i.employer_social_security or z for i in items), z)
@@ -18709,7 +18722,7 @@ def _tt_employee_rows(db: Session, items: list) -> list:
     for employee_id, emp_items in by_employee.items():
         employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((i.gross_pay or z for i in emp_items), z)
+        gross = sum((_income_tax_pay(i) for i in emp_items), z)
         paye = sum((i.tds or z for i in emp_items), z)
         health_surcharge = sum((i.professional_tax or z for i in emp_items), z)
         nis_employee = sum((i.social_security or z for i in emp_items), z)
@@ -18721,6 +18734,7 @@ def _tt_employee_rows(db: Session, items: list) -> list:
             "birFileNumber": cf.get("bir_file_number"),
             "nibttNumber": cf.get("nibtt_number"),
             "salaryWages": float(gross),
+            "contributionPay": float(sum((_contribution_pay(i) for i in emp_items), Decimal("0"))),
             "payeTaxDeducted": float(paye),
             "healthSurcharge": float(health_surcharge),
             "nisEmployee": float(nis_employee),
@@ -19375,7 +19389,7 @@ def generate_se_agi_main(db: Session, organization_id: int, report_template_id: 
     period_start, period_end = _gy_month_date_range(year, month)
     items = _se_items(db, organization_id, period_start, period_end)
     z = Decimal("0")
-    gross = sum((i.gross_pay or z for i in items), z)
+    gross = sum((_contribution_pay(i) for i in items), z)
     tax = z
     by_cohort: dict = {}
     for i in items:
@@ -20388,7 +20402,7 @@ def generate_tt_monthly_return(
     employee_rows = _tt_employee_rows(db, items)
 
     z = Decimal("0")
-    total_salary_wages = sum((i.gross_pay or z for i in items), z)
+    total_salary_wages = sum((_income_tax_pay(i) for i in items), z)
     total_paye = sum((i.tds or z for i in items), z)
     total_health_surcharge = sum((i.professional_tax or z for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
@@ -20468,7 +20482,7 @@ def generate_tt_nibtt_data(
     employee_rows = _tt_employee_rows(db, items)
 
     z = Decimal("0")
-    total_earnings = sum((i.gross_pay or z for i in items), z)
+    total_earnings = sum((_contribution_pay(i) for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
     total_nis_employer = sum((i.employer_social_security or z for i in items), z)
 
@@ -20479,7 +20493,7 @@ def generate_tt_nibtt_data(
         week = _tt_week_of_month(i.payroll_run.pay_date) if i.payroll_run else None
         entry = by_employee_week.setdefault(i.employee_id, {})
         week_entry = entry.setdefault(week, {"earnings": z, "nisEmployee": z, "nisEmployer": z})
-        week_entry["earnings"] += i.gross_pay or z
+        week_entry["earnings"] += _contribution_pay(i)
         week_entry["nisEmployee"] += i.social_security or z
         week_entry["nisEmployer"] += i.employer_social_security or z
 
@@ -20488,7 +20502,7 @@ def generate_tt_nibtt_data(
         weeks = by_employee_week.get(r["employeeId"], {})
         weekly_rows.append({
             "employeeId": r["employeeId"], "employeeName": r["employeeName"], "nibttNumber": r["nibttNumber"],
-            "insurableEarnings": r["salaryWages"], "nisEmployee": r["nisEmployee"], "nisEmployer": r["nisEmployer"],
+            "insurableEarnings": r["contributionPay"], "nisEmployee": r["nisEmployee"], "nisEmployer": r["nisEmployer"],
             "weeks": {
                 f"week{w}": {
                     "earnings": float(v["earnings"]), "nisEmployee": float(v["nisEmployee"]), "nisEmployer": float(v["nisEmployer"]),
@@ -20604,7 +20618,7 @@ def _jm_employee_rows(db: Session, items: list) -> list:
     for employee_id, emp_items in by_employee.items():
         employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((i.gross_pay or z for i in emp_items), z)
+        gross = sum((_income_tax_pay(i) for i in emp_items), z)
         paye = sum((i.tds or z for i in emp_items), z)
         nis_employee = sum((i.social_security or z for i in emp_items), z)
         nis_employer = sum((i.employer_social_security or z for i in emp_items), z)
@@ -20618,6 +20632,7 @@ def _jm_employee_rows(db: Session, items: list) -> list:
             "employeeCode": employee.employee_code if employee else None,
             "trn": cf.get("trn"),
             "salaryWages": float(gross),
+            "contributionPay": float(sum((_contribution_pay(i) for i in emp_items), Decimal("0"))),
             "payeTaxDeducted": float(paye),
             "nisEmployee": float(nis_employee), "nisEmployer": float(nis_employer),
             "nhtEmployee": float(nht_employee), "nhtEmployer": float(nht_employer),
@@ -20660,7 +20675,7 @@ def generate_jm_s01(
     box_values = {
         "employer_name": company.name if company else None,
         "total_employee_count": len(employee_rows),
-        "total_salary_wages": float(sum((i.gross_pay or z for i in items), z)),
+        "total_salary_wages": float(sum((_income_tax_pay(i) for i in items), z)),
         "total_paye_tax_deducted": float(sum((i.tds or z for i in items), z)),
         "total_nis_employee": float(sum((i.social_security or z for i in items), z)),
         "total_nis_employer": float(sum((i.employer_social_security or z for i in items), z)),
@@ -20730,7 +20745,7 @@ def generate_jm_s02(
     box_values = {
         "employer_name": company.name if company else None,
         "total_employee_count": len(employee_rows),
-        "total_salary_wages": float(sum((i.gross_pay or z for i in items), z)),
+        "total_salary_wages": float(sum((_income_tax_pay(i) for i in items), z)),
         "total_paye_tax_deducted": float(sum((i.tds or z for i in items), z)),
         "total_nis_employee": float(sum((i.social_security or z for i in items), z)),
         "total_nis_employer": float(sum((i.employer_social_security or z for i in items), z)),
@@ -24707,7 +24722,7 @@ def generate_bb_tamis_monthly_paye(
         "employer_name": company.name if company else None,
         "employer_tamis_tin": company.tax_no if company else None,
         "total_employee_count": len(employee_rows),
-        "total_remuneration": float(sum((i.gross_pay or z for i in items), z)),
+        "total_remuneration": float(sum((_income_tax_pay(i) for i in items), z)),
         "total_paye_tax_deducted": float(sum((i.tds or z for i in items), z)),
         "total_nis_employee": float(sum((i.social_security or z for i in items), z)),
         "total_nis_employer": float(sum((i.employer_social_security or z for i in items), z)),
@@ -24777,7 +24792,7 @@ def generate_bb_nis_earnings_schedule(
     employee_rows = _bb_employee_rows(db, items)
 
     z = Decimal("0")
-    total_earnings = sum((i.gross_pay or z for i in items), z)
+    total_earnings = sum((_contribution_pay(i) for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
     total_nis_employer = sum((i.employer_social_security or z for i in items), z)
 
@@ -24786,7 +24801,7 @@ def generate_bb_nis_earnings_schedule(
         week = _tt_week_of_month(i.payroll_run.pay_date) if i.payroll_run else None
         entry = by_employee_week.setdefault(i.employee_id, {})
         week_entry = entry.setdefault(week, {"earnings": z, "nisEmployee": z, "nisEmployer": z})
-        week_entry["earnings"] += i.gross_pay or z
+        week_entry["earnings"] += _contribution_pay(i)
         week_entry["nisEmployee"] += i.social_security or z
         week_entry["nisEmployer"] += i.employer_social_security or z
 
@@ -24909,7 +24924,7 @@ def _do_employee_rows(db: Session, items: list) -> list:
     for employee_id, emp_items in by_employee.items():
         employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((i.gross_pay or z for i in emp_items), z)
+        gross = sum((_income_tax_pay(i) for i in emp_items), z)
         isr = sum((i.tds or z for i in emp_items), z)
         sfs_employee = sum((i.social_security or z for i in emp_items), z)
         sfs_employer = sum((i.employer_social_security or z for i in emp_items), z)
@@ -24923,6 +24938,7 @@ def _do_employee_rows(db: Session, items: list) -> list:
             "employeeCode": employee.employee_code if employee else None,
             "cedula": cf.get("cedula"),
             "grossPay": float(gross),
+            "contributionPay": float(sum((_contribution_pay(i) for i in emp_items), Decimal("0"))),
             "isrWithheld": float(isr),
             "sfsEmployee": float(sfs_employee), "sfsEmployer": float(sfs_employer),
             "pensionEmployee": float(pension_employee), "pensionEmployer": float(pension_employer),
@@ -24955,7 +24971,7 @@ def generate_do_ir3(
         "employer_name": company.name if company else None,
         "employer_rnc": company.tax_no if company else None,
         "total_employee_count": len(employee_rows),
-        "total_gross_pay": float(sum((i.gross_pay or z for i in items), z)),
+        "total_gross_pay": float(sum((_income_tax_pay(i) for i in items), z)),
         "total_isr_withheld": float(sum((i.tds or z for i in items), z)),
     }
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
@@ -25024,7 +25040,7 @@ def generate_do_tss_suir(
         "employer_name": company.name if company else None,
         "employer_rnc": company.tax_no if company else None,
         "total_employee_count": len(employee_rows),
-        "total_gross_pay": float(sum((i.gross_pay or z for i in items), z)),
+        "total_gross_pay": float(sum((_contribution_pay(i) for i in items), z)),
         "total_sfs_employee": float(sum((i.social_security or z for i in items), z)),
         "total_sfs_employer": float(sum((i.employer_social_security or z for i in items), z)),
         "total_pension_employee": float(sum((i.employee_pension or z for i in items), z)),
@@ -25289,7 +25305,7 @@ def generate_do_infotep(db: Session, organization_id: int, report_template_id: i
     modelled (see the engine note), so it is not listed."""
     template = _do_month_template(db, report_template_id, "DO_INFOTEP", "generate_do_infotep")
     period_start, period_end = _gy_month_date_range(year, month)
-    rows = [{k: r[k] for k in ("employeeId", "employeeName", "employeeCode", "cedula", "grossPay", "infotepEmployer")}
+    rows = [{**{k: r[k] for k in ("employeeId", "employeeName", "employeeCode", "cedula", "infotepEmployer")}, "grossPay": r["contributionPay"]}
             for r in _do_employee_rows(db, _do_month_finalized_items(db, organization_id, period_start, period_end))]
     box_values = {
         **_do_employer_boxes(db, organization_id),
@@ -25386,7 +25402,7 @@ def generate_bs_c10(
     box_values = {
         "employer_name": company.name if company else None,
         "total_employee_count": len(employee_rows),
-        "total_insurable_earnings": float(sum((i.gross_pay or z for i in items), z)),
+        "total_insurable_earnings": float(sum((_contribution_pay(i) for i in items), z)),
         "total_nib_employee": float(sum((i.social_security or z for i in items), z)),
         "total_nib_employer": float(sum((i.employer_social_security or z for i in items), z)),
     }
@@ -25603,7 +25619,7 @@ def generate_ky_pension_submission(
     for employee_id, emp_items in by_employee.items():
         employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((i.gross_pay or z for i in emp_items), z)
+        gross = sum((_contribution_pay(i) for i in emp_items), z)
         pension_employee = sum((i.employee_pension or z for i in emp_items), z)
         pension_employer = sum((i.employer_pension or z for i in emp_items), z)
         employee_rows.append({
@@ -25619,7 +25635,7 @@ def generate_ky_pension_submission(
     box_values = {
         "employer_name": company.name if company else None,
         "total_employee_count": len(employee_rows),
-        "total_pensionable_earnings": float(sum((i.gross_pay or z for i in items), z)),
+        "total_pensionable_earnings": float(sum((_contribution_pay(i) for i in items), z)),
         "total_pension_employee": float(sum((i.employee_pension or z for i in items), z)),
         "total_pension_employer": float(sum((i.employer_pension or z for i in items), z)),
     }
@@ -30313,7 +30329,7 @@ def generate_au_state_payroll_tax_return(
         .all()
     )
     total_employer_payroll_tax = sum((Decimal(str(i.employer_payroll_tax or 0)) for i in items), Decimal("0"))
-    total_wages = sum((Decimal(str(i.gross_pay or 0)) for i in items), Decimal("0"))
+    total_wages = sum((_contribution_pay(i) for i in items), Decimal("0"))
     distinct_employees = {i.employee_id for i in items}
 
     rendered_data = {
@@ -31489,7 +31505,7 @@ def calculate_ca_wsdrf_shortfall(
         )
         .all()
     )
-    total_quebec_payroll = sum((Decimal(str(i.gross_pay or 0)) for i in quebec_items), Decimal("0"))
+    total_quebec_payroll = sum((_contribution_pay(i) for i in quebec_items), Decimal("0"))
 
     state_rate_map, _state_slabs = get_state_scoped_config(db, "CA", "QC", as_of=period_end)
     wsdrf_rate = resolve_jurisdiction_parameter(state_rate_map, "wsdrf_rate", _CA_WSDRF_RATE_PCT, country="CA")

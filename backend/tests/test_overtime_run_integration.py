@@ -416,15 +416,56 @@ def test_combine_not_taxed_adds_overtime_after_every_deduction(country):
 
 
 def test_combine_leaves_other_cases_as_ordinary_pay():
-    """No mode (manual items, country overtime engines), no overtime, or a country whose income tax is not split out yet: one plain
-    calculation, overtime counted like any pay."""
+    """No mode (manual items, country overtime engines) or no overtime: one plain calculation, overtime counted like any pay. Any other
+    country (here Trinidad and a code with no calculator of its own) takes its income tax from `tds`."""
     from app.modules.payroll.engine.resolver import _calculate_with_overtime_treatment
     plain = _calculate_with_overtime_treatment(_FakeStrategy(), _ctx("IN", None))
     assert (plain.tds, plain.social_security, plain.overtime_tax) == (D("110.00"), D("55.00"), None)
     none = _calculate_with_overtime_treatment(_FakeStrategy(), _ctx("IN", "INCOME_TAX_ONLY", overtime=D("0")))
     assert none.overtime_tax is None and none.tds == D("100.00")
-    later = _calculate_with_overtime_treatment(_FakeStrategy(), _ctx("TT", "INCOME_TAX_ONLY"))
-    assert later.social_security == D("55.00") and later.overtime_tax["applied"] == "ORDINARY_PAY"
+    for country in ("TT", "ZZ"):
+        r = _calculate_with_overtime_treatment(_FakeStrategy(), _ctx(country, "INCOME_TAX_ONLY"))
+        assert (r.social_security, r.tds, r.net_pay) == (D("50.00"), D("110.00"), D("940.00")) and r.overtime_tax["applied"] == "INCOME_TAX_ONLY"
+
+
+def test_every_income_tax_field_named_exists_on_the_result():
+    from app.modules.payroll.engine import resolver as R
+    from app.modules.payroll.engine.base import PayrollResult
+    have = set(PayrollResult.__dataclass_fields__)
+    for country, spec in {**R.OVERTIME_INCOME_TAX_FIELDS, "*": R._DEFAULT_INCOME_TAX}.items():
+        amount = spec["amount"]
+        names = [amount] if isinstance(amount, str) else [amount[0]] + ([amount[1][1:]] if amount[1].startswith("-") else [])
+        names += [*spec.get("copy", ()), *spec.get("totals", ()), *spec.get("records", {})]
+        assert set(names) <= have, (country, set(names) - have)
+
+
+class _TotalsStrategy:
+    """Sweden / Switzerland / Italy shape: income tax inside a combined employee total, sometimes inside a result record."""
+    def calculate(self, ctx):
+        from app.modules.payroll.engine.base import PayrollResult
+        tax, contribution = ctx.gross * D("0.30"), ctx.gross * D("0.07")
+        total = tax + contribution
+        return PayrollResult(gross=ctx.gross, basic=ctx.basic, overtime=ctx.overtime, total_deductions=total, net_pay=ctx.gross - total,
+                             se_preliminary_tax=tax, se_employee_total=total,
+                             ch_employee_total=total, ch_result={"ch_qst_total": tax, "ch_employee_total": total, "ch_ahv_employee": contribution},
+                             it_irpef=tax + D("5"), it_irpef_refund=D("5"), it_employee_total=total,
+                             it_ytd_after={"it_irpef": [ctx.gross, tax], "it_inps_base": [ctx.gross, D("0")]})
+
+
+@pytest.mark.parametrize("country", ["SE", "CH", "IT"])
+def test_combine_moves_income_tax_inside_combined_totals(country):
+    from app.modules.payroll.engine.resolver import _calculate_with_overtime_treatment
+    r = _calculate_with_overtime_treatment(_TotalsStrategy(), _ctx(country, "INCOME_TAX_ONLY"))
+    # regular 1,000: tax 300 + contribution 70; overtime 100 adds 30 of tax only
+    assert r.overtime_tax["overtimeIncomeTax"] == "30.00" and r.total_deductions == D("400.00") and r.net_pay == D("700.00")
+    total = {"SE": r.se_employee_total, "CH": r.ch_employee_total, "IT": r.it_employee_total}[country]
+    assert total == D("400.00")
+    if country == "SE":
+        assert r.se_preliminary_tax == D("330.00")
+    if country == "CH":
+        assert r.ch_result == {"ch_qst_total": D("330.00"), "ch_employee_total": D("400.00"), "ch_ahv_employee": D("70.00")}
+    if country == "IT":
+        assert r.it_irpef == D("335.00") and r.it_ytd_after == {"it_irpef": [D("1100"), D("330.00")], "it_inps_base": [D("1000"), D("0")]}
 
 
 def test_policy_saves_the_income_tax_switch(db, organization):
@@ -450,16 +491,15 @@ def test_policy_lists_the_currencies_the_overtime_rate_is_entered_in(db, organiz
     db.commit()
     monkeypatch.setattr(overtime_service, "_pack_rate_map", lambda db, c, on: ZA_ROWS if c == "ZA" else {})
     rows = {r["currency"]: r for r in overtime_rate_currencies(db, organization.id, "IN")}
-    assert rows["INR"] == {"currency": "INR", "countries": ["IN"], "lawCountries": [], "ordinaryPayCountries": []}
-    assert rows["GBP"]["countries"] == ["UK"] and rows["GBP"]["ordinaryPayCountries"] == []
-    assert rows["ZAR"] == {"currency": "ZAR", "countries": [], "lawCountries": ["ZA"], "ordinaryPayCountries": ["ZA"]}
+    assert rows["INR"] == {"currency": "INR", "countries": ["IN"], "lawCountries": []}
+    assert rows["GBP"]["countries"] == ["UK"] and rows["ZAR"] == {"currency": "ZAR", "countries": [], "lawCountries": ["ZA"]}
     assert "HKD" not in rows
     out = PayrollPolicyResponse.model_validate(get_active_policy(db, organization.id)).model_dump(by_alias=True)
     assert {r["currency"] for r in out["overtimeRateCurrencies"]} >= {"GBP", "ZAR"}         # + the test org's own country
     assert out["overtimeRule"]["overtimeHourlyRates"] == {}
 
 
-@pytest.mark.parametrize("country,currency", [("UK", "GBP"), ("US", "USD"), ("CA", "CAD"), ("AU", "AUD")])
+@pytest.mark.parametrize("country,currency", [("UK", "GBP"), ("US", "USD"), ("CA", "CAD"), ("AU", "AUD"), ("FR", "EUR")])
 def test_real_engines_take_overtime_into_income_tax_only(db, organization, country, currency):
     """The real UK / US / Canada / Australia calculations: NI, Social Security + Medicare, CPP + EI and so on are exactly as without
     overtime; only income tax rises, and net pay rises by the overtime less that tax. Switch off: income tax does not move either."""
@@ -495,3 +535,34 @@ def test_run_payslip_matches_preview_and_freezes_the_tax_treatment(db, organizat
     facts = values["tax_rule_snapshot"]["overtime_calculation"]
     assert facts["tax"]["applied"] == "INCOME_TAX_ONLY" and facts["tax"]["overtimeIncomeTax"] == "260.00"
     assert overtime_line_label(facts) == "Overtime — 5 h × 250.00 (income tax only)"
+
+
+# ── Reports: income-tax reports see the pay income tax saw; contribution reports never see policy overtime ──
+
+def _slip(applied=None, gross="51250", overtime="1250", **kw):
+    from types import SimpleNamespace
+    snap = {"overtime_calculation": {"tax": {"applied": applied, "overtime": overtime}}} if applied else None
+    return SimpleNamespace(gross_pay=D(gross), overtime=D(overtime), tax_rule_snapshot=snap, **kw)
+
+
+def test_report_pay_helpers_follow_the_frozen_treatment():
+    from app.modules.payroll.overtime_service import contribution_pay, income_tax_pay
+    assert (income_tax_pay(_slip("INCOME_TAX_ONLY")), contribution_pay(_slip("INCOME_TAX_ONLY"))) == (D("51250"), D("50000"))
+    assert (income_tax_pay(_slip("NOT_TAXED")), contribution_pay(_slip("NOT_TAXED"))) == (D("50000"), D("50000"))
+    # before the treatment existed, manual items, overtime counted as ordinary pay: gross everywhere
+    for item in (_slip(None), _slip("ORDINARY_PAY")):
+        assert income_tax_pay(item) == contribution_pay(item) == D("51250")
+
+
+def test_canada_t4_income_box_leaves_out_untaxed_overtime():
+    from app.modules.payroll.ca_reports import _income_tax_money
+    assert _income_tax_money([_slip("NOT_TAXED"), _slip("INCOME_TAX_ONLY")]) == 101250.0
+
+
+def test_trinidad_rows_split_paye_wages_and_nis_earnings(db, organization):
+    from app.modules.payroll import service
+    e = _employee(db, organization, country="TT")
+    slip = _slip("INCOME_TAX_ONLY", employee_id=e.id, employee_name=e.name, tds=D("0"), professional_tax=D("0"),
+                 social_security=D("0"), employer_social_security=D("0"))
+    row = service._tt_employee_rows(db, [slip])[0]
+    assert row["salaryWages"] == 51250.0 and row["contributionPay"] == 50000.0

@@ -226,6 +226,28 @@ def overtime_tax_note(facts: Optional[dict]) -> Optional[str]:
     return {"INCOME_TAX_ONLY": "income tax only", "NOT_TAXED": "not taxed"}.get(applied)
 
 
+def _overtime_left_out(item, modes: tuple) -> Decimal:
+    """The policy overtime on this payslip that its calculation left out (PayrollResult.overtime_tax frozen in
+    tax_rule_snapshot.overtime_calculation.tax) when the applied treatment is one of `modes`; 0 otherwise (no overtime, manual items,
+    payslips from before the treatment existed)."""
+    tax = (((getattr(item, "tax_rule_snapshot", None) or {}).get("overtime_calculation") or {}).get("tax") or {})
+    if tax.get("applied") not in modes:
+        return Decimal("0")
+    return Decimal(str(tax.get("overtime") or 0))
+
+
+def income_tax_pay(item) -> Decimal:
+    """The payslip's pay as its INCOME TAX saw it, for income-tax reports (India Forms 130 / 138, UK P60, US W-2 box 1, Canada T4 box 14,
+    PAYE returns ...): gross pay, less overtime the organisation paid untaxed."""
+    return Decimal(str(getattr(item, "gross_pay", None) or 0)) - _overtime_left_out(item, ("NOT_TAXED",))
+
+
+def contribution_pay(item) -> Decimal:
+    """The payslip's pay as its STATUTORY CONTRIBUTIONS saw it, for contribution / levy reports (NIS, FUTA, payroll tax, social security
+    schedules ...): gross pay, less policy overtime, which never counts for contributions."""
+    return Decimal(str(getattr(item, "gross_pay", None) or 0)) - _overtime_left_out(item, ("INCOME_TAX_ONLY", "NOT_TAXED"))
+
+
 def overtime_line_label(facts: Optional[dict]) -> str:
     """The payslip / run-preview line. Organisation rate: 'Overtime — 5 h × 250.00'. Statutory multiplier: 'Overtime — 4 h × 23.08 × 1.5'.
     Overtime carried in from an earlier period is labelled with that period: '...; Overtime — Nov 2026 — 2 h × 250.00'. Plain 'Overtime'

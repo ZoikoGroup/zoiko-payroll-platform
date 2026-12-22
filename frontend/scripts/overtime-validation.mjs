@@ -21,7 +21,7 @@ assert.ok(pol.includes("policy.overtimeRateCurrencies") && pol.includes("getCurr
 assert.ok(pol.includes('data-testid="overtime-law-countries"'), "countries paid at their legal multiplier are named");
 assert.ok(pol.includes("overtimeIncomeTax: overtimeIncomeTax !== false"), "the switch is saved");
 assert.ok(pol.includes('data-testid="overtime-income-tax"') && pol.includes("rule.overtimeIncomeTax !== false") && pol.includes("onChange({ overtimeIncomeTax: v })"), "income tax on overtime switch, on by default");
-assert.ok(pol.includes("never include overtime") && pol.includes('data-testid="overtime-tax-warning"') && pol.includes('data-testid="overtime-ordinary-pay"'), "contributions note, legal warning, countries still on ordinary pay");
+assert.ok(pol.includes("never include overtime") && pol.includes('data-testid="overtime-tax-warning"'), "contributions note and legal warning");
 assert.ok(!att.includes('id: "overtime"') && att.includes("<OvertimeReview") && att.includes("<OvertimeCard") && readFileSync(new URL("../src/modules/payroll/Attendance/Summary/SummaryTab.jsx", import.meta.url), "utf8").includes('data-testid="summary-review-overtime"'), "review opens from the Bulk card and from Summary, not from a tab");
 assert.ok(att.includes('data-testid="records-overtime"') && att.includes('"Overtime Hours": overtime'), "Records shows and exports overtime");
 assert.ok(svc.includes('"/api/payroll/overtime/decisions"') && svc.includes('"/api/payroll/overtime"'));

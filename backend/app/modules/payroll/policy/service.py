@@ -438,18 +438,15 @@ def _attach_standard_day(db: Session, policy: PayrollPolicy, organization_id: in
 
 def overtime_rate_currencies(db: Session, organization_id: int, org_country: Optional[str]) -> list:
     """In-memory, for Policy > Leave & Overtime: where the organisation's overtime rate per hour applies.
-    [{currency, countries, lawCountries, ordinaryPayCountries}] - one row per payroll currency of the org's countries (its default country and every ACTIVE
+    [{currency, countries, lawCountries}] - one row per payroll currency of the org's countries (its default country and every ACTIVE
     entitled one) whose overtime runs on the policy path; `lawCountries` are those whose country pack sets a legal overtime multiplier
     (ZA BCEA, AE Labour Law), which wins over the rate. Countries whose engine owns overtime (overtime.COUNTRY_MANAGED) are left out.
-    The currency is the one payroll pays that country in (org override for its own country), so the rate is never converted.
-    `ordinaryPayCountries`: those whose income tax cannot take overtime on its own yet (engine/resolver.OVERTIME_INCOME_TAX_FIELDS), so
-    with "Income tax on overtime" on their overtime still counts as ordinary pay. Read-only."""
+    The currency is the one payroll pays that country in (org override for its own country), so the rate is never converted. Read-only."""
     from datetime import date
     from app.modules.billing.jurisdiction_entitlement import ACTIVE
     from app.modules.billing.models import OrganizationJurisdiction
     from app.modules.payroll import overtime as O
     from app.modules.payroll.overtime_service import _pack_rate_map, _payroll_currency
-    from app.modules.payroll.engine.resolver import overtime_income_tax_supported
 
     rows = db.query(OrganizationJurisdiction.country_code).filter(
         OrganizationJurisdiction.organization_id == organization_id, OrganizationJurisdiction.status == ACTIVE).all()
@@ -464,11 +461,9 @@ def overtime_rate_currencies(db: Session, organization_id: int, org_country: Opt
         cur = _payroll_currency(db, organization_id, c)
         if not cur:
             continue
-        entry = by_currency.setdefault(cur, {"currency": cur, "countries": [], "lawCountries": [], "ordinaryPayCountries": []})
+        entry = by_currency.setdefault(cur, {"currency": cur, "countries": [], "lawCountries": []})
         values, _extras = O.normalize_pack(c, _pack_rate_map(db, c, date.today()))
         entry["lawCountries" if O._hours_key(values, "ot_tier1_multiplier") is not None else "countries"].append(c)
-        if not overtime_income_tax_supported(c):
-            entry["ordinaryPayCountries"].append(c)
     return list(by_currency.values())
 
 

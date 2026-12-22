@@ -94,26 +94,59 @@ def calculate_payroll(
 OVERTIME_INCOME_TAX_ONLY = "INCOME_TAX_ONLY"
 OVERTIME_NOT_TAXED = "NOT_TAXED"
 
-# Per country: the PayrollResult fields that ARE its income tax (taken from the calculation WITH overtime when the organisation counts
-# overtime for income tax; everything else comes from the calculation without it). The first field is the income-tax amount inside the
-# employee's total deductions; the rest are its breakdown and its year-to-date / projection facts, kept consistent with that amount.
-# A country not listed here has overtime counted as ordinary pay when the switch is on (its list is still to be added) and untaxed when
-# it is off.
-OVERTIME_INCOME_TAX_FIELDS: dict[str, tuple[str, ...]] = {
-    "IN": ("tds", "annual_tax", "surcharge", "cess", "taxable_income_annual", "in_calculation_snapshot"),
-    "UK": ("tds", "annual_tax", "taxable_income_annual"),
-    "US": ("tds", "federal_income_tax", "state_income_tax", "local_tax", "annual_tax", "taxable_income_annual"),
-    "CA": ("tds", "federal_income_tax", "state_income_tax", "local_tax", "annual_tax", "taxable_income_annual",
-           "option2_cumulative_gross_after", "option2_periods_elapsed_after",
-           "option2_federal_tax_withheld_after", "option2_provincial_tax_withheld_after"),
-    "AU": ("tds", "annual_tax", "taxable_income_annual"),
+# Per country: what its INCOME TAX is in a PayrollResult. With "Income tax on overtime" on, these come from the calculation WITH
+# overtime and everything else from the calculation without it.
+#   amount: the income tax inside the employee's deductions - a field, ("a", "-b") for a minus b, or ("record", "key") for a value
+#           inside a dict field. The difference between the two calculations is the extra deduction.
+#   copy:   its breakdown / projection fields, kept consistent with that amount.
+#   totals: combined employee totals that already contain the income tax (they move by the same difference).
+#   records: {dict field: keys} - year-to-date / result records whose income-tax keys come from the overtime calculation.
+# A country not listed uses _DEFAULT_INCOME_TAX (income tax in `tds`, as the general calculator and most countries return it; 0 where
+# there is no income tax: Cayman, Bahamas, UAE). Countries with their own overtime engine (overtime.COUNTRY_MANAGED) never get here.
+_DEFAULT_INCOME_TAX = {"amount": "tds", "copy": ("tds", "annual_tax", "taxable_income_annual")}
+OVERTIME_INCOME_TAX_FIELDS: dict[str, dict] = {
+    "IN": {"amount": "tds", "copy": ("tds", "annual_tax", "surcharge", "cess", "taxable_income_annual", "in_calculation_snapshot")},
+    "UK": _DEFAULT_INCOME_TAX,
+    "US": {"amount": "tds", "copy": ("tds", "federal_income_tax", "state_income_tax", "local_tax", "annual_tax", "taxable_income_annual")},
+    "CA": {"amount": "tds", "copy": ("tds", "federal_income_tax", "state_income_tax", "local_tax", "annual_tax", "taxable_income_annual",
+                                     "option2_cumulative_gross_after", "option2_periods_elapsed_after",
+                                     "option2_federal_tax_withheld_after", "option2_provincial_tax_withheld_after")},
+    "AU": _DEFAULT_INCOME_TAX,
+    # Ireland: PAYE only (USC and PRSI are contributions here: ie_employee_total, ie_ytd_after stay on the regular pay).
+    "IE": {"amount": "tds", "copy": ("tds", "ie_paye", "ie_paye_basis", "ie_paye_unrounded", "ie_standard_rate_pay", "ie_higher_rate_pay",
+                                     "ie_tax_credit_applied", "annual_tax", "taxable_income_annual")},
+    # France: PAS (tds) is also inside fr_employee_total; the RGDU / CSG accumulators (fr_ytd_after) are contributions.
+    "FR": {"amount": "tds", "copy": ("tds", "fr_pas_withheld", "fr_pas_rate_type", "fr_pas_rate_pct", "fr_pas_rate_id"),
+           "totals": ("fr_employee_total",)},
+    # Sweden: preliminary tax is inside se_employee_total (no tds).
+    "SE": {"amount": "se_preliminary_tax", "copy": ("se_preliminary_tax", "se_tax_strategy", "se_withholding_unrounded", "se_tax_table",
+                                                    "se_tax_column", "se_tax_status"),
+           "totals": ("se_employee_total",)},
+    # Switzerland: withholding tax (QST) is inside ch_employee_total and the ch_result record.
+    "CH": {"amount": ("ch_result", "ch_qst_total"), "totals": ("ch_employee_total",),
+           "records": {"ch_result": ("ch_qst_periodic", "ch_qst_aperiodic", "ch_qst_total", "ch_qst_model", "ch_qst_determination_periodic",
+                                     "ch_qst_determination_aperiodic")}},
+    # Italy: IRPEF withheld less any refund is inside it_employee_total; its YTD taxable / withheld pair is it_ytd_after["it_irpef"].
+    # The tax-wedge sum, local surtaxes and INPS stay on the regular pay.
+    "IT": {"amount": ("it_irpef", "-it_irpef_refund"),
+           "copy": ("it_taxable_income", "it_irpef", "it_irpef_refund", "it_irpef_annual", "it_irpef_gross_annual", "it_detrazione_lavoro"),
+           "totals": ("it_employee_total",), "records": {"it_ytd_after": ("it_irpef",)}},
 }
 
 
-def overtime_income_tax_supported(country: str | None) -> bool:
-    """True when the country's income tax can take overtime on its own (OVERTIME_INCOME_TAX_FIELDS lists it)."""
+def _income_tax_spec(country: str | None) -> dict:
     c = (country or "").strip().upper()
-    return ("UK" if c == "GB" else c) in OVERTIME_INCOME_TAX_FIELDS
+    return OVERTIME_INCOME_TAX_FIELDS.get("UK" if c == "GB" else c, _DEFAULT_INCOME_TAX)
+
+
+def _income_tax_amount(result: PayrollResult, amount) -> Decimal:
+    if isinstance(amount, str):
+        return getattr(result, amount, None) or Decimal("0")
+    first, second = amount
+    if second.startswith("-"):
+        return (getattr(result, first, None) or Decimal("0")) - (getattr(result, second[1:], None) or Decimal("0"))
+    record = getattr(result, first, None) or {}
+    return Decimal(str(record.get(second) or 0))
 
 
 def _calculate_with_overtime_treatment(strategy: PayrollStrategy, ctx: PayrollContext) -> PayrollResult:
@@ -121,30 +154,36 @@ def _calculate_with_overtime_treatment(strategy: PayrollStrategy, ctx: PayrollCo
 
     Nothing changes when there is no overtime or no mode. Otherwise the country is calculated on the REGULAR pay (overtime taken out of
     gross): every contribution, levy, year-to-date total and the unpaid-leave day rate come from that. The overtime is then added to gross
-    and to net pay. INCOME_TAX_ONLY also calculates the pay WITH overtime and takes only the income-tax fields from it, so the income tax
-    is the country's own tax on the month's full pay; the difference is the only extra deduction. NOT_TAXED adds nothing. A country whose
-    income-tax fields are not listed yet keeps the plain calculation (overtime counted as ordinary pay) under INCOME_TAX_ONLY."""
+    and to net pay. INCOME_TAX_ONLY also calculates the pay WITH overtime and takes only the country's income tax from it
+    (OVERTIME_INCOME_TAX_FIELDS), so the income tax is the country's own tax on the month's full pay; the difference is the only extra
+    deduction. NOT_TAXED adds nothing."""
     mode = ctx.overtime_tax_mode
     overtime = ctx.overtime or Decimal("0")
-    country = (ctx.country or "").strip().upper()
-    country = "UK" if country == "GB" else country
-    fields = OVERTIME_INCOME_TAX_FIELDS.get(country)
-    if overtime <= 0 or mode not in (OVERTIME_INCOME_TAX_ONLY, OVERTIME_NOT_TAXED) or (mode == OVERTIME_INCOME_TAX_ONLY and not fields):
-        result = strategy.calculate(ctx)
-        if overtime > 0 and mode == OVERTIME_INCOME_TAX_ONLY:
-            result.overtime_tax = {"mode": mode, "overtime": str(overtime), "applied": "ORDINARY_PAY",
-                                   "reason": f"{country}: overtime counted as ordinary pay (income-tax-only treatment not available yet)"}
-        return result
+    if overtime <= 0 or mode not in (OVERTIME_INCOME_TAX_ONLY, OVERTIME_NOT_TAXED):
+        return strategy.calculate(ctx)
+    spec = _income_tax_spec(ctx.country)
 
     regular = strategy.calculate(dataclasses.replace(ctx, gross=ctx.gross - overtime, overtime=Decimal("0"), overtime_tax_mode=None))
+    regular_tax = _income_tax_amount(regular, spec["amount"])
     extra_tax = Decimal("0")
-    facts = {"mode": mode, "overtime": str(overtime), "incomeTaxWithoutOvertime": str(regular.tds or Decimal("0"))}
+    facts = {"mode": mode, "overtime": str(overtime), "incomeTaxWithoutOvertime": str(regular_tax)}
     if mode == OVERTIME_INCOME_TAX_ONLY:
         with_overtime = strategy.calculate(dataclasses.replace(ctx, overtime_tax_mode=None))
-        extra_tax = (with_overtime.tds or Decimal("0")) - (regular.tds or Decimal("0"))
-        for field in fields:
+        overtime_tax = _income_tax_amount(with_overtime, spec["amount"])
+        extra_tax = overtime_tax - regular_tax
+        for field in spec.get("copy", ()):
             setattr(regular, field, getattr(with_overtime, field))
-        facts["incomeTaxWithOvertime"] = str(with_overtime.tds or Decimal("0"))
+        for field in spec.get("totals", ()):
+            setattr(regular, field, (getattr(regular, field, None) or Decimal("0")) + extra_tax)
+        for record, keys in spec.get("records", {}).items():
+            mine, theirs = getattr(regular, record, None), getattr(with_overtime, record, None)
+            if isinstance(mine, dict) and isinstance(theirs, dict):
+                merged = {**mine, **{k: theirs[k] for k in keys if k in theirs}}
+                for field in spec.get("totals", ()):
+                    if field in merged and merged[field] is not None:
+                        merged[field] = Decimal(str(merged[field])) + extra_tax
+                setattr(regular, record, merged)
+        facts["incomeTaxWithOvertime"] = str(overtime_tax)
     facts["overtimeIncomeTax"] = str(extra_tax)
     facts["applied"] = mode
 

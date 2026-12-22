@@ -159,7 +159,6 @@ function OvertimeRules({ rule, currencies, errors, entitled, onChange }) {
   const setRate = (currency, value) => onChange({ overtimeHourlyRates: { ...rates, [currency]: value } });
   const ownRules = (entitled || []).map((c) => String(c || "").toUpperCase()).filter((c) => OWN_OVERTIME_COUNTRIES.includes(c));
   const incomeTax = rule.overtimeIncomeTax !== false;
-  const ordinaryPay = [...new Set((currencies || []).flatMap((c) => c.ordinaryPayCountries || []))];
   return (
     <Card>
       <CardTitle icon={Timer}>Overtime rules</CardTitle>
@@ -222,12 +221,6 @@ function OvertimeRules({ rule, currencies, errors, entitled, onChange }) {
           <p className="text-[11px] text-foreground-muted">
             Statutory contributions (for example PF, ESI, Professional Tax, National Insurance, Social Security, CPP) never include overtime.
           </p>
-          {!off && ordinaryPay.length > 0 && incomeTax && (
-            <p data-testid="overtime-ordinary-pay" className="flex items-start gap-2 text-[11px] text-foreground-muted">
-              <Info size={13} className="mt-0.5 shrink-0 text-info" />
-              {ordinaryPay.join(", ")}: overtime is still counted as ordinary pay (income tax and contributions) until income-tax-only is available there.
-            </p>
-          )}
           {!off && (
             <p data-testid="overtime-tax-warning" className="flex items-start gap-2 rounded-[10px] border border-warning/30 bg-warning/10 px-3 py-2 text-[11px] text-foreground">
               <AlertTriangle size={13} className="mt-0.5 shrink-0 text-warning" />
