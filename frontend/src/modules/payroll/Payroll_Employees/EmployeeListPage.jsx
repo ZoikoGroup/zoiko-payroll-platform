@@ -12,7 +12,7 @@ import EmployeeTable from "./EmployeeTable";
 import EmployeeForm from "./EmployeeForm";
 import EmployeeDetailPanel from "./EmployeeDetailPanel";
 import EmployeeBulkImportModal from "./EmployeeBulkImportModal";
-import { COMPLIANCE_SPECS, complianceColumnHeader } from "./countryFieldSpecs";
+import { complianceColumnHeader, exportComplianceSpecs } from "./countryFieldSpecs";
 import EmployeeBulkEditPanel from "./EmployeeBulkEditPanel";
 import PlanLimitMessage, { isPlanLimitError } from "../../../components/PlanLimitMessage";
 import SendTemplateBuilder from "./SendTemplateBuilder";
@@ -218,6 +218,8 @@ export default function EmployeeListPage() {
     const uniqueEmployees = Array.from(
       new Map(visibleEmployees.map((emp) => [emp.id, emp])).values()
     );
+    // Statutory columns only for the countries being exported (each column still named "Label (CC)").
+    const specs = exportComplianceSpecs(uniqueEmployees.map((emp) => toEmployeeCountryCode(emp.countryCode || defaultCountryCode)));
     const rows = uniqueEmployees.map((emp) => {
       const row = {
         "Employee ID": emp.employeeCode || "",
@@ -239,7 +241,7 @@ export default function EmployeeListPage() {
         "PAN Number": emp.panNumber || "",
         "UAN": emp.uan || "",
       };
-      for (const spec of COMPLIANCE_SPECS) {
+      for (const spec of specs) {
         row[complianceColumnHeader(spec)] = (emp.complianceFields || {})[spec.key] || "";
       }
       return row;

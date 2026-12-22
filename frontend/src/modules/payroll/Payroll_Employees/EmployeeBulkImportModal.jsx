@@ -10,8 +10,8 @@ import { useEntitledCountries, toEmployeeCountryCode } from "../EntitledCountrie
 import PlanLimitMessage, { isPlanLimitError, PLAN_SELECTION_ROUTE } from "../../../components/PlanLimitMessage";
 import { emailError, phoneError } from "../../../utils/contactValidation";
 import {
-  acceptedHeadings, buildFieldLookup, complianceLookupFor, FIELD_LABELS,
-  INDIA_ONLY_FIELDS, isIgnoredHeading, missingColumnHint, normalizeHeader, REQUIRED_FIELDS, suggestField,
+  acceptedHeadings, buildFieldLookup, complianceLookupFor, duplicateTargets, FIELD_LABELS, INDIA_ONLY_FIELDS, isEmptyColumn,
+  isIgnoredHeading, missingColumnHint, normalizeHeader, NOT_ASKED, REQUIRED_FIELDS, resolveHeadingTarget, suggestField,
 } from "./employeeImportHeaders";
 import { normalizeDateValue, normalizeEmploymentType, normalizeStatus, parseAmount } from "./employeeImportValues";
 import { ACCEPT_ATTRIBUTE, applyTextFormat, fileTypeError, friendlyReadError, rowCountError, TEXT_BASE_HEADINGS } from "./employeeImportFile";
@@ -105,13 +105,13 @@ function normalizeAgainstAllowedList(value, allowedList) {
 // What a column fills: "field:<name>" (an employee field), "spec:<key>"
 // (this country's statutory column), "foreign:<CC>:<key>" (another
 // country's statutory column - the row is flagged) or "" (not used).
-function autoTarget(header, ownCompliance) {
-  const normalized = normalizeHeader(header);
-  if (ownCompliance[normalized]) return `spec:${ownCompliance[normalized].key}`;
-  const field = NORMALIZED_FIELD_LOOKUP[normalized];
-  if (field) return `field:${field}`;
-  const spec = COMPLIANCE_HEADER_LOOKUP[normalized];
-  return spec ? `foreign:${spec.country}:${spec.key}` : "";
+// A heading ending in another country's "(CC)" is that country's column
+// (employeeImportHeaders.resolveHeadingTarget).
+function autoTarget(header, ownCompliance, importCountry) {
+  return resolveHeadingTarget(header, {
+    importCountry, ownLookup: ownCompliance, fieldLookup: NORMALIZED_FIELD_LOOKUP,
+    foreignLookup: COMPLIANCE_HEADER_LOOKUP, allSpecs: COMPLIANCE_SPECS,
+  });
 }
 
 // Choices made in the column step, remembered per country in this browser
@@ -124,16 +124,12 @@ function saveRemembered(country, choices) {
   try { window.localStorage.setItem(REMEMBER_KEY(country), JSON.stringify({ ...loadRemembered(country), ...choices })); } catch { /* storage off */ }
 }
 
-function columnIssues(mapping) {
+// Two columns filling the same thing block the import only when both hold values; an empty duplicate changes nothing.
+function columnIssues(mapping, rows) {
   const used = Object.values(mapping);
   const missingFields = REQUIRED_FIELDS.filter((f) => !used.includes(`field:${f}`));
   const missingRequired = missingFields.map((f) => FIELD_LABELS[f]);
-  const byTarget = {};
-  for (const [header, target] of Object.entries(mapping)) {
-    if (target) (byTarget[target] = byTarget[target] || []).push(header);
-  }
-  const duplicates = Object.entries(byTarget).filter(([, headers]) => headers.length > 1)
-    .map(([target, headers]) => ({ label: targetLabel(target), headers }));
+  const duplicates = duplicateTargets(mapping, rows).map(({ target, headers }) => ({ label: targetLabel(target), headers }));
   return { missingRequired, missingFields, duplicates };
 }
 
@@ -152,7 +148,9 @@ function toRowObject(rawRow, importCountry, mapping) {
   for (const [rawHeader, rawValue] of Object.entries(rawRow)) {
     const target = mapping[rawHeader] || "";
     if (target.startsWith("field:")) {
-      row[target.slice(6)] = rawValue ?? "";
+      // An empty duplicate column never wipes a value another column gave the same field.
+      const field = target.slice(6);
+      if (String(rawValue ?? "").trim() !== "" || !(field in row)) row[field] = rawValue ?? "";
       continue;
     }
     if (String(rawValue ?? "").trim() === "") continue;
@@ -444,7 +442,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, onFillInA
   function headingScorer() {
     const ownCompliance = complianceLookupFor(importCountry, countrySpecs(importCountry));
     const remembered = loadRemembered(importCountry);
-    return (text) => (autoTarget(text, ownCompliance) || remembered[normalizeHeader(text)] ? 1 : 0);
+    return (text) => (autoTarget(text, ownCompliance, importCountry) || remembered[normalizeHeader(text)] ? 1 : 0);
   }
 
   // Reads the table under heading row `headerIndex` of sheet `name` and
@@ -467,9 +465,13 @@ export default function EmployeeBulkImportModal({ onClose, onImported, onFillInA
     const nextMapping = {};
     const nextHow = {};
     for (const header of headers) {
-      const auto = autoTarget(header, ownCompliance);
+      const auto = autoTarget(header, ownCompliance, importCountry);
       const key = normalizeHeader(header);
-      if (!auto && key in remembered) {
+      if (auto.startsWith("foreign:") && isEmptyColumn(header, table.rows)) {
+        // Another country's column with nothing in it (the all-country export has one per country): not used, no answer needed.
+        nextMapping[header] = "";
+        nextHow[header] = "emptyForeign";
+      } else if (!auto && key in remembered) {
         nextMapping[header] = remembered[key];
         nextHow[header] = "remembered";
       } else if (!auto && isIgnoredHeading(header)) {
@@ -487,8 +489,8 @@ export default function EmployeeBulkImportModal({ onClose, onImported, onFillInA
     setSkippedHidden(table.skippedHidden);
     setMapping(nextMapping);
     setHow(nextHow);
-    const issues = columnIssues(nextMapping);
-    const unanswered = headers.some((x) => !nextMapping[x] && nextHow[x] !== "remembered" && nextHow[x] !== "ignored");
+    const issues = columnIssues(nextMapping, table.rows);
+    const unanswered = headers.some((x) => !nextMapping[x] && nextHow[x] !== "remembered" && !NOT_ASKED.has(nextHow[x]));
     if (!headers.length || !table.rows.length || issues.missingRequired.length || issues.duplicates.length || unanswered) {
       setStep("columns");
     } else {
@@ -557,7 +559,7 @@ export default function EmployeeBulkImportModal({ onClose, onImported, onFillInA
     const target = mapping[header] || "";
     const sample = rawRows.find((r) => String(r[header] ?? "").trim() !== "")?.[header] ?? "";
     let suggestion = null;
-    if (!target && how[header] !== "ignored") {
+    if (!target && !NOT_ASKED.has(how[header])) {
       const s = suggestField(header);
       if (s && (importCountry === "IN" || !INDIA_ONLY_FIELDS.includes(s.field))) {
         suggestion = { value: `field:${s.field}`, label: FIELD_LABELS[s.field] };
@@ -573,10 +575,10 @@ export default function EmployeeBulkImportModal({ onClose, onImported, onFillInA
       : rawRows.length === 0
         ? `No employee rows found under the headings on row ${(currentSheet?.firstRow || 1) + sheetChoice.headerIndex} of sheet “${sheetChoice.name}”.`
         : "";
-  const issues = columnIssues(mapping);
+  const issues = columnIssues(mapping, rawRows);
   // Headings that fill nothing yet (serial-number columns left out): what a
   // missing required field could still be mapped from.
-  const unusedHeaders = Object.keys(mapping).filter((x) => !mapping[x] && how[x] !== "ignored");
+  const unusedHeaders = Object.keys(mapping).filter((x) => !mapping[x] && !NOT_ASKED.has(how[x]));
   const issuesForUi = {
     missingRequired: issues.missingRequired,
     // One line per missing required field: why, and what to do.
