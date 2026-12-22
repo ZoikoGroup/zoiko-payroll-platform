@@ -4118,3 +4118,135 @@ def test_uk_specimen_hmrc_payments_and_employment_allowance_on_p32_and_paye_paym
     data = pay.rendered_data
     assert data["status"] == "Paid" and data["payment"]["amountPaid"] == 850.0 and data["amountDue"]["netDue"] == 850.0
     assert {s["key"] for s in data["formSections"]} == {"liability", "payments"}
+
+
+def _active_ca_report_template(db, creator, approver, key, report_type, field_keys=("employer_name", "total_due")):
+    template = service.upsert_report_template(db, ReportTemplateUpsert(
+        templateKey=key, name=report_type, reportType=report_type, jurisdictionCountry="CA", reportingYear="2026",
+        documentScope="AGGREGATE"), actor_id=creator.id)
+    component = service.upsert_report_component(db, template.id, ReportTemplateComponentUpsert(
+        componentKey="totals", label="Totals"), actor_id=creator.id)
+    for field_key in field_keys:
+        service.upsert_report_field(db, component.id, ReportTemplateFieldUpsert(
+            fieldKey=field_key, label=field_key, fieldType="currency", dataSourceKind="PAYSLIP_ITEM",
+            sourceColumn="gross_pay"), actor_id=creator.id)
+    service.set_report_template_approver(db, template.id, actor_id=approver.id)
+    service.set_report_template_status(db, template.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, template.id, "Active", actor_id=creator.id)
+    return template
+
+
+def _ca_on_qc_payroll(db, organization_id):
+    """Specimen-shaped Canada payroll: one Ontario and one Québec employee, two November 2026 pay dates."""
+    from app.modules.payroll.models import PayrollEmployee, PayrollRun, PayslipItem
+
+    on = PayrollEmployee(organization_id=organization_id, employee_code="MRT-001", name="Aiden Campbell",
+                         country_code="CA", compliance_fields={"province": "ON"})
+    qc = PayrollEmployee(organization_id=organization_id, employee_code="MRT-022", name="Élise Gagnon",
+                         country_code="CA", compliance_fields={"province": "QC"})
+    db.add_all([on, qc])
+    db.commit()
+    for pay_date in (date(2026, 11, 13), date(2026, 11, 27)):
+        run = PayrollRun(organization_id=organization_id, period_label=str(pay_date), period_start=pay_date - timedelta(days=13),
+                         period_end=pay_date, pay_date=pay_date, status="Approved")
+        db.add(run)
+        db.commit()
+        db.add(PayslipItem(payroll_run_id=run.id, employee_id=on.id, organization_id=organization_id,
+                           employee_name=on.name, country_code="CA", gross_pay=2800, social_security=158.59,
+                           employer_social_security=158.59, esi=45.64, employer_esi=63.9, tds=459.85,
+                           federal_income_tax=300, state_income_tax=159.85, net_pay=2135.92, total_deductions=664.08))
+        db.add(PayslipItem(payroll_run_id=run.id, employee_id=qc.id, organization_id=organization_id,
+                           employee_name=qc.name, country_code="CA", gross_pay=2300, social_security=139.95,
+                           employer_social_security=139.95, esi=10.75, employer_esi=15.05, tds=420, federal_income_tax=180,
+                           state_income_tax=240, employer_qc_hsf=38.41, employer_qc_labour_standards=1.38,
+                           net_pay=1729.3, total_deductions=570.7))
+        db.commit()
+    return on, qc
+
+
+def test_ca_rq_return_and_rl1_summary_from_quebec_pay_and_recorded_payments(db, organization):
+    """Canada P2 (2026-12-22, specimen Category A): Revenu Québec return per month and the RL-1 Summary for the year,
+    Québec employees only, payments from the new CA_RQ_REMITTANCE_PAYMENT record; missing RQ number refuses only
+    the report."""
+    from app.modules.payroll import statutory_records as records
+
+    creator = _make_user(db, "creator_rq@test.example.com")
+    approver = _make_user(db, "approver_rq@test.example.com")
+    company = _make_company(db, organization.id, country="CA", tax_identifiers=dict(CA_IDS["tax_identifiers"]))
+    _ca_on_qc_payroll(db, organization.id)
+    rq = _active_ca_report_template(db, creator, approver, "CA-RQ-P2", "CA_RQ_RETURN",
+                                    ("rq_id", "qpp_employee", "hsf", "total_due"))
+
+    report = service.generate_ca_rq_return(db, organization.id, rq.id, 2026, 11).rendered_data
+    sections = {s["key"]: s for s in report["formSections"]}
+    comp = {r["component"]: r for r in sections["components"]["rows"]}
+    assert [c[1] for c in sections["components"]["columns"]] == ["Component", "2026-11-13", "2026-11-27", "Total"]
+    assert comp["QPP – employee (incl. QPP2)"]["total"] == 279.9 and comp["QPIP – employee"]["d0"] == 10.75
+    assert comp["Québec income tax withheld"]["total"] == 480.0          # Québec part only; federal 180 goes to the CRA
+    assert comp["Health Services Fund (employer)"]["total"] == 76.82
+    # 2 x (139.95 + 139.95 + 10.75 + 15.05 + 240 + 38.41 + 1.38) = 1,170.98
+    assert comp["Total"]["total"] == 1170.98 and report["employeeCount"] == 1
+    assert report["employer"] == {"rq_id": "1234567890RS0001", "qpp_employee": 279.9, "hsf": 76.82, "total_due": 1170.98}
+    summary = {r["key"]: r["value"] for r in sections["summary"]["rows"]}
+    assert (summary["dueDate"], summary["paid"], summary["balance"]) == ("2026-12-15", "Not recorded", "Not recorded")
+    assert [w["code"] for w in report["validation"]] == ["RQ_PAYMENT_NOT_RECORDED"]
+
+    records.record(db, organization.id, record_type="CA_RQ_REMITTANCE_PAYMENT", period_key="2026-11",
+                   data={"amount": 1170.98, "paidDate": "2026-12-10", "confirmationNumber": "RQ-77"})
+    paid = service.generate_ca_rq_return(db, organization.id, rq.id, 2026, 11).rendered_data
+    summary = {r["key"]: r["value"] for r in {s["key"]: s for s in paid["formSections"]}["summary"]["rows"]}
+    assert (summary["paid"], summary["balance"]) == (1170.98, 0.0) and paid["validation"] == []
+    assert "RQ-77" in {d["key"]: d["value"] for d in paid["formDetails"]}["paidDetail"]
+    nil = service.generate_ca_rq_return(db, organization.id, rq.id, 2026, 10).rendered_data
+    assert [w["code"] for w in nil["validation"]] == ["NO_QC_PAY"] and nil["employer"]["total_due"] == 0
+
+    rl1s = _active_ca_report_template(db, creator, approver, "CA-RL1S-P2", "CA_RL1_SUMMARY",
+                                      ("total_slips", "qc_income_tax", "balance_due"))
+    built = service.generate_ca_rl1_summary(db, organization.id, rl1s.id, 2026).rendered_data
+    rows = {r["key"]: r["value"] for r in {s["key"]: s for s in built["formSections"]}["summary"]["rows"]}
+    assert (rows["slips"], rows["boxA"], rows["boxC"], rows["boxE"], rows["total"]) == \
+        (1, 4600.0, "Not recorded", 480.0, 1170.98)
+    assert (rows["paid"], rows["balance"]) == (1170.98, 0.0) and built["dueDate"] == "2027-03-01"
+    assert built["employer"] == {"total_slips": 1, "qc_income_tax": 480.0, "balance_due": 0.0}
+    assert {w["code"] for w in built["validation"]} == {"QC_EI_NOT_DEDUCTED"}
+    with pytest.raises(BadRequestException, match="no Québec employee has finalized payroll paid in 2025"):
+        service.generate_ca_rl1_summary(db, organization.id, rl1s.id, 2025)
+
+    company.tax_identifiers = {"bn": "123456789", "payroll_account": "RP0001"}
+    db.commit()
+    with pytest.raises(BadRequestException, match="Revenu Québec identification number isn't set.*Payroll is not affected"):
+        service.generate_ca_rq_return(db, organization.id, rq.id, 2026, 11)
+
+
+def test_ca_rq_payment_and_t4a_records_are_checked(db, organization):
+    """Canada P2/P4 records: Revenu Québec payment (month, no future date) and T4A contractor payment (year, SIN or
+    BN, at least one amount, one per recipient per year)."""
+    from app.modules.payroll import statutory_records as records
+
+    with pytest.raises(BadRequestException, match="remittance month must be written like 2026-11"):
+        records.record(db, organization.id, record_type="CA_RQ_REMITTANCE_PAYMENT", period_key="2026",
+                       data={"amount": 10, "paidDate": "2026-12-01"})
+    with pytest.raises(BadRequestException, match="cannot be in the future"):
+        records.record(db, organization.id, record_type="CA_RQ_REMITTANCE_PAYMENT", period_key="2026-11",
+                       data={"amount": 10, "paidDate": (date.today() + timedelta(days=3)).isoformat()})
+    with pytest.raises(BadRequestException, match="year must be written like 2026"):
+        records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026-11",
+                       data={"recipientName": "Pierre Lavoie", "box048": 8400})
+    with pytest.raises(BadRequestException, match="9-digit SIN or a business number"):
+        records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
+                       data={"recipientName": "Pierre Lavoie", "recipientNumber": "12345", "box048": 8400})
+    with pytest.raises(BadRequestException, match="at least one amount paid"):
+        records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
+                       data={"recipientName": "Pierre Lavoie", "box022": 100})
+    with pytest.raises(BadRequestException, match="province must be a Canadian province"):
+        records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
+                       data={"recipientName": "Pierre Lavoie", "province": "XX", "box048": 8400})
+    saved = records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
+                           data={"recipientName": "Pierre Lavoie", "recipientNumber": "123 456 789",
+                                 "province": "qc", "address": "12 rue Saint-Denis, Montréal", "box048": "8400"})
+    entry = saved["active"][0]["data"]
+    assert (entry["recipientNumber"], entry["province"], entry["box048"], entry["box020"]) == ("123456789", "QC", 8400.0, None)
+    assert saved["options"]["t4aBoxes"]["048"] == "Fees for services"
+    with pytest.raises(BadRequestException, match="already recorded for this recipient and year"):
+        records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
+                       data={"recipientName": "pierre lavoie", "box048": 100})

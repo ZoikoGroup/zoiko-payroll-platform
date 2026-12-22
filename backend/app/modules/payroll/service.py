@@ -12059,6 +12059,13 @@ _REPORT_COMPONENTS_BY_TYPE = {
     "UK_P32": [("employer_info", "Employer Information"), ("totals", "Payments Due for the Tax Year")],
     "UK_P11D": [("employer_info", "Employer Information"), ("totals", "P11D(b) Totals")],
     "CA_T4_SUMMARY": [("employer_info", "Employer Information"), ("totals", "T4 Summary Totals")],
+    # Canada specimen pack (2026-12-22): Revenu Québec return per month, RL-1 Summary / T4A Summary per year, the
+    # CPP / EI reconciliation per year, T4A slips per year.
+    "CA_RQ_RETURN": [("employer_info", "Employer Information"), ("totals", "Amounts Due to Revenu Québec")],
+    "CA_RL1_SUMMARY": [("employer_info", "Employer Information"), ("totals", "RL-1 Summary Totals")],
+    "CA_CPP_EI_RECON": [("employer_info", "Employer Information"), ("totals", "Reconciliation Totals")],
+    "CA_T4A": [("employer_info", "Payer Information"), ("totals", "T4A Totals")],
+    "CA_T4A_SUMMARY": [("employer_info", "Payer Information"), ("totals", "T4A Summary Totals")],
     "UK_PENSION_AE": [
         ("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
         ("contributions", "Pension Contributions"), ("totals", "Run Totals"),
@@ -13890,7 +13897,8 @@ _CATALOG_GENERATORS = {
     ("UK", "UK_PAYE_PAYMENT"): "uk_tax_month",
     ("UK", "UK_STATUTORY_PAY_RECORDS"): "uk_tax_year",
     **{("UK", t): "uk_tax_year" for t in ("UK_P32", "UK_P11D")},
-    ("CA", "CA_T4_SUMMARY"): "ca_year",
+    **{("CA", t): "ca_year" for t in ("CA_T4_SUMMARY", "CA_RL1_SUMMARY", "CA_CPP_EI_RECON", "CA_T4A", "CA_T4A_SUMMARY")},
+    ("CA", "CA_RQ_RETURN"): "ca_month",
     # France (Bugs 24/25, 2026-12-16): the PAS statement per month, the certificat de travail per employee.
     ("FR", "FR_PAS_MONTHLY"): "fr_month",
     ("FR", "FR_CERTIFICAT_TRAVAIL"): "fr_employee",
@@ -20498,6 +20506,94 @@ def generate_ca_t4_summary(db: Session, organization_id: int, report_template_id
                         {"key": "account", "label": "Payroll program account number", "value": account},
                         *built["formDetails"],
                         {"key": "dueDate", "label": "Due", "value": ca_t4_summary_due_date(year).isoformat()}],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+# ── Canada P2 (2026-12-22): Revenu Québec source deductions return + RL-1 Summary ───────────────────────────────
+def _ca_rows_and_provinces(db: Session, organization_id: int, start: date, end: date):
+    """Finalized Canadian payslips paid in [start, end] and each employee's province."""
+    from app.modules.payroll import ca_reports
+
+    rows = report_finalized_payslips(db, organization_id, start, end, country_codes=ca_reports.CA_PAYSLIP_COUNTRY_CODES)
+    provinces = _ca_provinces(db, organization_id, rows) if rows else {}
+    return rows, provinces
+
+
+def generate_ca_rq_return(db: Session, organization_id: int, report_template_id: int, year: int, month: int,
+                          actor_id: Optional[int] = None) -> GeneratedReport:
+    """Revenu Québec source deductions and employer contributions for a month (by pay date): QPP, QPIP and Québec
+    income tax of Québec employees plus the employer's QPP, QPIP, Health Services Fund and labour standards, with the
+    payments recorded under Statutory records. A month with no Québec pay is a nil return, not a refusal."""
+    from app.modules.payroll import ca_reports, statutory_records
+
+    template = _do_month_template(db, report_template_id, "CA_RQ_RETURN", "generate_ca_rq_return")
+    rq_id = ca_reports.require_rq_id("The Revenu Québec return", employer_registration_ids(db, organization_id))
+    start, end = _gy_month_date_range(year, month)
+    rows, provinces = _ca_rows_and_provinces(db, organization_id, start, end)
+    payments = statutory_records.active_records(db, organization_id, "CA_RQ_REMITTANCE_PAYMENT", f"{year}-{month:02d}")
+    built = ca_reports.rq_return_sections(rows, provinces, payments, year, month)
+    amounts = {r["key"]: r["total"] for r in built["formSections"][0]["rows"] if r.get("key")}
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "rq_id": rq_id,
+                  "qpp_employee": amounts["qppEmployee"], "qpp_employer": amounts["qppEmployer"],
+                  "qpip_employee": amounts["qpipEmployee"], "qpip_employer": amounts["qpipEmployer"],
+                  "qc_income_tax": amounts["qcTax"], "hsf": amounts["hsf"], "cnt": amounts["cnt"],
+                  "total_due": built["totalDue"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "month": month, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "employeeCount": built["employeeCount"],
+        "dueDate": ca_reports.remittance_due_date(year, month).isoformat(),
+        "formDetails": [{"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "rqId", "label": "Revenu Québec identification number", "value": rq_id},
+                        *built["formDetails"]],
+        "formSections": built["formSections"],
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), f"{year}-{month:02d}",
+                               rendered, actor_id)
+
+
+def generate_ca_rl1_summary(db: Session, organization_id: int, report_template_id: int, year: int,
+                            actor_id: Optional[int] = None) -> GeneratedReport:
+    """RL-1 Summary for a calendar year: totals of the RL-1 slips, the employer's contributions and the balance against
+    the Revenu Québec payments recorded. Refuses only this report when the RQ number or Québec payroll is missing."""
+    from app.modules.payroll import ca_reports, statutory_records
+
+    template = _do_month_template(db, report_template_id, "CA_RL1_SUMMARY", "generate_ca_rl1_summary")
+    rq_id = ca_reports.require_rq_id("The RL-1 Summary", employer_registration_ids(db, organization_id))
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    rows, provinces = _ca_rows_and_provinces(db, organization_id, start, end)
+    if not any((provinces.get(item.employee_id) or "").upper() == "QC" for item, _r, _w in rows):
+        raise BadRequestException(
+            f"RL-1 Summary can't be produced: no Québec employee has finalized payroll paid in {year}. It is only "
+            "needed when you pay employees who report for work in Québec (province QC on the employee). Payroll is "
+            "not affected."
+        )
+    payments = statutory_records.active_records(db, organization_id, "CA_RQ_REMITTANCE_PAYMENT")
+    built = ca_reports.rl1_summary(rows, provinces, payments, year)
+    t = built["totals"]
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "rq_id": rq_id,
+                  "total_slips": t["slips"], "employment_income": t["boxA"], "qpp_employee": t["boxB"],
+                  "qc_income_tax": t["boxE"], "qpip_employee": t["boxH"], "qpp_employer": t["qppEmployer"],
+                  "qpip_employer": t["qpipEmployer"], "hsf": t["hsf"], "cnt": t["cnt"], "total": t["total"],
+                  "remittances": t["paid"] if t["paid"] != ca_reports.NOT_RECORDED else None,
+                  "balance_due": t["balance"] if t["balance"] != ca_reports.NOT_RECORDED else None}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    due = ca_t4_summary_due_date(year)
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "dueDate": due.isoformat(),
+        "formDetails": [{"key": "year", "label": "Year", "value": str(year)},
+                        {"key": "employer", "label": "Employer", "value": box_values["employer_name"]},
+                        {"key": "rqId", "label": "Revenu Québec identification number", "value": rq_id},
+                        {"key": "dueDate", "label": "Due", "value": due.isoformat()}],
         "formSections": built["formSections"],
         "validation": built["warnings"],
     }

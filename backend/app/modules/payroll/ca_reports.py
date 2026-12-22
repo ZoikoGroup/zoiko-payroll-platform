@@ -521,3 +521,157 @@ def t4_summary(rows: list, provinces: dict, payments: list, year: int) -> dict:
              "rows": monthly, "note": f"Payments come from {PAYMENT_FIX}; months are by pay date."},
         ],
     }
+
+
+# ── P2 (2026-12-22): Revenu Québec source deductions return + RL-1 Summary (specimen Category A) ──────────────────
+# Québec employees only. Same finalized payslips; QPP / QPIP / Québec income tax and the employer's Health Services
+# Fund (HSF) and labour standards (CNT) contributions are what Revenu Québec is owed. Nothing here changes payroll.
+
+RQ_PAYMENT_FIX = "Reports → Canada → Statutory records → Revenu Québec remittance payment"
+_RQ_FIX_LABEL = "Revenu Québec identification number"
+
+# (key, label, how the amount is worked out from a list of Québec payslips)
+RQ_COMPONENTS = [
+    ("qppEmployee", "QPP – employee (incl. QPP2)", lambda items: round(_money(items, "social_security") + _money(items, "cpp2"), 2)),
+    ("qppEmployer", "QPP – employer (incl. QPP2)",
+     lambda items: round(_money(items, "employer_social_security") + _money(items, "employer_cpp2"), 2)),
+    ("qpipEmployee", "QPIP – employee", lambda items: _money(items, "esi")),
+    ("qpipEmployer", "QPIP – employer", lambda items: _money(items, "employer_esi")),
+    ("qcTax", "Québec income tax withheld", lambda items: _money(items, "state_income_tax")),
+    ("hsf", "Health Services Fund (employer)", lambda items: _money(items, "employer_qc_hsf")),
+    ("cnt", "Labour standards contribution – CNT (employer)", lambda items: _money(items, "employer_qc_labour_standards")),
+]
+
+
+def require_rq_id(form_name: str, employer_ids: dict) -> str:
+    """The Revenu Québec identification number the return / RL-1 Summary is filed under; refuses that report (never
+    payroll) with where to add it."""
+    from app.modules.payroll.service import employer_reference_value
+    number = employer_reference_value("ca_rq_identification_number", employer_ids)
+    if not number:
+        raise BadRequestException(
+            f"{form_name} can't be produced: your {_RQ_FIX_LABEL} isn't set. Revenu Québec identifies the employer "
+            f"by it. Add it under {_FIX.format(label=_RQ_FIX_LABEL)}, then generate again. Payroll is not affected."
+        )
+    return number
+
+
+def _qc_rows(rows: list, provinces: dict) -> list:
+    return [(item, run, when) for item, run, when in rows if _is_qc(item, provinces)]
+
+
+def _paid_text(records: list) -> str:
+    return "; ".join(", ".join(filter(None, [f"${float(p.get('amount') or 0):,.2f}", p.get("paidDate"),
+                                              p.get("confirmationNumber")])) for p in records) or NOT_RECORDED
+
+
+def rq_return_sections(rows: list, provinces: dict, payments: list, year: int, month: int) -> dict:
+    """Revenu Québec source deductions and employer contributions for one month (by pay date): the components per
+    pay date, the month's total, the due date (15th of the next month) and the payments recorded for it."""
+    qc = _qc_rows(rows, provinces)
+    by_date: dict = {}
+    for item, _run, when in qc:
+        by_date.setdefault(when, []).append(item)
+    dates = sorted(by_date)
+    columns = [["component", "Component", "text"]] + [[f"d{n}", d.isoformat(), "currency"] for n, d in enumerate(dates)] \
+        + [["total", "Total", "currency"]]
+    all_items = [i for i, _r, _w in qc]
+    table = []
+    for key, label, amount in RQ_COMPONENTS:
+        row = {"component": label, "key": key, "total": amount(all_items)}
+        for n, d in enumerate(dates):
+            row[f"d{n}"] = amount(by_date[d])
+        table.append(row)
+    total_due = round(sum(r["total"] for r in table), 2)
+    total_row = {"component": "Total", "total": total_due}
+    for n in range(len(dates)):
+        total_row[f"d{n}"] = round(sum(r[f"d{n}"] for r in table), 2)
+    table.append(total_row)
+
+    recorded = _payments_by_month(payments).get(f"{year}-{month:02d}") or []
+    paid = round(sum(float(p.get("amount") or 0) for p in recorded), 2) if recorded else None
+    due_date = remittance_due_date(year, month)
+    summary = [
+        {"key": "due", "label": "Amount due to Revenu Québec", "value": total_due, "type": "currency"},
+        {"key": "dueDate", "label": "Due date", "value": due_date.isoformat()},
+        {"key": "paid", "label": "Paid (recorded)", "value": paid if paid is not None else NOT_RECORDED, "type": "currency"},
+        {"key": "balance", "label": "Balance (due – paid)",
+         "value": round(total_due - paid, 2) if paid is not None else NOT_RECORDED, "type": "currency"},
+    ]
+    warnings = []
+    if not qc:
+        warnings.append({"level": "INFO", "code": "NO_QC_PAY",
+                         "message": f"No Québec employee was paid in {date(year, month, 1):%B %Y}: nothing is due to "
+                                    "Revenu Québec for this month (a nil remittance may still be required)."})
+    elif paid is None and total_due:
+        warnings.append({"level": "WARNING", "code": "RQ_PAYMENT_NOT_RECORDED",
+                         "message": f"No Revenu Québec payment is recorded for {year}-{month:02d}. Record it under "
+                                    f"{RQ_PAYMENT_FIX} once paid."})
+    return {
+        "totalDue": total_due, "employeeCount": len({i.employee_id for i in all_items}), "warnings": warnings,
+        "formDetails": [
+            {"key": "remitterType", "label": "Remitter type", "value": "Regular (monthly)"},
+            {"key": "period", "label": "Remittance period", "value": date(year, month, 1).strftime("%B %Y")},
+            {"key": "dueDate", "label": "Due date", "value": due_date.isoformat()},
+            {"key": "paidDetail", "label": "Payments recorded", "value": _paid_text(recorded)},
+        ],
+        "formSections": [
+            {"key": "components", "title": "Source deductions and employer contributions (per pay date)",
+             "kind": "table", "columns": columns, "rows": table,
+             "note": "Québec employees only. Their federal income tax (and EI) is remitted to the CRA on the PD7A."},
+            {"key": "summary", "title": "Remittance summary", "kind": "rows", "rows": summary},
+        ],
+    }
+
+
+def rl1_summary(rows: list, provinces: dict, payments: list, year: int) -> dict:
+    """RL-1 Summary for a calendar year: the totals of the year's RL-1 slips (Québec employees), the employer's QPP,
+    QPIP, HSF and CNT contributions, and the reconciliation with the Revenu Québec payments recorded for the year."""
+    qc = _qc_rows(rows, provinces)
+    items = [i for i, _r, _w in qc]
+    by_employee: dict = {}
+    for item in items:
+        by_employee.setdefault(item.employee_id, []).append(item)
+    slips = []
+    for _eid, mine in sorted(by_employee.items(), key=lambda kv: (kv[1][0].employee_name or "").lower()):
+        slips.append({"employee": mine[0].employee_name, "boxA": _income_tax_money(mine),
+                      "boxB": round(_money(mine, "social_security") + _money(mine, "cpp2"), 2),
+                      "boxE": _money(mine, "state_income_tax"), "boxH": _money(mine, "esi")})
+    totals = {k: round(sum(s[k] for s in slips), 2) for k in ("boxA", "boxB", "boxE", "boxH")}
+    slips.append({"employee": "Total", **totals})
+    amounts = {key: amount(items) for key, _label, amount in RQ_COMPONENTS}
+    total_contributions = round(sum(amounts.values()), 2)
+    year_payments = [p for p in payments if p.period_key.startswith(f"{year}-")]
+    paid = round(sum(float((p.data or {}).get("amount") or 0) for p in year_payments), 2) if year_payments else None
+    lines = [
+        ("slips", "Number of RL-1 slips", len(by_employee), None),
+        ("boxA", "Employment income (box A)", totals["boxA"], "currency"),
+        ("boxB", "QPP contributions – employees (box B)", totals["boxB"], "currency"),
+        ("boxC", "Employment insurance premiums (box C)", NOT_RECORDED, "currency"),
+        ("boxE", "Québec income tax withheld (box E)", totals["boxE"], "currency"),
+        ("boxH", "QPIP premiums – employees (box H)", totals["boxH"], "currency"),
+        ("qppEmployer", "QPP contributions – employer", amounts["qppEmployer"], "currency"),
+        ("qpipEmployer", "QPIP premiums – employer", amounts["qpipEmployer"], "currency"),
+        ("hsf", "Health Services Fund contribution", amounts["hsf"], "currency"),
+        ("cnt", "Labour standards contribution (CNT)", amounts["cnt"], "currency"),
+        ("total", "Total source deductions and contributions", total_contributions, "currency"),
+        ("paid", "Remittances recorded for the year", paid if paid is not None else NOT_RECORDED, "currency"),
+        ("balance", "Balance due (+) / overpayment (–)",
+         round(total_contributions - paid, 2) if paid is not None else NOT_RECORDED, "currency"),
+    ]
+    warnings = [QC_EI_WARNING] if items else []
+    if paid is None and total_contributions:
+        warnings.append({"level": "WARNING", "code": "RQ_PAYMENTS_NOT_RECORDED",
+                         "message": f"No Revenu Québec payments are recorded for {year}, so the balance can't be "
+                                    f"worked out. Record them under {RQ_PAYMENT_FIX}."})
+    return {
+        "totals": {k: v for k, _l, v, _t in lines}, "warnings": warnings,
+        "formSections": [
+            {"key": "summary", "title": "RL-1 Summary", "kind": "rows",
+             "rows": [{"key": k, "label": l, "value": v, **({"type": t} if t else {})} for k, l, v, t in lines]},
+            {"key": "slips", "title": "RL-1 slips", "kind": "table",
+             "columns": [["employee", "Employee", "text"], ["boxA", "Box A", "currency"], ["boxB", "Box B QPP", "currency"],
+                         ["boxE", "Box E tax", "currency"], ["boxH", "Box H QPIP", "currency"]],
+             "rows": slips},
+        ],
+    }

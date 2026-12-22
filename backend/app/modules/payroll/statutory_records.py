@@ -8,6 +8,8 @@ produce, typed in by the payroll operator from the source document:
 - CA_ROE_DETAILS          the ROE facts for one interruption of earnings
 - CA_REMITTANCE_PAYMENT   a payment made to the CRA for a month's source deductions
 - UK_PAYE_PAYMENT         a payment made to HMRC for a tax month's PAYE / NIC (period = tax year, taxMonth in data)
+- CA_RQ_REMITTANCE_PAYMENT a payment made to Revenu Québec for a month's source deductions (2026-12-22)
+- CA_T4A_PAYMENT          fees / commissions / other income paid to a contractor in a calendar year (T4A, 2026-12-22)
 
 Recorded only: a wrong entry is corrected by a reversal row (reverses_id),
 never edited or deleted. Nothing here is read by the tax calculation, and a
@@ -50,7 +52,15 @@ RECORD_TYPES = {
     "CA_ROE_DETAILS": ("CA", True, "last day for which paid, e.g. 2026-11-20"),
     "CA_REMITTANCE_PAYMENT": ("CA", False, "remittance month, e.g. 2026-11"),
     "UK_PAYE_PAYMENT": ("UK", False, "UK tax year, e.g. 2026-27"),
+    "CA_RQ_REMITTANCE_PAYMENT": ("CA", False, "remittance month, e.g. 2026-11"),
+    "CA_T4A_PAYMENT": ("CA", False, "calendar year, e.g. 2026"),
 }
+PAYMENT_RECORD_TYPES = ("CA_REMITTANCE_PAYMENT", "UK_PAYE_PAYMENT", "CA_RQ_REMITTANCE_PAYMENT")
+# T4A boxes a contractor payment can carry (CRA T4A): fees for services, self-employed commissions, other income,
+# income tax deducted.
+T4A_BOXES = {"048": "Fees for services", "020": "Self-employed commissions", "028": "Other income",
+             "022": "Income tax deducted"}
+CA_PROVINCES = ("AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT")
 
 # UK tax months (6th to 5th), for the PAYE payment record's tax-month choice.
 UK_TAX_MONTHS = {str(m): f"M{m:02d} (6 {a} - 5 {b})" for m, (a, b) in enumerate(zip(
@@ -98,9 +108,12 @@ def _check_period(record_type: str, period_key: str) -> str:
         match = UK_TAX_YEAR.fullmatch(key)
         if not match or (int(match.group(1)) + 1) % 100 != int(match.group(2)):
             raise BadRequestException("The tax year must be written like 2026-27.")
-    elif record_type == "CA_REMITTANCE_PAYMENT":
+    elif record_type in ("CA_REMITTANCE_PAYMENT", "CA_RQ_REMITTANCE_PAYMENT"):
         if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", key):
             raise BadRequestException("The remittance month must be written like 2026-11.")
+    elif record_type == "CA_T4A_PAYMENT":
+        if not re.fullmatch(r"20\d{2}", key):
+            raise BadRequestException("The year must be written like 2026.")
     else:
         key = _iso_date(key, "The last day for which paid")
     return key
@@ -141,6 +154,24 @@ def _clean_data(record_type: str, data: dict) -> dict:
             raise BadRequestException("Choose the tax month this payment was for (M01 to M12).")
         return {"taxMonth": int(month), "amount": _amount(data, "amount", "Amount paid to HMRC", positive=True),
                 "paidDate": _iso_date(data.get("paidDate"), "Date paid"), "reference": _text(data, "reference", 40)}
+    if record_type == "CA_T4A_PAYMENT":
+        province = str(data.get("province") or "").strip().upper() or None
+        if province and province not in CA_PROVINCES:
+            raise BadRequestException("The province must be a Canadian province or territory code, e.g. ON or QC.")
+        number = re.sub(r"[\s-]", "", str(data.get("recipientNumber") or ""))
+        if number and not re.fullmatch(r"\d{9}([A-Z]{2}\d{4})?", number.upper()):
+            raise BadRequestException("The recipient's number must be a 9-digit SIN or a business number "
+                                      "(9 digits, optionally followed by a program account like RT0001).")
+        name = _text(data, "recipientName", 120)
+        if not name:
+            raise BadRequestException("The recipient's name is required.")
+        clean = {"recipientName": name, "recipientNumber": number.upper() or None,
+                 "address": _text(data, "address", 300), "province": province}
+        for box, label in T4A_BOXES.items():
+            clean[f"box{box}"] = _amount(data, f"box{box}", f"Box {box} ({label})", required=False)
+        if not any(clean[f"box{b}"] for b in ("048", "020", "028")):
+            raise BadRequestException("Enter at least one amount paid: box 048, 020 or 028.")
+        return clean
     return {"amount": _amount(data, "amount", "Amount remitted", positive=True),
             "paidDate": _iso_date(data.get("paidDate"), "Date paid"),
             "confirmationNumber": _text(data, "confirmationNumber", 40)}
@@ -188,7 +219,8 @@ def list_records(db: Session, organization_id: int, record_type: str, period_key
                                            employee_id)}
     return {"recordType": record_type, "active": [_view(r, names) for r in rows if r.id in active],
             "history": [_view(r, names) for r in rows],
-            "options": {"roeReasonCodes": ROE_REASON_CODES, "p11dSections": P11D_SECTIONS, "ukTaxMonths": UK_TAX_MONTHS},
+            "options": {"roeReasonCodes": ROE_REASON_CODES, "p11dSections": P11D_SECTIONS, "ukTaxMonths": UK_TAX_MONTHS,
+                        "t4aBoxes": T4A_BOXES, "caProvinces": list(CA_PROVINCES)},
             "notes": ["Recorded from your own documents - Zoiko does not file these. A wrong entry is "
                       "corrected by reversing it; nothing is deleted. Payroll never depends on these records."]}
 
@@ -216,7 +248,13 @@ def record(db: Session, organization_id: int, *, record_type: str, period_key: s
             db, organization_id, record_type, period_key, employee_id):
         raise BadRequestException("A record already exists for this employee and period. Reverse it first, "
                                   "then record the corrected one.")
-    if record_type in ("CA_REMITTANCE_PAYMENT", "UK_PAYE_PAYMENT") and date.fromisoformat(clean["paidDate"]) > date.today():
+    if record_type == "CA_T4A_PAYMENT" and any(
+            (r.data.get("recipientNumber") and r.data.get("recipientNumber") == clean["recipientNumber"])
+            or (r.data.get("recipientName") or "").lower() == clean["recipientName"].lower()
+            for r in active_records(db, organization_id, record_type, period_key)):
+        raise BadRequestException("A T4A payment is already recorded for this recipient and year. Reverse it first, "
+                                  "then record the corrected total.")
+    if record_type in PAYMENT_RECORD_TYPES and date.fromisoformat(clean["paidDate"]) > date.today():
         raise BadRequestException("The payment date cannot be in the future.")
     db.add(PayrollStatutoryRecord(organization_id=organization_id, employee_id=employee_id, country=country,
                                   record_type=record_type, period_key=period_key, data=clean, status="RECORDED",

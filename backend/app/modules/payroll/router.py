@@ -5046,6 +5046,36 @@ def generate_ca_t4_summary(
     )
 
 
+@payroll_router.post(
+    "/canada/reports/rq-return", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Revenu Québec source deductions and employer contributions return for a month",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ca_rq_return(
+    data: GYMonthlyReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ca_rq_return(
+        db, current_user.organization_id, data.report_template_id, data.year, data.month, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/canada/reports/rl1-summary", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Québec RL-1 Summary for a calendar year (totals of the RL-1 slips and the balance)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ca_rl1_summary(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ca_rl1_summary(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
 # ── Guyana: GRA Form 5 (monthly PAYE) + NIS Electronic Schedule (monthly)
 # + Form 7B (per-employee, annual) generation (Caribbean forms gap-
 # closure, 2026-09-22).
