@@ -2,7 +2,7 @@
 import { Clock } from "lucide-react";
 import { Toggle } from "../PayrollPolicy/policyUi";
 import { formatMinutes } from "./overtimeView";
-import { OVERTIME_BASE_LABELS } from "./attendancePreview";
+import { overtimeRateText } from "./attendancePreview";
 
 const label = "text-[10px] font-bold uppercase tracking-widest text-foreground-muted";
 
@@ -78,8 +78,7 @@ export default function OvertimeCard({ view, loading, failed, asked, hasTimes, e
             {view.rules.map((r, i) => (
               <dl key={i} className="flex flex-wrap gap-x-6 gap-y-2 text-[12px] text-foreground" data-testid="overtime-rule">
                 {view.rules.length > 1 && <div><dt className={label}>Applies to</dt><dd className="font-semibold">{r.countries.join(", ") || "All"}</dd></div>}
-                <div><dt className={label}>Rate</dt><dd className="font-semibold">{Number(r.multiplier)}x</dd></div>
-                <div><dt className={label}>Paid on</dt><dd className="font-semibold">{OVERTIME_BASE_LABELS[r.base] || r.base}</dd></div>
+                <div><dt className={label}>Rate</dt><dd className="font-semibold">{overtimeRateText(r)}</dd></div>
                 <div>
                   <dt className={label}>Counted</dt>
                   <dd className="font-semibold">

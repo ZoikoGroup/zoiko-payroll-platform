@@ -108,8 +108,10 @@ class _Rules:
             rule, context = ot["rule"], ot["context"]
             overtime.update({
                 "basis": rule["basis"], "dailyThresholdMinutes": rule["dailyThresholdMin"], "weeklyThresholdMinutes": rule["weeklyThresholdMin"],
-                "multiplier": str(rule["tier1Multiplier"]), "minimumMinutes": context["minimum"], "approvalRequired": context["approvalRequired"],
-                "base": overtime_service.overtime_base(self.country(employee), rule, context["_rule_row"], self.policy, None, None, None)[1]})
+                "minimumMinutes": context["minimum"], "approvalRequired": context["approvalRequired"],
+                "rateSource": "country law" if rule["mode"] == "statutory" else "organisation", "currency": rule.get("currency"),
+                **({"multiplier": str(rule["tier1Multiplier"])} if rule["mode"] == "statutory"
+                   else {"hourlyRate": str(rule["hourlyRate"])})})
         return {"country": self.country(employee) or None, "category": calc.category_key(employee.employment_type),
                 "standardDayMinutes": self.standard_day_minutes(employee), "expectedMinutes": calc._setting(cat, "expected_hours") * 60,
                 "minimumMinutes": calc._setting(cat, "minimum_hours") * 60, "graceMinutes": calc._setting(cat, "grace_time_minutes"),

@@ -14,7 +14,6 @@ export const OWN_OVERTIME_COUNTRIES = ["SA", "SG", "HK", "MX", "DE", "JP", "BE",
 // Yearly days an employee starts with when none were set for them (backend: service._DEFAULT_LEAVE_TOTALS, also checked there).
 export const DEFAULT_LEAVE_DAYS = { paid: 20, sick: 12, compOff: 5, unpaid: 10 };
 
-export const MULTIPLIER_CHOICES = [1.25, 1.5, 2];
 
 const isBlank = (v) => v === "" || v === null || v === undefined;
 const trim = (n, digits = 2) => String(Number(Number(n).toFixed(digits)));
@@ -84,19 +83,47 @@ export function changedCategories(categories, savedCategories) {
 
 // ── Overtime ──
 
-// Missing settings that stop overtime from being paid, in words. Empty when overtime is off or complete.
-export function overtimeMissing(rule) {
-  if (!rule?.enabled) return [];
-  return [isBlank(rule.overtimeBasis) && "how it is counted", isBlank(rule.overtimeMultiplier) && "the multiplier"].filter(Boolean);
+// Decimal places a currency's overtime rate may have: whole units for JPY (no minor unit), else 2. Same rule as the payroll rounding
+// (backend overtime.currency_places / service._WHOLE_UNIT_CURRENCIES).
+export const WHOLE_UNIT_CURRENCIES = ["JPY"];
+export const MAX_OVERTIME_RATE = 1000000;
+export const ratePlaces = (currency) => (WHOLE_UNIT_CURRENCIES.includes(String(currency || "").toUpperCase()) ? 0 : 2);
+
+// Why a typed overtime rate per hour is refused, or null when it is fine (blank = no rate, also fine). Mirrors the server's checks.
+export function overtimeRateProblem(value, currency) {
+  if (isBlank(value)) return null;
+  const text = String(value).trim().replace(/,/g, "");
+  if (!/^\d+(\.\d+)?$/.test(text)) return "Enter an amount such as 250 or 250.50 (numbers only).";
+  const n = Number(text);
+  if (!(n > 0)) return "Enter an amount more than 0.";
+  if (n > MAX_OVERTIME_RATE) return `That looks too high (at most ${MAX_OVERTIME_RATE.toLocaleString("en-US")} an hour).`;
+  const places = ratePlaces(currency);
+  const typed = text.includes(".") ? text.split(".")[1].replace(/0+$/, "").length : 0;
+  if (typed > places) return places === 0 ? `${currency} has no decimals: enter a whole amount.` : `Use at most ${places} decimal places.`;
+  return null;
 }
 
-// The same sum payroll does: monthly base / (weekly hours x 52 / 12), full precision, rounded once at the end.
-export function overtimeExample({ monthlyBase = 80000, standardDayMinutes = 480, weeklyDays = 5, multiplier, hours = 2 }) {
-  const m = Number(multiplier);
-  if (isBlank(multiplier) || !Number.isFinite(m) || m <= 0 || !(standardDayMinutes > 0)) return null;
-  const days = weeklyDays >= 1 && weeklyDays <= 7 ? weeklyDays : 5;
-  const hourly = monthlyBase / (((standardDayMinutes / 60) * days * 52) / 12);
-  return { monthlyBase, hourly, hours, multiplier: m, amount: Math.round(hourly * hours * m * 100) / 100 };
+// The rates map to send: blanks dropped, commas removed, codes upper-case. The server formats the amounts.
+export function cleanOvertimeRates(rates) {
+  return Object.fromEntries(Object.entries(rates || {})
+    .filter(([, v]) => !isBlank(v))
+    .map(([c, v]) => [String(c).toUpperCase(), String(v).trim().replace(/,/g, "")]));
+}
+
+// Currencies that still need a rate while overtime is on: [currency]. Only currencies with countries paid at the organisation's rate
+// count (a country paid at its legal multiplier needs none). Empty when overtime is off or every currency has a rate.
+export function overtimeMissing(rule, currencies) {
+  if (!rule?.enabled) return [];
+  const rates = rule.overtimeHourlyRates || {};
+  return (currencies || []).filter((c) => (c.countries || []).length > 0 && isBlank(rates[c.currency])).map((c) => c.currency);
+}
+
+// The same sum payroll does: hours x the rate, rounded once to the currency's places.
+export function overtimeExample({ rate, currency, hours = 5 }) {
+  if (isBlank(rate) || overtimeRateProblem(rate, currency)) return null;
+  const r = Number(String(rate).replace(/,/g, ""));
+  const f = 10 ** ratePlaces(currency);
+  return { rate: r, hours, amount: Math.round(r * hours * f) / f };
 }
 
 export const money = (n) => Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });

@@ -26,8 +26,16 @@ def _policy_context(db: Session, organization_id: int, country: str, rate_map: d
            "approvalRequired": bool(rule_row and rule_row.approval_required), "standardDayMinutes": std["minutes"], "categories": {}}
     out["_rule_row"], out["_policy"] = rule_row, policy
     out["_std"] = std
+    out["currency"] = _payroll_currency(db, organization_id, country)
     cache[key] = out
     return out
+
+
+def _payroll_currency(db: Session, organization_id: int, country: str) -> str:
+    """The currency this country's employees are paid in (the org's currency override for its own country, else the country's): the
+    organisation's overtime rate is looked up in exactly this currency, never converted."""
+    from app.modules.payroll.service import _country_currency_code
+    return (_country_currency_code(db, organization_id, country) or "").upper()
 
 
 def _weekly_days(ctx: dict, employment_type: Optional[str]) -> int:
@@ -46,45 +54,23 @@ def rate_map_strings(rate_map: dict) -> dict:
 def rule_for(db: Session, organization_id: int, country: str, rate_map: dict, employment_type: Optional[str] = None) -> dict:
     from app.modules.payroll import overtime as O
     ctx = _policy_context(db, organization_id, country, rate_map)
-    return O.resolve_rule(country, rate_map, ctx["_rule_row"], ctx["standardDayMinutes"], _weekly_days(ctx, employment_type))
+    return O.resolve_rule(country, rate_map, ctx["_rule_row"], ctx["standardDayMinutes"], _weekly_days(ctx, employment_type),
+                          currency=ctx["currency"])
 
 
 _LOCKED = ("Approved", "Authorized", "Paid", "Closed")
 _CARRY_LOOKBACK_DAYS = 120
 
 
-def _is_da(key: str, label: str) -> bool:
-    k, l = (key or "").strip().lower(), (label or "").strip().lower()
-    return k in ("da", "dearness_allowance", "dearness-allowance") or "dearness" in l
-
-
-# Countries whose payroll engine never reads a Basic split (monthly gross only; DE/JP/ZA treat the whole salary as Basic). Same list as the
-# Basic/HRA section of the Policy page (frontend policyCountryScope.js) - a Basic-based Overtime base saved for one of them falls back to gross.
-NO_BASIC_SPLIT_COUNTRIES = frozenset({"DE", "JP", "ZA", "BS", "BB", "BE", "BR", "KY", "DO", "FR", "GY", "IE", "IT", "JM", "MY", "MX", "NZ", "PL", "PR", "SE", "TT"})
-
-
-def overtime_base(country: str, rule: dict, rule_row, policy, monthly_gross, basic, allowance_items) -> tuple:
-    """(base amount, choice, source). The country engine's fixed base (UAE: Basic Wage) wins; then the policy's 'Overtime base'; the defaults
-    are India = Basic + DA when the pay structure has a DA component else Basic, every other country = monthly gross."""
-    choice, source = None, None
-    if rule.get("baseLock"):
-        choice, source = rule["baseLock"], f"{country} engine: overtime is paid on {rule['baseLock']} wage only"
-    elif getattr(rule_row, "overtime_base", None):
-        choice, source = rule_row.overtime_base, "policy: Overtime base"
-        if choice in ("basic", "basic_da") and country in NO_BASIC_SPLIT_COUNTRIES:
-            choice, source = "gross", f"policy Overtime base '{rule_row.overtime_base}' is not available for {country} (no Basic split) - monthly gross used"
-    elif country == "IN":
-        has_da = any(_is_da(getattr(c, "key", ""), getattr(c, "label", "")) for c in (getattr(policy, "allowance_components", None) or []))
-        choice, source = ("basic_da" if has_da else "basic"), "default for India" + (" (pay structure has a DA component)" if has_da else " (no DA component)")
-    else:
-        choice, source = "gross", "default (monthly gross)"
-    gross, basic = Decimal(str(monthly_gross or 0)), Decimal(str(basic if basic is not None else monthly_gross or 0))
-    if choice == "gross":
-        return gross, choice, source
-    if choice == "basic":
-        return basic, choice, source
-    da = sum((Decimal(str(i["amount"])) for i in (allowance_items or []) if _is_da(i.get("key"), i.get("label"))), ZERO)
-    return basic + da, "basic_da", source
+def statutory_base(rule: dict, monthly_gross, basic) -> tuple:
+    """(base, label) for a STATUTORY rule only (the pack's legal multiplier: ZA, AE): the hourly rate is this monthly base / the divisor.
+    The UAE pays overtime on Basic Wage (rule baseLock); every other statutory country on monthly gross. An organisation-rate rule needs
+    no base: (None, None)."""
+    if rule.get("hourlyRate") is not None:
+        return None, None
+    if rule.get("baseLock") == "basic":
+        return Decimal(str(basic if basic is not None else monthly_gross or 0)), "basic"
+    return Decimal(str(monthly_gross or 0)), "gross"
 
 
 def _calendar_inputs(db: Session, organization_id: int, country: str, policy, start: date, end: date) -> tuple:
@@ -163,9 +149,10 @@ def _carried_units(db: Session, organization_id: int, employee, rule: dict, ctx:
 def policy_overtime(db: Session, organization_id: int, employee, country: str, rate_map: dict, period_start: date, period_end: date,
                     monthly_base: Decimal, basic: Optional[Decimal] = None, allowance_items: Optional[list] = None,
                     run_id: Optional[int] = None) -> tuple:
-    """(amount, facts) of overtime to pay this employee for the period. monthly_base is the monthly gross; `basic` / `allowance_items` feed the
-    policy's Overtime base. (0, {}) when the country's engine owns overtime, overtime is switched off, or there is none;
-    (0, {status: RULE_NOT_CONFIGURED, ...}) when it is on but no rate is configured."""
+    """(amount, facts) of overtime to pay this employee for the period: approved overtime hours x the organisation's hourly rate in the
+    employee's payroll currency (or, where the country pack sets a legal multiplier, monthly base / divisor x that multiplier; monthly_base
+    is the monthly gross, `basic` the UAE Basic Wage). (0, {}) when the country's engine owns overtime, overtime is switched off, or there
+    is none; (0, {status: RULE_NOT_CONFIGURED, ...}) when it is on but no rate is set. `allowance_items` is no longer read."""
     from app.modules.payroll import overtime as O
     from app.modules.payroll.models import PayrollAttendanceRecord
     from app.modules.payroll.policy.models import PayrollOvertimeApproval
@@ -198,15 +185,20 @@ def policy_overtime(db: Session, organization_id: int, employee, country: str, r
             PayrollOvertimeApproval.status == "approved",
             PayrollOvertimeApproval.unit_key >= lo, PayrollOvertimeApproval.unit_key <= period_end).all()
         approved = {f"{r.unit}:{r.unit_key.isoformat()}": int(r.approved_minutes or 0) for r in rows}
-    base, base_choice, base_source = overtime_base(country, rule, ctx["_rule_row"], policy, monthly_base, basic, allowance_items)
+    base, base_choice = statutory_base(rule, monthly_base, basic)
     priced = O.price_overtime(units, rule, base, ctx["approvalRequired"], approved)
+    statutory = rule["mode"] == "statutory"
     facts = {
         "status": "PAID" if priced["amount"] > 0 else ("PENDING_APPROVAL" if priced["pendingMinutes"] else "NONE"),
-        "basis": rule["basis"], "source": rule["source"], "divisor": str(rule["divisor"].quantize(Decimal("0.0001"))), "divisorSource": rule["divisorSource"],
-        "monthlyBase": str(base), "overtimeBase": base_choice, "overtimeBaseSource": base_source,
+        "rateSource": "country law" if statutory else "organisation", "mode": rule["mode"], "currency": rule.get("currency"),
+        "basis": rule["basis"], "source": rule["source"],
+        **({"divisor": str(rule["divisor"].quantize(Decimal("0.0001"))), "divisorSource": rule["divisorSource"],
+            "monthlyBase": str(base), "overtimeBase": base_choice} if statutory else {}),
         "hourlyRate": str(priced["hourlyRate"].quantize(Decimal("0.0001"))),
         "approvalRequired": ctx["approvalRequired"], "minimumMinutes": ctx["minimum"], "pendingMinutes": priced["pendingMinutes"],
         "rounding": priced["rounding"],
+        # The organisation's choice: overtime counts for income tax only (True) or is paid untaxed (False). Never for contributions.
+        "incomeTax": getattr(ctx["_rule_row"], "overtime_income_tax", True) is not False,
         "lines": [{"band": l["band"], "hours": str(l["hours"].quantize(Decimal("0.01"))), "multiplier": str(l["multiplier"].normalize()),
                    "amount": str(l["amount"]), **({"period": l["period"]} if l.get("period") else {})} for l in priced["lines"]],
         "units": [{"unit": u["unit"], "key": u["key"], "overtimeMinutes": u["tier1Minutes"] + u["tier2Minutes"],
@@ -217,20 +209,45 @@ def policy_overtime(db: Session, organization_id: int, employee, country: str, r
     return priced["amount"], facts
 
 
+def overtime_tax_mode(facts: Optional[dict]) -> Optional[str]:
+    """PayrollContext.overtime_tax_mode for the overtime policy_overtime() priced: "INCOME_TAX_ONLY" (the organisation counts it for
+    income tax) or "NOT_TAXED"; None when no policy overtime is paid (nothing to treat - the country's own overtime engines never get
+    here, policy_overtime returns {} for them)."""
+    if not facts or facts.get("status") != "PAID":
+        return None
+    from app.modules.payroll.engine.resolver import OVERTIME_INCOME_TAX_ONLY, OVERTIME_NOT_TAXED
+    return OVERTIME_INCOME_TAX_ONLY if facts.get("incomeTax", True) else OVERTIME_NOT_TAXED
+
+
+def overtime_tax_note(facts: Optional[dict]) -> Optional[str]:
+    """'income tax only' / 'not taxed' / None for the payslip and run line, from the frozen overtime facts (tax = what the calculation
+    did, PayrollResult.overtime_tax). None when overtime was counted as ordinary pay."""
+    applied = ((facts or {}).get("tax") or {}).get("applied")
+    return {"INCOME_TAX_ONLY": "income tax only", "NOT_TAXED": "not taxed"}.get(applied)
+
+
 def overtime_line_label(facts: Optional[dict]) -> str:
-    """'Overtime — 4 h × 23.08 × 1.25' for the payslip / run preview. Overtime carried in from an earlier period is labelled with that period:
-    'Overtime — 4 h × 23.08 × 1.25; Overtime — Nov 2026 — 4 h × 23.08 × 1.25'. Plain 'Overtime' when there is no policy calculation."""
+    """The payslip / run-preview line. Organisation rate: 'Overtime — 5 h × 250.00'. Statutory multiplier: 'Overtime — 4 h × 23.08 × 1.5'.
+    Overtime carried in from an earlier period is labelled with that period: '...; Overtime — Nov 2026 — 2 h × 250.00'. Plain 'Overtime'
+    when there is no policy calculation. The rate shows at the currency's precision (whole units for JPY)."""
     lines = (facts or {}).get("lines") or []
     if not lines:
         return "Overtime"
-    rate = Decimal(facts["hourlyRate"]).quantize(Decimal("0.01"))
+    from app.modules.payroll.overtime import currency_places
+    places = currency_places(facts.get("currency")) if facts.get("mode") == "organisation_rate" else 2
+    rate = Decimal(facts["hourlyRate"]).quantize(Decimal(1).scaleb(-places))
+    flat = facts.get("mode") == "organisation_rate"
     def hours(h):
         return h.rstrip("0").rstrip(".") if "." in h else h
-    own = [f"{hours(l['hours'])} h × {rate} × {l['multiplier']}" for l in lines if not l.get("period")]
+    def part(l):
+        mult = "" if flat and l["multiplier"] == "1" else f" × {l['multiplier']}"
+        return f"{hours(l['hours'])} h × {rate}{mult}"
+    own = [part(l) for l in lines if not l.get("period")]
     out = ["Overtime — " + " + ".join(own)] if own else []
     for period in dict.fromkeys(l["period"] for l in lines if l.get("period")):
-        out.append(f"Overtime — {period} — " + " + ".join(f"{hours(l['hours'])} h × {rate} × {l['multiplier']}" for l in lines if l.get("period") == period))
-    return "; ".join(out)
+        out.append(f"Overtime — {period} — " + " + ".join(part(l) for l in lines if l.get("period") == period))
+    note = overtime_tax_note(facts)
+    return "; ".join(out) + (f" ({note})" if note else "")
 
 
 # ── Approvals (Attendance > Overtime) ────────────────────────────────────

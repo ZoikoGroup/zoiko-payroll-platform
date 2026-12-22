@@ -10,6 +10,7 @@ lives in the resolved strategy.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import uuid
 from decimal import Decimal
@@ -79,7 +80,7 @@ def calculate_payroll(
 
     strategy = resolve_strategy(calculation_mode)
     try:
-        result = strategy.calculate(ctx)
+        result = _calculate_with_overtime_treatment(strategy, ctx)
     except Exception:
         logger.warning(
             "[payroll-calc trace_id=%s] country=%s mode=%s failed",
@@ -88,6 +89,71 @@ def calculate_payroll(
         raise
     result.trace_id = ctx.trace_id
     return result
+
+
+OVERTIME_INCOME_TAX_ONLY = "INCOME_TAX_ONLY"
+OVERTIME_NOT_TAXED = "NOT_TAXED"
+
+# Per country: the PayrollResult fields that ARE its income tax (taken from the calculation WITH overtime when the organisation counts
+# overtime for income tax; everything else comes from the calculation without it). The first field is the income-tax amount inside the
+# employee's total deductions; the rest are its breakdown and its year-to-date / projection facts, kept consistent with that amount.
+# A country not listed here has overtime counted as ordinary pay when the switch is on (its list is still to be added) and untaxed when
+# it is off.
+OVERTIME_INCOME_TAX_FIELDS: dict[str, tuple[str, ...]] = {
+    "IN": ("tds", "annual_tax", "surcharge", "cess", "taxable_income_annual", "in_calculation_snapshot"),
+    "UK": ("tds", "annual_tax", "taxable_income_annual"),
+    "US": ("tds", "federal_income_tax", "state_income_tax", "local_tax", "annual_tax", "taxable_income_annual"),
+    "CA": ("tds", "federal_income_tax", "state_income_tax", "local_tax", "annual_tax", "taxable_income_annual",
+           "option2_cumulative_gross_after", "option2_periods_elapsed_after",
+           "option2_federal_tax_withheld_after", "option2_provincial_tax_withheld_after"),
+    "AU": ("tds", "annual_tax", "taxable_income_annual"),
+}
+
+
+def overtime_income_tax_supported(country: str | None) -> bool:
+    """True when the country's income tax can take overtime on its own (OVERTIME_INCOME_TAX_FIELDS lists it)."""
+    c = (country or "").strip().upper()
+    return ("UK" if c == "GB" else c) in OVERTIME_INCOME_TAX_FIELDS
+
+
+def _calculate_with_overtime_treatment(strategy: PayrollStrategy, ctx: PayrollContext) -> PayrollResult:
+    """strategy.calculate(ctx), with policy overtime kept out of statutory contributions (ctx.overtime_tax_mode).
+
+    Nothing changes when there is no overtime or no mode. Otherwise the country is calculated on the REGULAR pay (overtime taken out of
+    gross): every contribution, levy, year-to-date total and the unpaid-leave day rate come from that. The overtime is then added to gross
+    and to net pay. INCOME_TAX_ONLY also calculates the pay WITH overtime and takes only the income-tax fields from it, so the income tax
+    is the country's own tax on the month's full pay; the difference is the only extra deduction. NOT_TAXED adds nothing. A country whose
+    income-tax fields are not listed yet keeps the plain calculation (overtime counted as ordinary pay) under INCOME_TAX_ONLY."""
+    mode = ctx.overtime_tax_mode
+    overtime = ctx.overtime or Decimal("0")
+    country = (ctx.country or "").strip().upper()
+    country = "UK" if country == "GB" else country
+    fields = OVERTIME_INCOME_TAX_FIELDS.get(country)
+    if overtime <= 0 or mode not in (OVERTIME_INCOME_TAX_ONLY, OVERTIME_NOT_TAXED) or (mode == OVERTIME_INCOME_TAX_ONLY and not fields):
+        result = strategy.calculate(ctx)
+        if overtime > 0 and mode == OVERTIME_INCOME_TAX_ONLY:
+            result.overtime_tax = {"mode": mode, "overtime": str(overtime), "applied": "ORDINARY_PAY",
+                                   "reason": f"{country}: overtime counted as ordinary pay (income-tax-only treatment not available yet)"}
+        return result
+
+    regular = strategy.calculate(dataclasses.replace(ctx, gross=ctx.gross - overtime, overtime=Decimal("0"), overtime_tax_mode=None))
+    extra_tax = Decimal("0")
+    facts = {"mode": mode, "overtime": str(overtime), "incomeTaxWithoutOvertime": str(regular.tds or Decimal("0"))}
+    if mode == OVERTIME_INCOME_TAX_ONLY:
+        with_overtime = strategy.calculate(dataclasses.replace(ctx, overtime_tax_mode=None))
+        extra_tax = (with_overtime.tds or Decimal("0")) - (regular.tds or Decimal("0"))
+        for field in fields:
+            setattr(regular, field, getattr(with_overtime, field))
+        facts["incomeTaxWithOvertime"] = str(with_overtime.tds or Decimal("0"))
+    facts["overtimeIncomeTax"] = str(extra_tax)
+    facts["applied"] = mode
+
+    regular.gross = (regular.gross or Decimal("0")) + overtime
+    regular.overtime = overtime
+    regular.total_deductions = (regular.total_deductions or Decimal("0")) + extra_tax
+    regular.net_pay = max(_round2((regular.net_pay or Decimal("0")) + overtime - extra_tax), Decimal("0"))
+    regular.overtime_tax = facts
+    return regular
 
 
 def build_context_from_employee(

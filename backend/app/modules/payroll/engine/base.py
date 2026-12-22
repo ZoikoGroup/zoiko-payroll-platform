@@ -42,6 +42,11 @@ class PayrollContext:
     special_allowance: Decimal = Decimal("0")
     overtime: Decimal = Decimal("0")
     additional_compensation: Decimal = Decimal("0")
+    # How the policy's overtime (ctx.overtime, inside ctx.gross) is treated - set by the payroll run / preview for countries whose overtime
+    # comes from Payroll Policy (never for those with their own overtime engine): "INCOME_TAX_ONLY" = it counts for the country's income
+    # tax only, "NOT_TAXED" = it counts for nothing. None = it is ordinary pay, counted everywhere (manual items, country-engine overtime).
+    # resolver.calculate_payroll does the work; the country calculators never read it.
+    overtime_tax_mode: str = None
 
     # Attendance (fixed 30-day model)
     unpaid_leave_days: int = 0
@@ -1284,6 +1289,9 @@ class PayrollResult:
     special_allowance: Decimal = Decimal("0")
     overtime: Decimal = Decimal("0")
     additional_compensation: Decimal = Decimal("0")
+    # What resolver.calculate_payroll did with policy overtime (None when there was none to treat): {mode, overtime,
+    # incomeTaxWithoutOvertime, incomeTaxWithOvertime, overtimeIncomeTax, applied}. Frozen on the payslip's overtime_calculation.
+    overtime_tax: dict = None
 
     # Employee-side deductions
     employee_pf: Decimal = Decimal("0")

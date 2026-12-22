@@ -37,15 +37,16 @@ def test_custom_name_never_overwritten(db, organization):
     assert p.name == "My own name"
 
 
-def test_overtime_base_basic_falls_back_to_gross_where_no_basic_split():
-    from types import SimpleNamespace as NS
-    from app.modules.payroll.overtime_service import overtime_base
+def test_statutory_overtime_base_is_gross_or_the_laws_basic_and_none_for_an_organisation_rate():
+    """The policy 'Overtime base' (Basic / Basic + DA / gross) is gone: an organisation rate needs no base; only a legal multiplier
+    (ZA, AE) is priced from the monthly base, the UAE on Basic Wage."""
+    from app.modules.payroll.overtime_service import statutory_base
 
-    row = NS(overtime_base="basic")
-    b, choice, source = overtime_base("FR", {}, row, NS(allowance_components=[]), 3500, 2000, [])
-    assert choice == "gross" and float(b) == 3500 and "not available for FR" in source
-    b, choice, _ = overtime_base("IN", {}, row, NS(allowance_components=[]), 3500, 2000, [])
-    assert choice == "basic" and float(b) == 2000  # India unchanged
+    assert statutory_base({"hourlyRate": 250}, 3500, 2000) == (None, None)
+    b, choice = statutory_base({"hourlyRate": None, "baseLock": None}, 3500, 2000)
+    assert choice == "gross" and float(b) == 3500
+    b, choice = statutory_base({"hourlyRate": None, "baseLock": "basic"}, 3500, 2000)
+    assert choice == "basic" and float(b) == 2000
 
 
 def test_display_name_is_the_org_name_even_for_a_legacy_default(db, organization):

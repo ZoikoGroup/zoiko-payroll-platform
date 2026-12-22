@@ -1,9 +1,9 @@
 // Overtime UI: policy rate section, the overtime card in Bulk, the sheet's OT columns, the review list, run-preview earning line.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, money, overtimeExample, overtimeMissing } from "../src/modules/payroll/PayrollPolicy/policyMath.js";
+import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, cleanOvertimeRates, overtimeExample, overtimeMissing, overtimeRateProblem, ratePlaces } from "../src/modules/payroll/PayrollPolicy/policyMath.js";
 import { formatMinutes, pendingDecisions, rowKey } from "../src/modules/payroll/Attendance/overtimeView.js";
-import { approvalsFromSheet, overtimeCardView, overtimeOverride, previewBatches, previewInBatches, problemRows, waitingMinutes } from "../src/modules/payroll/Attendance/attendancePreview.js";
+import { approvalsFromSheet, overtimeCardView, overtimeOverride, overtimeRateText, previewBatches, previewInBatches, problemRows, waitingMinutes } from "../src/modules/payroll/Attendance/attendancePreview.js";
 import { overtimeApprovedCell, overtimeCellMinutes, parseAttendanceWorkbook } from "../src/modules/payroll/Attendance/uploadParser.js";
 import { buildAttendanceTemplate } from "../src/modules/payroll/Attendance/uploadTemplate.js";
 import * as XLSX from "xlsx";
@@ -13,13 +13,22 @@ const att = read("../src/modules/payroll/Attendance/AttendancePage.jsx");
 const runs = read("../src/modules/payroll/PayRollRuns/RunsTable.jsx");
 const svc = read("../src/service/payrollService.js");
 
-assert.ok(pol.includes('data-testid="overtime-rate"') && pol.includes("overtimeMultiplier") && pol.includes("Set an overtime rate"));
-assert.ok(pol.includes('data-testid="overtime-base"') && pol.includes("overtimeBase: payload.overtimeRule.overtimeBase || null"), "Overtime base selectable, blank = default");
-assert.ok(pol.includes("overtimeBasis: payload.overtimeRule.overtimeBasis || null"), "blank basis clears to null, never a guess");
+assert.ok(pol.includes('data-testid="overtime-rate"') && pol.includes("Overtime payment rate per hour") && pol.includes("overtimeHourlyRates: cleanOvertimeRates(overtimeHourlyRates)"));
+for (const gone of ["overtimeMultiplier", "overtimeBasis", "overtimeBase", "overtimeTier2", "Counted per", "Hourly rate taken from", "MULTIPLIER_CHOICES", "Custom overtime multiplier"]) {
+  assert.ok(!pol.includes(gone), `removed from the Policy screen: ${gone}`);
+}
+assert.ok(pol.includes("policy.overtimeRateCurrencies") && pol.includes("getCurrencySymbol(currency)"), "one rate per payroll currency, from the server, with its symbol");
+assert.ok(pol.includes('data-testid="overtime-law-countries"'), "countries paid at their legal multiplier are named");
+assert.ok(pol.includes("overtimeIncomeTax: overtimeIncomeTax !== false"), "the switch is saved");
+assert.ok(pol.includes('data-testid="overtime-income-tax"') && pol.includes("rule.overtimeIncomeTax !== false") && pol.includes("onChange({ overtimeIncomeTax: v })"), "income tax on overtime switch, on by default");
+assert.ok(pol.includes("never include overtime") && pol.includes('data-testid="overtime-tax-warning"') && pol.includes('data-testid="overtime-ordinary-pay"'), "contributions note, legal warning, countries still on ordinary pay");
 assert.ok(!att.includes('id: "overtime"') && att.includes("<OvertimeReview") && att.includes("<OvertimeCard") && readFileSync(new URL("../src/modules/payroll/Attendance/Summary/SummaryTab.jsx", import.meta.url), "utf8").includes('data-testid="summary-review-overtime"'), "review opens from the Bulk card and from Summary, not from a tab");
 assert.ok(att.includes('data-testid="records-overtime"') && att.includes('"Overtime Hours": overtime'), "Records shows and exports overtime");
 assert.ok(svc.includes('"/api/payroll/overtime/decisions"') && svc.includes('"/api/payroll/overtime"'));
 assert.ok(runs.includes('data-testid="overtime-line"') && runs.includes("emp.overtimeLabel"), "run preview shows its own overtime line");
+const detail = read("../src/modules/payroll/PayRollRuns/RunDetailPage.jsx");
+assert.ok(detail.includes("monthlyExtra: Number(e.overtime) || 0") && runs.includes("Number(emp.monthlyGross) - (Number(emp.overtime) || 0)") && runs.includes("fmtCurrencyLocal(grossShown, empFmt)"),
+  "overtime is shown in Extra / Benefits after the regular monthly gross, never twice");
 
 assert.equal(formatMinutes(150), "2 h 30 min");
 const items = [
@@ -29,14 +38,24 @@ const items = [
 const sel = new Set(items.map(rowKey));
 assert.deepEqual(pendingDecisions(items, sel, "approve"), [{ employeeId: 1, unit: "day", key: "2026-01-05", action: "approve", overtimeMinutes: 120 }], "bulk approve touches pending rows only");
 
-// Policy > Leave & Overtime: the live example is payroll's own sum, and a missing setting is named.
-const ex = overtimeExample({ multiplier: "1.5" });
-assert.equal(money(ex.hourly), "461.54"); assert.equal(money(ex.amount), "1,384.62");
-assert.equal(money(overtimeExample({ multiplier: 2, standardDayMinutes: 420, weeklyDays: 6, monthlyBase: 42000 }).hourly), "230.77");
-for (const bad of ["", null, "0", "-1", "x"]) assert.equal(overtimeExample({ multiplier: bad }), null);
-assert.deepEqual(overtimeMissing({ enabled: true, overtimeBasis: null, overtimeMultiplier: "" }), ["how it is counted", "the multiplier"]);
-assert.deepEqual(overtimeMissing({ enabled: true, overtimeBasis: "daily", overtimeMultiplier: "1.5" }), []);
-assert.deepEqual(overtimeMissing({ enabled: false }), [], "nothing is missing while overtime is off");
+// Policy > Leave & Overtime: the live example is payroll's own sum (hours x rate, rounded once), and a missing rate is named by currency.
+assert.deepEqual(overtimeExample({ rate: "250", currency: "INR" }), { rate: 250, hours: 5, amount: 1250 }, "spec example: 5 h x 250 = 1,250");
+assert.equal(overtimeExample({ rate: "250.50", currency: "INR", hours: 2.5 }).amount, 626.25);
+assert.equal(overtimeExample({ rate: "1500", currency: "JPY", hours: 0.5 + 1 / 60 }).amount, 775);
+for (const bad of ["", null, "0", "-1", "x", "12.345"]) assert.equal(overtimeExample({ rate: bad, currency: "INR" }), null, String(bad));
+assert.deepEqual([ratePlaces("INR"), ratePlaces("jpy"), ratePlaces("GBP")], [2, 0, 2]);
+for (const ok of ["250", "250.5", "250.50", "1,250.75", " 12 ", "1000000"]) assert.equal(overtimeRateProblem(ok, "INR"), null, ok);
+for (const [bad, cur, msg] of [["-5", "INR", /numbers only/], ["0", "INR", /more than 0/], ["abc", "INR", /numbers only/], ["1e3", "INR", /numbers only/],
+  ["12.345", "INR", /2 decimal/], ["10.5", "JPY", /whole amount/], ["1000001", "INR", /too high/]]) assert.match(overtimeRateProblem(bad, cur), msg, bad);
+assert.equal(overtimeRateProblem("", "INR"), null, "blank = no rate");
+assert.deepEqual(cleanOvertimeRates({ inr: "1,250.50", GBP: "", JPY: " 1500 " }), { INR: "1250.50", JPY: "1500" });
+const currencies = [{ currency: "INR", countries: ["IN"], lawCountries: [] }, { currency: "ZAR", countries: [], lawCountries: ["ZA"] }, { currency: "GBP", countries: ["UK"], lawCountries: [] }];
+assert.deepEqual(overtimeMissing({ enabled: true, overtimeHourlyRates: { INR: "250" } }, currencies), ["GBP"], "ZA follows its law, so ZAR needs no rate");
+assert.deepEqual(overtimeMissing({ enabled: true, overtimeHourlyRates: { INR: "250", GBP: "12" } }, currencies), []);
+assert.deepEqual(overtimeMissing({ enabled: false }, currencies), [], "nothing is missing while overtime is off");
+assert.equal(overtimeRateText({ rateSource: "organisation", currency: "INR", hourlyRate: "250.00" }), "\u20B9250 per hour");
+assert.equal(overtimeRateText({ rateSource: "organisation", currency: "GBP", hourlyRate: "12.50" }), "\u00A312.5 per hour");
+assert.equal(overtimeRateText({ rateSource: "country law", multiplier: "1.5" }), "1.5x (country law)");
 assert.ok(pol.includes("last 120 days") && pol.includes('data-testid="overtime-not-set"') && pol.includes('data-testid="overtime-example"'));
 
 // Facts shown on the screen are the server's.
@@ -46,7 +65,7 @@ const totals = read("../../backend/app/modules/payroll/service.py").match(/_DEFA
 assert.deepEqual(JSON.parse(totals), DEFAULT_LEAVE_DAYS);
 
 // ── Overtime card: what is shown and what a generated row carries ──
-const rule = (overtime, extra = {}) => ({ country: "IN", standardDayMinutes: 480, overtime: { state: "ON", basis: "daily", dailyThresholdMinutes: 480, weeklyThresholdMinutes: null, multiplier: "1.5", base: "basic", minimumMinutes: 30, approvalRequired: true, ...overtime }, ...extra });
+const rule = (overtime, extra = {}) => ({ country: "IN", standardDayMinutes: 480, overtime: { state: "ON", basis: "daily", dailyThresholdMinutes: 480, weeklyThresholdMinutes: null, rateSource: "organisation", currency: "INR", hourlyRate: "250.00", minimumMinutes: 30, approvalRequired: true, ...overtime }, ...extra });
 const view = (groups, workedMinutes, minutes = null) => overtimeCardView({ groups, workedMinutes, minutes });
 let v = view([rule()], 540);
 assert.deepEqual([v.state, v.suggested, v.counted, v.belowMinimum, v.approvalRequired], ["on", 60, 60, false, true]);
@@ -62,7 +81,7 @@ for (const [state, shown] of [["OFF", "off"], ["RULE_NOT_CONFIGURED", "not_set"]
   assert.equal(v.state, shown);
   assert.equal(overtimeOverride(v, false), undefined, `${state}: nothing is sent, so a saved value is kept`);
 }
-v = view([rule(), rule({}, { country: "AU" }), rule({ state: "COUNTRY_MANAGED" }, { country: "SA" }), rule({ multiplier: "2" }, { country: "AE" })], 540);
+v = view([rule(), rule({}, { country: "AU" }), rule({ state: "COUNTRY_MANAGED" }, { country: "SA" }), rule({ rateSource: "country law", multiplier: "1.25", hourlyRate: undefined, currency: "AED" }, { country: "AE" })], 540);
 assert.deepEqual([v.managed, v.rules.map((r) => r.countries)], [["SA"], [["IN", "AU"], ["AE"]]], "one line per different rule");
 
 // ── Preview requests: an employee is never split, and the answers keep the caller's row numbers ──

@@ -9229,7 +9229,6 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
-    "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -9498,7 +9497,6 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
-    "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -11707,10 +11705,8 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
-    "payroll_employees",
     "payroll_jp_social_insurance_events",
     "payroll_mx_annual_isr_adjustments",
-    "payroll_mx_run_corrections",
     "payslip_items"
    ],
    "overridden": false
@@ -21812,7 +21808,6 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
-    "payroll_mx_annual_isr_adjustments",
     "payroll_mx_ptu_allocations",
     "payroll_mx_terminations",
     "payroll_ni_relief_facts",
@@ -22080,7 +22075,6 @@
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
     "payroll_mx_annual_isr_adjustments",
-    "payroll_mx_run_corrections",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -22492,9 +22486,7 @@
    "retired_reason": null,
    "note": null,
    "scan_worker_tables": [
-    "payroll_employees",
     "payroll_mx_annual_isr_adjustments",
-    "payroll_mx_run_corrections",
     "payslip_items"
    ],
    "overridden": false
@@ -23175,7 +23167,6 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
-    "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -23542,7 +23533,6 @@
     "payroll_ie_myfuturefund_statuses",
     "payroll_ie_rpn_snapshots",
     "payroll_leave_requests",
-    "payroll_mx_annual_isr_adjustments",
     "payroll_ni_relief_facts",
     "payroll_overtime_approvals",
     "payroll_pr_withholding_certificates",
@@ -24106,7 +24096,6 @@
    "scan_worker_tables": [
     "payroll_employees",
     "payroll_mx_annual_isr_adjustments",
-    "payroll_mx_run_corrections",
     "payroll_za_eti_ledger",
     "payslip_items"
    ],
@@ -24728,9 +24717,7 @@
    "note": null,
    "scan_worker_tables": [
     "organization_ytd_accumulators",
-    "payroll_employees",
     "payroll_mx_annual_isr_adjustments",
-    "payroll_mx_run_corrections",
     "payroll_ytd_accumulators",
     "payslip_items"
    ],
@@ -27908,10 +27895,7 @@
    "retired_reason": null,
    "note": "verified synthetic: replays tests/fixtures JSON cases (run_golden_test_certification)",
    "scan_worker_tables": [
-    "payroll_employees",
-    "payroll_mx_annual_isr_adjustments",
-    "payroll_mx_run_corrections",
-    "payslip_items"
+    "payroll_mx_annual_isr_adjustments"
    ],
    "overridden": true
   },
@@ -30077,9 +30061,7 @@
    "field_classes": [],
    "retired_reason": null,
    "note": "verified synthetic: runs golden fixtures; returns pass/fail counts",
-   "scan_worker_tables": [
-    "payroll_mx_annual_isr_adjustments"
-   ],
+   "scan_worker_tables": [],
    "overridden": true
   },
   {
@@ -33361,9 +33343,7 @@
    "field_classes": [],
    "retired_reason": null,
    "note": "verified synthetic: same golden-vector harness as HK; pass/fail counts only",
-   "scan_worker_tables": [
-    "payroll_mx_annual_isr_adjustments"
-   ],
+   "scan_worker_tables": [],
    "overridden": true
   },
   {
@@ -33378,9 +33358,7 @@
    "retired_reason": "statutory action is tenant-run (ZP-PRIV decision 3)",
    "note": "payslip correction moves to the tenant (decision 3)",
    "scan_worker_tables": [
-    "payroll_employees",
     "payroll_mx_annual_isr_adjustments",
-    "payroll_mx_run_corrections",
     "payslip_items"
    ],
    "overridden": true
@@ -34443,10 +34421,7 @@
    "retired_reason": null,
    "note": "verified aggregate: returns case pass/fail counts, no worker rows",
    "scan_worker_tables": [
-    "payroll_employees",
-    "payroll_mx_annual_isr_adjustments",
-    "payroll_mx_run_corrections",
-    "payslip_items"
+    "payroll_mx_annual_isr_adjustments"
    ],
    "overridden": true
   },

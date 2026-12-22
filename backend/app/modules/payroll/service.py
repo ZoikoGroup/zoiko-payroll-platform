@@ -27050,6 +27050,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                                          attendance_by_employee.get(emp.id, []) if period_start and period_end else None)
                    if emp_country == "SG" else {}),
             )
+            # Policy overtime counts for income tax only, or for nothing (organisation's choice) - never for contributions.
+            from app.modules.payroll.overtime_service import overtime_tax_mode as _overtime_tax_mode
+            ctx.overtime_tax_mode = _overtime_tax_mode(_ot_facts)
             if switzerland_attrs is not None:
                 _switzerland_service.apply_ch_context(ctx, switzerland_attrs)
             try:
@@ -27141,8 +27144,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "perDaySalary": float(calc.per_day_salary),
                 "monthlyGross": float(calc.gross),
                 "overtime": float(calc.overtime or 0),
-                "overtimeCalculation": _ot_facts or None,
-                "overtimeLabel": _overtime_line_label(_ot_facts) if (calc.overtime or 0) else None,
+                "overtimeCalculation": ({**_ot_facts, "tax": calc.overtime_tax} if _ot_facts and calc.overtime_tax else _ot_facts) or None,
+                "overtimeLabel": (_overtime_line_label({**_ot_facts, "tax": calc.overtime_tax} if calc.overtime_tax else _ot_facts)
+                                  if (calc.overtime or 0) else None),
                 "allowanceItems": [{"key": i["key"], "label": i["label"], "amount": float(i["amount"])} for i in allowance_items],
                 "monthlyTax": float(income_tax),
                 # Canada: the parts of monthlyTax, so the run can show Federal and
@@ -32909,6 +32913,9 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         **sg_overtime_inputs,
         **hk_inputs,
     )
+    # Policy overtime counts for income tax only, or for nothing (organisation's choice) - never for contributions.
+    from app.modules.payroll.overtime_service import overtime_tax_mode as _overtime_tax_mode
+    ctx.overtime_tax_mode = _overtime_tax_mode(policy_overtime_facts)
     # SG-045: the value in force for this wage month, not today's.
     for key, column in _SG_STATUTORY_FACTS:
         if column and key in sg_month_facts:
@@ -32972,6 +32979,8 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         _build_overlay_tax_snapshot(state_rate_map, state_slabs, employer_tax_profiles, reciprocity, locality_rate)
     )
     if policy_overtime_facts:
+        if result.overtime_tax:
+            policy_overtime_facts = {**policy_overtime_facts, "tax": result.overtime_tax}
         tax_snapshot["tax_rule_snapshot"]["overtime_calculation"] = policy_overtime_facts
 
     return {
