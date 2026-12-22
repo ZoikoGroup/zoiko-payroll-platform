@@ -3886,6 +3886,43 @@ def test_seed_new_version_leaves_reviewed_retired_and_hand_edited_templates_alon
     assert "SKIP IN-FORM-122 v2.0 — a Draft edited by a person" in out
 
 
+def test_seed_one_country_at_a_time_for_the_github_seed_workflow(db, monkeypatch, capsys):
+    """GitHub "Seed report templates" workflow: --country IN seeds only India's five forms and dates (Draft),
+    --country UK only the UK (with its P11D date, not Canada's), a re-run writes nothing new and an unknown code
+    stops with the list of choices."""
+    from sqlalchemy.orm import sessionmaker
+    from app.modules.payroll.models import ReportTemplate, StatutoryFilingCalendar as FilingCalendarEntry
+    from scripts import seed_statutory_report_templates as seed
+
+    monkeypatch.setattr(seed, "SessionLocal", sessionmaker(bind=db.get_bind()))   # never the configured database
+
+    def countries():
+        db.expire_all()
+        return ({t.jurisdiction_country for t in db.query(ReportTemplate).all()},
+                {c.jurisdiction_country for c in db.query(FilingCalendarEntry).all()})
+
+    seed.run_country("in")
+    templates, dates = countries()
+    assert templates == {"IN"} and dates == {"IN"}
+    keys = {t.template_key for t in db.query(ReportTemplate).filter(ReportTemplate.jurisdiction_country == "IN")}
+    assert {"IN-FORM-122", "IN-FORM-123", "IN-FORM-124", "IN-FORM-130", "IN-FORM-138"} <= keys
+    assert {t.status for t in db.query(ReportTemplate).all()} == {"Draft"}
+    counts = (db.query(ReportTemplate).count(), db.query(FilingCalendarEntry).count())
+
+    seed.run_country("IN")                                        # idempotent: nothing added
+    assert (db.query(ReportTemplate).count(), db.query(FilingCalendarEntry).count()) == counts
+
+    seed.run_country("UK")
+    templates, dates = countries()
+    assert templates == {"IN", "UK"} and dates == {"IN", "UK"}  # Canada's PD7A / T4 dates stay out
+    assert {"UK-P60", "UK-EPS-FPS-SUMMARY"} <= {t.template_key for t in db.query(ReportTemplate)
+                                               .filter(ReportTemplate.jurisdiction_country == "UK")}
+
+    with pytest.raises(ValueError, match="No seed for country 'XX'"):
+        seed.run_country("xx")
+    assert "Seeding IN only..." in capsys.readouterr().out
+
+
 def test_uk_specimen_p60_ni_bands_statutory_pay_and_p45_guidance(db, organization):
     """UK specimen pack: the P60's NI earnings bands come from each payslip against that month's LEL / PT / UEL
     (559 / 1,048 / 4,189), statutory payments read "Nil" when there are none, and the P45 carries the employee guidance."""

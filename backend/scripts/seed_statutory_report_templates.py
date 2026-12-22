@@ -996,6 +996,76 @@ def _bs_templates():
     ]
 
 
+def seed_uk(db):
+    """UK: P60, the EPS/FPS summary, the specimen FPS / EPS / P45 / PAYE payment / pension / statutory pay
+    templates and the UK due dates (all Draft). Canada's dates are seeded separately by run()."""
+    print("Seeding UK P60 (End of Year Certificate, per-employee)...")
+    _seed_template(
+        db, template_key="UK-P60", name="P60 - End of Year Certificate", report_type="P60",
+        country="UK", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+                ("employer_paye_reference", "Employer PAYE Reference", "text", "EMPLOYER_PROFILE", "paye_reference", None),
+            ]),
+            ("employee_info", "Employee Information", [
+                ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
+                ("nino", "National Insurance Number", "text", "PAYROLL_EMPLOYEE", "nino", None),
+            ]),
+            ("earnings", "Earnings", [
+                ("gross_pay", "Total Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
+            ]),
+            ("tax", "Tax", [
+                ("paye", "PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
+            ]),
+            ("contributions", "National Insurance", [
+                ("ni_employee", "National Insurance (Employee)", "currency", "PAYSLIP_ITEM", "ni_employee", None),
+            ]),
+            ("employer_contributions", "Employer Contributions", [
+                ("employer_ni", "National Insurance (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
+            ]),
+            ("ytd", "Year-to-Date", [
+                ("paye_ytd", "PAYE Tax (Year-to-Date)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
+                ("ni_employee_ytd", "National Insurance (Year-to-Date)", "currency", "PAYSLIP_ITEM", "ni_employee", "SUM_YTD"),
+            ]),
+        ],
+    )
+
+    print("Seeding UK EPS/FPS-style employer summary (aggregate)...")
+    _seed_template(
+        db, template_key="UK-EPS-FPS-SUMMARY", name="Employer Payment Summary (EPS/FPS)", report_type="EPS_FPS",
+        country="UK", reporting_year="2026-27", document_scope="AGGREGATE",
+        components=[
+            ("employer_info", "Employer Information", [
+                ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
+            ]),
+            ("contributions", "National Insurance", [
+                ("total_ni_employee", "Total Employee NI", "currency", "PAYSLIP_ITEM", "ni_employee", "SUM_RUN"),
+            ]),
+            ("employer_contributions", "Employer Contributions", [
+                ("total_employer_ni", "Total Employer NI", "currency", "PAYSLIP_ITEM", "employer_ni", "SUM_RUN"),
+            ]),
+        ],
+    )
+
+    print("Seeding UK FPS, EPS, P45, PAYE / NIC payment, pension auto-enrolment schedule and statutory pay records...")
+    for t in _uk_templates():
+        _seed_template(db, country="UK", reporting_year="2026-27", **t)
+
+    # Bug 20 (2026-12-16): UK 2026-27 due dates, seeded as Draft for a Super Admin to check and activate.
+    print("Seeding UK 2026-27 filing calendar (EPS, PAYE / NIC payment, P60)...")
+    uk_rows = uk_filing_calendar_2026_27()
+    for report_type, period_key, period_label, due in uk_rows:
+        service.upsert_filing_calendar_entry(
+            db, FilingCalendarUpsert(
+                jurisdictionCountry="UK", reportType=report_type, reportingYear="2026-27",
+                periodKey=period_key, periodLabel=period_label, dueDate=due,
+            ), actor_id=None,
+        )
+    print(f"  seeded {len(uk_rows)} UK due dates (Draft).")
+    seed_uk_ca_calendars(db, countries=("UK",))
+
+
 def run():
     db = SessionLocal()
     try:
@@ -1003,71 +1073,8 @@ def run():
         # filing calendar (India Standard Prompt, 2026-12-17).
         seed_india(db)
 
-        print("Seeding UK P60 (End of Year Certificate, per-employee)...")
-        _seed_template(
-            db, template_key="UK-P60", name="P60 - End of Year Certificate", report_type="P60",
-            country="UK", reporting_year="2026-27", document_scope="PER_EMPLOYEE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                    ("employer_paye_reference", "Employer PAYE Reference", "text", "EMPLOYER_PROFILE", "paye_reference", None),
-                ]),
-                ("employee_info", "Employee Information", [
-                    ("employee_name", "Employee Name", "text", "PAYSLIP_ITEM", "employee_name", None),
-                    ("nino", "National Insurance Number", "text", "PAYROLL_EMPLOYEE", "nino", None),
-                ]),
-                ("earnings", "Earnings", [
-                    ("gross_pay", "Total Pay", "currency", "PAYSLIP_ITEM", "gross_pay", None),
-                ]),
-                ("tax", "Tax", [
-                    ("paye", "PAYE Tax Deducted", "currency", "PAYSLIP_ITEM", "tds", None),
-                ]),
-                ("contributions", "National Insurance", [
-                    ("ni_employee", "National Insurance (Employee)", "currency", "PAYSLIP_ITEM", "ni_employee", None),
-                ]),
-                ("employer_contributions", "Employer Contributions", [
-                    ("employer_ni", "National Insurance (Employer)", "currency", "PAYSLIP_ITEM", "employer_ni", None),
-                ]),
-                ("ytd", "Year-to-Date", [
-                    ("paye_ytd", "PAYE Tax (Year-to-Date)", "currency", "PAYSLIP_ITEM", "tds", "SUM_YTD"),
-                    ("ni_employee_ytd", "National Insurance (Year-to-Date)", "currency", "PAYSLIP_ITEM", "ni_employee", "SUM_YTD"),
-                ]),
-            ],
-        )
-
-        print("Seeding UK EPS/FPS-style employer summary (aggregate)...")
-        _seed_template(
-            db, template_key="UK-EPS-FPS-SUMMARY", name="Employer Payment Summary (EPS/FPS)", report_type="EPS_FPS",
-            country="UK", reporting_year="2026-27", document_scope="AGGREGATE",
-            components=[
-                ("employer_info", "Employer Information", [
-                    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None),
-                ]),
-                ("contributions", "National Insurance", [
-                    ("total_ni_employee", "Total Employee NI", "currency", "PAYSLIP_ITEM", "ni_employee", "SUM_RUN"),
-                ]),
-                ("employer_contributions", "Employer Contributions", [
-                    ("total_employer_ni", "Total Employer NI", "currency", "PAYSLIP_ITEM", "employer_ni", "SUM_RUN"),
-                ]),
-            ],
-        )
-
-        print("Seeding UK FPS, EPS, P45, PAYE / NIC payment, pension auto-enrolment schedule and statutory pay records...")
-        for t in _uk_templates():
-            _seed_template(db, country="UK", reporting_year="2026-27", **t)
-
-        # Bug 20 (2026-12-16): UK 2026-27 due dates, seeded as Draft for a Super Admin to check and activate.
-        print("Seeding UK 2026-27 filing calendar (EPS, PAYE / NIC payment, P60)...")
-        uk_rows = uk_filing_calendar_2026_27()
-        for report_type, period_key, period_label, due in uk_rows:
-            service.upsert_filing_calendar_entry(
-                db, FilingCalendarUpsert(
-                    jurisdictionCountry="UK", reportType=report_type, reportingYear="2026-27",
-                    periodKey=period_key, periodLabel=period_label, dueDate=due,
-                ), actor_id=None,
-            )
-        print(f"  seeded {len(uk_rows)} UK due dates (Draft).")
-        seed_uk_ca_calendars(db)
+        seed_uk(db)
+        seed_uk_ca_calendars(db, countries=("CA",))
 
         print("Seeding Canada T4 (Statement of Remuneration Paid, per-employee)...")
         _seed_template(
@@ -4794,11 +4801,11 @@ def _calendar_source_artifact(db, country, report_type):
     return row.id
 
 
-def seed_uk_ca_calendars(db):
+def seed_uk_ca_calendars(db, countries=("UK", "CA")):
     from app.modules.payroll import service
     from app.modules.payroll.schemas import FilingCalendarUpsert
 
-    rows = uk_ca_extra_calendar_rows()
+    rows = [row for row in uk_ca_extra_calendar_rows() if row["country"] in countries]
     for row in rows:
         country = row.pop("country")
         service.upsert_filing_calendar_entry(
@@ -4868,5 +4875,40 @@ SEED_COMING_SOON_COUNTRIES = (seed_belgium, seed_france, seed_italy, seed_japan,
                               seed_poland, seed_saudi_arabia, seed_united_arab_emirates, seed_spain)
 
 
+# One country at a time (scripts/seed_statutory_report_templates.py --country IN), used by the GitHub
+# "Seed report templates" workflow. Only countries with their own seed function are listed; the rest
+# (US, Canada, Australia, the Caribbean, Germany, Singapore, Ireland, Sweden, ...) seed with ALL.
+COUNTRY_SEEDERS = {
+    "IN": seed_india, "UK": seed_uk, "HK": seed_hong_kong, "MX": seed_mexico, "NL": seed_netherlands,
+    "ZA": seed_south_africa, "BE": seed_belgium, "FR": seed_france, "IT": seed_italy, "JP": seed_japan,
+    "MY": seed_malaysia, "NZ": seed_new_zealand, "PL": seed_poland, "SA": seed_saudi_arabia,
+    "AE": seed_united_arab_emirates, "ES": seed_spain, "CH": seed_switzerland,
+}
+
+
+def run_country(country):
+    """Seed one country (all Draft), or every country with ALL. Unknown codes raise ValueError."""
+    code = str(country or "ALL").strip().upper()
+    if code == "ALL":
+        return run()
+    seeder = COUNTRY_SEEDERS.get(code)
+    if seeder is None:
+        raise ValueError(f"No seed for country {code!r}. Choose ALL or one of: {', '.join(sorted(COUNTRY_SEEDERS))}")
+    db = SessionLocal()
+    try:
+        print(f"Seeding {code} only...")
+        return seeder(db)
+    finally:
+        db.close()
+
+
 if __name__ == "__main__":
-    run()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Seed statutory report templates and filing dates (all Draft).")
+    parser.add_argument("--country", default="ALL",
+                        help="ALL (default) or one of: " + ", ".join(sorted(COUNTRY_SEEDERS)))
+    try:
+        run_country(parser.parse_args().country)
+    except ValueError as exc:
+        parser.error(str(exc))

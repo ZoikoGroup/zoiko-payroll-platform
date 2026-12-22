@@ -1,0 +1,84 @@
+name: Seed report templates
+
+# Runs scripts/seed_statutory_report_templates.py on the PRODUCTION server, by hand only
+# (Actions > Seed report templates > Run workflow). It uses the same server key as the
+# deploy, so nobody needs their own SSH access.
+#
+# Safe by design:
+#   - Everything it creates is a Draft template version or a Draft due date. Nothing reaches
+#     an organisation until two Super Admins Review > Approve > Publish > Activate it.
+#   - A second run writes nothing (the seed is idempotent).
+#   - It runs the code that is ALREADY deployed; it never pulls or changes code. It stops if the
+#     server is not on the latest main (deploy first).
+#   - Only from main, only when "SEED" is typed, and never while a backend deploy is running.
+on:
+  workflow_dispatch:
+    inputs:
+      country:
+        description: "Country to seed (ALL = every country)"
+        required: true
+        default: IN
+        type: choice
+        options: [IN, UK, AE, BE, CH, ES, FR, HK, IT, JP, MX, MY, NL, NZ, PL, SA, ZA, ALL]
+      confirm:
+        description: "Type SEED to confirm (writes Draft templates to production)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Same group as the backend deploy job: a seed waits for a deploy in flight, and the reverse.
+    concurrency:
+      group: backend-deploy-production
+      cancel-in-progress: false
+    steps:
+      - name: Check confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "SEED" ]; then
+            echo "::error title=Not confirmed::Type SEED in the confirm box to run the seed. Nothing was changed."
+            exit 1
+          fi
+
+      - name: Seed on the production server
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          SEED_COUNTRY: ${{ inputs.country }}
+        with:
+          host: ${{ secrets.GCP_SSH_HOST }}
+          username: ${{ secrets.GCP_SSH_USER }}
+          key: ${{ secrets.GCP_SSH_KEY }}
+          envs: SEED_COUNTRY
+          script: |
+            set -euo pipefail
+            cd /var/www/zoiko-payroll/backend
+
+            echo "--- Deployed code must be the latest main (this workflow never changes code) ---"
+            git fetch -q origin main
+            DEPLOYED="$(git rev-parse HEAD)"
+            LATEST="$(git rev-parse origin/main)"
+            echo "deployed: $DEPLOYED"
+            echo "latest:   $LATEST"
+            if [ "$DEPLOYED" != "$LATEST" ]; then
+              echo "STOP: the server is not on the latest main. Wait for 'Deploy Zoiko Payroll Backend' to finish, then run this again."
+              exit 1
+            fi
+
+            cd backend
+            source venv/bin/activate
+
+            echo "--- Database check (type only; no address or password is printed) ---"
+            python -c "from app.database import engine; import sys; print('database type:', engine.dialect.name); sys.exit(0 if engine.dialect.name == 'postgresql' else 1)"
+
+            LOG="$HOME/seed_report_templates_$(date +%F_%H%M%S)_${SEED_COUNTRY}.log"
+            echo "--- Seeding ${SEED_COUNTRY} (all Draft). Server copy of this log: $LOG ---"
+            python -m scripts.seed_statutory_report_templates --country "$SEED_COUNTRY" 2>&1 | tee "$LOG"
+
+            echo "--- Done. Next: Super Admin > Report Templates > ${SEED_COUNTRY}: Submit for review, a second Super Admin Approves, then Publish and Activate; Filing calendar: activate the Draft dates. ---"
