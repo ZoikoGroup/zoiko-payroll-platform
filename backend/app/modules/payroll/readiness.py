@@ -1635,13 +1635,14 @@ REQUIREMENTS.append(Requirement(
 
 # ═════════════════════════════ OVERTIME RULE (every country without its own overtime path) ═════════════════════════════
 
-_OVERTIME_FIX = Fix(ORG_SCREEN, "Policy > Leave & Overtime > Overtime rate: choose per day / per week and set the multiplier "
-                    "(or a Zoiko Super Admin adds the country pack's overtime keys from its spec)",
+_OVERTIME_FIX = Fix(ORG_SCREEN, "Policy > Leave & Overtime > Overtime payment rate per hour: enter the organisation's overtime pay "
+                    "per hour in this country's payroll currency",
                     path="/payroll/policy", who="org admin / payroll admin")
 
 
 def _overtime_rule_check(ctx: Ctx):
-    """Overtime is switched on but no rate exists anywhere: the run still calculates, with no overtime, so this is a warning."""
+    """Overtime is switched on but there is no rate for this country's payroll currency (and no legal multiplier in its pack): the run
+    still calculates, with no overtime, so this is a warning."""
     from app.modules.payroll.overtime_service import rule_for, _policy_context
 
     st = _engine_state(ctx)
@@ -1660,10 +1661,10 @@ def _register_overtime_rule_rows() -> None:
             continue
         REQUIREMENTS.append(Requirement(
             key=f"{code.lower()}.org.overtime_rule", country=code, level="org", category="ORG",
-            label="Overtime rule (basis and multiplier) when overtime is enabled", fix=_OVERTIME_FIX, check=_overtime_rule_check,
+            label="Overtime payment rate per hour when overtime is enabled", fix=_OVERTIME_FIX, check=_overtime_rule_check,
             severity="warning",
-            description="Overtime is on in the Payroll Policy but neither the country pack nor the policy gives an overtime multiplier, so no overtime is paid. "
-                        "Nothing is assumed."))
+            description="Overtime is on in the Payroll Policy but the policy has no overtime rate per hour in this country's payroll currency "
+                        "(and the country pack sets no legal overtime multiplier), so no overtime is paid. Nothing is assumed or converted."))
 
 
 _register_overtime_rule_rows()

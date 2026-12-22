@@ -1,8 +1,13 @@
 """Policy-driven overtime from attendance, for countries whose engine has no overtime path of its own.
 
-Nothing statutory is typed in here. The rule (basis, thresholds, multipliers, monthly-hours divisor) is read from the country pack's
-own keys; when the pack carries no multiplier the organisation's Payroll Policy supplies an explicit one; when neither does, overtime is
-BLOCKED (readiness row "Overtime rule not configured for <country>") and never assumed.
+Nothing statutory is typed in here. Two ways overtime is paid:
+  * statutory: the country pack carries a legal overtime multiplier (ZA BCEA, AE Labour Law, or the generic ot_tier1_multiplier key);
+    hourly = monthly base / divisor, x the multiplier, exactly as the law reads;
+  * organisation rate (every other country): approved hours x the organisation's own overtime pay per hour, set in the Payroll Policy
+    for the employee's payroll currency (Policy > Leave & Overtime). No Basic / HRA / DA / multiplier is involved.
+When neither applies (no legal multiplier and no rate for the employee's currency) overtime is BLOCKED with a readiness row and never
+assumed, converted from another currency or guessed. Overtime counts above the standard working day (daily) unless the pack sets its
+own daily / weekly thresholds.
 
 Pack keys read (all optional; a pack only gets them from its spec):
   ot_daily_threshold_hours        hours in a day above which overtime starts            (daily basis)
@@ -48,6 +53,52 @@ def _hours_key(rate_map: dict, key: str) -> Optional[Decimal]:
     v = _dec((rate_map or {}).get(key))
     return v if v is not None and v > 0 else None
 
+
+
+# Currencies paid in whole units (no minor unit): mirrors service._WHOLE_UNIT_CURRENCIES, the payslip rounding rule.
+WHOLE_UNIT_CURRENCIES = frozenset({"JPY"})
+MAX_HOURLY_RATE = Decimal("1000000")
+
+
+def currency_places(currency: Optional[str]) -> int:
+    return 0 if (currency or "").upper() in WHOLE_UNIT_CURRENCIES else 2
+
+
+def clean_hourly_rates(value) -> dict:
+    """Validate the policy's {currency: amount per hour} map -> {"INR": "250.00", "JPY": "1500"} (amount as text at the currency's
+    precision). A blank amount drops that currency. Refused: a code that is not 3 letters, an amount that is not a number, zero or
+    negative, above MAX_HOURLY_RATE, or with more decimals than the currency has (no silent rounding of what the organisation typed)."""
+    if not isinstance(value, dict):
+        raise ValueError("overtimeHourlyRates must be an object of {currency code: amount per hour}.")
+    out = {}
+    for code, raw in value.items():
+        cur = str(code or "").strip().upper()
+        if len(cur) != 3 or not cur.isalpha():
+            raise ValueError(f"'{code}' is not a currency code (3 letters, e.g. INR, GBP).")
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        if isinstance(raw, bool):
+            raise ValueError(f"Overtime rate for {cur} must be a number.")
+        amount = _dec(str(raw).replace(",", ""))
+        if amount is None or not amount.is_finite():
+            raise ValueError(f"Overtime rate for {cur} must be a number.")
+        if amount <= 0:
+            raise ValueError(f"Overtime rate for {cur} must be more than 0.")
+        if amount > MAX_HOURLY_RATE:
+            raise ValueError(f"Overtime rate for {cur} looks too high (max {MAX_HOURLY_RATE:,} per hour).")
+        places = currency_places(cur)
+        if -amount.normalize().as_tuple().exponent > places:
+            raise ValueError(f"Overtime rate for {cur} can have at most {places} decimal place{'s' if places != 1 else ''}"
+                             + (" (whole amounts only)." if places == 0 else "."))
+        out[cur] = str(amount.quantize(Decimal(1).scaleb(-places)))
+    return out
+
+
+def policy_hourly_rate(policy_rule, currency: Optional[str]) -> Optional[Decimal]:
+    """The organisation's overtime rate per hour for `currency`, or None when it has none (never another currency's rate)."""
+    rates = getattr(policy_rule, "overtime_hourly_rates", None) or {}
+    v = _dec(rates.get((currency or "").upper())) if isinstance(rates, dict) else None
+    return v if v is not None and v > 0 else None
 
 
 def _row_value(row):
@@ -100,63 +151,66 @@ def normalize_pack(country: Optional[str], rate_map: dict) -> tuple:
     return values, extras
 
 
-def resolve_rule(country: Optional[str], rate_map: dict, policy_rule, standard_day_minutes: int, weekly_working_days: int = 5) -> dict:
-    """The overtime rule for a country: {configured, source, basis, dailyThresholdMin, weeklyThresholdMin, tier1Multiplier, tier2Multiplier,
-    tier2AfterWeeklyMin, divisor, divisorSource, reason}. configured=False carries the reason; nothing is guessed."""
+def resolve_rule(country: Optional[str], rate_map: dict, policy_rule, standard_day_minutes: int, weekly_working_days: int = 5,
+                 currency: Optional[str] = None) -> dict:
+    """The overtime rule for a country: {configured, mode ('statutory' | 'organisation_rate'), source, basis, dailyThresholdMin,
+    weeklyThresholdMin, tier1Multiplier, tier2Multiplier, tier2AfterWeeklyMin, divisor, divisorSource, hourlyRate, currency, decimals,
+    reason}. configured=False carries the reason; nothing is guessed."""
     c = (country or "").upper()
+    cur = (currency or "").upper() or None
     rm, extras = normalize_pack(c, rate_map)
     daily = _hours_key(rm, "ot_daily_threshold_hours")
     weekly = _hours_key(rm, "ot_weekly_threshold_hours")
     p_mult = _hours_key(rm, "ot_tier1_multiplier")
-    p_mult2 = _hours_key(rm, "ot_tier2_multiplier")
-    p_after = _hours_key(rm, "ot_tier2_after_weekly_hours")
-    pol_basis = (getattr(policy_rule, "overtime_basis", None) or "").lower() or None
-    pol_mult = _dec(getattr(policy_rule, "overtime_multiplier", None))
-    pol_mult2 = _dec(getattr(policy_rule, "overtime_tier2_multiplier", None))
-    pol_after = _dec(getattr(policy_rule, "overtime_tier2_after_weekly_hours", None))
+    std = Decimal(int(standard_day_minutes or 480)) / 60
+    places = currency_places(cur)
 
     source_parts = []
+    flat_rate = None
     if p_mult is not None:
-        mult1, mult2, after = p_mult, p_mult2, p_after
+        mode = "statutory"
+        mult1, mult2, after = p_mult, _hours_key(rm, "ot_tier2_multiplier"), _hours_key(rm, "ot_tier2_after_weekly_hours")
         source_parts.append("pack:ot_tier1_multiplier")
-    elif pol_mult is not None and pol_mult > 0:
-        mult1, mult2, after = pol_mult, (pol_mult2 if pol_mult2 and pol_mult2 > 0 else None), (pol_after if pol_after and pol_after > 0 else None)
-        source_parts.append("policy:overtime_multiplier")
     else:
-        return {"configured": False, "country": c, "reason": f"Overtime rule not configured for {c or 'this country'}: the country pack has no overtime "
-                "multiplier (ot_tier1_multiplier) and the Payroll Policy has no explicit Overtime rate. Overtime is not paid until one of them is set.",
-                "fixWhere": "Policy > Leave & Overtime > Overtime rate (or a Super Admin adds the pack's overtime keys)"}
+        flat_rate = policy_hourly_rate(policy_rule, cur)
+        if flat_rate is None:
+            return {"configured": False, "country": c, "currency": cur,
+                    "reason": f"Overtime hourly rate not set for {cur or c or 'this currency'}: overtime for {c or 'this country'} is paid at the "
+                              f"organisation's own rate per hour, and the Payroll Policy has no rate in {cur or 'this currency'}. Overtime is not "
+                              "paid until it is set.",
+                    "fixWhere": "Policy > Leave & Overtime > Overtime payment rate per hour"}
+        mode = "organisation_rate"
+        mult1, mult2, after = Decimal(1), None, None
+        source_parts.append(f"policy:overtime_hourly_rates.{cur}")
+        extras = {**extras, "baseLock": None}
 
-    std = Decimal(int(standard_day_minutes or 480)) / 60
     if daily is not None or weekly is not None:
         basis = "both" if (daily is not None and weekly is not None) else ("daily" if daily is not None else "weekly")
         d_thr, w_thr = daily, weekly
         source_parts.append("pack:thresholds")
-    elif pol_basis in ("daily", "weekly"):
-        basis = pol_basis
-        d_thr = std if basis == "daily" else None
-        w_thr = std * Decimal(int(weekly_working_days or 5)) if basis == "weekly" else None
-        source_parts.append("policy:basis+standard day")
     else:
-        return {"configured": False, "country": c, "reason": f"Overtime rule not configured for {c or 'this country'}: no overtime basis (daily or weekly) "
-                "in the country pack or the Payroll Policy.", "fixWhere": "Policy > Leave & Overtime > Overtime rate > Counted per day / per week"}
+        basis, d_thr, w_thr = "daily", std, None
+        source_parts.append("policy:standard working day")
 
-    divisor = _hours_key(rm, "ot_monthly_hours_divisor")
-    divisor_source = "pack:ot_monthly_hours_divisor" if divisor is not None else None
-    if divisor is None:
-        divisor = _hours_key(rm, "fr_fulltime_monthly_hours")
-        divisor_source = "pack:fr_fulltime_monthly_hours" if divisor is not None else None
-    if divisor is None:
-        weekly_std = (w_thr if w_thr is not None else std * Decimal(int(weekly_working_days or 5)))
-        divisor = weekly_std * 52 / 12          # NOT rounded: 173.333..., so hourly = base x 12 / (weekly hours x 52) exactly
-        divisor_source = "policy: weekly standard hours x 52 / 12"
-    return {"configured": True, "country": c, "source": "+".join(source_parts), "basis": basis,
+    divisor = divisor_source = None
+    if mode == "statutory":
+        divisor = _hours_key(rm, "ot_monthly_hours_divisor")
+        divisor_source = "pack:ot_monthly_hours_divisor" if divisor is not None else None
+        if divisor is None:
+            divisor = _hours_key(rm, "fr_fulltime_monthly_hours")
+            divisor_source = "pack:fr_fulltime_monthly_hours" if divisor is not None else None
+        if divisor is None:
+            weekly_std = (w_thr if w_thr is not None else std * Decimal(int(weekly_working_days or 5)))
+            divisor = weekly_std * 52 / 12          # NOT rounded: 173.333..., so hourly = base x 12 / (weekly hours x 52) exactly
+            divisor_source = "policy: weekly standard hours x 52 / 12"
+    return {"configured": True, "country": c, "mode": mode, "source": "+".join(source_parts), "basis": basis,
             "dailyThresholdMin": int((d_thr * 60).to_integral_value()) if d_thr is not None else None,
             "weeklyThresholdMin": int((w_thr * 60).to_integral_value()) if w_thr is not None else None,
             "tier1Multiplier": mult1, "tier2Multiplier": mult2,
             "tier2AfterWeeklyMin": int((after * 60).to_integral_value()) if after is not None else None,
             "standardDayMin": int(standard_day_minutes or 480),
-            "divisor": divisor, "divisorSource": divisor_source, "baseLock": extras["baseLock"], "restDayScope": extras["restDayScope"],
+            "divisor": divisor, "divisorSource": divisor_source, "hourlyRate": flat_rate, "currency": cur, "decimals": places,
+            "baseLock": extras["baseLock"], "restDayScope": extras["restDayScope"],
             "sundayMultiplier": extras["sundayMultiplier"], "publicHolidayMultiplier": extras["publicHolidayMultiplier"]}
 
 
@@ -259,12 +313,17 @@ def overtime_units(records: Iterable, rule: dict, minimum_minutes: int, period_s
     return units
 
 
-def price_overtime(units: List[dict], rule: dict, monthly_base: Decimal, approval_required: bool, approved_minutes: Optional[Dict[str, int]] = None) -> dict:
-    """Money for the units. hourly = monthly base / divisor, divided ONCE at full precision; nothing is rounded until the total, which is rounded
-    half-up to 2 dp (the engines' common money rule) once. approval_required: only approved minutes are paid (approved_minutes[unit:key] =
-    approved total minutes, taken from the first band first); the rest is reported as pending, never silently paid."""
-    divisor = rule["divisor"]
-    hourly = Decimal(monthly_base) / divisor
+def price_overtime(units: List[dict], rule: dict, monthly_base: Optional[Decimal], approval_required: bool,
+                   approved_minutes: Optional[Dict[str, int]] = None) -> dict:
+    """Money for the units. Organisation rate: hourly = the policy's rate per hour (monthly_base unused). Statutory: hourly = monthly
+    base / divisor, divided ONCE at full precision. Nothing is rounded until the total, which is rounded half-up ONCE to the currency's
+    precision (2 dp; whole units for JPY). approval_required: only approved minutes are paid (approved_minutes[unit:key] = approved
+    total minutes, taken from the first band first); the rest is reported as pending, never silently paid."""
+    if rule.get("hourlyRate") is not None:
+        hourly = Decimal(rule["hourlyRate"])
+    else:
+        hourly = Decimal(monthly_base) / rule["divisor"]
+    step = Decimal(1).scaleb(-int(rule.get("decimals", 2)))
     m1, m2 = rule["tier1Multiplier"], rule.get("tier2Multiplier") or rule["tier1Multiplier"]
     buckets: Dict[tuple, int] = {}                       # (period label or None, band, multiplier) -> paid minutes
     pend = 0
@@ -294,8 +353,9 @@ def price_overtime(units: List[dict], rule: dict, monthly_base: Decimal, approva
         raw = h * hourly * mult
         exact += raw
         lines.append({"band": band, "hours": h, "multiplier": mult, "hourlyRate": hourly, "period": period,
-                      "amount": raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)})
-    total = exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                      "amount": raw.quantize(step, rounding=ROUND_HALF_UP)})
+    total = exact.quantize(step, rounding=ROUND_HALF_UP)
+    places = int(rule.get("decimals", 2))
     return {"amount": total, "hours": sum((l["hours"] for l in lines), ZERO), "hourlyRate": hourly, "lines": lines,
             "pendingMinutes": pend, "pendingUnits": pending_units, "paidUnitKeys": paid_keys,
-            "rounding": "hourly rate at full precision; total rounded half-up to 2 dp once"}
+            "rounding": f"hourly rate at full precision; total rounded half-up to {places} dp once"}

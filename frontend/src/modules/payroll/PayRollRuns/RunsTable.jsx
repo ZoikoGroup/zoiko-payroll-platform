@@ -200,6 +200,8 @@ export default function RunsTable({
                       const dept = DEPT_COLORS[emp.department] || { bg: "bg-surface-muted", text: "text-foreground-muted" };
                       const isSelected = selectedEmployees.includes(emp.id);
                       const extraBenefits = emp.monthlyExtra ?? ((Number(emp.rewards) || 0) + (Number(emp.bonus) || 0) + (Number(emp.otherCompensation) || 0));
+                      // Standard: Gross Pay is the regular monthly gross and overtime sits in Extra / Benefits, so Gross + Extra - deductions = Net.
+                      const grossShown = emp.monthlyGross == null || isSimple ? emp.monthlyGross : Number(emp.monthlyGross) - (Number(emp.overtime) || 0);
                       const empContribs = Object.fromEntries((emp.contribComponents || []).map((c) => [c.id, c.value]));
                       const empFmt = emp.currency ? createCurrencyFormatterForCode(emp.currency, emp.country) : fmtCurrency;
                       return (
@@ -250,7 +252,7 @@ export default function RunsTable({
                             ) : <span className="text-xs text-foreground-muted">{"\u2014"}</span>}
                           </td>
                           <td className="px-3 py-2.5 text-right text-xs font-semibold text-foreground whitespace-nowrap">
-                            {fmtCurrencyLocal(emp.monthlyGross, empFmt)}
+                            {fmtCurrencyLocal(grossShown, empFmt)}
                           </td>
                           {!isSimple && contributionColumns.map((col) => (
                             <td key={col.id} className="px-3 py-2.5 text-right text-xs font-semibold text-category-teal whitespace-nowrap">
