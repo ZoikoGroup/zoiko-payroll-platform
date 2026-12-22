@@ -734,3 +734,61 @@ def test_import_routes_are_wired(db, organization):
     done = payroll_router_module.approve_india_statutory_records(
         IndiaStatutoryApproveRequest(claim_ids=[claim_id]), db=db, current_user=admin)
     assert done["approved"] == [{"kind": "claim", "id": claim_id}]
+
+
+# ── Overview for the import template and the Reports status line (2026-12-22) ──
+
+def test_overview_lists_india_employees_facts_and_records(db, organization):
+    import json
+
+    from app.core import synthetic
+
+    pan = synthetic.pan(41)
+    approver = _make_approver(db, "approver_overview@test.example.com")
+    emp = _make_in_employee(db, organization.id, code="OV1")
+    emp.tax_regime, emp.pan, emp.date_of_joining = "old", pan, date(2026, 7, 1)
+    db.add(PayrollEmployee(organization_id=organization.id, employee_code="GB9", name="UK Person", country_code="GB"))
+    db.commit()
+    year = "2026-27"
+    old = service.create_salary_tds_declaration(db, organization.id, emp.id, year, prior_employer_salary=Decimal("100"))
+    service.submit_salary_tds_declaration(db, organization.id, old.id)
+    service.approve_salary_tds_declaration(db, organization.id, old.id, approver.id)
+    new = service.create_salary_tds_declaration(db, organization.id, emp.id, year, prior_employer_salary=Decimal("368800"),
+                                                details={"prev_employer_name": "ABC Technologies"})
+    service.submit_salary_tds_declaration(db, organization.id, new.id)
+    service.approve_salary_tds_declaration(db, organization.id, new.id, approver.id)      # supersedes `old`
+    claim = service.create_salary_tds_claim(db, organization.id, emp.id, year, "SECTION_80C", Decimal("150000"),
+                                            evidence_reference="RCPT-1")
+    service.submit_salary_tds_claim(db, organization.id, claim.id)
+    service.approve_salary_tds_claim(db, organization.id, claim.id, approver.id, approved_amount=Decimal("120000"))
+    service.create_salary_tds_claim(db, organization.id, emp.id, year, "SECTION_80D", Decimal("25000"), evidence_reference="P1")
+    service.create_employee_benefit_valuation(db, organization.id, emp.id, year, "CAR", Decimal("48000"), india=True)
+
+    out = service.india_statutory_records_overview(db, organization.id, year)
+
+    assert [e["employeeCode"] for e in out["employees"]] == ["OV1"]
+    row = out["employees"][0]
+    assert (row["taxRegime"], row["panOnFile"], row["dateOfJoining"]) == ("old", True, "2026-07-01")
+    assert row["counts"]["declarations"]["Approved"] == 1 and "Superseded" not in row["counts"]["declarations"]
+    assert row["counts"]["claims"]["Approved"] == 1 and row["counts"]["claims"]["Draft"] == 1
+    assert row["counts"]["benefits"]["Draft"] == 1
+    by_form = {(r["form"], r["type"]): r for r in out["records"]}
+    assert len(out["records"]) == 4
+    assert by_form[("122", "PREVIOUS_EMPLOYER")]["amount"] == "368800.00"
+    assert by_form[("122", "PREVIOUS_EMPLOYER")]["reference"] == "ABC Technologies"
+    assert by_form[("124", "SECTION_80C")]["amount"] == "120000.00"            # the approved amount
+    assert by_form[("124", "SECTION_80D")]["status"] == "Draft"
+    # The PAN itself never leaves the server.
+    assert pan not in json.dumps(out) and pan[-5:] not in json.dumps(out)
+
+
+def test_overview_refuses_a_bad_tax_year_and_route_is_wired(db, organization):
+    from app.modules.payroll import router as payroll_router_module
+
+    _make_in_employee(db, organization.id, code="OV2")
+    admin = _in_admin(db, organization, "overview-route-in@example.com")
+    with pytest.raises(BadRequestException):
+        service.india_statutory_records_overview(db, organization.id, "2026")
+    out = payroll_router_module.india_statutory_records_overview(taxYear="2026-27", db=db, current_user=admin)
+    assert out["employees"][0]["employeeCode"] == "OV2" and out["employees"][0]["panOnFile"] is False
+    assert out["employees"][0]["taxRegime"] == "new" and out["records"] == []

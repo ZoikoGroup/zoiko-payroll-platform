@@ -1761,6 +1761,11 @@ export const importIndiaStatutoryRecords = async (payload, dryRun = true) => {
   return await api.post("/api/payroll/india/statutory-records/import", payload, { params: { dry_run: dryRun } });
 };
 
+// India employees (ID, name, joining date, regime, PAN on file yes/no) and their 122 / 124 / 123 records for a tax year.
+export const getIndiaStatutoryRecordsOverview = async (taxYear) => {
+  return await api.get("/api/payroll/india/statutory-records/overview", { params: { taxYear } });
+};
+
 // "Save and approve": submit + approve the imported 122 / 124 records and issue the 123 ones, by id.
 export const approveIndiaStatutoryRecords = async ({ declarationIds = [], claimIds = [], benefitIds = [] }) => {
   return await api.post("/api/payroll/india/statutory-records/approve", {

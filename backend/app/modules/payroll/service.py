@@ -4606,6 +4606,74 @@ def approve_india_statutory_records(
     return {"approved": approved, "refused": refused}
 
 
+def india_statutory_records_overview(db: Session, organization_id: int, tax_year: str) -> dict:
+    """Read-only facts for the India Form 122 / 124 / 123 screens: every India
+    employee of the organisation and their records for `tax_year`. Used by the
+    import template (pre-filled rows, "Already recorded" sheet) and the Reports
+    status line. A PAN is never returned, only whether one is on file."""
+    from app.core.authz.scopes import organization_scoped
+
+    india_fy_bounds(tax_year)
+    employees = []
+    for employee in organization_scoped(db, PayrollEmployee, organization_id).all():
+        try:
+            if _resolve_employee_country(db, organization_id, employee.country_code) == "IN":
+                employees.append(employee)
+        except BadRequestException:
+            continue
+    employees.sort(key=lambda e: (e.employee_code or "").upper())
+    ids = [e.id for e in employees] or [-1]
+    codes = {e.id: e.employee_code for e in employees}
+
+    declarations = db.query(SalaryTdsDeclaration).filter(
+        SalaryTdsDeclaration.organization_id == organization_id, SalaryTdsDeclaration.employee_id.in_(ids),
+        SalaryTdsDeclaration.tax_year == tax_year, SalaryTdsDeclaration.status != "Superseded").all()
+    claims = db.query(SalaryTdsClaim).filter(
+        SalaryTdsClaim.organization_id == organization_id, SalaryTdsClaim.employee_id.in_(ids),
+        SalaryTdsClaim.tax_year == tax_year, SalaryTdsClaim.status != "Superseded").all()
+    benefits = db.query(EmployeeBenefitValuation).filter(
+        EmployeeBenefitValuation.organization_id == organization_id, EmployeeBenefitValuation.employee_id.in_(ids),
+        EmployeeBenefitValuation.tax_year == tax_year).all()
+
+    counts = {e.id: {"declarations": {"Draft": 0, "Submitted": 0, "Approved": 0},
+                     "claims": {"Draft": 0, "Submitted": 0, "Approved": 0, "Rejected": 0},
+                     "benefits": {"Draft": 0, "Issued": 0}} for e in employees}
+    money = lambda v: None if v is None else str(Decimal(str(v)).quantize(Decimal("0.01")))
+    records = []
+    for d in declarations:
+        bucket = counts[d.employee_id]["declarations"]
+        bucket[d.status] = bucket.get(d.status, 0) + 1
+        records.append({"form": "122", "id": d.id, "employeeCode": codes[d.employee_id], "type": "PREVIOUS_EMPLOYER",
+                        "amount": money(d.prior_employer_salary), "status": d.status,
+                        "reference": d.prev_employer_name, "date": d.prev_employment_to.isoformat() if d.prev_employment_to else None})
+    for c in claims:
+        bucket = counts[c.employee_id]["claims"]
+        bucket[c.status] = bucket.get(c.status, 0) + 1
+        amount = c.approved_amount if c.status == "Approved" and c.approved_amount is not None else c.claimed_amount
+        records.append({"form": "124", "id": c.id, "employeeCode": codes[c.employee_id], "type": c.claim_type,
+                        "amount": money(amount), "status": c.status, "reference": c.evidence_reference, "date": None})
+    for b in benefits:
+        bucket = counts[b.employee_id]["benefits"]
+        bucket[b.status] = bucket.get(b.status, 0) + 1
+        records.append({"form": "123", "id": b.id, "employeeCode": codes[b.employee_id], "type": b.benefit_type,
+                        "amount": money(b.taxable_value), "status": b.status, "reference": b.description,
+                        "date": b.valuation_date.isoformat() if b.valuation_date else None})
+    records.sort(key=lambda r: ((r["employeeCode"] or "").upper(), r["form"], r["id"]))
+
+    return {
+        "taxYear": tax_year,
+        "currentTaxYear": india_tax_year_for_date(date.today()),
+        "employees": [{
+            "id": e.id, "employeeCode": e.employee_code, "name": e.name, "status": e.status,
+            "dateOfJoining": e.date_of_joining.isoformat() if e.date_of_joining else None,
+            "taxRegime": (getattr(e, "tax_regime", None) or "new").strip().lower(),
+            "panOnFile": bool((e.pan or "").strip()),
+            "counts": counts[e.id],
+        } for e in employees],
+        "records": records,
+    }
+
+
 # -- Resolver feeding these three forms into the salary TDS projection ---
 
 def india_tax_year_for_date(as_of_date) -> str:

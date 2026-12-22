@@ -67,6 +67,9 @@ import {
 import INForm138Panel from "./INForm138Panel";
 import INTdsLedgerPanel from "./INTdsLedgerPanel";
 import IndiaStatutoryImportPanel from "./IndiaStatutoryImportPanel";
+import IndiaEmployeeRecordsStatus from "./IndiaEmployeeRecordsStatus";
+import IndiaStatutoryFormsModal from "../Payroll_Employees/IndiaStatutoryFormsModal";
+import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 
 // One statutory form from the Super Admin report catalog
 // (GET /payroll/report-templates/catalog), with its own generate panel:
@@ -238,12 +241,20 @@ function RunFormPanel({ form, country, runs, onGenerated }) {
   );
 }
 
+// India Forms 122 / 123 / 124 / 130: status line for the chosen employee; 122 / 123 / 124 also get the import card.
+const IN_STATUS_FORMS = ["in_form_122", "in_form_123", "in_form_124", "in_form_130"];
+const IN_IMPORT_FORMS = ["in_form_122", "in_form_123", "in_form_124"];
+const IN_TAB_FOR_FORM = { in_form_122: "declaration", in_form_124: "claims", in_form_123: "benefits" };
+
 function EmployeeFormPanel({ form, country, onGenerated }) {
   const { years, year, setYear, selected } = useYear(form);
   const [employees, setEmployees] = useState(null);
   const [employeeId, setEmployeeId] = useState("");
   const [status, setStatus] = useState("idle");
   const [message, setMessage] = useState("");
+  const isIndia = country === "IN" && IN_STATUS_FORMS.includes(form.generator);
+  const india = useIndiaRecordsOverview(year, isIndia);
+  const [managing, setManaging] = useState(null);   // employee opened from the import summary
 
   useEffect(() => {
     let cancelled = false;
@@ -306,10 +317,26 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
           </select>
         </Field>
       </div>
+      {isIndia && (
+        <IndiaEmployeeRecordsStatus form={form.generator} taxYear={year} employeeId={employeeId} overview={india.overview} onChanged={india.reload} />
+      )}
       <div className="mt-4 flex justify-end">
         <GenerateButton busy={status === "generating"} disabled={!employeeId || !selected} onClick={handleGenerate} label={`Generate ${form.name}`} />
       </div>
       <Result status={status} message={message} />
+      {isIndia && india.error && <p className="mt-3 text-[12px] text-error">{india.error}</p>}
+      {isIndia && IN_IMPORT_FORMS.includes(form.generator) && !india.forbidden && (
+        <div className="mt-4">
+          <IndiaStatutoryImportPanel
+            overview={india.overview} loading={india.loading} selectedEmployeeId={employeeId} onSaved={india.reload}
+            onManage={(code) => setManaging((india.overview?.employees || []).find((e) => e.employeeCode === code) || null)}
+          />
+        </div>
+      )}
+      {managing && (
+        <IndiaStatutoryFormsModal employee={{ id: managing.id, name: managing.name }} initialTab={IN_TAB_FOR_FORM[form.generator] || "claims"}
+          onClose={() => { setManaging(null); india.reload(); }} />
+      )}
     </>
   );
 }
@@ -572,11 +599,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
       ) : ["bs_month", "do_month", "tt_month", "tt_year", "fr_month", "bb_month", "bb_year", "ie_month", "se_month", "se_year", "sg_year", "sa_month", "ch_month", "ch_year", "pr_quarter", "pr_year", "ca_year"].includes(form.generator) ? (
         <PeriodFormPanel form={form} onGenerated={onGenerated} />
       ) : perEmployee ? (
-        <>
-          <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
-          {/* Forms 122 / 124 / 123 for many employees at once (one workbook covers all three). */}
-          {["in_form_122", "in_form_123", "in_form_124"].includes(form.generator) && <IndiaStatutoryImportPanel />}
-        </>
+        <EmployeeFormPanel form={form} country={country} onGenerated={onGenerated} />
       ) : (
         <RunFormPanel form={form} country={country} runs={runs} onGenerated={onGenerated} />
       )}

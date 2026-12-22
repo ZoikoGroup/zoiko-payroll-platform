@@ -822,8 +822,9 @@ function BenefitsSection({ employee, taxYear }) {
   );
 }
 
-export default function IndiaStatutoryFormsModal({ employee, onClose }) {
-  const [activeTab, setActiveTab] = useState("gratuity");
+// initialTab: "gratuity" (default) | "declaration" | "claims" | "benefits" — Reports opens it on the form being generated.
+export default function IndiaStatutoryFormsModal({ employee, onClose, initialTab = "gratuity" }) {
+  const [activeTab, setActiveTab] = useState(TABS.some((t) => t.key === initialTab) ? initialTab : "gratuity");
   const [taxYear] = useState(currentIndiaTaxYear());
 
   return (

@@ -2149,6 +2149,20 @@ def import_india_statutory_records(
     )
 
 
+@payroll_router.get(
+    "/india/statutory-records/overview",
+    summary="India employees with their Form 122 / 124 / 123 records for a tax year (import template and Reports "
+            "status; PAN shown only as on file yes/no)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def india_statutory_records_overview(
+    taxYear: str = Query(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.india_statutory_records_overview(db, current_user.organization_id, taxYear)
+
+
 @payroll_router.post(
     "/india/statutory-records/approve",
     summary="Submit and approve imported Form 122 declarations and Form 124 claims, and issue Form 123 benefits — "
