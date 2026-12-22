@@ -8,9 +8,10 @@ import pytest
 PS, PE = date(2026, 1, 1), date(2026, 1, 31)
 
 
-def _employee(db, org, code="O1", country="IN", ctc="600000"):
+def _employee(db, org, code="O1", country="IN", ctc="600000", **fields):
     from app.modules.payroll.models import PayrollEmployee
-    e = PayrollEmployee(organization_id=org.id, employee_code=code, name=f"Emp {code}", country_code=country, ctc=D(ctc), compliance_fields={}, status="Active")
+    e = PayrollEmployee(organization_id=org.id, employee_code=code, name=f"Emp {code}", country_code=country, ctc=D(ctc), compliance_fields={},
+                        status="Active", **fields)
     db.add(e); db.commit(); db.refresh(e)
     return e
 
@@ -500,15 +501,23 @@ def test_policy_lists_the_currencies_the_overtime_rate_is_entered_in(db, organiz
 
 
 @pytest.mark.parametrize("country,currency", [("UK", "GBP"), ("US", "USD"), ("CA", "CAD"), ("AU", "AUD"), ("FR", "EUR")])
-def test_real_engines_take_overtime_into_income_tax_only(db, organization, country, currency):
+def test_real_engines_take_overtime_into_income_tax_only(db, organization, country, currency, request):
     """The real UK / US / Canada / Australia calculations: NI, Social Security + Medicare, CPP + EI and so on are exactly as without
     overtime; only income tax rises, and net pay rises by the overtime less that tax. Switch off: income tax does not move either."""
-    e = _employee(db, organization, ctc="60000", country=country); _attend(db, organization, e, [(date(2026, 1, 5), 13)])
+    # A realistic employee for each country: Canada (and the US) calculate by province / state, so one is always set (CI shard 3 once
+    # saw 0 overtime for a Canada employee with none, which never reproduced locally).
+    where = {"CA": {"work_state": "ON", "pay_frequency": "Monthly"}, "US": {"work_state": "TX", "pay_frequency": "Monthly"}}.get(country, {})
+    if country == "CA":
+        request.getfixturevalue("ca_zero_provincial_brackets")      # the test DB has no provincial tables; federal tax still moves
+    e = _employee(db, organization, ctc="60000", country=country, **where); _attend(db, organization, e, [(date(2026, 1, 5), 13)])
     _policy(db, organization, enabled=False, overtimeHourlyRates={currency: "20"})
     base = _preview(db, organization, e, country)
-    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0)
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0, overtimeHourlyRates={currency: "20"})
     paid = _preview(db, organization, e, country)
-    assert _ot(paid) == D("100.00") and paid["monthlyContributions"] == base["monthlyContributions"]
+    # On failure, show why: the overtime working (status, rate, units) and any warnings, not just "0 != 100".
+    why = {k: paid.get(k) for k in ("overtimeCalculation", "overtimeLabel", "warnings", "blocked", "blockedReasonCode", "blockedReasonMessage")}
+    assert _ot(paid) == D("100.00"), why
+    assert paid["monthlyContributions"] == base["monthlyContributions"]
     extra_tax = D(str(paid["monthlyTax"])) - D(str(base["monthlyTax"]))
     assert extra_tax > 0 and D(str(paid["overtimeCalculation"]["tax"]["overtimeIncomeTax"])) == extra_tax
     assert D(str(paid["monthlyNet"])) - D(str(base["monthlyNet"])) == D("100") - extra_tax
