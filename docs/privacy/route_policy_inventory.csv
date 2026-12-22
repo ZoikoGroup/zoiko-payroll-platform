@@ -329,6 +329,8 @@ POST,/api/payroll/canada/reports/roe,worker,create,roe,org_admin|payroll_admin,t
 POST,/api/payroll/canada/reports/rq-return,worker,create,rq-return,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/canada/reports/t4,worker,create,t4,org_admin|payroll_admin,tenant,,,payroll_employee_benefit_valuations|payroll_employees|payroll_generated_reports|payroll_leave_requests|payroll_salary_tds_claims|payroll_salary_tds_declarations|payroll_statutory_records|payslip_items|payslip_revisions,no,
 POST,/api/payroll/canada/reports/t4-summary,worker,create,t4-summary,org_admin|payroll_admin,tenant,,,payroll_employees|payroll_generated_reports|payroll_statutory_records|payslip_items|payslip_revisions,no,
+POST,/api/payroll/canada/reports/t4a,worker,create,t4a,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payroll_statutory_records,no,
+POST,/api/payroll/canada/reports/t4a-summary,worker,create,t4a-summary,org_admin|payroll_admin,tenant,,,payroll_generated_reports|payroll_statutory_records,no,
 POST,/api/payroll/canada/retiring-allowance/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_employee_establishments|payroll_employees,no,
 POST,/api/payroll/canada/special-payment/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_employee_establishments|payroll_employees,no,
 POST,/api/payroll/canada/td1x-commission/calculate,worker,create,calculate,org_admin|payroll_admin,tenant,,,payroll_employee_establishments|payroll_employees,no,

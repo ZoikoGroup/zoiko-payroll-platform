@@ -785,3 +785,64 @@ def cpp_ei_reconciliation(rows: list, provinces: dict, maximums: dict) -> dict:
              "columns": [["item", "Item", "text"], ["amount", "Amount", "currency"]], "rows": max_rows},
         ],
     }
+
+
+# ── P4 (2026-12-22): T4A slips and T4A Summary from the "Contractor payment (T4A)" records (specimen Category A) ─────
+# Contractors aren't paid through payroll, so every figure comes from CA_T4A_PAYMENT records typed in by the payer.
+
+T4A_FIX = "Reports → Canada → Statutory records → Contractor payment (T4A)"
+T4A_REPORTING_THRESHOLD = 500.0      # CRA: fees for services of $500 or less are reportable only if tax was deducted
+_T4A_BOX_ORDER = ("048", "020", "028", "022")
+T4A_BOX_LABEL_SHORT = {"048": "fees", "020": "commissions", "028": "other income", "022": "tax deducted"}
+
+
+def _recipient_number_shown(number: Optional[str]) -> Optional[str]:
+    """A 9-digit SIN is masked as on the T4 (XXX-XXX-123); a business number with its program account is shown."""
+    from app.modules.payroll.service import _sin_masked
+    if not number:
+        return None
+    return _sin_masked(number) if len(number) == 9 else number
+
+
+def t4a_slips(records: list, year: int) -> dict:
+    """One T4A slip per recipient for the year (boxes 048 / 020 / 028 / 022) and the T4A Summary totals."""
+    from app.modules.payroll.statutory_records import T4A_BOXES
+
+    slips, warnings = [], []
+    for record in sorted(records, key=lambda r: ((r.data or {}).get("recipientName") or "").lower()):
+        data = record.data or {}
+        row = {"recipient": data.get("recipientName"), "recipientId": record.id,
+               "number": _recipient_number_shown(data.get("recipientNumber")) or NOT_RECORDED,
+               "province": data.get("province") or NOT_RECORDED, "address": data.get("address") or NOT_RECORDED}
+        for box in _T4A_BOX_ORDER:
+            row[f"box{box}"] = float(data.get(f"box{box}") or 0)
+        slips.append(row)
+        paid = row["box048"] + row["box020"] + row["box028"]
+        if paid <= T4A_REPORTING_THRESHOLD and not row["box022"]:
+            warnings.append({"level": "INFO", "code": "T4A_UNDER_THRESHOLD",
+                             "message": f"{row['recipient']}: ${paid:,.2f} paid and no tax deducted. Amounts of $500 "
+                                        "or less don't need a T4A unless tax was deducted; you may leave this slip out."})
+        if data.get("province") == "QC":
+            warnings.append({"level": "INFO", "code": "T4A_QC_RECIPIENT",
+                             "message": f"{row['recipient']} is in Québec: Revenu Québec may also need an RL-1 slip "
+                                        "for these payments."})
+        if not data.get("recipientNumber"):
+            warnings.append({"level": "WARNING", "code": "T4A_NUMBER_MISSING",
+                             "message": f"{row['recipient']} has no SIN or business number. Add it by reversing the "
+                                        f"record and recording it again under {T4A_FIX}."})
+    totals = {f"box{b}": round(sum(s[f"box{b}"] for s in slips), 2) for b in _T4A_BOX_ORDER}
+    columns = [["recipient", "Recipient", "text"], ["number", "SIN / business number", "text"],
+               ["province", "Province", "text"]] + [[f"box{b}", f"Box {b} {T4A_BOX_LABEL_SHORT[b]}", "currency"]
+                                                    for b in _T4A_BOX_ORDER]
+    summary_rows = [{"key": "slips", "label": "Total number of T4A slips filed (box 088)", "value": len(slips)}] + [
+        {"key": f"box{b}", "label": f"{T4A_BOXES[b]} (box {b})", "value": totals[f"box{b}"], "type": "currency"}
+        for b in _T4A_BOX_ORDER]
+    return {
+        "slips": slips, "totals": totals, "count": len(slips), "warnings": warnings,
+        "slipSection": {"key": "slips", "title": f"T4A slips {year}", "kind": "table", "columns": columns,
+                        "rows": slips + [{"recipient": "Total", **totals}],
+                        "note": "Contractor payments as recorded under Statutory records; payroll doesn't pay "
+                                "contractors."},
+        "summarySection": {"key": "summary", "title": "T4A Summary", "kind": "rows", "rows": summary_rows},
+    }
+

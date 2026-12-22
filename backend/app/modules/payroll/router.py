@@ -5091,6 +5091,36 @@ def generate_ca_cpp_ei_reconciliation(
     )
 
 
+@payroll_router.post(
+    "/canada/reports/t4a", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Canada T4A slips for a calendar year from the recorded contractor payments",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ca_t4a(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ca_t4a(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
+@payroll_router.post(
+    "/canada/reports/t4a-summary", response_model=GeneratedReportResponse, response_model_by_alias=True,
+    summary="Generate the Canada T4A Summary for a calendar year (slip count and box totals)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def generate_ca_t4a_summary(
+    data: GYAnnualReportGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.generate_ca_t4a_summary(
+        db, current_user.organization_id, data.report_template_id, data.year, actor_id=current_user.id,
+    )
+
+
 # ── Guyana: GRA Form 5 (monthly PAYE) + NIS Electronic Schedule (monthly)
 # + Form 7B (per-employee, annual) generation (Caribbean forms gap-
 # closure, 2026-09-22).

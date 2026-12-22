@@ -6008,6 +6008,46 @@
   },
   {
    "method": "POST",
+   "path": "/api/payroll/canada/reports/t4a",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "t4a",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/payroll/canada/reports/t4a-summary",
+   "data_class": "worker",
+   "action": "create",
+   "resource": "t4a-summary",
+   "principals": [
+    "org_admin",
+    "payroll_admin"
+   ],
+   "scope_level": "tenant",
+   "field_classes": [],
+   "retired_reason": null,
+   "note": null,
+   "scan_worker_tables": [
+    "payroll_generated_reports",
+    "payroll_statutory_records"
+   ],
+   "overridden": false
+  },
+  {
+   "method": "POST",
    "path": "/api/payroll/canada/retiring-allowance/calculate",
    "data_class": "worker",
    "action": "create",

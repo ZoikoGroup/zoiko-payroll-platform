@@ -4295,3 +4295,42 @@ def test_ca_cpp_ei_reconciliation_checks_matching_and_yearly_maximums(db, organi
     assert row["check"] == "Mismatch – employer should equal employee"
     with pytest.raises(BadRequestException, match="no finalized Canadian payroll paid in 2025"):
         service.generate_ca_cpp_ei_reconciliation(db, organization.id, template.id, 2025)
+
+
+def test_ca_t4a_slips_and_summary_from_contractor_payment_records(db, organization):
+    """Canada P4 (2026-12-22, specimen Category A): T4A slips and T4A Summary from CA_T4A_PAYMENT records only;
+    a 9-digit SIN is masked, a business number shown; small or Québec payments are explained; none recorded refuses
+    only the report."""
+    from app.modules.payroll import statutory_records as records
+
+    creator = _make_user(db, "creator_t4a@test.example.com")
+    approver = _make_user(db, "approver_t4a@test.example.com")
+    _make_company(db, organization.id, country="CA", tax_identifiers=dict(CA_IDS["tax_identifiers"]))
+    slips_template = _active_ca_report_template(db, creator, approver, "CA-T4A-P4", "CA_T4A", ("total_slips", "fees"))
+    summary_template = _active_ca_report_template(db, creator, approver, "CA-T4AS-P4", "CA_T4A_SUMMARY",
+                                                  ("total_slips", "fees", "income_tax"))
+    with pytest.raises(BadRequestException, match="no contractor payments are recorded for 2026.*Payroll is not affected"):
+        service.generate_ca_t4a(db, organization.id, slips_template.id, 2026)
+
+    records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
+                   data={"recipientName": "Pierre Lavoie", "recipientNumber": "123456789RT0001", "province": "QC",
+                         "box048": 8400})
+    records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2026",
+                   data={"recipientName": "Anika Brar", "recipientNumber": "046454286", "province": "ON",
+                         "box048": 450})
+    records.record(db, organization.id, record_type="CA_T4A_PAYMENT", period_key="2025",
+                   data={"recipientName": "Old Contractor", "box028": 999})
+
+    slips = service.generate_ca_t4a(db, organization.id, slips_template.id, 2026).rendered_data
+    rows = {r["recipient"]: r for r in slips["formSections"][0]["rows"]}
+    assert list(rows) == ["Anika Brar", "Pierre Lavoie", "Total"]
+    assert (rows["Anika Brar"]["number"], rows["Pierre Lavoie"]["number"]) == ("XXX-XXX-286", "123456789RT0001")
+    assert (rows["Pierre Lavoie"]["box048"], rows["Total"]["box048"], rows["Total"]["box022"]) == (8400.0, 8850.0, 0.0)
+    assert {w["code"] for w in slips["validation"]} == {"T4A_UNDER_THRESHOLD", "T4A_QC_RECIPIENT"}
+    assert slips["employer"] == {"total_slips": 2, "fees": 8850.0} and slips["dueDate"] == "2027-03-01"
+
+    summary = service.generate_ca_t4a_summary(db, organization.id, summary_template.id, 2026).rendered_data
+    sections = {s["key"]: s for s in summary["formSections"]}
+    totals = {r["key"]: r["value"] for r in sections["summary"]["rows"]}
+    assert (totals["slips"], totals["box048"], totals["box020"]) == (2, 8850.0, 0.0) and "slips" in sections
+    assert summary["employer"] == {"total_slips": 2, "fees": 8850.0, "income_tax": 0.0}

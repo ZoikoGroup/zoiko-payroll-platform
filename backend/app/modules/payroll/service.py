@@ -20674,6 +20674,58 @@ def generate_ca_cpp_ei_reconciliation(db: Session, organization_id: int, report_
     return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
 
 
+# ── Canada P4 (2026-12-22): T4A slips and T4A Summary from the contractor payment records ───────────────────────
+def _generate_ca_t4a_report(db: Session, organization_id: int, report_template_id: int, year: int, report_type: str,
+                            actor_id: Optional[int]) -> GeneratedReport:
+    from app.modules.payroll import ca_reports, statutory_records
+
+    form = "T4A Summary" if report_type == "CA_T4A_SUMMARY" else "T4A"
+    template = _do_month_template(db, report_template_id, report_type, "generate_ca_t4a")
+    account = ca_reports.require_payroll_account(form, employer_registration_ids(db, organization_id))
+    records = statutory_records.active_records(db, organization_id, "CA_T4A_PAYMENT", str(year))
+    if not records:
+        raise BadRequestException(
+            f"{form} can't be produced: no contractor payments are recorded for {year}. Contractors aren't paid "
+            f"through payroll, so record each one's fees / commissions under {ca_reports.T4A_FIX}, then generate "
+            "again. Payroll is not affected."
+        )
+    built = ca_reports.t4a_slips(records, year)
+    t = built["totals"]
+    box_values = {"employer_name": _report_employer_name(db, organization_id), "employer_bn": account,
+                  "total_slips": built["count"], "fees": t["box048"], "commissions": t["box020"],
+                  "other_income": t["box028"], "income_tax": t["box022"]}
+    component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    due = ca_t4_summary_due_date(year)
+    sections = ([built["summarySection"], built["slipSection"]] if report_type == "CA_T4A_SUMMARY"
+                else [built["slipSection"]])
+    rendered = {
+        "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
+        "employer": values, "employerTotals": box_values,
+        "period": {"year": year, "periodStart": start.isoformat(), "periodEnd": end.isoformat()},
+        "dueDate": due.isoformat(),
+        "formDetails": [{"key": "year", "label": "Year", "value": str(year)},
+                        {"key": "payer", "label": "Payer", "value": box_values["employer_name"]},
+                        {"key": "account", "label": "Payer's account number", "value": account},
+                        {"key": "dueDate", "label": "Due", "value": due.isoformat()}],
+        "formSections": sections,
+        "validation": built["warnings"],
+    }
+    return _save_period_report(db, organization_id, template, start, end, str(year), str(year), rendered, actor_id)
+
+
+def generate_ca_t4a(db: Session, organization_id: int, report_template_id: int, year: int,
+                    actor_id: Optional[int] = None) -> GeneratedReport:
+    """T4A slips for a calendar year, one per contractor recorded under Statutory records."""
+    return _generate_ca_t4a_report(db, organization_id, report_template_id, year, "CA_T4A", actor_id)
+
+
+def generate_ca_t4a_summary(db: Session, organization_id: int, report_template_id: int, year: int,
+                            actor_id: Optional[int] = None) -> GeneratedReport:
+    """T4A Summary for a calendar year: slip count and box totals of the recorded contractor payments."""
+    return _generate_ca_t4a_report(db, organization_id, report_template_id, year, "CA_T4A_SUMMARY", actor_id)
+
+
 # ── Trinidad and Tobago: PAYE annual return / TD4 summary, NIS remittance (Bugs 17/18, 2026-12-16) ─────────────────
 # The TT consolidated catalogue (ZP-TT-ENG-001 §9) lists these; the platform had the monthly return, NIBTT data and
 # TD4 only. Both are built from the same finalized TT payslips (never Draft / Review) as the existing forms.
