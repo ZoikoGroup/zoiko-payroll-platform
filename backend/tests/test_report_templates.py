@@ -1622,7 +1622,7 @@ def _ca_form_setup(db, organization, tag, report_type, work_state="ON", **employ
 
 def test_ca_employee_form_component_catalogs():
     bodies = {"CA_TD1": "claim", "CA_TD1_PROVINCIAL": "claim", "QC_TP1015_3": "claim", "CA_TD1X": "commission",
-              "CA_CPT30": "election", "CA_ADDITIONAL_TAX": "additional_tax"}
+              "CA_CPT30": "election", "CA_ADDITIONAL_TAX": "additional_tax", "CA_TD1_COMBINED": "claim"}
     assert set(bodies) == set(service.CA_EMPLOYEE_FORM_REPORT_TYPES)
     for report_type, body_key in bodies.items():
         keys = {c["key"] for c in service.get_available_report_components(report_type)}
@@ -1641,6 +1641,34 @@ def test_ca_td1_statement_on_file_and_supersedes(db, organization):
     second = service.generate_ca_employee_form(db, organization.id, template.id, employee.id, actor_id=creator.id)
     db.refresh(first)
     assert first.status == "Superseded" and second.status == "Generated"
+
+
+def test_ca_td1_combined_form_federal_and_provincial_claims(db, organization):
+    """Canada P5 (2026-12-22): TD1 + TD1ON as one form from the claim totals on the employee: line 1 the basic
+    personal amount in force, the rest as one "not itemised" line; Québec gets the TP-1015.3-V claim instead."""
+    _c, employee, template = _ca_form_setup(db, organization, "td1c", "CA_TD1_COMBINED", td1_claim_amount=Decimal("18500"),
+                                            provincial_td1_claim_amount=Decimal("12747"), td1_additional_tax=Decimal("50"))
+    data = service.generate_ca_employee_form(db, organization.id, template.id, employee.id).rendered_data
+    sections = {s["key"]: s for s in data["formSections"]}
+    federal = [(r["line"], r["amount"]) for r in sections["federal"]["rows"]]
+    assert federal == [("1", 16452.0), ("2–12", 2048.0), ("Total", 18500.0)]     # 2026 basic personal amount
+    assert sections["provincial"]["title"].startswith("TD1ON 2026")
+    assert sections["provincial"]["rows"][-1]["amount"] == 12747.0
+    cert = {r["key"]: r["value"] for r in sections["certification"]["rows"]}
+    assert (cert["additionalTax"], cert["signed"]) == (50.0, "Not recorded") and data["validation"] == []
+
+    from app.modules.payroll.models import PayrollEmployee
+
+    qc_employee = PayrollEmployee(organization_id=organization.id, employee_code="CAtd1q", name="Employee CAtd1q",
+                                  country_code="CA", work_state="QC", qc_tp1015_claim_amount=Decimal("18952"))
+    db.add(qc_employee)
+    db.commit()
+    qc = service.generate_ca_employee_form(db, organization.id, template.id, qc_employee.id).rendered_data
+    qc_sections = {s["key"]: s for s in qc["formSections"]}
+    assert qc_sections["provincial"]["title"].startswith("TP-1015.3-V 2026")
+    assert qc_sections["provincial"]["rows"][0]["value"] == 18952.0
+    assert [(r["line"], r["amount"]) for r in qc_sections["federal"]["rows"]] == [("1", 16452.0), ("Total", 16452.0)]
+    assert [w["code"] for w in qc["validation"]] == ["TD1_NOT_ON_FILE"]
 
 
 def test_ca_td1_statement_not_on_file_states_default(db, organization):

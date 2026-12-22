@@ -12115,6 +12115,9 @@ _REPORT_COMPONENTS_BY_TYPE = {
                  ("election", "CPP/QPP Election")],
     "CA_ADDITIONAL_TAX": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
                           ("additional_tax", "Additional Tax Requested")],
+    # Canada specimen pack P5 (2026-12-22): federal TD1 + provincial TD1 (TP-1015.3-V for Québec) as one form.
+    "CA_TD1_COMBINED": [("employer_info", "Employer Information"), ("employee_info", "Employee Information"),
+                        ("claim", "Claims on File")],
     # US W-2 — per EMPLOYEE, annual (calendar-year), no PayrollRun. Actual
     # box values are computed by the bespoke generate_us_w2 (wage-base cap,
     # per-state/per-locality repeating groups) rather than this generic
@@ -13856,6 +13859,7 @@ def list_available_reports_for_org(db: Session, organization_id: int, reporting_
 # event-driven statements of what is on file — see generate_ca_employee_form.
 CA_EMPLOYEE_FORM_REPORT_TYPES = (
     "CA_TD1", "CA_TD1_PROVINCIAL", "CA_TD1X", "QC_TP1015_3", "CA_CPT30", "CA_ADDITIONAL_TAX",
+    "CA_TD1_COMBINED",
 )
 
 
@@ -16814,8 +16818,74 @@ def _ca_money(value) -> Optional[float]:
     return float(value) if value is not None else None
 
 
+def _ca_td1_combined_sections(db: Session, organization_id: int, employee, poe: Optional[str],
+                              reporting_year: Optional[str]) -> dict:
+    """Specimen TD1 / TD1ON page: the federal claim and the provincial claim (TP-1015.3-V for Québec) from the totals
+    on the employee record. Line 1 is the basic personal amount in force (same key / fallback as the calculation);
+    the rest of the claim prints as one line because the employee record keeps totals only, not lines 2 to 12."""
+    from app.modules.payroll import ca_reports
+    from app.modules.payroll.engine.countries import canada as _ca
+    from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter as _param
+
+    year = int(reporting_year) if str(reporting_year or "").isdigit() else date.today().year
+    on = date(year, 12, 31)
+    rate_map, _slabs, _canonical, _pack = _resolve_effective_rate_inputs(
+        db, organization_id, "CA", on, _org_uses_canonical_tax_pack(db, organization_id))
+    nr = ca_reports.NOT_RECORDED
+    federal_bpa = float(_param(rate_map, "basic_personal_amt", _ca._CA_BASIC_PERSONAL_AMOUNT, country="CA"))
+
+    def claim_rows(total, basic, basic_label):
+        if total is None:
+            return [{"line": "1", "description": basic_label, "amount": basic if basic is not None else nr},
+                    {"line": "Total", "description": "Total claim amount (no form on file: the basic amount applies)",
+                     "amount": basic if basic is not None else nr}]
+        total = float(total)
+        other = round(total - basic, 2) if basic is not None else None
+        return [{"line": "1", "description": basic_label, "amount": min(basic, total) if basic is not None else nr},
+                {"line": "2–12", "description": "Other claimed amounts (not itemised in Zoiko)",
+                 "amount": max(other, 0.0) if other is not None else nr},
+                {"line": "Total", "description": "Total claim amount", "amount": total}]
+
+    columns = [["line", "Line", "text"], ["description", "Description", "text"], ["amount", "Amount", "currency"]]
+    sections = [{"key": "federal", "title": f"TD1 {year} – Federal personal tax credits return", "kind": "table",
+                 "columns": columns,
+                 "rows": claim_rows(employee.td1_claim_amount, federal_bpa, "Basic personal amount")}]
+    if poe == "QC":
+        amount = employee.qc_tp1015_claim_amount
+        sections.append({"key": "provincial", "title": f"TP-1015.3-V {year} – Québec source deductions return",
+                         "kind": "rows", "rows": [
+                             {"key": "qcClaim", "label": "Total claim amount (Québec)",
+                              "value": float(amount) if amount is not None else nr, "type": "currency"}]})
+    else:
+        state_map, _state_slabs = get_state_scoped_config(db, "CA", poe, as_of=on) if poe else ({}, [])
+        row = state_map.get("provincial_bpa")
+        provincial_bpa = float(row.flat_amount) if row is not None and row.flat_amount else None
+        sections.append({"key": "provincial",
+                         "title": f"TD1{poe or ''} {year} – {poe or 'Provincial'} personal tax credits return",
+                         "kind": "table", "columns": columns,
+                         "rows": claim_rows(employee.provincial_td1_claim_amount, provincial_bpa,
+                                            f"Basic personal amount ({poe or 'province'})")})
+    extra = employee.td1_additional_tax
+    sections.append({"key": "certification", "title": "Additional information and certification", "kind": "rows", "rows": [
+        {"key": "additionalTax", "label": "Additional tax to deduct each pay",
+         "value": float(extra) if extra is not None else nr, "type": "currency"},
+        {"key": "signed", "label": "Date signed", "value": nr},
+        {"key": "itemised", "label": "Itemised lines 2 to 12",
+         "value": "Not stored: Zoiko keeps the claim totals only. Keep the employee's signed form on file."},
+    ]})
+    details = [{"key": "employee", "label": "Employee", "value": employee.name},
+               {"key": "province", "label": "Province of employment", "value": poe or nr},
+               {"key": "year", "label": "Year", "value": str(year)}]
+    warnings = []
+    if employee.td1_claim_amount is None:
+        warnings.append({"level": "INFO", "code": "TD1_NOT_ON_FILE",
+                         "message": f"No federal TD1 is on file for {employee.name}: the basic personal amount is "
+                                    "used. Add the claim under Employees → edit employee → TD1 claim amount."})
+    return {"formDetails": details, "formSections": sections, "validation": warnings}
+
+
 def _ca_employee_form_body(report_type: str, employee, poe: Optional[str]) -> dict:
-    if report_type == "CA_TD1":
+    if report_type in ("CA_TD1", "CA_TD1_COMBINED"):
         amount = employee.td1_claim_amount
         return {"onFile": amount is not None, "claimAmount": _ca_money(amount),
                 "note": None if amount is not None else "No TD1 on file — T4127 default BPAF applies."}
@@ -16870,6 +16940,8 @@ def generate_ca_employee_form(
             f"TP-1015.3-V applies to Quebec only; {employee.name}'s province of employment is {poe or 'not resolved'}."
         )
     body = _ca_employee_form_body(report_type, employee, poe)
+    combined = (_ca_td1_combined_sections(db, organization_id, employee, poe, template.reporting_year)
+                if report_type == "CA_TD1_COMBINED" else {})
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
         "employer": values,
@@ -16881,6 +16953,7 @@ def generate_ca_employee_form(
         }],
         "reportingYear": template.reporting_year,
         "asOf": date.today().isoformat(),
+        **combined,
     }
     return _save_employee_form(db, organization_id, template, employee, template.reporting_year, rendered_data, actor_id)
 
