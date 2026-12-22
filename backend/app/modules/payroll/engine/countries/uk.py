@@ -34,6 +34,7 @@ from app.modules.payroll.hardcoded_defaults import (
     _UK_PENSION_QE_LOWER, _UK_PENSION_QE_UPPER, _UK_STUDENT_LOAN_PLANS, _UK_FLAT_RATE_CODES,
     _UK_NI_PRIMARY_THRESHOLD_BY_FREQUENCY, _UK_NI_UPPER_THRESHOLD_BY_FREQUENCY,
     _UK_NI_SECONDARY_THRESHOLD_BY_FREQUENCY, _UK_K_CODE_CAP_PCT, _UK_STATE_PENSION_AGE,
+    _UK_NI_LOWER_EARNINGS_LIMIT, _UK_NI_LEL_BY_FREQUENCY,
     _UK_PENSION_AE_TRIGGER,
 )
 
@@ -81,6 +82,33 @@ _UK_FLAT_RATE_CODE_PARAM_KEYS = {
 _UK_NI_PRIMARY_THRESH_PARAM_KEYS = {"Weekly": "ni_pt_thresh_wk", "Monthly": "ni_pt_thresh_mo"}
 _UK_NI_UPPER_THRESH_PARAM_KEYS = {"Weekly": "ni_uel_thresh_wk", "Monthly": "ni_uel_thresh_mo"}
 _UK_NI_SECONDARY_THRESH_PARAM_KEYS = {"Weekly": "ni_st_thresh_wk", "Monthly": "ni_st_thresh_mo"}
+_UK_NI_LEL_PARAM_KEYS = {"Weekly": "ni_lel_thresh_wk", "Monthly": "ni_lel_thresh_mo"}
+
+
+def report_period_limits(rate_map: dict, pay_frequency: str | None) -> dict:
+    """Per-pay-period NI limits (LEL, PT, UEL, ST) and the pension qualifying-earnings band, for REPORTS only (the P60's NI
+    earnings bands, the pension contribution schedule). The same thresholds the NI calculation below resolves (HMRC's own
+    weekly / monthly tables where published, else annual / periods); the qualifying-earnings band is annual / periods exactly
+    as _resolve_pensionable_pay uses it. Never read by a calculation."""
+    periods = resolve_periods_per_year(pay_frequency)
+
+    def direct(table, annual_key, annual_default, keys):
+        annual = resolve_jurisdiction_parameter(rate_map, annual_key, annual_default, country="UK")
+        return resolve_direct_period_threshold(table, annual, pay_frequency, rate_map=rate_map, param_keys_by_frequency=keys,
+                                               country="UK")
+    return {
+        "lel": direct(_UK_NI_LEL_BY_FREQUENCY, "ni_lel", _UK_NI_LOWER_EARNINGS_LIMIT, _UK_NI_LEL_PARAM_KEYS),
+        "pt": direct(_UK_NI_PRIMARY_THRESHOLD_BY_FREQUENCY, "ni_primary_thresh", _UK_NI_PRIMARY_THRESHOLD, _UK_NI_PRIMARY_THRESH_PARAM_KEYS),
+        "uel": direct(_UK_NI_UPPER_THRESHOLD_BY_FREQUENCY, "ni_upper_threshold", _UK_NI_UPPER_THRESHOLD, _UK_NI_UPPER_THRESH_PARAM_KEYS),
+        "st": direct(_UK_NI_SECONDARY_THRESHOLD_BY_FREQUENCY, "ni_secondary_thresh", _UK_NI_SECONDARY_THRESHOLD,
+                     _UK_NI_SECONDARY_THRESH_PARAM_KEYS),
+        "qeLower": resolve_jurisdiction_parameter(rate_map, "pension_qe_lower", _UK_PENSION_QE_LOWER, country="UK") / periods,
+        "qeUpper": resolve_jurisdiction_parameter(rate_map, "pension_qe_upper", _UK_PENSION_QE_UPPER, country="UK") / periods,
+        "employerPensionPct": resolve_jurisdiction_parameter(rate_map, "employer-pension", _UK_PENSION_MIN_ENPLOYER, side="employer",
+                                                             country="UK"),
+        "employeePensionPct": resolve_jurisdiction_parameter(rate_map, "employer-pension", Decimal("0"), side="employee",
+                                                             country="UK"),
+    }
 
 
 # ── PAYE tax-code interpretation ────────────────────────────────────────

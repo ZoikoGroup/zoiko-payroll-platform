@@ -332,6 +332,129 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("ch_month / ch_year use the period panel", /\[[^\]]*"ch_month", "ch_year"[^\]]*\]\.includes\(form\.generator\)/.test(panel));
 }
 
+// Generated report downloads (2026-12-21): a template without fields never
+// gives a blank PDF; India / UK / Canada forms download as their form PDF,
+// never as a ZIP of the generic certificate or a fields-only table.
+{
+  const renderer = read("modules/payroll/Reports/templateReportRenderer.js");
+  const preview = read("modules/payroll/Reports/GeneratedReportPreview.jsx");
+  const history = read("modules/payroll/Reports/GeneratedReportsHistoryTable.jsx");
+  check("no fields -> an error, not a blank file", /if \(!columns\.length\) throw new Error\(NO_FIELDS_MESSAGE\)/.test(renderer));
+  check("the no-fields message says how to fix it", /Ask a Super Admin to add fields to the template/.test(renderer));
+  check("an employer-level PDF prints label / value down the page",
+    renderer.includes('[{ key: "label", label: "Field" }, { key: "value", label: "Value" }]'));
+  for (const t of ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138", "P45", "P60", "UK_P11D", "UK_P32",
+                   "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A"]) {
+    check(`${t} has a form PDF`, renderer.includes(`"${t}"`));
+  }
+  check("form type lists live in one place", !/const (INDIA|UK_CA)_FORM_TYPES/.test(preview));
+  check("preview: per-employee forms show no ZIP", preview.includes("isPerEmployee ? (!hasFormPdf && ("));
+  check("preview: employer-level forms hide the fields-only PDF", preview.includes("{!hasFormPdf && (\n                <button"));
+  check("preview: table downloads show the error as a toast", /function handleTableDownload[\s\S]*addToast\?\.\(err\.message/.test(preview));
+  check("history: forms get the Form PDF action first", /formPdfRegion\(r\) \? \([\s\S]*handleDownloadFormPdf\(r\)[\s\S]*: r\.documentScope === "PER_EMPLOYEE"/.test(history));
+  check("history: download errors show their own message", /catch \(err\) \{\s*addToast\?\.\(err\?\.message \|\| "Failed to download report\."/.test(history));
+}
+
+// ── India Forms 122 / 124 / 123 import + Reports status (2026-12-21 / 12-22) ──
+{
+  const I = await load("modules/payroll/Reports/indiaStatutoryImport.js");
+  const overview = {
+    taxYear: "2026-27", currentTaxYear: "2026-27",
+    employees: [
+      { id: 1, employeeCode: "EMP003", name: "Imran Shaik", dateOfJoining: "2026-07-01", taxRegime: "old", panOnFile: true,
+        counts: { declarations: { Draft: 0, Submitted: 0, Approved: 0 }, claims: { Draft: 1, Submitted: 0, Approved: 1, Rejected: 0 }, benefits: { Draft: 0, Issued: 1 } } },
+      { id: 2, employeeCode: "EMP004", name: "Priya Rao", dateOfJoining: null, taxRegime: "new", panOnFile: false,
+        counts: { declarations: { Approved: 0 }, claims: { Draft: 0 }, benefits: { Issued: 0 } } },
+    ],
+    records: [
+      { form: "124", id: 5, employeeCode: "EMP003", type: "SECTION_80C", amount: "150000.00", status: "Approved", reference: "RCPT-1", date: null },
+      { form: "123", id: 6, employeeCode: "EMP004", type: "CAR", amount: "48000.00", status: "Issued", reference: null, date: "2026-04-01" },
+    ],
+  };
+
+  // Scope and pre-filled template
+  check("scope: all / selected / one", I.employeesForScope(overview, "all").length === 2
+    && I.employeesForScope(overview, "selected", [2]).map((e) => e.employeeCode).join() === "EMP004"
+    && I.employeesForScope(overview, "one", [], 1).map((e) => e.employeeCode).join() === "EMP003");
+  const one = I.indiaImportTemplate(overview, I.employeesForScope(overview, "one", [], 1), { includeExisting: true });
+  const claimsSheet = one["Form 124 claims"];
+  check("template: one pre-filled row per chosen employee on each form sheet", ["Form 122 declarations", "Form 124 claims", "Form 123 benefits"].every((n) => one[n].length === 2 && one[n][1][0] === "EMP003"));
+  check("template: reference columns filled from the Employees module and marked (not read)",
+    claimsSheet[0].slice(1, 5).every((h) => /\(not read\)$/.test(h)) && claimsSheet[1].slice(1, 5).join("|") === "Imran Shaik|2026-07-01|Old|Yes");
+  check("template: form columns left empty", claimsSheet[1].slice(5).every((v) => v === ""));
+  check("template: Already recorded lists only the chosen employees' records", one["Already recorded"].length === 3 && one["Already recorded"][2][1] === "EMP003" && one["Already recorded"][2][4] === 150000);
+  check("template: Already recorded can be left out", !I.indiaImportTemplate(overview, overview.employees, { includeExisting: false })["Already recorded"]);
+  check("template: column widths fit the headings", I.columnWidths(claimsSheet).every((c, i) => c.wch >= String(claimsSheet[0][i]).length));
+
+  // Reading the filled workbook
+  const H = claimsSheet[0];
+  const at = (h) => H.indexOf(h);
+  const claimRow = (code, type, amount, ev, extra = {}) => { const r = Array(H.length).fill(""); r[0] = code; r[1] = "Ignored name"; r[at("Claim type")] = type; r[at("Claimed amount")] = amount; r[at("Evidence reference")] = ev; for (const [h, v] of Object.entries(extra)) r[at(h)] = v; return r; };
+  const book = {
+    ...one,
+    "Form 124 claims": [H, claimRow("EMP003", "80C", 150000, "RCPT-1"), [...claimsSheet[1]], claimRow("EMP003", "HRA", "180000", "RENT-1", { "Monthly rent (HRA)": 15000, "Rent months (HRA)": 12 })],
+    "Form 123 benefits": [one["Form 123 benefits"][0],
+      (() => { const r = [...one["Form 123 benefits"][1]]; const h = one["Form 123 benefits"][0]; r[h.indexOf("Benefit type")] = "CAR"; r[h.indexOf("Taxable value")] = 12000; r[h.indexOf("Valuation date")] = "12/01/2026"; return r; })(),
+      (() => { const r = [...one["Form 123 benefits"][1]]; const h = one["Form 123 benefits"][0]; r[h.indexOf("Benefit type")] = "CAR"; r[h.indexOf("Taxable value")] = 1; r[h.indexOf("Valuation date")] = new Date(2026, 3, 1); return r; })()],
+    "Form 122 declarations": [["Employee ID", "Previous salary", "Previous TDS", "Employed from"], ["EMP003", "3,00,000", 0, "1 Apr 2026"]],
+  };
+  const parsed = I.parseIndiaImportBook(book);
+  check("parse: an untouched pre-filled row is skipped; filled rows keep their row numbers", parsed.payload.claims.map((r) => r.row_number).join() === "2,4");
+  check("parse: values sent as text; (not read) columns never sent", parsed.payload.claims[0].claimed_amount === "150000" && parsed.payload.claims[1].rent_months === "12"
+    && Object.keys(parsed.payload.claims[0]).every((k) => k === "row_number" || /^[a-z_]+$/.test(k)) && !JSON.stringify(parsed.payload).includes("Ignored name"));
+  check("parse: short headings still read", parsed.payload.declarations[0].prior_employer_salary === "3,00,000" && parsed.payload.declarations[0].prev_employment_from === "2026-04-01");
+  check("parse: an ambiguous date refuses that row with its sheet, row and column", parsed.payload.benefits.length === 1
+    && parsed.errors.some((e) => /^Form 123 benefits, row 2, column Valuation date: .*ambiguous/.test(e)) && parsed.rejected.benefits[0].row === 2);
+  check("parse: an Excel date cell becomes YYYY-MM-DD", parsed.payload.benefits[0].valuation_date === "2026-04-01");
+  check("parse: missing required heading is named", I.parseIndiaImportSheet("claims", [["Employee ID", "Claim type"], ["E1", "80C"]]).errors.some((e) => e.includes('"Claimed amount"')));
+  check("parse: a CSV is recognised by its headings", I.detectSheetKind("upload.csv", ["Employee ID", "Benefit type"]) === "benefits");
+  check("parse: no form sheet is reported", I.parseIndiaImportBook({ Sheet1: [["a"], ["b"]] }).errors.some((e) => e.startsWith("No Form 122")));
+
+  // Review, save and refused rows
+  const result = {
+    taxYear: "2026-27",
+    claims: { accepted: [{ row: 2, employeeName: "Imran Shaik", warnings: ["80C above the limit"] }], refused: [{ row: 4, reason: "Rent above ₹1,00,000 a year needs the landlord's PAN." }] },
+    declarations: { accepted: [{ row: 2, employeeName: "Imran Shaik", warnings: [] }], refused: [] },
+    benefits: { accepted: [{ row: 3, employeeName: "Imran Shaik", warnings: [] }], refused: [] },
+  };
+  const claimReview = I.reviewRows("claims", parsed.payload, result, parsed.rejected, overview);
+  check("review: warning / refused rows with their notes", claimReview.map((r) => r.result).join() === "warning,refused" && claimReview[1].notes[0].includes("landlord"));
+  const benefitReview = I.reviewRows("benefits", parsed.payload, result, parsed.rejected, overview);
+  check("review: rows refused while reading are listed as refused", benefitReview.map((r) => `${r.row}:${r.result}`).join() === "2:refused,3:ok");
+  check("review: counts", JSON.stringify(I.reviewCounts(claimReview)) === JSON.stringify({ ok: 0, warning: 1, refused: 1 }));
+  const kept = I.acceptedOnly(parsed.payload, result);
+  check("save: only rows the server accepted are sent", kept.claims.map((r) => r.row_number).join() === "2" && kept.benefits.length === 1 && kept.declarations.length === 1);
+  const refusedBook = I.refusedRowsWorkbook(book, result, parsed.rejected);
+  const rc = refusedBook["Form 124 claims"];
+  check("refused rows file: only refused rows, with a Reason column", rc.length === 2 && rc[0].at(-1) === I.REASON_HEADING && rc[1][0] === "EMP003" && rc[1].at(-1).includes("landlord")
+    && refusedBook["Form 123 benefits"].length === 2 && !refusedBook["Form 122 declarations"]);
+  check("refused rows file: uploads again with the Reason column ignored", I.parseIndiaImportBook(refusedBook).payload.claims.length === 1
+    && !("reason" in I.parseIndiaImportBook(refusedBook).payload.claims[0]));
+
+  // Status line
+  const [imran, priya] = overview.employees;
+  const s124 = I.employeeStatus(imran, "in_form_124", "2026-27");
+  check("status: counts per form", s124.lines.find(([f]) => f === "Form 124")[1] === "2 claims · 1 Draft · 1 Approved" && s124.lines.find(([f]) => f === "Form 122")[1] === "none" && s124.hint === null);
+  check("status: hint when Form 124 has no claims", /No Form 124 claims for 2026-27/.test(I.employeeStatus(priya, "in_form_124", "2026-27").hint));
+  check("status: hint when Form 122 has no approved declaration", /No approved Form 122 declaration/.test(I.employeeStatus(imran, "in_form_122", "2026-27").hint));
+  check("status: Form 130 hint when no PAN; none for Form 123", /no PAN on file/.test(I.employeeStatus(priya, "in_form_130", "2026-27").hint) && I.employeeStatus(priya, "in_form_123", "2026-27").hint === null);
+
+  // Layout (source)
+  const panel = read("modules/payroll/Reports/IndiaStatutoryImportPanel.jsx");
+  const formPanel = read("modules/payroll/Reports/StatutoryFormPanel.jsx");
+  const statusSrc = read("modules/payroll/Reports/IndiaEmployeeRecordsStatus.jsx");
+  const modal = read("modules/payroll/Payroll_Employees/IndiaStatutoryFormsModal.jsx");
+  check("import: checks first (dry run), saves only accepted rows", panel.includes("importIndiaStatutoryRecords(parsed.payload, true)") && panel.includes("importIndiaStatutoryRecords(acceptedOnly(preview.payload, preview.result), false)"));
+  check("import: Save and approve needs the confirmation tick", /disabled=\{busy \|\| !checked\} onClick=\{\(\) => save\(true\)\}/.test(panel));
+  check("import: scope choice all / selected / one and the Already recorded tick", panel.includes('setScope("all")') && panel.includes('setScope("selected")') && panel.includes('setScope("one")') && panel.includes("setIncludeExisting"));
+  check("India helpers only for India 122 / 123 / 124 / 130", formPanel.includes('const isIndia = country === "IN" && IN_STATUS_FORMS.includes(form.generator)')
+    && formPanel.includes("isIndia && IN_IMPORT_FORMS.includes(form.generator) && !india.forbidden"));
+  check("Generate is not disabled by the status hint", formPanel.includes("disabled={!employeeId || !selected} onClick={handleGenerate}"));
+  check("Manage opens the employee window on the form's tab", statusSrc.includes("initialTab={TAB_FOR_FORM[form]") && modal.includes('initialTab = "gratuity"'));
+  check("status line never shows a PAN, only on file / missing", !/\.pan\b|panNumber/.test(statusSrc));
+}
+
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

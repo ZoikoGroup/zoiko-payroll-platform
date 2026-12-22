@@ -779,10 +779,18 @@ export const COMPLIANCE_SPECS = Object.entries(COUNTRY_FIELD_SPECS).flatMap(([co
   specs.map((spec) => ({ ...spec, country }))
 );
 
+// The statutory columns an Employees export needs: only those of the countries its employees are in (an India-only
+// export carries India's columns, not 30+ empty ones of other countries).
+export function exportComplianceSpecs(countryCodes) {
+  const codes = new Set([...(countryCodes || [])].map((c) => String(c || "").trim().toUpperCase()).filter(Boolean));
+  return COMPLIANCE_SPECS.filter((spec) => codes.has(spec.country));
+}
+
 // Column headers carry a "(CC)" suffix purely so a human scanning 30+
 // columns can tell them apart at a glance — the bulk-import parser's
-// normalizeHeader() strips parenthetical content before matching, so the
-// suffix never affects round-tripping an exported/re-uploaded sheet.
+// import reads the suffix (employeeImportHeaders.resolveHeadingTarget): a
+// column of ANOTHER country stays that country's, never one of the imported
+// country's own fields; the label itself is matched without it.
 export function complianceColumnHeader(spec) {
   return `${spec.label} (${spec.country})`;
 }

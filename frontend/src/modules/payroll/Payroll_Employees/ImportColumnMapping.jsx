@@ -1,4 +1,5 @@
 import { AlertCircle, CheckCircle, Columns3 } from "lucide-react";
+import { NOT_ASKED } from "./employeeImportHeaders";
 
 // Employee bulk import — "Check columns" step. Every column of the uploaded
 // sheet is listed with what it was matched to; nothing is dropped silently.
@@ -16,13 +17,14 @@ const HOW = {
   manual: { text: "chosen", cls: "bg-info/10 text-info" },
   none: { text: "not used", cls: "bg-surface-muted text-foreground-muted" },
   ignored: { text: "serial number · not used", cls: "bg-surface-muted text-foreground-muted" },
+  emptyForeign: { text: "another country · empty · not used", cls: "bg-surface-muted text-foreground-muted" },
 };
 
 export default function ImportColumnMapping({ columns, options, issues, onChange, onContinue, onReupload, countryName }) {
   const groups = [...new Set(options.map((o) => o.group).filter(Boolean))];
   const blocked = issues.missingRequired.length > 0 || issues.duplicates.length > 0;
   // Serial-number columns are left out on purpose - not "unrecognised".
-  const unrecognised = columns.filter((c) => !c.target && c.how !== "ignored").length;
+  const unrecognised = columns.filter((c) => !c.target && !NOT_ASKED.has(c.how)).length;
 
   return (
     <div className="mt-5 space-y-3" aria-label="Check columns">
@@ -71,9 +73,9 @@ export default function ImportColumnMapping({ columns, options, issues, onChange
           </thead>
           <tbody className="divide-y divide-border">
             {columns.map((c) => {
-              const how = HOW[c.target ? c.how : c.how === "ignored" ? "ignored" : "none"] || HOW.auto;
+              const how = HOW[c.target ? c.how : NOT_ASKED.has(c.how) ? c.how : "none"] || HOW.auto;
               return (
-                <tr key={c.header} className={c.target || c.how === "ignored" ? "" : "bg-warning/5"}>
+                <tr key={c.header} className={c.target || NOT_ASKED.has(c.how) ? "" : "bg-warning/5"}>
                   <td className="px-3 py-2 align-top font-semibold text-foreground">
                     {c.header}
                     <span className={`ml-2 inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${how.cls}`}>{how.text}</span>

@@ -8,9 +8,11 @@ refuses that slip with what is missing, why and where to add it; it never
 blocks payroll.
 """
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Optional
 
 from app.core.exceptions import BadRequestException
+from app.modules.payroll.overtime_service import contribution_pay, income_tax_pay
 
 CA_PAYSLIP_COUNTRY_CODES = ("CA",)
 
@@ -84,6 +86,11 @@ def _money(items, column) -> float:
     return round(sum(float(getattr(i, column, 0) or 0) for i in items), 2)
 
 
+def _income_tax_money(items) -> float:
+    """Employment income for income-tax boxes (T4 14, RL-1 A, T4 Summary 14): gross pay less overtime paid untaxed."""
+    return round(float(sum((income_tax_pay(i) for i in items), Decimal("0"))), 2)
+
+
 def _period_delta(item, keys) -> Optional[float]:
     """This payslip's pensionable / insurable earnings as recorded by the
     calculation (ytd_snapshot after - before) - None when not recorded."""
@@ -150,7 +157,7 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
         ]
         pension_box = ("17", "Employee's QPP contributions") if is_qc else ("16", "Employee's CPP contributions")
         boxes = [
-            box("14", "Employment income", _money(items, "gross_pay")),
+            box("14", "Employment income", _income_tax_money(items)),
             box(*pension_box, _money(items, "social_security")),
             box("16A" if not is_qc else "17A", "Employee's second CPP/QPP contributions", _money(items, "cpp2")),
             box("18", "Employee's EI premiums", None if is_qc else _money(items, "esi")),
@@ -176,7 +183,7 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
         ]
         state_tax = [getattr(i, "state_income_tax", None) for i in items]
         boxes = [
-            box("A", "Employment income", _money(items, "gross_pay")),
+            box("A", "Employment income", _income_tax_money(items)),
             box("B", "QPP contributions", round(_money(items, "social_security") + _money(items, "cpp2"), 2)),
             box("E", "Québec income tax withheld",
                 _money(items, "state_income_tax") if any(v is not None for v in state_tax) else None),
@@ -212,7 +219,7 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
         ]
         periods = [{"no": n, "periodEnding": run.period_end.isoformat() if run.period_end else when.isoformat(),
                     "hours": hours[n - 1] if n <= len(hours) else NOT_RECORDED,
-                    "earnings": round(float(item.gross_pay or 0), 2)}
+                    "earnings": round(float(contribution_pay(item)), 2)}
                    for n, (item, run, when) in enumerate(reversed(rows), start=1)][:53]
         sections.append({"key": "block15", "title": "Insurable hours and earnings (Block 15)", "kind": "table",
                          "columns": [["block", "Block", "text"], ["description", "Description", "text"],
@@ -324,7 +331,7 @@ def t4_summary(rows: list, provinces: dict, payments: list, year: int) -> dict:
     from the CRA payments recorded for the year."""
     items = [item for item, _run, _when in rows]
     t = lambda column: cra_total(items, column, provinces)
-    boxes = {"88": len({i.employee_id for i in items}), "14": t("gross_pay"), "16": t("social_security"),
+    boxes = {"88": len({i.employee_id for i in items}), "14": _income_tax_money(items), "16": t("social_security"),
              "16A": t("cpp2"), "27": t("employer_social_security"), "27A": t("employer_cpp2"), "18": t("esi"),
              "19": t("employer_esi"), "20": t("employee_pension"), "22": t("tds")}
     boxes["80"] = round(sum(boxes[b] for b in ("16", "16A", "27", "27A", "18", "19", "22")), 2)

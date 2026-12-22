@@ -153,7 +153,13 @@ const [showItalyStatutory, setShowItalyStatutory] = useState(false);
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-background/40 backdrop-blur-sm" onClick={onClose}>
+    // Only a click on the backdrop itself closes the panel. The statutory
+    // windows below sit inside this backdrop (outside the panel), so a click
+    // inside one of them must not reach onClose.
+    <div
+      className="fixed inset-0 z-40 flex justify-end bg-background/40 backdrop-blur-sm"
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
       <div
         className="flex h-full w-full max-w-lg flex-col bg-surface border-l border-border shadow-[0_24px_48px_rgba(0,0,0,0.15)]"
         onClick={(e) => e.stopPropagation()}

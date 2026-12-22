@@ -113,8 +113,14 @@ check("India: ESI and regime aliases", ["ESI No.", "ESIC No", "ESI IP No", "ESI 
 // ── the import page uses it ─────────────────────────────────────────────
 check("import page uses the shared matcher", modal.includes('from "./employeeImportHeaders"')
   && modal.includes("buildFieldLookup(") && !modal.includes("const HEADER_ALIASES = {"));
-check("own country's statutory columns are matched first", modal.includes("complianceLookupFor(importCountry, countrySpecs(importCountry))")
-  && modal.indexOf("const ownSpec = ownCompliance[normalized]") < modal.indexOf("const field = NORMALIZED_FIELD_LOOKUP[normalized]"));
+{
+  const n = h.normalizeHeader;
+  const ctx = { importCountry: "XX", ownLookup: { [n("Shared")]: { key: "own_key" } }, fieldLookup: { [n("Shared")]: "name", [n("Email")]: "email" },
+    foreignLookup: { [n("Shared")]: { country: "YY", key: "k" }, [n("Email")]: { country: "YY", key: "k2" } }, allSpecs: [] };
+  check("own country's statutory columns are matched first", modal.includes("complianceLookupFor(importCountry, countrySpecs(importCountry))")
+    && modal.includes("resolveHeadingTarget(header, {") && h.resolveHeadingTarget("Shared", ctx) === "spec:own_key"
+    && h.resolveHeadingTarget("Email", ctx) === "field:email");
+}
 check("Instructions sheet lists the accepted headings", modal.includes('"Also accepted headings"')
   && modal.includes('header: ["Column", "Required", "Accepted values", "Also accepted headings"]'));
 
@@ -359,11 +365,12 @@ check("'Joinining Date' (typo) gets a click-to-confirm suggestion, not a silent 
   check("salary sheet headings: only 'Joinining Date' still needs an answer", needsAnswer.join("|") === "Joinining Date");
 }
 check("import page treats ignored columns as answered (no forced column step for S.No.)",
-  modal.includes('nextHow[header] = "ignored"') && modal.includes('nextHow[x] !== "ignored"')
-  && modal.includes('if (!target && how[header] !== "ignored")'));
+  modal.includes('nextHow[header] = "ignored"') && modal.includes("!NOT_ASKED.has(nextHow[x])")
+  && modal.includes("if (!target && !NOT_ASKED.has(how[header]))") && h.NOT_ASKED.has("ignored") && h.NOT_ASKED.has("emptyForeign"));
 check("column table shows ignored columns as 'serial number · not used', without the warning colour",
-  mapping.includes('ignored: { text: "serial number · not used"') && mapping.includes('c.how !== "ignored"')
-  && mapping.includes('c.target || c.how === "ignored" ? "" : "bg-warning/5"'));
+  mapping.includes('ignored: { text: "serial number · not used"') && mapping.includes("!NOT_ASKED.has(c.how)")
+  && mapping.includes('c.target || NOT_ASKED.has(c.how) ? "" : "bg-warning/5"')
+  && mapping.includes('emptyForeign: { text: "another country · empty · not used"'));
 // ── C4: PAN placeholder, IFSC, bank account (mirrors backend bank_validation.py) ──
 {
   // The page's own rules, read from its source (JSX can't be imported in node).
@@ -493,10 +500,15 @@ check("import page reads hidden rows and offers 'Include hidden rows'",
     if (own[n]) return { kind: "own", spec: own[n] };
     return globalLast[n] ? { kind: "foreign", spec: globalLast[n] } : { kind: "none" };
   };
-  check("autoTarget keeps own-country-first order in the modal",
-    modal.indexOf("if (ownCompliance[normalized])") > -1
-    && modal.indexOf("if (ownCompliance[normalized])") < modal.indexOf("NORMALIZED_FIELD_LOOKUP[normalized]")
-    && modal.indexOf("NORMALIZED_FIELD_LOOKUP[normalized]") < modal.indexOf("COMPLIANCE_HEADER_LOOKUP[normalized]"));
+  {
+    // The order now lives in employeeImportHeaders.resolveHeadingTarget: own country, then employee field, then another country.
+    const src = readFileSync(resolve(SRC, `${DIR}employeeImportHeaders.js`), "utf-8");
+    const body = src.slice(src.indexOf("export function resolveHeadingTarget("));
+    const own = body.indexOf("if (ownLookup[n])"), field = body.indexOf("if (fieldLookup[n])"), foreign = body.indexOf("foreignLookup[n]");
+    check("autoTarget keeps own-country-first order in the modal",
+      modal.includes("ownLookup: ownCompliance, fieldLookup: NORMALIZED_FIELD_LOOKUP") && modal.includes("foreignLookup: COMPLIANCE_HEADER_LOOKUP")
+      && own > -1 && own < field && field < foreign);
+  }
   let collisions = 0;
   for (const c of cf.COUNTRIES) {
     const specs = cf.COUNTRY_FIELD_SPECS[c.code] || [];

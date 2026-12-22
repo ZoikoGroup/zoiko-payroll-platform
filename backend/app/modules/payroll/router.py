@@ -140,6 +140,7 @@ from app.modules.payroll.schemas import (
     PRChristmasBonusCalculateRequest, PRChristmasBonusCalculateResponse,
     SalaryTdsClaimCreate, SalaryTdsClaimResponse, SalaryTdsClaimRejectRequest,
     EmployeeBenefitValuationCreate, EmployeeBenefitValuationResponse,
+    IndiaStatutoryImportRequest, IndiaStatutoryApproveRequest,
     UKEmployeeReportGenerateRequest, UKTaxMonthReportGenerateRequest, UKTaxYearReportGenerateRequest, FREmployeeReportGenerateRequest, NLEmployeeReportGenerateRequest, JPDeclarationRecordRequest, SAFinalSettlementStatementRequest, UKEpsGenerateRequest,
     CAPd7aGenerateRequest,
     GYMonthlyReportGenerateRequest, GYAnnualReportGenerateRequest,
@@ -2128,6 +2129,57 @@ def issue_employee_benefit_valuation(
     return service.issue_employee_benefit_valuation(db, current_user.organization_id, valuation_id)
 
 
+# ── India: Forms 122 / 124 / 123 import from a sheet (2026-12-21) ──────
+
+@payroll_router.post(
+    "/india/statutory-records/import",
+    summary="Import Form 122 declarations, Form 124 claims and Form 123 benefits from a sheet; each row is checked "
+            "on its own (dry_run=true: check only, nothing saved). Saved records are Draft.",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def import_india_statutory_records(
+    data: IndiaStatutoryImportRequest,
+    dry_run: bool = Query(True),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.import_india_statutory_records(
+        db, current_user.organization_id, declarations=data.declarations, claims=data.claims,
+        benefits=data.benefits, dry_run=dry_run, actor_id=current_user.id,
+    )
+
+
+@payroll_router.get(
+    "/india/statutory-records/overview",
+    summary="India employees with their Form 122 / 124 / 123 records for a tax year (import template and Reports "
+            "status; PAN shown only as on file yes/no)",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def india_statutory_records_overview(
+    taxYear: str = Query(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.india_statutory_records_overview(db, current_user.organization_id, taxYear)
+
+
+@payroll_router.post(
+    "/india/statutory-records/approve",
+    summary="Submit and approve imported Form 122 declarations and Form 124 claims, and issue Form 123 benefits — "
+            "one record at a time; a refused one never stops the others",
+    dependencies=[Depends(get_current_payroll_operator)],
+)
+def approve_india_statutory_records(
+    data: IndiaStatutoryApproveRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return service.approve_india_statutory_records(
+        db, current_user.organization_id, current_user.id, declaration_ids=data.declaration_ids,
+        claim_ids=data.claim_ids, benefit_ids=data.benefit_ids,
+    )
+
+
 @payroll_router.get(
     "/runs/{run_id}/items", response_model=List[PayslipItemResponse], response_model_by_alias=True,
     summary="List payslips in a run",
@@ -3751,12 +3803,9 @@ def download_india_form_pdf(
     pdf_bytes = india_form_pdf.india_form_pdf_bytes(db, current_user.organization_id, report)
     retention_service.log_report_download(db, current_user.organization_id, current_user.id, generated_report_id,
                                           "DOWNLOAD_CERTIFICATE", request=request)   # HK only
-    number = report.report_type.replace("FORM_", "")
-    suffix = "-".join(str(p) for p in (report.reporting_year, report.reporting_period if number == "138" else None,
-                                       report.employee_id) if p)
     return StreamingResponse(
         io.BytesIO(pdf_bytes), media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="form-{number}-{suffix or generated_report_id}.pdf"'},
+        headers={"Content-Disposition": f'attachment; filename="{india_form_pdf.filename(report)}"'},
     )
 
 
@@ -3794,16 +3843,28 @@ def download_report_certificates_zip(
 ):
     import zipfile
 
+    from app.modules.payroll import india_form_pdf, uk_ca_form_pdf
+
     report = service.get_generated_report(db, current_user.organization_id, generated_report_id)
     employees = report.rendered_data.get("employees", [])
+    # India / UK / Canada forms: each file is the same form-style PDF as "Form PDF"
+    # (the generic certificate below lists only the template's fields).
+    form_pdf = (india_form_pdf if report.report_type in india_form_pdf.INDIA_FORM_TYPES
+                else uk_ca_form_pdf if report.report_type in uk_ca_form_pdf.UK_CA_FORM_TYPES else None)
 
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for entry in employees:
+            safe_name = (entry.get("employeeName") or f"employee_{entry['employeeId']}").replace(" ", "_")
+            if form_pdf is not None:
+                one = form_pdf.one_employee_view(report, entry)
+                pdf_bytes = (india_form_pdf.india_form_pdf_bytes if form_pdf is india_form_pdf
+                             else uk_ca_form_pdf.uk_ca_form_pdf_bytes)(db, current_user.organization_id, one)
+                zf.writestr(f"{form_pdf.filename(one)[:-4]}-{safe_name}.pdf", pdf_bytes)
+                continue
             pdf_bytes = service.generate_report_certificate_pdf_bytes(
                 db, current_user.organization_id, generated_report_id, entry["employeeId"],
             )
-            safe_name = (entry.get("employeeName") or f"employee_{entry['employeeId']}").replace(" ", "_")
             zf.writestr(f"certificate_{safe_name}_{entry['employeeId']}.pdf", pdf_bytes)
     zip_buf.seek(0)
     from app.modules.payroll import retention_service
@@ -3853,6 +3914,7 @@ def generate_uk_eps(
         employer_has_claimed_allowance=data.employer_has_claimed_allowance,
         no_employees_paid=data.no_employees_paid, final_submission=data.final_submission,
         total_statutory_pay_recovered=data.total_statutory_pay_recovered,
+        cis_deductions_suffered=data.cis_deductions_suffered,
         as_of=data.as_of, actor_id=current_user.id,
     )
 

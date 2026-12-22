@@ -66,6 +66,10 @@ import {
 } from "../../../service/payrollService";
 import INForm138Panel from "./INForm138Panel";
 import INTdsLedgerPanel from "./INTdsLedgerPanel";
+import IndiaStatutoryImportPanel from "./IndiaStatutoryImportPanel";
+import IndiaEmployeeRecordsStatus from "./IndiaEmployeeRecordsStatus";
+import IndiaStatutoryFormsModal from "../Payroll_Employees/IndiaStatutoryFormsModal";
+import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 
 // One statutory form from the Super Admin report catalog
 // (GET /payroll/report-templates/catalog), with its own generate panel:
@@ -237,12 +241,20 @@ function RunFormPanel({ form, country, runs, onGenerated }) {
   );
 }
 
+// India Forms 122 / 123 / 124 / 130: status line for the chosen employee; 122 / 123 / 124 also get the import card.
+const IN_STATUS_FORMS = ["in_form_122", "in_form_123", "in_form_124", "in_form_130"];
+const IN_IMPORT_FORMS = ["in_form_122", "in_form_123", "in_form_124"];
+const IN_TAB_FOR_FORM = { in_form_122: "declaration", in_form_124: "claims", in_form_123: "benefits" };
+
 function EmployeeFormPanel({ form, country, onGenerated }) {
   const { years, year, setYear, selected } = useYear(form);
   const [employees, setEmployees] = useState(null);
   const [employeeId, setEmployeeId] = useState("");
   const [status, setStatus] = useState("idle");
   const [message, setMessage] = useState("");
+  const isIndia = country === "IN" && IN_STATUS_FORMS.includes(form.generator);
+  const india = useIndiaRecordsOverview(year, isIndia);
+  const [managing, setManaging] = useState(null);   // employee opened from the import summary
 
   useEffect(() => {
     let cancelled = false;
@@ -305,10 +317,26 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
           </select>
         </Field>
       </div>
+      {isIndia && (
+        <IndiaEmployeeRecordsStatus form={form.generator} taxYear={year} employeeId={employeeId} overview={india.overview} onChanged={india.reload} />
+      )}
       <div className="mt-4 flex justify-end">
         <GenerateButton busy={status === "generating"} disabled={!employeeId || !selected} onClick={handleGenerate} label={`Generate ${form.name}`} />
       </div>
       <Result status={status} message={message} />
+      {isIndia && india.error && <p className="mt-3 text-[12px] text-error">{india.error}</p>}
+      {isIndia && IN_IMPORT_FORMS.includes(form.generator) && !india.forbidden && (
+        <div className="mt-4">
+          <IndiaStatutoryImportPanel
+            overview={india.overview} loading={india.loading} selectedEmployeeId={employeeId} onSaved={india.reload}
+            onManage={(code) => setManaging((india.overview?.employees || []).find((e) => e.employeeCode === code) || null)}
+          />
+        </div>
+      )}
+      {managing && (
+        <IndiaStatutoryFormsModal employee={{ id: managing.id, name: managing.name }} initialTab={IN_TAB_FOR_FORM[form.generator] || "claims"}
+          onClose={() => { setManaging(null); india.reload(); }} />
+      )}
     </>
   );
 }
@@ -404,6 +432,7 @@ function UkPeriodFormPanel({ form, onGenerated }) {
   const [taxMonth, setTaxMonth] = useState("");
   const [flags, setFlags] = useState({ employerHasClaimedAllowance: false, noEmployeesPaid: false, finalSubmission: false });
   const [recovered, setRecovered] = useState("");
+  const [cis, setCis] = useState("");
   const [status, setStatus] = useState("idle");
   const [message, setMessage] = useState("");
   const perMonth = form.generator !== "uk_tax_year";
@@ -414,7 +443,7 @@ function UkPeriodFormPanel({ form, onGenerated }) {
     try {
       const base = { reportTemplateId: selected.templateId, taxYear: year };
       const report = form.generator === "uk_eps"
-        ? await generateUkEps({ ...base, periodKey: `M${String(taxMonth).padStart(2, "0")}`, ...flags, totalStatutoryPayRecovered: recovered })
+        ? await generateUkEps({ ...base, periodKey: `M${String(taxMonth).padStart(2, "0")}`, ...flags, totalStatutoryPayRecovered: recovered, cisDeductionsSuffered: cis })
         : form.generator === "uk_tax_month"
         ? await generateUkPayePayment({ ...base, taxMonth: Number(taxMonth) })
         : form.reportType === "UK_P32"
@@ -455,6 +484,10 @@ function UkPeriodFormPanel({ form, onGenerated }) {
           ))}
           <Field label="Statutory pay recovered (optional)">
             <input className={inputClass} type="number" min="0" step="0.01" value={recovered} onChange={(e) => setRecovered(e.target.value)} />
+          </Field>
+          <Field label="CIS deductions suffered (optional)">
+            <input className={inputClass} type="number" min="0" step="0.01" value={cis} onChange={(e) => setCis(e.target.value)}
+              data-testid="uk-eps-cis" />
           </Field>
         </div>
       )}

@@ -8,9 +8,11 @@ certificate with what is missing, why and where to add it; it never blocks
 payroll.
 """
 from datetime import date
+from decimal import Decimal
 from typing import Optional
 
 from app.core.exceptions import BadRequestException
+from app.modules.payroll.overtime_service import income_tax_pay
 
 UK_PAYSLIP_COUNTRY_CODES = ("UK", "GB")
 
@@ -101,7 +103,7 @@ def _previous(records: list) -> tuple:
 
 
 def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: dict, employer_ids: dict,
-                  records: Optional[list] = None) -> dict:
+                  records: Optional[list] = None, ni_bands: Optional[dict] = None, statutory_pay=None) -> dict:
     """formDetails / formSections in the sample's order (P60 page 4, P45 page 5).
     Every figure is a total of finalized payslips or a value already on the
     employee record; anything not stored says "Not recorded", never 0."""
@@ -109,7 +111,7 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
     surname, forenames = _split_name(employee.name)
     tax_code = getattr(employee, "tax_code", None) or None
     ni_letter = getattr(employee, "ni_category", None) or None
-    gross, tax = _money(items, "gross_pay"), _money(items, "tds")
+    gross, tax = round(float(sum((income_tax_pay(i) for i in items), Decimal("0"))), 2), _money(items, "tds")
     prev_pay, prev_tax = _previous(records or [])
     refs = ctx["employerReferences"]
     details = [
@@ -140,16 +142,22 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                         ["lelToPt", "Earnings above LEL up to PT", "currency"],
                         ["ptToUel", "Earnings above PT up to UEL", "currency"],
                         ["contributions", "Employee's contributions", "currency"]],
-            # The LEL / PT / UEL earnings are not stored per payslip yet (Phase 3, D1).
-            "rows": [{"niLetter": ni_letter, "atLel": NOT_RECORDED, "lelToPt": NOT_RECORDED, "ptToUel": NOT_RECORDED,
+            # Earnings bands: each payslip's pay against that period's LEL / PT / UEL (ni_earnings_bands); "Not recorded"
+            # only when the caller could not work them out.
+            "rows": [{"niLetter": ni_letter,
+                      **({"atLel": ni_bands["atLel"], "lelToPt": ni_bands["lelToPt"], "ptToUel": ni_bands["ptToUel"]} if ni_bands
+                         else {"atLel": NOT_RECORDED, "lelToPt": NOT_RECORDED, "ptToUel": NOT_RECORDED}),
                       "contributions": _money(items, "ni_employee")}],
+            "note": "LEL = Lower Earnings Limit, PT = Primary Threshold, UEL = Upper Earnings Limit, per pay period.",
         })
         plan = _loan_plan(employee)
         sections.append({
             "key": "otherDetails", "title": "Other details", "kind": "rows",
             "rows": [
                 {"key": "finalTaxCode", "label": "Final tax code", "value": tax_code},
-                {"key": "statutoryPayments", "label": "Statutory payments included in pay above", "value": NOT_RECORDED},
+                {"key": "statutoryPayments", "label": "Statutory payments included in pay above",
+                 **({"type": "currency", "value": round(float(statutory_pay), 2)} if statutory_pay else
+                    {"value": "Nil" if statutory_pay is not None else NOT_RECORDED})},
                 {"key": "studentLoan", "label": f"Student loan deductions{f' ({plan})' if plan else ''}", "type": "currency",
                  "value": _money(items, "study_loan_deduction")},
                 {"key": "postgradLoan", "label": "Postgraduate loan deductions", "type": "currency",
@@ -186,6 +194,12 @@ def form_sections(report_type: str, employee, rows: list, ctx: dict, employer: d
                  "value": "Yes" if getattr(employee, "has_postgrad_loan", False) else "No"},
             ],
         })
+        sections.append({
+            "key": "employeeGuidance", "title": "What the employee should do", "kind": "text",
+            "text": "Give Parts 2 and 3 to your new employer. If you do not have a new job straight away, keep the form safe and "
+                    "use Part 1A if you claim Jobseeker's Allowance or tax back. If you cannot provide a P45 to a new employer, "
+                    "they will ask you to complete a starter checklist instead.",
+        })
         signatory = ", ".join(v for v in (employer_ids.get("signatory_name"), employer_ids.get("signatory_title")) if v)
         sections.append({
             "key": "declaration", "title": "Employer's declaration", "kind": "rows",
@@ -216,7 +230,8 @@ def _round(value) -> float:
     return round(float(value or 0), 2)
 
 
-def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of) -> dict:
+def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of, *, ea_cap: Optional[Decimal] = None,
+                 ea_note: Optional[str] = None, payments: Optional[dict] = None, today: Optional[date] = None) -> dict:
     """The employer payment record for a tax year: one line per tax month
     (6th - 5th) with PAYE, student / postgraduate loans and Class 1 NIC from
     finalized payslips paid in it, the amount due and its due date. EPS
@@ -232,20 +247,35 @@ def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of) -> dict:
         bucket["niEmployer"] += float(item.employer_ni or 0)
         bucket["employees"].add(item.employee_id)
     names = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr"]
-    table, totals = [], {"paye": 0.0, "loans": 0.0, "niEmployee": 0.0, "niEmployer": 0.0, "nic": 0.0, "due": 0.0}
+    today = today or date.today()
+    payments = payments or {}
+    allowance_left = float(ea_cap) if ea_cap is not None else 0.0
+    table, totals = [], {"paye": 0.0, "loans": 0.0, "niEmployee": 0.0, "niEmployer": 0.0, "nic": 0.0, "due": 0.0,
+                         "employmentAllowance": 0.0, "netDue": 0.0, "paid": 0.0}
     for m in range(1, 13):
         b = months[m]
         nic = b["niEmployee"] + b["niEmployer"]
         due = b["paye"] + b["loans"] + nic
+        # Employment Allowance comes off employer (secondary) NI, month by month, until the year's cap is used.
+        allowance = min(allowance_left, b["niEmployer"])
+        allowance_left -= allowance
+        net = due - allowance
+        paid = sum(float(p.get("amount") or 0) for p in payments.get(m, []))
+        due_date = due_date_of(tax_year, m)
+        status = ("Nil" if _round(net) == 0 and not paid else "Paid" if paid >= _round(net) - 0.005
+                  else "Part paid" if paid > 0 else "Overdue" if due_date < today else "Due")
         row = {"taxMonth": f"M{m:02d} (6 {names[m - 1]} – 5 {names[m]})", "employees": len(b["employees"]),
                "paye": _round(b["paye"]), "loans": _round(b["loans"]), "niEmployee": _round(b["niEmployee"]),
                "niEmployer": _round(b["niEmployer"]), "nic": _round(nic), "due": _round(due),
-               "dueDate": due_date_of(tax_year, m).isoformat()}
+               "employmentAllowance": _round(allowance), "netDue": _round(net), "paid": _round(paid),
+               "dueDate": due_date.isoformat(), "status": status,
+               "paidOn": max((p.get("paidDate") for p in payments.get(m, []) if p.get("paidDate")), default=None),
+               "reference": ", ".join(p["reference"] for p in payments.get(m, []) if p.get("reference")) or None}
         for key in totals:
             totals[key] += row[key]
         table.append(row)
     totals = {k: _round(v) for k, v in totals.items()}
-    table.append({"taxMonth": "Total for the year", "employees": None, **totals, "dueDate": None})
+    table.append({"taxMonth": "Total for the year", "employees": None, **totals, "dueDate": None, "status": None})
     money = lambda key, label: [key, label, "currency"]
     return {
         "totals": totals,
@@ -255,10 +285,12 @@ def p32_sections(rows: list, tax_year: str, tax_month_of, due_date_of) -> dict:
                         money("paye", "PAYE tax"), money("loans", "Student / postgraduate loans"),
                         money("niEmployee", "Employee NI"), money("niEmployer", "Employer NI"),
                         money("nic", "Total Class 1 NIC"), money("due", "Amount due"),
-                        ["dueDate", "Due (electronic)", "date"]],
+                        money("employmentAllowance", "Employment Allowance"), money("netDue", "Net due"),
+                        ["dueDate", "Due (electronic)", "date"], money("paid", "Paid"), ["status", "Status", "text"]],
             "rows": table,
-            "note": "Employment Allowance, recovered statutory pay and CIS deductions are claimed on the EPS and "
-                    "are not taken off these amounts.",
+            "note": " ".join(filter(None, [
+                ea_note, "Paid comes from the HMRC payments recorded under Reports → UK statutory records.",
+                "Recovered statutory pay and CIS deductions are claimed on the EPS and are not taken off here."])),
         }],
     }
 
@@ -314,5 +346,150 @@ def p11d_sections(benefits: list, employees: dict, class_1a: dict) -> dict:
              "rows": by_employee},
             {"key": "p11db", "title": "P11D(b) — employer return of Class 1A NICs", "kind": "rows",
              "rows": p11db},
+        ],
+    }
+
+
+# ── Specimen pack (2026-12-22): NI earnings bands, FPS and pension schedule pages ──
+def ni_earnings_bands(pays_and_limits: list) -> dict:
+    """The P60's NI earnings bands for a year: for each payslip, its pay against that period's limits (report_period_limits),
+    summed. At the LEL: the LEL itself once pay reaches it; LEL to PT and PT to UEL: the pay inside each band."""
+    at_lel = lel_pt = pt_uel = Decimal("0")
+    for pay, limits in pays_and_limits:
+        pay = Decimal(str(pay or 0))
+        if pay < limits["lel"]:
+            continue
+        at_lel += limits["lel"]
+        lel_pt += max(Decimal("0"), min(pay, limits["pt"]) - limits["lel"])
+        pt_uel += max(Decimal("0"), min(pay, limits["uel"]) - limits["pt"])
+    return {"atLel": _round(at_lel), "lelToPt": _round(lel_pt), "ptToUel": _round(pt_uel)}
+
+
+def qualifying_earnings(pay, limits: dict) -> Decimal:
+    """Auto-enrolment qualifying earnings for one pay period: pay inside the qualifying-earnings band."""
+    pay = Decimal(str(pay or 0))
+    return max(Decimal("0"), min(pay, limits["qeUpper"]) - limits["qeLower"]).quantize(Decimal("0.01"))
+
+
+def fps_sections(run, rows: list, employer_ids: dict, tax_year: str, tax_month: Optional[int], frequency: Optional[str]) -> dict:
+    """The FPS page (specimen page 7): employer header and one line per employee. `rows` are dicts already worked out by the
+    caller: nino (masked), name, payThisPeriod, taxablePayYtd, taxYtd, niEmployee, niEmployer, studentLoan, leavingDate.
+    Zoiko produces the figures; it does not send the FPS to HMRC."""
+    from app.modules.payroll.service import employer_reference_value
+    money = lambda key, label: [key, label, "currency"]
+    return {
+        "formDetails": [
+            {"key": "payeReference", "label": "Employer PAYE reference", "value": employer_reference_value("paye_reference", employer_ids)},
+            {"key": "accountsOfficeReference", "label": "Accounts Office reference",
+             "value": employer_reference_value("accounts_office_reference", employer_ids)},
+            {"key": "taxYear", "label": "Tax year", "value": tax_year},
+            {"key": "taxMonth", "label": "Tax month", "value": f"Month {tax_month}" if tax_month else None},
+            {"key": "payDate", "label": "Pay date", "value": run.pay_date.isoformat() if run.pay_date else None},
+            {"key": "frequency", "label": "Payment frequency", "value": frequency},
+            {"key": "employees", "label": "Number of employees", "value": len(rows)},
+            {"key": "submission", "label": "Submission", "value": "Not sent by Zoiko - submit through your RTI software"},
+        ],
+        "formSections": [{
+            "key": "employees", "title": "Employee payment details", "kind": "table",
+            "columns": [["nino", "NI no.", "text"], ["name", "Name", "text"], money("payThisPeriod", "Pay this period"),
+                        money("taxablePayYtd", "Taxable pay YTD"), money("taxYtd", "Tax YTD"), money("niEmployee", "Employee NIC"),
+                        money("niEmployer", "Employer NIC"), money("studentLoan", "Student loan"), ["leavingDate", "Leaving date", "date"]],
+            "rows": rows,
+            "note": "Each line also carries the tax code, NI category, pay frequency and starter details held on the employee. "
+                    "Taxable pay is the pay income tax was worked out on.",
+        }, {
+            "key": "declaration", "title": "Declaration", "kind": "text",
+            "text": "The employer confirms that the information in this Full Payment Submission is correct and complete to the "
+                    "best of their knowledge, and is sent to HMRC on or before each pay date.",
+        }],
+    }
+
+
+def pension_sections(run, rows: list, skipped: list) -> dict:
+    """The auto-enrolment contribution schedule page (specimen page 10). `rows`: nino (masked), name, grossPay,
+    qualifyingEarnings, employeePct, employerPct, employee, employer, total. `skipped`: names with no contribution."""
+    money = lambda key, label: [key, label, "currency"]
+    total = lambda key: _round(sum(Decimal(str(r[key] or 0)) for r in rows))
+    table = rows + [{"nino": None, "name": "Total", "grossPay": None, "qualifyingEarnings": None, "employeePct": None,
+                     "employerPct": None, "employee": total("employee"), "employer": total("employer"), "total": total("total")}]
+    note = "Contributions must reach the provider by the 22nd of the month after deduction (electronic payment)."
+    if skipped:
+        note += " Not shown (no pension contribution this period - opted out or not enrolled): " + ", ".join(skipped) + "."
+    return {
+        "formDetails": [{"key": "payDate", "label": "Pay date", "value": run.pay_date.isoformat() if run.pay_date else None},
+                        {"key": "period", "label": "Pay period", "value": run.period_label}],
+        "formSections": [{
+            "key": "contributions", "title": "Auto-enrolment contribution schedule", "kind": "table",
+            "columns": [["nino", "NI no.", "text"], ["name", "Name", "text"], money("grossPay", "Gross pay"),
+                        money("qualifyingEarnings", "Qualifying earnings"), ["employeePct", "Employee %", "number"],
+                        ["employerPct", "Employer %", "number"], money("employee", "Employee"), money("employer", "Employer"),
+                        money("total", "Total")],
+            "rows": table, "note": note,
+        }],
+    }
+
+
+def eps_sections(employer_ids: dict, tax_year: str, period_key: str, declaration: dict, *, submitted_on: date,
+                 due_date: Optional[date], eligibility: str, levy: str) -> dict:
+    """The EPS page (specimen page 6): the employer's declarations for the tax month. Zoiko prepares it; the employer
+    sends it to HMRC through their RTI software."""
+    from app.modules.payroll.service import employer_reference_value
+    yes_no = lambda v: "Yes" if v else "No"
+    money_or = lambda key, empty: ({"type": "currency", "value": declaration[key]} if declaration.get(key) is not None
+                                   else {"value": empty})
+    return {
+        "formDetails": [
+            {"key": "payeReference", "label": "Employer PAYE reference", "value": employer_reference_value("paye_reference", employer_ids)},
+            {"key": "accountsOfficeReference", "label": "Accounts Office reference",
+             "value": employer_reference_value("accounts_office_reference", employer_ids)},
+            {"key": "taxYear", "label": "Tax year", "value": tax_year},
+            {"key": "taxMonth", "label": "Tax month", "value": period_key},
+            {"key": "preparedOn", "label": "Prepared on", "value": submitted_on.isoformat()},
+            {"key": "dueDate", "label": "Due to HMRC by", "value": due_date.isoformat() if due_date else None},
+        ],
+        "formSections": [
+            {"key": "declarations", "title": "Employer declarations", "kind": "rows", "rows": [
+                {"key": "employmentAllowance", "label": "Employment Allowance indicator", "value": yes_no(declaration.get("employerHasClaimedAllowance"))},
+                {"key": "eligibility", "label": "Employment Allowance eligibility", "value": eligibility},
+                {"key": "noPayment", "label": "No employees paid in this period", "value": yes_no(declaration.get("noEmployeesPaidThisPeriod"))},
+                {"key": "final", "label": "Final submission for the tax year", "value": yes_no(declaration.get("finalSubmissionForTaxYear"))},
+            ]},
+            {"key": "recoveries", "title": "Amounts to recover or report", "kind": "rows", "rows": [
+                {"key": "statutoryPay", "label": "Statutory pay recovered (SMP, SPP, SAP, ShPP, SPBP, SNCP)",
+                 **money_or("totalStatutoryPayRecovered", "Nil")},
+                {"key": "cis", "label": "CIS deductions suffered", **money_or("cisDeductionsSuffered", "Nil")},
+                {"key": "employerNi", "label": "Employer NI to date (before Employment Allowance)", "type": "currency",
+                 "value": declaration.get("cumulativeEmployerNi")},
+                {"key": "levy", "label": "Apprenticeship Levy", "value": levy},
+            ]},
+        ],
+    }
+
+
+def paye_payment_sections(row: dict, tax_year: str, tax_month: int, employer_ids: dict, payments: list) -> dict:
+    """The PAYE / NIC liability and payment page (specimen page 2) for one tax month: the month's P32 line plus the
+    HMRC payments recorded against it."""
+    from app.modules.payroll.service import employer_reference_value
+    cur = lambda key, label: {"key": key, "label": label, "type": "currency", "value": row.get(key)}
+    return {
+        "formDetails": [
+            {"key": "payeReference", "label": "Employer PAYE reference", "value": employer_reference_value("paye_reference", employer_ids)},
+            {"key": "accountsOfficeReference", "label": "Accounts Office reference",
+             "value": employer_reference_value("accounts_office_reference", employer_ids)},
+            {"key": "taxYear", "label": "Tax year", "value": tax_year},
+            {"key": "taxMonth", "label": "Tax month", "value": row.get("taxMonth") or f"M{tax_month:02d}"},
+            {"key": "dueDate", "label": "Due (electronic)", "value": row.get("dueDate")},
+            {"key": "status", "label": "Status", "value": row.get("status")},
+        ],
+        "formSections": [
+            {"key": "liability", "title": "Liability for the tax month", "kind": "rows", "rows": [
+                cur("paye", "PAYE income tax"), cur("loans", "Student / postgraduate loan deductions"),
+                cur("niEmployee", "Employee Class 1 NIC"), cur("niEmployer", "Employer Class 1 NIC"),
+                cur("due", "Total before Employment Allowance"), cur("employmentAllowance", "Employment Allowance offset"),
+                cur("netDue", "Net amount due to HMRC")]},
+            {"key": "payments", "title": "Payments to HMRC", "kind": "table",
+             "columns": [["paidDate", "Date paid", "date"], ["amount", "Amount", "currency"], ["reference", "Reference", "text"]],
+             "rows": payments or [{"paidDate": None, "amount": None, "reference": "No payment recorded yet"}],
+             "note": "Record a payment under Reports → UK statutory records → HMRC PAYE payment."},
         ],
     }

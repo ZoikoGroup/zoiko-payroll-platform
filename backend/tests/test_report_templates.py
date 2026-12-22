@@ -1903,8 +1903,9 @@ def test_uk_ca_certificates_show_the_sample_sections_from_stored_payroll(db, org
     this_year = sections["payAndTax"]["rows"][1]
     assert (this_year["pay"], this_year["tax"]) == (6000.0, 800.0)
     assert sections["payAndTax"]["rows"][0]["pay"] == "Not recorded"
-    assert sections["niContributions"]["rows"][0] == {"niLetter": "A", "atLel": "Not recorded", "lelToPt": "Not recorded",
-                                                      "ptToUel": "Not recorded", "contributions": 300.0}
+    # Specimen pack: two monthly 3,000 payslips against LEL 559 / PT 1,048 / UEL 4,189.
+    assert sections["niContributions"]["rows"][0] == {"niLetter": "A", "atLel": 1118.0, "lelToPt": 978.0,
+                                                      "ptToUel": 3904.0, "contributions": 300.0}
     other = {r["key"]: r["value"] for r in sections["otherDetails"]["rows"]}
     assert other["finalTaxCode"] == "1257L" and other["studentLoan"] == 40.0 and other["employeePension"] == 100.0
 
@@ -3732,3 +3733,299 @@ def test_india_form_pdfs_form_layout_full_pan_and_superseded_still_download(db, 
                             report_type="P60", status="Generated", rendered_data={})
     with pytest.raises(BadRequestException, match="not an India Form"):
         india_form_pdf.india_form_pdf_bytes(db, organization.id, other)
+
+
+def test_certificates_zip_of_an_india_form_holds_the_form_pdf_not_the_generic_certificate(db, organization):
+    """2026-12-21: the ZIP of a Form 130 held the generic certificate (navy
+    banner, template fields only). Each file is now the same form-style PDF as
+    "Form PDF": Part A / Part B, verification, the full PAN; named after the
+    form. A report with several employees gets one form per employee."""
+    import io
+    import zipfile
+    from types import SimpleNamespace
+
+    from pypdf import PdfReader
+    from app.modules.payroll import india_form_pdf
+    from app.modules.payroll.router import download_report_certificates_zip
+
+    creator = _make_user(db, "creator_inzip@test.example.com")
+    approver = _make_user(db, "approver_inzip@test.example.com")
+    _make_company(db, organization.id, country="IN")
+    employee = _in_employee(db, organization.id, "INZIP1", "Ravi Kumar")
+    employee.pan = "ABCDE1234F"
+    db.commit()
+    _in_payslip(db, organization.id, employee.id, date(2026, 7, 31), Decimal("148200"), gross=1100000,
+                name="Ravi Kumar", pan="ABCDE1234F")
+    f130 = _build_india_form_130_template(db, creator, approver, key="IN-FORM-130-ZIP")
+    report = service.generate_india_form_130(db, organization.id, f130.id, employee.id, "2026-27")
+    user = SimpleNamespace(organization_id=organization.id, id=creator.id)
+
+    def zip_files(generated_report_id):
+        import asyncio
+
+        response = download_report_certificates_zip(generated_report_id, None, db, user)
+
+        async def collect():
+            return b"".join([chunk async for chunk in response.body_iterator])
+
+        body = asyncio.run(collect())
+        archive = zipfile.ZipFile(io.BytesIO(body))
+        return {name: "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(archive.read(name))).pages)
+                for name in archive.namelist()}
+
+    files = zip_files(report.id)
+    assert list(files) == [f"form-130-2026-27-{employee.id}-Ravi_Kumar.pdf"]
+    text = files[f"form-130-2026-27-{employee.id}-Ravi_Kumar.pdf"]
+    for expected in ("FORM 130", "Replaces Form 16", "ABCDE1234F", "Verification", "Internal working copy"):
+        assert expected in text, expected
+    assert "Statutory Certificate" not in text                     # not the generic certificate
+
+    # Several employees in one stored report: one form each, each with its own employee.
+    other = _in_employee(db, organization.id, "INZIP2", "Meera Shah")
+    other.pan = "PQRSX6789K"
+    db.commit()
+    second = {**report.rendered_data["employees"][0], "employeeId": other.id, "employeeName": "Meera Shah"}
+    report.rendered_data = {**report.rendered_data, "employees": [report.rendered_data["employees"][0], second]}
+    db.commit()
+    files = zip_files(report.id)
+    assert sorted(files) == sorted([f"form-130-2026-27-{employee.id}-Ravi_Kumar.pdf",
+                                    f"form-130-2026-27-{other.id}-Meera_Shah.pdf"])
+    assert "PQRSX6789K" in files[f"form-130-2026-27-{other.id}-Meera_Shah.pdf"]
+    assert india_form_pdf.filename(report) == f"form-130-2026-27-{employee.id}.pdf"
+
+
+# ── Seed: a released template with older sections gets the current ones as a new version (2026-12-21) ──
+
+def _seed_in_form(db, template_key, report_type, components):
+    from scripts.seed_statutory_report_templates import _seed_template
+
+    return _seed_template(db, template_key=template_key, name=f"Early {template_key}", report_type=report_type,
+                          country="IN", reporting_year="2026-27", document_scope="PER_EMPLOYEE", components=components)
+
+
+_EARLY_EMPLOYER_ONLY = [("employer_info", "Employer Information", [
+    ("employer_name", "Employer Name", "text", "EMPLOYER_PROFILE", "name", None)])]
+
+
+def _versions(db, template_key):
+    from app.modules.payroll.models import ReportTemplate
+
+    return {t.version: t for t in db.query(ReportTemplate).filter(ReportTemplate.template_key == template_key)}
+
+
+def _component_keys(db, template):
+    from app.modules.payroll.models import ReportTemplateComponent
+
+    return [c.component_key for c in db.query(ReportTemplateComponent)
+            .filter(ReportTemplateComponent.report_template_id == template.id).order_by(ReportTemplateComponent.sort_order)]
+
+
+def test_seed_adds_a_new_version_when_a_released_template_has_older_sections(db, capsys):
+    """Production's India Form 130 was seeded early (one section) and activated, so a straight re-seed skipped it
+    and the current sections never arrived. Now the seed adds v1.1 in Draft with every current section, linked to
+    v1.0, which stays exactly as it was; Form 124, missing entirely, is created; re-runs add nothing more."""
+    from scripts.seed_statutory_report_templates import _in_catalogue_templates, seed_india
+
+    creator, approver = _make_user(db, "seed-newver-creator@test.example.com"), _make_user(db, "seed-newver-approver@test.example.com")
+    current = {t["template_key"]: [c[0] for c in t["components"]] for t in _in_catalogue_templates()}
+    old = _seed_in_form(db, "IN-FORM-130", "FORM_130", _EARLY_EMPLOYER_ONLY)
+    service.set_report_template_approver(db, old.id, actor_id=approver.id)
+    service.set_report_template_status(db, old.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, old.id, "Active", actor_id=creator.id)
+    capsys.readouterr()
+
+    seed_india(db)
+    out = capsys.readouterr().out
+    rows = _versions(db, "IN-FORM-130")
+    assert set(rows) == {"1.0", "1.1"}
+    v10, v11 = rows["1.0"], rows["1.1"]
+    assert (v10.status, v10.approved_by_id, _component_keys(db, v10)) == ("Active", approver.id, ["employer_info"])
+    assert (v11.status, v11.approved_by_id, v11.previous_version_id) == ("Draft", None, v10.id)
+    assert _component_keys(db, v11) == current["IN-FORM-130"]
+    assert "NEW VERSION IN-FORM-130 v1.1 (Draft)" in out and "new version" in v11.change_summary
+    f124 = _versions(db, "IN-FORM-124")
+    assert set(f124) == {"1.0"} and f124["1.0"].status == "Draft"
+    assert _component_keys(db, f124["1.0"]) == current["IN-FORM-124"]
+
+    seed_india(db)                                               # a re-run refreshes the v1.1 Draft, never adds v1.2
+    assert set(_versions(db, "IN-FORM-130")) == {"1.0", "1.1"}
+
+    service.set_report_template_status(db, v10.id, "Superseded", actor_id=creator.id)
+    service.set_report_template_approver(db, v11.id, actor_id=approver.id)
+    service.set_report_template_status(db, v11.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, v11.id, "Active", actor_id=creator.id)
+    capsys.readouterr()
+    seed_india(db)                                               # released v1.1 already matches: left alone
+    assert set(_versions(db, "IN-FORM-130")) == {"1.0", "1.1"}
+    assert "SKIP IN-FORM-130 v1.1 — already Active" in capsys.readouterr().out
+
+
+def test_seed_new_version_leaves_reviewed_retired_and_hand_edited_templates_alone(db, capsys):
+    from app.modules.payroll.schemas import ReportTemplateUpsert
+    from scripts.seed_statutory_report_templates import _next_version, seed_india
+
+    assert (_next_version(["1.0"]), _next_version(["1.0", "1.1", "1.9"]), _next_version(["x"])) == ("1.1", "1.10", "1.1")
+    creator, approver = _make_user(db, "seed-keep-creator@test.example.com"), _make_user(db, "seed-keep-approver@test.example.com")
+    reviewed = _seed_in_form(db, "IN-FORM-123", "FORM_123", _EARLY_EMPLOYER_ONLY)
+    service.set_report_template_status(db, reviewed.id, "Review", actor_id=creator.id)
+    retired = _seed_in_form(db, "IN-FORM-138", "FORM_138", _EARLY_EMPLOYER_ONLY)
+    service.set_report_template_approver(db, retired.id, actor_id=approver.id)
+    service.set_report_template_status(db, retired.id, "Published", actor_id=creator.id)
+    service.set_report_template_status(db, retired.id, "Superseded", actor_id=creator.id)
+    hand = service.upsert_report_template(db, ReportTemplateUpsert(
+        templateKey="IN-FORM-122", name="Hand-made Form 122", reportType="FORM_122", jurisdictionCountry="IN",
+        reportingYear="2026-27", version="2.0", documentScope="PER_EMPLOYEE"), actor_id=creator.id)
+    capsys.readouterr()
+
+    seed_india(db)
+    out = capsys.readouterr().out
+    assert set(_versions(db, "IN-FORM-123")) == {"1.0"} and _versions(db, "IN-FORM-123")["1.0"].status == "Review"
+    assert set(_versions(db, "IN-FORM-138")) == {"1.0"} and _versions(db, "IN-FORM-138")["1.0"].status == "Superseded"
+    assert set(_versions(db, "IN-FORM-122")) == {"2.0"} and _component_keys(db, hand) == []
+    assert "SKIP IN-FORM-123 v1.0 — already Review" in out and "SKIP IN-FORM-138 v1.0 — already Superseded" in out
+    assert "SKIP IN-FORM-122 v2.0 — a Draft edited by a person" in out
+
+
+def test_uk_specimen_p60_ni_bands_statutory_pay_and_p45_guidance(db, organization):
+    """UK specimen pack: the P60's NI earnings bands come from each payslip against that month's LEL / PT / UEL
+    (559 / 1,048 / 4,189), statutory payments read "Nil" when there are none, and the P45 carries the employee guidance."""
+    creator = _make_user(db, "creator_ukspec@test.example.com")
+    approver = _make_user(db, "approver_ukspec@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    employee = _uk_employee(db, organization.id, "UKSP1", "Oliver Smith", pay_frequency="Monthly")
+    _uk_payslip(db, organization.id, employee, date(2026, 7, 31))
+    _uk_payslip(db, organization.id, employee, date(2026, 8, 31))
+    _uk_payslip(db, organization.id, employee, date(2026, 9, 30), gross_pay=500)        # below the LEL: no band
+    p60 = _build_uk_p60_template(db, creator, approver, key="UK-P60-SPEC")
+    report = service.generate_uk_employee_report(db, organization.id, p60.id, employee.id, date(2027, 4, 5))
+    sections = {s["key"]: s for s in report.rendered_data["formSections"]}
+    (ni,) = sections["niContributions"]["rows"]
+    assert (ni["atLel"], ni["lelToPt"], ni["ptToUel"]) == (1118.0, 978.0, 3904.0)
+    other = {r["key"]: r for r in sections["otherDetails"]["rows"]}
+    assert other["statutoryPayments"]["value"] == "Nil"
+
+    p45 = _build_uk_p60_template(db, creator, approver, key="UK-P45-SPEC", report_type="P45")
+    leaver = service.generate_uk_employee_report(db, organization.id, p45.id, employee.id, date(2026, 9, 30))
+    guidance = [s for s in leaver.rendered_data["formSections"] if s["key"] == "employeeGuidance"]
+    assert guidance and guidance[0]["kind"] == "text" and "new employer" in guidance[0]["text"]
+
+
+def test_uk_specimen_fps_and_pension_schedule_form_pages(db, organization):
+    """FPS: masked NI number, taxable pay and tax for the tax year to date; pension schedule: qualifying earnings
+    (pay minus the 520 monthly lower limit), rates and a row total, with non-members listed in the note. Both print."""
+    import io
+
+    from pypdf import PdfReader
+
+    from app.modules.payroll import uk_ca_form_pdf
+
+    creator = _make_user(db, "creator_ukspec2@test.example.com")
+    approver = _make_user(db, "approver_ukspec2@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    templates = {t: _seed_uk_template(db, t, creator, approver) for t in ("FPS", "UK_PENSION_AE")}
+    a = _uk_employee(db, organization.id, "UKSP2", "Oliver Smith", pay_frequency="Monthly")
+    b = _uk_employee(db, organization.id, "UKSP3", "Amelia Jones", pay_frequency="Monthly")
+    _uk_payslip(db, organization.id, a, date(2026, 7, 31))
+    run, _ = _uk_payslip(db, organization.id, a, date(2026, 8, 31), employee_pension=124, employer_pension=74.4)
+    from app.modules.payroll.models import PayslipItem
+    db.add(PayslipItem(payroll_run_id=run.id, employee_id=b.id, organization_id=organization.id, employee_name=b.name,
+                       country_code="UK", gross_pay=2000, tds=200, total_deductions=200, net_pay=1800))
+    db.commit()
+
+    fps = service.generate_report_from_template(db, organization.id, templates["FPS"].id, run.id,
+                                                reporting_period=run.period_label, actor_id=creator.id)
+    rows = {r["name"]: r for r in fps.rendered_data["formSections"][0]["rows"]}
+    assert fps.rendered_data["formSections"][-1]["key"] == "declaration"
+    assert rows["Oliver Smith"]["nino"] != "QQ123456C" and rows["Oliver Smith"]["nino"].endswith("6C")
+    assert (rows["Oliver Smith"]["taxablePayYtd"], rows["Oliver Smith"]["taxYtd"]) == (6000.0, 800.0)
+    assert rows["Oliver Smith"]["studentLoan"] == 20.0 and rows["Oliver Smith"]["niEmployer"] == 280.0
+    details = {d["key"]: d["value"] for d in fps.rendered_data["formDetails"]}
+    assert details["payeReference"] == "123/AB45678" and details["taxMonth"] == "Month 5" and details["employees"] == 2
+
+    pension = service.generate_report_from_template(db, organization.id, templates["UK_PENSION_AE"].id, run.id,
+                                                    reporting_period=run.period_label, actor_id=creator.id)
+    section = pension.rendered_data["formSections"][0]
+    oliver, total = section["rows"]
+    assert oliver["qualifyingEarnings"] == 2480.0 and oliver["total"] == 198.4 and oliver["employerPct"] is not None
+    assert total["name"] == "Total" and total["total"] == 198.4
+    assert "Amelia Jones" in section["note"]
+
+    for report in (fps, pension):
+        text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(
+            uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report))).pages)
+        assert "Oliver Smith" in text and "Internal working copy" in text
+
+
+def test_uk_specimen_eps_page_declarations_cis_levy_and_due_date(db, organization):
+    """EPS page: PAYE / AO refs, the 19th-after-the-tax-month due date, Employment Allowance eligibility (not for a lone
+    director above the Secondary Threshold), CIS deductions, Nil statutory pay, and a levy line. It prints as a form."""
+    import io
+
+    from pypdf import PdfReader
+
+    from app.modules.payroll import uk_ca_form_pdf
+
+    creator = _make_user(db, "creator_ukeps@test.example.com")
+    approver = _make_user(db, "approver_ukeps@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    template = _seed_uk_template(db, "EPS", creator, approver)
+    director = _uk_employee(db, organization.id, "UKE1", "Oliver Smith", is_director=True)
+    _uk_payslip(db, organization.id, director, date(2026, 8, 31))
+
+    eps = service.generate_uk_eps(db, organization.id, template.id, "2026-27", "M05", employer_has_claimed_allowance=True,
+                                  cis_deductions_suffered=Decimal("125.50"), actor_id=creator.id)
+    data = eps.rendered_data
+    assert data["declaration"]["cisDeductionsSuffered"] == 125.5
+    details = {d["key"]: d["value"] for d in data["formDetails"]}
+    assert details["payeReference"] == "123/AB45678" and details["dueDate"] == "2026-09-19"
+    rows = {r["key"]: r for s in data["formSections"] for r in s["rows"]}
+    assert rows["eligibility"]["value"].startswith("Not eligible") and rows["employmentAllowance"]["value"] == "Yes"
+    assert rows["cis"]["value"] == 125.5 and rows["statutoryPay"]["value"] == "Nil" and rows["levy"]["value"]
+    assert service._uk_eps_due_date("2026-27", "M12") == date(2027, 4, 19)
+    text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(
+        uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, eps))).pages)
+    assert "Employer declarations" in text and "CIS deductions suffered" in text
+
+
+def test_uk_specimen_hmrc_payments_and_employment_allowance_on_p32_and_paye_payment(db, organization, monkeypatch):
+    """HMRC PAYE payments recorded per tax month show as Paid / Part paid on the P32 and the PAYE / NIC payment page;
+    Employment Allowance comes off employer NI month by month up to the cap, only when an EPS claims it."""
+    from app.modules.payroll import statutory_records as records, uk_reports
+
+    creator = _make_user(db, "creator_ukpay3@test.example.com")
+    approver = _make_user(db, "approver_ukpay3@test.example.com")
+    _make_company(db, organization.id, country="UK", **UK_IDS)
+    uk = _uk_employee(db, organization.id, "UKPAY3", "Priya Sharma")
+    _uk_payslip(db, organization.id, uk, date(2026, 4, 27))                    # M01: due 850, employer NI 280
+    _uk_payslip(db, organization.id, uk, date(2026, 5, 27))                    # M02
+    records.record(db, organization.id, record_type="UK_PAYE_PAYMENT", period_key="2026-27",
+                   data={"taxMonth": "M01", "amount": 850, "paidDate": "2026-05-20", "reference": "123PX00012345"})
+    records.record(db, organization.id, record_type="UK_PAYE_PAYMENT", period_key="2026-27",
+                   data={"taxMonth": 2, "amount": 100, "paidDate": "2026-06-20"})
+    with pytest.raises(BadRequestException, match="tax month"):
+        records.record(db, organization.id, record_type="UK_PAYE_PAYMENT", period_key="2026-27",
+                       data={"taxMonth": "M13", "amount": 1, "paidDate": "2026-06-20"})
+    assert "ukTaxMonths" in records.list_records(db, organization.id, "UK_PAYE_PAYMENT", "2026-27")["options"]
+
+    p32 = service.generate_uk_p32(db, organization.id, _seed_uk_template(db, "UK_P32", creator, approver).id,
+                                  "2026-27", actor_id=creator.id).rendered_data
+    months = p32["formSections"][0]["rows"]
+    assert (months[0]["paid"], months[0]["status"], months[0]["reference"]) == (850.0, "Paid", "123PX00012345")
+    assert (months[1]["paid"], months[1]["status"]) == (100.0, "Part paid")
+    assert months[0]["employmentAllowance"] == 0.0 and "not claimed" in p32["formSections"][0]["note"]
+
+    # With a cap of 400: M01 takes 280 of employer NI, M02 the remaining 120.
+    built = uk_reports.p32_sections(
+        [(item, None, when) for item, _r, when in service.report_finalized_payslips(
+            db, organization.id, date(2026, 4, 6), date(2027, 4, 5), country_codes=("UK", "GB"))],
+        "2026-27", service._uk_tax_month, service.uk_paye_payment_due_date, ea_cap=Decimal("400"), today=date(2026, 12, 1))
+    rows = built["formSections"][0]["rows"]
+    assert (rows[0]["employmentAllowance"], rows[0]["netDue"], rows[0]["status"]) == (280.0, 570.0, "Overdue")
+    assert (rows[1]["employmentAllowance"], rows[1]["netDue"]) == (120.0, 730.0)
+    assert rows[-1]["employmentAllowance"] == 400.0 and rows[2]["status"] == "Nil"
+
+    pay = service.generate_uk_paye_payment(db, organization.id, _seed_uk_template(db, "UK_PAYE_PAYMENT", creator, approver).id,
+                                           "2026-27", 1, actor_id=creator.id)
+    data = pay.rendered_data
+    assert data["status"] == "Paid" and data["payment"]["amountPaid"] == 850.0 and data["amountDue"]["netDue"] == 850.0
+    assert {s["key"] for s in data["formSections"]} == {"liability", "payments"}

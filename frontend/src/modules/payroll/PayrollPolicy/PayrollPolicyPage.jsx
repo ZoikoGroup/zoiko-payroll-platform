@@ -15,7 +15,7 @@ import { usePayrollSetup } from "../PayrollSetupContext";
 import { useEntitledCountries } from "../EntitledCountriesContext";
 import { installBackGuard } from "./unsavedBackGuard";
 import { policyScope } from "./policyCountryScope";
-import { POLICY_TAB_KEYS, categoryProblems, changedCategories, draftChanges, policyTabIndex } from "./policyMath";
+import { POLICY_TAB_KEYS, categoryProblems, changedCategories, cleanOvertimeRates, draftChanges, overtimeRateProblem, policyTabIndex } from "./policyMath";
 import { inputClass } from "./policyStyles";
 import { Card, Field, FieldError, Toggle } from "./policyUi";
 import EmployeeCategoriesTab from "./EmployeeCategoriesTab";
@@ -180,12 +180,10 @@ function validateDraft(view, draft, policy) {
   if ("overtimeRule" in draft && view.overtimeRule) {
     const m = view.overtimeRule.minimumOvertimeMinutes;
     if (!isNumberIn(m, 0, 1440) || !Number.isInteger(Number(m))) errors.overtimeMinutes = "Enter whole minutes from 0 to 1440.";
-    const o = view.overtimeRule;
-    const blank = (v) => v === "" || v === null || v === undefined;
-    if (!blank(o.overtimeMultiplier) && !isNumberIn(o.overtimeMultiplier, 0.001, 10)) errors.overtimeMultiplier = "Enter a multiplier such as 1.25 or 1.5.";
-    if (!blank(o.overtimeTier2Multiplier) && !isNumberIn(o.overtimeTier2Multiplier, 0.001, 10)) errors.overtimeTier2 = "Enter a multiplier such as 1.5.";
-    if (!blank(o.overtimeTier2AfterWeeklyHours) && !isNumberIn(o.overtimeTier2AfterWeeklyHours, 0.01, 168)) errors.overtimeTier2After = "Enter weekly hours from 1 to 168.";
-    if (!blank(o.overtimeMultiplier) && blank(o.overtimeBasis)) errors.overtimeBasis = "Choose whether overtime is counted per day or per week.";
+    for (const [currency, rate] of Object.entries(view.overtimeRule.overtimeHourlyRates || {})) {
+      const problem = overtimeRateProblem(rate, currency);
+      if (problem) errors[`otRate:${currency}`] = problem;
+    }
   }
   if ("standardDayMinutes" in draft) {
     const m = view.standardDayMinutes;
@@ -212,13 +210,11 @@ function draftPayload(draft) {
     }));
   }
   if (payload.overtimeRule) {
+    const { enabled, approvalRequired, minimumOvertimeMinutes, overtimeHourlyRates, overtimeIncomeTax } = payload.overtimeRule;
     payload.overtimeRule = {
-      ...payload.overtimeRule, minimumOvertimeMinutes: Number(payload.overtimeRule.minimumOvertimeMinutes),
-      overtimeBasis: payload.overtimeRule.overtimeBasis || null,
-      overtimeBase: payload.overtimeRule.overtimeBase || null,
-      overtimeMultiplier: toNumberOrNull(payload.overtimeRule.overtimeMultiplier),
-      overtimeTier2Multiplier: toNumberOrNull(payload.overtimeRule.overtimeTier2Multiplier),
-      overtimeTier2AfterWeeklyHours: toNumberOrNull(payload.overtimeRule.overtimeTier2AfterWeeklyHours),
+      enabled, approvalRequired, minimumOvertimeMinutes: Number(minimumOvertimeMinutes),
+      overtimeHourlyRates: cleanOvertimeRates(overtimeHourlyRates),
+      overtimeIncomeTax: overtimeIncomeTax !== false,
     };
   }
   if (payload.employeeCategories) {
@@ -763,7 +759,7 @@ export default function PayrollPolicyPage() {
 
       {/* Leave & Overtime */}
       {activeTab === 2 && (
-        <LeaveOvertimeTab view={view} policy={policy} errors={errors} scope={scope} entitled={entitled}
+        <LeaveOvertimeTab view={view} policy={policy} errors={errors} entitled={entitled}
           onField={setDraftField} onOvertime={setOvertime} onCategory={handleCategoryChange} />
       )}
 

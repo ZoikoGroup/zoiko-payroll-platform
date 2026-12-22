@@ -372,3 +372,30 @@ def _verification(report_type: str, block: dict, details: dict, values: dict, da
     what = ("particulars of salary received from my previous employer(s)" if report_type == "FORM_122"
             else "particulars of the claims and evidence")
     return f"I, {name}{pan}, do hereby certify that the {what} given above are complete and correct."
+
+
+def filename(report) -> str:
+    """form-130-2026-27-<employee>.pdf; Form 138 adds its quarter."""
+    number = report.report_type.replace("FORM_", "")
+    suffix = "-".join(str(p) for p in (report.reporting_year, report.reporting_period if number == "138" else None,
+                                       report.employee_id) if p)
+    return f"form-{number}-{suffix or report.id}.pdf"
+
+
+class _OneEmployeeReport:
+    """A stored report seen through one of its employees: every attribute is the
+    report's, except rendered_data (only that employee) and employee_id. The
+    form PDFs print the first employee, so a ZIP of a report with several
+    employees gets one correct form per employee. Read-only, never saved."""
+
+    def __init__(self, report, entry: dict):
+        self._report = report
+        self.rendered_data = {**(report.rendered_data or {}), "employees": [entry]}
+        self.employee_id = entry.get("employeeId") or report.employee_id
+
+    def __getattr__(self, name):
+        return getattr(self._report, name)
+
+
+def one_employee_view(report, entry: dict):
+    return _OneEmployeeReport(report, entry)

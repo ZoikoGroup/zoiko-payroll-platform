@@ -178,6 +178,56 @@ export function complianceLookupFor(countryCode, specs) {
   return lookup;
 }
 
+// The country a heading names with a trailing "(CC)", as the Employees export writes every statutory column
+// ("IBAN (DE)", "Bank account (BR)"): "" when there is none or the code is not one of `knownCodes`. "GB" reads "UK".
+export function headingCountry(header, knownCodes) {
+  const m = String(header ?? "").match(/\(\s*([A-Za-z]{2})\s*\)\s*$/);
+  if (!m) return "";
+  const code = m[1].toUpperCase() === "GB" ? "UK" : m[1].toUpperCase();
+  return knownCodes && knownCodes.has(code) ? code : "";
+}
+
+// What a column fills, for a sheet imported into `importCountry`:
+//   "spec:<key>"             this country's statutory column
+//   "field:<name>"           an employee field
+//   "foreign:<CC>:<key>"     another country's statutory column (a row filling it is flagged)
+//   ""                       not recognised
+// A heading that names ANOTHER country ("IBAN (DE)" in an India import) is that country's column and never one of this
+// country's or the employee's own fields, so the export's "Bank account (BR)" can't claim India's Bank Account Number and the
+// IBAN columns of DE / FR / IE ... stay apart. ctx = { importCountry, ownLookup, fieldLookup, foreignLookup, allSpecs }.
+export function resolveHeadingTarget(header, ctx) {
+  const n = normalizeHeader(header);
+  const { importCountry, ownLookup = {}, fieldLookup = {}, foreignLookup = {}, allSpecs = [] } = ctx;
+  const cc = headingCountry(header, new Set(allSpecs.map((sp) => sp.country)));
+  if (cc && cc !== importCountry) {
+    const spec = allSpecs.find((sp) => sp.country === cc && acceptedComplianceHeadings(cc, sp).some((h) => normalizeHeader(h) === n));
+    if (spec) return `foreign:${spec.country}:${spec.key}`;
+  }
+  if (ownLookup[n]) return `spec:${ownLookup[n].key}`;
+  if (fieldLookup[n]) return `field:${fieldLookup[n]}`;
+  const spec = foreignLookup[n];
+  return spec ? `foreign:${spec.country}:${spec.key}` : "";
+}
+
+// A column with no value in any row (blank / spaces only).
+export function isEmptyColumn(header, rows) {
+  return !(rows || []).some((r) => String(r?.[header] ?? "").trim() !== "");
+}
+
+// Two or more columns filling the same target, counting only columns that hold a value: an empty column changes nothing,
+// so it never blocks the import. -> [{ target, headers }]
+export function duplicateTargets(mapping, rows) {
+  const byTarget = {};
+  for (const [header, target] of Object.entries(mapping || {})) {
+    if (target && !isEmptyColumn(header, rows)) (byTarget[target] = byTarget[target] || []).push(header);
+  }
+  return Object.entries(byTarget).filter(([, headers]) => headers.length > 1).map(([target, headers]) => ({ target, headers }));
+}
+
+// Column-step states that need no answer from the admin: a serial-number column, or another country's column that is empty in
+// every row (the all-country Employees export carries one per country).
+export const NOT_ASKED = new Set(["ignored", "emptyForeign"]);
+
 // Serial-number columns ("S.No.", "Sr. No.", "Sl No", "#"...): never an
 // employee field. They are shown as "Not used" automatically, so they don't
 // force the column step; the admin can still map one by hand.

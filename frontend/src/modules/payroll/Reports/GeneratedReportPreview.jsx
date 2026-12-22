@@ -1,13 +1,11 @@
 import { useState } from "react";
 import { Download, CheckCircle2, AlertTriangle, FileArchive } from "lucide-react";
 import { currency as formatCurrency } from "./pdfGenerators";
-import { buildReportSections, buildReportTable, downloadGeneratedReportAs, downloadReportSectionAs } from "./templateReportRenderer";
-import { downloadIndiaFormPdf, downloadReportCertificatesZip } from "../../../service/payrollService";
-
-const INDIA_FORM_TYPES = ["FORM_122", "FORM_123", "FORM_124", "FORM_130", "FORM_138"];
+import {
+  buildReportSections, buildReportTable, downloadFormPdf, downloadGeneratedReportAs, downloadReportSectionAs, formPdfRegion,
+} from "./templateReportRenderer";
+import { downloadReportCertificatesZip } from "../../../service/payrollService";
 import { useToast } from "../ToastContext";
-// UK / Canada forms with a form-style PDF (UK/CA reports Phase 6; backend uk_ca_form_pdf.FORMS).
-const UK_CA_FORM_TYPES = ["P45", "P60", "UK_P11D", "UK_P32", "T4", "CA_T4_SUMMARY", "RL1", "ROE", "PD7A"];
 
 // Detail sections (deductee rows, monthly TDS, challans, reconciliation,
 // annexure, Part B) and the backend's validation messages — shown as stored,
@@ -135,8 +133,10 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [downloadingForm, setDownloadingForm] = useState(false);
   if (!report) return null;
-  const isIndiaForm = INDIA_FORM_TYPES.includes(report.reportType);
-  const isUkCaForm = UK_CA_FORM_TYPES.includes(report.reportType);
+  // India / UK / Canada forms: the form-style PDF is the download (one
+  // employee per report, so never a ZIP; the plain table PDF would only list
+  // the template's fields).
+  const hasFormPdf = Boolean(formPdfRegion(report));
   const { columns, rows, totals } = buildReportTable(report);
   const reconciliationOk = report.reconciliation?.status === "MATCH";
   const isPerEmployee = report.documentScope === "PER_EMPLOYEE";
@@ -144,13 +144,19 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
   async function handleDownloadFormPdf() {
     setDownloadingForm(true);
     try {
-      const name = [report.reportType.replace("FORM_", "form-"), report.reportingYear,
-                    report.reportType === "FORM_138" ? report.reportingPeriod : null].filter(Boolean).join("-");
-      await downloadIndiaFormPdf(report.id, `${name}.pdf`, isUkCaForm ? "uk-ca" : "india");
+      await downloadFormPdf(report);
     } catch (err) {
       addToast?.(err.message || "Failed to download the form PDF.", "error");
     } finally {
       setDownloadingForm(false);
+    }
+  }
+
+  function handleTableDownload(format) {
+    try {
+      downloadGeneratedReportAs(report, format);
+    } catch (err) {
+      addToast?.(err.message || "Failed to download the report.", "error");
     }
   }
 
@@ -170,7 +176,7 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
       <div className="flex items-center flex-wrap justify-between gap-3">
         <h3 className="text-[15px] font-bold text-foreground">Report Preview</h3>
         <div className="flex items-center gap-2">
-          {(isIndiaForm || isUkCaForm) && (
+          {hasFormPdf && (
             <button
               onClick={handleDownloadFormPdf} disabled={downloadingForm} data-testid="india-form-pdf"
               className="flex items-center gap-1.5 rounded-[12px] bg-primary text-white px-3.5 py-2 text-[13px] font-bold hover:bg-primary-hover disabled:opacity-50"
@@ -178,29 +184,31 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
               <Download size={12} /> {downloadingForm ? "Preparing…" : "Form PDF"}
             </button>
           )}
-          {isPerEmployee ? (
+          {isPerEmployee ? (!hasFormPdf && (
             <button
               onClick={handleDownloadZip} disabled={downloadingZip}
               className="flex items-center gap-1.5 rounded-[12px] bg-primary text-white px-3.5 py-2 text-[13px] font-bold hover:bg-primary-hover disabled:opacity-50"
             >
               <FileArchive size={12} /> {downloadingZip ? "Preparing…" : "Download All Certificates (ZIP)"}
             </button>
-          ) : (
+          )) : (
             <>
+              {!hasFormPdf && (
+                <button
+                  onClick={() => handleTableDownload("pdf")}
+                  className="flex items-center gap-1.5 rounded-[12px] bg-primary text-white px-3.5 py-2 text-[13px] font-bold hover:bg-primary-hover"
+                >
+                  <Download size={12} /> PDF
+                </button>
+              )}
               <button
-                onClick={() => downloadGeneratedReportAs(report, "pdf")}
-                className="flex items-center gap-1.5 rounded-[12px] bg-primary text-white px-3.5 py-2 text-[13px] font-bold hover:bg-primary-hover"
-              >
-                <Download size={12} /> PDF
-              </button>
-              <button
-                onClick={() => downloadGeneratedReportAs(report, "xlsx")}
+                onClick={() => handleTableDownload("xlsx")}
                 className="flex items-center gap-1.5 rounded-[12px] border border-border px-3.5 py-2 text-[13px] font-bold text-foreground-secondary hover:bg-surface-muted"
               >
                 <Download size={12} /> Excel
               </button>
               <button
-                onClick={() => downloadGeneratedReportAs(report, "csv")}
+                onClick={() => handleTableDownload("csv")}
                 className="flex items-center gap-1.5 rounded-[12px] border border-border px-3.5 py-2 text-[13px] font-bold text-foreground-secondary hover:bg-surface-muted"
               >
                 <Download size={12} /> CSV

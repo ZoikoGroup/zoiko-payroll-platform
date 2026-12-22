@@ -27,6 +27,7 @@ import re
 import copy
 import json
 import hashlib
+import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -4018,8 +4019,9 @@ def create_salary_tds_declaration(
     db: Session, organization_id: int, employee_id: int, tax_year: str,
     prior_employer_salary: Decimal = Decimal("0"), prior_employer_tds_deducted: Decimal = Decimal("0"),
     other_income: Decimal = Decimal("0"), house_property_loss: Decimal = Decimal("0"),
-    actor_id: Optional[int] = None, details: Optional[dict] = None,
+    actor_id: Optional[int] = None, details: Optional[dict] = None, validate_only: bool = False,
 ) -> SalaryTdsDeclaration:
+    """`validate_only=True` runs every check and returns the row unsaved (the import's "check only")."""
     employee = _get_employee_or_404(db, organization_id, employee_id)
     fy_start, fy_end = india_fy_bounds(tax_year)
     _require_non_negative(prior_employer_salary=prior_employer_salary,
@@ -4049,6 +4051,8 @@ def create_salary_tds_declaration(
         other_income=other_income, house_property_loss=house_property_loss,
         version_no=(last_version or 0) + 1, created_by_id=actor_id, **extra,
     )
+    if validate_only:
+        return row
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -4126,8 +4130,9 @@ _SALARY_TDS_CLAIM_TYPES = ("SECTION_80C", "HRA_EXEMPTION", "HOME_LOAN_INTEREST",
 def create_salary_tds_claim(
     db: Session, organization_id: int, employee_id: int, tax_year: str,
     claim_type: str, claimed_amount: Decimal, evidence_reference: Optional[str] = None,
-    details: Optional[dict] = None,
+    details: Optional[dict] = None, validate_only: bool = False,
 ) -> SalaryTdsClaim:
+    """`validate_only=True` runs every check and returns the row unsaved (the import's "check only")."""
     _get_employee_or_404(db, organization_id, employee_id)
     if claim_type not in _SALARY_TDS_CLAIM_TYPES:
         raise BadRequestException(f"Unknown claim_type {claim_type!r} — expected one of {_SALARY_TDS_CLAIM_TYPES}.")
@@ -4145,6 +4150,8 @@ def create_salary_tds_claim(
         employee_id=employee_id, organization_id=organization_id, tax_year=tax_year,
         claim_type=claim_type, claimed_amount=claimed_amount, evidence_reference=evidence_reference, **extra,
     )
+    if validate_only:
+        return row
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -4234,7 +4241,7 @@ def create_employee_benefit_valuation(
     db: Session, organization_id: int, employee_id: int, tax_year: str,
     benefit_type: str, taxable_value: Decimal, description: Optional[str] = None,
     exempt_value: Optional[Decimal] = None, valuation_date: Optional[date] = None, india: bool = False,
-    details: Optional[dict] = None,
+    details: Optional[dict] = None, validate_only: bool = False,
 ) -> EmployeeBenefitValuation:
     """Shared by India Form 123 and Singapore Appendix 8A. `india=True` (the India
     endpoint) adds the India checks and fields: tax year "2026-27", valuation date
@@ -4259,6 +4266,8 @@ def create_employee_benefit_valuation(
         employee_id=employee_id, organization_id=organization_id, tax_year=tax_year,
         benefit_type=benefit_type, taxable_value=taxable, description=description, **india_fields,
     )
+    if validate_only:
+        return row
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -4297,6 +4306,373 @@ def list_employee_benefit_valuations(
     if tax_year:
         query = query.filter(EmployeeBenefitValuation.tax_year == tax_year)
     return query.order_by(EmployeeBenefitValuation.created_at.desc()).all()
+
+
+# -- Forms 122 / 124 / 123: import from a sheet (2026-12-21) -------------
+# One workbook, three sheets. Every row goes through the same create function
+# (and so the same checks) as the per-employee window; a refused row names its
+# row and reason and never stops the others. Imported records are Draft: they
+# change payroll only after Approve (122 / 124) or Issue (123).
+
+_IN_IMPORT_MAX_ROWS = 2000
+_IN_80C_LIMIT = Decimal("150000")
+# Previous-employer TDS above this share of the previous salary is flagged.
+_IN_PRIOR_TDS_WARN_SHARE = Decimal("0.30")
+
+
+def _in_import_key(value) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+
+
+# Accepted spellings of each claim / benefit type: the code itself ("SECTION_80C")
+# or its short form ("80C", "HRA", "Home loan").
+_IN_IMPORT_CLAIM_ALIASES = {
+    **{_in_import_key(code): code for code in _SALARY_TDS_CLAIM_TYPES},
+    "80C": "SECTION_80C", "80CCD1B": "SECTION_80CCD_1B", "80D": "SECTION_80D", "80E": "SECTION_80E",
+    "80G": "SECTION_80G", "80TTA": "SECTION_80TTA_TTB", "80TTB": "SECTION_80TTA_TTB", "80TTATTB": "SECTION_80TTA_TTB",
+    "CHAPTERVIA": "OTHER_CHAPTER_VIA", "HRA": "HRA_EXEMPTION", "HOMELOAN": "HOME_LOAN_INTEREST",
+}
+_IN_IMPORT_BENEFIT_ALIASES = {
+    **{_in_import_key(code): code for code in _EMPLOYEE_BENEFIT_TYPES + _INDIA_ONLY_BENEFIT_TYPES},
+    "STOCK": "STOCK_BENEFIT", "ESOP": "STOCK_BENEFIT", "UTILITIES": "DOMESTIC_UTILITIES", "LOAN": "CONCESSIONAL_LOAN",
+}
+
+
+def _in_import_text(row: dict, key: str) -> Optional[str]:
+    raw = row.get(key)
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def _in_import_money(row: dict, key: str, label: str, required: bool = False) -> Optional[Decimal]:
+    text = _in_import_text(row, key)
+    if text is None:
+        if required:
+            raise BadRequestException(f"Column {label}: required.")
+        return None
+    cleaned = text.replace(",", "").replace("₹", "").replace("Rs.", "").replace("Rs", "").replace("INR", "").strip()
+    try:
+        value = Decimal(cleaned)
+    except InvalidOperation:
+        raise BadRequestException(f"Column {label}: {text!r} is not a number.")
+    if not value.is_finite():
+        raise BadRequestException(f"Column {label}: {text!r} is not a number.")
+    return value
+
+
+def _in_import_date(row: dict, key: str, label: str) -> Optional[date]:
+    text = _in_import_text(row, key)
+    if text is None:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        raise BadRequestException(f"Column {label}: {text!r} is not a date. Write it as YYYY-MM-DD, e.g. 2026-04-01.")
+
+
+def _in_import_details(row: dict, spec: dict) -> dict:
+    """The optional particulars present in the row, in the shape _india_record_details checks."""
+    return {key: row[key] for key in spec if key in row and _in_import_text(row, key) is not None}
+
+
+def _in_import_employees(db: Session, organization_id: int) -> dict:
+    """Employee ID (as typed, case and spaces ignored) -> employee, for this organisation only."""
+    from app.core.authz.scopes import organization_scoped
+    return {_in_import_key(e.employee_code): e for e in organization_scoped(db, PayrollEmployee, organization_id).all()}
+
+
+def import_india_statutory_records(
+    db: Session, organization_id: int, declarations: Optional[list] = None, claims: Optional[list] = None,
+    benefits: Optional[list] = None, dry_run: bool = True, actor_id: Optional[int] = None,
+) -> dict:
+    """Forms 122 (declarations), 124 (claims) and 123 (benefits) from an imported
+    sheet. `dry_run=True` checks every row and saves nothing. Each row is a dict:
+    `row_number`, `employee_code`, `tax_year` (blank = the current India tax year;
+    any other year is refused, matching the per-employee window) and the form's
+    own columns, snake_case like the single-record endpoints. Returns, per sheet,
+    `accepted` (with warnings, and the saved id when not a dry run) and `refused`
+    (row number and reason)."""
+    sheets = {"declarations": declarations or [], "claims": claims or [], "benefits": benefits or []}
+    for name, rows in sheets.items():
+        if len(rows) > _IN_IMPORT_MAX_ROWS:
+            raise BadRequestException(f"The {name} sheet has {len(rows)} rows; at most {_IN_IMPORT_MAX_ROWS} at a time.")
+    current_year = india_tax_year_for_date(date.today())
+    employees = _in_import_employees(db, organization_id)
+    country_cache: dict = {}
+
+    def resolve(row: dict):
+        code = _in_import_text(row, "employee_code")
+        if not code:
+            raise BadRequestException("Column Employee ID: required.")
+        employee = employees.get(_in_import_key(code))
+        if employee is None:
+            raise BadRequestException(f"No employee with Employee ID {code!r} in this organisation.")
+        if employee.id not in country_cache:
+            try:
+                country_cache[employee.id] = _resolve_employee_country(db, organization_id, employee.country_code)
+            except BadRequestException:
+                country_cache[employee.id] = None
+        if country_cache[employee.id] != "IN":
+            raise BadRequestException(f"{employee.name} ({employee.employee_code}) is not an India employee.")
+        year = _in_import_text(row, "tax_year") or current_year
+        india_fy_bounds(year)
+        if year != current_year:
+            raise BadRequestException(f"Column Tax year: {year} — only the current tax year ({current_year}) can be imported.")
+        warnings = []
+        if employee.status == EmployeeStatus.INACTIVE.value:
+            warnings.append(f"{employee.name} is Inactive.")
+        return employee, year, warnings
+
+    def regime_of(employee) -> str:
+        return (getattr(employee, "tax_regime", None) or "new").strip().lower()
+
+    def run_sheet(rows: list, handle) -> dict:
+        accepted, refused, seen = [], [], set()
+        for index, row in enumerate(rows, start=1):
+            row = row if isinstance(row, dict) else {}
+            number = row.get("row_number") or index
+            code = _in_import_text(row, "employee_code")
+            try:
+                employee, year, warnings = resolve(row)
+                saved_id, key, more = handle(row, employee, year, seen)
+                accepted.append({"row": number, "employeeCode": employee.employee_code, "employeeName": employee.name,
+                                 "id": saved_id, "warnings": warnings + more})
+                seen.add(key)
+            except (BadRequestException, NotFoundException) as exc:
+                db.rollback()
+                refused.append({"row": number, "employeeCode": code, "reason": str(getattr(exc, "detail", exc))})
+        return {"accepted": accepted, "refused": refused}
+
+    def handle_declaration(row, employee, year, seen):
+        salary = _in_import_money(row, "prior_employer_salary", "Previous salary", required=True)
+        tds = _in_import_money(row, "prior_employer_tds_deducted", "Previous TDS", required=True)
+        other = _in_import_money(row, "other_income", "Other income") or Decimal("0")
+        loss = _in_import_money(row, "house_property_loss", "House-property loss") or Decimal("0")
+        key = ("declaration", employee.id, year)
+        if key in seen:
+            raise BadRequestException(f"{employee.employee_code} has more than one Form 122 row in this file; keep one.")
+        existing = db.query(SalaryTdsDeclaration).filter(
+            SalaryTdsDeclaration.organization_id == organization_id, SalaryTdsDeclaration.employee_id == employee.id,
+            SalaryTdsDeclaration.tax_year == year,
+            SalaryTdsDeclaration.status.in_(("Draft", "Submitted", "Approved")),
+        ).all()
+        figures = (salary, tds, other, loss)
+        warnings = []
+        for record in existing:
+            same = tuple(Decimal(str(v or 0)) for v in (record.prior_employer_salary, record.prior_employer_tds_deducted,
+                                                         record.other_income, record.house_property_loss)) == figures
+            if same:
+                raise BadRequestException(f"Already recorded: a {record.status} Form 122 declaration with the same "
+                                          f"figures exists for {employee.employee_code} (#{record.id}).")
+            if record.status == "Approved":
+                warnings.append(f"Approving this replaces {employee.employee_code}'s Approved declaration #{record.id}.")
+            else:
+                warnings.append(f"{employee.employee_code} already has a {record.status} declaration #{record.id} "
+                                "with different figures.")
+        if tds > 0 and (salary <= 0 or tds > salary * _IN_PRIOR_TDS_WARN_SHARE):
+            warnings.append(f"Previous TDS ₹{tds:,.0f} is more than 30% of the previous salary ₹{salary:,.0f}: "
+                            "check it against the previous employer's Form 16 / Form 130.")
+        if loss > 0 and regime_of(employee) == "new":
+            warnings.append("House-property loss is entered for a new-regime employee: check it with your tax adviser.")
+        row_obj = create_salary_tds_declaration(
+            db, organization_id, employee.id, year, prior_employer_salary=salary, prior_employer_tds_deducted=tds,
+            other_income=other, house_property_loss=loss, actor_id=actor_id,
+            details=_in_import_details(row, _INDIA_DECLARATION_DETAILS), validate_only=dry_run,
+        )
+        return (None if dry_run else row_obj.id), key, warnings
+
+    claim_80c_totals: dict = {}
+
+    def handle_claim(row, employee, year, seen):
+        raw_type = _in_import_text(row, "claim_type")
+        if not raw_type:
+            raise BadRequestException("Column Claim type: required.")
+        claim_type = _IN_IMPORT_CLAIM_ALIASES.get(_in_import_key(raw_type))
+        if not claim_type:
+            raise BadRequestException(f"Column Claim type: {raw_type!r} is not a claim type (e.g. 80C, 80D, HRA, LTA).")
+        amount = _in_import_money(row, "claimed_amount", "Claimed amount", required=True)
+        evidence = _in_import_text(row, "evidence_reference")
+        if not evidence:
+            raise BadRequestException("Column Evidence reference: required (the receipt or proof reference).")
+        key = ("claim", employee.id, year, claim_type, amount, evidence.lower())
+        if key in seen:
+            raise BadRequestException("The same claim (employee, type, amount and evidence) appears twice in this file.")
+        existing = db.query(SalaryTdsClaim).filter(
+            SalaryTdsClaim.organization_id == organization_id, SalaryTdsClaim.employee_id == employee.id,
+            SalaryTdsClaim.tax_year == year, SalaryTdsClaim.status.notin_(("Rejected", "Superseded")),
+        ).all()
+        for record in existing:
+            if record.claim_type == claim_type and Decimal(str(record.claimed_amount or 0)) == amount \
+                    and (record.evidence_reference or "").strip().lower() == evidence.lower():
+                raise BadRequestException(f"Already recorded: a {record.status} {raw_type} claim of ₹{amount:,.0f} with "
+                                          f"this evidence exists for {employee.employee_code} (#{record.id}).")
+        details = _in_import_details(row, _INDIA_CLAIM_DETAILS)
+        row_obj = create_salary_tds_claim(db, organization_id, employee.id, year, claim_type, amount,
+                                          evidence_reference=evidence, details=details, validate_only=dry_run)
+        warnings = []
+        if regime_of(employee) == "new":
+            warnings.append(f"{employee.employee_code} is on the new regime: this claim is recorded on Form 124 "
+                            "but does not reduce TDS.")
+        if claim_type == "SECTION_80C":
+            total_key = (employee.id, year)
+            if total_key not in claim_80c_totals:
+                claim_80c_totals[total_key] = sum(
+                    (Decimal(str(r.approved_amount if r.status == "Approved" and r.approved_amount is not None
+                                  else r.claimed_amount or 0)) for r in existing if r.claim_type == "SECTION_80C"),
+                    Decimal("0"))
+            claim_80c_totals[total_key] += amount
+            if claim_80c_totals[total_key] > _IN_80C_LIMIT:
+                warnings.append(f"{employee.employee_code}'s 80C claims now total ₹{claim_80c_totals[total_key]:,.0f}, "
+                                "above the ₹1,50,000 limit: approve no more than the limit in total.")
+        return (None if dry_run else row_obj.id), key, warnings
+
+    def handle_benefit(row, employee, year, seen):
+        raw_type = _in_import_text(row, "benefit_type")
+        if not raw_type:
+            raise BadRequestException("Column Benefit type: required.")
+        benefit_type = _IN_IMPORT_BENEFIT_ALIASES.get(_in_import_key(raw_type))
+        if not benefit_type:
+            raise BadRequestException(f"Column Benefit type: {raw_type!r} is not a benefit type (e.g. CAR, ACCOMMODATION).")
+        taxable = _in_import_money(row, "taxable_value", "Taxable value", required=True)
+        exempt = _in_import_money(row, "exempt_value", "Exempt value")
+        when = _in_import_date(row, "valuation_date", "Valuation date")
+        key = ("benefit", employee.id, year, benefit_type, taxable, when)
+        if key in seen:
+            raise BadRequestException("The same benefit (employee, type, taxable value and date) appears twice in this file.")
+        duplicate = db.query(EmployeeBenefitValuation).filter(
+            EmployeeBenefitValuation.organization_id == organization_id, EmployeeBenefitValuation.employee_id == employee.id,
+            EmployeeBenefitValuation.tax_year == year, EmployeeBenefitValuation.benefit_type == benefit_type,
+            EmployeeBenefitValuation.status.in_(("Draft", "Issued")),
+        ).all()
+        for record in duplicate:
+            if Decimal(str(record.taxable_value or 0)) == taxable and record.valuation_date == when:
+                raise BadRequestException(f"Already recorded: a {record.status} {benefit_type} benefit of ₹{taxable:,.0f} "
+                                          f"exists for {employee.employee_code} (#{record.id}).")
+        row_obj = create_employee_benefit_valuation(
+            db, organization_id, employee.id, year, benefit_type, taxable,
+            description=_in_import_text(row, "description"), exempt_value=exempt, valuation_date=when, india=True,
+            details=_in_import_details(row, _INDIA_BENEFIT_DETAILS), validate_only=dry_run,
+        )
+        return (None if dry_run else row_obj.id), key, []
+
+    result = {
+        "dryRun": dry_run, "taxYear": current_year,
+        "declarations": run_sheet(sheets["declarations"], handle_declaration),
+        "claims": run_sheet(sheets["claims"], handle_claim),
+        "benefits": run_sheet(sheets["benefits"], handle_benefit),
+    }
+    if dry_run:
+        db.rollback()
+    return result
+
+
+def approve_india_statutory_records(
+    db: Session, organization_id: int, approver_id: int, declaration_ids: Optional[list] = None,
+    claim_ids: Optional[list] = None, benefit_ids: Optional[list] = None,
+) -> dict:
+    """"Save and approve" after an import: each Form 122 declaration and Form 124
+    claim is submitted (if Draft) and approved (a claim for its whole claimed
+    amount); each Form 123 benefit is issued. One record at a time, through the
+    same functions as the per-employee window: a refused one is reported and
+    never stops the others."""
+    ids = {"declarations": declaration_ids or [], "claims": claim_ids or [], "benefits": benefit_ids or []}
+    if sum(len(v) for v in ids.values()) > 3 * _IN_IMPORT_MAX_ROWS:
+        raise BadRequestException("Too many records at once.")
+    approved, refused = [], []
+
+    def each(kind, record_ids, step):
+        for record_id in record_ids:
+            try:
+                step(int(record_id))
+                approved.append({"kind": kind, "id": int(record_id)})
+            except (BadRequestException, NotFoundException, ValueError, TypeError) as exc:
+                db.rollback()
+                refused.append({"kind": kind, "id": record_id, "reason": str(getattr(exc, "detail", exc))})
+
+    def declaration(record_id):
+        if _get_salary_tds_declaration_or_404(db, organization_id, record_id).status == "Draft":
+            submit_salary_tds_declaration(db, organization_id, record_id)
+        approve_salary_tds_declaration(db, organization_id, record_id, approver_id)
+
+    def claim(record_id):
+        if _get_salary_tds_claim_or_404(db, organization_id, record_id).status == "Draft":
+            submit_salary_tds_claim(db, organization_id, record_id)
+        approve_salary_tds_claim(db, organization_id, record_id, approver_id)
+
+    each("declaration", ids["declarations"], declaration)
+    each("claim", ids["claims"], claim)
+    each("benefit", ids["benefits"], lambda record_id: issue_employee_benefit_valuation(db, organization_id, record_id))
+    return {"approved": approved, "refused": refused}
+
+
+def india_statutory_records_overview(db: Session, organization_id: int, tax_year: str) -> dict:
+    """Read-only facts for the India Form 122 / 124 / 123 screens: every India
+    employee of the organisation and their records for `tax_year`. Used by the
+    import template (pre-filled rows, "Already recorded" sheet) and the Reports
+    status line. A PAN is never returned, only whether one is on file."""
+    from app.core.authz.scopes import organization_scoped
+
+    india_fy_bounds(tax_year)
+    employees = []
+    for employee in organization_scoped(db, PayrollEmployee, organization_id).all():
+        try:
+            if _resolve_employee_country(db, organization_id, employee.country_code) == "IN":
+                employees.append(employee)
+        except BadRequestException:
+            continue
+    employees.sort(key=lambda e: (e.employee_code or "").upper())
+    ids = [e.id for e in employees] or [-1]
+    codes = {e.id: e.employee_code for e in employees}
+
+    declarations = db.query(SalaryTdsDeclaration).filter(
+        SalaryTdsDeclaration.organization_id == organization_id, SalaryTdsDeclaration.employee_id.in_(ids),
+        SalaryTdsDeclaration.tax_year == tax_year, SalaryTdsDeclaration.status != "Superseded").all()
+    claims = db.query(SalaryTdsClaim).filter(
+        SalaryTdsClaim.organization_id == organization_id, SalaryTdsClaim.employee_id.in_(ids),
+        SalaryTdsClaim.tax_year == tax_year, SalaryTdsClaim.status != "Superseded").all()
+    benefits = db.query(EmployeeBenefitValuation).filter(
+        EmployeeBenefitValuation.organization_id == organization_id, EmployeeBenefitValuation.employee_id.in_(ids),
+        EmployeeBenefitValuation.tax_year == tax_year).all()
+
+    counts = {e.id: {"declarations": {"Draft": 0, "Submitted": 0, "Approved": 0},
+                     "claims": {"Draft": 0, "Submitted": 0, "Approved": 0, "Rejected": 0},
+                     "benefits": {"Draft": 0, "Issued": 0}} for e in employees}
+    money = lambda v: None if v is None else str(Decimal(str(v)).quantize(Decimal("0.01")))
+    records = []
+    for d in declarations:
+        bucket = counts[d.employee_id]["declarations"]
+        bucket[d.status] = bucket.get(d.status, 0) + 1
+        records.append({"form": "122", "id": d.id, "employeeCode": codes[d.employee_id], "type": "PREVIOUS_EMPLOYER",
+                        "amount": money(d.prior_employer_salary), "status": d.status,
+                        "reference": d.prev_employer_name, "date": d.prev_employment_to.isoformat() if d.prev_employment_to else None})
+    for c in claims:
+        bucket = counts[c.employee_id]["claims"]
+        bucket[c.status] = bucket.get(c.status, 0) + 1
+        amount = c.approved_amount if c.status == "Approved" and c.approved_amount is not None else c.claimed_amount
+        records.append({"form": "124", "id": c.id, "employeeCode": codes[c.employee_id], "type": c.claim_type,
+                        "amount": money(amount), "status": c.status, "reference": c.evidence_reference, "date": None})
+    for b in benefits:
+        bucket = counts[b.employee_id]["benefits"]
+        bucket[b.status] = bucket.get(b.status, 0) + 1
+        records.append({"form": "123", "id": b.id, "employeeCode": codes[b.employee_id], "type": b.benefit_type,
+                        "amount": money(b.taxable_value), "status": b.status, "reference": b.description,
+                        "date": b.valuation_date.isoformat() if b.valuation_date else None})
+    records.sort(key=lambda r: ((r["employeeCode"] or "").upper(), r["form"], r["id"]))
+
+    return {
+        "taxYear": tax_year,
+        "currentTaxYear": india_tax_year_for_date(date.today()),
+        "employees": [{
+            "id": e.id, "employeeCode": e.employee_code, "name": e.name, "status": e.status,
+            "dateOfJoining": e.date_of_joining.isoformat() if e.date_of_joining else None,
+            "taxRegime": (getattr(e, "tax_regime", None) or "new").strip().lower(),
+            "panOnFile": bool((e.pan or "").strip()),
+            "counts": counts[e.id],
+        } for e in employees],
+        "records": records,
+    }
 
 
 # -- Resolver feeding these three forms into the salary TDS projection ---
@@ -14261,6 +14637,11 @@ def generate_report_from_template(
         "employees": list(employee_values.values()),
         "totals": totals,
     }
+    if template.report_type in ("FPS", "UK_PENSION_AE") and template.jurisdiction_country in ("UK", "GB"):
+        try:   # the form page is extra; the report itself never fails because of it
+            rendered_data.update(_uk_run_form_sections(db, organization_id, template, run, items))
+        except Exception:
+            logging.getLogger("zoiko").warning("UK %s form page could not be built for run %s", template.report_type, run.id, exc_info=True)
     reconciliation = _compute_report_reconciliation(run, rendered_data, float(template.reconciliation_tolerance) if template.reconciliation_tolerance is not None else None)
 
     distinct_pack_ids = {i.tax_policy_pack_id for i in items if i.tax_policy_pack_id}
@@ -14551,8 +14932,151 @@ def _generate_uk_ca_certificate(db: Session, organization_id: int, template, emp
         template.report_type)
     records = ([r.data for r in statutory_records.active_records(db, organization_id, record_type, ctx["yearLabel"],
                                                                   employee.id)] if record_type else [])
-    rendered_data.update(builder.form_sections(template.report_type, employee, rows, ctx, employer, ids, records))
+    extra = {}
+    if template.report_type == "P60":
+        extra = {"ni_bands": _uk_p60_ni_bands(db, organization_id, employee, rows),
+                 "statutory_pay": _uk_statutory_pay_in_year(db, organization_id, employee.id, ctx["periodStart"], ctx["periodEnd"])}
+    rendered_data.update(builder.form_sections(template.report_type, employee, rows, ctx, employer, ids, records, **extra))
     return _save_employee_form(db, organization_id, template, employee, ctx["yearLabel"], rendered_data, actor_id)
+
+
+# ── UK specimen pack (2026-12-22): report-only figures. None of these is read by a payroll calculation. ──
+def _uk_report_limits(db: Session, organization_id: int, pay_frequency: Optional[str], on) -> Optional[dict]:
+    """Per-period NI limits and pension band for one pay date (engine/countries/uk.report_period_limits); None if the rate
+    map cannot be resolved, so the report shows "Not recorded" instead of a guessed figure."""
+    from app.modules.payroll.engine.countries.uk import report_period_limits
+    try:
+        rate_map = _resolve_effective_rate_inputs(db, organization_id, "UK", on, _org_uses_canonical_tax_pack(db, organization_id))[0]
+        return report_period_limits(rate_map or {}, pay_frequency or "Monthly")
+    except Exception:   # a report never fails (or blocks payroll) because a threshold could not be read
+        logging.getLogger("zoiko").warning("UK report limits could not be resolved for org %s on %s", organization_id, on, exc_info=True)
+        return None
+
+
+def _uk_p60_ni_bands(db: Session, organization_id: int, employee, rows: list) -> Optional[dict]:
+    """The P60's NI earnings bands from each finalized payslip's NI-able pay (contribution_pay: overtime left out of
+    contributions is left out here too) against that pay date's limits."""
+    from app.modules.payroll import uk_reports
+    pairs, cache = [], {}
+    for item, run, _when in rows:
+        on = run.pay_date or run.period_end
+        if on not in cache:
+            cache[on] = _uk_report_limits(db, organization_id, getattr(employee, "pay_frequency", None), on)
+        if cache[on] is None:
+            return None
+        pairs.append((_contribution_pay(item), cache[on]))
+    return uk_reports.ni_earnings_bands(pairs)
+
+
+def _uk_statutory_pay_in_year(db: Session, organization_id: int, employee_id: int, start, end) -> Optional[Decimal]:
+    """Statutory payments (SSP, SMP, SPP ...) paid in the tax year: the same approved statutory leave amounts the payslips
+    and the Statutory Pay Records report use. Decimal 0 = none; None = an amount could not be worked out."""
+    try:
+        return Decimal(str(_uk_statutory_pay_for_period(db, employee_id, organization_id, start, end) or 0))
+    except Exception:
+        logging.getLogger("zoiko").warning("UK statutory pay total could not be read for employee %s", employee_id, exc_info=True)
+        return None
+
+
+def _uk_eps_due_date(tax_year: str, period_key: str) -> Optional[date]:
+    """An EPS is due by the 19th after the tax month ends (tax month 1 = 6 Apr - 5 May, so due 19 May)."""
+    m = re.fullmatch(r"M(\d{1,2})", (period_key or "").strip().upper())
+    if not m or not 1 <= int(m.group(1)) <= 12:
+        return None
+    month = 4 + int(m.group(1))
+    year = _uk_tax_year_first_year(tax_year) + (1 if month > 12 else 0)
+    return date(year, month - 12 if month > 12 else month, 19)
+
+
+def _uk_ea_eligibility(db: Session, organization_id: int, tax_year: str, claimed: bool) -> str:
+    """Employment Allowance eligibility as far as the payroll shows it: not available when the only employee paid above
+    the Secondary Threshold this tax year is a director (HMRC's single-director rule)."""
+    start = date(_uk_tax_year_first_year(tax_year), 4, 6)
+    above = {item.employee_id for item, _r, _w in report_finalized_payslips(db, organization_id, start, start.replace(
+        year=start.year + 1, day=5), country_codes=("UK", "GB")) if (item.employer_ni or 0) > 0}
+    if len(above) == 1:
+        from app.core.authz.scopes import organization_scoped
+        only = organization_scoped(db, PayrollEmployee, organization_id).filter(PayrollEmployee.id == next(iter(above))).first()
+        if only is not None and getattr(only, "is_director", False):
+            return "Not eligible - the only employee paid above the Secondary Threshold is a director"
+    text = "Eligible on the payroll held" if above else "No employer NI yet this tax year"
+    return f"{text}; {'claimed' if claimed else 'not claimed'} on this EPS"
+
+
+def _uk_levy_statement(db: Session, organization_id: int, pay_bill: Decimal, as_of) -> str:
+    """Apprenticeship Levy line: due only when the pay bill's levy is above the annual allowance."""
+    from app.modules.payroll.engine.countries.uk import _annual_apprenticeship_levy_amount
+    rate_map = _resolve_effective_rate_inputs(db, organization_id, "UK", as_of, _org_uses_canonical_tax_pack(db, organization_id))[0] or {}
+    rate_row, allowance_row = rate_map.get("appr_levy_rate"), rate_map.get("appr_levy_allowance")
+    if not rate_row or rate_row.employer_rate_pct is None or not allowance_row or allowance_row.flat_amount is None:
+        return "Not worked out - the Apprenticeship Levy rate and allowance are not configured"
+    levy = _annual_apprenticeship_levy_amount(pay_bill, rate_row.employer_rate_pct, allowance_row.flat_amount)
+    if levy <= 0:
+        return f"Not liable - pay bill to date {pay_bill:,.2f} is within the levy allowance"
+    return f"Levy due to date {levy:,.2f} on a pay bill of {pay_bill:,.2f}"
+
+
+def _uk_eps_form_sections(db: Session, organization_id: int, company, tax_year: str, period_key: str, declaration: dict,
+                          charges_summary: dict, as_of) -> dict:
+    from app.modules.payroll import uk_reports
+    ids = employer_registration_ids(db, organization_id, company)
+    due = _uk_eps_due_date(tax_year, period_key)
+    return uk_reports.eps_sections(
+        ids, tax_year, period_key, declaration, submitted_on=date.today(), due_date=due,
+        eligibility=_uk_ea_eligibility(db, organization_id, tax_year, declaration.get("employerHasClaimedAllowance")),
+        levy=_uk_levy_statement(db, organization_id, Decimal(str(charges_summary.get("cumulative_apprenticeship_levy_pay_bill") or 0)),
+                                as_of))
+
+
+def _uk_run_form_sections(db: Session, organization_id: int, template, run, items: list) -> dict:
+    """FPS and auto-enrolment pension schedule pages (specimen pages 7 and 10) for one run, from its own payslips."""
+    from app.modules.payroll import uk_reports
+    from app.modules.payroll.employee_validation import mask_identifier
+    from app.core.authz.scopes import organization_scoped
+    employees = {e.id: e for e in organization_scoped(db, PayrollEmployee, organization_id).filter(
+        PayrollEmployee.id.in_([i.employee_id for i in items])).all()} if items else {}
+    nino = lambda e: mask_identifier(((getattr(e, "compliance_fields", None) or {}).get("nino") or "").strip() or None) if e else None
+    on = run.pay_date or run.period_end
+    if template.report_type == "FPS":
+        company = db.query(CompanyComplianceDetails).filter(CompanyComplianceDetails.organization_id == organization_id).first()
+        ids = employer_registration_ids(db, organization_id, company)
+        year_start = _uk_tax_year_start(on)
+        ytd = {}
+        for item, _run, _when in report_finalized_payslips(db, organization_id, year_start, on, country_codes=("UK", "GB")):
+            acc = ytd.setdefault(item.employee_id, {"pay": Decimal("0"), "tax": Decimal("0")})
+            acc["pay"] += Decimal(str(_income_tax_pay(item)))
+            acc["tax"] += Decimal(str(item.tds or 0))
+        rows = []
+        for item in items:
+            e = employees.get(item.employee_id)
+            acc = ytd.get(item.employee_id) or {"pay": Decimal(str(_income_tax_pay(item))), "tax": Decimal(str(item.tds or 0))}
+            rows.append({
+                "employeeId": item.employee_id, "nino": nino(e), "name": e.name if e else f"Employee #{item.employee_id}",
+                "payThisPeriod": float(item.gross_pay or 0), "taxablePayYtd": uk_reports._round(acc["pay"]),
+                "taxYtd": uk_reports._round(acc["tax"]), "niEmployee": float(getattr(item, "ni_employee", 0) or 0),
+                "niEmployer": float(getattr(item, "employer_ni", 0) or 0),
+                "studentLoan": float((item.study_loan_deduction or 0) + (item.postgrad_loan_deduction or 0)),
+                "leavingDate": e.date_of_leaving.isoformat() if e and getattr(e, "date_of_leaving", None) else None,
+            })
+        frequency = next((e.pay_frequency for e in employees.values() if getattr(e, "pay_frequency", None)), None)
+        return uk_reports.fps_sections(run, rows, ids, _uk_tax_year(on), _uk_tax_month(on), frequency)
+    rows, skipped = [], []
+    for item in items:
+        e = employees.get(item.employee_id)
+        name = e.name if e else f"Employee #{item.employee_id}"
+        ee, er = Decimal(str(getattr(item, "employee_pension", 0) or 0)), Decimal(str(getattr(item, "employer_pension", 0) or 0))
+        if ee == 0 and er == 0:
+            skipped.append(name)
+            continue
+        limits = _uk_report_limits(db, organization_id, getattr(e, "pay_frequency", None), on)
+        rows.append({
+            "employeeId": item.employee_id, "nino": nino(e), "name": name, "grossPay": float(item.gross_pay or 0),
+            "qualifyingEarnings": float(uk_reports.qualifying_earnings(_contribution_pay(item), limits)) if limits else None,
+            "employeePct": float(limits["employeePensionPct"]) if limits else None,
+            "employerPct": float(limits["employerPensionPct"]) if limits else None,
+            "employee": float(ee), "employer": float(er), "total": uk_reports._round(ee + er),
+        })
+    return uk_reports.pension_sections(run, rows, skipped)
 
 
 def generate_uk_eps(
@@ -14560,6 +15084,7 @@ def generate_uk_eps(
     tax_year: str, period_key: str, *,
     employer_has_claimed_allowance: bool = False, no_employees_paid: bool = False, final_submission: bool = False,
     total_statutory_pay_recovered: Optional[Decimal] = None,
+    cis_deductions_suffered: Optional[Decimal] = None,
     as_of=None, actor_id: Optional[int] = None,
 ) -> GeneratedReport:
     """Generates an Employer Payment Summary — period-based, employer-
@@ -14637,6 +15162,8 @@ def generate_uk_eps(
     }
     if total_statutory_pay_recovered is not None:
         declaration["totalStatutoryPayRecovered"] = float(total_statutory_pay_recovered)
+    if cis_deductions_suffered is not None:
+        declaration["cisDeductionsSuffered"] = float(cis_deductions_suffered)
 
     rendered_data = {
         "templateSnapshot": {"templateKey": template.template_key, "version": template.version, "components": component_snapshots},
@@ -14644,6 +15171,12 @@ def generate_uk_eps(
         "period": {"taxYear": tax_year, "periodKey": period_key},
         "declaration": declaration,
     }
+    # Specimen pack: the EPS page (eligibility, CIS, levy statement, dates). Extra - it never fails the EPS.
+    try:
+        rendered_data.update(_uk_eps_form_sections(db, organization_id, company, tax_year, period_key, declaration,
+                                                   charges_summary, as_of))
+    except Exception:
+        logging.getLogger("zoiko").warning("UK EPS form page could not be built for org %s", organization_id, exc_info=True)
 
     scope_key = f"PERIOD:{tax_year}:{period_key}"
     existing = (
@@ -14877,6 +15410,18 @@ def india_tds_due_date(year: int, month: int) -> date:
 _INDIA_TDS_DUE_RULE_REF = "Income-tax Rules 2026, rule 218 (7th of next month; March by 30 April)"
 
 
+def _income_tax_pay(item) -> Decimal:
+    """Gross pay as income tax saw it (overtime paid untaxed left out) - overtime_service.income_tax_pay."""
+    from app.modules.payroll.overtime_service import income_tax_pay
+    return income_tax_pay(item)
+
+
+def _contribution_pay(item) -> Decimal:
+    """Gross pay as statutory contributions saw it (policy overtime left out) - overtime_service.contribution_pay."""
+    from app.modules.payroll.overtime_service import contribution_pay
+    return contribution_pay(item)
+
+
 def _india_employee_year_summary(rows: list) -> dict:
     """One employee's tax year from their finalized payslips: month-by-month
     gross / TDS / surcharge / cess, the totals, and the latest payslip's frozen
@@ -14888,7 +15433,7 @@ def _india_employee_year_summary(rows: list) -> dict:
         m = months.setdefault(key, {"month": key, "grossPay": Decimal("0"), "tds": Decimal("0"),
                                     "surcharge": Decimal("0"), "cess": Decimal("0"), "payslipCount": 0,
                                     "deductionDates": []})
-        m["grossPay"] += Decimal(str(item.gross_pay or 0))
+        m["grossPay"] += _income_tax_pay(item)
         m["tds"] += Decimal(str(item.tds or 0))
         m["surcharge"] += Decimal(str(item.surcharge or 0))
         m["cess"] += Decimal(str(item.cess or 0))
@@ -15314,7 +15859,7 @@ def generate_india_form_138(
             "payslipId": item.id, "payrollRunId": run.id, "employeeId": item.employee_id,
             "employeeName": item.employee_name, "pan": mask_identifier(item.pan),
             "month": _india_month_key(when), "deductionDate": when.isoformat(),
-            "amountPaid": _in_money(item.gross_pay), "tds": _in_money(item.tds),
+            "amountPaid": _in_money(_income_tax_pay(item)), "tds": _in_money(item.tds),
             "surcharge": _in_money(item.surcharge), "cess": _in_money(item.cess),
             "regime": snapshot.get("regime"),
         })
@@ -15955,7 +16500,7 @@ def generate_india_form_123(
     # Section B: salary paid in the year from finalized payroll (perquisites are
     # not paid through payroll, so this is the salary excluding perquisites).
     fy_start, fy_end = india_fy_bounds(tax_year)
-    salary_paid = round(sum(_in_money(item.gross_pay) for item, _r, _w in
+    salary_paid = round(sum(_in_money(_income_tax_pay(item)) for item, _r, _w in
                             india_finalized_payslips(db, organization_id, fy_start, fy_end, employee_id=employee.id)), 2)
     sections = _india_form_123_sections(issued)
     perquisites = sections["totals"]["chargeable"]
@@ -16491,7 +17036,7 @@ def generate_us_w2(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in items), z)
+    total_wages = sum((_income_tax_pay(i) for i in items), z)
     total_federal_tax = sum((i.federal_income_tax or z for i in items), z)
     total_ss_tax = sum((i.social_security or z for i in items), z)
     total_medicare_tax = sum((i.medicare or z for i in items), z)
@@ -16499,7 +17044,7 @@ def generate_us_w2(
     total_state_program = sum((i.state_program_deductions or z for i in items), z)
     total_state_tax = sum((i.state_income_tax or z for i in items), z)
     total_local_tax = sum((i.local_tax or z for i in items), z)
-    total_local_wages = sum((i.gross_pay or z for i in items if i.work_locality), z)
+    total_local_wages = sum((_income_tax_pay(i) for i in items if i.work_locality), z)
 
     # Box 3's wage-base cap reuses the SAME configured/canonical source of
     # truth the engine itself resolves against at calculation time — never
@@ -16524,7 +17069,7 @@ def generate_us_w2(
     for i in items:
         st = i.work_state or "—"
         entry = state_totals.setdefault(st, {"wages": z, "stateTax": z})
-        entry["wages"] += i.gross_pay or z
+        entry["wages"] += _income_tax_pay(i)
         entry["stateTax"] += i.state_income_tax or z
     state_lines = [
         {"state": st, "stateWages": float(v["wages"]), "stateIncomeTax": float(v["stateTax"])}
@@ -16536,7 +17081,7 @@ def generate_us_w2(
         if not i.work_locality:
             continue
         entry = locality_totals.setdefault(i.work_locality, {"wages": z, "localTax": z})
-        entry["wages"] += i.gross_pay or z
+        entry["wages"] += _income_tax_pay(i)
         entry["localTax"] += i.local_tax or z
     locality_lines = [
         {"locality": loc, "localWages": float(v["wages"]), "localIncomeTax": float(v["localTax"])}
@@ -16755,7 +17300,7 @@ def generate_us_941(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in period_items), z)
+    total_wages = sum((_income_tax_pay(i) for i in period_items), z)
     total_federal_tax = sum((i.federal_income_tax or z for i in period_items), z)
     total_ss_tax_employee = sum((i.social_security or z for i in period_items), z)
     total_ss_tax_employer = sum((i.employer_social_security or z for i in period_items), z)
@@ -16875,7 +17420,7 @@ def generate_us_940(
     )
 
     z = Decimal("0")
-    total_payments = sum((i.gross_pay or z for i in year_items), z)
+    total_payments = sum((_contribution_pay(i) for i in year_items), z)
     total_futa_tax = sum((i.employer_futa or z for i in year_items), z)
 
     # Per-employee $7,000/year cap — the SAME wage base the engine's own
@@ -16891,7 +17436,7 @@ def generate_us_940(
     futa_wage_base = resolve_jurisdiction_parameter(rate_map, "futa_wage_base", _US_FUTA_WAGE_BASE, country="US")
     per_employee_gross: dict = {}
     for i in year_items:
-        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (i.gross_pay or z)
+        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (_contribution_pay(i))
     futa_taxable_wages = sum((min(g, futa_wage_base) for g in per_employee_gross.values()), z)
     employee_count = len(per_employee_gross)
 
@@ -16992,7 +17537,7 @@ def generate_pr_499r1b(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in period_items), z)
+    total_wages = sum((_income_tax_pay(i) for i in period_items), z)
     total_withholding = sum((i.tds or z for i in period_items), z)
     employee_count = len({i.employee_id for i in period_items})
     due_month, due_day = _PR_499R1B_QUARTER_DUE_DATES[quarter]
@@ -17079,7 +17624,7 @@ def generate_pr_941(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in period_items), z)
+    total_wages = sum((_contribution_pay(i) for i in period_items), z)
     total_ss_tax_employee = sum((i.social_security or z for i in period_items), z)
     total_ss_tax_employer = sum((i.employer_social_security or z for i in period_items), z)
     total_medicare_tax_employee = sum((i.medicare or z for i in period_items), z)
@@ -17186,7 +17731,7 @@ def generate_pr_940(
     )
 
     z = Decimal("0")
-    total_payments = sum((i.gross_pay or z for i in year_items), z)
+    total_payments = sum((_contribution_pay(i) for i in year_items), z)
     total_futa_tax = sum((i.employer_futa or z for i in year_items), z)
 
     from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
@@ -17198,7 +17743,7 @@ def generate_pr_940(
     futa_wage_base = resolve_jurisdiction_parameter(rate_map, "pr_futa_wage_base", _PR_FUTA_WAGE_BASE, country="PR")
     per_employee_gross: dict = {}
     for i in year_items:
-        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (i.gross_pay or z)
+        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (_contribution_pay(i))
     futa_taxable_wages = sum((min(g, futa_wage_base) for g in per_employee_gross.values()), z)
     employee_count = len(per_employee_gross)
 
@@ -17296,7 +17841,7 @@ def generate_pr_w2pr(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in items), z)
+    total_wages = sum((_income_tax_pay(i) for i in items), z)
     total_pr_tax = sum((i.tds or z for i in items), z)
     total_ss_tax = sum((i.social_security or z for i in items), z)
     total_medicare_tax = sum((i.medicare or z for i in items), z)
@@ -17467,7 +18012,7 @@ def generate_pr_499r3(
     for quarter in (1, 2, 3, 4):
         q_start, q_end = _us_federal_quarter_date_range(year, quarter)
         q_items = [i for i in items if run_dates.get(i.payroll_run_id) and q_start <= run_dates[i.payroll_run_id] <= q_end]
-        wages = sum((i.gross_pay or z for i in q_items), z)
+        wages = sum((_income_tax_pay(i) for i in q_items), z)
         withheld = sum((i.tds or z for i in q_items), z)
         r1b = (
             db.query(GeneratedReport)
@@ -17495,7 +18040,7 @@ def generate_pr_499r3(
             "status": status,
         })
 
-    total_wages = sum((i.gross_pay or z for i in items), z)
+    total_wages = sum((_income_tax_pay(i) for i in items), z)
     total_withheld = sum((i.tds or z for i in items), z)
     box_values = {
         "employer_name": company.name if company else None,
@@ -17547,7 +18092,7 @@ def generate_pr_w3pr(
     z = Decimal("0")
     gross_by_employee: dict = {}
     for i in items:
-        gross_by_employee[i.employee_id] = gross_by_employee.get(i.employee_id, z) + (i.gross_pay or z)
+        gross_by_employee[i.employee_id] = gross_by_employee.get(i.employee_id, z) + (_income_tax_pay(i))
     total_wages = sum(gross_by_employee.values(), z)
     box_values = {
         "employer_name": company.name if company else None,
@@ -17686,7 +18231,7 @@ def generate_pr_dtrh_quarterly(
     )
 
     z = Decimal("0")
-    total_wages = sum((i.gross_pay or z for i in period_items), z)
+    total_wages = sum((_contribution_pay(i) for i in period_items), z)
 
     from app.modules.payroll.engine.countries.shared import resolve_jurisdiction_parameter
     from app.modules.payroll.engine.countries.puerto_rico import _PR_UNEMPLOYMENT_WAGE_BASE, _PR_SINOT_WAGE_BASE
@@ -17711,7 +18256,7 @@ def generate_pr_dtrh_quarterly(
     # from committed payslips) remain correct.
     per_employee_gross: dict = {}
     for i in period_items:
-        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (i.gross_pay or z)
+        per_employee_gross[i.employee_id] = per_employee_gross.get(i.employee_id, z) + (_contribution_pay(i))
     unemployment_taxable_wages = sum((min(g, unemployment_wage_base) for g in per_employee_gross.values()), z)
     sinot_taxable_wages = sum((min(g, sinot_wage_base) for g in per_employee_gross.values()), z)
 
@@ -17978,7 +18523,7 @@ def _gy_employee_rows(db: Session, items: list) -> list:
     for employee_id, emp_items in by_employee.items():
         employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((i.gross_pay or z for i in emp_items), z)
+        gross = sum((_income_tax_pay(i) for i in emp_items), z)
         paye = sum((i.tds or z for i in emp_items), z)
         nis_employee = sum((i.social_security or z for i in emp_items), z)
         nis_employer = sum((i.employer_social_security or z for i in emp_items), z)
@@ -17990,6 +18535,7 @@ def _gy_employee_rows(db: Session, items: list) -> list:
             "nisNumber": cf.get("nis_number"),
             "dateOfBirth": employee.date_of_birth.isoformat() if employee and employee.date_of_birth else None,
             "salaryWages": float(gross),
+            "contributionPay": float(sum((_contribution_pay(i) for i in emp_items), Decimal("0"))),
             "totalIncome": float(gross),
             "payeTaxDeducted": float(paye),
             "nisEmployee": float(nis_employee),
@@ -18029,7 +18575,7 @@ def generate_gy_form_5(
     employee_rows = _gy_employee_rows(db, items)
 
     z = Decimal("0")
-    total_salary_wages = sum((i.gross_pay or z for i in items), z)
+    total_salary_wages = sum((_income_tax_pay(i) for i in items), z)
     total_paye = sum((i.tds or z for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
     total_nis_employer = sum((i.employer_social_security or z for i in items), z)
@@ -18103,7 +18649,7 @@ def generate_gy_nis_schedule(
     employee_rows = _gy_employee_rows(db, items)
 
     z = Decimal("0")
-    total_earnings = sum((i.gross_pay or z for i in items), z)
+    total_earnings = sum((_contribution_pay(i) for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
     total_nis_employer = sum((i.employer_social_security or z for i in items), z)
 
@@ -18124,7 +18670,7 @@ def generate_gy_nis_schedule(
         "employeeRows": [
             {
                 "employeeId": r["employeeId"], "employeeName": r["employeeName"], "nisNumber": r["nisNumber"],
-                "insurableEarnings": r["salaryWages"], "nisEmployee": r["nisEmployee"], "nisEmployer": r["nisEmployer"],
+                "insurableEarnings": r["contributionPay"], "nisEmployee": r["nisEmployee"], "nisEmployer": r["nisEmployer"],
             }
             for r in employee_rows
         ],
@@ -18196,7 +18742,7 @@ def generate_gy_form_2(
     employee_rows = _gy_employee_rows(db, items)
 
     z = Decimal("0")
-    total_salary_wages = sum((i.gross_pay or z for i in items), z)
+    total_salary_wages = sum((_income_tax_pay(i) for i in items), z)
     total_paye = sum((i.tds or z for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
     total_nis_employer = sum((i.employer_social_security or z for i in items), z)
@@ -18334,7 +18880,7 @@ def _tt_employee_rows(db: Session, items: list) -> list:
     for employee_id, emp_items in by_employee.items():
         employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((i.gross_pay or z for i in emp_items), z)
+        gross = sum((_income_tax_pay(i) for i in emp_items), z)
         paye = sum((i.tds or z for i in emp_items), z)
         health_surcharge = sum((i.professional_tax or z for i in emp_items), z)
         nis_employee = sum((i.social_security or z for i in emp_items), z)
@@ -18346,6 +18892,7 @@ def _tt_employee_rows(db: Session, items: list) -> list:
             "birFileNumber": cf.get("bir_file_number"),
             "nibttNumber": cf.get("nibtt_number"),
             "salaryWages": float(gross),
+            "contributionPay": float(sum((_contribution_pay(i) for i in emp_items), Decimal("0"))),
             "payeTaxDeducted": float(paye),
             "healthSurcharge": float(health_surcharge),
             "nisEmployee": float(nis_employee),
@@ -19000,7 +19547,7 @@ def generate_se_agi_main(db: Session, organization_id: int, report_template_id: 
     period_start, period_end = _gy_month_date_range(year, month)
     items = _se_items(db, organization_id, period_start, period_end)
     z = Decimal("0")
-    gross = sum((i.gross_pay or z for i in items), z)
+    gross = sum((_contribution_pay(i) for i in items), z)
     tax = z
     by_cohort: dict = {}
     for i in items:
@@ -19670,11 +20217,63 @@ def generate_uk_paye_payment(db: Session, organization_id: int, report_template_
         "amountDue": due,
         "dueDate": uk_paye_payment_due_date(tax_year, tax_month).isoformat(),
         "payment": {"paidOn": None, "amountPaid": None, "paymentReference": None, "paidBy": None},
-        "notes": ["Complete the payment lines when HMRC is paid and keep the bank confirmation with this statement.",
-                  "Employment Allowance, recovered statutory pay and other EPS offsets reduce what is actually paid; "
-                  "they are declared on the EPS and are not deducted in this figure."],
+        "notes": ["Record the payment under Reports → UK statutory records (HMRC PAYE payment) when HMRC is paid.",
+                  "Employment Allowance (when an EPS for the tax year claims it) comes off employer NI; recovered "
+                  "statutory pay and CIS are declared on the EPS and are not deducted here."],
     }
+    # Specimen pack: Employment Allowance offset, recorded payments and the form page (report-only; never fails the report).
+    try:
+        from app.modules.payroll import uk_reports
+        year_start = date(_uk_tax_year_first_year(tax_year), 4, 6)
+        year_rows = report_finalized_payslips(db, organization_id, year_start, end,
+                                              country_codes=uk_reports.UK_PAYSLIP_COUNTRY_CODES)
+        ea = _uk_employment_allowance_for_year(db, organization_id, tax_year)
+        payments = _uk_paye_payments_by_month(db, organization_id, tax_year)
+        line = uk_reports.p32_sections(year_rows, tax_year, _uk_tax_month, uk_paye_payment_due_date, ea_cap=ea["cap"],
+                                       ea_note=ea["note"], payments=payments)["formSections"][0]["rows"][tax_month - 1]
+        mine = payments.get(tax_month, [])
+        rendered["amountDue"].update({"employmentAllowance": line["employmentAllowance"], "netDue": line["netDue"]})
+        rendered["status"] = line["status"]
+        if mine:
+            rendered["payment"] = {"paidOn": line["paidOn"], "amountPaid": line["paid"], "paymentReference": line["reference"],
+                                   "paidBy": None}
+        if ea["note"]:
+            rendered["notes"].append(ea["note"])
+        rendered.update(uk_reports.paye_payment_sections(line, tax_year, tax_month, employer_registration_ids(db, organization_id),
+                                                         mine))
+    except Exception:
+        logging.getLogger("zoiko").warning("UK PAYE payment extras could not be built for org %s", organization_id, exc_info=True)
     return _save_period_report(db, organization_id, template, start, end, tax_year, period_key, rendered, actor_id)
+
+
+def _uk_paye_payments_by_month(db: Session, organization_id: int, tax_year: str) -> dict:
+    """HMRC PAYE payments the employer recorded for a tax year, by tax month (report-only)."""
+    from app.modules.payroll import statutory_records
+    by_month: dict = {}
+    for r in statutory_records.active_records(db, organization_id, "UK_PAYE_PAYMENT", tax_year):
+        data = r.data or {}
+        if data.get("taxMonth"):
+            by_month.setdefault(int(data["taxMonth"]), []).append(data)
+    return by_month
+
+
+def _uk_employment_allowance_for_year(db: Session, organization_id: int, tax_year: str) -> dict:
+    """Employment Allowance for the P32 / PAYE payment: claimed when a current EPS for the tax year says so; the cap is
+    the configured empl_allowance_cap (no built-in figure - unconfigured means it is not taken off, and the note says so)."""
+    claimed = any((r.rendered_data or {}).get("declaration", {}).get("employerHasClaimedAllowance")
+                  for r in db.query(GeneratedReport).filter(
+                      GeneratedReport.organization_id == organization_id, GeneratedReport.report_type == "EPS",
+                      GeneratedReport.status == "Generated", GeneratedReport.scope_key.like(f"PERIOD:{tax_year}:%")).all())
+    if not claimed:
+        return {"cap": None, "note": "Employment Allowance: not claimed on an EPS for this tax year, so nothing is taken off."}
+    on = date(_uk_tax_year_first_year(tax_year), 4, 6)
+    rate_map = _resolve_effective_rate_inputs(db, organization_id, "UK", on, _org_uses_canonical_tax_pack(db, organization_id))[0] or {}
+    row = rate_map.get("empl_allowance_cap")
+    if not row or row.flat_amount is None:
+        return {"cap": None, "note": "Employment Allowance is claimed on the EPS, but its yearly limit is not configured "
+                                     "for the UK pack, so it is not taken off here."}
+    return {"cap": Decimal(str(row.flat_amount)), "note": f"Employment Allowance claimed on the EPS: up to {row.flat_amount:,.2f} "
+                                                         "this tax year, taken off employer NI month by month."}
 
 
 def generate_uk_statutory_pay_records(db: Session, organization_id: int, report_template_id: int, tax_year: str,
@@ -19760,7 +20359,9 @@ def generate_uk_p32(db: Session, organization_id: int, report_template_id: int, 
     start, end = date(start_year, 4, 6), date(start_year + 1, 4, 5)
     paye_reference = uk_reports.require_paye_reference("P32", employer_registration_ids(db, organization_id))
     rows = report_finalized_payslips(db, organization_id, start, end, country_codes=uk_reports.UK_PAYSLIP_COUNTRY_CODES)
-    built = uk_reports.p32_sections(rows, tax_year, _uk_tax_month, uk_paye_payment_due_date)
+    ea = _uk_employment_allowance_for_year(db, organization_id, tax_year)
+    built = uk_reports.p32_sections(rows, tax_year, _uk_tax_month, uk_paye_payment_due_date, ea_cap=ea["cap"],
+                                    ea_note=ea["note"], payments=_uk_paye_payments_by_month(db, organization_id, tax_year))
     t = built["totals"]
     box_values = {"employer_name": _report_employer_name(db, organization_id), "employer_paye_reference": paye_reference,
                   "total_paye": t["paye"], "total_student_loan": t["loans"], "total_ni_employee": t["niEmployee"],
@@ -20013,7 +20614,7 @@ def generate_tt_monthly_return(
     employee_rows = _tt_employee_rows(db, items)
 
     z = Decimal("0")
-    total_salary_wages = sum((i.gross_pay or z for i in items), z)
+    total_salary_wages = sum((_income_tax_pay(i) for i in items), z)
     total_paye = sum((i.tds or z for i in items), z)
     total_health_surcharge = sum((i.professional_tax or z for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
@@ -20093,7 +20694,7 @@ def generate_tt_nibtt_data(
     employee_rows = _tt_employee_rows(db, items)
 
     z = Decimal("0")
-    total_earnings = sum((i.gross_pay or z for i in items), z)
+    total_earnings = sum((_contribution_pay(i) for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
     total_nis_employer = sum((i.employer_social_security or z for i in items), z)
 
@@ -20104,7 +20705,7 @@ def generate_tt_nibtt_data(
         week = _tt_week_of_month(i.payroll_run.pay_date) if i.payroll_run else None
         entry = by_employee_week.setdefault(i.employee_id, {})
         week_entry = entry.setdefault(week, {"earnings": z, "nisEmployee": z, "nisEmployer": z})
-        week_entry["earnings"] += i.gross_pay or z
+        week_entry["earnings"] += _contribution_pay(i)
         week_entry["nisEmployee"] += i.social_security or z
         week_entry["nisEmployer"] += i.employer_social_security or z
 
@@ -20113,7 +20714,7 @@ def generate_tt_nibtt_data(
         weeks = by_employee_week.get(r["employeeId"], {})
         weekly_rows.append({
             "employeeId": r["employeeId"], "employeeName": r["employeeName"], "nibttNumber": r["nibttNumber"],
-            "insurableEarnings": r["salaryWages"], "nisEmployee": r["nisEmployee"], "nisEmployer": r["nisEmployer"],
+            "insurableEarnings": r["contributionPay"], "nisEmployee": r["nisEmployee"], "nisEmployer": r["nisEmployer"],
             "weeks": {
                 f"week{w}": {
                     "earnings": float(v["earnings"]), "nisEmployee": float(v["nisEmployee"]), "nisEmployer": float(v["nisEmployer"]),
@@ -20229,7 +20830,7 @@ def _jm_employee_rows(db: Session, items: list) -> list:
     for employee_id, emp_items in by_employee.items():
         employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((i.gross_pay or z for i in emp_items), z)
+        gross = sum((_income_tax_pay(i) for i in emp_items), z)
         paye = sum((i.tds or z for i in emp_items), z)
         nis_employee = sum((i.social_security or z for i in emp_items), z)
         nis_employer = sum((i.employer_social_security or z for i in emp_items), z)
@@ -20243,6 +20844,7 @@ def _jm_employee_rows(db: Session, items: list) -> list:
             "employeeCode": employee.employee_code if employee else None,
             "trn": cf.get("trn"),
             "salaryWages": float(gross),
+            "contributionPay": float(sum((_contribution_pay(i) for i in emp_items), Decimal("0"))),
             "payeTaxDeducted": float(paye),
             "nisEmployee": float(nis_employee), "nisEmployer": float(nis_employer),
             "nhtEmployee": float(nht_employee), "nhtEmployer": float(nht_employer),
@@ -20285,7 +20887,7 @@ def generate_jm_s01(
     box_values = {
         "employer_name": company.name if company else None,
         "total_employee_count": len(employee_rows),
-        "total_salary_wages": float(sum((i.gross_pay or z for i in items), z)),
+        "total_salary_wages": float(sum((_income_tax_pay(i) for i in items), z)),
         "total_paye_tax_deducted": float(sum((i.tds or z for i in items), z)),
         "total_nis_employee": float(sum((i.social_security or z for i in items), z)),
         "total_nis_employer": float(sum((i.employer_social_security or z for i in items), z)),
@@ -20355,7 +20957,7 @@ def generate_jm_s02(
     box_values = {
         "employer_name": company.name if company else None,
         "total_employee_count": len(employee_rows),
-        "total_salary_wages": float(sum((i.gross_pay or z for i in items), z)),
+        "total_salary_wages": float(sum((_income_tax_pay(i) for i in items), z)),
         "total_paye_tax_deducted": float(sum((i.tds or z for i in items), z)),
         "total_nis_employee": float(sum((i.social_security or z for i in items), z)),
         "total_nis_employer": float(sum((i.employer_social_security or z for i in items), z)),
@@ -24332,7 +24934,7 @@ def generate_bb_tamis_monthly_paye(
         "employer_name": company.name if company else None,
         "employer_tamis_tin": company.tax_no if company else None,
         "total_employee_count": len(employee_rows),
-        "total_remuneration": float(sum((i.gross_pay or z for i in items), z)),
+        "total_remuneration": float(sum((_income_tax_pay(i) for i in items), z)),
         "total_paye_tax_deducted": float(sum((i.tds or z for i in items), z)),
         "total_nis_employee": float(sum((i.social_security or z for i in items), z)),
         "total_nis_employer": float(sum((i.employer_social_security or z for i in items), z)),
@@ -24402,7 +25004,7 @@ def generate_bb_nis_earnings_schedule(
     employee_rows = _bb_employee_rows(db, items)
 
     z = Decimal("0")
-    total_earnings = sum((i.gross_pay or z for i in items), z)
+    total_earnings = sum((_contribution_pay(i) for i in items), z)
     total_nis_employee = sum((i.social_security or z for i in items), z)
     total_nis_employer = sum((i.employer_social_security or z for i in items), z)
 
@@ -24411,7 +25013,7 @@ def generate_bb_nis_earnings_schedule(
         week = _tt_week_of_month(i.payroll_run.pay_date) if i.payroll_run else None
         entry = by_employee_week.setdefault(i.employee_id, {})
         week_entry = entry.setdefault(week, {"earnings": z, "nisEmployee": z, "nisEmployer": z})
-        week_entry["earnings"] += i.gross_pay or z
+        week_entry["earnings"] += _contribution_pay(i)
         week_entry["nisEmployee"] += i.social_security or z
         week_entry["nisEmployer"] += i.employer_social_security or z
 
@@ -24534,7 +25136,7 @@ def _do_employee_rows(db: Session, items: list) -> list:
     for employee_id, emp_items in by_employee.items():
         employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((i.gross_pay or z for i in emp_items), z)
+        gross = sum((_income_tax_pay(i) for i in emp_items), z)
         isr = sum((i.tds or z for i in emp_items), z)
         sfs_employee = sum((i.social_security or z for i in emp_items), z)
         sfs_employer = sum((i.employer_social_security or z for i in emp_items), z)
@@ -24548,6 +25150,7 @@ def _do_employee_rows(db: Session, items: list) -> list:
             "employeeCode": employee.employee_code if employee else None,
             "cedula": cf.get("cedula"),
             "grossPay": float(gross),
+            "contributionPay": float(sum((_contribution_pay(i) for i in emp_items), Decimal("0"))),
             "isrWithheld": float(isr),
             "sfsEmployee": float(sfs_employee), "sfsEmployer": float(sfs_employer),
             "pensionEmployee": float(pension_employee), "pensionEmployer": float(pension_employer),
@@ -24580,7 +25183,7 @@ def generate_do_ir3(
         "employer_name": company.name if company else None,
         "employer_rnc": company.tax_no if company else None,
         "total_employee_count": len(employee_rows),
-        "total_gross_pay": float(sum((i.gross_pay or z for i in items), z)),
+        "total_gross_pay": float(sum((_income_tax_pay(i) for i in items), z)),
         "total_isr_withheld": float(sum((i.tds or z for i in items), z)),
     }
     component_snapshots, values = _walk_us_aggregate_report_components(db, template, box_values)
@@ -24649,7 +25252,7 @@ def generate_do_tss_suir(
         "employer_name": company.name if company else None,
         "employer_rnc": company.tax_no if company else None,
         "total_employee_count": len(employee_rows),
-        "total_gross_pay": float(sum((i.gross_pay or z for i in items), z)),
+        "total_gross_pay": float(sum((_contribution_pay(i) for i in items), z)),
         "total_sfs_employee": float(sum((i.social_security or z for i in items), z)),
         "total_sfs_employer": float(sum((i.employer_social_security or z for i in items), z)),
         "total_pension_employee": float(sum((i.employee_pension or z for i in items), z)),
@@ -24914,7 +25517,7 @@ def generate_do_infotep(db: Session, organization_id: int, report_template_id: i
     modelled (see the engine note), so it is not listed."""
     template = _do_month_template(db, report_template_id, "DO_INFOTEP", "generate_do_infotep")
     period_start, period_end = _gy_month_date_range(year, month)
-    rows = [{k: r[k] for k in ("employeeId", "employeeName", "employeeCode", "cedula", "grossPay", "infotepEmployer")}
+    rows = [{**{k: r[k] for k in ("employeeId", "employeeName", "employeeCode", "cedula", "infotepEmployer")}, "grossPay": r["contributionPay"]}
             for r in _do_employee_rows(db, _do_month_finalized_items(db, organization_id, period_start, period_end))]
     box_values = {
         **_do_employer_boxes(db, organization_id),
@@ -25011,7 +25614,7 @@ def generate_bs_c10(
     box_values = {
         "employer_name": company.name if company else None,
         "total_employee_count": len(employee_rows),
-        "total_insurable_earnings": float(sum((i.gross_pay or z for i in items), z)),
+        "total_insurable_earnings": float(sum((_contribution_pay(i) for i in items), z)),
         "total_nib_employee": float(sum((i.social_security or z for i in items), z)),
         "total_nib_employer": float(sum((i.employer_social_security or z for i in items), z)),
     }
@@ -25228,7 +25831,7 @@ def generate_ky_pension_submission(
     for employee_id, emp_items in by_employee.items():
         employee = db.query(PayrollEmployee).filter(PayrollEmployee.id == employee_id).first()
         cf = (employee.compliance_fields if employee else None) or {}
-        gross = sum((i.gross_pay or z for i in emp_items), z)
+        gross = sum((_contribution_pay(i) for i in emp_items), z)
         pension_employee = sum((i.employee_pension or z for i in emp_items), z)
         pension_employer = sum((i.employer_pension or z for i in emp_items), z)
         employee_rows.append({
@@ -25244,7 +25847,7 @@ def generate_ky_pension_submission(
     box_values = {
         "employer_name": company.name if company else None,
         "total_employee_count": len(employee_rows),
-        "total_pensionable_earnings": float(sum((i.gross_pay or z for i in items), z)),
+        "total_pensionable_earnings": float(sum((_contribution_pay(i) for i in items), z)),
         "total_pension_employee": float(sum((i.employee_pension or z for i in items), z)),
         "total_pension_employer": float(sum((i.employer_pension or z for i in items), z)),
     }
@@ -26675,6 +27278,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                                          attendance_by_employee.get(emp.id, []) if period_start and period_end else None)
                    if emp_country == "SG" else {}),
             )
+            # Policy overtime counts for income tax only, or for nothing (organisation's choice) - never for contributions.
+            from app.modules.payroll.overtime_service import overtime_tax_mode as _overtime_tax_mode
+            ctx.overtime_tax_mode = _overtime_tax_mode(_ot_facts)
             if switzerland_attrs is not None:
                 _switzerland_service.apply_ch_context(ctx, switzerland_attrs)
             try:
@@ -26766,8 +27372,9 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 "perDaySalary": float(calc.per_day_salary),
                 "monthlyGross": float(calc.gross),
                 "overtime": float(calc.overtime or 0),
-                "overtimeCalculation": _ot_facts or None,
-                "overtimeLabel": _overtime_line_label(_ot_facts) if (calc.overtime or 0) else None,
+                "overtimeCalculation": ({**_ot_facts, "tax": calc.overtime_tax} if _ot_facts and calc.overtime_tax else _ot_facts) or None,
+                "overtimeLabel": (_overtime_line_label({**_ot_facts, "tax": calc.overtime_tax} if calc.overtime_tax else _ot_facts)
+                                  if (calc.overtime or 0) else None),
                 "allowanceItems": [{"key": i["key"], "label": i["label"], "amount": float(i["amount"])} for i in allowance_items],
                 "monthlyTax": float(income_tax),
                 # Canada: the parts of monthlyTax, so the run can show Federal and
@@ -29934,7 +30541,7 @@ def generate_au_state_payroll_tax_return(
         .all()
     )
     total_employer_payroll_tax = sum((Decimal(str(i.employer_payroll_tax or 0)) for i in items), Decimal("0"))
-    total_wages = sum((Decimal(str(i.gross_pay or 0)) for i in items), Decimal("0"))
+    total_wages = sum((_contribution_pay(i) for i in items), Decimal("0"))
     distinct_employees = {i.employee_id for i in items}
 
     rendered_data = {
@@ -31110,7 +31717,7 @@ def calculate_ca_wsdrf_shortfall(
         )
         .all()
     )
-    total_quebec_payroll = sum((Decimal(str(i.gross_pay or 0)) for i in quebec_items), Decimal("0"))
+    total_quebec_payroll = sum((_contribution_pay(i) for i in quebec_items), Decimal("0"))
 
     state_rate_map, _state_slabs = get_state_scoped_config(db, "CA", "QC", as_of=period_end)
     wsdrf_rate = resolve_jurisdiction_parameter(state_rate_map, "wsdrf_rate", _CA_WSDRF_RATE_PCT, country="CA")
@@ -32534,6 +33141,9 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         **sg_overtime_inputs,
         **hk_inputs,
     )
+    # Policy overtime counts for income tax only, or for nothing (organisation's choice) - never for contributions.
+    from app.modules.payroll.overtime_service import overtime_tax_mode as _overtime_tax_mode
+    ctx.overtime_tax_mode = _overtime_tax_mode(policy_overtime_facts)
     # SG-045: the value in force for this wage month, not today's.
     for key, column in _SG_STATUTORY_FACTS:
         if column and key in sg_month_facts:
@@ -32597,6 +33207,8 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
         _build_overlay_tax_snapshot(state_rate_map, state_slabs, employer_tax_profiles, reciprocity, locality_rate)
     )
     if policy_overtime_facts:
+        if result.overtime_tax:
+            policy_overtime_facts = {**policy_overtime_facts, "tax": result.overtime_tax}
         tax_snapshot["tax_rule_snapshot"]["overtime_calculation"] = policy_overtime_facts
 
     return {

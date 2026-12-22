@@ -3,7 +3,8 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CalendarDays, Clock, Info, Timer } from "lucide-react";
 import { EMPLOYEE_CATEGORY_LABELS } from "../../../service/payrollService";
-import { DEFAULT_LEAVE_DAYS, MULTIPLIER_CHOICES, OWN_OVERTIME_COUNTRIES, money, overtimeExample, overtimeMissing } from "./policyMath";
+import { getCurrencySymbol } from "../../../utils/currency";
+import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, overtimeExample, overtimeMissing, ratePlaces } from "./policyMath";
 import { inputClass } from "./policyStyles";
 import { Card, CardTitle, Field, FieldError, HelpTip, NumberField, Toggle } from "./policyUi";
 
@@ -111,7 +112,32 @@ function LeaveRules({ categories, onChange }) {
   );
 }
 
-function OvertimeRules({ rule, errors, scope, entitled, standardDayMinutes, weeklyDays, onChange }) {
+const fmtRate = (n, currency) => Number(n).toLocaleString("en-US", { minimumFractionDigits: ratePlaces(currency), maximumFractionDigits: ratePlaces(currency) });
+
+// One currency's "Overtime payment rate per hour" input: symbol in front, "/ hour" after, the countries it is used for underneath.
+function RateRow({ currency, countries, value, error, disabled, onChange }) {
+  const id = `ot-rate-${currency}`;
+  const symbol = getCurrencySymbol(currency);
+  return (
+    <div data-testid={id}>
+      <label htmlFor={id} className="mb-1.5 block text-[12px] font-semibold text-foreground-muted">
+        {currency}{countries.length ? <span className="font-normal"> · {countries.join(", ")}</span> : null}
+      </label>
+      <div className="flex items-center gap-2">
+        <div className="relative">
+          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-foreground-muted">{symbol}</span>
+          <input id={id} type="text" inputMode="decimal" autoComplete="off" disabled={disabled} placeholder={ratePlaces(currency) ? "0.00" : "0"}
+            aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined}
+            className={inputClass + " !w-40 pl-10 text-right tabular-nums"} value={value ?? ""} onChange={(e) => onChange(e.target.value)} />
+        </div>
+        <span className="text-[12px] text-foreground-muted">per hour</span>
+      </div>
+      <div id={`${id}-error`}><FieldError message={error} /></div>
+    </div>
+  );
+}
+
+function OvertimeRules({ rule, currencies, errors, entitled, onChange }) {
   if (!rule) {
     return (
       <Card>
@@ -121,11 +147,18 @@ function OvertimeRules({ rule, errors, scope, entitled, standardDayMinutes, week
     );
   }
   const off = !rule.enabled;
-  const missing = overtimeMissing(rule);
-  const example = errors.overtimeMultiplier ? null : overtimeExample({ standardDayMinutes, weeklyDays, multiplier: rule.overtimeMultiplier });
+  const rates = rule.overtimeHourlyRates || {};
+  const rated = (currencies || []).filter((c) => (c.countries || []).length > 0);
+  const law = (currencies || []).flatMap((c) => c.lawCountries || []);
+  // A rate saved for a currency none of today's countries uses stays visible, so it can be seen and cleared.
+  const extra = Object.keys(rates).filter((cur) => !rated.some((c) => c.currency === cur));
+  const rows = [...rated.map((c) => ({ currency: c.currency, countries: c.countries })), ...extra.map((cur) => ({ currency: cur, countries: [] }))];
+  const missing = overtimeMissing(rule, currencies);
+  const first = rows.find((r) => rates[r.currency] && !errors[`otRate:${r.currency}`]);
+  const example = first ? overtimeExample({ rate: rates[first.currency], currency: first.currency }) : null;
+  const setRate = (currency, value) => onChange({ overtimeHourlyRates: { ...rates, [currency]: value } });
   const ownRules = (entitled || []).map((c) => String(c || "").toUpperCase()).filter((c) => OWN_OVERTIME_COUNTRIES.includes(c));
-  const basedFallback = scope.known && !scope.showSalaryStructure && ["basic", "basic_da"].includes(rule.overtimeBase);
-  const chosen = rule.overtimeMultiplier === "" || rule.overtimeMultiplier === null || rule.overtimeMultiplier === undefined ? null : Number(rule.overtimeMultiplier);
+  const incomeTax = rule.overtimeIncomeTax !== false;
   return (
     <Card>
       <CardTitle icon={Timer}>Overtime rules</CardTitle>
@@ -137,76 +170,61 @@ function OvertimeRules({ rule, errors, scope, entitled, standardDayMinutes, week
 
         <div className="space-y-3 border-t border-border pt-4" data-testid="overtime-rate">
           <div className="flex items-center gap-1">
-            <h3 className="text-[13px] font-bold text-foreground">Overtime rate</h3>
-            <HelpTip text="Where your country's rules already set how overtime is counted or its multiplier, those are used instead of the values here." />
+            <h3 className="text-[13px] font-bold text-foreground">Overtime payment rate per hour</h3>
+            <HelpTip text="Your organisation's own amount for each overtime hour, in the currency the employee is paid in. Overtime = approved overtime hours × this rate. Salary, Basic, HRA and DA are not used." />
           </div>
-          {missing.length > 0 && (
+          <p className="text-[11px] text-foreground-muted">
+            Overtime is counted for time worked beyond the standard working day. It is paid on top of the monthly gross, as its own line under Earnings.
+          </p>
+          {missing.length > 0 && !off && (
             <p role="status" data-testid="overtime-not-set" className="flex items-start gap-2 rounded-[10px] border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-foreground">
               <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warning" />
-              <span><strong>Not set:</strong> {missing.join(" and ")}. Set an overtime rate, or overtime is not paid unless your country&apos;s own rules have one.</span>
+              <span><strong>Not set for {missing.join(", ")}:</strong> overtime in {missing.length > 1 ? "these currencies" : "this currency"} is not paid until you enter a rate.</span>
             </p>
           )}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label="Counted per">
-              <select className={inputClass} disabled={off} value={rule.overtimeBasis || ""} onChange={(e) => onChange({ overtimeBasis: e.target.value || null })}>
-                <option value="">Not set</option>
-                <option value="daily">Day (above the standard day)</option>
-                <option value="weekly">Week (above the standard week)</option>
-              </select>
-              <FieldError message={errors.overtimeBasis} />
-            </Field>
-            <Field label="Hourly rate taken from">
-              <select className={inputClass} disabled={off} value={basedFallback ? "gross" : (rule.overtimeBase || "")}
-                onChange={(e) => onChange({ overtimeBase: e.target.value || null })} data-testid="overtime-base">
-                <option value="">{scope.hasIndia ? "Default (India: Basic, or Basic + DA if you have DA; others: monthly gross)" : "Default (monthly gross)"}</option>
-                <option value="gross">Monthly gross</option>
-                {scope.showSalaryStructure && <option value="basic">Basic only</option>}
-                {scope.showSalaryStructure && <option value="basic_da">Basic + DA</option>}
-              </select>
-            </Field>
-          </div>
-          {basedFallback && (
-            <p className="text-[11px] text-warning" data-testid="overtime-base-fallback">
-              The saved base ({rule.overtimeBase === "basic_da" ? "Basic + DA" : "Basic only"}) does not apply to your country, so overtime uses monthly gross. Choose Monthly gross to clear this note.
-            </p>
-          )}
-          <div>
-            <div className="mb-1.5 flex items-center gap-1 text-[12px] font-semibold text-foreground-muted">
-              Multiplier <HelpTip text="1.5 means time and a half: each overtime hour is paid at 1.5 times the normal hourly rate." />
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {MULTIPLIER_CHOICES.map((m) => (
-                <button key={m} type="button" disabled={off} aria-pressed={chosen === m} onClick={() => onChange({ overtimeMultiplier: String(m) })}
-                  className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-error/40 disabled:opacity-50 ${
-                    chosen === m ? "border-error bg-error/10 text-error" : "border-border text-foreground-muted hover:text-foreground"}`}>
-                  {m}x
-                </button>
-              ))}
-              <label className="flex items-center gap-2 text-[12px] text-foreground-muted">
-                or
-                <input type="number" min="0" step="0.01" disabled={off} aria-label="Custom overtime multiplier" aria-invalid={!!errors.overtimeMultiplier} placeholder="Custom"
-                  className={inputClass + " !w-24"} value={rule.overtimeMultiplier ?? ""} onChange={(e) => onChange({ overtimeMultiplier: e.target.value })} />
-              </label>
-            </div>
-            <FieldError message={errors.overtimeMultiplier} />
-          </div>
-          {rule.overtimeBasis === "weekly" && (
+          {rows.length > 0 ? (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <NumberField label="Second multiplier (optional)" step="0.01" disabled={off} value={rule.overtimeTier2Multiplier} error={errors.overtimeTier2}
-                onChange={(v) => onChange({ overtimeTier2Multiplier: v })} />
-              <NumberField label="Used above weekly hours" unit="h" step="0.5" disabled={off} value={rule.overtimeTier2AfterWeeklyHours} error={errors.overtimeTier2After}
-                onChange={(v) => onChange({ overtimeTier2AfterWeeklyHours: v })} />
+              {rows.map((r) => (
+                <RateRow key={r.currency} currency={r.currency} countries={r.countries} value={rates[r.currency]} disabled={off}
+                  error={errors[`otRate:${r.currency}`]} onChange={(v) => setRate(r.currency, v)} />
+              ))}
             </div>
+          ) : (
+            <p className="text-[12px] text-foreground-muted" data-testid="overtime-no-currencies">None of your countries is paid at an organisation overtime rate.</p>
           )}
           {example && !off && (
             <p data-testid="overtime-example" aria-live="polite" className="rounded-[10px] bg-surface-muted px-3 py-2.5 text-[12px] text-foreground">
-              <strong>Example:</strong> base of {example.monthlyBase.toLocaleString("en-US")} a month → {money(example.hourly)} an hour → {example.hours}h overtime × {example.multiplier} = <strong>{money(example.amount)}</strong>
+              <strong>Example:</strong> {example.hours} h approved overtime × {getCurrencySymbol(first.currency)}{fmtRate(example.rate, first.currency)} =
+              {" "}<strong>{getCurrencySymbol(first.currency)}{fmtRate(example.amount, first.currency)}</strong> added to Earnings
+            </p>
+          )}
+          {law.length > 0 && (
+            <p data-testid="overtime-law-countries" className="flex items-start gap-2 text-[11px] text-foreground-muted">
+              <Info size={13} className="mt-0.5 shrink-0 text-info" />
+              {law.join(", ")}: overtime is paid at the legal overtime rate set by that country&apos;s law, not at the rate above.
             </p>
           )}
           {!off && (
             <p className="flex items-start gap-2 text-[11px] text-foreground-muted">
               <Info size={13} className="mt-0.5 shrink-0 text-info" />
               Setting a rate can also pay overtime from about the last 120 days that earlier payrolls did not pay.
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-2 border-t border-border pt-4" data-testid="overtime-income-tax">
+          <ToggleRow title="Income tax on overtime"
+            text={incomeTax
+              ? "On: overtime counts for the employee's income tax only (TDS, PAYE, federal and state tax and so on, by country)."
+              : "Off: overtime is paid untaxed."}
+            checked={incomeTax} disabled={off} onChange={(v) => onChange({ overtimeIncomeTax: v })} />
+          <p className="text-[11px] text-foreground-muted">
+            Statutory contributions (for example PF, ESI, Professional Tax, National Insurance, Social Security, CPP) never include overtime.
+          </p>
+          {!off && (
+            <p data-testid="overtime-tax-warning" className="flex items-start gap-2 rounded-[10px] border border-warning/30 bg-warning/10 px-3 py-2 text-[11px] text-foreground">
+              <AlertTriangle size={13} className="mt-0.5 shrink-0 text-warning" />
+              In most countries the law treats overtime as wages for income tax and contributions. Leaving it out is your organisation&apos;s decision.
             </p>
           )}
         </div>
@@ -221,11 +239,10 @@ function OvertimeRules({ rule, errors, scope, entitled, standardDayMinutes, week
   );
 }
 
-export default function LeaveOvertimeTab({ view, policy, errors, scope, entitled, onField, onOvertime, onCategory }) {
+export default function LeaveOvertimeTab({ view, policy, errors, entitled, onField, onOvertime, onCategory }) {
   // With the organization's own value cleared but not saved yet, the server's effective value is still the old one.
   const fallback = policy.standardDayMinutes ? policy.standardDayPackDefaultMinutes : policy.standardDayEffectiveMinutes;
   const effective = view.standardDayMinutes || fallback || 480;
-  const fullTime = (view.employeeCategories || []).find((c) => c.category === "full_time");
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
       <div className="space-y-4">
@@ -242,8 +259,7 @@ export default function LeaveOvertimeTab({ view, policy, errors, scope, entitled
         </Card>
         <LeaveRules categories={view.employeeCategories} onChange={onCategory} />
       </div>
-      <OvertimeRules rule={view.overtimeRule} errors={errors} scope={scope} entitled={entitled} standardDayMinutes={effective}
-        weeklyDays={Number(fullTime?.workingDays) || 5} onChange={onOvertime} />
+      <OvertimeRules rule={view.overtimeRule} currencies={policy.overtimeRateCurrencies} errors={errors} entitled={entitled} onChange={onOvertime} />
     </div>
   );
 }

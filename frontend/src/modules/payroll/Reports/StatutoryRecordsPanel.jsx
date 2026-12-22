@@ -38,6 +38,14 @@ const TYPES = {
                ["cashEquivalent", "Cash equivalent", "money"]],
       summary: (d) => `${d.section} — ${d.description || ""} ${d.cashEquivalent}`,
     },
+    {
+      type: "UK_PAYE_PAYMENT", label: "HMRC PAYE payment", employee: false,
+      period: ["Tax year", currentUkTaxYear, "2026-27"],
+      help: "A payment you made to HMRC for a tax month's PAYE and NIC. The P32 and the PAYE / NIC payment report show the month as paid.",
+      fields: [["taxMonth", "Tax month", "select:ukTaxMonths"], ["amount", "Amount paid", "money"], ["paidDate", "Date paid", "date"],
+               ["reference", "Payment reference", "text"]],
+      summary: (d) => `M${String(d.taxMonth).padStart(2, "0")} — ${d.amount} paid ${d.paidDate}${d.reference ? ` · ${d.reference}` : ""}`,
+    },
   ],
   CA: [
     {

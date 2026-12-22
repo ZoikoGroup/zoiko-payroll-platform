@@ -101,6 +101,20 @@ for (const tab of ["bulk-import", "bulk-update", "send-template", "review-submis
   check(`toolbar highlights the open "${tab}" view`, () => list.includes(`aria-pressed={activeTab === "${tab}"}`));
 }
 
+// ── Employee detail panel: statutory windows stay open ──────────────────────
+// The statutory windows (India 122/123/124 + gratuity, UK, US, CA, HK, ...) are
+// rendered inside the panel's backdrop but outside the panel, so a click inside
+// one bubbles to the backdrop. Only a click on the backdrop itself may close it.
+const detail = read("EmployeeDetailPanel.jsx");
+check("panel backdrop closes only on a click on the backdrop itself", () =>
+  detail.includes("onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}")
+  && !/backdrop-blur-sm" onClick=\{onClose\}/.test(detail));
+check("statutory windows are rendered inside the backdrop (so the backdrop guard covers them)", () => {
+  const backdrop = detail.indexOf("e.target === e.currentTarget");
+  const india = detail.indexOf("<IndiaStatutoryFormsModal");
+  return backdrop !== -1 && india > backdrop;
+});
+
 if (failures.length) {
   console.error(`employee-wizard-validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

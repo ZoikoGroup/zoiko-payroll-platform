@@ -433,6 +433,38 @@ def _attach_standard_day(db: Session, policy: PayrollPolicy, organization_id: in
     policy.organization_timezone = organization_timezone(db, organization_id).key
     name = (policy.name or "").strip()
     policy.display_name = _org_policy_name(db, organization_id) if name in ("", DEFAULT_POLICY_NAME) else name
+    policy.overtime_rate_currencies = overtime_rate_currencies(db, organization_id, country)
+
+
+def overtime_rate_currencies(db: Session, organization_id: int, org_country: Optional[str]) -> list:
+    """In-memory, for Policy > Leave & Overtime: where the organisation's overtime rate per hour applies.
+    [{currency, countries, lawCountries}] - one row per payroll currency of the org's countries (its default country and every ACTIVE
+    entitled one) whose overtime runs on the policy path; `lawCountries` are those whose country pack sets a legal overtime multiplier
+    (ZA BCEA, AE Labour Law), which wins over the rate. Countries whose engine owns overtime (overtime.COUNTRY_MANAGED) are left out.
+    The currency is the one payroll pays that country in (org override for its own country), so the rate is never converted. Read-only."""
+    from datetime import date
+    from app.modules.billing.jurisdiction_entitlement import ACTIVE
+    from app.modules.billing.models import OrganizationJurisdiction
+    from app.modules.payroll import overtime as O
+    from app.modules.payroll.overtime_service import _pack_rate_map, _payroll_currency
+
+    rows = db.query(OrganizationJurisdiction.country_code).filter(
+        OrganizationJurisdiction.organization_id == organization_id, OrganizationJurisdiction.status == ACTIVE).all()
+    codes = []
+    for raw in [org_country, *(r[0] for r in rows)]:
+        c = (raw or "").strip().upper()
+        c = "UK" if c == "GB" else c
+        if c and c not in codes and c not in O.COUNTRY_MANAGED:
+            codes.append(c)
+    by_currency: dict = {}
+    for c in codes:
+        cur = _payroll_currency(db, organization_id, c)
+        if not cur:
+            continue
+        entry = by_currency.setdefault(cur, {"currency": cur, "countries": [], "lawCountries": []})
+        values, _extras = O.normalize_pack(c, _pack_rate_map(db, c, date.today()))
+        entry["lawCountries" if O._hours_key(values, "ot_tier1_multiplier") is not None else "countries"].append(c)
+    return list(by_currency.values())
 
 
 def get_policy_by_id(db: Session, policy_id: int, organization_id: int) -> PayrollPolicy:
@@ -446,7 +478,8 @@ def get_policy_by_id(db: Session, policy_id: int, organization_id: int) -> Payro
     return policy
 
 
-_OVERTIME_RATE_FIELDS = ("overtime_base", "overtime_basis", "overtime_multiplier", "overtime_tier2_multiplier", "overtime_tier2_after_weekly_hours")
+# May be cleared back to "not set" (None / {}); the switches may not.
+_OVERTIME_RATE_FIELDS = ("overtime_hourly_rates",)
 
 
 _CATEGORY_LIMITS = {
@@ -623,12 +656,14 @@ def _policy_overtime_snapshot(policy: PayrollPolicy) -> dict:
         "enabled": bool(ot.enabled),
         "minimum_overtime_minutes": ot.minimum_overtime_minutes,
         "approval_required": bool(ot.approval_required),
-        "overtime_basis": ot.overtime_basis,
-        "overtime_base": ot.overtime_base,
-        "overtime_multiplier": str(ot.overtime_multiplier) if ot.overtime_multiplier is not None else None,
-        "overtime_tier2_multiplier": str(ot.overtime_tier2_multiplier) if ot.overtime_tier2_multiplier is not None else None,
-        "overtime_tier2_after_weekly_hours": str(ot.overtime_tier2_after_weekly_hours) if ot.overtime_tier2_after_weekly_hours is not None else None,
+        "overtime_hourly_rates": _rates_text(ot.overtime_hourly_rates),
+        "overtime_income_tax": "Income tax only" if getattr(ot, "overtime_income_tax", True) is not False else "Not taxed",
     }
+
+
+def _rates_text(rates) -> str | None:
+    """{"INR": "250.00", "GBP": "12.50"} -> "GBP 12.50 / h, INR 250.00 / h" for the change notice (None when no rate)."""
+    return ", ".join(f"{c} {a} / h" for c, a in sorted((rates or {}).items())) or None
 
 
 def _policy_allowances_snapshot(policy: PayrollPolicy) -> dict:
@@ -659,6 +694,10 @@ def _policy_curated_changes(policy: PayrollPolicy, old_scalars: dict, old_overti
             changes.append((field.replace("_", " ").title(), _policy_value_text(old_val), _policy_value_text(new_val)))
     for field, old_val in old_overtime.items():
         new_val = getattr(policy.overtime_rule, field, None)
+        if field == "overtime_hourly_rates":
+            new_val = _rates_text(new_val)
+        elif field == "overtime_income_tax":
+            new_val = "Income tax only" if new_val is not False else "Not taxed"
         if _policy_value_text(old_val) != _policy_value_text(new_val):
             changes.append((f"Overtime · {field.replace('_', ' ').title()}", _policy_value_text(old_val), _policy_value_text(new_val)))
     for key, old_comp in old_allowances.items():

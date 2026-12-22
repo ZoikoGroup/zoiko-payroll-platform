@@ -3226,6 +3226,8 @@ class UKEpsGenerateRequest(BaseModel):
     # total for this period (§11.1) — computed via the Statutory Pay
     # Calculator (Part 5/7), then supplied here as a filing declaration.
     total_statutory_pay_recovered: Optional[Decimal] = None
+    # CIS deductions suffered (limited companies working as subcontractors): the employer's own declared figure.
+    cis_deductions_suffered: Optional[Decimal] = Field(None, ge=0)
     as_of: Optional[date] = None
 
 
@@ -4284,6 +4286,23 @@ class SalaryTdsClaimRejectRequest(BaseModel):
 class SalaryTdsClaimApproveRequest(BaseModel):
     # What the reviewer accepted from the evidence; omitted = the whole claimed amount.
     approved_amount: Optional[Decimal] = None
+
+
+class IndiaStatutoryImportRequest(BaseModel):
+    """Forms 122 / 124 / 123 rows read from the import workbook. Each row is a
+    plain dict (row_number, employee_code, tax_year and the form's snake_case
+    columns): the server checks every value row by row, so one bad cell refuses
+    that row only, never the whole file."""
+    declarations: List[Dict[str, Any]] = Field(default_factory=list)
+    claims: List[Dict[str, Any]] = Field(default_factory=list)
+    benefits: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class IndiaStatutoryApproveRequest(BaseModel):
+    """"Save and approve" after an import: the ids the import just saved."""
+    declaration_ids: List[int] = Field(default_factory=list)
+    claim_ids: List[int] = Field(default_factory=list)
+    benefit_ids: List[int] = Field(default_factory=list)
 
 
 class EmployeeBenefitValuationCreate(BaseModel):
