@@ -383,8 +383,11 @@ def _build_grid(db: Session, organization_id: int, start: date, end: date, *, st
     for h in db.query(PayrollHoliday).filter(PayrollHoliday.organization_id == organization_id, PayrollHoliday.date >= start,
                                              PayrollHoliday.date <= end).order_by(PayrollHoliday.country).all():
         names.setdefault(h.date, []).append({"name": h.name, "country": h.country})
+    # Header shading: the weekend of the employees shown when they share one country (Saudi Arabia: Fri+Sat), else the organization's.
+    countries = {rules.country(emp) for emp in employees}
+    header_off = rules.off_days(employees[0]) if len(countries) == 1 else rules.weekly_off
     return {"rules": rules, "rows": rows, "grand": grand,
-            "days": [{"date": d.isoformat(), "weeklyOff": d.weekday() in rules.weekly_off, "future": d > rules.today,
+            "days": [{"date": d.isoformat(), "weeklyOff": d.weekday() in header_off, "future": d > rules.today,
                       "holidays": names.get(d, []), "totals": day_totals[d]} for d in days]}
 
 

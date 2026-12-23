@@ -39819,10 +39819,14 @@ def bulk_delete_employees(db: Session, data: BulkDeleteRequest, organization_id:
 # employed in the period, minus the policy's weekly off days and the org's
 # holidays. Approved leave already writes attendance rows
 # (_sync_leave_to_attendance), so leave days count as recorded.
-_ATTENDANCE_DEFAULT_WEEKLY_OFF_DAYS = (5, 6)   # Sat, Sun — Python weekday()
-# Countries whose weekend is not Sat/Sun. Used only when the Payroll Policy
-# sets no weekly off days; a value saved on the policy always wins.
-_COUNTRY_WEEKLY_OFF_DAYS = {"SA": (4, 5)}      # Saudi Arabia: Fri, Sat
+# Countries whose weekend is not Sat/Sun (Python weekday()). Used only when the
+# Payroll Policy sets no weekly off days; a value saved on the policy always wins.
+# One table in weekly_off.py, also sent to the Attendance page.
+from app.modules.payroll.weekly_off import (  # noqa: E402
+    COUNTRY_WEEKLY_OFF_DAYS as _COUNTRY_WEEKLY_OFF_DAYS,
+    DEFAULT_WEEKLY_OFF_DAYS as _ATTENDANCE_DEFAULT_WEEKLY_OFF_DAYS,
+    default_weekly_off_days as _weekly_off_default_for_country,
+)
 _ATTENDANCE_REPORT_MAX_EMPLOYEES = 500
 _ATTENDANCE_REPORT_MAX_DATES = 62
 _ATTENDANCE_OVERRIDE_MIN_REASON = 10
@@ -39848,8 +39852,8 @@ def _attendance_policy_settings(db: Session, organization_id: int) -> dict:
 
 
 def _default_weekly_off_days(country: Optional[str]) -> List[int]:
-    """The weekend of a country when the Payroll Policy sets none: Sat/Sun unless _COUNTRY_WEEKLY_OFF_DAYS says otherwise."""
-    return list(_COUNTRY_WEEKLY_OFF_DAYS.get((country or "").strip().upper(), _ATTENDANCE_DEFAULT_WEEKLY_OFF_DAYS))
+    """The weekend of a country when the Payroll Policy sets none: Sat/Sun unless weekly_off.py says otherwise."""
+    return _weekly_off_default_for_country(country)
 
 
 def _weekly_off_for(settings: dict, country: Optional[str]) -> List[int]:

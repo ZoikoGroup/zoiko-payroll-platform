@@ -24,6 +24,7 @@ import { calculateDecimalHours, calculateHours, formatHours, formatStandardDay, 
 import { attendanceSourceFlags, noAttendanceSource, visibleAttendanceTabs, NO_SOURCE_BANNER, MANUAL_OFF_NOTE, CSV_OFF_NOTE } from "./attendanceSources";
 import { resolveBulkTargetIds, selectableEmployees } from "./employeeSelection";
 import { conflictDecision, recalcBanner } from "./overwriteGuard";
+import { weeklyOffLabel as describeWeeklyOff, weeklyOffResolver } from "./weeklyOff";
 import { useSearchInput } from "../../../utils/useSearchInput";
 
 function lsKey(orgId) {
@@ -149,17 +150,6 @@ function getDateRange(days, startDate, calendarMonth = false) {
   };
 }
 
-// Payroll Policy stores weekly off days as 0 = Monday … 6 = Sunday (Python
-// weekday()); Date.getDay() counts 0 = Sunday … 6 = Saturday.
-const DEFAULT_WEEKLY_OFF_JS_DAYS = [0, 6];
-const JS_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-function policyOffDaysToJs(days) {
-  if (!Array.isArray(days) || !days.length || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
-    return DEFAULT_WEEKLY_OFF_JS_DAYS;
-  }
-  return [...new Set(days.map((d) => (d + 1) % 7))].sort();
-}
-
 const MAX_OVERTIME_DAYS = 92;
 
 // employeeId -> { minutes, waiting } for the period.
@@ -196,7 +186,8 @@ export default function AttendancePage() {
   const [loading, setLoading] = useState(true);
   // Weekly off days from Payroll Policy (the same setting the payroll run's
   // attendance check uses), in Date.getDay() numbering.
-  const [weeklyOffDays, setWeeklyOffDays] = useState(DEFAULT_WEEKLY_OFF_JS_DAYS);
+  // (country) -> weekly off days (JS getDay numbers): the policy's, else that country's weekend — as the payroll check.
+  const [weeklyOffFor, setWeeklyOffFor] = useState(() => weeklyOffResolver(null, null));
   const [saving, setSaving] = useState(false);
   const [date, setDate] = useState(toLocalDateStr(new Date()));
   const [timeRange, setTimeRange] = useState(30);
@@ -342,16 +333,17 @@ export default function AttendancePage() {
     getActivePolicy()
       .then((policy) => {
         if (cancelled) return;
-        setWeeklyOffDays(policyOffDaysToJs(policy?.attendanceWeeklyOffDays));
+        setWeeklyOffFor(() => weeklyOffResolver(policy?.attendanceWeeklyOffDays, policy?.weeklyOffDefaults));
         if (policy?.standardDayEffectiveMinutes) setStandardDayMinutes(policy.standardDayEffectiveMinutes);
         const flags = attendanceSourceFlags(policy?.integrations);
         setSourceFlags(flags);
         if (!flags.manual && flags.csvImport) setBulkMode("upload");
       })
-      .catch(() => { /* keep Sat/Sun, the policy default */ });
+      .catch(() => { /* keep each country's own weekend */ });
     return () => { cancelled = true; };
   }, []);
-  const weeklyOffLabel = weeklyOffDays.map((d) => JS_DAY_NAMES[d]).join(" & ");
+  const weeklyOffLabel = useMemo(() => describeWeeklyOff(weeklyOffFor, [...new Set(visibleRecords.map((r) => String(r.countryCode || "").toUpperCase()))].sort()),
+    [weeklyOffFor, visibleRecords]);
 
   function todayStr() {
     return toLocalDateStr(new Date());
@@ -545,7 +537,7 @@ export default function AttendancePage() {
   function isWorkingDay(dateStr, country) {
     const d = new Date(dateStr + "T00:00:00");
     const day = d.getDay();
-    if (excludeWeekends && weeklyOffDays.includes(day)) return false;
+    if (excludeWeekends && weeklyOffFor(country).includes(day)) return false;
     if (excludeHolidays && isHolidayFor(dateStr, country)) return false;
     return true;
   }
@@ -1388,7 +1380,7 @@ export default function AttendancePage() {
               ))}
             </div>
             {bulkMode === "upload" && (sourceFlags.csvImport ? (
-              <UploadSheet addToast={addToast} scope={scope} countrySuffix={countrySuffix} records={records} weeklyOffDays={weeklyOffDays} isHolidayFor={isHolidayFor}
+              <UploadSheet addToast={addToast} scope={scope} countrySuffix={countrySuffix} records={records} weeklyOffFor={weeklyOffFor} isHolidayFor={isHolidayFor}
                 saveRecords={saveWithOverwriteGuard} onSaved={handleUploadSaved} onReviewOvertime={() => setOvertimeReviewMonth(currentMonth)} />
             ) : (
               <SourceOff note={CSV_OFF_NOTE} testId="csv-import-off" onOpen={openIntegrations} />

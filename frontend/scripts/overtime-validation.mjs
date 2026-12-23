@@ -5,6 +5,7 @@ import { DEFAULT_LEAVE_DAYS, OWN_OVERTIME_COUNTRIES, cleanOvertimeRates, overtim
 import { formatMinutes, pendingDecisions, rowKey } from "../src/modules/payroll/Attendance/overtimeView.js";
 import { approvalsFromSheet, overtimeCardView, overtimeOverride, overtimeRateText, previewBatches, previewInBatches, problemRows, waitingMinutes } from "../src/modules/payroll/Attendance/attendancePreview.js";
 import { overtimeApprovedCell, overtimeCellMinutes, parseAttendanceWorkbook } from "../src/modules/payroll/Attendance/uploadParser.js";
+import { weeklyOffLabel, weeklyOffResolver } from "../src/modules/payroll/Attendance/weeklyOff.js";
 import { buildAttendanceTemplate } from "../src/modules/payroll/Attendance/uploadTemplate.js";
 import * as XLSX from "xlsx";
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
@@ -103,6 +104,29 @@ assert.ok(merged.rows.length === 2300 && merged.totals.P === 2300 && merged.rows
 assert.deepEqual(["", null, "0", "1.5", 2, "1:30", " 2:05 "].map(overtimeCellMinutes), [null, null, 0, 90, 120, 90, 125]);
 for (const bad of ["abc", "-1", "25", "1:75"]) assert.ok(Number.isNaN(overtimeCellMinutes(bad)), bad);
 assert.deepEqual(["Y", "yes", 1, "n", "", undefined, "maybe"].map(overtimeApprovedCell), [true, true, true, false, false, false, null]);
+
+// ── Weekly off days follow each employee's country (bug 23: Saudi Arabia = Fri + Sat), as the payroll attendance check ──
+{
+  const offFor = weeklyOffResolver(null, { default: [5, 6], byCountry: { SA: [4, 5] } });
+  assert.deepEqual([offFor("SA"), offFor("sa"), offFor("IN"), offFor("")], [[5, 6], [5, 6], [0, 6], [0, 6]]);
+  assert.deepEqual(weeklyOffResolver([4, 5], null)("IN"), [5, 6], "a weekend saved on the Payroll Policy applies to everyone");
+  assert.deepEqual(weeklyOffResolver(undefined, undefined)("SA"), [5, 6], "before the policy loads, the fallback table already knows Saudi Arabia");
+  assert.equal(weeklyOffLabel(offFor, ["SA"]), "Fri & Sat");
+  assert.equal(weeklyOffLabel(offFor, ["IN", "SA"]), "Sat & Sun: IN; Fri & Sat: SA");
+  const team = [{ employeeId: 7, employeeCode: "S1", name: "Ahmed Al-Harbi", employeeStatus: "Active", countryCode: "SA" },
+                { employeeId: 8, employeeCode: "I1", name: "Asha Rao", employeeStatus: "Active", countryCode: "IN" }];
+  const sheet = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(sheet, XLSX.utils.aoa_to_sheet([["Employee Name", "Employee ID", "Total Working Days", "Present Days", "Leave Days", "Absent Days", "Check In", "Check Out", "Break (min)"],
+    ["Ahmed Al-Harbi", "S1", 22, 22, 0, 0, "09:00", "17:00", 60], ["Asha Rao", "I1", 22, 22, 0, 0, "09:00", "17:00", 60]]), "Attendance");
+  const rows = parseAttendanceWorkbook(sheet, { employees: team, records: [], uploadMonth: 8, uploadYear: 2026, weeklyOffFor: offFor, isHolidayFor: () => false,
+    scope: { country: "", matches: () => true, label: "" } });
+  const datesOf = (id) => rows.filter((r) => r.record.employeeId === id).map((r) => r.record.date);
+  const sa = datesOf(7), india = datesOf(8);
+  assert.equal(sa.length, 22, "Saudi September 2026 has 22 working days");
+  assert.ok(["2026-09-06", "2026-09-13", "2026-09-20", "2026-09-27"].every((d) => sa.includes(d)), "Saudi Sundays are working days");
+  assert.ok(!sa.includes("2026-09-04") && !sa.includes("2026-09-05"), "Saudi Friday and Saturday are off");
+  assert.ok(india.includes("2026-09-04") && !india.includes("2026-09-06"), "India keeps Sat + Sun");
+}
 
 const employees = [{ employeeId: 1, employeeCode: "E1", name: "Asha Rao", employeeStatus: "Active", countryCode: "IN" }, { employeeId: 2, employeeCode: "E2", name: "Ben Lee", employeeStatus: "Inactive", countryCode: "IN" }];
 const parse = (wb) => parseAttendanceWorkbook(wb, { employees, records: [], uploadMonth: 0, uploadYear: 2026, weeklyOffDays: [0, 6], isHolidayFor: () => false, scope: { country: "", matches: () => true, label: "" } });

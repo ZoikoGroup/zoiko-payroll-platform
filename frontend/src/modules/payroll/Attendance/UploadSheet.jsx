@@ -36,7 +36,7 @@ function readWorkbook(file) {
 }
 
 // saveRecords = the page's save with the overwrite question; onSaved() refreshes the page afterwards.
-export default function UploadSheet({ addToast, scope, countrySuffix, records, weeklyOffDays, isHolidayFor, saveRecords, onSaved, onReviewOvertime }) {
+export default function UploadSheet({ addToast, scope, countrySuffix, records, weeklyOffFor, isHolidayFor, saveRecords, onSaved, onReviewOvertime }) {
   const fileInputRef = useRef(null);
   const checkIdRef = useRef(0);
   const [fileName, setFileName] = useState("");
@@ -93,7 +93,7 @@ export default function UploadSheet({ addToast, scope, countrySuffix, records, w
     try {
       // Every status, so a row for an Inactive employee or one in another country gets a clear reason instead of "not found".
       const [employees, workbook] = await Promise.all([getEmployeeRoster(), readWorkbook(file)]);
-      const list = parseAttendanceWorkbook(workbook, { employees, records, uploadMonth: month, uploadYear: year, weeklyOffDays, isHolidayFor, scope });
+      const list = parseAttendanceWorkbook(workbook, { employees, records, uploadMonth: month, uploadYear: year, weeklyOffFor, isHolidayFor, scope });
       if (id !== checkIdRef.current) return;
       setParsed(list);
       await checkWithServer(list);

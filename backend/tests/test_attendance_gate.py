@@ -247,6 +247,39 @@ def test_saudi_weekend_is_friday_saturday_when_policy_sets_none(db, organization
     assert [m["missingDates"] for m in report["missing"]] == [["2026-09-11"]]
 
 
+def test_attendance_page_gets_the_same_weekend_as_the_payroll_check(db, organization):
+    """Bug 23 (2026-12-23): the Attendance page still assumed Sat/Sun, so "mark full month" and the upload left out every
+    Saudi Sunday and the run stayed blocked (18 of 22). The page now gets the payroll check's weekend table on the
+    active policy, its built-in fallback is the same table, and the grid header shades a Saudi-only view Fri + Sat."""
+    import json
+    import re
+    from pathlib import Path
+
+    from app.modules.payroll import attendance_service
+    from app.modules.payroll.policy.schemas import PayrollPolicyResponse
+    from app.modules.payroll.policy.service import get_active_policy
+    from app.modules.payroll.weekly_off import weekly_off_defaults
+
+    _policy(db, organization, attendance_weekly_off_days=None)
+    body = PayrollPolicyResponse.model_validate(get_active_policy(db, organization.id)).model_dump(by_alias=True)
+    assert body["attendanceWeeklyOffDays"] is None
+    assert body["weeklyOffDefaults"] == {"default": [5, 6], "byCountry": {"SA": [4, 5]}} == weekly_off_defaults()
+
+    page = Path(__file__).resolve().parents[2] / "frontend" / "src" / "modules" / "payroll" / "Attendance" / "weeklyOff.js"
+    fallback = re.search(r"WEEKLY_OFF_FALLBACK = (\{.*?\});", page.read_text(encoding="utf-8")).group(1)
+    assert json.loads(re.sub(r"(\w+):", r'"\1":', fallback)) == weekly_off_defaults(), "weeklyOff.js fallback differs from weekly_off.py"
+
+    saudi = _employee(db, organization, "SA9")
+    saudi.country_code = "SA"
+    _employee(db, organization, "IN9")
+    db.commit()
+    off = lambda grid: [d["date"] for d in grid["days"] if d["weeklyOff"]]
+    saudi_only = attendance_service.attendance_grid(db, organization.id, WEEK_START, WEEK_END, country="SA")
+    assert off(saudi_only) == ["2026-09-11", "2026-09-12"]
+    everyone = attendance_service.attendance_grid(db, organization.id, WEEK_START, WEEK_END)
+    assert off(everyone) == ["2026-09-12", "2026-09-13"]
+
+
 def test_requirement_off_reports_but_never_blocks(db, organization):
     from app.modules.payroll.service import check_attendance_readiness, enforce_attendance_readiness
 

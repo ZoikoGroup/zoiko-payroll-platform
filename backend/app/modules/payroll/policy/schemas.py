@@ -13,6 +13,8 @@ from decimal import Decimal
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.modules.payroll.weekly_off import weekly_off_defaults
+
 
 # ── Employee Category ────────────────────────────────────────────────────
 
@@ -124,6 +126,9 @@ class PayrollPolicyResponse(BaseModel):
     attendance_required: bool = Field(True, alias="attendanceRequired")
     attendance_required_employment_types: Optional[List[str]] = Field(None, alias="attendanceRequiredEmploymentTypes")
     attendance_weekly_off_days: Optional[List[int]] = Field(None, alias="attendanceWeeklyOffDays")
+    # Each country's weekend when attendanceWeeklyOffDays is not set (Saudi Arabia: Fri+Sat), so the
+    # Attendance page marks the same working days the payroll attendance check expects.
+    weekly_off_defaults: Dict[str, Any] = Field(default_factory=weekly_off_defaults, alias="weeklyOffDefaults")
     # Standard working day. standardDayMinutes is what is stored (null = not set);
     # the effective* fields are what attendance/overtime/leave actually use.
     # "<Organization name> policy" shown in the page badge (the stored name may still be the legacy generic "Default Policy").

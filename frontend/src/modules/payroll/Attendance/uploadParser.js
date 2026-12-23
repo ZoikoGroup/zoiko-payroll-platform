@@ -187,7 +187,9 @@ function isRealDate(text) {
 
 // [{ record, errors: [{ field, reason }], notes: [text], sheet, rowNum, matchedExisting, overtimeApproved }]; throws when there is nothing to read.
 // employees = the whole roster (every status and country), so a row for someone who can't be recorded says why.
-export function parseAttendanceWorkbook(workbook, { employees, records, uploadMonth, uploadYear, weeklyOffDays, isHolidayFor, scope }) {
+export function parseAttendanceWorkbook(workbook, { employees, records, uploadMonth, uploadYear, weeklyOffFor, weeklyOffDays, isHolidayFor, scope }) {
+  // weeklyOffFor(country): that employee's weekend (Saudi Arabia: Fri+Sat). weeklyOffDays: one list for everyone (older callers).
+  const offDaysFor = weeklyOffFor || (() => weeklyOffDays || [0, 6]);
   const MONTH_MAP = {
     "jan": 0, "january": 0, "feb": 1, "february": 1, "mar": 2, "march": 2,
     "apr": 3, "april": 3, "may": 4, "jun": 5, "june": 5,
@@ -270,8 +272,8 @@ export function parseAttendanceWorkbook(workbook, { employees, records, uploadMo
         for (let day = 1; day <= daysInMonth; day++) {
           const d = new Date(uploadYear, monthFromSheet, day);
           const dow = d.getDay();
-          // Weekly off days from Payroll Policy (Sat/Sun unless changed).
-          if (weeklyOffDays.includes(dow)) continue;
+          // Weekly off days: the Payroll Policy's, else this country's weekend (as the payroll check).
+          if (offDaysFor(key).includes(dow)) continue;
           if (isHolidayFor(toLocalDateStr(d), key)) continue;
           dates.push(toLocalDateStr(d));
         }
