@@ -177,7 +177,7 @@ def test_deduction_rows_show_the_reductions_as_notes_and_balance_to_the_total():
     rows = be_deduction_rows(snap, "710.96")
     assert [(label, amount) for label, _n, amount in rows] == [
         ("Employee ONSS (after social work bonus)", Decimal("281.56")), ("Professional withholding", Decimal("429.40"))]
-    assert "social work bonus EUR 110.54" in rows[0][1] and "fiscal work bonus EUR 36.63" in rows[1][1]
+    assert "social work bonus € 110,54" in rows[0][1] and "fiscal work bonus € 36,63" in rows[1][1]
     rows = be_deduction_rows(snap, "760.96")                          # an extra stored deduction is never lost
     assert rows[-1][0] == "Other deductions" and rows[-1][2] == Decimal("50.00")
 

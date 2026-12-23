@@ -151,8 +151,8 @@ def test_built_template_validates_publishes_and_previews(analysed, db):
 
     html = tpl.preview(built["htmlContent"], built["cssContent"], built["configurationJson"], "IN")["renderedHtml"]
     for text in ("Pay Slip for the month of June 2026", "Pan No.", "XXXXX1234X", "Particular&#x27;s",
-                 "₹ 50,000.00", "₹ 1,600.00", "₹ 2,000.00", "₹ 6,200.00", "₹ 69,600.00", "NEFT", "EXMP0001234",
-                 "Example Company Ltd", "Any other----", "₹ 200.00", "Employer Share of EPF", "₹ 1,800.00",
+                 "₹50,000.00", "₹1,600.00", "₹2,000.00", "₹6,200.00", "₹69,600.00", "NEFT", "EXMP0001234",
+                 "Example Company Ltd", "Any other----", "₹200.00", "Employer Share of EPF", "₹1,800.00",
                  "Rupees Sixty Nine Thousand Six Hundred Only"):
         assert text in html, text
     # Advance has no data source -> '-'; Other Earnings row hidden (nothing in it).
@@ -294,7 +294,7 @@ def test_unmapped_line_lands_in_any_other_and_totals_tie_out(analysed):
                  if f.get("side") == "earnings" and f["include"] and f["code"] in ctx["earnings_by_code"])
     assert placed + ctx["other_earnings"]["amount"] == ctx["totals"]["gross_pay"]
     html = tpl.preview(built["htmlContent"], built["cssContent"], built["configurationJson"], "IN")["renderedHtml"]
-    assert "Other Earnings" in html and "₹ 2,000.00" in html          # the bonus, now in Other Earnings
+    assert "Other Earnings" in html and "₹2,000.00" in html          # the bonus, now in Other Earnings
 
 
 # ── safety ───────────────────────────────────────────────────────────────────

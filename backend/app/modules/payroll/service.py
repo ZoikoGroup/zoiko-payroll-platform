@@ -43107,6 +43107,9 @@ def _get_currency_code(country: str) -> str:
         "CH": "CHF", "SA": "SAR",
         # South Africa (ZP-ZA-ENG-001): rand.
         "ZA": "ZAR",
+        # Austria and Portugal have a money style of their own (money_format.py) but no jurisdiction schema: without these rows
+        # their payslip PDF printed "$" (2026-12-23).
+        "AT": "EUR", "PT": "EUR",
     }.get(country, "USD")
 
 
@@ -43627,35 +43630,24 @@ def payslip_line_items_coded(data: dict, country: str):
     return earnings_items, deduction_items
 
 
-# How each country writes money on a payslip: thousands separator, decimal separator, symbol before / after, space between
-# symbol and number. Same table as frontend/src/utils/currency.js COUNTRY_MONEY_STYLE (a test keeps them identical). QA bug 11:
-# a Dutch payslip read "1,583.33" on the PDF, "€1.583,33" on screen and "1.583,33 €" in the run preview.
-_COUNTRY_MONEY_STYLE = {
-    "NL": {"group": ".", "decimal": ",", "symbolFirst": True, "space": True},
-    "BE": {"group": ".", "decimal": ",", "symbolFirst": True, "space": True},
-    "AT": {"group": ".", "decimal": ",", "symbolFirst": True, "space": True},
-    "DE": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
-    "IT": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
-    "ES": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
-    "PT": {"group": ".", "decimal": ",", "symbolFirst": False, "space": True},
-    "FR": {"group": " ", "decimal": ",", "symbolFirst": False, "space": True},
-    "IE": {"group": ",", "decimal": ".", "symbolFirst": True, "space": False},
-    # South Africa (Bug 20, 2026-12-16): "R 32 500,00" as the on-screen payslip and the run review (en-ZA) write it.
-    "ZA": {"group": " ", "decimal": ",", "symbolFirst": True, "space": True},
-}
+# How each country writes money: one table and one function for every payslip PDF, the on-screen payslip and the run review
+# (app/modules/payroll/money_format.py; frontend/src/utils/currency.js COUNTRY_MONEY_STYLE; a test keeps them identical).
+from app.modules.payroll.money_format import COUNTRY_MONEY_STYLE as _COUNTRY_MONEY_STYLE  # noqa: E402
 
 
-def _styled_number(value, style) -> str:
-    """2 decimals with the style's separators (1583.33 -> "1.583,33" for the Netherlands)."""
-    text = f"{abs(float(value or 0)):,.2f}"
-    text = text.replace(",", "\x00").replace(".", style["decimal"]).replace("\x00", style["group"])
-    return ("-" if float(value or 0) < 0 else "") + text
+def _styled_number(value, style, places: int = 2) -> str:
+    """The number with the style's separators and its sign (1583.33 -> "1.583,33" for the Netherlands)."""
+    from app.modules.payroll.money_format import styled_number
+    return ("-" if float(value or 0) < 0 else "") + styled_number(value, style, places)
 
 
-def _styled_money(value, symbol, style) -> str:
-    number = _styled_number(value, style)
+def _styled_money(value, symbol, style, places: int = 2) -> str:
+    from app.modules.payroll.money_format import styled_number
+    number = styled_number(value, style, places)
+    sign = "-" if round(float(value or 0), places) < 0 else ""
     gap = " " if style["space"] else ""
-    return f"{symbol}{gap}{number}" if style["symbolFirst"] else f"{number}{gap}{symbol}"
+    sym = style.get("symbol") or symbol
+    return f"{sign}{sym}{gap}{number}" if style["symbolFirst"] else f"{sign}{number}{gap}{sym}"
 
 
 # Countries that reuse the `professional_tax` field for their own deduction (Trinidad's Health Surcharge, Singapore's Self-Help
@@ -44114,22 +44106,18 @@ def generate_payslip_pdf_bytes(db: Session, payslip_id: int, organization_id: in
         _ae_pdf = _render_ae_payslip_pdf_or_none(data, item, run, company_name, company_address)
         if _ae_pdf is not None:
             return _ae_pdf
-    sym = _get_currency_symbol(country)
-    # QA bug 11: the country's own way of writing money (Netherlands "€ 1.583,33", Germany "1.583,33 €", Ireland
-    # "€1,583.33"), the same as the on-screen payslip and the run preview. Countries not listed keep "€ 1,583.33".
+    from app.modules.payroll.money_format import format_money as _format_money, money_symbol as _money_symbol
+    # One way to write money per country (money_format.py), the same as the on-screen payslip and the run review: Netherlands
+    # "€ 1.583,33", Germany "1.583,33 €", India "₹1,23,456.78", Switzerland "CHF 1’583.33", Japan "¥ 753,333" (Bug 13).
+    sym = _money_symbol(country, _get_currency_symbol(country))
     _style = _COUNTRY_MONEY_STYLE.get((country or "").upper())
-
-    # Bug 13 (2026-12-16): a currency with no minor unit (JPY) is printed in whole units ("¥ 753,333"), like the on-screen payslip.
     _places = 0 if _get_currency_code(country) in _WHOLE_UNIT_CURRENCIES else 2
 
     def _num(v):
-        return _styled_number(v, _style) if _style else f"{v:,.{_places}f}"
+        return _styled_number(v, _style or {"group": ",", "decimal": "."}, _places)
 
     def fmt(val):
-        v = float(val or 0)
-        if _style:
-            return _styled_money(v, sym, _style)
-        return f"{sym} {v:,.{_places}f}"
+        return _format_money(float(val or 0), country, sym, _places)
 
     def fmt_plain(val):
         return _num(float(val or 0))

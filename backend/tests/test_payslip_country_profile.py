@@ -159,14 +159,12 @@ def test_generic_payslip_pdf_uses_the_countrys_own_currency(db, organization, co
     text = _pdf_text(service.generate_payslip_pdf_bytes(db, item.id, organization.id))
     code = service._get_currency_code(country)
     symbol = service._get_currency_symbol(country)
-    assert f"Amount ({symbol})" in text, f"{country}: amount header should use {symbol!r}"
-    style = service._COUNTRY_MONEY_STYLE.get(country)
-    if style:                                       # QA bug 11: the country's own money style
-        assert service._styled_money(1500, symbol, style) in text, f"{country}: amounts in the country's own style"
-    elif code in service._WHOLE_UNIT_CURRENCIES:     # Bug 13: yen has no minor unit
-        assert f"{symbol} 1,500" in text and "1,500.00" not in text
-    else:
-        assert f"{symbol} 1,500.00" in text or "1,500.00" in text
+    from app.modules.payroll.money_format import money_symbol
+    assert f"Amount ({money_symbol(country, symbol)})" in text, f"{country}: amount header should use the money symbol"
+    from app.modules.payroll.money_format import format_money
+    assert format_money(1500, country) in text, f"{country}: amounts the country's way ({format_money(1500, country)!r})"
+    if code in service._WHOLE_UNIT_CURRENCIES:       # Bug 13: yen has no minor unit
+        assert "1,500.00" not in text
     spec = payslip_profile.CURRENCIES[code]
     assert f"One Thousand Five Hundred {spec[1]} Only" in text, f"{country}: amount in words should name {spec[1]!r}"
     assert "NEFT" not in text and "Rupee" not in text
@@ -357,7 +355,7 @@ def test_pdf_money_style_follows_the_country():
     assert service._styled_money(3166.67, "€", styles["DE"]) == "3.166,67 €"
     assert service._styled_money(3166.67, "€", styles["IE"]) == "€3,166.67"
     assert service._styled_money(1234567.5, "€", styles["FR"]) == "1 234 567,50 €"
-    assert service._styled_money(-12.5, "€", styles["NL"]) == "€ -12,50"
+    assert service._styled_money(-12.5, "€", styles["NL"]) == "-€ 12,50"           # 2026-12-23: the sign in front of everything
 
 
 def test_frontend_and_backend_money_styles_agree():
@@ -368,10 +366,56 @@ def test_frontend_and_backend_money_styles_agree():
 
     js = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "utils" / "currency.js").read_text(encoding="utf-8")
     block = js.split("export const COUNTRY_MONEY_STYLE = {", 1)[1].split("};", 1)[0]
-    parsed = {c: {"group": g, "decimal": d, "symbolFirst": f == "true", "space": sp == "true"}
-              for c, g, d, f, sp in re.findall(r'([A-Z]{2}): \{ group: "(.*?)", decimal: "(.*?)", symbolFirst: (true|false), '
-                                               r'space: (true|false) \}', block)}
+    parsed = {}
+    for c, g, d, f, sp, extra in re.findall(r'([A-Z]{2}): \{ group: "(.*?)", decimal: "(.*?)", symbolFirst: (true|false), '
+                                            r'space: (true|false)(.*?) \}', block):
+        row = {"group": g.encode().decode("unicode_escape"), "decimal": d, "symbolFirst": f == "true", "space": sp == "true"}
+        if "indian: true" in extra:
+            row["indian"] = True
+        sym = re.search(r'symbol: "(.*?)"', extra)
+        if sym:
+            row["symbol"] = sym.group(1).encode().decode("unicode_escape")
+        parsed[c] = row
     assert parsed == service._COUNTRY_MONEY_STYLE
+
+
+def test_money_is_written_the_same_way_on_the_pdf_the_payslip_screen_and_the_run():
+    """2026-12-23: the run, the on-screen payslip and the PDF wrote one amount three ways (India "₹ 123,456.78" on the PDF,
+    "₹1,23,456.78" on screen; a template PDF "€ 1,583.33" for the Netherlands). The frontend validation script holds one table of
+    samples (MONEY_SAMPLES) checked against formatMoneyForCountry and the run formatter; the PDF's format_money must give the same."""
+    import json
+    import re
+    from pathlib import Path
+
+    from app.modules.payroll.money_format import format_money
+
+    js = (Path(__file__).resolve().parents[2] / "frontend" / "scripts" / "payslip-deduction-lines-validation.mjs").read_text(encoding="utf-8")
+    block = js.split("const MONEY_SAMPLES = [", 1)[1].split("];", 1)[0]
+    samples = [json.loads(row) for row in re.findall(r'(\[".*?\])', block)]
+    assert len(samples) >= 20
+    for country, _code, amount, expected in samples:
+        assert format_money(amount, country) == expected, (country, amount)
+
+
+def test_payslip_templates_and_belgium_france_pdfs_use_the_country_way():
+    from decimal import Decimal
+
+    from app.modules.payroll import belgium_payslip_pdf, france_payslip_pdf, payslip_template_service as pts
+    from app.modules.payroll.money_format import MoneySymbol
+    import copy
+
+    assert pts._money(MoneySymbol("NL", "€"), 1583.33) == "€ 1.583,33"         # was "€ 1,583.33"
+    assert pts._money(MoneySymbol("IN", "₹"), 123456.78) == "₹1,23,456.78"
+    assert pts._money(copy.deepcopy(MoneySymbol("DE", "€")), 1583.33) == "1.583,33 €"
+    assert pts._money("₹", 1500) == "₹ 1,500.00"                                # a plain symbol is unchanged
+    assert belgium_payslip_pdf._eur(Decimal("110.54")) == "€ 110,54"             # was "EUR 110.54"
+    assert france_payslip_pdf.fmt_eur(Decimal("4333.33")) == "4 333,33 €"        # ordinary space, as on screen
+    assert service_code("AT") == "EUR" and service_code("PT") == "EUR"           # their PDF printed "$"
+
+
+def service_code(country):
+    from app.modules.payroll.service import _get_currency_code
+    return _get_currency_code(country)
 
 
 def test_netherlands_payslip_masks_the_bsn_like_the_screen():

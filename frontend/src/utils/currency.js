@@ -158,9 +158,10 @@ export function formatCurrency(amount, code, position = 'before') {
   return `${sign}${symbol}${gap}${formatted}`;
 }
 
-// How each country writes money on a payslip and in the run preview (QA bug 11: a Dutch payslip read "1,583.33" on the
-// PDF, "€1.583,33" on screen and "1.583,33 €" in the run preview). Same table as the PDF renderer
-// (backend service.py _COUNTRY_MONEY_STYLE; a test keeps them identical). Countries not listed keep formatCurrency.
+// How each country writes money: the payroll run, the on-screen payslip and every payslip PDF (backend
+// app/modules/payroll/money_format.py, same table and rules; tests/test_payslip_country_profile.py keeps them identical).
+// 2026-12-23: the run, the payslip and the PDF used to write the same amount three different ways.
+// Optional: symbol (the country's own symbol), indian (lakh / crore groups: 1,23,456.78).
 export const COUNTRY_MONEY_STYLE = {
   NL: { group: ".", decimal: ",", symbolFirst: true, space: true },
   BE: { group: ".", decimal: ",", symbolFirst: true, space: true },
@@ -171,26 +172,48 @@ export const COUNTRY_MONEY_STYLE = {
   PT: { group: ".", decimal: ",", symbolFirst: false, space: true },
   FR: { group: " ", decimal: ",", symbolFirst: false, space: true },
   IE: { group: ",", decimal: ".", symbolFirst: true, space: false },
-  // South Africa (Bug 20): "R 32 500,00", as the screen already showed it; the PDF now writes it the same way.
+  // South Africa (Bug 20): "R 32 500,00".
   ZA: { group: " ", decimal: ",", symbolFirst: true, space: true },
+  IN: { group: ",", decimal: ".", symbolFirst: true, space: false, indian: true },
+  CH: { group: "\u2019", decimal: ".", symbolFirst: true, space: true },
+  SE: { group: " ", decimal: ",", symbolFirst: false, space: true, symbol: "kr" },
+  PL: { group: " ", decimal: ",", symbolFirst: false, space: true, symbol: "z\u0142" },
+  BR: { group: ".", decimal: ",", symbolFirst: true, space: true },
+  JP: { group: ",", decimal: ".", symbolFirst: true, space: true, symbol: "\u00a5" },
+  KY: { group: ",", decimal: ".", symbolFirst: true, space: true, symbol: "KYD" },
 };
 
+function groupDigits(whole, sep, indian) {
+  if (indian && whole.length > 3) {
+    const head = whole.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, sep);
+    return `${head}${sep}${whole.slice(-3)}`;
+  }
+  return whole.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+}
+
 /**
- * Money in the country's own style when the country is listed and the amount is in its own currency ("€ 1.583,33" for the
- * Netherlands); otherwise exactly formatCurrency(amount, code).
+ * Money the way the country writes it, when the amount is in the country's own currency: its listed style
+ * ("€ 1.583,33" Netherlands, "₹1,23,456.78" India, "CHF 1’583.33" Switzerland), else symbol + "1,583.33" with a space
+ * only after a letter symbol ("RM 1,583.33", "A$1,583.33"). Decimals follow the currency (yen: none); a minus sign goes
+ * in front of everything. An amount in another currency, or no country, keeps formatCurrency(amount, code).
  */
 export function formatMoneyForCountry(amount, code, country) {
-  const style = COUNTRY_MONEY_STYLE[String(country || "").toUpperCase()];
-  const own = getCurrencyForJurisdiction(String(country || "").toUpperCase())?.code;
-  if (!style || !code || own !== code) return formatCurrency(amount, code);
+  const c = String(country || "").toUpperCase() === "GB" ? "UK" : String(country || "").toUpperCase();
+  const own = getCurrencyForJurisdiction(c)?.code;
+  if (!c || !code || own !== code) return formatCurrency(amount, code);
+  const style = COUNTRY_MONEY_STYLE[c];
+  const places = typeof CURRENCY_MASTER[code]?.decimalDigits === "number" ? CURRENCY_MASTER[code].decimalDigits : 2;
   const n = Number(amount);
   const value = Number.isFinite(n) ? n : 0;
-  const [whole, cents] = Math.abs(value).toFixed(2).split(".");
-  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, style.group);
-  const number = `${value < 0 ? "-" : ""}${grouped}${style.decimal}${cents}`;
-  const symbol = displaySymbol(code);
+  const [whole, cents] = Math.abs(value).toFixed(places).split(".");
+  const grouped = groupDigits(whole, style ? style.group : ",", style?.indian);
+  const number = places ? `${grouped}${style ? style.decimal : "."}${cents}` : grouped;
+  const sign = value < 0 && Number(number.replace(/\D/g, "")) !== 0 ? "-" : "";
+  const symbol = style?.symbol || displaySymbol(code);
+  if (!symbol) return `${sign}${number}`;
+  if (!style) return `${sign}${symbol}${/[A-Za-z]$/.test(symbol) ? " " : ""}${number}`;
   const gap = style.space ? " " : "";
-  return style.symbolFirst ? `${symbol}${gap}${number}` : `${number}${gap}${symbol}`;
+  return style.symbolFirst ? `${sign}${symbol}${gap}${number}` : `${sign}${number}${gap}${symbol}`;
 }
 
 // Short axis/tick label in one currency: ₹12.5L / ₹1.2Cr for INR (lakh/crore),
@@ -221,11 +244,12 @@ export function formatCompactCurrency(amount, code) {
 export function createCurrencyFormatterForCode(code, country) {
   if (!code) return (n) => (n == null ? "—" : formatCurrency(n));
   const info = CURRENCY_MASTER[code];
-  const styled = COUNTRY_MONEY_STYLE[String(country || "").toUpperCase()];
   return (n) => {
     if (n == null || n === "" || isNaN(n)) return "—";
-    // The country's own style (same as its payslip and PDF) when a country is given and listed.
-    if (styled) return formatMoneyForCountry(n, code, country);
+    // The country's own way (same as its payslip and PDF) whenever the country is known and the amount is in its currency.
+    if (country && getCurrencyForJurisdiction(String(country).toUpperCase() === "GB" ? "UK" : String(country).toUpperCase())?.code === code) {
+      return formatMoneyForCountry(n, code, country);
+    }
     if (ISO_CODE_CURRENCIES.has(code) || PREFIXED_DOLLAR_CURRENCIES.has(code)) return formatCurrency(n, code);
     try {
       return new Intl.NumberFormat(info?.locale || "en-US", {

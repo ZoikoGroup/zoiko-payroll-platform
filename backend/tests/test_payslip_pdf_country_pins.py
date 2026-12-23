@@ -26,6 +26,7 @@ import pytest
 # are unchanged).
 # Re-recorded 2026-12-07 (Issue 3): the Employee ID cell prints the employee CODE (PIN-xx), not the database id.
 # DE re-recorded 2026-12-11: German number format (6.000,00 €) and no invented HRA/Special split.
+# IN, US, HK, SG re-recorded 2026-12-23: one money format per country (money_format.py): no space after a sign symbol ("₹20,000.00").
 # NL re-recorded 2026-12-09: the wage-tax line reads "Loonheffing (wage tax)" instead of India's "TDS".
 # Re-recorded 2026-12-10: the header company name falls back to the organization's registered name (was the literal "Company Name").
 PINNED = {
@@ -33,13 +34,13 @@ PINNED = {
     # US / DE / HK / SG / NL re-recorded for QA BUG-004 (5e06cb42, 385e5f30): country payslip profiles, earnings labels,
     # amount in words with the currency, "Bank Transfer". The pins passed at 1d7ff782 (just before BUG-004). UK and IN are
     # the golden-text countries and did not change.
-    "US": "04916f7c34a1f72bfa5298dcbcfe5ed137e31fd67bebc7cde83f6e750295491f",
+    "US": "8f0334352399843c359993dedfd789611eb162bc0a1bd630961b7291bac47b7f",
     "DE": "a6544cae28be9b15703c3c490de275920c1c6d51d085f9379aeee52434c8237c",
     # HK / SG re-recorded 2026-12-03 (venu merge): Payment Mode names their rail
     # (FPS / Autopay, GIRO / FAST) instead of a plain "Bank Transfer".
-    "HK": "d1ea69b4fb2423094eb2f100eba15f577d53630f4f32da5a90ecac4fe7c8ac97",
-    "SG": "fa91c3a603d28e5e592b3a8fce4d4aba4c191a6c9f29baf367395314cd35f8e1",
-    "IN": "729e657d4a94a7277d488cd883f82108a23fe61d20d0288b5d1bd5024aceb24c",
+    "HK": "fe67a47762f305a9c10cc7743ad277faa4840c1d686e774d40ff69695e49c544",
+    "SG": "96ed1c64e6395a8874d5e3ad9de1392aaa9aebbcf0477c3eb768ec75f07722a6",
+    "IN": "ff7312a103c5af52e07dd95b21f69425247f6f4ca2d539f64b2563b1f26a261d",
     # NL re-recorded 2026-12-13 (QA bug 11): Dutch money style (€ 3.500,00, 3.000,00), same as the screen and run preview.
     "NL": "c6e95e833e24c240b0eefb2a1f8e7fceeaf037177c5853bd19260f099565b23d",
 }
@@ -94,4 +95,5 @@ def _render(db, organization, country, monkeypatch):
 def test_payslip_pdf_bytes_are_pinned(db, organization, country, monkeypatch):
     pdf = _render(db, organization, country, monkeypatch)
     assert pdf.startswith(b"%PDF")
-    assert hashlib.sha256(pdf).hexdigest() == PINNED[country], f"{country} payslip PDF bytes changed"
+    digest = hashlib.sha256(pdf).hexdigest()
+    assert digest == PINNED[country], f"{country} payslip PDF bytes changed (now {digest}): re-pin only after checking the change"

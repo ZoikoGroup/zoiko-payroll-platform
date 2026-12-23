@@ -98,7 +98,7 @@ def test_rendered_payslip_shows_exactly_the_pdf_lines_and_totals(db):
     earnings, deductions = service.payslip_line_items(dict(data), "IN")
     for label, _amount in earnings + deductions:
         assert label.replace("(", "").split()[0] in html
-    assert "₹ 80,000.00" in html and "₹ 7,000.00" in html and "₹ 73,000.00" in html
+    assert "₹80,000.00" in html and "₹7,000.00" in html and "₹73,000.00" in html
     assert "Rupees Seventy Three Thousand Only" in html
     assert out["metadata"]["frozen"] is False
 

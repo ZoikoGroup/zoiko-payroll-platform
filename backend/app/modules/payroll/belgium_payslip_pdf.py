@@ -102,7 +102,9 @@ def _q(value) -> Decimal:
 
 
 def _eur(value) -> str:
-    return f"EUR {_q(value):,.2f}"
+    """Belgium's way of writing money ("€ 1.234,56"), the same as the on-screen payslip and the run review (money_format.py)."""
+    from app.modules.payroll.money_format import format_money
+    return format_money(_q(value), "BE", "\u20ac", 2)
 
 
 def _is_zero(amount) -> bool:

@@ -36,7 +36,7 @@ export default function CountryTotalsTable({ rows = [], columns = [], dense = fa
           </thead>
           <tbody className="divide-y divide-border/50">
             {rows.map((row) => {
-              const fmt = createCurrencyFormatterForCode(row.currency);
+              const fmt = createCurrencyFormatterForCode(row.currency, row.country);
               return (
                 <tr key={row.country || "unassigned"}>
                   <td className={`${cell} text-xs font-semibold text-foreground whitespace-nowrap`}>

@@ -944,6 +944,12 @@ def _fmt_date(value) -> str:
 
 
 def _money(symbol: str, value) -> str:
+    """The country's own way of writing money (money_format.py) when `symbol` is a MoneySymbol, as the standard PDF, the on-screen
+    payslip and the run review write it; a plain symbol keeps "symbol 1,234.56"."""
+    country = getattr(symbol, "country", None)
+    if country:
+        from app.modules.payroll.money_format import format_money
+        return format_money(float(value or 0), country, str(symbol))
     return f"{symbol} {float(value or 0):,.2f}"
 
 
@@ -1072,7 +1078,8 @@ def build_payslip_context(db: Session, organization_id: int, payslip_id: int, co
             "This payslip's statutory breakdown has lines a template cannot show; it is shown in the standard format.",
             "TIE_OUT_MISMATCH", _tie_out_detail(data, earned, gross, deducted, total_deductions))
 
-    symbol = payroll_service._get_currency_symbol(country)
+    from app.modules.payroll.money_format import MoneySymbol
+    symbol = MoneySymbol(country, payroll_service._get_currency_symbol(country))
     cfg = normalize_config(config)
 
     company = db.query(CompanyComplianceDetails).filter(
@@ -1158,7 +1165,8 @@ def sample_context(country: str = "IN", config: Optional[dict] = None) -> dict:
     """Illustrative data for the editor preview (no real person)."""
     from app.modules.payroll import service as payroll_service
     country = payroll_service._normalize_country(country)
-    symbol = payroll_service._get_currency_symbol(country)
+    from app.modules.payroll.money_format import MoneySymbol
+    symbol = MoneySymbol(country, payroll_service._get_currency_symbol(country))
     cfg = normalize_config(config)
     # Same totals as before (gross 82,000 / deductions 12,400 / net 69,600);
     # Special Allowance is split so every common row has a sample value.
