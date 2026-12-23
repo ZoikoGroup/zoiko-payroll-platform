@@ -444,6 +444,8 @@ function Step2Review({ config, periodError, employees, selectedEmployees, toggle
         monthlyGross: e.monthlyGross,
         overtime: e.overtime,
         overtimeLabel: e.overtimeLabel,
+        // Bug 48: why overtime worked in the period was not paid (no rate / waiting for approval / switched off), with where to fix it.
+        overtimeNote: e.overtimeNote || null,
         monthlyTax: e.monthlyTax,
         federalIncomeTax: e.federalIncomeTax,
         stateIncomeTax: e.stateIncomeTax,

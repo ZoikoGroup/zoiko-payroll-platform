@@ -27220,6 +27220,11 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 if _ot_amount > 0:
                     overtime = _ot_amount
                     gross = gross + _ot_amount
+            # Bug 48 (2026-12-23): say why overtime worked in the period was not paid (no rate / pending approval / switched off).
+            _ot_note = None
+            if is_active and period_start and period_end:
+                from app.modules.payroll.overtime_service import overtime_unpaid_note as _overtime_unpaid_note
+                _ot_note = _overtime_unpaid_note(db, organization_id, emp, emp_country, emp_rate_map, period_start, period_end, _ot_facts)
 
             work_state = getattr(emp, "work_state", None)
             # Phase 7 fix (Germany) + Canada filing-status caching (main) both
@@ -27710,6 +27715,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                 # none, or a check that could not run (Ireland today). Empty otherwise.
                 "warnings": [w for attr in ("ie_warnings", "it_warnings", "ch_warnings", "nz_warnings", "calculation_warnings")
                              for w in (getattr(calc, attr, None) or [])],
+                "overtimeNote": _ot_note,
                 # Components skipped and set to 0 (EMPLOYER_ONLY / OPTIONAL / CHECK), each with its reason.
                 "skippedComponents": list(getattr(calc, "skipped_components", None) or []),
                 # Japan TEST mode: set only when this result came from the synthetic JP-TEST-SYNTHETIC pack (test organizations).
