@@ -41,7 +41,44 @@ check("NL: payslip money in the Dutch style", money.formatMoneyForCountry(3166.6
 check("NL: run preview money in the same style", money.createCurrencyFormatterForCode("EUR", "NL")(3166.67) === "€ 3.166,67");
 check("IE: Irish style, not German", money.formatMoneyForCountry(3291.67, "EUR", "IE") === "€3,291.67");
 check("DE: German style", money.createCurrencyFormatterForCode("EUR", "DE")(3291.67) === "3.291,67 €");
-check("Unlisted country keeps formatCurrency", money.formatMoneyForCountry(1583.33, "INR", "IN") === money.formatCurrency(1583.33, "INR"));
+check("Another currency than the country's own keeps formatCurrency", money.formatMoneyForCountry(1583.33, "USD", "IN") === money.formatCurrency(1583.33, "USD"));
+
+// 2026-12-23: one way to write money per country on the run, the payslip screen and every PDF. The backend test
+// (tests/test_payslip_country_profile.py) reads this same table and checks money_format.format_money against it.
+const MONEY_SAMPLES = [
+  ["NL", "EUR", 123456.78, "€ 123.456,78"],
+  ["DE", "EUR", 123456.78, "123.456,78 €"],
+  ["FR", "EUR", 123456.78, "123 456,78 €"],
+  ["IE", "EUR", 123456.78, "€123,456.78"],
+  ["AT", "EUR", 123456.78, "€ 123.456,78"],
+  ["PT", "EUR", 123456.78, "123.456,78 €"],
+  ["ZA", "ZAR", 123456.78, "R 123 456,78"],
+  ["IN", "INR", 123456.78, "₹1,23,456.78"],
+  ["IN", "INR", 12345678.9, "₹1,23,45,678.90"],
+  ["IN", "INR", 999.5, "₹999.50"],
+  ["CH", "CHF", 123456.78, "CHF 123’456.78"],
+  ["SE", "SEK", 123456.78, "123 456,78 kr"],
+  ["PL", "PLN", 123456.78, "123 456,78 zł"],
+  ["BR", "BRL", 123456.78, "R$ 123.456,78"],
+  ["JP", "JPY", 123456.78, "¥ 123,457"],
+  ["KY", "KYD", 123456.78, "KYD 123,456.78"],
+  ["AU", "AUD", 123456.78, "A$123,456.78"],
+  ["UK", "GBP", 123456.78, "£123,456.78"],
+  ["MY", "MYR", 123456.78, "RM 123,456.78"],
+  ["AE", "AED", 123456.78, "AED 123,456.78"],
+  ["NL", "EUR", -12.5, "-€ 12,50"],
+  ["DE", "EUR", -1250.5, "-1.250,50 €"],
+  ["IN", "INR", -1250.5, "-₹1,250.50"],
+  ["US", "USD", 0, "$0.00"],
+];
+for (const [country, code, amount, expected] of MONEY_SAMPLES) {
+  const screen = money.formatMoneyForCountry(amount, code, country);
+  const run = money.createCurrencyFormatterForCode(code, country)(amount);
+  check(`${country} ${amount}: payslip "${screen}" and run "${run}" both read "${expected}"`, screen === expected && run === expected);
+}
+check("Run totals pass the row's country", /createCurrencyFormatterForCode\(row\.currency, row\.country\)/.test(
+  readFileSync(resolve(SRC, "components/payroll/CountryTotalsTable.jsx"), "utf8")) && /createCurrencyFormatterForCode\(row\.currency, row\.country\)/.test(
+  readFileSync(resolve(SRC, "components/payroll/RunCurrencyAmount.jsx"), "utf8")));
 check("PayslipStub formats with the country's style", /formatMoneyForCountry\(n \|\| 0, currencyCode, payslip\.country/.test(stub));
 
 check("F4: the proration banner states the LOP deduction, not an invented 'scaled down' percentage", /proration-banner/.test(stub) && !/% of full pay/.test(stub) && !/already scaled down/.test(stub));

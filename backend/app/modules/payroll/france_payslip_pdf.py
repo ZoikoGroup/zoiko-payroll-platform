@@ -49,14 +49,17 @@ _NBSP = " "
 
 
 def fmt_eur(value) -> str:
-    """4333.33 -> '4 333,33 €' (no-break space as the thousands separator and before the euro sign)."""
-    text = f"{_q(value):,.2f}".replace(",", _NBSP).replace(".", ",")
-    return f"{text}{_NBSP}€"
+    """4333.33 -> '4 333,33 €': France's way of writing money (money_format.py), the same as the on-screen payslip and the run
+    review; an ordinary space groups the thousands (2026-12-23: was a no-break space the screen never showed)."""
+    from app.modules.payroll.money_format import format_money
+    return format_money(_q(value), "FR", "\u20ac", 2)
 
 
 def fmt_num(value) -> str:
     """The same without the currency sign (table cells)."""
-    return f"{_q(value):,.2f}".replace(",", _NBSP).replace(".", ",")
+    from app.modules.payroll.money_format import COUNTRY_MONEY_STYLE, styled_number
+    v = _q(value)
+    return ("-" if v < 0 else "") + styled_number(v, COUNTRY_MONEY_STYLE["FR"], 2)
 
 
 def fmt_pct(value) -> str:

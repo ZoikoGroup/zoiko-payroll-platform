@@ -468,6 +468,14 @@ check("Belgium maps release-readiness to its Release Readiness tab",
 }
 
 
+{
+  // 2026-12-23: due dates follow the template's Active status; no per-date Activate button.
+  const cal = read("components/reportTemplates/FilingCalendarTab.jsx");
+  check("filing calendar has no per-date Activate button", !cal.includes("handleActivate") && !cal.includes("setFilingCalendarEntryStatus"));
+  check("filing calendar explains dates go live with the template", cal.includes('data-testid="calendar-follows-template"')
+    && cal.includes("go live automatically when this report template is made Active"));
+}
+
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  ✗ ${f}`);

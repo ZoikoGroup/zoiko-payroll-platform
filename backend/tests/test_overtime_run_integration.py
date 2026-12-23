@@ -382,6 +382,26 @@ def test_india_overtime_not_taxed_changes_no_deduction(db, organization):
     assert D(str(paid["monthlyNet"])) - D(str(base["monthlyNet"])) == D("1250")
 
 
+def test_overtime_policy_facts_are_never_reused_after_a_change_on_the_same_session(db, organization):
+    """CI flake (PR #247): the per-session cache was keyed by id(rate_map); a freed dict's address came back and the second preview read
+    'overtime off' from the first. The key is now the pack values, and the cache is cleared by a policy save and at each preview / run."""
+    from app.modules.payroll.overtime_service import _policy_context
+    from app.modules.payroll.policy.service import get_active_policy
+    e = _employee(db, organization); _attend(db, organization, e, DAYS)
+    _policy(db, organization, enabled=False, overtimeHourlyRates=RATE)
+    assert _ot(_preview(db, organization, e)) == 0
+    assert _policy_context(db, organization.id, "IN", {})["enabled"] is False            # a cached "off" entry is left on the session
+    _policy(db, organization, enabled=True, approvalRequired=False, minimumOvertimeMinutes=0)
+    assert "_overtime_ctx" not in db.info                                                  # the policy save cleared it
+    assert _ot(_preview(db, organization, e)) == D("750.00")
+    # A change that bypasses update_policy (direct row edit) is still seen: the preview starts from an empty cache.
+    assert _policy_context(db, organization.id, "IN", {})["enabled"] is True
+    get_active_policy(db, organization.id).overtime_rule.enabled = False; db.commit()
+    assert _ot(_preview(db, organization, e)) == 0
+    # Same pack values -> same key, whatever the dict object.
+    assert _policy_context(db, organization.id, "IN", {"a": "1"}) is _policy_context(db, organization.id, "IN", {"a": "1"})
+
+
 def test_india_esi_employee_keeps_esi_on_regular_wage(db, organization):
     """An ESI-covered wage (18,000 / month): overtime moves neither ESI coverage nor the ESI amount nor PT, with the switch on."""
     e = _employee(db, organization, ctc="216000"); _attend(db, organization, e, [(date(2026, 1, 5), 16)])

@@ -63,7 +63,7 @@ def test_preview_with_a_real_payslip_renders_it(db):
     item = _payslip(db, org)
     out = tpl.preview(_HTML, _CSS, None, "IN", db=db, organization_id=org.id, payslip_id=item.id)
     assert out["diagnostics"] is None
-    assert "Asha Rao" in out["renderedHtml"] and "₹ 73,000.00" in out["renderedHtml"]
+    assert "Asha Rao" in out["renderedHtml"] and "₹73,000.00" in out["renderedHtml"]
     assert "Sample Employee" not in out["renderedHtml"]
 
 

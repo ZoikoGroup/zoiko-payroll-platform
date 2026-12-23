@@ -9,10 +9,22 @@ from sqlalchemy.orm import Session
 ZERO = Decimal("0")
 
 
+def reset_overtime_cache(db: Session) -> None:
+    """Forget the cached policy facts: called when a preview or run starts and after the payroll policy is saved, so a calculation never
+    uses an overtime switch or rate from before a change on the same session."""
+    db.info.pop("_overtime_ctx", None)
+
+
+def _rate_map_key(rate_map: dict) -> tuple:
+    """The pack values themselves, not the object's id: CPython reuses the address of a freed dict, so an id key could match a stale entry."""
+    from app.modules.payroll.overtime import pack_values
+    return tuple(sorted((str(k), str(v)) for k, v in pack_values(rate_map).items()))
+
+
 def _policy_context(db: Session, organization_id: int, country: str, rate_map: dict) -> dict:
     """Per (org, country) policy facts, cached on the session for one request: {enabled, minimum, approval_required, rule, standard_day}."""
     cache = db.info.setdefault("_overtime_ctx", {})
-    key = (organization_id, country, id(rate_map))
+    key = (organization_id, country, _rate_map_key(rate_map))
     if key in cache:
         return cache[key]
     from app.modules.payroll.policy.service import get_active_policy

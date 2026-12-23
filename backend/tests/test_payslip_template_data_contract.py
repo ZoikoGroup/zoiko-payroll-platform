@@ -131,7 +131,7 @@ def test_context_lines_have_code_and_entitled(db):
     by = ctx["earnings_by_code"]
     assert set(by) >= {"basic", "hra", "special"}
     assert by["basic"]["entitled"] == by["basic"]["amount"] == 50000.0
-    assert by["basic"]["entitled_formatted"] == "₹ 50,000.00"
+    assert by["basic"]["entitled_formatted"] == "₹50,000.00"
     assert ctx["deductions_by_code"]["tds"]["amount"] == 5000.0
     for line in ctx["earnings"] + ctx["deductions"]:
         assert line["code"] and line["entitled"] == line["amount"]
@@ -168,9 +168,9 @@ def test_values_outside_the_tie_out(db):
     org = _org(db, "DC_D")
     item = _payslip(db, org)
     ctx, _item = tpl.build_payslip_context(db, org.id, item.id)
-    assert ctx["employer"]["epf"]["paid_formatted"] == "₹ 1,800.00"
+    assert ctx["employer"]["epf"]["paid_formatted"] == "₹1,800.00"
     assert ctx["totals"]["ctc"]["entitled"] == 100000.0          # 1,200,000 / 12
-    assert ctx["totals"]["ctc"]["paid_formatted"] == "₹ 100,000.00"
+    assert ctx["totals"]["ctc"]["paid_formatted"] == "₹1,00,000.00"
     assert ctx["totals"]["net_paid"] == ctx["totals"]["net_pay_formatted"]
     assert ctx["payment"]["mode"] == "NEFT"
     assert ctx["employee"]["ifsc"] == "HDFC0000123" and ctx["employee"]["pan"] == "ABCDE1234F"
@@ -208,7 +208,7 @@ def test_new_placeholders_validate_and_preview():
     _fragment, _css, warnings = tpl.validate_template(_NEW, "")
     assert warnings == []
     html = tpl.preview(_NEW, "", None, "IN")["renderedHtml"]
-    assert "₹ 1,600.00" in html and "NEFT" in html and "EXMP0001234" in html
+    assert "₹1,600.00" in html and "NEFT" in html and "EXMP0001234" in html
 
 
 @pytest.mark.parametrize("bad", ["{{ earnings_by_code.Basic.amount }}", "{{ earnings_by_code.basic.amout }}",
@@ -306,8 +306,8 @@ def test_relabel_and_excluded_line_moves_to_any_other():
     # Basic (50,000) now has no row: it is the only line in Other Earnings
     # (HRA / Conveyance / Special / Bonus keep their default rows); Any other
     # holds Professional Tax (TDS and EPF have rows).
-    assert "Other Earnings</td><td>₹ 50,000.00" in html
-    assert "Any other</td><td>₹ 200.00" in html
+    assert "Other Earnings</td><td>₹50,000.00" in html
+    assert "Any other</td><td>₹200.00" in html
 
 
 def test_publish_accepts_keyed_lines_plus_any_other_and_refuses_without(db):

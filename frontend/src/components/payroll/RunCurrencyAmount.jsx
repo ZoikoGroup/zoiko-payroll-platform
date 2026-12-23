@@ -15,7 +15,7 @@ export default function RunCurrencyAmount({ run, runField, countryField, fallbac
   if (byCountry.length > 1) {
     const lines = byCountry.map((row) => ({
       country: row.country,
-      text: createCurrencyFormatterForCode(row.currency)(row[countryField]),
+      text: createCurrencyFormatterForCode(row.currency, row.country)(row[countryField]),
     }));
     const tooltip = lines
       .map((l) => `${getCountryNameFromCode(l.country) || l.country || "Unassigned"}: ${l.text}`)
@@ -37,5 +37,5 @@ export default function RunCurrencyAmount({ run, runField, countryField, fallbac
   const value = run?.[runField];
   if (hideZero && !value) return "—";
   const currency = byCountry[0]?.currency;
-  return currency ? createCurrencyFormatterForCode(currency)(value) : fallbackFormat(value);
+  return currency ? createCurrencyFormatterForCode(currency, byCountry[0]?.country)(value) : fallbackFormat(value);
 }

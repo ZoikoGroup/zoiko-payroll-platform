@@ -61,8 +61,8 @@ def test_fr_view_single_base_salary_line_without_configured_components():
 def test_fr_amount_format_is_fr_fr():
     from app.modules.payroll.france_payslip_pdf import fmt_eur, fmt_pct
 
-    assert fmt_eur(Decimal("4333.33")) == "4 333,33 €"
-    assert fmt_eur("1234567.5") == "1 234 567,50 €"
+    assert fmt_eur(Decimal("4333.33")) == "4 333,33 €"      # ordinary spaces, as on screen (2026-12-23)
+    assert fmt_eur("1234567.5") == "1 234 567,50 €"
     assert fmt_pct(Decimal("6.9")) == "6,90 %"
 
 
