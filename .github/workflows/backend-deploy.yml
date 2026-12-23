@@ -85,6 +85,8 @@ jobs:
   test-shard:
     name: test shard ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
+    # A shard normally takes ~10-20 min. Stop a stuck one well before GitHub's own limit.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -110,7 +112,7 @@ jobs:
           set -o pipefail
           find tests -name 'test_*.py' | LC_ALL=C sort | awk -v n=${{ matrix.shard }} -v t=3 '(NR-1)%t==n-1' > shard_files.txt
           echo "$(wc -l < shard_files.txt) test files in this shard"
-          python -m pytest -q -n 4 --dist loadfile --durations=25 -rfE $(cat shard_files.txt) 2>&1 | tee pytest_out.txt
+          python -m pytest -q -n 4 --dist loadfile --durations=25 --timeout=300 -rfE $(cat shard_files.txt) 2>&1 | tee pytest_out.txt
       # Failing test names as annotations: readable on the PR's Checks tab (and the
       # public API) without opening the full log.
       - name: List failing tests
