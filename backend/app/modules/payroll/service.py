@@ -27548,6 +27548,7 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
                     "pay_frequency_override": pay_frequency} if pay_frequency else {}),
                 code_wages_rules=code_wages_rules,
                 epf_base_rules=epf_base_rules, esi_base_rules=esi_base_rules, pt_base_rules=pt_base_rules,
+                pf_on_full_basic=(_pf_on_full_basic(db, organization_id) if emp_country == "IN" else False),
                 ca_taxability_rules=ca_taxability_rules,
                 us_taxability_rules=us_taxability_rules,
                 au_taxability_rules=au_taxability_rules,
@@ -32952,6 +32953,20 @@ def _ctc_includes_employer_contributions(db: Session, organization_id: int) -> b
     return bool(value)
 
 
+def _pf_on_full_basic(db: Session, organization_id: int) -> bool:
+    """India Payroll Policy switch "PF on full Basic" (default False = EPF
+    wage base capped at the statutory ₹15,000). Read-only, like
+    _ctc_includes_employer_contributions: no policy yet = the default."""
+    from app.modules.payroll.policy.models import PayrollPolicy
+    if not organization_id:
+        return False
+    value = (db.query(PayrollPolicy.pf_on_full_basic)
+             .filter(PayrollPolicy.organization_id == organization_id,
+                     PayrollPolicy.is_default == True)  # noqa: E712
+             .scalar())
+    return bool(value)
+
+
 def _india_ctc_monthly_gross(db: Session, organization_id: int, employee, rate_map, allowance_components,
                              as_of=None, calculation_mode: str = "standard") -> Decimal:
     """Fixed monthly gross for an India employee whose CTC INCLUDES the
@@ -32981,6 +32996,7 @@ def _india_ctc_monthly_gross(db: Session, organization_id: int, employee, rate_m
     rules = {
         "code_wages_rules": get_code_wages_classification(db, "IN", organization_id, as_of=as_of),
         "epf_base_rules": get_epf_base_classification(db, "IN", organization_id, as_of=as_of),
+        "pf_on_full_basic": _pf_on_full_basic(db, organization_id),
         "esi_base_rules": get_esi_base_classification(db, "IN", organization_id, as_of=as_of),
     }
     stored_basic = getattr(employee, "basic", None)
@@ -33408,6 +33424,7 @@ def _compute_payslip_values(db: Session, run: PayrollRun, employee, rate_map, sl
             "pay_frequency_override": pay_frequency} if pay_frequency else {}),
         code_wages_rules=code_wages_rules,
         epf_base_rules=epf_base_rules, esi_base_rules=esi_base_rules, pt_base_rules=pt_base_rules,
+        pf_on_full_basic=(_pf_on_full_basic(db, run.organization_id) if country == "IN" else False),
         ca_taxability_rules=ca_taxability_rules,
         us_taxability_rules=us_taxability_rules,
         au_taxability_rules=au_taxability_rules,
@@ -41698,6 +41715,7 @@ def add_payslip_item(db: Session, run_id: int, data: PayslipItemCreate, organiza
         country=country, rate_map=rate_map, slabs=slabs,
         code_wages_rules=code_wages_rules,
         epf_base_rules=epf_base_rules, esi_base_rules=esi_base_rules, pt_base_rules=pt_base_rules,
+        pf_on_full_basic=(_pf_on_full_basic(db, run.organization_id) if country == "IN" else False),
         ca_taxability_rules=ca_taxability_rules,
         us_taxability_rules=us_taxability_rules,
         au_taxability_rules=au_taxability_rules,

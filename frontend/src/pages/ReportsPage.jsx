@@ -189,11 +189,19 @@ export default function ReportsPage() {
     };
   }
 
-  function handleExportExcel() {
-    exportToExcel(category.columns, rows, `${category.id}-report.xlsx`, category.label);
+  async function handleExportExcel() {
+    try {
+      await exportToExcel(category.columns, rows, `${category.id}-report.xlsx`, category.label);
+    } catch (err) {
+      setError(err?.message || "The Excel file could not be exported.");
+    }
   }
-  function handleExportPdf() {
-    exportToPdf(`${category.label} Report`, category.columns, rows, `${category.id}-report.pdf`);
+  async function handleExportPdf() {
+    try {
+      await exportToPdf(`${category.label} Report`, category.columns, rows, `${category.id}-report.pdf`);
+    } catch (err) {
+      setError(err?.message || "The PDF could not be exported.");
+    }
   }
   async function handleExportCsv() {
     setError("");

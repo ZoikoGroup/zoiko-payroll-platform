@@ -56,12 +56,16 @@ export default function PayslipReportsPanel({ data }) {
     }
   }
 
-  function exportAs(kind) {
+  async function exportAs(kind) {
     if (!result?.rows?.length) { addToast?.("Nothing to export.", "error"); return; }
     const name = `payslips-${report}${filters.period ? `-${filters.period.replace(/\s+/g, "-")}` : ""}`;
     if (kind === "csv") exportToCsv(result.columns, result.rows, `${name}.csv`);
-    if (kind === "xlsx") exportToExcel(result.columns, result.rows, `${name}.xlsx`, "Report");
-    if (kind === "pdf") exportToPdf(result.title, result.columns, result.rows, `${name}.pdf`);
+    try {
+      if (kind === "xlsx") await exportToExcel(result.columns, result.rows, `${name}.xlsx`, "Report");
+      if (kind === "pdf") await exportToPdf(result.title, result.columns, result.rows, `${name}.pdf`);
+    } catch (err) {
+      addToast?.(err?.message || "The file could not be exported.", "error");
+    }
   }
 
   return (

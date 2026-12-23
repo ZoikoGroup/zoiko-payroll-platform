@@ -1,15 +1,15 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { listStatutoryRecords, recordStatutoryRecord, reverseStatutoryRecord } from "../../../service/payrollService";
+import ConfirmDialog from "../../../components/ConfirmDialog";
 import {
-  getEmployees, listStatutoryRecords, recordStatutoryRecord, reverseStatutoryRecord,
-} from "../../../service/payrollService";
+  EmployeeSelect, Field, LoadGate, Notice, PrimaryButton, cardClass, formatDate, inputClass, sectionTitleClass,
+  useCountryEmployees, useLoadState,
+} from "./reportsUi";
 
 // UK / Canada statutory records (reports Phase 3). Facts the P45 / P60 / P11D /
 // ROE / T4 Summary need that payroll does not produce, typed in from your own
 // documents. Optional — payroll never waits for them; a report without one
 // says "Not recorded". A wrong entry is reversed, never edited.
-const inputClass =
-  "w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground placeholder:text-foreground-muted focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200";
-
 function currentUkTaxYear() {
   const now = new Date();
   const m = now.getMonth() + 1;
@@ -89,13 +89,18 @@ const TYPES = {
   ],
 };
 
-function Field({ label, children }) {
-  return (
-    <label className="block">
-      <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-widest text-foreground-muted">{label}</span>
-      {children}
-    </label>
-  );
+const TAX_YEAR = /^\d{4}-\d{2}$/;
+
+// One stable fetcher per (record type, period), so useLoadState loads again
+// only when either changes.
+const FETCHERS = new Map();
+function recordsFetcher(recordType, periodKey) {
+  const key = `${recordType}|${periodKey}`;
+  if (!FETCHERS.has(key)) {
+    FETCHERS.set(key, () => (recordType && periodKey !== null
+      ? listStatutoryRecords({ recordType, periodKey: periodKey || undefined }) : Promise.resolve(null)));
+  }
+  return FETCHERS.get(key);
 }
 
 export default function StatutoryRecordsPanel({ country }) {
@@ -103,32 +108,20 @@ export default function StatutoryRecordsPanel({ country }) {
   const [typeKey, setTypeKey] = useState(types[0]?.type || "");
   const spec = types.find((t) => t.type === typeKey) || types[0];
   const [periodKey, setPeriodKey] = useState(spec ? spec.period[1]() : "");
-  const [employees, setEmployees] = useState([]);
+  const employeeState = useCountryEmployees(country);
   const [employeeId, setEmployeeId] = useState("");
   const [values, setValues] = useState({});
-  const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [reversing, setReversing] = useState(null);   // { id, reason }
-
-  useEffect(() => {
-    let alive = true;
-    getEmployees({ limit: 1000 }).then((list) => {
-      if (alive) setEmployees((list || []).filter((e) => (e.countryCode || "").toUpperCase() === country));
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, [country]);
-
-  useEffect(() => {
-    if (!spec) return undefined;
-    let alive = true;
-    listStatutoryRecords({ recordType: spec.type, periodKey: periodKey || undefined })
-      .then((d) => { if (alive) { setData(d); setError(""); } })
-      .catch((err) => { if (alive) { setData(null); setError(err.message || "Could not load the records."); } });
-    return () => { alive = false; };
-  }, [spec, periodKey]);
+  const [reversing, setReversing] = useState(null);
+  const specType = spec?.type;
+  // A half-typed tax year ("2026-2") is not fetched; the list waits for a whole one.
+  const queryPeriod = spec?.period[0] === "Tax year" && periodKey && !TAX_YEAR.test(periodKey) ? null : periodKey;
+  const recordsState = useLoadState(recordsFetcher(specType, queryPeriod));
 
   if (!spec) return null;
+  const isTaxYear = spec.period[0] === "Tax year";
+  const periodInvalid = isTaxYear && periodKey && !TAX_YEAR.test(periodKey);
 
   function changeType(next) {
     const nextSpec = types.find((t) => t.type === next);
@@ -153,9 +146,9 @@ export default function StatutoryRecordsPanel({ country }) {
     setSaving(true);
     setError("");
     try {
-      setData(await recordStatutoryRecord({ recordType: spec.type, periodKey, employeeId: spec.employee ? employeeId : null,
-                                            data: payload() }));
+      await recordStatutoryRecord({ recordType: spec.type, periodKey, employeeId: spec.employee ? employeeId : null, data: payload() });
       setValues({});
+      recordsState.reload();
     } catch (err) {
       setError(err.message || "Could not record this entry.");
     } finally {
@@ -163,29 +156,33 @@ export default function StatutoryRecordsPanel({ country }) {
     }
   }
 
-  async function handleReverse() {
+  async function handleReverse(reason) {
     setSaving(true);
     setError("");
     try {
-      setData(await reverseStatutoryRecord(reversing.id, reversing.reason));
+      await reverseStatutoryRecord(reversing.id, reason);
       setReversing(null);
+      recordsState.reload();
     } catch (err) {
       setError(err.message || "Could not reverse this entry.");
+      setReversing(null);
     } finally {
       setSaving(false);
     }
   }
 
+  const data = recordsState.data;
   const options = data?.options || {};
   const active = data?.active || [];
+  const showPeriod = (value) => (spec.periodKind === "date" ? formatDate(value) : value);
   return (
-    <div className="rounded-[14px] border border-border bg-surface p-5" data-testid="statutory-records">
-      <h3 className="mb-1 text-[15px] font-bold text-foreground">Statutory records</h3>
+    <div className={`max-w-4xl ${cardClass}`} data-testid="statutory-records">
+      <h3 className={`mb-1 ${sectionTitleClass}`}>Statutory records</h3>
       <p className="mb-4 text-[12px] text-foreground-secondary">
         Optional. Facts from your own documents that the reports print but payroll does not hold. Payroll never waits
         for them; a report without one says &quot;Not recorded&quot;. A wrong entry is reversed, not edited.
       </p>
-      <div className="mb-4 grid grid-cols-2 gap-3">
+      <div className="mb-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Record">
           <select className={inputClass} value={spec.type} onChange={(e) => changeType(e.target.value)}>
             {types.map((t) => <option key={t.type} value={t.type}>{t.label}</option>)}
@@ -193,52 +190,50 @@ export default function StatutoryRecordsPanel({ country }) {
         </Field>
         <Field label={spec.period[0]}>
           <input className={inputClass} type={spec.periodKind === "date" ? "date" : "text"} value={periodKey}
-                 placeholder={spec.period[2]} onChange={(e) => setPeriodKey(e.target.value)} />
+                 placeholder={spec.period[2]} onChange={(e) => setPeriodKey(e.target.value.trim())}
+                 aria-invalid={periodInvalid || undefined} />
+          {periodInvalid && <span className="mt-1 block text-[11px] text-error">Use the form {spec.period[2]}.</span>}
         </Field>
       </div>
-      <p className="mb-3 text-[12px] text-foreground-muted">{spec.help}</p>
-      {active.length > 0 ? (
-        <table className="mb-4 w-full text-[12px]">
-          <thead>
-            <tr className="text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">
-              {spec.employee && <th className="py-1.5">Employee</th>}<th>Period</th><th>Details</th><th />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border-light">
-            {active.map((r) => (
-              <tr key={r.id}>
-                {spec.employee && <td className="py-1.5 font-semibold text-foreground">{r.employeeName || r.employeeId}</td>}
-                <td className="text-foreground-secondary">{r.periodKey}</td>
-                <td className="text-foreground-secondary">{spec.summary(r.data || {})}</td>
-                <td className="text-right">
-                  <button onClick={() => setReversing({ id: r.id, reason: "" })} className="text-[12px] font-semibold text-error hover:underline">
-                    Reverse
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        data && <p className="mb-4 text-[12px] text-foreground-muted">Nothing recorded{periodKey ? ` for ${periodKey}` : ""}.</p>
-      )}
-      {reversing && (
-        <div className="mb-4 flex gap-2">
-          <input className={inputClass} placeholder="Reason for the reversal" value={reversing.reason}
-                 onChange={(e) => setReversing((p) => ({ ...p, reason: e.target.value }))} />
-          <button onClick={handleReverse} disabled={saving || !reversing.reason.trim()}
-                  className="rounded-lg border border-error px-3 py-1.5 text-[12px] font-semibold text-error disabled:opacity-50">Confirm</button>
-          <button onClick={() => setReversing(null)} className="rounded-lg border border-border px-3 py-1.5 text-[12px] text-foreground-secondary">Cancel</button>
-        </div>
-      )}
-      <div className="grid grid-cols-2 gap-3">
+      <p className="mb-4 text-[12px] text-foreground-muted">{spec.help}</p>
+
+      <h4 className="mb-2 text-[13px] font-bold text-foreground">Recorded{periodKey ? ` · ${showPeriod(periodKey)}` : ""}</h4>
+      <LoadGate state={recordsState} loadingText="Loading the records…">
+        {active.length > 0 ? (
+          <div className="mb-5 overflow-x-auto">
+            <table className="w-full text-[12px]">
+              <thead>
+                <tr className="text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">
+                  {spec.employee && <th scope="col" className="py-1.5">Employee</th>}<th scope="col">Period</th><th scope="col">Details</th>
+                  <th scope="col"><span className="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-light">
+                {active.map((r) => (
+                  <tr key={r.id}>
+                    {spec.employee && <td className="py-1.5 pr-3 font-semibold text-foreground">{r.employeeName || r.employeeId}</td>}
+                    <td className="pr-3 text-foreground-secondary whitespace-nowrap">{showPeriod(r.periodKey)}</td>
+                    <td className="pr-3 text-foreground-secondary">{spec.summary(r.data || {})}</td>
+                    <td className="text-right">
+                      <button type="button" onClick={() => setReversing(r)} className="text-[12px] font-semibold text-error hover:underline">
+                        Reverse
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="mb-5 text-[12px] text-foreground-muted">Nothing recorded{periodKey ? ` for ${showPeriod(periodKey)}` : ""}.</p>
+        )}
+      </LoadGate>
+
+      <h4 className="mb-2 border-t border-border pt-4 text-[13px] font-bold text-foreground">Add a record</h4>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {spec.employee && (
-          <Field label="Employee">
-            <select className={inputClass} value={employeeId} onChange={(e) => setEmployeeId(e.target.value)}>
-              <option value="">Choose…</option>
-              {employees.map((e) => <option key={e.id} value={e.id}>{e.name}{e.employeeCode ? ` (${e.employeeCode})` : ""}</option>)}
-            </select>
-          </Field>
+          <EmployeeSelect employees={employeeState.data} value={employeeId} onChange={setEmployeeId}
+            loading={employeeState.loading} error={employeeState.error} />
         )}
         {spec.fields.map(([key, label, kind]) => (
           <Field key={key} label={label}>
@@ -246,7 +241,7 @@ export default function StatutoryRecordsPanel({ country }) {
               <select className={inputClass} value={values[key] || ""} onChange={(e) => setValues((p) => ({ ...p, [key]: e.target.value }))}>
                 <option value="">Choose…</option>
                 {Object.entries(options[kind.slice(7)] || {}).map(([code, text]) => (
-                  <option key={code} value={code}>{code} — {text}</option>
+                  <option key={code} value={code}>{text} ({code})</option>
                 ))}
               </select>
             ) : (
@@ -258,12 +253,24 @@ export default function StatutoryRecordsPanel({ country }) {
         ))}
       </div>
       <div className="mt-4 flex justify-end">
-        <button onClick={handleRecord} disabled={saving || !periodKey || (spec.employee && !employeeId)}
-                className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50">
-          {saving ? "Saving…" : "Record"}
-        </button>
+        <PrimaryButton busy={saving && !reversing} busyLabel="Saving…" onClick={handleRecord}
+          disabled={!periodKey || periodInvalid || (spec.employee && !employeeId)}>
+          Record
+        </PrimaryButton>
       </div>
-      {error && <p className="mt-3 rounded-[12px] bg-error/10 px-3.5 py-2.5 text-[12px] text-error">{error}</p>}
+      {error && <div className="mt-3"><Notice tone="error">{error}</Notice></div>}
+      {reversing && (
+        <ConfirmDialog
+          title="Reverse this entry?"
+          message={`${spec.label}${reversing.employeeName ? ` for ${reversing.employeeName}` : ""}. The entry stays on record as reversed.`}
+          confirmLabel="Reverse entry"
+          reason
+          reasonLabel="Reason for the reversal"
+          busy={saving}
+          onConfirm={handleReverse}
+          onClose={() => setReversing(null)}
+        />
+      )}
     </div>
   );
 }

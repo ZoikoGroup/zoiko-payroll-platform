@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { PageLoading } from "./LazyPage";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   X,
@@ -491,7 +492,7 @@ export default function PayrollShell({ children }) {
         />
         <TrialBanner />
         <DunningBanner />
-        <main className="w-full pb-24">{children}</main>
+        <main className="w-full pb-24"><Suspense fallback={<PageLoading />}>{children}</Suspense></main>
       </div>
 
       <AssistLauncher />

@@ -114,20 +114,42 @@ async def lifespan(app: FastAPI):
         retire_legacy_assisted_access, start_support_access_scheduler, stop_support_access_scheduler,
     )
 
-    start_assist_scheduler(run_now=True)
-    start_trial_scheduler(run_now=True)
-    start_dunning_scheduler(run_now=True)
-    start_bwm_aggregation_scheduler(run_now=True)
-    start_trial_reminder_scheduler(run_now=True)
-    start_lifecycle_email_scheduler(run_now=True)
-    start_token_cleanup_scheduler(run_now=True)
-    start_pack_expiry_alert_scheduler()
-    ensure_tables()
-    # ZP-PRIV Part D supersedes Assisted Access: close any legacy session
-    # still open (its tokens are refused regardless), then run the JIT
-    # Support Access minute sweep.
-    retire_legacy_assisted_access()
-    start_support_access_scheduler(run_now=True)
+    from app.database import SchedulerLeader
+
+    # Schedulers and the one-off startup jobs run in ONE process only (the
+    # scheduler leader): with several uvicorn workers each would otherwise
+    # send every dunning / trial / lifecycle email once per worker.
+    def start_background_jobs():
+        start_assist_scheduler(run_now=True)
+        start_trial_scheduler(run_now=True)
+        start_dunning_scheduler(run_now=True)
+        start_bwm_aggregation_scheduler(run_now=True)
+        start_trial_reminder_scheduler(run_now=True)
+        start_lifecycle_email_scheduler(run_now=True)
+        start_token_cleanup_scheduler(run_now=True)
+        start_pack_expiry_alert_scheduler()
+        ensure_tables()
+        # ZP-PRIV Part D supersedes Assisted Access: close any legacy session
+        # still open (its tokens are refused regardless), then run the JIT
+        # Support Access minute sweep.
+        retire_legacy_assisted_access()
+        start_support_access_scheduler(run_now=True)
+
+    def stop_background_jobs():
+        stop_pack_expiry_alert_scheduler()
+        stop_token_cleanup_scheduler()
+        stop_assist_scheduler()
+        stop_trial_scheduler()
+        stop_dunning_scheduler()
+        stop_bwm_aggregation_scheduler()
+        stop_trial_reminder_scheduler()
+        stop_lifecycle_email_scheduler()
+        stop_support_access_scheduler()
+
+    from app.modules.super_admin.command_center_router import publish_scheduler_status
+
+    scheduler_leader = SchedulerLeader(start_background_jobs, stop_background_jobs, publish=publish_scheduler_status)
+    scheduler_leader.begin()
 
     from app.modules.billing.router import _missing_checkout_config
     missing_checkout_config = _missing_checkout_config()
@@ -149,15 +171,7 @@ async def lifespan(app: FastAPI):
 
     logger.info("Zoiko Payroll Platform backend is ready.")
     yield
-    stop_pack_expiry_alert_scheduler()
-    stop_token_cleanup_scheduler()
-    stop_assist_scheduler()
-    stop_trial_scheduler()
-    stop_dunning_scheduler()
-    stop_bwm_aggregation_scheduler()
-    stop_trial_reminder_scheduler()
-    stop_lifecycle_email_scheduler()
-    stop_support_access_scheduler()
+    scheduler_leader.end()
 
 
 from app.modules.communications.service import bind_request_background_tasks  # noqa: E402

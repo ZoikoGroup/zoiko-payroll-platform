@@ -25,6 +25,10 @@ check("changing pay asks first", page.includes("if (window.confirm(msg)) handleS
 check("both states explained with an example", page.includes("gross ₹98,200 + employer PF ₹1,800")
   && page.includes("gross ₹1,00,000 + employer PF ₹1,800"));
 check("says approved payslips never change", page.includes("approved payslips never change"));
+check("PF on full Basic switch is on the Policy page", page.includes("PF on full Basic (India)") && page.includes('data-testid="pf-full-basic"'));
+check("PF switch reads and saves the policy field", page.includes("checked={!!policy.pfOnFullBasic}")
+  && page.includes("if (window.confirm(msg)) handleSaveGeneral({ pfOnFullBasic: next })"));
+check("PF switch explains both states with an example", page.includes("Basic ₹50,000 → PF ₹6,000 each") && page.includes("Basic ₹50,000 → PF ₹1,800 each"));
 
 if (failures.length) {
   console.error(`ctc-policy validation: ${failures.length} failed, ${passed} passed`);

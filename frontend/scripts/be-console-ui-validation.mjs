@@ -52,7 +52,7 @@ check("page, export, route map and routes exist", () => {
   assert(/^\s*BE: "belgium",\r?$/m.test(read("pages/JurisdictionCompliance/index.js")), "COUNTRY_CODE_TO_ROUTE BE");
   const app = read("App.jsx");
   assert(app.includes('path="/super-admin/compliance/belgium"') && app.includes('path="/super-admin/compliance/belgium/:state"'), "routes");
-  assert(/BECompliancePage,/.test(app), "App imports the page");
+  assert(app.includes('const BECompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "BECompliancePage");'), "App imports the page");
 });
 
 check("generic rates / slabs editors are hidden", () => {

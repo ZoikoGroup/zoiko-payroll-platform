@@ -25,6 +25,15 @@ Type=simple
 User=www-data
 Group=www-data
 WorkingDirectory=/var/www/zoiko-payroll/backend/backend
+# Worker processes: uvicorn reads WEB_CONCURRENCY as its --workers count.
+# One process uses one CPU core, so a single worker makes every user wait
+# behind any long request (a payroll run, a PDF, an import). Rule of thumb:
+# 2 x CPU cores + 1, limited by RAM (each worker loads the whole app, roughly
+# 300-500 MB). Set WEB_CONCURRENCY in the .env below to override this default.
+# Scheduled jobs still run in ONE worker (app.database.SchedulerLeader).
+# Database connections: workers x (PAYROLL_DB_POOL_SIZE + PAYROLL_DB_MAX_OVERFLOW)
+# must stay below the database's connection limit.
+Environment=WEB_CONCURRENCY=3
 EnvironmentFile=/var/www/zoiko-payroll/backend/backend/.env
 ExecStart=/var/www/zoiko-payroll/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 Restart=always

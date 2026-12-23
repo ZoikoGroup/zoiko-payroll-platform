@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Suspense } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 
 import ProtectedRoute from "./components/ProtectedRoute";
@@ -6,100 +6,154 @@ import PageTitleUpdater from "./components/PageTitleUpdater";
 import PayrollShell from "./components/PayrollShell";
 import SuperAdminShell from "./components/SuperAdminShell";
 import LoginPage from "./pages/LoginPage";
-import RegisterPage from "./pages/RegisterPage";
-import GoogleCallbackPage from "./pages/GoogleCallbackPage";
-import TrialSignupPage from "./pages/TrialSignupPage";
-import RegistrationSuccessPage from "./pages/RegistrationSuccessPage";
-import ForgotPasswordPage from "./pages/ForgotPasswordPage";
-import ResetPasswordPage from "./pages/ResetPasswordPage";
-import PublicFormPage from "./pages/PublicFormPage";
-import PublicPayslipsPage from "./pages/PublicPayslipsPage";
-import DashboardPage from "./pages/DashboardPage";
-import UsersPage from "./pages/UsersPage";
-import OrganizationsPage from "./pages/OrganizationsPage";
-import SettingsPage from "./pages/SettingsPage";
-import PolicyConfigPage from "./pages/PolicyConfigPage";
-import CompliancePage from "./pages/CompliancePage";
-import EngineFallbackDefaultsPage from "./pages/EngineFallbackDefaultsPage";
-import RtiFormsPage from "./pages/RtiFormsPage";
-import TestCertificationPage from "./pages/TestCertificationPage";
-import HotfixActivationsPage from "./pages/HotfixActivationsPage";
-import {
-  INCompliancePage, USACompliancePage, UKCompliancePage,
-  AUCompliancePage, CACompliancePage, DECompliancePage,
-  BBCompliancePage, KYCompliancePage, DOCompliancePage,
-  GYCompliancePage, JMCompliancePage, BSCompliancePage, TTCompliancePage, SGCompliancePage,
-  PRCompliancePage, FRCompliancePage, IECompliancePage, SECompliancePage, ITCompliancePage, HKCompliancePage,
-  CHCompliancePage, SACompliancePage, NLCompliancePage, MXCompliancePage, BRCompliancePage,
-  ZACompliancePage,
-  JPCompliancePage,
-  NZCompliancePage,
-  PLCompliancePage,
-  MYCompliancePage,
-  BECompliancePage,
-  AECompliancePage,
-  ESCompliancePage,
-} from "./pages/JurisdictionCompliance";
-import CaribbeanCompliancePage from "./pages/CaribbeanCompliancePage";
-import StatutoryRatesPage from "./pages/StatutoryRatesPage";
-import {
-  INStatutoryPage, USAStatutoryPage, UKStatutoryPage,
-  AUStatutoryPage, CAStatutoryPage, DEStatutoryPage,
-  BBStatutoryPage, KYStatutoryPage, DOStatutoryPage,
-  GYStatutoryPage, JMStatutoryPage, BSStatutoryPage, TTStatutoryPage, SGStatutoryPage,
-  PRStatutoryPage, IEStatutoryPage, SEStatutoryPage, HKStatutoryPage, NLStatutoryPage, MXStatutoryPage, BRStatutoryPage,
-} from "./pages/JurisdictionStatutory";
-import ReportTemplatesPage from "./pages/ReportTemplatesPage";
-import {
-  INReportTemplatesPage, UKReportTemplatesPage, USAReportTemplatesPage, CAReportTemplatesPage, AUReportTemplatesPage,
-  DEReportTemplatesPage, NLReportTemplatesPage, MXReportTemplatesPage, BRReportTemplatesPage,
-  BBReportTemplatesPage, KYReportTemplatesPage, DOReportTemplatesPage, GYReportTemplatesPage, JMReportTemplatesPage,
-  BSReportTemplatesPage, TTReportTemplatesPage, SGReportTemplatesPage,
-  PRReportTemplatesPage,
-  IEReportTemplatesPage, SEReportTemplatesPage, HKReportTemplatesPage,
-  CHReportTemplatesPage,
-  BEReportTemplatesPage, FRReportTemplatesPage, ITReportTemplatesPage, JPReportTemplatesPage, MYReportTemplatesPage,
-  NZReportTemplatesPage, PLReportTemplatesPage, SAReportTemplatesPage, ZAReportTemplatesPage,
-  AEReportTemplatesPage,
-  ESReportTemplatesPage,
-} from "./pages/ReportTemplates";
-import FundingPaymentsPage from "./pages/SuperAdmin/FundingPaymentsPage";
-import ReportsPage from "./pages/ReportsPage";
-import ZoikoPayrollModule from "./modules/payroll";
-import OrgAdminOrganizationPage from "./modules/organization-admin/OrganizationPage";
-import AssistAdminPage from "./modules/assist/AssistAdminPage";
-import TeamPage from "./modules/organization-admin/TeamPage";
-import SubscriptionPage from "./modules/organization-admin/SubscriptionPage";
-import PlanSelectionPage from "./pages/PlanSelectionPage";
-import PlanReviewPage from "./pages/PlanReviewPage";
-import CheckoutSuccessPage from "./pages/CheckoutSuccessPage";
-import CheckoutCancelPage from "./pages/CheckoutCancelPage";
-import PlansEntitlementsPage from "./pages/SuperAdmin/PlansEntitlementsPage";
-import RevenueCollectionsPage from "./pages/SuperAdmin/RevenueCollectionsPage";
-import AlertsIncidentsPage from "./pages/SuperAdmin/AlertsIncidentsPage";
-import SubscriptionsBillingPage from "./pages/SuperAdmin/SubscriptionsBillingPage";
-import OrderFormsPage from "./pages/SuperAdmin/OrderFormsPage";
-import PayrollRunsMonitorPage from "./pages/SuperAdmin/PayrollRunsMonitorPage";
-import FilingsRemittancesPage from "./pages/SuperAdmin/FilingsRemittancesPage";
-import ExceptionsReconciliationPage from "./pages/SuperAdmin/ExceptionsReconciliationPage";
-import ServiceHealthPage from "./pages/SuperAdmin/ServiceHealthPage";
-import IntegrationsPage from "./pages/SuperAdmin/IntegrationsPage";
-import SecurityAuditPage from "./pages/SuperAdmin/SecurityAuditPage";
 import { ROLE_DEFAULT_REDIRECT, VALID_ROLES } from "./config/roles";
+import { lazyPage, PageLoading } from "./components/LazyPage";
+
+// Every page loads on first visit (see components/LazyPage).
+const INCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "INCompliancePage");
+const USACompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "USACompliancePage");
+const UKCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "UKCompliancePage");
+const AUCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "AUCompliancePage");
+const CACompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "CACompliancePage");
+const DECompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "DECompliancePage");
+const BBCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "BBCompliancePage");
+const KYCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "KYCompliancePage");
+const DOCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "DOCompliancePage");
+const GYCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "GYCompliancePage");
+const JMCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "JMCompliancePage");
+const BSCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "BSCompliancePage");
+const TTCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "TTCompliancePage");
+const SGCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "SGCompliancePage");
+const PRCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "PRCompliancePage");
+const FRCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "FRCompliancePage");
+const IECompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "IECompliancePage");
+const SECompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "SECompliancePage");
+const ITCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "ITCompliancePage");
+const HKCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "HKCompliancePage");
+const CHCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "CHCompliancePage");
+const SACompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "SACompliancePage");
+const NLCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "NLCompliancePage");
+const MXCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "MXCompliancePage");
+const BRCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "BRCompliancePage");
+const ZACompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "ZACompliancePage");
+const JPCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "JPCompliancePage");
+const NZCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "NZCompliancePage");
+const PLCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "PLCompliancePage");
+const MYCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "MYCompliancePage");
+const BECompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "BECompliancePage");
+const AECompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "AECompliancePage");
+const ESCompliancePage = lazyPage(() => import("./pages/JurisdictionCompliance"), "ESCompliancePage");
+const INStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "INStatutoryPage");
+const USAStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "USAStatutoryPage");
+const UKStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "UKStatutoryPage");
+const AUStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "AUStatutoryPage");
+const CAStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "CAStatutoryPage");
+const DEStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "DEStatutoryPage");
+const BBStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "BBStatutoryPage");
+const KYStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "KYStatutoryPage");
+const DOStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "DOStatutoryPage");
+const GYStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "GYStatutoryPage");
+const JMStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "JMStatutoryPage");
+const BSStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "BSStatutoryPage");
+const TTStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "TTStatutoryPage");
+const SGStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "SGStatutoryPage");
+const PRStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "PRStatutoryPage");
+const IEStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "IEStatutoryPage");
+const SEStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "SEStatutoryPage");
+const HKStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "HKStatutoryPage");
+const NLStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "NLStatutoryPage");
+const MXStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "MXStatutoryPage");
+const BRStatutoryPage = lazyPage(() => import("./pages/JurisdictionStatutory"), "BRStatutoryPage");
+const INReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "INReportTemplatesPage");
+const UKReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "UKReportTemplatesPage");
+const USAReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "USAReportTemplatesPage");
+const CAReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "CAReportTemplatesPage");
+const AUReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "AUReportTemplatesPage");
+const DEReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "DEReportTemplatesPage");
+const NLReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "NLReportTemplatesPage");
+const MXReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "MXReportTemplatesPage");
+const BRReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "BRReportTemplatesPage");
+const BBReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "BBReportTemplatesPage");
+const KYReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "KYReportTemplatesPage");
+const DOReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "DOReportTemplatesPage");
+const GYReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "GYReportTemplatesPage");
+const JMReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "JMReportTemplatesPage");
+const BSReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "BSReportTemplatesPage");
+const TTReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "TTReportTemplatesPage");
+const SGReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "SGReportTemplatesPage");
+const PRReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "PRReportTemplatesPage");
+const IEReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "IEReportTemplatesPage");
+const SEReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "SEReportTemplatesPage");
+const HKReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "HKReportTemplatesPage");
+const CHReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "CHReportTemplatesPage");
+const BEReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "BEReportTemplatesPage");
+const FRReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "FRReportTemplatesPage");
+const ITReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "ITReportTemplatesPage");
+const JPReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "JPReportTemplatesPage");
+const MYReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "MYReportTemplatesPage");
+const NZReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "NZReportTemplatesPage");
+const PLReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "PLReportTemplatesPage");
+const SAReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "SAReportTemplatesPage");
+const ZAReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "ZAReportTemplatesPage");
+const AEReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "AEReportTemplatesPage");
+const ESReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplates"), "ESReportTemplatesPage");
+const RegisterPage = lazyPage(() => import("./pages/RegisterPage"));
+const GoogleCallbackPage = lazyPage(() => import("./pages/GoogleCallbackPage"));
+const TrialSignupPage = lazyPage(() => import("./pages/TrialSignupPage"));
+const RegistrationSuccessPage = lazyPage(() => import("./pages/RegistrationSuccessPage"));
+const ForgotPasswordPage = lazyPage(() => import("./pages/ForgotPasswordPage"));
+const ResetPasswordPage = lazyPage(() => import("./pages/ResetPasswordPage"));
+const PublicFormPage = lazyPage(() => import("./pages/PublicFormPage"));
+const PublicPayslipsPage = lazyPage(() => import("./pages/PublicPayslipsPage"));
+const DashboardPage = lazyPage(() => import("./pages/DashboardPage"));
+const UsersPage = lazyPage(() => import("./pages/UsersPage"));
+const OrganizationsPage = lazyPage(() => import("./pages/OrganizationsPage"));
+const SettingsPage = lazyPage(() => import("./pages/SettingsPage"));
+const PolicyConfigPage = lazyPage(() => import("./pages/PolicyConfigPage"));
+const CompliancePage = lazyPage(() => import("./pages/CompliancePage"));
+const EngineFallbackDefaultsPage = lazyPage(() => import("./pages/EngineFallbackDefaultsPage"));
+const RtiFormsPage = lazyPage(() => import("./pages/RtiFormsPage"));
+const TestCertificationPage = lazyPage(() => import("./pages/TestCertificationPage"));
+const HotfixActivationsPage = lazyPage(() => import("./pages/HotfixActivationsPage"));
+const CaribbeanCompliancePage = lazyPage(() => import("./pages/CaribbeanCompliancePage"));
+const StatutoryRatesPage = lazyPage(() => import("./pages/StatutoryRatesPage"));
+const ReportTemplatesPage = lazyPage(() => import("./pages/ReportTemplatesPage"));
+const FundingPaymentsPage = lazyPage(() => import("./pages/SuperAdmin/FundingPaymentsPage"));
+const ReportsPage = lazyPage(() => import("./pages/ReportsPage"));
+const ZoikoPayrollModule = lazyPage(() => import("./modules/payroll"));
+const OrgAdminOrganizationPage = lazyPage(() => import("./modules/organization-admin/OrganizationPage"));
+const AssistAdminPage = lazyPage(() => import("./modules/assist/AssistAdminPage"));
+const TeamPage = lazyPage(() => import("./modules/organization-admin/TeamPage"));
+const SubscriptionPage = lazyPage(() => import("./modules/organization-admin/SubscriptionPage"));
+const PlanSelectionPage = lazyPage(() => import("./pages/PlanSelectionPage"));
+const PlanReviewPage = lazyPage(() => import("./pages/PlanReviewPage"));
+const CheckoutSuccessPage = lazyPage(() => import("./pages/CheckoutSuccessPage"));
+const CheckoutCancelPage = lazyPage(() => import("./pages/CheckoutCancelPage"));
+const PlansEntitlementsPage = lazyPage(() => import("./pages/SuperAdmin/PlansEntitlementsPage"));
+const RevenueCollectionsPage = lazyPage(() => import("./pages/SuperAdmin/RevenueCollectionsPage"));
+const AlertsIncidentsPage = lazyPage(() => import("./pages/SuperAdmin/AlertsIncidentsPage"));
+const SubscriptionsBillingPage = lazyPage(() => import("./pages/SuperAdmin/SubscriptionsBillingPage"));
+const OrderFormsPage = lazyPage(() => import("./pages/SuperAdmin/OrderFormsPage"));
+const PayrollRunsMonitorPage = lazyPage(() => import("./pages/SuperAdmin/PayrollRunsMonitorPage"));
+const FilingsRemittancesPage = lazyPage(() => import("./pages/SuperAdmin/FilingsRemittancesPage"));
+const ExceptionsReconciliationPage = lazyPage(() => import("./pages/SuperAdmin/ExceptionsReconciliationPage"));
+const ServiceHealthPage = lazyPage(() => import("./pages/SuperAdmin/ServiceHealthPage"));
+const IntegrationsPage = lazyPage(() => import("./pages/SuperAdmin/IntegrationsPage"));
+const SecurityAuditPage = lazyPage(() => import("./pages/SuperAdmin/SecurityAuditPage"));
+const SupportAccessPage = lazyPage(() => import("./pages/SuperAdmin/SupportAccessPage"));
+const OrganizationSupportAccessPage = lazyPage(() => import("./modules/organization-admin/SupportAccessPage"));
+const ScopePage = lazyPage(() => import("./modules/organization-admin/ScopePage"));
+const AuditExplorerPage = lazyPage(() => import("./pages/SuperAdmin/AuditExplorerPage"));
+const PrivilegedInventoryPage = lazyPage(() => import("./pages/SuperAdmin/PrivilegedInventoryPage"));
+const MachineClientsPage = lazyPage(() => import("./pages/SuperAdmin/MachineClientsPage"));
+const PrivacyAssurancePage = lazyPage(() => import("./pages/SuperAdmin/PrivacyAssurancePage"));
+const SecurityActivityPage = lazyPage(() => import("./modules/organization-admin/SecurityActivityPage"));
+const ApiClientsPage = lazyPage(() => import("./modules/organization-admin/ApiClientsPage"));
+const DataGovernancePage = lazyPage(() => import("./modules/organization-admin/DataGovernancePage"));
+const SecuritySettingsPage = lazyPage(() => import("./pages/SecuritySettingsPage"));
+const SupportSessionPage = lazyPage(() => import("./pages/SupportSessionPage"));
+const EmployerStatutoryPage = lazyPage(() => import("./modules/payroll/EmployerStatutory/EmployerStatutoryPage"));
 // ZP-PRIV: JIT Support Access, MFA, tenant scoping, tenant-run statutory config.
-import SupportAccessPage from "./pages/SuperAdmin/SupportAccessPage";
-import OrganizationSupportAccessPage from "./modules/organization-admin/SupportAccessPage";
-import ScopePage from "./modules/organization-admin/ScopePage";
-import AuditExplorerPage from "./pages/SuperAdmin/AuditExplorerPage";
-import PrivilegedInventoryPage from "./pages/SuperAdmin/PrivilegedInventoryPage";
-import MachineClientsPage from "./pages/SuperAdmin/MachineClientsPage";
-import PrivacyAssurancePage from "./pages/SuperAdmin/PrivacyAssurancePage";
-import SecurityActivityPage from "./modules/organization-admin/SecurityActivityPage";
-import ApiClientsPage from "./modules/organization-admin/ApiClientsPage";
-import DataGovernancePage from "./modules/organization-admin/DataGovernancePage";
-import SecuritySettingsPage from "./pages/SecuritySettingsPage";
-import SupportSessionPage from "./pages/SupportSessionPage";
-import EmployerStatutoryPage from "./modules/payroll/EmployerStatutory/EmployerStatutoryPage";
 
 function LandingRedirect() {
   const user = JSON.parse(localStorage.getItem("zoiko_payroll_user") || "null");
@@ -125,6 +179,7 @@ export default function App() {
   return (
     <>
       <PageTitleUpdater />
+      <Suspense fallback={<PageLoading />}>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/auth/google/callback" element={<GoogleCallbackPage />} />
@@ -562,6 +617,7 @@ export default function App() {
       </Route>
       <Route path="*" element={<LandingRedirect />} />
     </Routes>
+    </Suspense>
     </>
   );
 }

@@ -454,9 +454,19 @@ def employer_statutory_contributions(ctx) -> dict:
     # ships behind a rollout gate rather than changing live withholding
     # the moment it merges.
     pf_wage_base = pf_base_pre_ceiling
-    if "IN" in _IN_PF_WAGE_CEILING_ENABLED_COUNTRIES:
+    # The organisation's Payroll Policy "PF on full Basic" switch (default
+    # off) lifts the cap: 12% of the full Basic, employee and employer alike.
+    # EPS and EDLI below keep their own ceilings either way.
+    if "IN" in _IN_PF_WAGE_CEILING_ENABLED_COUNTRIES and not getattr(ctx, "pf_on_full_basic", False):
         pf_ceiling = resolve_jurisdiction_parameter(rate_map, "pf_wage_ceiling", _IN_PF_WAGE_CEILING, country="IN")
         pf_wage_base = min(pf_base_pre_ceiling, pf_ceiling)
+    # EPS and EDLI are always on wages up to the statutory ceiling. With PF on
+    # the full Basic their base stays capped even when the pack has no own
+    # eps/edli ceiling row; with the switch off this is pf_wage_base, as before.
+    scheme_wage_base = pf_wage_base
+    if getattr(ctx, "pf_on_full_basic", False):
+        scheme_wage_base = min(pf_wage_base, resolve_jurisdiction_parameter(
+            rate_map, "pf_wage_ceiling", _IN_PF_WAGE_CEILING, country="IN"))
     employee_pf = _round2(pf_wage_base * (pf_rate.employee_rate_pct / 100)) if pf_rate and pf_rate.employee_rate_pct else Decimal("0")
     employer_pf = _round2(pf_wage_base * (pf_rate.employer_rate_pct / 100)) if pf_rate and pf_rate.employer_rate_pct else Decimal("0")
 
@@ -475,9 +485,9 @@ def employer_statutory_contributions(ctx) -> dict:
     employer_eps = Decimal("0")
     if eps_rate_row and eps_rate_row.employer_rate_pct:
         eps_ceiling_row = rate_map.get("eps_wage_ceiling")
-        eps_wage_base = pf_wage_base
+        eps_wage_base = scheme_wage_base
         if eps_ceiling_row and eps_ceiling_row.flat_amount:
-            eps_wage_base = min(pf_wage_base, eps_ceiling_row.flat_amount)
+            eps_wage_base = min(scheme_wage_base, eps_ceiling_row.flat_amount)
         uncapped_eps = _round2(eps_wage_base * (eps_rate_row.employer_rate_pct / 100))
         employer_eps = min(employer_pf, uncapped_eps)
     employer_pf_residual = employer_pf - employer_eps
@@ -490,9 +500,9 @@ def employer_statutory_contributions(ctx) -> dict:
     employer_edli = Decimal("0")
     if edli_rate_row and edli_rate_row.employer_rate_pct:
         edli_ceiling_row = rate_map.get("edli_wage_ceiling")
-        edli_wage_base = pf_wage_base
+        edli_wage_base = scheme_wage_base
         if edli_ceiling_row and edli_ceiling_row.flat_amount:
-            edli_wage_base = min(pf_wage_base, edli_ceiling_row.flat_amount)
+            edli_wage_base = min(scheme_wage_base, edli_ceiling_row.flat_amount)
         employer_edli = _round2(edli_wage_base * (edli_rate_row.employer_rate_pct / 100))
 
     esi_rate = rate_map.get("esi")

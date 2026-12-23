@@ -1,8 +1,4 @@
-import pdfMake from "pdfmake/build/pdfmake";
-import pdfFonts from "pdfmake/build/vfs_fonts";
 import { getCurrencyInfo } from "../../../utils/currency";
-
-pdfMake.vfs = pdfFonts.pdfMake ? pdfFonts.pdfMake.vfs : pdfFonts.vfs;
 
 // Shared pdfMake building blocks, kept from the retired per-report
 // generators below (removed: generateAnnualTaxSummary/generateTDSReport/
@@ -105,8 +101,4 @@ export function dataRow(cells, colWidths, isEven, aligns) {
     fillColor: isEven ? "#F8F7F4" : WHITE,
     margin: [3, 3, 3, 3],
   }));
-}
-
-export function generateAndDownload(docDefinition, filename) {
-  pdfMake.createPdf(docDefinition).download(filename);
 }

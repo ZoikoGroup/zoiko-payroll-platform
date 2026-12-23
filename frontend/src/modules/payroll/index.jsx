@@ -1,19 +1,22 @@
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { X } from "lucide-react";
 import { ToastProvider, useToast } from "../../context/ToastContext";
 import { PayrollSetupProvider } from "./PayrollSetupContext";
 import { EntitledCountriesProvider } from "./EntitledCountriesContext";
 
-import DashboardPage  from "./DashBoards/DashboardPage";
-import EmployeeList   from "./Payroll_Employees/EmployeeListPage";
-import PayrollRunsPage from "./PayRollRuns/PayrollRunsPage";
-import PayslipsPage   from "./PaySlips/PayslipsPage";
-import CompliancePage from "./Compliances/CompliancePage";
-import AttendancePage from "./Attendance/AttendancePage";
-import PayrollLeavesPage from "./Attendance/Payroll_Leaves";
-import ReportsPage from "./Reports/ReportsPage";
-import PayrollPolicyPage from "./PayrollPolicy/PayrollPolicyPage";
+import { lazyPage, PageLoading } from "../../components/LazyPage";
+
+// Each page loads on first visit (see components/LazyPage).
+const DashboardPage = lazyPage(() => import("./DashBoards/DashboardPage"));
+const EmployeeList = lazyPage(() => import("./Payroll_Employees/EmployeeListPage"));
+const PayrollRunsPage = lazyPage(() => import("./PayRollRuns/PayrollRunsPage"));
+const PayslipsPage = lazyPage(() => import("./PaySlips/PayslipsPage"));
+const CompliancePage = lazyPage(() => import("./Compliances/CompliancePage"));
+const AttendancePage = lazyPage(() => import("./Attendance/AttendancePage"));
+const PayrollLeavesPage = lazyPage(() => import("./Attendance/Payroll_Leaves"));
+const ReportsPage = lazyPage(() => import("./Reports/ReportsPage"));
+const PayrollPolicyPage = lazyPage(() => import("./PayrollPolicy/PayrollPolicyPage"));
 
 const pageMap = (navigate) => ({
   "/payroll":                <DashboardPage onNewPayrollRun={() => navigate("/payroll/payroll-runs")} />,
@@ -54,7 +57,7 @@ function PayrollLayout({ children }) {
   return (
     <div className="flex h-full min-h-screen bg-background font-sans relative transition-colors duration-200">
 
-      <div className="flex-1 overflow-auto">{children}</div>
+      <div className="flex-1 overflow-auto"><Suspense fallback={<PageLoading />}>{children}</Suspense></div>
 
       {/* Always-mounted live region: toasts are announced; errors assertively. */}
       <div className="fixed bottom-5 right-5 z-[9999] flex flex-col gap-2 max-w-sm w-full" aria-live="polite" aria-relevant="additions">

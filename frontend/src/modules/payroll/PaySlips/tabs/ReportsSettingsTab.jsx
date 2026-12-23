@@ -69,8 +69,8 @@ function ReportsPanel({ data }) {
       const rows = await listPayslips(period ? { period } : {});
       if (!rows.length) { addToast?.("No payslips for this period.", "info"); return; }
       if (kind === "csv") exportToCsv(columns, rows, `${name}.csv`);
-      if (kind === "xlsx") exportToExcel(columns, rows, `${name}.xlsx`, "Payslips");
-      if (kind === "pdf") exportToPdf("Payslip register", columns, rows, `${name}.pdf`);
+      if (kind === "xlsx") await exportToExcel(columns, rows, `${name}.xlsx`, "Payslips");
+      if (kind === "pdf") await exportToPdf("Payslip register", columns, rows, `${name}.pdf`);
     } catch (err) {
       addToast?.(err.message || "The register could not be exported.", "error");
     } finally {

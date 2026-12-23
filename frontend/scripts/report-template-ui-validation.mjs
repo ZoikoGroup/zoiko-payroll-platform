@@ -454,6 +454,19 @@ check("Belgium maps release-readiness to its Release Readiness tab",
   check("status line never shows a PAN, only on file / missing", !/\.pan\b|panNumber/.test(statusSrc));
 }
 
+// Org Admin Reports: Void and the generate → preview / History refresh path.
+{
+  const history = read("modules/payroll/Reports/GeneratedReportsHistoryTable.jsx");
+  const page = read("modules/payroll/Reports/ReportsPage.jsx");
+  check("Void is offered only to payroll operators", history.includes("const canVoid = canOperatePayroll(role)")
+    && history.includes('canVoid && r.status !== "Void" && ('));
+  check("Void sends the reason the user typed, then reloads History", history.includes("await voidGeneratedReport(voiding.id, reason)")
+    && /<ConfirmDialog[\s\S]*?\breason\b[\s\S]*?\/>/.test(history));
+  check("Built-in generating panels receive onGenerated", ["INForm138Panel", "CAPd7aPanel", "USForm941Panel", "USForm940Panel"]
+    .every((p) => page.includes(`(props) => <${p} {...props} />`))
+    && ["CAPd7aPanel", "USForm941Panel", "USForm940Panel"].every((p) => read(`modules/payroll/Reports/${p}.jsx`).includes("onGenerated?.(generated)")));
+}
+
 
 if (failures.length) {
   console.error(`report-template UI validation: ${failures.length} failed, ${passed} passed`);

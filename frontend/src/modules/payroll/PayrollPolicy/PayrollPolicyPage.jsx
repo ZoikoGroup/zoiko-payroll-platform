@@ -684,6 +684,32 @@ export default function PayrollPolicyPage() {
             </div>
           </div>
 
+          {/* India PF wage base (policy pf_on_full_basic). */}
+          <div className="mt-3 rounded-[12px] border border-border p-3" data-testid="pf-full-basic">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[13px] font-semibold text-foreground">PF on full Basic (India)</p>
+                <p className="text-[11px] text-foreground-muted mt-0.5">
+                  {policy.pfOnFullBasic
+                    ? "On: employee and employer PF are 12% of the full Basic (e.g. Basic ₹50,000 → PF ₹6,000 each). Pension (EPS) and EDLI stay on wages up to ₹15,000."
+                    : "Off (statutory minimum): employee and employer PF are 12% of Basic up to ₹15,000 (e.g. Basic ₹50,000 → PF ₹1,800 each; Basic ₹10,000 → PF ₹1,200)."}
+                  {" "}Applies to India employees from the next payroll run; approved payslips never change.
+                </p>
+              </div>
+              <Toggle
+                checked={!!policy.pfOnFullBasic}
+                disabled={saving}
+                onChange={() => {
+                  const next = !policy.pfOnFullBasic;
+                  const msg = next
+                    ? "Deduct PF on the full Basic? Employee and employer PF will rise for every India employee whose Basic is above ₹15,000, so their net pay will be lower from the next payroll run."
+                    : "Cap PF at Basic ₹15,000 again? Employee and employer PF will fall to at most ₹1,800 from the next payroll run.";
+                  if (window.confirm(msg)) handleSaveGeneral({ pfOnFullBasic: next });
+                }}
+              />
+            </div>
+          </div>
+
           </>
           )}
           {scope.showSalaryStructure && (

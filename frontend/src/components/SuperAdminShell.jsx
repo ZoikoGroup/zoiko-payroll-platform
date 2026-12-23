@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { PageLoading } from "./LazyPage";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   Menu,
@@ -481,7 +482,7 @@ export default function SuperAdminShell({ children }) {
         <div className={`transition-[padding] duration-200 ${sidebarOpen ? "sm:pl-72" : ""} ${collapsed ? "lg:pl-20" : "lg:pl-[272px]"}`}>
           <Header onOpenSidebar={() => setSidebarOpen(true)} onToggleCollapse={toggleCollapse} collapsed={collapsed} />
           <main className="w-full p-4 sm:p-6 lg:p-8">
-            <PageErrorBoundary resetKey={pathname}>{children}</PageErrorBoundary>
+            <PageErrorBoundary resetKey={pathname}><Suspense fallback={<PageLoading />}>{children}</Suspense></PageErrorBoundary>
           </main>
         </div>
 

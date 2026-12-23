@@ -2,11 +2,13 @@ import { Search } from "lucide-react";
 
 // Extracted from the search-icon + input combo hand-rolled in UsersPage —
 // applied consistently across every Super Admin list page's search box.
-export default function SearchInput({ value, onChange, placeholder = "Search…", className = "" }) {
+export default function SearchInput({ value, onChange, placeholder = "Search…", className = "", ariaLabel }) {
   return (
     <div className={`relative ${className}`}>
-      <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted" />
+      <Search size={15} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-foreground-muted" />
       <input
+        type="search"
+        aria-label={ariaLabel || placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
