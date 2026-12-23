@@ -4,11 +4,23 @@
 // this is the one reusable implementation for the new Super Admin Reports
 // module rather than a fourth copy.
 
-import * as XLSX from "xlsx";
-import pdfMake from "pdfmake/build/pdfmake";
-import pdfFonts from "pdfmake/build/vfs_fonts";
-
-pdfMake.vfs = pdfFonts.pdfMake ? pdfFonts.pdfMake.vfs : pdfFonts.vfs;
+// xlsx and pdfmake (with its embedded fonts, several MB) load on the first
+// Excel / PDF export, not with the page. exportToExcel / exportToPdf return a
+// promise that settles once the file has been handed to the browser.
+let pdfMakePromise = null;
+function loadPdfMake() {
+  if (!pdfMakePromise) {
+    pdfMakePromise = Promise.all([import("pdfmake/build/pdfmake"), import("pdfmake/build/vfs_fonts")])
+      .then(([pdfMakeModule, fontsModule]) => {
+        const pdfMake = pdfMakeModule.default || pdfMakeModule;
+        const fonts = fontsModule.default || fontsModule;
+        pdfMake.vfs = fonts.pdfMake ? fonts.pdfMake.vfs : fonts.vfs;
+        return pdfMake;
+      })
+      .catch((error) => { pdfMakePromise = null; throw error; });
+  }
+  return pdfMakePromise;
+}
 
 function cellValue(row, col) {
   const raw = typeof col.accessor === "function" ? col.accessor(row) : row[col.key];
@@ -34,7 +46,8 @@ export function exportToCsv(columns, rows, filename = "export.csv") {
   URL.revokeObjectURL(url);
 }
 
-export function exportToExcel(columns, rows, filename = "export.xlsx", sheetName = "Report") {
+export async function exportToExcel(columns, rows, filename = "export.xlsx", sheetName = "Report") {
+  const XLSX = await import("xlsx");
   const data = rows.map((row) => {
     const record = {};
     columns.forEach((c) => { record[c.label] = cellValue(row, c); });
@@ -46,7 +59,7 @@ export function exportToExcel(columns, rows, filename = "export.xlsx", sheetName
   XLSX.writeFile(workbook, filename);
 }
 
-export function exportToPdf(title, columns, rows, filename = "export.pdf") {
+export async function exportToPdf(title, columns, rows, filename = "export.pdf") {
   const body = [
     columns.map((c) => ({ text: c.label, style: "tableHeader" })),
     ...rows.map((row) => columns.map((c) => String(cellValue(row, c)))),
@@ -69,5 +82,6 @@ export function exportToPdf(title, columns, rows, filename = "export.pdf") {
     },
     defaultStyle: { fontSize: 8 },
   };
+  const pdfMake = await loadPdfMake();
   pdfMake.createPdf(docDefinition).download(filename);
 }

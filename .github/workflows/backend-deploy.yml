@@ -414,7 +414,16 @@ jobs:
             # Rollback copy of what is live right now:
             #   sudo rsync -a --delete "${FRONTEND_DIST_PATH}.previous/" "$FRONTEND_DIST_PATH/"
             sudo rsync -a --delete "$FRONTEND_DIST_PATH/" "${FRONTEND_DIST_PATH}.previous/"
-            sudo rsync -a --delete "$RELEASE/dist/" "$FRONTEND_DIST_PATH/"
+            # Pages load their own files on demand. A tab still open on the
+            # previous release asks for that release's file names, so old
+            # assets stay for a week: new assets go in first (never --delete),
+            # then index.html and the rest, then assets no release has used for
+            # 7 days are pruned (files of this release were just written).
+            sudo mkdir -p "$FRONTEND_DIST_PATH/assets"
+            sudo rsync -a "$RELEASE/dist/assets/" "$FRONTEND_DIST_PATH/assets/"
+            sudo rsync -a --delete --exclude '/assets/' "$RELEASE/dist/" "$FRONTEND_DIST_PATH/"
+            sudo find "$FRONTEND_DIST_PATH/assets" -type f -mtime +7 \
+              -exec sh -c 'test -e "$1/$(basename "$2")" || rm -f "$2"' _ "$RELEASE/dist/assets" {} \;
 
             cmp "$RELEASE/dist/index.html" "$FRONTEND_DIST_PATH/index.html"
             echo "--- live index.html now references:"
