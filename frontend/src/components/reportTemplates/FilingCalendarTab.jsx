@@ -4,7 +4,7 @@ import StatusPill from "../StatusPill";
 import Modal from "../Modal";
 import { useToast } from "../../context/ToastContext";
 import {
-  getFilingCalendarEntries, upsertFilingCalendarEntry, setFilingCalendarEntryStatus,
+  getFilingCalendarEntries, upsertFilingCalendarEntry,
 } from "../../service/superAdminService";
 import { inputClass, labelClass } from "../jurisdiction/constants";
 import { STATUS_PILL_MAP } from "./constants";
@@ -68,18 +68,15 @@ export default function FilingCalendarTab({ template, editable }) {
     }
   }
 
-  async function handleActivate(entry) {
-    try {
-      await setFilingCalendarEntryStatus(entry.id, "Active");
-      addToast?.("Entry activated.", "success");
-      load();
-    } catch (err) {
-      addToast?.(err.message || "Failed to activate — supersede the existing Active entry for this period first.", "error");
-    }
-  }
-
   return (
     <div className="space-y-3">
+      {/* Due dates go live with the template (backend activate_filing_calendar_for):
+          no per-date activation step. */}
+      <p className="text-[11px] text-foreground-muted" data-testid="calendar-follows-template">
+        {template.status === "Active"
+          ? "These due dates are live because this report template is Active. A date added now is live at once."
+          : "These due dates go live automatically when this report template is made Active."}
+      </p>
       {editable && (
         <div className="flex justify-end">
           <button
@@ -113,11 +110,6 @@ export default function FilingCalendarTab({ template, editable }) {
               <div className="flex items-center gap-3">
                 <span className="text-foreground-secondary">Due {entry.dueDate}</span>
                 <StatusPill status={STATUS_PILL_MAP[entry.status] || "pending"} label={entry.status} />
-                {editable && entry.status === "Draft" && (
-                  <button onClick={() => handleActivate(entry)} className="rounded-md border border-border px-2 py-1 text-[11px] font-semibold text-foreground-secondary hover:bg-surface-muted">
-                    Activate
-                  </button>
-                )}
               </div>
             </div>
           ))}

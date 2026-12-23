@@ -230,10 +230,27 @@ def test_uk_p11d_and_canada_due_dates_are_seeded_as_draft_with_their_source(db):
     assert "Pending verification" in rows[("CA", "RL1", "ANNUAL")]["variation"]
     assert "Pending" not in rows[("CA", "PD7A", "2026-01")]["variation"]
 
+    # Each report has a (Draft) template, so its dates wait as Draft until that template
+    # is Active (2026-12-23: dates go live with their template, not one by one).
+    from app.modules.payroll import service as payroll_service
+    from app.modules.payroll.schemas import ReportTemplateUpsert
+    for country, report_type, year in {(c, t, r["reportingYear"]) for (c, t, _k), r in rows.items()}:
+        payroll_service.upsert_report_template(db, ReportTemplateUpsert(
+            templateKey=f"{country}-{report_type}-CAL", name=report_type, reportType=report_type,
+            jurisdictionCountry=country, reportingYear=year))
     seed_uk_ca_calendars(db)
     seed_uk_ca_calendars(db)
     seeded = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country.in_(("UK", "CA"))).all()
     assert len(seeded) == 31 and {r.status for r in seeded} == {"Draft"}
+    # Without a template at all a date is live at once, and reseeding still adds nothing.
+    db.query(StatutoryFilingCalendar).delete()
+    from app.modules.payroll.models import ReportTemplate
+    db.query(ReportTemplate).delete()
+    db.commit()
+    seed_uk_ca_calendars(db)
+    seed_uk_ca_calendars(db)
+    live = db.query(StatutoryFilingCalendar).filter(StatutoryFilingCalendar.jurisdiction_country.in_(("UK", "CA"))).all()
+    assert len(live) == 31 and {r.status for r in live} == {"Active"}
     assert all(r.source_document_id for r in seeded)
     urls = {db.get(SourceArtifact, r.source_document_id).source_url for r in seeded}
     assert "https://www.gov.uk/employer-reporting-expenses-benefits/deadlines" in urls

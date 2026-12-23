@@ -13266,6 +13266,11 @@ def _set_report_template_status(
     row.updated_by_id = actor_id
     db.commit()
     db.refresh(row)
+    if status == "Active":
+        # The template's due dates go live with it (no per-date activation step).
+        activate_filing_calendar_for(db, country=row.jurisdiction_country, state=row.jurisdiction_state,
+                                     report_type=row.report_type, actor_id=actor_id)
+        db.refresh(row)
     record_tax_audit(
         db, actor_id=actor_id, action="status_change", entity_type="report_template", entity_id=row.id,
         tax_version=row.version, old_value={"status": old_status},
@@ -13570,6 +13575,8 @@ def upsert_filing_calendar_entry(
             setattr(existing, k, v)
         existing.updated_by_id = actor_id
         db.commit()
+        activate_filing_calendar_for(db, country=existing.jurisdiction_country, state=existing.jurisdiction_state,
+                                     report_type=existing.report_type, actor_id=actor_id)
         db.refresh(existing)
         return existing
 
@@ -13585,14 +13592,75 @@ def upsert_filing_calendar_entry(
         .order_by(StatutoryFilingCalendar.created_at.desc())
         .first()
     )
+    # Re-sending exactly what an Active date already says (a seed run again) is not
+    # a correction: return it, so dates going live with their template never make
+    # the seed pile up Draft copies. Any difference still becomes a new version.
+    if previous is not None and previous.status == "Active" and all(
+            getattr(previous, k) == v for k, v in fields.items() if k != "status"):
+        return previous
     row = StatutoryFilingCalendar(
         previous_version_id=previous.id if previous else None,
         created_by_id=actor_id, updated_by_id=actor_id, **fields,
     )
     db.add(row)
     db.commit()
+    # A date added for a report whose template is already Active is live at once.
+    activate_filing_calendar_for(db, country=row.jurisdiction_country, state=row.jurisdiction_state,
+                                 report_type=row.report_type, actor_id=actor_id)
     db.refresh(row)
     return row
+
+
+def filing_calendar_follows_active_template(db: Session, row: StatutoryFilingCalendar) -> bool:
+    """True when a due date's report template is Active, so the date is live too
+    (2026-12-23: dates are no longer activated one by one). The template is the one
+    with the same country, state and report type for the same year; when no template
+    exists for that exact year, any year's template of that type (Hong Kong dates run
+    a year ahead of its templates). A date whose report type has no template at all
+    (India's monthly TDS deposit) has nothing to wait for and is live at once."""
+    templates = (db.query(ReportTemplate.status, ReportTemplate.reporting_year)
+                 .filter(ReportTemplate.jurisdiction_country == row.jurisdiction_country,
+                         ReportTemplate.jurisdiction_state == row.jurisdiction_state,
+                         ReportTemplate.report_type == row.report_type)
+                 .all())
+    if not templates:
+        return True
+    same_year = [t for t in templates if t.reporting_year == row.reporting_year]
+    return any(t.status == "Active" for t in (same_year or templates))
+
+
+def activate_filing_calendar_for(db: Session, *, country: str, state: Optional[str], report_type: str,
+                                 actor_id: Optional[int] = None) -> int:
+    """Turn every Draft due date of (country, state, report type) whose template is
+    now Active into Active, and return how many changed. A period that already has
+    an Active date keeps it (the Draft stays as it is), so this never creates two
+    Active dates for one period. Safe to call again: nothing left to do = 0."""
+    drafts = (db.query(StatutoryFilingCalendar)
+              .filter(StatutoryFilingCalendar.jurisdiction_country == country,
+                      StatutoryFilingCalendar.jurisdiction_state == state,
+                      StatutoryFilingCalendar.report_type == report_type,
+                      StatutoryFilingCalendar.status == "Draft")
+              .all())
+    changed = 0
+    for row in drafts:
+        if not filing_calendar_follows_active_template(db, row):
+            continue
+        taken = (db.query(StatutoryFilingCalendar.id)
+                 .filter(StatutoryFilingCalendar.id != row.id, StatutoryFilingCalendar.status == "Active",
+                         StatutoryFilingCalendar.jurisdiction_country == row.jurisdiction_country,
+                         StatutoryFilingCalendar.jurisdiction_state == row.jurisdiction_state,
+                         StatutoryFilingCalendar.report_type == row.report_type,
+                         StatutoryFilingCalendar.reporting_year == row.reporting_year,
+                         StatutoryFilingCalendar.period_key == row.period_key)
+                 .first())
+        if taken:
+            continue
+        row.status = "Active"
+        row.updated_by_id = actor_id
+        changed += 1
+    if changed:
+        db.commit()
+    return changed
 
 
 def set_filing_calendar_status(db: Session, entry_id: int, status: str, actor_id: Optional[int] = None) -> StatutoryFilingCalendar:

@@ -608,8 +608,17 @@ def test_certificate_pdf_rejects_aggregate_template(db, organization):
 
 # ── Phase 3: statutory filing calendar ────────────────────────────────────
 
+def _draft_template(db, report_type="FORM_138", country="IN", year="2026-27", key=None):
+    """A Draft template for a report type: its due dates then stay Draft until it is
+    Active (a date with no template at all is live at once, 2026-12-23)."""
+    return service.upsert_report_template(db, ReportTemplateUpsert(
+        templateKey=key or f"{country}-{report_type}-CAL-TEST", name=f"{report_type} calendar test",
+        reportType=report_type, jurisdictionCountry=country, reportingYear=year))
+
+
 def test_filing_calendar_seed_idempotent_and_overlap_guarded(db, organization):
     admin = _make_user(db, "filingadmin@test.example.com")
+    _draft_template(db)
 
     entry = service.upsert_filing_calendar_entry(
         db, FilingCalendarUpsert(
@@ -659,6 +668,7 @@ def test_filing_calendar_seed_idempotent_and_overlap_guarded(db, organization):
 def test_get_upcoming_filing_dates_for_org(db, organization):
     admin = _make_user(db, "filingadmin2@test.example.com")
     _make_company(db, organization.id, country="IN")
+    _draft_template(db)
 
     past = service.upsert_filing_calendar_entry(
         db, FilingCalendarUpsert(
@@ -3608,6 +3618,7 @@ def test_india_tds_due_dates_follow_rule_218_without_weekend_moves():
 def test_filing_calendar_upsert_saves_payment_date_variation_and_adjustment(db):
     from app.modules.payroll.schemas import FilingCalendarUpsert
 
+    _draft_template(db)
     base = dict(jurisdictionCountry="IN", reportType="FORM_138", reportingYear="2026-27", periodKey="Q3",
                 periodLabel="October-December")
     row = service.upsert_filing_calendar_entry(db, FilingCalendarUpsert(
@@ -4385,3 +4396,87 @@ def test_ca_t4a_slips_and_summary_from_contractor_payment_records(db, organizati
     pdf = uk_ca_form_pdf.uk_ca_form_pdf_bytes(db, organization.id, report)
     assert pdf.startswith(b"%PDF") and len(pdf) > 1500
     assert {"CA_RQ_RETURN", "CA_RL1_SUMMARY", "CA_CPP_EI_RECON", "CA_T4A", "CA_TD1_COMBINED"} <= set(uk_ca_form_pdf.FORMS)
+
+
+# ── Due dates follow their template (2026-12-23) ──────────────────────────
+
+def _cal(db, report_type="FORM_138", period="Q1", year="2026-27", country="IN", due=date(2026, 7, 31)):
+    return service.upsert_filing_calendar_entry(db, FilingCalendarUpsert(
+        jurisdictionCountry=country, reportType=report_type, reportingYear=year,
+        periodKey=period, periodLabel=f"{report_type} {period}", dueDate=due))
+
+
+def test_due_dates_go_live_when_their_template_is_active_and_not_before(db, organization):
+    creator = _make_user(db, "cal_follow_c@test.example.com")
+    approver = _make_user(db, "cal_follow_a@test.example.com")
+    draft = _draft_template(db, key="IN-FORM-138-CAL-FOLLOW")
+    q1, q2 = _cal(db, period="Q1"), _cal(db, period="Q2", due=date(2026, 10, 31))
+    assert (q1.status, q2.status) == ("Draft", "Draft")             # template still Draft
+    db.delete(draft)
+    db.commit()
+    template = _build_india_form_138_template(db, creator, approver)   # Published, then Active
+    assert template.status == "Active"
+    statuses = {r.period_key: r.status for r in service.list_filing_calendar(
+        db, country="IN", report_type="FORM_138", reporting_year="2026-27")}
+    assert statuses == {"Q1": "Active", "Q2": "Active"}
+    # A date added once the template is Active is live at once.
+    assert _cal(db, period="Q3", due=date(2027, 1, 31)).status == "Active"
+    # A period that already has an Active date keeps it; the new Draft waits.
+    corrected = _cal(db, period="Q1", due=date(2026, 8, 15))
+    assert corrected.status == "Draft" and corrected.previous_version_id == q1.id
+
+
+def test_due_dates_without_a_template_are_live_and_other_years_fall_back(db, organization):
+    # India's monthly TDS deposit has no template of its own: nothing to wait for.
+    assert _cal(db, report_type="IN_TDS_DEPOSIT", period="2026-04", due=date(2026, 5, 7)).status == "Active"
+    # Hong Kong dates run a year ahead of its templates: the other year's template decides.
+    hk = _draft_template(db, report_type="HK_IR56B", country="HK", year="2025/26", key="HK-IR56B-CAL-TEST")
+    row = _cal(db, report_type="HK_IR56B", country="HK", period="ANNUAL", year="2026/27", due=date(2027, 5, 31))
+    assert row.status == "Draft"
+    hk.status = "Active"
+    db.commit()
+    assert service.activate_filing_calendar_for(db, country="HK", state=None, report_type="HK_IR56B") == 1
+    db.refresh(row)
+    assert row.status == "Active"
+    assert service.activate_filing_calendar_for(db, country="HK", state=None, report_type="HK_IR56B") == 0
+
+
+def test_catch_up_migration_activates_dates_of_active_templates_once():
+    import importlib.util
+    from pathlib import Path
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = Path(__file__).resolve().parent.parent / "alembic" / "versions" / "d6a2b9e4f1c3_filing_calendar_follows_active_template.py"
+    spec = importlib.util.spec_from_file_location("calendar_follow_migration", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.down_revision == "c5f1a8d3e7b2"
+
+    engine = sa.create_engine("sqlite://")
+    with engine.connect() as connection:
+        connection.begin()
+        connection.execute(sa.text("CREATE TABLE payroll_report_templates (id INTEGER PRIMARY KEY, jurisdiction_country TEXT, "
+                                   "jurisdiction_state TEXT, report_type TEXT, reporting_year TEXT, status TEXT)"))
+        connection.execute(sa.text("CREATE TABLE payroll_statutory_filing_calendar (id INTEGER PRIMARY KEY, jurisdiction_country TEXT, "
+                                   "jurisdiction_state TEXT, report_type TEXT, reporting_year TEXT, period_key TEXT, status TEXT, "
+                                   "created_at TEXT)"))
+        connection.execute(sa.text(
+            "INSERT INTO payroll_report_templates VALUES (1,'UK',NULL,'EPS','2026-27','Active'),"
+            "(2,'UK',NULL,'P11D','2026-27','Published'),(3,'HK',NULL,'IR56B','2025/26','Active')"))
+        connection.execute(sa.text(
+            "INSERT INTO payroll_statutory_filing_calendar VALUES "
+            "(1,'UK',NULL,'EPS','2026-27','M01','Draft','2026-12-01'),"          # Active template -> Active
+            "(2,'UK',NULL,'EPS','2026-27','M02','Active','2026-12-01'),"         # already Active
+            "(3,'UK',NULL,'EPS','2026-27','M02','Draft','2026-12-02'),"          # period taken -> stays Draft
+            "(4,'UK',NULL,'P11D','2026-27','ANNUAL','Draft','2026-12-01'),"      # template only Published
+            "(5,'IN',NULL,'IN_TDS_DEPOSIT','2026-27','2026-04','Draft','2026-12-01'),"  # no template
+            "(6,'HK',NULL,'IR56B','2026/27','ANNUAL','Draft','2026-12-01')"))    # other year's Active template
+        module.op = Operations(MigrationContext.configure(connection))
+        module.upgrade()
+        module.upgrade()                                                        # second run changes nothing
+        rows = dict(connection.execute(sa.text("SELECT id, status FROM payroll_statutory_filing_calendar")).fetchall())
+        assert rows == {1: "Active", 2: "Active", 3: "Draft", 4: "Draft", 5: "Active", 6: "Active"}
+
