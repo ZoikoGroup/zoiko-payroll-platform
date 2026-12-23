@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { CalendarClock, ExternalLink, FileText, Loader2 } from "lucide-react";
+import { CalendarClock, ExternalLink, FileText } from "lucide-react";
+import { EmployeeSelect, Field, Notice, PrimaryButton, formatDate, inputClass, useCountryEmployees } from "./reportsUi";
 import {
   generateAuSuperstream,
   generateBsC10,
@@ -67,7 +68,7 @@ import {
   generatePrW3pr,
   generatePrWithholdingCertificate,
   generateReport,
-  getEmployees,
+  getApplicableReportTemplate,
 } from "../../../service/payrollService";
 import INForm138Panel from "./INForm138Panel";
 import INTdsLedgerPanel from "./INTdsLedgerPanel";
@@ -112,24 +113,7 @@ import { useIndiaRecordsOverview } from "./useIndiaRecordsOverview";
 //   generic_run / au_superstream  one finalized payroll run of this country
 //   dedicated                 generated from the country's own workspace
 
-const inputClass =
-  "w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200";
 const FINALIZED = ["Approved", "Authorized", "Paid", "Closed"];
-
-function Field({ label, children }) {
-  return (
-    <label className="block">
-      <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-widest text-foreground-muted">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-function formatDueDate(iso) {
-  if (!iso) return "";
-  const d = new Date(`${iso}T00:00:00`);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-}
 
 // Upcoming due dates first; once all have passed, the latest ones.
 function upcomingDueDates(calendar = [], year, limit = 4) {
@@ -149,9 +133,9 @@ function DueDates({ calendar, year }) {
       {rows.map((r) => (
         <span key={`${r.reportingYear}-${r.periodKey}`} className="inline-flex items-center gap-1.5 rounded-full bg-warning/10 px-2.5 py-1 text-[11px] font-semibold text-foreground">
           <CalendarClock size={12} className="text-warning" />
-          {r.periodLabel || r.periodKey}: due {formatDueDate(r.dueDate)}
-          {r.paymentDueDate ? ` · pay by ${formatDueDate(r.paymentDueDate)}` : ""}
-          {r.originalDueDate ? ` (extended from ${formatDueDate(r.originalDueDate)})` : ""}
+          {r.periodLabel || r.periodKey}: due {formatDate(r.dueDate)}
+          {r.paymentDueDate ? ` · pay by ${formatDate(r.paymentDueDate)}` : ""}
+          {r.originalDueDate ? ` (extended from ${formatDate(r.originalDueDate)})` : ""}
         </span>
       ))}
     </div>
@@ -160,24 +144,11 @@ function DueDates({ calendar, year }) {
 
 function Result({ status, message }) {
   if (!message) return null;
-  return (
-    <p className={`mt-3 rounded-[12px] px-3.5 py-2.5 text-[12px] ${status === "error" ? "bg-error/10 text-error" : "bg-success/10 text-success"}`}>
-      {message}
-    </p>
-  );
+  return <div className="mt-3"><Notice tone={status === "error" ? "error" : "success"}>{message}</Notice></div>;
 }
 
 function GenerateButton({ busy, disabled, onClick, label }) {
-  return (
-    <button
-      onClick={onClick}
-      disabled={busy || disabled}
-      className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
-    >
-      {busy && <Loader2 size={14} className="animate-spin" />}
-      {busy ? "Generating…" : label}
-    </button>
-  );
+  return <PrimaryButton busy={busy} busyLabel="Generating…" disabled={disabled} onClick={onClick}>{label}</PrimaryButton>;
 }
 
 function useYear(form) {
@@ -209,6 +180,25 @@ function RunFormPanel({ form, country, runs, onGenerated }) {
   const [status, setStatus] = useState("idle");
   const [message, setMessage] = useState("");
 
+  // Before Generate: does this year's template fit the chosen run (country,
+  // finalized, period)? The server checks again when generating.
+  const [check, setCheck] = useState({ key: "", validation: null, error: "" });
+  const checkKey = runId && selected ? `${selected.templateId}:${runId}` : "";
+  useEffect(() => {
+    if (!checkKey) return undefined;
+    let cancelled = false;
+    getApplicableReportTemplate({ reportingYear: year, reportType: form.reportType, payrollRunId: runId, country: form.country || country })
+      .then(
+        (res) => !cancelled && setCheck({ key: checkKey, validation: res?.validation || null, error: "" }),
+        (err) => !cancelled && setCheck({ key: checkKey, validation: null, error: err?.message || "The template could not be checked." }),
+      );
+    return () => { cancelled = true; };
+  }, [checkKey, year, form.reportType, form.country, runId, country]);
+  const checking = Boolean(checkKey) && check.key !== checkKey;
+  const validation = check.key === checkKey ? check.validation : null;
+  const checkError = check.key === checkKey ? check.error : "";
+  const fits = !validation || (validation.jurisdictionMatch && validation.runFinalized && validation.periodMatch && validation.templatePublished);
+
   async function handleGenerate() {
     setStatus("generating");
     setMessage("");
@@ -232,15 +222,24 @@ function RunFormPanel({ form, country, runs, onGenerated }) {
         <YearSelect years={years} year={year} setYear={setYear} />
         <Field label="Period (finalized payroll run)">
           <select className={inputClass} value={runId} onChange={(e) => setRunId(e.target.value)}>
-            <option value="">{countryRuns.length ? "Select a run…" : "No finalized runs for this country"}</option>
+            <option value="">{countryRuns.length ? "Select a run…" : "No finalized runs for this country yet"}</option>
             {countryRuns.map((r) => (
               <option key={r.id} value={r.id}>{r.period || r.runCode} · {r.runCode} · {r.status}</option>
             ))}
           </select>
         </Field>
       </div>
+      {checking && <p className="mt-3 text-[12px] text-foreground-muted">Checking the {year} template against this run…</p>}
+      {validation && !fits && (
+        <div className="mt-3 space-y-1.5">
+          {(validation.reasons || ["This template does not fit the chosen run."]).map((reason) => (
+            <Notice key={reason} tone="warning">{reason}</Notice>
+          ))}
+        </div>
+      )}
+      {checkError && <div className="mt-3"><Notice tone="info">The template could not be checked first ({checkError}). Generating still checks it.</Notice></div>}
       <div className="mt-4 flex justify-end">
-        <GenerateButton busy={status === "generating"} disabled={!runId || !selected} onClick={handleGenerate} label={`Generate ${form.name}`} />
+        <GenerateButton busy={status === "generating"} disabled={!runId || !selected || checking || !fits} onClick={handleGenerate} label={`Generate ${form.name}`} />
       </div>
       <Result status={status} message={message} />
     </>
@@ -254,21 +253,14 @@ const IN_TAB_FOR_FORM = { in_form_122: "declaration", in_form_124: "claims", in_
 
 function EmployeeFormPanel({ form, country, onGenerated }) {
   const { years, year, setYear, selected } = useYear(form);
-  const [employees, setEmployees] = useState(null);
+  const employeeState = useCountryEmployees(country);
+  const employees = employeeState.data;
   const [employeeId, setEmployeeId] = useState("");
   const [status, setStatus] = useState("idle");
   const [message, setMessage] = useState("");
   const isIndia = country === "IN" && IN_STATUS_FORMS.includes(form.generator);
   const india = useIndiaRecordsOverview(year, isIndia);
   const [managing, setManaging] = useState(null);   // employee opened from the import summary
-
-  useEffect(() => {
-    let cancelled = false;
-    getEmployees({ limit: 1000 }).then((list) => {
-      if (!cancelled) setEmployees(list.filter((e) => (e.countryCode || "").toUpperCase() === country));
-    });
-    return () => { cancelled = true; };
-  }, [country]);
 
   async function handleGenerate() {
     setStatus("generating");
@@ -312,16 +304,8 @@ function EmployeeFormPanel({ form, country, onGenerated }) {
     <>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <YearSelect years={years} year={year} setYear={setYear} />
-        <Field label="Employee">
-          <select className={inputClass} value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} disabled={employees == null}>
-            <option value="">
-              {employees == null ? "Loading employees…" : employees.length ? "Select an employee…" : "No employees in this country"}
-            </option>
-            {(employees || []).map((e) => (
-              <option key={e.id} value={e.id}>{e.name}{e.employeeCode ? ` (${e.employeeCode})` : ""}</option>
-            ))}
-          </select>
-        </Field>
+        <EmployeeSelect employees={employees} value={employeeId} onChange={setEmployeeId}
+          loading={employeeState.loading} error={employeeState.error} />
       </div>
       {isIndia && (
         <IndiaEmployeeRecordsStatus form={form.generator} taxYear={year} employeeId={employeeId} overview={india.overview} onChanged={india.reload} />
@@ -601,8 +585,7 @@ export default function StatutoryFormPanel({ form, country, countryName, runs = 
             <YearSelect years={form.years.map((y) => y.reportingYear)} year={year} setYear={setYear} />
           </div>
           <p className="mt-3 text-[12px] text-foreground-secondary">
-            {form.name} has its own {countryName} generator with statutory checks that a payroll-register report
-            cannot apply. Generate it from the {countryName} compliance centre.
+            {form.name} is generated in {countryName} Compliance, where its own statutory checks run.
           </p>
           <Link to="/payroll/compliances" className="mt-3 inline-flex items-center gap-1.5 text-[13px] font-semibold text-primary hover:underline">
             Open Compliance <ExternalLink size={13} />

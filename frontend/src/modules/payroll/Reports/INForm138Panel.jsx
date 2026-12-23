@@ -3,14 +3,13 @@ import {
   getApplicableReportTemplate, generateIndiaForm138,
   listIndiaForm138Filings, recordIndiaForm138Filing, reverseIndiaForm138Filing,
 } from "../../../service/payrollService";
+import ConfirmDialog from "../../../components/ConfirmDialog";
+import { Field, Notice, PrimaryButton, cardClass, formatDate, formatMoney, inputClass, sectionTitleClass } from "./reportsUi";
 
 // India Form 138 — quarterly salary TDS statement (ZP-TAX-IN-2026-27-001
 // §6.2/§6.3, successor to Form 24Q), gap-closure Phase E, 2026-09-10.
 // Whole-quarter, employer-level, never tied to a single PayrollRun (a
-// quarter spans ~3 monthly runs) — same reasoning as UKEmployerChargesPanel
-// above for why this isn't folded into the run-scoped "Generate Report" tab.
-const inputClass =
-  "w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground placeholder:text-foreground-muted focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200";
+// quarter spans ~3 monthly runs), so it is not a run-based form.
 
 const QUARTERS = [
   { value: "Q1", label: "Q1 — April-June (due 31 Jul)" },
@@ -25,20 +24,6 @@ function currentIndiaTaxYear() {
   return `${startYear}-${String(startYear + 1).slice(-2)}`;
 }
 
-function Field({ label, children }) {
-  return (
-    <label className="block">
-      <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-widest text-foreground-muted">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-function formatDue(iso) {
-  if (!iso) return "";
-  const d = new Date(`${iso}T00:00:00`);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
-}
 
 // ── Filing record: the acknowledgement received for each quarter's statement.
 // Optional — nothing else waits for it. Form 130 shows the original (REGULAR)
@@ -50,7 +35,7 @@ function Form138FilingsSection({ taxYear, defaultQuarter }) {
   const [form, setForm] = useState({ ...EMPTY_FILING, quarter: defaultQuarter });
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [reversing, setReversing] = useState(null);   // { id, reason }
+  const [reversing, setReversing] = useState(null);   // the filing row being reversed
 
   useEffect(() => {
     let alive = true;
@@ -73,14 +58,15 @@ function Form138FilingsSection({ taxYear, defaultQuarter }) {
     }
   }
 
-  async function handleReverse() {
+  async function handleReverse(reason) {
     setSaving(true);
     setError("");
     try {
-      setData(await reverseIndiaForm138Filing(reversing.id, reversing.reason));
+      setData(await reverseIndiaForm138Filing(reversing.id, reason));
       setReversing(null);
     } catch (err) {
       setError(err.message || "Could not reverse this filing.");
+      setReversing(null);
     } finally {
       setSaving(false);
     }
@@ -88,8 +74,8 @@ function Form138FilingsSection({ taxYear, defaultQuarter }) {
 
   const rows = (data?.quarters || []).flatMap((q) => [q.regular, ...(q.corrections || [])].filter(Boolean));
   return (
-    <div className="rounded-[14px] border border-border bg-surface p-5" data-testid="form138-filings">
-      <h3 className="mb-1 text-[15px] font-bold text-foreground">Filing record — {taxYear}</h3>
+    <div className={cardClass} data-testid="form138-filings">
+      <h3 className={`mb-1 ${sectionTitleClass}`}>Filing record — {taxYear}</h3>
       <p className="mb-4 text-[12px] text-foreground-secondary">
         Optional. After filing a statement, record the receipt / token number from the acknowledgement. Form 130 shows
         the original statement&apos;s number for each quarter. A wrong entry is reversed, not edited.
@@ -98,7 +84,8 @@ function Form138FilingsSection({ taxYear, defaultQuarter }) {
         <table className="mb-4 w-full text-[12px]">
           <thead>
             <tr className="text-left text-[10px] font-bold uppercase tracking-widest text-foreground-muted">
-              <th className="py-1.5">Quarter</th><th>Statement</th><th>Receipt no.</th><th>Filed on</th><th />
+              <th scope="col" className="py-1.5">Quarter</th><th scope="col">Statement</th><th scope="col">Receipt no.</th>
+              <th scope="col">Filed on</th><th scope="col"><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border-light">
@@ -107,9 +94,9 @@ function Form138FilingsSection({ taxYear, defaultQuarter }) {
                 <td className="py-1.5 font-semibold text-foreground">{r.quarter}</td>
                 <td className="text-foreground-secondary">{r.statementType === "REGULAR" ? "Original" : "Correction"}</td>
                 <td className="font-mono text-foreground">{r.receiptNo}</td>
-                <td className="text-foreground-secondary">{formatDue(r.filingDate)}</td>
+                <td className="text-foreground-secondary">{formatDate(r.filingDate)}</td>
                 <td className="text-right">
-                  <button onClick={() => setReversing({ id: r.id, reason: "" })} className="text-[12px] font-semibold text-error hover:underline">
+                  <button type="button" onClick={() => setReversing(r)} className="text-[12px] font-semibold text-error hover:underline">
                     Reverse
                   </button>
                 </td>
@@ -118,21 +105,25 @@ function Form138FilingsSection({ taxYear, defaultQuarter }) {
           </tbody>
         </table>
       ) : (
-        data && <p className="mb-4 text-[12px] text-foreground-muted">No filing recorded for {taxYear}.</p>
+        data ? <p className="mb-4 text-[12px] text-foreground-muted">No filing recorded for {taxYear}.</p>
+          : !error && <p className="mb-4 text-[12px] text-foreground-muted">Loading the filing record…</p>
       )}
       {reversing && (
-        <div className="mb-4 flex gap-2">
-          <input className={inputClass} placeholder="Reason for the reversal" value={reversing.reason}
-                 onChange={(e) => setReversing((p) => ({ ...p, reason: e.target.value }))} />
-          <button onClick={handleReverse} disabled={saving || !reversing.reason.trim()}
-                  className="rounded-lg border border-error px-3 py-1.5 text-[12px] font-semibold text-error disabled:opacity-50">Confirm</button>
-          <button onClick={() => setReversing(null)} className="rounded-lg border border-border px-3 py-1.5 text-[12px] text-foreground-secondary">Cancel</button>
-        </div>
+        <ConfirmDialog
+          title={`Reverse the ${reversing.quarter} filing?`}
+          message={`Receipt ${reversing.receiptNo}. The entry stays on record as reversed.`}
+          confirmLabel="Reverse filing"
+          reason
+          reasonLabel="Reason for the reversal"
+          busy={saving}
+          onConfirm={handleReverse}
+          onClose={() => setReversing(null)}
+        />
       )}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Quarter">
           <select className={inputClass} value={form.quarter} onChange={(e) => setForm((p) => ({ ...p, quarter: e.target.value }))}>
-            {QUARTERS.map((q) => <option key={q.value} value={q.value}>{q.value}</option>)}
+            {QUARTERS.map((q) => <option key={q.value} value={q.value}>{q.label.split(" (")[0]}</option>)}
           </select>
         </Field>
         <Field label="Statement type">
@@ -150,12 +141,11 @@ function Form138FilingsSection({ taxYear, defaultQuarter }) {
         </Field>
       </div>
       <div className="mt-4 flex justify-end">
-        <button onClick={handleRecord} disabled={saving || !form.receiptNo.trim() || !form.filingDate}
-                className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50">
-          {saving ? "Saving…" : "Record filing"}
-        </button>
+        <PrimaryButton busy={saving && !reversing} busyLabel="Saving…" onClick={handleRecord} disabled={!form.receiptNo.trim() || !form.filingDate}>
+          Record filing
+        </PrimaryButton>
       </div>
-      {error && <p className="mt-3 rounded-[12px] bg-error/10 px-3.5 py-2.5 text-[12px] text-error">{error}</p>}
+      {error && <div className="mt-3"><Notice tone="error">{error}</Notice></div>}
     </div>
   );
 }
@@ -175,7 +165,7 @@ export default function INForm138Panel({ years = [], templates = [], filingCalen
   // chosen year when there is one.
   const quarters = useMemo(() => QUARTERS.map((q) => {
     const row = filingCalendar.find((c) => c.reportingYear === reportingYear && c.periodKey === q.value);
-    return row?.dueDate ? { ...q, label: `${q.label.split(" (")[0]} (due ${formatDue(row.dueDate)})` } : q;
+    return row?.dueDate ? { ...q, label: `${q.label.split(" (")[0]} (due ${formatDate(row.dueDate)})` } : q;
   }), [filingCalendar, reportingYear]);
   const due = filingCalendar.find((c) => c.reportingYear === reportingYear && c.periodKey === periodKey);
   const [status, setStatus] = useState("idle");
@@ -193,7 +183,7 @@ export default function INForm138Panel({ years = [], templates = [], filingCalen
         : (await getApplicableReportTemplate({ reportingYear, reportType: "FORM_138", country: "IN" })).template;
       if (!template) {
         setStatus("error");
-        setMessage(`No Published/Active Form 138 template found for ${reportingYear} — a Super Admin needs to author and activate one first (Compliance > India > Report Templates).`);
+        setMessage(`Form 138 is not set up for ${reportingYear} yet. Ask your platform administrator to publish the Form 138 template for this year.`);
         return;
       }
       const generated = await generateIndiaForm138({ reportTemplateId: template.id, reportingYear, periodKey });
@@ -208,15 +198,15 @@ export default function INForm138Panel({ years = [], templates = [], filingCalen
   }
 
   return (
-    <div className="max-w-xl space-y-4">
-      <div className="rounded-[14px] border border-border bg-surface p-5">
-        <h3 className="mb-1 text-[15px] font-bold text-foreground">Form 138 — Quarterly Salary TDS Statement</h3>
+    <div className="max-w-4xl space-y-4">
+      <div className={cardClass}>
+        <h3 className={`mb-1 ${sectionTitleClass}`}>Form 138 — Quarterly Salary TDS Statement</h3>
         <p className="mb-4 text-[12px] text-foreground-secondary">
-          One row per finalized (Approved/Authorized/Paid/Closed — never Draft/Review) India payslip whose pay date
-          falls in the quarter, the challans recorded in the TDS ledger below, and a reconciliation. Q4 adds the annual
-          salary annexure. Internal working report — file the statement through the Income Tax Department&apos;s utility.
+          Lists every approved India payslip paid in the quarter, the challans recorded in the TDS ledger below, and a
+          reconciliation. Q4 adds the annual salary annexure. This is a working report — file the statement through the
+          Income Tax Department&apos;s utility.
         </p>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Reporting year (India FY)">
             {years.length > 0 ? (
               <select className={inputClass} value={reportingYear} onChange={(e) => setReportingYear(e.target.value)}>
@@ -234,25 +224,16 @@ export default function INForm138Panel({ years = [], templates = [], filingCalen
         </div>
         {due?.dueDate && (
           <p className="mt-3 text-[12px] text-foreground-secondary" data-testid="form138-due-date">
-            Due date: <span className="font-semibold text-foreground">{formatDue(due.dueDate)}</span>
-            {due.paymentDueDate ? ` · payment due ${formatDue(due.paymentDueDate)}` : ""}
+            Due date: <span className="font-semibold text-foreground">{formatDate(due.dueDate)}</span>
+            {due.paymentDueDate ? ` · payment due ${formatDate(due.paymentDueDate)}` : ""}
           </p>
         )}
         <div className="mt-4 flex justify-end">
-          <button
-            onClick={handleGenerate} disabled={status === "generating"}
-            className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
-          >
-            {status === "generating" ? "Generating…" : "Generate Form 138"}
-          </button>
+          <PrimaryButton busy={status === "generating"} busyLabel="Generating…" onClick={handleGenerate}>Generate Form 138</PrimaryButton>
         </div>
-        {message && (
-          <p className={`mt-3 rounded-[12px] px-3.5 py-2.5 text-[12px] ${status === "error" ? "bg-error/10 text-error" : "bg-success/10 text-success"}`}>
-            {message}
-          </p>
-        )}
+        {message && <div className="mt-3"><Notice tone={status === "error" ? "error" : "success"}>{message}</Notice></div>}
         {result?.renderedData?.reconciliation && (
-          <div className="mt-3 grid grid-cols-3 gap-2 text-[12px]" data-testid="form138-reconciliation">
+          <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px]" data-testid="form138-reconciliation">
             {[
               ["TDS deducted", result.renderedData.reconciliation.employerTotalTds],
               ["Deposited", result.renderedData.reconciliation.deposited],
@@ -260,7 +241,7 @@ export default function INForm138Panel({ years = [], templates = [], filingCalen
             ].map(([label, value]) => (
               <div key={label} className="rounded-[10px] bg-surface-muted px-3 py-2">
                 <p className="text-[10px] font-bold uppercase tracking-widest text-foreground-muted">{label}</p>
-                <p className="font-semibold text-foreground">₹{Number(value ?? 0).toLocaleString("en-IN")}</p>
+                <p className="font-semibold text-foreground">{formatMoney(value ?? 0, "INR")}</p>
               </div>
             ))}
           </div>

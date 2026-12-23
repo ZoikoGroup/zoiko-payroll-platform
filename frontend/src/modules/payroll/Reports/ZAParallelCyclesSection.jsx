@@ -5,6 +5,10 @@ import {
 } from "../../../service/payrollService";
 import { card, useLoad } from "../../../components/jurisdiction/southAfrica/zaFormat";
 import { Table } from "../../../components/jurisdiction/southAfrica/zaShared";
+import ConfirmDialog from "../../../components/ConfirmDialog";
+import {
+  compactButton as btn, compactInput as input, compactPrimaryButton as btnPrimary, formatDate, formatMoney, statusLabel,
+} from "./reportsUi";
 
 // South Africa G6 parallel payroll cycles (ZP-ZA-ENG-001 §13; Phase 10; "ZA" —
 // "SA" is Saudi Arabia). An incumbent payroll's results for a committed run are
@@ -14,14 +18,13 @@ import { Table } from "../../../components/jurisdiction/southAfrica/zaShared";
 // recorded. Nothing here changes a payslip. ETI is not compared: it is never an
 // employee line.
 
-const input = "rounded-lg border border-border bg-surface px-2 py-1 text-[12px] text-foreground";
-const btn = "rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-foreground hover:bg-surface-muted disabled:opacity-40";
-const btnPrimary = "rounded-lg bg-primary px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-40";
 const labelCls = "flex flex-col gap-1 text-[11px] font-semibold text-foreground-muted";
 const CONCEPTS = [
   ["gross", "Gross"], ["paye", "PAYE"], ["uif_employee", "UIF (employee)"], ["uif_employer", "UIF (employer)"],
   ["sdl", "SDL"], ["other_deductions", "Other deductions"], ["net", "Net pay"],
 ];
+const CONCEPT_LABELS = Object.fromEntries(CONCEPTS);
+const zar = (v) => (v == null || v === "" ? "—" : formatMoney(v, "ZAR"));
 
 function useAction(onDone) {
   const [state, setState] = useState({ busy: false, error: null });
@@ -88,29 +91,30 @@ function ImportForm({ onImported }) {
 function ImportDetail({ importId, onChanged }) {
   const [data, error, loading, reload] = useLoad(() => getZaParallelImport(importId));
   const [reasons, setReasons] = useState({});
+  const [withdrawing, setWithdrawing] = useState(false);
   const [state, act] = useAction(() => { reload(); onChanged?.(); });
-  if (loading) return <p className="text-[12px] text-foreground-muted">Loading…</p>;
+  if (loading) return <p role="status" className="text-[12px] text-foreground-muted">Loading the cycle…</p>;
   if (error) return <p role="alert" className="text-[12px] text-error">{error}</p>;
   const open = data.status === "OPEN";
   return (
     <div className="mt-2 space-y-2" data-testid="za-parallel-detail">
       <p className="text-[12px] text-foreground">
-        {data.sourceLabel} · run #{data.payrollRunId} ({data.payDate}) · {data.matchedCount} matched,
-        {" "}{data.unmatchedCount} unmatched · materiality {data.materiality ? `R${data.materiality}` : "not recorded"}
+        {data.sourceLabel} · run #{data.payrollRunId} ({formatDate(data.payDate)}) · {data.matchedCount} matched,
+        {" "}{data.unmatchedCount} unmatched · materiality {data.materiality ? zar(data.materiality) : "not recorded"}
       </p>
       <p className={`text-[12px] ${data.clean ? "text-success" : "text-warning"}`} data-testid="za-parallel-clean">
         {data.clean ? "Clean — a second person may accept the cycle." : `Not clean: ${data.reason}`}
       </p>
       <Table rows={data.differences} empty="No differences." columns={[
         { label: "Employee", render: (d) => `#${d.employeeId}` },
-        { label: "Concept", key: "concept" },
-        { label: "Zoiko", key: "zoikoAmount" },
-        { label: "Incumbent", key: "incumbentAmount" },
-        { label: "Delta", key: "delta" },
-        { label: "Status", key: "status" },
+        { label: "Concept", render: (d) => CONCEPT_LABELS[d.concept] || statusLabel(d.concept) },
+        { label: "Zoiko", render: (d) => zar(d.zoikoAmount) },
+        { label: "Incumbent", render: (d) => zar(d.incumbentAmount) },
+        { label: "Difference", render: (d) => zar(d.delta) },
+        { label: "Status", render: (d) => statusLabel(d.status) },
         { label: "Explanation", render: (d) => (open && d.status !== "ACCEPTED" ? (
           <div className="flex gap-1">
-            <input className={input} value={reasons[d.id] ?? d.reason ?? ""}
+            <input className={input} aria-label={`Explanation for employee #${d.employeeId}`} value={reasons[d.id] ?? d.reason ?? ""}
               onChange={(e) => setReasons((r) => ({ ...r, [d.id]: e.target.value }))} />
             <button type="button" className={btn} disabled={state.busy || !(reasons[d.id] ?? "").trim()}
               onClick={() => act(() => explainZaParallelDifference(d.id, reasons[d.id]))}>Explain</button>
@@ -126,8 +130,18 @@ function ImportDetail({ importId, onChanged }) {
           <button type="button" className={btnPrimary} disabled={state.busy || !data.clean}
             onClick={() => act(() => acceptZaParallelImport(importId))}>Accept cycle</button>
           <button type="button" className={btn} disabled={state.busy}
-            onClick={() => act(() => withdrawZaParallelImport(importId))}>Withdraw</button>
+            onClick={() => setWithdrawing(true)}>Withdraw</button>
         </div>
+      )}
+      {withdrawing && (
+        <ConfirmDialog
+          title="Withdraw this parallel cycle?"
+          message={`${data.sourceLabel} · run #${data.payrollRunId}. A withdrawn cycle can no longer be accepted; import the results again to compare.`}
+          confirmLabel="Withdraw cycle"
+          busy={state.busy}
+          onConfirm={async () => { await act(() => withdrawZaParallelImport(importId)); setWithdrawing(false); }}
+          onClose={() => setWithdrawing(false)}
+        />
       )}
       {state.error && <p role="alert" className="text-[12px] text-error">{state.error}</p>}
     </div>
@@ -139,9 +153,9 @@ export default function ZAParallelCyclesSection() {
   const [selected, setSelected] = useState(null);
   return (
     <section className={card} data-testid="za-parallel-cycles">
-      <h3 className="text-[14px] font-semibold text-foreground">Parallel payroll cycles (release gate G6)</h3>
+      <h3 className="text-[14px] font-semibold text-foreground">Parallel payroll cycles</h3>
       <p className="mb-3 text-[12px] text-foreground-muted">
-        Two accepted cycles in different pay months are required before South Africa can go live. Each difference
+        Compare your previous payroll provider&apos;s results with Zoiko&apos;s for the same committed run. Each difference
         is explained by one person and accepted by another; a cycle is accepted by someone other than its importer.
       </p>
       <ImportForm onImported={(out) => { reload(); if (out?.id) setSelected(out.id); }} />
@@ -151,10 +165,10 @@ export default function ZAParallelCyclesSection() {
           { label: "Import", render: (r) => `#${r.id}` },
           { label: "Run", render: (r) => `#${r.payrollRunId}` },
           { label: "Source", key: "sourceLabel" },
-          { label: "Status", key: "status" },
-          { label: "Rows", render: (r) => `${r.matchedCount}/${r.rowCount}` },
-          { label: "", render: (r) => (
-            <button type="button" className={btn} onClick={() => setSelected(r.id)}>Open</button>
+          { label: "Status", render: (r) => statusLabel(r.status) },
+          { label: "Rows matched", render: (r) => `${r.matchedCount}/${r.rowCount}` },
+          { label: "Actions", render: (r) => (
+            <button type="button" className={btn} aria-label={`Open import #${r.id}`} onClick={() => setSelected(r.id)}>Open</button>
           ) },
         ]} />
       </div>

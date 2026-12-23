@@ -1,34 +1,22 @@
 import { useState } from "react";
 import { getApplicableReportTemplate, generateCaPd7a } from "../../../service/payrollService";
+import { Field, Notice, PrimaryButton, cardClass, formatMoney, inputClass, sectionTitleClass } from "./reportsUi";
 
 // Canada PD7A — Statement of Account for Current Source Deductions
 // (ZP-TAX-CA-2026-001, forms/reports gap-closure). Period-based,
 // employer-level, never tied to a single PayrollRun — a CRA remittance
 // period is monthly/quarterly/threshold-based, same reasoning as
-// INForm138Panel for why this isn't folded into the run-scoped
-// Generate Report flow.
-const inputClass =
-  "w-full rounded-[12px] border border-border bg-background px-3.5 py-2.5 text-[13px] text-foreground placeholder:text-foreground-muted focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200";
+// INForm138Panel for why this is not a run-scoped form.
+const THIS_YEAR = new Date().getFullYear();
+const YEARS = [THIS_YEAR, THIS_YEAR - 1, THIS_YEAR - 2].map(String);
 
-function Field({ label, children }) {
-  return (
-    <label className="block">
-      <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-widest text-foreground-muted">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-function currentReportingYear() {
-  return String(new Date().getFullYear());
-}
-
-export default function CAPd7aPanel() {
-  const [reportingYear] = useState(currentReportingYear());
+export default function CAPd7aPanel({ onGenerated }) {
+  const [reportingYear, setReportingYear] = useState(String(THIS_YEAR));
   const [periodStart, setPeriodStart] = useState("");
   const [periodEnd, setPeriodEnd] = useState("");
   const [status, setStatus] = useState("idle");
   const [message, setMessage] = useState("");
+  const rangeInvalid = Boolean(periodStart && periodEnd && periodEnd < periodStart);
 
   async function handleGenerate() {
     setStatus("generating");
@@ -37,12 +25,13 @@ export default function CAPd7aPanel() {
       const { template } = await getApplicableReportTemplate({ reportingYear, reportType: "PD7A" });
       if (!template) {
         setStatus("error");
-        setMessage(`No Published/Active PD7A template found for ${reportingYear} — a Super Admin needs to author and activate one first (Compliance > Canada > Report Templates).`);
+        setMessage(`The PD7A is not set up for ${reportingYear} yet. Ask your platform administrator to publish the PD7A template for this year.`);
         return;
       }
       const generated = await generateCaPd7a({ reportTemplateId: template.id, periodStart, periodEnd });
       setStatus("done");
-      setMessage(`Generated — report #${generated.id}. Total remittance for this period: $${Number(generated.renderedData?.totalRemittance ?? 0).toLocaleString("en-CA")}.`);
+      setMessage(`PD7A generated. Total remittance for this period: ${formatMoney(generated.renderedData?.totalRemittance ?? 0, "CAD")}.`);
+      onGenerated?.(generated);
     } catch (err) {
       setStatus("error");
       setMessage(err.message || "Could not generate this statement.");
@@ -51,34 +40,35 @@ export default function CAPd7aPanel() {
 
   return (
     <div className="max-w-xl space-y-4">
-      <div className="rounded-[14px] border border-border bg-surface p-5">
-        <h3 className="mb-1 text-[15px] font-bold text-foreground">PD7A — Statement of Account for Current Source Deductions</h3>
+      <div className={cardClass}>
+        <h3 className={`mb-1 ${sectionTitleClass}`}>PD7A — Statement of Account for Current Source Deductions</h3>
         <p className="mb-4 text-[12px] text-foreground-secondary">
-          Sums income tax withheld plus CPP/CPP2 and EI (employee + employer) across every finalized
-          (Approved/Authorized/Paid/Closed — never Draft/Review) Canada payslip whose pay period falls within the
-          chosen remittance date range, not just one payroll run.
+          Adds up income tax withheld, CPP/CPP2 and EI (employee and employer) from every finalized Canada payslip
+          whose pay period falls in the remittance dates you choose — across all payroll runs, not just one.
+          Runs still in Draft or Review are not counted.
         </p>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Template year">
+            <select className={inputClass} value={reportingYear} onChange={(e) => setReportingYear(e.target.value)}>
+              {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </Field>
           <Field label="Period start">
             <input type="date" className={inputClass} value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} />
           </Field>
           <Field label="Period end">
-            <input type="date" className={inputClass} value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} />
+            <input type="date" className={inputClass} value={periodEnd} min={periodStart || undefined}
+                   aria-invalid={rangeInvalid || undefined} onChange={(e) => setPeriodEnd(e.target.value)} />
           </Field>
         </div>
+        {rangeInvalid && <p className="mt-2 text-[12px] text-error">The period end must be on or after the period start.</p>}
         <div className="mt-4 flex justify-end">
-          <button
-            onClick={handleGenerate} disabled={status === "generating" || !periodStart || !periodEnd}
-            className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
-          >
-            {status === "generating" ? "Generating…" : "Generate PD7A"}
-          </button>
+          <PrimaryButton busy={status === "generating"} busyLabel="Generating…" onClick={handleGenerate}
+            disabled={!periodStart || !periodEnd || rangeInvalid}>
+            Generate PD7A
+          </PrimaryButton>
         </div>
-        {message && (
-          <p className={`mt-3 rounded-[12px] px-3.5 py-2.5 text-[12px] ${status === "error" ? "bg-error/10 text-error" : "bg-success/10 text-success"}`}>
-            {message}
-          </p>
-        )}
+        {message && <div className="mt-3"><Notice tone={status === "error" ? "error" : "success"}>{message}</Notice></div>}
       </div>
     </div>
   );

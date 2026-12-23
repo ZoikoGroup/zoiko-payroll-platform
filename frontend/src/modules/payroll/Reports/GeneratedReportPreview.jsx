@@ -6,6 +6,8 @@ import {
 } from "./templateReportRenderer";
 import { downloadReportCertificatesZip } from "../../../service/payrollService";
 import { useToast } from "../ToastContext";
+import { getCountryNameFromCode } from "../../../utils/currency";
+import { formatDateTimeShort } from "./reportsUi";
 
 // Detail sections (deductee rows, monthly TDS, challans, reconciliation,
 // annexure, Part B) and the backend's validation messages — shown as stored,
@@ -128,7 +130,7 @@ function Row({ label, value }) {
 // returned, including templateVersion, which stays whatever version was
 // ACTUALLY used at generation time even if a newer one is published later
 // (see ReportsPage's history table, which applies the same rule).
-export default function GeneratedReportPreview({ report, currencyCode = "INR" }) {
+export default function GeneratedReportPreview({ report, formName, currencyCode = "INR" }) {
   const { addToast } = useToast() || {};
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [downloadingForm, setDownloadingForm] = useState(false);
@@ -137,8 +139,9 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
   // employee per report, so never a ZIP; the plain table PDF would only list
   // the template's fields).
   const hasFormPdf = Boolean(formPdfRegion(report));
-  const { columns, rows, totals } = buildReportTable(report);
-  const reconciliationOk = report.reconciliation?.status === "MATCH";
+  const { columns, rows } = buildReportTable(report);
+  const reconciliationStatus = report.reconciliation?.status;
+  const reconciliationOk = reconciliationStatus === "MATCH";
   const isPerEmployee = report.documentScope === "PER_EMPLOYEE";
 
   async function handleDownloadFormPdf() {
@@ -172,10 +175,13 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
   }
 
   return (
-    <div className="rounded-[18px] border border-border bg-surface p-5 space-y-4">
+    <div className="space-y-4">
       <div className="flex items-center flex-wrap justify-between gap-3">
-        <h3 className="text-[15px] font-bold text-foreground">Report Preview</h3>
-        <div className="flex items-center gap-2">
+        <h3 className="text-[15px] font-bold text-foreground">
+          {formName || report.reportType}
+          <span className="ml-2 text-[12px] font-medium text-foreground-muted">#{report.id}</span>
+        </h3>
+        <div className="flex flex-wrap items-center gap-2">
           {hasFormPdf && (
             <button
               onClick={handleDownloadFormPdf} disabled={downloadingForm} data-testid="india-form-pdf"
@@ -219,18 +225,18 @@ export default function GeneratedReportPreview({ report, currencyCode = "INR" })
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <Row label="Jurisdiction" value={`${report.jurisdictionCountry}${report.jurisdictionState ? ` / ${report.jurisdictionState}` : ""}`} />
+        <Row label="Jurisdiction" value={`${getCountryNameFromCode(report.jurisdictionCountry) || report.jurisdictionCountry}${report.jurisdictionState ? ` / ${report.jurisdictionState}` : ""}`} />
         <Row label="Reporting Year" value={report.reportingYear} />
         <Row label="Reporting Period" value={report.reportingPeriod} />
         <Row label="Payroll Run" value={report.payrollRunId ? `#${report.payrollRunId}` : "Not tied to one run"} />
         <Row label="Template Version" value={`v${report.templateVersion}`} />
-        <Row label="Generated" value={report.generatedAt ? new Date(report.generatedAt).toLocaleString() : "—"} />
+        <Row label="Generated" value={formatDateTimeShort(report.generatedAt)} />
         <Row label="Status" value={report.status} />
         <div>
           <p className="text-[11px] font-bold uppercase tracking-widest text-foreground-muted">Reconciliation</p>
-          <p className={`flex items-center gap-1.5 text-sm font-semibold ${reconciliationOk ? "text-success" : "text-warning"}`}>
-            {reconciliationOk ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
-            {report.reconciliation?.status || "N/A"}
+          <p className={`flex items-center gap-1.5 text-sm font-semibold ${!reconciliationStatus ? "text-foreground-muted" : reconciliationOk ? "text-success" : "text-warning"}`}>
+            {reconciliationStatus && (reconciliationOk ? <CheckCircle2 size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />)}
+            {!reconciliationStatus ? "Not applicable" : reconciliationOk ? "Matches payroll" : "Needs attention"}
           </p>
         </div>
       </div>
