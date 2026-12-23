@@ -594,6 +594,7 @@ def update_policy(db: Session, policy_id: int, data: PayrollPolicyUpdate, organi
                 old_scalars["name"] = policy.name  # a system rename is not an admin change: no "policy changed" email
 
     db.commit()
+    db.info.pop("_overtime_ctx", None)      # overtime policy facts cached on this session are stale now
     db.refresh(policy)
     log_activity(db, organization_id, f"Payroll policy '{policy.name}' updated.", ActivityStatus.SUCCESS)
     policy.policy_locks = locks

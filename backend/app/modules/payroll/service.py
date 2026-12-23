@@ -27085,6 +27085,8 @@ def preview_payroll_run(db: Session, organization_id: int, employee_ids: List[in
     are counted from attendance records and payable/total working days use
     the period's real calendar length. When omitted, no attendance
     deduction is applied and the engine falls back to the 30-day basis."""
+    from app.modules.payroll.overtime_service import reset_overtime_cache
+    reset_overtime_cache(db)      # never price overtime with policy facts cached before a change on this session
     from app.modules.payroll.engine.resolver import calculate_payroll, build_context_from_employee
     from app.modules.payroll.engine.jurisdictions.germany.pap.core import GermanyCalculationError
     from app.modules.payroll.engine.countries.france import FranceCalculationBlockedError
@@ -35000,6 +35002,8 @@ def generate_payslips_for_run(db: Session, run: PayrollRun, organization_id: int
     lock — generation commits internally (policy get-or-create, activity
     log), which would release a transaction-scoped row lock half-way. Every
     other country goes straight to the unchanged implementation."""
+    from app.modules.payroll.overtime_service import reset_overtime_cache
+    reset_overtime_cache(db)      # never price overtime with policy facts cached before a change on this session
     if organization_id and dialect_is_postgres(db) and _sg_org_has_singapore_payroll(db, organization_id):
         from sqlalchemy import text as _sql_text
 
